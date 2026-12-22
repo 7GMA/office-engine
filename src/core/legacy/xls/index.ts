@@ -3,13 +3,17 @@
  * (BIFF5, the "Book" stream: 8-bit strings in the workbook's code page) too. Cells keep their values, formats and
  * formulas (decoded to formula text, with the cached results), and sheets their layout, view, page setup,
  * hyperlinks and comments. Colors are the palette's, or the full colors (theme colors with tints) that Excel 2007+
- * adds. Chart sheets become empty sheets; pictures, charts, conditional formats and data validation are left out.
+ * adds. Column and bar charts on a sheet become DrawingML charts. Chart sheets become empty sheets; pictures, other
+ * charts, conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { colName } from '../../xlsx/workbook'
+import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
 import { codepageDecoder, Parts, R, str8At } from './biff'
+import { chartXml, type ChartEnv } from './chart'
+import { drawingXml, type Anchor } from './drawing'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
 import { readSheet, type Note, type SheetEnv } from './sheet'
 import { sheetXml, xstr, type SheetOut } from './sheet-xml'
@@ -361,10 +365,27 @@ class XlsBook {
         // no AutoFilter
       }
     }
+    const chartEnv: ChartEnv = {
+      formulas,
+      palette: this.palette,
+      font: (i) => styles.font(i),
+      format: (id) => this.formats.get(id) ?? BUILTIN_FORMATS[id],
+    }
+    /** the sheets with charts: their drawing part and chart parts */
+    const drawings = new Map<number, { xml: string; charts: string[] }>()
     const outs: SheetOut[] = this.sheets.map((s, k) => {
       const at = starts[k]
       if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/></worksheet>`], links: [], notes: [], selected: false }
       const model = readSheet(env, this.data, at)
+      const charts: string[] = []
+      const anchors: Anchor[] = []
+      for (const c of model.charts) {
+        const xml = chartXml(chartEnv, this.data, c.pos, k)
+        if (!xml) continue
+        charts.push(xml)
+        anchors.push(c.anchor)
+      }
+      if (charts.length) drawings.set(k, { xml: drawingXml(model, anchors), charts })
       return sheetXml(env, model, k, { autoFilter: model.autoFilter ? filters.get(k) : undefined })
     })
 
@@ -383,21 +404,37 @@ class XlsBook {
     const pack = xlsxPack(outs.length)
     // VML shape ids come in blocks of 1024, each block used once in the workbook
     let block = 1
+    let chartCount = 0
     const packSheets: XlsxPackSheet[] = outs.map((o, k) => {
       const part = new Part(`xl/worksheets/sheet${k + 1}.xml`)
       o.links.forEach((l) => {
         // one each: the sheet numbers its links in their order
         if (l.target) part.addRel('hyperlink', uriText(l.target), true)
       })
+      // the drawing comes before the comments' one
+      let tail = ''
+      const drawing = drawings.get(k)
+      if (drawing) {
+        const sheetDrawing = new Part(`xl/drawings/drawing${k + 1}.xml`)
+        tail += `<drawing r:id="${part.rel('drawing', `../drawings/drawing${k + 1}.xml`)}"/>`
+        // the drawing numbers its charts in their order
+        drawing.charts.forEach((xml) => {
+          const chart = `charts/chart${++chartCount}.xml`
+          sheetDrawing.addRel('chart', `../${chart}`)
+          pack.add(`xl/${chart}`, xml, 'application/vnd.openxmlformats-officedocument.drawingml.chart+xml')
+        })
+        pack.add(sheetDrawing.path, drawing.xml, 'application/vnd.openxmlformats-officedocument.drawing+xml', sheetDrawing)
+      }
       if (o.notes.length) {
         pack.addDefault('vml')
         part.rel('comments', `../comments${k + 1}.xml`)
         const vmlRid = part.rel('vmlDrawing', `../drawings/vmlDrawing${k + 1}.vml`)
-        o.xml[o.xml.length - 1] = `<legacyDrawing r:id="${vmlRid}"/></worksheet>`
+        tail += `<legacyDrawing r:id="${vmlRid}"/>`
         pack.add(`xl/comments${k + 1}.xml`, commentsXml(o.notes), `${SML}.comments+xml`)
         pack.add(`xl/drawings/vmlDrawing${k + 1}.vml`, smlVmlNotes(o.notes.map((n) => ({ r: n.r, c: n.c, shown: n.show })), block))
         block += Math.ceil((o.notes.length + 1) / 1024)
       }
+      if (tail) o.xml[o.xml.length - 1] = `${tail}</worksheet>`
       return {
         name: this.sheetNames[k],
         data: o.xml.join(''),
