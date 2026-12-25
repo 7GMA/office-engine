@@ -23,25 +23,200 @@ const XLSX_MIME = `${SML_CT}.sheet`
 
 // ---------------------------------------------------------------- CSV → XLSX
 
-/** Separator of a delimited text file: tab, semicolon (European CSV) or comma. */
-export function detectSeparator(text: string): string {
-  // (what is between quotes is a field's text: "Doe, Jane";"x, y";z has two semicolons, not four commas)
-  const line = text.slice(0, 4096).split(/\r?\n/, 1)[0].replace(/"(?:[^"]|"")*"/g, '')
-  const count = (ch: string) => line.split(ch).length - 1
-  const tabs = count('\t')
-  const semis = count(';')
-  const commas = count(',')
-  if (tabs > 0 && tabs >= semis && tabs >= commas) return '\t'
-  return semis > commas ? ';' : ','
+const SEPARATORS = ['\t', ';', ',', '|'] as const
+
+/**
+ * Excel's `sep=X` first line (optional UTF-8 BOM, optional quotes, single ASCII separator other than `"`):
+ * returns the separator and the character offset where the next line starts, or null.
+ */
+export function sepDirective(text: string): { sep: string; next: number } | null {
+  const start = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const m = /^(?:"sep=([\t\x20-\x21\x23-\x7e])"|sep=([\t\x20-\x21\x23-\x7e]))(?:\r\n|\r|\n|$)/i.exec(text.slice(start, start + 10))
+  if (!m) return null
+  return { sep: m[1] ?? m[2], next: start + m[0].length }
 }
 
-/** RFC 4180 parser (quoted fields, escaped quotes, CRLF / LF, newlines inside quotes). */
-export function parseCsv(text: string, sep = detectSeparator(text)): string[][] {
+interface SepScore {
+  rows: number
+  freq: number
+  mode: number
+  multiRows: number
+  row0Fields: number
+  oddQuotes: number
+  broken: number
+  modeSeps: number
+  modeSpaced: number
+}
+
+/** counts fields per non-empty row over the first rows of `text` for one candidate separator, respecting quotes */
+function scoreSeparator(text: string, sep: string): SepScore {
+  const maxRows = 40
+  const limit = Math.min(text.length, 32768)
+  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let rows = 0
+  let multiRows = 0
+  let row0Fields = 0
+  let fields = 1
+  let fieldEmpty = true
+  let rowContent = false
+  let quoted = false
+  let afterClose = false
+  let broken = 0
+  let rowUnquotedQuotes = 0
+  let oddQuotes = 0
+  let rowSeps = 0
+  let rowSpaced = 0
+  const counts = new Map<number, number>()
+  const sepsByFields = new Map<number, number>()
+  const spacedByFields = new Map<number, number>()
+  const finishRow = (complete: boolean) => {
+    if (rowContent) {
+      if (rows === 0) row0Fields = fields
+      rows++
+      if (complete && (rowUnquotedQuotes & 1)) oddQuotes++
+      if (fields > 1) {
+        multiRows++
+        counts.set(fields, (counts.get(fields) ?? 0) + 1)
+        sepsByFields.set(fields, (sepsByFields.get(fields) ?? 0) + rowSeps)
+        spacedByFields.set(fields, (spacedByFields.get(fields) ?? 0) + rowSpaced)
+      }
+    }
+    fields = 1
+    fieldEmpty = true
+    rowContent = false
+    quoted = false
+    afterClose = false
+    rowUnquotedQuotes = 0
+    rowSeps = 0
+    rowSpaced = 0
+  }
+  while (i < limit && rows < maxRows) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') i += 2
+        else {
+          quoted = false
+          afterClose = true
+          i++
+        }
+      } else {
+        rowContent = true
+        i++
+      }
+      continue
+    }
+    if (ch === sep) {
+      fields++
+      rowSeps++
+      if (sep === ';' ? text[i + 1] === ' ' : sep === '|' && i > 0 && text[i - 1] === ' ' && text[i + 1] === ' ') rowSpaced++
+      fieldEmpty = true
+      rowContent = true
+      afterClose = false
+      i++
+      continue
+    }
+    if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++
+      finishRow(true)
+      i++
+      continue
+    }
+    if (afterClose) {
+      broken++
+      afterClose = false
+    }
+    if (ch === '"' && fieldEmpty) {
+      quoted = true
+      fieldEmpty = false
+      rowContent = true
+      i++
+      continue
+    }
+    if (ch === '"') {
+      broken++
+      rowUnquotedQuotes++
+    }
+    fieldEmpty = false
+    rowContent = true
+    i++
+  }
+  if ((i >= text.length || rows === 0) && rows < maxRows) {
+    if (i >= text.length && quoted) broken++
+    finishRow(!quoted)
+  }
+  let freq = 0
+  let mode = 0
+  for (const [k, n] of counts) {
+    if (n > freq || (n === freq && k > mode)) {
+      freq = n
+      mode = k
+    }
+  }
+  return {
+    rows,
+    freq,
+    mode,
+    multiRows,
+    row0Fields,
+    oddQuotes,
+    broken,
+    modeSeps: sepsByFields.get(mode) ?? 0,
+    modeSpaced: spacedByFields.get(mode) ?? 0,
+  }
+}
+
+function isUsableSeparator(sep: string, s: SepScore): boolean {
+  if (!s.freq) return false
+  if (s.row0Fields > 1) {
+    if (s.multiRows * 2 < s.rows) return false
+  } else {
+    // a candidate absent from the first row must split most rows consistently and not look like prose/title punctuation
+    if (s.freq < 2 || s.freq * 2 <= s.rows) return false
+    if (sep === ';' && s.modeSpaced * 2 >= s.modeSeps) return false
+  }
+  if (sep === '|' && s.modeSpaced * 2 >= s.modeSeps) return false
+  return true
+}
+
+function betterSeparator(a: SepScore, b: SepScore): boolean {
+  if (a.oddQuotes !== b.oddQuotes) return a.oddQuotes < b.oddQuotes
+  const lhs = a.freq * b.rows
+  const rhs = b.freq * a.rows
+  if (lhs !== rhs) return lhs > rhs
+  if (a.broken !== b.broken) return a.broken < b.broken
+  return a.mode > b.mode
+}
+
+/**
+ * Separator of a delimited text file: an Excel `sep=X` first line, else the candidate (tab, semicolon, comma, pipe)
+ * that splits the most of the first rows into the same number of fields (> 1), respecting quoted fields.
+ */
+export function detectSeparator(text: string): string {
+  const dir = sepDirective(text)
+  if (dir) return dir.sep
+  let best: string = ','
+  let bestScore: SepScore | null = null
+  for (const sep of SEPARATORS) {
+    const s = scoreSeparator(text, sep)
+    if (!isUsableSeparator(sep, s)) continue
+    if (!bestScore || betterSeparator(s, bestScore)) {
+      best = sep
+      bestScore = s
+    }
+  }
+  return best
+}
+
+/** RFC 4180 parser (quoted fields, escaped quotes, CRLF / LF, newlines inside quotes, Excel `sep=` header). */
+export function parseCsv(text: string, sep?: string): string[][] {
+  const dir = sepDirective(text)
+  const useSep = sep ?? dir?.sep ?? detectSeparator(text)
   const rows: string[][] = []
   let row: string[] = []
   let field = ''
   let quoted = false
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let i = dir && useSep === dir.sep ? dir.next : text.charCodeAt(0) === 0xfeff ? 1 : 0
   const n = text.length
   for (; i < n; i++) {
     const ch = text[i]
@@ -53,7 +228,7 @@ export function parseCsv(text: string, sep = detectSeparator(text)): string[][] 
         } else quoted = false
       } else field += ch
     } else if (ch === '"' && field === '') quoted = true
-    else if (ch === sep) {
+    else if (ch === useSep) {
       row.push(field)
       field = ''
     } else if (ch === '\n' || ch === '\r') {
