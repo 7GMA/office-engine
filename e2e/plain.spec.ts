@@ -66,6 +66,7 @@ test('a document beyond the browser scroll-height limit reaches, finds and edits
   // the keyboard stays in the Find field. What Find selects once the scroll has come to rest is the editor's selection
   // only; a caret put in the text before that is left alone (docx-jump.spec.ts)
   expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
+  expect(await v.page.locator('.de-find-count').textContent()).toBe('1 / 1')
   await input.press('Escape')
   await v.selectText('END_MARKER', 'end')
   await v.page.keyboard.type('!')

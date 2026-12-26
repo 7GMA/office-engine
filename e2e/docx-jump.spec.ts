@@ -10,8 +10,8 @@ useBrowser()
 
 const TARGET = 'alpha TARGETWORD omega'
 
-/** `cpu`: the page that many times slower, from before the document is read */
-async function open(fillers = 300, cpu = 0): Promise<Viewer> {
+/** `cpu`: the page that many times slower, from before the document is read; `controller`: with one, as `window.__ctl` */
+async function open(fillers = 300, cpu = 0, controller = false): Promise<Viewer> {
   const blob = await parasToDocx([
     { runs: [{ text: 'Start here' }] },
     { runs: [{ text: TARGET }] },
@@ -20,7 +20,7 @@ async function open(fillers = 300, cpu = 0): Promise<Viewer> {
     { heading: 1, runs: [{ text: 'Far heading' }] },
     { runs: [{ text: 'After the heading' }] },
   ])
-  const v = await viewer({ editable: true })
+  const v = await viewer({ editable: true, controller })
   if (cpu) await (await v.ctx.newCDPSession(v.page)).send('Emulation.setCPUThrottlingRate', { rate: cpu })
   await v.page.evaluate((bytes) => window.__setProps({ src: new Uint8Array(bytes), name: 'jump.docx' }), [...new Uint8Array(await blob.arrayBuffer())])
   await v.ready('docx')
@@ -130,6 +130,42 @@ test('with nothing done meanwhile, Find still selects what it found, however lat
     for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n.textContent === 'TARGETWORD') return Number(getComputedStyle(n.parentElement!).fontWeight) >= 600
     return false
   }, null, { timeout: 10_000 })
+  expect(v.errors).toEqual([])
+})
+
+/** the texts that show in bold; the heading always does */
+const boldTexts = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const out: string[] = []
+    const walker = document.createTreeWalker(document.querySelector('.de-pages')!, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode(); n; n = walker.nextNode())
+      if (n.textContent?.trim() && n.textContent !== 'Far heading' && Number(getComputedStyle(n.parentElement!).fontWeight) >= 600) out.push(n.textContent)
+    return out
+  })
+
+test('a match found with everything selected is the selection: Bold goes to the word, not to the document', async () => {
+  const v = await open(5)
+  await v.selectText('Start here', 'end')
+  await v.page.keyboard.press('ControlOrMeta+a')
+  const input = await find(v, 'TARGETWORD')
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForTimeout(500)
+  expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
+  await v.btn('Bold (').click()
+  await v.page.waitForTimeout(500)
+  expect(await boldTexts(v)).toEqual(['TARGETWORD'])
+  expect(v.errors).toEqual([])
+})
+
+test('a match found is told to the host: a command of its controller goes to the word', async () => {
+  const v = await open(5, 0, true)
+  await v.selectText('Start here', 'end')
+  await find(v, 'TARGETWORD')
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForTimeout(500)
+  await v.page.evaluate(() => (window as unknown as { __ctl: { format(c: unknown): void } }).__ctl.format({ op: 'toggle', mark: 'bold' }))
+  await v.page.waitForTimeout(500)
+  expect(await boldTexts(v)).toEqual(['TARGETWORD'])
   expect(v.errors).toEqual([])
 })
 
