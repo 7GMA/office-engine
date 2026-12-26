@@ -407,18 +407,35 @@ export interface HtmlSheet {
   merges: HtmlSheetMerge[]
 }
 
-/** plain text of an HTML subtree (cell, caption, or fallback body), keeping <br> and block breaks as newlines */
-function plainCellText(root: HNode): string {
-  const parts: string[] = []
-  const walk = (n: HNode, depth: number) => {
+/**
+ * Plain text of an HTML subtree (cell, caption, or the page around its tables), keeping <br> and block breaks as newlines.
+ * With `onTable`, each data table is handed over with the text since the one before it, and the text after the last is returned.
+ */
+function plainCellText(root: HNode, onTable?: (table: HElement, before: string) => void): string {
+  let parts: string[] = []
+  const tidy = () =>
+    parts
+      .join('')
+      .replace(/[ \r\f\u00a0]+/g, ' ')
+      .replace(/ *\t */g, '\t')
+      .replace(/ *\n */g, '\n')
+      .replace(/\n+/g, '\n')
+      .trim()
+  const walk = (n: HNode, depth: number, pre: boolean) => {
     if (depth > MAX_HTML_DEPTH) return
     if (n.nodeType === 3) {
-      if (n.textContent) parts.push(n.textContent)
+      if (n.textContent) parts.push(pre ? n.textContent : n.textContent.replace(/\s+/g, ' '))
       return
     }
     if (n.nodeType !== 1) return
     const tag = (n as HElement).tagName
-    if (SKIP.has(tag)) return
+    if (SKIP.has(tag) || tag === 'XML') return
+    // (a single-column table that lays out the page is read through)
+    if (tag === 'TABLE' && onTable && !laysOut(n as HElement)) {
+      onTable(n as HElement, tidy())
+      parts = []
+      return
+    }
     if (tag === 'BR') {
       parts.push('\n')
       return
@@ -430,9 +447,9 @@ function plainCellText(root: HNode): string {
         if (k.nodeType === 1 && ((k as HElement).tagName === 'TD' || (k as HElement).tagName === 'TH')) {
           if (!firstCell) parts.push('\t')
           firstCell = false
-          for (const child of Array.from(k.childNodes)) walk(child, depth + 2)
+          for (const child of Array.from(k.childNodes)) walk(child, depth + 2, pre)
         } else if (k.nodeType !== 3 || k.textContent?.trim()) {
-          walk(k, depth + 1)
+          walk(k, depth + 1, pre)
         }
       }
       if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
@@ -440,48 +457,36 @@ function plainCellText(root: HNode): string {
     }
     const block = BLOCK.has(tag)
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
-    for (const k of Array.from(n.childNodes)) walk(k, depth + 1)
+    for (const k of Array.from(n.childNodes)) walk(k, depth + 1, pre || tag === 'PRE')
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
   }
-  for (const k of Array.from(root.childNodes)) walk(k, 0)
-  return parts
-    .join('')
-    .replace(/[ \r\f\u00a0]+/g, ' ')
-    .replace(/ *\t */g, '\t')
-    .replace(/ *\n */g, '\n')
-    .replace(/\n+/g, '\n')
-    .trim()
+  for (const k of Array.from(root.childNodes)) walk(k, 0, false)
+  return tidy()
 }
 
-/** Extracts top-level HTML tables into spreadsheet sheets (one sheet per <table>, with colspan/rowspan merges). */
+const textRows = (text: string): string[][] =>
+  text
+    .split('\n')
+    .map((l) => [l.trim()])
+    .filter(([l]) => l)
+
+/**
+ * Extracts top-level HTML tables into spreadsheet sheets (one sheet per <table>, with colspan/rowspan merges).
+ * The text around them is kept as rows: above the table it comes before, or below the last one.
+ */
 export function htmlToSheets(html: string): HtmlSheet[] {
   const root = parseHtml(html)
-  const tables: HElement[] = []
-  const findTables = (n: HNode, depth: number) => {
-    if (depth > MAX_HTML_DEPTH) return
-    for (const k of Array.from(n.childNodes)) {
-      if (k.nodeType !== 1) continue
-      const el = k as HElement
-      if (SKIP.has(el.tagName)) continue
-      if (el.tagName === 'TABLE') {
-        // unwrap single-column layout wrapper tables so inner data tables become proper sheets
-        if (laysOut(el)) findTables(el, depth + 1)
-        else tables.push(el)
-      } else {
-        findTables(el, depth + 1)
-      }
-    }
-  }
-  findTables(root, 0)
-  if (!tables.length) {
-    const lines = plainCellText(root).split('\n').filter(Boolean)
-    return [{ rows: lines.map((l) => [l]), merges: [] }]
-  }
-  return tables.map((table) => {
+  const tables: { table: HElement; above: string[][] }[] = []
+  const rest = textRows(plainCellText(root, (table, before) => tables.push({ table, above: textRows(before) })))
+  if (!tables.length) return [{ rows: rest, merges: [] }]
+  return tables.map(({ table, above }, i) => {
     const caption = Array.from(table.childNodes).find((k): k is HElement => k.nodeType === 1 && (k as HElement).tagName === 'CAPTION')
-    const name = (caption ? plainCellText(caption) : table.getAttribute('data-sheet-name') ?? table.getAttribute('title') ?? '').trim() || undefined
+    const title = caption ? plainCellText(caption) : ''
+    const name = (caption ? title : table.getAttribute('data-sheet-name') ?? table.getAttribute('title') ?? '').trim() || undefined
     const trs = tableRows(table)
-    const rows: string[][] = []
+    // a caption that does not fit a sheet name is kept whole
+    const rows = title.length > 31 || /[\\/?*[\]:\n]/.test(title) ? [...above, ...textRows(title)] : above
+    const top = rows.length
     const merges: HtmlSheetMerge[] = []
     // exclusive row index until which column c is covered by a rowspan from above
     const coveredUntil: number[] = []
@@ -505,12 +510,13 @@ export function htmlToSheets(html: string): HtmlSheet[] {
         row[c] = plainCellText(td)
         for (let i = 1; i < across; i++) row[c + i] = ''
         if (down > 1) for (let i = 0; i < across; i++) coveredUntil[c + i] = r + down
-        if (across > 1 || down > 1) merges.push({ r0: r, c0: c, r1: r + down - 1, c1: c + across - 1 })
+        if (across > 1 || down > 1) merges.push({ r0: top + r, c0: c, r1: top + r + down - 1, c1: c + across - 1 })
         c += across
       }
       skipCovered()
       rows.push(row)
     })
+    if (i === tables.length - 1) rows.push(...rest)
     return { ...(name ? { name } : {}), rows, merges }
   })
 }

@@ -295,6 +295,36 @@ describe('plain sources open as Office files', () => {
     const nestedWb = await open(enc(nestedHtml), 'nested.xls')
     expect(await cells(nestedWb.engine)).toEqual([['Order 1', 'Name\tQty\nAlpha\t12']])
   })
+
+  test('HTML .xls keeps the text around its tables as rows', async () => {
+    const report =
+      '<h1>Sales Report 2024</h1><p>Region:\n  North</p><table><tr><td colspan="2">Q1</td></tr><tr><td>A</td><td>1</td></tr></table><p>Grand total: 500</p>'
+    const wb = await open(enc(report), 'report.xls')
+    expect(await cells(wb.engine)).toEqual([['Sales Report 2024'], ['Region: North'], ['Q1'], ['A', '1'], ['Grand total: 500']])
+    // the merge moves down with its table
+    const progress = wb.events.filter((e) => e.event === 'xlsx:progress' && e.data.merges).at(-1)
+    expect(progress?.data.merges).toEqual([{ r0: 2, c0: 0, r1: 2, c1: 1 }])
+    const again = await open((await wb.engine.call('save', [])) as Blob)
+    expect((await cells(again.engine)).at(-1)).toEqual(['Grand total: 500'])
+
+    // the same inside a layout table
+    const layout =
+      '<table><tr><td>Sales report 2024</td></tr><tr><td><table><tr><td>A</td><td>1</td></tr></table></td></tr><tr><td>Printed by Bob</td></tr></table>'
+    expect(await cells((await open(enc(layout), 'layout.xls')).engine)).toEqual([['Sales report 2024'], ['A', '1'], ['Printed by Bob']])
+
+    // text between two tables goes above the second one
+    const two = await open(enc('<p>First</p><table><tr><td>A</td></tr></table><p>Second</p><table><tr><td>B</td></tr></table><p>End</p>'), 'two.xls')
+    expect(await cells(two.engine)).toEqual([['First'], ['A']])
+    await two.engine.call('xlsx.load', [1])
+    await sleep(50)
+    const second: any = await two.engine.call('xlsx.block', [1, 0, 10])
+    expect(second.rows.map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([['Second'], ['B'], ['End']])
+
+    // a caption a sheet name cannot hold is kept whole as a row; Excel's own settings are not text
+    const caption = 'Sales by region and product, all of 2024'
+    const long = `<html><head><xml><x:Name>Sheet1</x:Name></xml></head><body><table><caption>${caption}</caption><tr><td>A</td><td>1</td></tr></table></body></html>`
+    expect(await cells((await open(enc(long), 'caption.xls')).engine)).toEqual([[caption], ['A', '1']])
+  })
 })
 
 describe('large plain documents', () => {
