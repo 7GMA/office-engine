@@ -8,6 +8,7 @@
 import type { Block, Inline, Paragraph } from '../core/docx/types'
 import { normalize, plen, runsText, sliceRuns, splitRuns, textDiff, type RRun } from '../react/edit/rich'
 import type { Moved } from '../react/docx/DocxEditor'
+import { paraEdit, type Cut, type ParaEdit } from '../react/docx/merge'
 import type { DocxOp } from './docx'
 import { asOne, largest, parts as partsOf } from './docx-text'
 
@@ -198,6 +199,78 @@ function textIn(op: ParasOp, pid: number): TextOp | undefined {
   return { t: 'text', pid, at, del, ins: sliceRuns(runs, at, at + ins) as Inline[], ...(d ? {} : { look: true }) }
 }
 
+/** stands for the start of a paragraph in a text; not a character XML can hold */
+const BREAK = '\uFFFF'
+const breaksOf = (t: string) => [...t.matchAll(/\uFFFF/g)].map((m) => m.index)
+
+/** a change of one paragraph that made others of it (Enter, lines pasted) as a change of its text, with a `BREAK` where each of those (`made`) starts */
+function brokenBy(op: ParasOp): { typed: TextOp; made: Paragraph[] } | undefined {
+  const cuts = op.before.length === 1 && paraEdit(op.before, op.base, op.next, op.cuts, op.look)?.cuts
+  if (!cuts || cuts.length !== 1) return undefined
+  const [pid] = op.before
+  const made = op.next.slice(1)
+  if (!made.length || op.next[0].pid !== pid || made.some((p) => p.pid === undefined || p.pid === pid)) return undefined
+  const runs = op.next.flatMap((p, i) => [...(i ? [{ t: 'text', text: BREAK } as RRun] : []), ...(p.runs as RRun[])])
+  const [at, del, n] = cuts[0]
+  const ins = sliceRuns(runs, at, at + n) as Inline[]
+  return breaksOf(runsText(ins as RRun[])).length === made.length ? { typed: { t: 'text', pid, at, del, ins }, made } : undefined
+}
+
+/** `p` as the paragraphs its breaks make of it: itself, and `made` */
+function apart(p: Paragraph, made: Paragraph[]): Paragraph[] {
+  let rest = p.runs as RRun[]
+  const all = [p, ...made]
+  return all.map((of, i) => {
+    const [left, right] = i < made.length ? splitRuns(rest, runsText(rest).indexOf(BREAK)) : [rest, []]
+    rest = sliceRuns(right, 1, plen(right))
+    return { ...of, runs: normalize(left) as Inline[], edited: true }
+  })
+}
+
+/** `op` with the paragraphs `prior` (sequenced first) made of one it takes apart or joins; undefined: `prior` is no such change */
+function blocksOverBreak(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
+  const [pid] = prior.before
+  const b = toldBy(op).moved.some(([from]) => from === pid) ? brokenBy(prior) : undefined
+  if (!b || op.before.filter((k) => 'p' in k && k.p === pid).length !== 1) return undefined
+  const out = blocksOverText(op, b.typed)
+  const k = out.next.findIndex((x) => isPara(x) && breaksOf(textOf(x)).length === b.made.length)
+  if (k < 0) return undefined
+  const host = out.next[k] as Paragraph
+  const ids = b.made.map((p) => p.pid!)
+  // where the breaks are, in the paragraph as `prior` left it and in the one of `next`
+  const [was, now] = [breaksOf(runsText(b.typed.ins as RRun[])).map((i) => i + b.typed.at), breaksOf(textOf(host))]
+  /** place `o` of paragraph `of`, in the one of them it is in by then */
+  const place = (of: number, whole: number, at: number[], o: number): [number, number] => {
+    if (of !== whole) return [of, o]
+    const i = at.filter((x) => x < o).length
+    return i ? [ids[i - 1], o - at[i - 1] - 1] : [of, o]
+  }
+  const moved = (out.moved ?? []).flatMap(([from, x, y, to, at]): Span[] => {
+    const cuts = from === pid ? was.filter((o) => o >= x && o < y) : []
+    return [x, ...cuts.map((o) => o + 1)].map((s, i): Span => {
+      const [p, a] = place(from, pid, was, s)
+      const [q, g] = place(to, host.pid!, now, at + s - x)
+      return [p, a, a + (cuts[i] ?? y) - s, q, g]
+    })
+  })
+  const before = op.before.flatMap((x) => ('p' in x && x.p === pid ? [x, ...ids.map((p) => ({ p }))] : [x]))
+  return { ...out, before, next: out.next.flatMap((x, i) => (i === k ? apart(host, b.made) : [x])), set: [...toldBy(op).set, ...ids], moved }
+}
+
+/**
+ * The other way round: `op` made paragraphs of one that `prior` (sequenced first) took apart or joined to another. It does
+ * so where its place is now, as typing there does. Undefined: it is no such change, or `prior` does not say.
+ */
+export function breakOverBlocks(op: ParasOp, prior: BlocksOp): ParaEdit | undefined {
+  const b = brokenBy(op)
+  const t = b && textOverBlocks(b.typed, prior)
+  const [p, more] = t ? prior.next.filter((x): x is Paragraph => isPara(x) && x.pid === t.pid) : []
+  if (!b || !t || !p || more || textOf(p).includes(BREAK)) return undefined
+  const runs = [...sliceRuns(p.runs as RRun[], 0, t.at), ...(t.ins as RRun[]), ...sliceRuns(p.runs as RRun[], t.at + t.del, plen(p.runs as RRun[]))]
+  const cuts: Cut[] = [[t.at, t.del, plen(t.ins as RRun[])]]
+  return { before: [t.pid], base: [textOf(p)], next: apart({ ...(p.pid === op.next[0].pid ? op.next[0] : p), runs: runs as Inline[] }, b.made), cuts, ...(op.look === 'paras' ? { look: op.look } : {}) }
+}
+
 /**
  * The same for a change of paragraphs (`prior`: Enter in one of them, the next one joined to it, bold over several): what
  * it did to the text each of them keeps under its id.
@@ -207,6 +280,8 @@ export function blocksOverParas(op: BlocksOp, prior: ParasOp): BlocksOp {
   const { gone, into, moved } = toldBy(op)
   const made = prior.before.some((pid) => gone.has(pid) && !into.has(pid)) ? prior.next.flatMap((p) => (p.pid !== undefined && !gone.has(p.pid) ? [p.pid] : [])) : []
   let out = made.length ? { ...op, gone: [...gone, ...made] } : op
+  const broken = blocksOverBreak(out, prior)
+  if (broken) return broken
   for (const pid of new Set(moved.map(([from]) => from))) {
     const typed = textIn(prior, pid)
     if (typed) out = blocksOverText(out, typed)
