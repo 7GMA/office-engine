@@ -17,7 +17,7 @@ import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } 
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
-import { blocksOverParas, blocksOverText, breakOverBlocks, goesInto, movedIn, parasInBlocks, partsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
+import { blocksOverParas, blocksOverText, goesInto, movedIn, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
 import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
@@ -775,8 +775,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (op.t === 'paras' && prior.t === 'text') return parasOverText(op, prior, seen)
     if (op.t === 'paras' && prior.t === 'paras') return parasOverParas(op, prior, seen)
     if (op.t === 'paras' && prior.t === 'blocks') {
-      const broken = breakOverBlocks(op, prior)
-      if (broken) return parasOp(broken, op)
+      const moved = startsOverBlocks(op, prior)
+      if (moved !== undefined) return moved && parasOp(moved, op)
       // (a paragraph it only kept in place is as it was, those in the cells of a table it changed too)
       const kept = new Set([...prior.before.flatMap((k) => ('p' in k ? [k.p] : [])), ...(toldBy(prior).cells ? pidsOf(prior.next.filter((b) => b.t === 'tbl' && prior.before.some((k) => matches(b, k)))) : [])])
       for (const pid of toldBy(prior).set) kept.delete(pid)

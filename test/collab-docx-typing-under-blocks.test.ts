@@ -205,6 +205,12 @@ describe('collab docx: typing under a change of blocks', () => {
     const body = para('One') + '<w:p><w:r><w:t>Mi</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>dd</w:t></w:r></w:p>' + table([['a']]) + para('Two') + para('End')
     for (const first of ['Ann', 'Bob'] as const)
       for (const part of [1, 2]) await race(body, first, remove(at(0, 1, 4, 1)), keys(part, 1, 'XYZ'), (_a, _b, check) => check('OXYZwo End'))
+    // (#489: Enter in it, and more)
+    for (const first of ['Ann', 'Bob'] as const)
+      for (const part of [1, 2]) {
+        await race(body, first, remove(at(0, 1, 4, 1)), all(enter(part, 1), type(part + 1, 0, 'Z')), (_a, _b, check) => check('O Zwo End'))
+        await race(body, first, remove(at(0, 1, 4, 1)), all(enter(4, 2), enter(0, 1)), (_a, _b, check) => check('O w o End'))
+      }
   }, 30_000)
 
   test('Enter in a paragraph that goes, and typing after it', async () => {
@@ -216,6 +222,7 @@ describe('collab docx: typing under a change of blocks', () => {
 
   // (#489)
   const lines = (p: number, o: number, ...ls: string[]): Act => (c) => opInsertRuns(c.ed, at(p, o), ls.map((t) => [{ t: 'text', text: t, s: {} }] as RRun[]))
+  const back = (pa: number): Act => (c) => opBackspace(c.ed, at(pa, 0))
   const ENTER: [string, Act, Act, string][] = [
     ['before it in the first', remove(at(0, 2, 2, 1)), enter(0, 1), 'O nwo End'],
     ['in what goes of the first', remove(at(0, 1, 2, 1)), enter(0, 2), 'O wo End'],
@@ -226,6 +233,9 @@ describe('collab docx: typing under a change of blocks', () => {
     ['and all it was in goes', remove(at(0, 0, 2, 3)), all(enter(0, 1), type(1, 0, 'X')), ' X End'],
     ['instead: lines pasted in what goes', remove(at(0, 1, 2, 1)), lines(0, 2, 'X', 'Y', 'Z'), 'OX Y Zwo End'],
     ['instead: lines pasted after it', remove(at(0, 1, 2, 1)), lines(2, 2, 'X', 'Y'), 'OwX Yo End'],
+    ['taken back, at the end of the first', remove(at(0, 1, 2, 1)), all(enter(0, 3), back(1)), 'Owo End'],
+    ['taken back, in the last', remove(at(0, 1, 2, 1)), all(enter(2, 2), back(3)), 'Owo End'],
+    ['twice, the first taken back', remove(at(0, 1, 2, 1)), all(enter(2, 2), enter(3, 1), back(3)), 'Owo  End'],
     ['and a table pasted there, not deleted', paste(2, 1), enter(2, 2), 'One [a|b;c|d] T [t] w o End'],
   ]
   for (const [name, ann, bob, want] of ENTER)
