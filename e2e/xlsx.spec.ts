@@ -1265,7 +1265,7 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
       for (const r of both) expect(Math.abs(after[r] - before[r] - 300)).toBeLessThan(2)
     }
     // Ctrl+End: the last cell is in view once its neighbours are read and fitted
-    await v.clickCell('B1').catch(() => {})
+    await v.page.mouse.click(b.x + 200, b.y + 200)
     await v.page.keyboard.press('ControlOrMeta+End')
     await settle()
     await settle()
