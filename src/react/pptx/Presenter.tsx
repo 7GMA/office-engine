@@ -199,8 +199,16 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   useEffect(() => {
     const el = ref.current!
     const on = (e: WheelEvent) => onWheel.current?.(e)
+    // A finger that moves is the show's swipe and nothing of the browser's. Left to it, a swipe also starts a fling,
+    // though nothing scrolls, and Chromium takes the next tap for the one that stops the fling: for a second or so after
+    // a swipe a tap on the slide or on a button of the show gives no click.
+    const moved = (e: TouchEvent) => e.preventDefault()
     el.addEventListener('wheel', on, { passive: false })
-    return () => el.removeEventListener('wheel', on)
+    el.addEventListener('touchmove', moved, { passive: false })
+    return () => {
+      el.removeEventListener('wheel', on)
+      el.removeEventListener('touchmove', moved)
+    }
   }, [])
 
   const control = (label: string, run: () => void, icon: React.ReactNode) => (
