@@ -2,6 +2,7 @@
  * Regressions from the QA pass of 18/11/2026 on v0.14.0 (ids as in its report: C1…C21 critical, P1-/P2-/N1- per tester).
  */
 import { describe, expect, test } from 'bun:test'
+import { findAll } from '../src/core/find'
 import { at, book, openBook, rows } from './xlsx-builder'
 
 const cellsOf = (xml: string, r: number) => [...(new RegExp(`<row r="${r}"[^>]*>(.*?)</row>`).exec(xml)?.[1] ?? '').matchAll(/<c r="([A-Z]+\d+)"/g)].map((m) => m[1])
@@ -989,6 +990,26 @@ describe('xlsx: sheets, replace (P2-011 links, P2-018, P2-019, P2-023 / N1-017)'
     // a letter whose accent composes is another letter
     await o.engine.call('xlsx.replace', [0, 'e', '!'])
     expect(await Promise.all(cells.map((_, r) => o.shown(0, r, 0)))).toEqual(['X\u0e34\u0e19', 'X\u0940', 'X\u0302 X\u0e34', 'X\u0307\u0323', 'X'])
+  })
+
+  test('Find and Replace take the two small sigmas for one letter, as the capital is', async () => {
+    const cells = ['ΟΔΟΣ', 'οδος', 'Οδός Αθηνάς', 'Οδός Αθηνάς'.normalize('NFD'), 'ΣΟΦΟΣ']
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(cells.map((c) => [c])) }] }))
+    const found = async (q: string, opts: object = {}) => ((await o.engine.call('xlsx.find', [0, q, opts])) as any[]).map((m) => m.r)
+    expect(await found('οδος')).toEqual([0, 1])
+    expect(await found('ΟΔΟΣ', { whole: true })).toEqual([0, 1])
+    expect(await found('ΟΔΌΣ')).toEqual([2, 3])
+    expect(await found('ς', { matchCase: true })).toEqual([1, 2, 3])
+    for (const q of ['οδος', 'ΟΔΌΣ', 'σοφοσ']) await o.engine.call('xlsx.replace', [0, q, 'X'])
+    expect(await Promise.all(cells.map((_, r) => o.shown(0, r, 0)))).toEqual(['X', 'X', 'X Αθηνάς', 'X Αθηνάς'.normalize('NFD'), 'X'])
+  })
+
+  test('a letter under hundreds of marks is found without cutting it mark by mark', () => {
+    const text = 'a' + '\u0323\u0301'.repeat(400) + ' b'
+    const t = performance.now()
+    for (let i = 0; i < 20; i++) expect(findAll(text, 'b')).toEqual([[802, 803]])
+    expect(performance.now() - t).toBeLessThan(1000)
+    expect(findAll(text, 'A' + '\u0323\u0301'.repeat(400))).toEqual([[0, 801]])
   })
 
   test('the last sheet that shows is not deleted; a deleted sheet takes the calculation chain with it', async () => {

@@ -3,19 +3,23 @@
  * decomposed (macOS file names, web text). Positions are those of the original text.
  */
 
-/** what is compared of a text, without the positions of `findAll` */
+/** what is compared of a text, without the positions of `findAll`; one sigma: lower case writes the last one of a word as ς, by what is around it */
 export const comparable = (text: string, matchCase = false) => {
   const t = text.normalize('NFC')
-  return matchCase ? t : t.toLowerCase()
+  return matchCase ? t : t.toLowerCase().replaceAll('ς', 'σ')
 }
 
 /** a base character with the combining marks (and Hangul vowel / final jamo) that follow it: the unit canonical composition works on */
 const CLUSTER = /[^\p{M}\u1160-\u11ff\ud7b0-\ud7ff][\p{M}\u1160-\u11ff\ud7b0-\ud7ff]*|[\p{M}\u1160-\u11ff\ud7b0-\ud7ff]+/gu
 
+/** a cluster longer than this is not cut: no writing stacks so many marks (Unicode's Stream-Safe Text stops at 30), and each cut normalizes the rest */
+const MAX_CUT = 32
+
 /** a cluster cut wherever composing does not reach across: "e" + U+0301 stays whole, a vowel sign that never composes is a piece of its own */
 function pieces(cluster: string): string[] {
   const chars = [...cluster]
   if (chars.length === 1 || cluster.normalize('NFC') === cluster) return chars
+  if (chars.length > MAX_CUT) return [cluster]
   const out: string[] = []
   let piece = ''
   let rest = cluster
