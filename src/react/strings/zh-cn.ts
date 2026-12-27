@@ -398,6 +398,11 @@ export const zhCn: Strings = {
     mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域左上角的值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
     /** the cell's input field */
     cell: '单元格',
+    cellRange: (a: string, b: string) => `${a} 至 ${b}`,
+    cellBlank: '空白',
+    cellFormula: '有公式',
+    cellComment: '有批注',
+    cellLink: '有链接',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} 行 × ${cols.toLocaleString(locale)} 列`,
     statusLoading: ' · 正在加载…',
     /** the selection's figures at the right of the sheet tabs; `selectionPartial`: only the first rows were counted */

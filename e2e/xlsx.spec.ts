@@ -40,6 +40,52 @@ async function topAt(v: Viewer, a: string, b: string) {
 }
 
 describe('xlsx editing', () => {
+  test('the focused field describes the selection as the arrow keys move it', async () => {
+    const blob = await book({ sheets: [{ name: 'Totals', rows: rows([['Item', 'Total'], ['Alpha', { f: '40+2', v: 42 }]]) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'totals.xlsx', editable: true })
+    const field = v.page.locator('.de-cell-sink:focus')
+    await v.formula('A2')
+    expect(await field.getAttribute('aria-label')).toBe('A2, Alpha')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B2"]').waitFor()
+    expect(await field.getAttribute('aria-label')).toBe('B2, 42, has formula')
+    const grid = v.page.getByRole('grid', { name: 'Totals' })
+    expect(await field.getAttribute('aria-controls')).toBe(await grid.getAttribute('id'))
+    const cell = v.page.getByRole('gridcell', { name: '42' })
+    // The first row and column hold the headers.
+    expect(await cell.getAttribute('aria-rowindex')).toBe('3')
+    expect(await cell.getAttribute('aria-colindex')).toBe('3')
+    expect(await cell.getAttribute('aria-selected')).toBe('true')
+    await v.page.keyboard.press('Shift+ArrowUp')
+    expect(await field.getAttribute('aria-label')).toBe('B1 to B2')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="C2"]').waitFor()
+    expect(await field.getAttribute('aria-label')).toBe('C2, blank')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a read-only sheet keeps frozen and scrolling cells in one accessible row', async () => {
+    const head = '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" topLeftCell="B1" state="frozen"/></sheetView></sheetViews>'
+    const blob = await book({ sheets: [{ name: 'Plan', head, rows: rows([['Alpha', 0]]) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'plan.xlsx', texts: 'de' })
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B1"]').waitFor()
+    expect(await v.page.locator('.de-grid:focus').getAttribute('aria-label')).toBe('Plan, B1, 0')
+    const grid = v.page.getByRole('grid', { name: 'Plan' })
+    expect(await grid.getAttribute('aria-readonly')).toBe('true')
+    expect(await grid.getByRole('columnheader', { name: 'A', exact: true }).count()).toBe(1)
+    const row = grid.getByRole('rowheader', { name: '1', exact: true }).locator('..')
+    const ids = await row.getAttribute('aria-owns')
+    expect(await v.page.evaluate((s) => s?.split(' ').map((id) => document.getElementById(id)?.textContent), ids)).toEqual(['Alpha', '0'])
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="C1"]').waitFor()
+    expect(await v.page.locator('.de-grid:focus').getAttribute('aria-label')).toBe('Plan, C1, leer')
+    expect(v.errors).toEqual([])
+  })
+
   test('values, formulas and recalculation', async () => {
     const v = await open()
     await v.typeCell('J10', '5')

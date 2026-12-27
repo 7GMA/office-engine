@@ -402,6 +402,12 @@ export const en = {
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     /** the cell's input field */
     cell: 'Cell',
+    /** The selection read by a screen reader as the keyboard moves around the sheet. */
+    cellRange: (a: string, b: string) => `${a} to ${b}`,
+    cellBlank: 'blank',
+    cellFormula: 'has formula',
+    cellComment: 'has comment',
+    cellLink: 'has link',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} ${rows === 1 ? 'row' : 'rows'} × ${cols.toLocaleString(locale)} ${cols === 1 ? 'col' : 'cols'}`,
     statusLoading: ' · loading…',
     /** the selection's figures at the right of the sheet tabs; `selectionPartial`: only the first rows were counted */
