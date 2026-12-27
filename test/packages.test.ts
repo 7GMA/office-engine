@@ -136,9 +136,8 @@ describe('@p10node/markdown', () => {
     }
     const at = '<http://a/onerror=alert(1)//>'
     expect(await attrs(`![${at}](x)`)).toEqual(['p: ', 'img: src=x | alt=http://a/onerror=alert(1)//'])
-    expect(await attrs(`[a](x "${at}")`)).toEqual(['p: ', 'a: href=x | title=http://a/onerror=alert(1)//'])
-    expect(await attrs(`![a](x "${at}")`)).toEqual(['p: ', 'img: src=x | alt=a | title=http://a/onerror=alert(1)//'])
-    // (the title of a definition is taken as it is written)
+    expect(await attrs(`[a](x "${at}")`)).toEqual(['p: ', 'a: href=x | title=&lt;http://a/onerror=alert(1)//&gt;'])
+    expect(await attrs(`![a](x "${at}")`)).toEqual(['p: ', 'img: src=x | alt=a | title=&lt;http://a/onerror=alert(1)//&gt;'])
     expect(await attrs(`[a][r] ![b][r]\n\n[r]: x "${at}"`)).toEqual(['p: ', 'a: href=x | title=&lt;http://a/onerror=alert(1)//&gt;', 'img: src=x | alt=b | title=&lt;http://a/onerror=alert(1)//&gt;'])
     expect(await attrs('![`" onerror=alert(1) x="` $a"$](x)')).toEqual(['p: ', 'img: src=x | alt=&quot; onerror=alert(1) x=&quot; $a&quot;$'])
     // a held part named in the text itself is no held part
@@ -188,18 +187,18 @@ describe('@p10node/markdown', () => {
   })
 
   test('code spans, links and emphasis read in one pass are what they were', () => {
-    // a run of backticks that no other closes is tried without its first one
+    // a run of backticks closes at the next run of as many, else it is text
     expect(md('``a` and `b` and ``c`d`` and ``` e ``` and `f')).toBe('<p><code>a` and `b` and </code>c<code>d`` and ``` e ``` and </code>f</p>')
     expect(md('[a [b] c](u "t") [d](<u v> \'t\') [e](u(v)w) ![alt](src (t)) [f]( u ) [g](u')).toBe(
-      '<p><a href="u" title="t">a [b] c</a> <a href="u v" title="t">d</a> <a href="u(v)w">e</a> <img src="src" alt="alt" title="t"> <a href="u">f</a> [g](u</p>',
+      '<p><a href="u" title="t">a [b] c</a> <a href="u%20v" title="t">d</a> <a href="u(v)w">e</a> <img src="src" alt="alt" title="t"> <a href="u">f</a> [g](u</p>',
     )
-    expect(md('[a](<u>x) [b](u "t" x) [c](u\n"t") [[d]](u) [e [f](u)')).toBe('<p><a href="u&gt;x">a</a> [b](u &quot;t&quot; x) <a href="u" title="t">c</a> <a href="u">[d]</a> [e <a href="u">f</a></p>')
+    expect(md('[a](<u>x) [b](u "t" x) [c](u\n"t") [[d]](u) [e [f](u)')).toBe('<p>[a](&lt;u&gt;x) [b](u &quot;t&quot; x) <a href="u" title="t">c</a> <a href="u">[d]</a> [e <a href="u">f</a></p>')
     expect(md('***a*** **b** __c__ *d* _e_ ~~f~~ a_b_c a__b__c 2*3*4 **x *y* z** _𝐀_ 𝐀_b_')).toBe(
-      '<p><strong><em>a</em></strong> <strong>b</strong> <strong>c</strong> <em>d</em> <em>e</em> <del>f</del> a_b_c a__b__c 2<em>3</em>4 <strong>x <em>y</em> z</strong> <em>𝐀</em> 𝐀_b_</p>',
+      '<p><em><strong>a</strong></em> <strong>b</strong> <strong>c</strong> <em>d</em> <em>e</em> <del>f</del> a_b_c a__b__c 2<em>3</em>4 <strong>x <em>y</em> z</strong> <em>𝐀</em> 𝐀_b_</p>',
     )
-    expect(md('a  \nb   \nc \nd')).toBe('<p>a<br>\nb<br>\nc \nd</p>')
-    expect(md('# a  ##  \n# b#\n#  ##\n####### x\n#\n### c ###')).toBe('<h1 id="a">a</h1>\n<h1 id="b">b#</h1>\n<h1 id="section">##</h1>\n<p>####### x</p>\n<h1 id="section-1"></h1>\n<h3 id="c">c</h3>')
-    expect(md('``` js  extra\nx\n```\n\n```a`b\ny')).toBe('<pre><code class="language-js">x\n</code></pre>\n<p>``<code>a</code>b\ny</p>')
+    expect(md('a  \nb   \nc \nd')).toBe('<p>a<br>\nb<br>\nc\nd</p>')
+    expect(md('# a  ##  \n# b#\n#  ##\n####### x\n#\n### c ###')).toBe('<h1 id="a">a</h1>\n<h1 id="b">b#</h1>\n<h1 id="section"></h1>\n<p>####### x</p>\n<h1 id="section-1"></h1>\n<h3 id="c">c</h3>')
+    expect(md('``` js  extra\nx\n```\n\n```a`b\ny')).toBe('<pre><code class="language-js">x\n</code></pre>\n<p>```a`b\ny</p>')
     expect(md('a|b\n-|-\n1|2\n\nd|e\n- | - x')).toBe('<table>\n<thead>\n<tr><th>a</th><th>b</th></tr>\n</thead>\n<tbody>\n<tr><td>1</td><td>2</td></tr>\n</tbody>\n</table>\n<p>d|e</p>\n<ul>\n<li>| - x</li>\n</ul>')
   })
 
