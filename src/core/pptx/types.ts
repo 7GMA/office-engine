@@ -105,6 +105,10 @@ export interface TPara {
   spcBef: number
   spcAft: number
   bullet?: { text: string; color?: string; font?: string; sz: number }
+  /** of a paragraph with no text: the bullet it gets once it has some (editor state) */
+  emptyBullet?: { text: string; color?: string; font?: string; sz: number }
+  /** an auto-numbered paragraph: the scheme of its number and where the list starts (editor state) */
+  auto?: { type: string; startAt: number }
   /** outline level and bullet kind (editor state) */
   lvl?: number
   buKind?: 'none' | 'bullet' | 'number'
@@ -126,6 +130,8 @@ export interface TextBody {
   cols?: { n: number; spc: number }
   /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
   autofit?: 'norm' | 'shape'
+  /** what the file shrinks the text by to fit: the runs' sizes here are already multiplied by it (editor state) */
+  fontScale?: number
 }
 
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */

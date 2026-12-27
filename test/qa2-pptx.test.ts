@@ -545,3 +545,21 @@ describe('"Number slides from" (firstSlideNum)', () => {
     expect(await text('ppt/presentation.xml')).toContain('firstSlideNum="5"')
   })
 })
+
+// (what the editor goes by while a text is typed: the slide itself shows no bullet on a paragraph with no text)
+describe('the list marker of a paragraph with no text (#222, #223)', () => {
+  test('it is told what it gets once it has some, and is not counted', async () => {
+    const z = unzipSync(bytes('sample.pptx'))
+    const p = (bu: string, t: string) => `<a:p><a:pPr>${bu}</a:pPr>${t ? `<a:r><a:t>${t}</a:t></a:r>` : ''}</a:p>`
+    const num = '<a:buAutoNum type="alphaLcParenR" startAt="3"/>'
+    const body = p(num, 'one') + p(num, '') + p(num, 'two') + p('<a:buChar char="-"/>', '') + p('<a:buNone/>', '')
+    const shape = `<p:sp><p:nvSpPr><p:cNvPr id="900" name="L"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3000000" cy="3000000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${body}</p:txBody></p:sp>`
+    z['ppt/slides/slide1.xml'] = strToU8(strFromU8(z['ppt/slides/slide1.xml']).replace('</p:spTree>', shape + '</p:spTree>'))
+    const { slide } = await open(zipSync(z))
+    const el = (await slide(0)).els.find((e) => e.t === 'shape' && e.sid === 900)
+    const paras = el?.t === 'shape' ? el.text!.paras : []
+    expect(paras.map((x) => x.bullet?.text)).toEqual(['c)', undefined, 'd)', undefined, undefined])
+    expect(paras.map((x) => x.emptyBullet?.text)).toEqual([undefined, 'd)', undefined, '-', undefined])
+    expect(paras[0].auto).toEqual({ type: 'alphaLcParenR', startAt: 3 })
+  })
+})
