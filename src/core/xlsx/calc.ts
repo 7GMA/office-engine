@@ -376,6 +376,24 @@ export class Calc {
     }
   }
 
+  /**
+   * The record of the cells a formula fills (`SheetData.arrays`) belongs to one of two things, and `dynamic` says
+   * which: the spill of a dynamic array formula, whose cells hold its result, or an array formula entered over them,
+   * whose cells are its own. Before a change writes such a formula anew, or puts an array where it is, the owner lets
+   * the record go: a spill empties what it filled, so that what the change writes over those cells afterwards stays.
+   */
+  release(sheet: number, key: number) {
+    const d = this.wb.sheetsData.get(sheet)
+    if (!d) return
+    if (d.dynamic.delete(key)) return this.unspill(sheet, d, key, undefined)
+    const rg = d.arrays.get(key)
+    if (!rg) return
+    if ((rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) <= MAX_FILL) {
+      for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) this.filledBy.delete(idOf(sheet, r * MAX_COL + c))
+    }
+    d.arrays.delete(key)
+  }
+
   /** empties the cells a dynamic array formula filled (not those of `keep`, not those holding a formula); they are noted in `spilt` */
   private unspill(sheet: number, d: SheetData, key: number, keep: Set<Id> | undefined) {
     const rg = d.arrays.get(key)

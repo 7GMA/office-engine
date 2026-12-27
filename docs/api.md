@@ -661,6 +661,14 @@ highlight('ts', 'const a = 1') // [['k', 'const'], ['', ' a = '], ['n', '1']]: c
 languageOf('c++')              // 'cpp' (undefined: a language it does not color)
 ```
 
+**Refused edits.** `xlsx.set`, `xlsx.replace` and `xlsx.sheetOp` reject with an `Error` whose `message` says why, and change nothing, when a protected sheet forbids the edit, and when the edit would cut through a structure of the sheet that is one thing over several cells:
+
+- an array formula entered over a range: its cells are written or cleared all together or not at all (typed or pasted over whole, it is gone and its cells are ordinary ones), never sorted or merged, and rows or columns are inserted and deleted around it, or delete all of it;
+- a table: its cells are not merged;
+- a PivotTable can be read and not edited or removed: its cells are not written, cleared, merged or sorted, and rows or columns are not inserted through it or deleted from it, also when the edit covers all of it (rows and columns inserted or deleted before it move it; deleting its sheet works).
+
+Where one of the cells of an edit is refused, the whole call is. `xlsx.replace` is many small edits: it passes over the results of array formulas entered over a range and the cells of PivotTables, as it passes over formulas, and replaces elsewhere (not over the cells a dynamic formula spills into: a replace there writes into the spill and blocks it). `xlsx.vet(sheet, ops)` rejects as `xlsx.sheetOp` would for the first of `ops` it would refuse, and changes nothing: for an edit made of several operations. Each of them is checked against the sheet as it is, not as it would be after the ones before it in the list: a list whose later operations only apply once an earlier one has moved things can be refused (`sheetOp` checks each again when it is applied). Formats, column widths and row heights are not refused for this.
+
 ### Reading font files
 
 The same entry reads font files without a browser: glyph widths, kerning, ligatures and line metrics come from the file's own tables, so a text is as wide in every browser, in a worker and on a server. Nothing is drawn and no DOM is used. This is what a layout with the same line breaks everywhere, and PDF output, are built on; the viewer itself still leaves text layout to the browser.

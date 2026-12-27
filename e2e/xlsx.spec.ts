@@ -534,6 +534,120 @@ describe('xlsx editing', () => {
   })
 })
 
+describe('xlsx arrays over several cells', () => {
+  const opened = async (sheet: { rows: string; tail?: string }, params: Record<string, string> = {}, parts?: Record<string, string>) => {
+    const blob = await book({ sheets: [{ name: 'S', ...sheet }], parts })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'array.xlsx', editable: true, ...params })
+    await v.page.locator('.de-ebar').waitFor()
+    return v
+  }
+
+  test('rows deleted under a filter: where one run of them cuts an array, none goes', async () => {
+    // (row 5 is filtered out; the array of C4:C5 reaches into it, so the run of rows 2 to 4 cuts it, and row 6 alone would not)
+    const rows = [1, 2, 3, 4, 5, 6].map((r) => `<row r="${r}"${r === 5 ? ' hidden="1"' : ''}><c r="A${r}" t="inlineStr"><is><t>row${r}</t></is></c>${r === 4 ? '<c r="C4"><f t="array" ref="C4:C5">1</f><v>1</v></c>' : r === 5 ? '<c r="C5"><v>1</v></c>' : ''}<c r="E${r}" t="inlineStr"><is><t>${r === 1 ? 'h' : r === 5 ? 'y' : 'x'}</t></is></c></row>`).join('')
+    const v = await opened({ rows, tail: '<autoFilter ref="E1:E6"><filterColumn colId="0"><filters><filter val="x"/></filters></filterColumn></autoFilter>' })
+    await v.waitShown('A6', 'row6')
+    await v.selectRange('A2', 'A6')
+    await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    for (const r of [2, 3, 4, 6]) await v.waitShown(`A${r}`, `row${r}`)
+  })
+
+  test('a date stamped on a cell of a pivot table is refused, and gives the cell no date format', async () => {
+    const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    const rel = (type: string, target: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`
+    const v = await opened(
+      { rows: rows([['Row', 'Sum'], ['x', 10]]) },
+      {},
+      {
+        'xl/worksheets/_rels/sheet1.xml.rels': rel('pivotTable', '../pivotTables/pivotTable1.xml'),
+        'xl/pivotTables/pivotTable1.xml': `<pivotTableDefinition xmlns="${NS}" name="P" cacheId="1"><location ref="A1:B2" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>`,
+        'xl/pivotTables/_rels/pivotTable1.xml.rels': rel('pivotCacheDefinition', '../pivotCache/pivotCacheDefinition1.xml'),
+        'xl/pivotCache/pivotCacheDefinition1.xml': `<pivotCacheDefinition xmlns="${NS}"><cacheSource type="worksheet"><worksheetSource ref="D1:E2" sheet="S"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>`,
+      },
+    )
+    await v.waitShown('B2', '10')
+    await v.clickCell('B2')
+    await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.locator('.de-toast').filter({ hasText: 'PivotTable' }).waitFor()
+    // (what is typed after it is applied after whatever the stamp sent)
+    await v.typeCell('D4', 'after')
+    await v.waitShown('D4', 'after')
+    await v.waitShown('B2', '10')
+  })
+
+  test('cells that cannot be cut are copied: pasted right away, and the next copy pastes as ever', async () => {
+    const rows = '<row r="1"><c r="A1"><v>5</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">3+4</f><v>7</v></c></row><row r="4"><c r="C4"><v>7</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('C4')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    await v.clickCell('A6')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A6', '7')
+    await v.waitShown('C4', '7')
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await v.clickCell('A8')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A8', '5')
+  })
+
+  test('a single Replace goes on past a result of an array formula', async () => {
+    const rows = '<row r="1"><c r="A1"><v>7</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">3+4</f><v>7</v></c></row><row r="4"><c r="C4"><v>7</v></c></row><row r="5"><c r="E5"><v>7</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('A2')
+    await v.page.keyboard.press('ControlOrMeta+f')
+    await v.page.locator('.de-find input[aria-label="Find"]').fill('7')
+    const says = (text: string) => v.page.waitForFunction((t) => document.querySelector('.de-find-count')?.textContent === t, text)
+    await says('1 / 4')
+    await v.btn('Replace').click()
+    await v.page.locator('.de-find input[aria-label="Replace with"]').fill('8')
+    const replace = v.page.locator('.de-find button.de-btn', { hasText: /^Replace$/ })
+    await replace.click() // A1 is written: three are left, the first of them the array's formula
+    await says('1 / 3')
+    await replace.click()
+    await says('2 / 3')
+    await replace.click()
+    await says('3 / 3')
+    await replace.click()
+    await v.waitShown('E5', '8')
+    await v.waitShown('C4', '7')
+    await says('2 / 2')
+  })
+
+  test('a cut that is pasted where it cannot go is still a cut: pasted elsewhere, the references follow', async () => {
+    const rows = '<row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>A1*2</f><v>10</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">1</f><v>1</v></c></row><row r="4"><c r="C4"><v>1</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.waitShown('A1', '')
+    await v.clickCell('C4')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    await v.clickCell('A6')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A6', '5')
+    expect(await v.formula('B1')).toBe('=A6*2')
+  })
+
+  test('an edit of a part is refused with the reason, in the reader\'s language; a refused merge says nothing was dropped', async () => {
+    const array = '<row r="1"><c r="C1"><f t="array" ref="C1:C3">A1:A3*2</f><v>2</v></c></row><row r="2"><c r="C2"><v>4</v></c></row><row r="3"><c r="C3"><v>6</v></c></row>'
+    const blob = await book({ sheets: [{ name: 'S', rows: array }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'array.xlsx', editable: true, texts: 'de' })
+    await v.page.locator('.de-ebar').waitFor()
+    const toast = v.page.locator('.de-toast')
+    await v.typeCell('C2', '99')
+    await toast.filter({ hasText: 'Teil einer Matrixformel' }).waitFor()
+    await v.waitShown('C2', '4')
+    await v.selectRange('C2', 'D2')
+    await v.pick('Zellen verbinden', 'Alle verbinden')
+    await toast.filter({ hasText: 'können nicht verbunden werden' }).waitFor()
+  })
+})
+
 describe('xlsx select all', () => {
   test('selects the whole sheet', async () => {
     const v = await open()

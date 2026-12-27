@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
-import { TABLE_FILTER } from '../../core/xlsx/types'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_MERGE } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -1904,12 +1904,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setDetailTick((t) => t + 1)
       return true
     } catch (e) {
-      console.error('[office-engine]', e)
-      const said = (e as Error).message
-      // (the file's own message is said as it is)
-      setToast(said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
+      sayRefused(e)
       return false
     }
+  }
+
+  /** why an edit was not made, said in the view's language */
+  const sayRefused = (e: unknown) => {
+    console.error('[office-engine]', e)
+    const said = (e as Error).message
+    // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`)
+    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole }
+    // (the file's own message is said as it is)
+    setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
   }
 
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
@@ -2446,8 +2453,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmtAt = (range: Range, patch: FmtPatch, focus = true) => {
     const done = run(client.call('xlsx.format', place(), range, patch))
     // Wrap text shows all of the text: the rows grow; a number format shows its numbers: the columns widen
-    if (patch.wrap) void done.then(() => fitRows(range, false))
-    if (patch.numFmt !== undefined) void done.then(() => widen(range))
+    if (patch.wrap) void done.then((ok) => (ok ? fitRows(range, false) : undefined))
+    if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range) : undefined))
     if (focus) focusGrid()
     return done
   }
@@ -2545,8 +2552,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       .call('xlsx.copy', sheet, range)
       .then(async (data) => {
         if (local === null) await navigator.clipboard.writeText(data.text)
-        store.clip = { text: local ?? data.text, data, cut }
-        if (cut) await sheetOp({ op: 'clear', range, hidden: true })
+        const clip = (store.clip = { text: local ?? data.text, data, cut })
+        // (cells that cannot be cleared are not cut: what is pasted is a copy)
+        if (cut && !(await sheetOp({ op: 'clear', range, hidden: true }))) clip.cut = false
       })
       .catch((err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message))
   }
@@ -2710,7 +2718,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const serial = time ? (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400 : Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569 - (meta.date1904 ? 1462 : 0)
     const at = { r0: act.r, c0: act.c, r1: act.r, c1: act.c }
     lastRun.current = (async () => {
-      await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }]))
+      // (a date that is refused gives the cell no date format: what it holds would read as a day)
+      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }])))) return
       await run(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }))
       await widen(at)
     })()
@@ -2970,7 +2979,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const l = listAt
     if (!l?.data || i < 0 || i >= l.data.inputs.length) return
     closeList()
-    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }])).then(() => widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }))
+    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }])).then((done) => (done ? widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }) : undefined))
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
   const openRules = async () => {
@@ -2994,7 +3003,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         }
       }
     }
-    await sheetOp({ op: 'merge', range, mode })
+    // (a merge that is refused has dropped nothing: its reason stays said)
+    if (!(await sheetOp({ op: 'merge', range, mode }))) return
     if (dropped) setToast(str.xlsx.mergeDropped(dropped, shortcut('mod+z')))
   }
   const freeze = (kind: 'none' | 'row' | 'col' | 'sel') =>
@@ -3089,7 +3099,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // (each is a step of Undo, which keeps 200)
     if (runs.length > 100) return setToast(str.xlsx.filterDelete)
-    for (const [a, b] of runs.reverse()) await sheetOp({ op: 'deleteRows', at: a, n: b - a + 1 })
+    const ops = runs.reverse().map(([a, b]): SheetOp => ({ op: 'deleteRows', at: a, n: b - a + 1 }))
+    // (one deletion to the reader: where one of its runs is refused, no row goes)
+    try {
+      await client.call('xlsx.vet', place(), ops)
+    } catch (e) {
+      return sayRefused(e)
+    }
+    for (const op of ops) if (!(await sheetOp(op))) return
   }
   const rowsOp = (k: string) => {
     if (k === 'delRow' && s.filter) return void deleteShown(s.filter.range)
@@ -3142,9 +3159,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       const dest = { r0: at.r, c0: at.c, r1: at.r + cells.length - 1, c1: at.c + w * tiles.c - 1 }
       if (cells.length * w * tiles.c > 1 && mergedHit(dest, (r, c) => !!cells[r - dest.r0]?.[c - dest.c0] && cells[r - dest.r0][c - dest.c0]![1] !== '')) return setToast(MERGED_PASTE)
-      void sheetOp({ op: 'paste', range: dest, cells, from: { sheet: clip.data.sheet, r0: range.r0, c0: range.c0 }, ...(clip.cut ? { moved: true } : {}) })
-      // moved once: pasted again, they are copied
-      if (clip.cut) store.clip = { ...clip, cut: false }
+      const pasted = sheetOp({ op: 'paste', range: dest, cells, from: { sheet: clip.data.sheet, r0: range.r0, c0: range.c0 }, ...(clip.cut ? { moved: true } : {}) })
+      // moved once: pasted again, they are copied. A paste that is refused has moved nothing: they are still cut.
+      if (clip.cut) {
+        const moved = (store.clip = { ...clip, cut: false })
+        void pasted.then((done) => {
+          if (!done && store.clip === moved) store.clip = clip
+        })
+      }
       return
     }
     const rows = parseTsv(raw)
@@ -3741,7 +3763,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onReplace={(text, all) => {
             const m = matches[Math.min(find.idx, matches.length - 1)]
             if (!m) return
-            void run(client.call('xlsx.replace', place(), find.q, text, findOpts, all ? undefined : { r: m.r, c: m.c }))
+            void run(client.call('xlsx.replace', place(), find.q, text, findOpts, all ? undefined : { r: m.r, c: m.c })).then((done) => {
+              // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
+              if (done && !all && !lastEdit.current) gotoMatch((matches.indexOf(m) + 1) % matches.length)
+            })
           }}
           options={
             <>

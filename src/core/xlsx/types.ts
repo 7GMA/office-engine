@@ -411,3 +411,11 @@ export interface FindMatch {
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
 export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'
+
+/** why an edit that would cut through a structure of the sheet is refused (see `whole.ts`; the view says each in its language) */
+export const ARRAY_PART = 'This would change part of an array formula, which is one formula for all of its cells. Change, clear or delete all of them together, and insert rows or columns outside it.'
+export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
+export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
+export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
+export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
