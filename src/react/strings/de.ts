@@ -388,6 +388,11 @@ export const de: Strings = {
     mergedPaste: 'Hier kann nicht eingefügt werden: verbundene Zellen würden gefüllt. Verbindung aufheben oder in eine einzelne Zelle einfügen.',
     mergeDropped: (n: number, undo: string) => `Beim Verbinden bleibt nur der Wert oben links: ${n === 1 ? 'ein anderer Wert wurde' : `${n} andere Werte wurden`} entfernt. Rückgängig (${undo}) stellt ${n === 1 ? 'ihn' : 'sie'} wieder her.`,
     cell: 'Zelle',
+    cellRange: (a: string, b: string) => `${a} bis ${b}`,
+    cellBlank: 'leer',
+    cellFormula: 'enthält eine Formel',
+    cellComment: 'enthält einen Kommentar',
+    cellLink: 'enthält einen Link',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} ${rows === 1 ? 'Zeile' : 'Zeilen'} × ${cols.toLocaleString(locale)} ${cols === 1 ? 'Spalte' : 'Spalten'}`,
     statusLoading: ' · wird geladen…',
     /** the selection's figures at the right of the sheet tabs; `selectionPartial`: only the first rows were counted */

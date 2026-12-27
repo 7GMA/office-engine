@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { TABLE_FILTER } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
@@ -1063,7 +1063,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const actM = s.merges.find((m) => sel.ar >= m.r0 && sel.ar <= m.r1 && sel.ac >= m.c0 && sel.ac <= m.c1)
   const act = actM ? { r: actM.r0, c: actM.c0 } : { r: sel.ar, c: sel.ac }
   const [detailState, setDetail] = useState<{ r: number; c: number; d?: CellDetail } | null>(null)
-  const detail = detailState && detailState.r === act.r && detailState.c === act.c ? detailState.d : undefined
+  const detailReady = detailState?.r === act.r && detailState.c === act.c
+  const detail = detailReady ? detailState.d : undefined
   const [detailTick, setDetailTick] = useState(0)
   /**
    * the card of the selected cell's links is put away: until a cell is selected (the one selected when the sheet
@@ -1439,6 +1440,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   // ---------------------------------------------------------------- rendering helpers
 
+  // Frozen panes split a row between regions. Keep the painted cells where they are and let
+  // the row next to its header own them in column order. The headers take index 1 on each axis.
+  const gridId = useId()
+  const rowCells = new Map<number, number[]>()
+  const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
+
   function region(key: string, rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, left: number, top: number, w: number, h: number) {
     if (w <= 0 || h <= 0 || rr1 < rr0 || cc1 < cc0) return null
     const out: ReactNode[] = []
@@ -1454,7 +1461,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       for (let r = Math.max(m.r0, rr0); r <= Math.min(m.r1, rr1); r++)
         for (let c = Math.max(m.c0, cc0); c <= Math.min(m.c1, cc1); c++) covered.add(r * 16384 + c)
     }
-    const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, filled?: Set<number>, merged = false) => {
+    const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, filled?: Set<number>, merged?: Merge) => {
       const [c, raw, si, kind, color, runs] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
@@ -1502,8 +1509,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // the web and mail addresses of a text: links, as the card under the cell says when it is selected
       // (found in the text as it is, where a line break ends an address, and placed in the text as shown)
       const links = kind === 0 && !runs && text ? findLinks(raw).map((l) => (whiteSpace ? l : { ...l, start: oneLineAt(raw, l.start), end: oneLineAt(raw, l.end) })) : undefined
+      // Text spilling into the pane and a merge crossing a frozen edge can be painted twice.
+      const visible = r >= rr0 && c >= cc0
+      if (visible) {
+        const cells = rowCells.get(r)
+        if (cells) cells.push(c)
+        else rowCells.set(r, [c])
+      }
       return (
-        <div key={`${r}:${c}`} className={overflow ? 'de-cell de-ov' : 'de-cell'} style={style}>
+        <div
+          key={`${r}:${c}`}
+          className={overflow ? 'de-cell de-ov' : 'de-cell'}
+          style={style}
+          id={visible ? cellId(r, c) : undefined}
+          role="gridcell"
+          aria-hidden={!visible || undefined}
+          aria-rowindex={r + 2}
+          aria-colindex={c + 2}
+          aria-rowspan={merged && merged.r1 - r + 1}
+          aria-colspan={merged && merged.c1 - c + 1}
+          aria-selected={r >= rect.r0 && r <= rect.r1 && c >= rect.c0 && c <= rect.c1}
+        >
           {text && (
             <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : overflow ? { maxWidth: ov - 6, overflow: 'hidden', flex: 'none' } : shrink}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
@@ -1515,7 +1541,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const m of anchors) {
       const row = store.row(sheet, m.r0)
       const cell = row?.find((x) => x[0] === m.c0) ?? ([m.c0, '', 0, 0] as CellOut)
-      out.push(cellEl(m.r0, cell, colAxis.pos(m.c1 + 1) - colAxis.pos(m.c0), rowAxis.pos(m.r1 + 1) - rowAxis.pos(m.r0), undefined, true))
+      out.push(cellEl(m.r0, cell, colAxis.pos(m.c1 + 1) - colAxis.pos(m.c0), rowAxis.pos(m.r1 + 1) - rowAxis.pos(m.r0), undefined, m))
     }
     // the places without a cell in rows / columns that have a format of their own show it (a fill, borders)
     const block = (r: number) => s.blocks.get(Math.floor(r / BLOCK))
@@ -1735,14 +1761,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const cw = colAxis.size(c)
       if (!cw) continue
       out.push(
-        <div key={c} data-col={c} className={c >= rect.c0 && c <= rect.c1 ? 'de-head-c de-head-on' : 'de-head-c'} style={{ left: colAxis.pos(c) - ox, top: 0, width: cw, height: HH }}>
+        <div key={c} data-col={c} role="columnheader" aria-colindex={c + 2} className={c >= rect.c0 && c <= rect.c1 ? 'de-head-c de-head-on' : 'de-head-c'} style={{ left: colAxis.pos(c) - ox, top: 0, width: cw, height: HH }}>
           {colName(c)}
         </div>,
       )
       if (editable) out.push(<div key={'g' + c} data-grip-col={c} className="de-grip-c" style={{ left: colAxis.pos(c + 1) - ox - 3, height: HH }} />)
     }
     return (
-      <div key={key} className="de-region" style={{ left, top: 0, width: w, height: HH }}>
+      <div key={key} role="presentation" className="de-region" style={{ left, top: 0, width: w, height: HH }}>
         {out}
       </div>
     )
@@ -1754,15 +1780,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (let r = rr0; r <= rr1; r++) {
       const rh = rowAxis.size(r)
       if (!rh) continue
+      const owned = rowCells.get(r)?.sort((a, b) => a - b).map((c) => cellId(r, c)).join(' ')
       out.push(
-        <div key={r} data-row={r} className={r >= rect.r0 && r <= rect.r1 ? 'de-head-r de-head-on' : 'de-head-r'} style={{ left: 0, top: rowAxis.pos(r) - oy, width: HW, height: rh }}>
-          {r + 1}
+        <div key={r} role="row" aria-rowindex={r + 2} aria-owns={owned}>
+          <div data-row={r} role="rowheader" aria-colindex={1} className={r >= rect.r0 && r <= rect.r1 ? 'de-head-r de-head-on' : 'de-head-r'} style={{ left: 0, top: rowAxis.pos(r) - oy, width: HW, height: rh }}>
+            {r + 1}
+          </div>
         </div>,
       )
       if (editable) out.push(<div key={'g' + r} data-grip-row={r} className="de-grip-r" style={{ top: rowAxis.pos(r + 1) - oy - 3, width: HW }} />)
     }
     return (
-      <div key={key} className="de-region" style={{ left: 0, top, width: HW, height: h }}>
+      <div key={key} role="rowgroup" className="de-region" style={{ left: 0, top, width: HW, height: h }}>
         {out}
       </div>
     )
@@ -3167,11 +3196,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (cells.length > 100_000) setToast(str.xlsx.pasteLimit(100_000, cells.length, str.locale))
     if (cells.length) void run(client.call('xlsx.set', place(), cells.slice(0, 100_000)))
   }
+  const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
+  const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))
   const ctxItems = (): MenuItem[] => {
     const nr = rect.r1 - rect.r0 + 1
     const nc = rect.c1 - rect.c0 + 1
-    const rows = nr === 1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
-    const cols = nc === 1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))
+    const rows = rowLabel()
+    const cols = colLabel()
     const single = nr === 1 && nc === 1
     const thread = cmAt(sel.ar, sel.ac)
     const comment: MenuItem[] = thread
@@ -3537,10 +3568,28 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     )
   }
 
+  // Focus stays on the same field as the selection moves. Read the formatted result in
+  // the grid, not the formula in the bar. A cell still being read isn't known to be blank.
+  const selectionLabel = () => {
+    if (sel.whole === 'row') return rowLabel()
+    if (sel.whole === 'col') return colLabel()
+    const address = (r: number, c: number) => `${colName(c)}${r + 1}`
+    if (!oneCell) return str.xlsx.cellRange(address(rect.r0, rect.c0), address(rect.r1, rect.c1))
+    const text = store.row(sheet, act.r)?.find((cell) => cell[0] === act.c)?.[1] ?? detail?.value
+    return [
+      address(act.r, act.c),
+      text || (detailReady && str.xlsx.cellBlank),
+      detail?.formula && str.xlsx.cellFormula,
+      cmAt(act.r, act.c) && str.xlsx.cellComment,
+      detail?.links?.length && str.xlsx.cellLink,
+    ].filter(Boolean).join(', ')
+  }
+  const sheetName = meta.sheets[sheet]?.name ?? str.xlsx.sheets
+
   return (
     <>
       {/* data-shown: the cell whose content the bar shows, once it is read (what tests wait for) */}
-      <div className="de-fx" data-shown={detailState && detailState.r === act.r && detailState.c === act.c ? `${colName(sel.ac)}${sel.ar + 1}` : undefined}>
+      <div className="de-fx" data-shown={detailReady ? `${colName(sel.ac)}${sel.ar + 1}` : undefined}>
         <div className="de-fx-ref">
           {colName(sel.ac)}
           {sel.ar + 1}
@@ -3583,6 +3632,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       <div
         ref={scrollRef}
         className="de-grid"
+        role={editable ? undefined : 'group'}
+        aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
         onScroll={(e) => onScrolled(e.currentTarget)}
         tabIndex={0}
         onKeyDown={onKeyDown}
@@ -3638,10 +3689,23 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {fr > 0 && region('top', 0, fr - 1, c0, c1, mainOx, 0, HW + fw, HH, mainW, fh)}
             {fc > 0 && region('left', r0, r1, 0, fc - 1, 0, mainOy, HW, HH + fh, fw, mainH)}
             {fr > 0 && fc > 0 && region('tl', 0, fr - 1, 0, fc - 1, 0, 0, HW, HH, fw, fh)}
-            {colHeaders('ch', c0, c1, mainOx, HW + fw, mainW)}
-            {fc > 0 && colHeaders('chf', 0, fc - 1, 0, HW, fw)}
-            {rowHeaders('rh', r0, r1, mainOy, HH + fh, mainH)}
-            {fr > 0 && rowHeaders('rhf', 0, fr - 1, 0, HH, fh)}
+            <div
+              id={gridId}
+              role="grid"
+              aria-label={sheetName}
+              aria-readonly={!editable}
+              aria-multiselectable="true"
+              aria-rowcount={s.done ? rowAxis.count + 1 : -1}
+              aria-colcount={s.done ? colAxis.count + 1 : -1}
+              style={{ height: '100%' }}
+            >
+              <div role="row" aria-rowindex={1}>
+                {fc > 0 && colHeaders('chf', 0, fc - 1, 0, HW, fw)}
+                {colHeaders('ch', c0, c1, mainOx, HW + fw, mainW)}
+              </div>
+              {fr > 0 && rowHeaders('rhf', 0, fr - 1, 0, HH, fh)}
+              {rowHeaders('rh', r0, r1, mainOy, HH + fh, mainH)}
+            </div>
             {fr > 0 && <div className="de-freeze-h" style={{ left: 0, top: HH + fh - 1, width: size.w, height: 2 }} />}
             {fc > 0 && <div className="de-freeze-v" style={{ left: HW + fw - 1, top: 0, width: 2, height: size.h }} />}
             <div className="de-corner" style={{ width: HW, height: HH }} />
@@ -3661,7 +3725,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 spellCheck={false}
                 autoComplete="off"
                 autoCapitalize="off"
-                aria-label={str.xlsx.cell}
+                aria-label={editing ? str.xlsx.cell : selectionLabel()}
+                aria-controls={gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
                 value={editing ? edit.value : ''}
