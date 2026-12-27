@@ -248,7 +248,8 @@ export interface DocxOptions {
 export function textToParas(text: string): ImportPara[] {
   return text
     .replace(/^﻿/, '')
-    .split(/\r\n|\r|\n/)
+    // (a form feed ends a line as well: the words of two pages are not one; one beside a line break adds no line)
+    .split(/\r\n|\r|\n|\f(?:\r\n|\r|\n)?/)
     .map((line) => ({ runs: line ? [{ text: line }] : [] }))
 }
 
@@ -350,13 +351,72 @@ function emph(s: string): string {
   return spans(s, ['~~'], null, () => true, (x) => `<s>${x}</s>`)
 }
 
+/**
+ * Code spans put aside (\u0000n\u0000): a run of backticks, closed by the next run of as many; one space inside each end
+ * belongs to the fence. A backslash outside a span takes the backtick after it out of the run.
+ */
+function codeSpans(s: string, code: string[]): string {
+  if (!s.includes('`')) return s
+  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, n: m[0].length }))
+  /** the runs of each length, and how many of them are passed: each is looked at once */
+  const by = new Map<number, { at: number[]; k: number }>()
+  for (const r of runs) {
+    let list = by.get(r.n)
+    if (!list) by.set(r.n, (list = { at: [], k: 0 }))
+    list.at.push(r.at)
+  }
+  let out = ''
+  let last = 0
+  for (const r of runs) {
+    if (r.at < last) continue
+    let slashes = 0
+    while (s[r.at - 1 - slashes] === '\\') slashes++
+    const at = r.at + (slashes % 2)
+    const n = r.n - (slashes % 2)
+    const list = by.get(n)
+    if (!list) continue
+    while (list.k < list.at.length && list.at[list.k] < at + n) list.k++
+    const end = list.at[list.k]
+    if (end === undefined) continue
+    let c = s.slice(at + n, end)
+    // (a line ending is a space in code: after two spaces too, and a backslash before it is a backslash)
+    c = c.replace(/\u0003/g, ' ').replace(/\u0006/g, '\\ ')
+    if (c.startsWith(' ') && c.endsWith(' ') && c.trim()) c = c.slice(1, -1)
+    out += s.slice(last, at) + `\u0000${code.push(c) - 1}\u0000`
+    last = end + n
+  }
+  return out + s.slice(last)
+}
+
+/** whether a line has a backtick that no code span of its own holds, and no backslash makes text */
+const openTick = (line: string) => codeSpans(line, []).replace(/\\[\s\S]/g, '').includes('`')
+
+/**
+ * `<strong>`, `<em>` and `<del>` (escaped here) where each has its end: emphasis that marks cannot say inside a word.
+ * In a heading none is read: a document written as Markdown uses marks alone in a heading (the heading's style has its
+ * bold and italic), so it never writes a tag there, and one typed in a file stays the text it was.
+ */
+function tagged(s: string, heading: boolean): string {
+  if (!s.includes('&lt;')) return s
+  const re = /&lt;(\/?)(strong|em|del)&gt;/g
+  const open: Record<string, number[]> = { strong: [], em: [], del: [] }
+  const pairs = new Set<number>()
+  for (const m of s.matchAll(re)) {
+    if (heading) continue
+    if (!m[1]) open[m[2]].push(m.index)
+    else if (open[m[2]].length) pairs.add(open[m[2]].pop()!).add(m.index)
+  }
+  return s.replace(re, (m, end: string, tag: string, at: number) => (pairs.has(at) ? `<${end}${tag === 'strong' ? 'b' : tag === 'em' ? 'i' : 's'}>` : m))
+}
+
 /** inline Markdown: code, links, bold, italic, strikethrough (input already HTML-escaped) */
-function mdInline(s: string): string {
+function mdInline(s: string, heading: boolean): string {
   const code: string[] = []
-  s = s.replace(/`([^`]+)`/g, (_, c: string) => `\u0000${code.push(c) - 1}\u0000`)
+  s = codeSpans(s, code)
   // a backslash before punctuation: the character itself, never markup (an entity of the escaping stays whole)
   const lit: string[] = []
   s = s.replace(/\\(&(?:amp|lt|gt|quot);|[!-/:-@[-`{-~])/g, (_, c: string) => `\u0001${lit.push(c) - 1}\u0001`)
+  s = tagged(s, heading)
   s = links(s, true, (t) => t)
   // (the address checked as it will be, its escaped punctuation put back: "javascript\:" is a script link)
   s = links(s, false, (t, u) => (safeHref(u.replace(/\u0001(\d+)\u0001/g, (_, n: string) => lit[Number(n)] ?? '')) ? `<a href="${u}">${t}</a>` : t))
@@ -369,11 +429,31 @@ function mdInline(s: string): string {
   return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => `<code>${code[Number(i)]}</code>`).replace(/\u0001(\d+)\u0001/g, (_, i: string) => lit[Number(i)])
 }
 
+/** whether a line ends with a backslash that is not itself escaped */
+function hardSlash(t: string): boolean {
+  let n = 0
+  while (t[t.length - 1 - n] === '\\') n++
+  return n % 2 === 1
+}
+
+/** the cells of a table's line: `\|` is a bar in a cell, in code too */
+function tableCells(line: string): string[] {
+  const t = line.trim()
+  const out = ['']
+  for (const [tok] of t.matchAll(/\\[\s\S]|\||[^\\|]+|\\/g)) {
+    if (tok === '|') out.push('')
+    else out[out.length - 1] += tok === '\\|' ? '|' : tok
+  }
+  if (t.startsWith('|')) out.shift()
+  if (out.length > 1 && !out[out.length - 1] && t.endsWith('|')) out.pop()
+  return out
+}
+
 /**
  * Inline Markdown of source text (the lines of a paragraph are joined), its `$…$` / `$$…$$` formulas (see findMath) as
  * `<math>` elements holding the TeX as written; `math` false: none (an indented code block).
  */
-function mathInline(src: string, math = true): string {
+function mathInline(src: string, math = true, heading = false): string {
   const spans = math ? findMath(src) : []
   const held: string[] = []
   let text = src
@@ -387,7 +467,16 @@ function mathInline(src: string, math = true): string {
     }
     text += src.slice(at).replace(/\u0002/g, '�')
   }
-  const html = mdInline(escHtml(text.split('\n').map((l) => l.trim()).join(' ')))
+  // (the marks of a hard break: \u0003 after two spaces, \u0006 where a backslash stood)
+  const lines = text.replace(/[\u0003\u0006]/g, '\ufffd').split('\n')
+  const joined = lines.map((l, k) => {
+    const t = l.trim()
+    if (k === lines.length - 1) return t
+    // two spaces or a backslash at the end of a line: a line break (not in text indented as code, shown as it is)
+    const slash = math && hardSlash(t)
+    return slash ? t.slice(0, -1) + '\u0006' : t + (math && l.endsWith('  ') ? '\u0003' : ' ')
+  })
+  const html = mdInline(escHtml(joined.join('')), heading).replace(/[\u0003\u0006]/g, '<br>')
   return held.length ? html.replace(/\u0002(\d+)\u0002/g, (_, k: string) => held[Number(k)]) : html
 }
 
@@ -434,10 +523,11 @@ export function markdownToHtml(md: string): string {
       // closing #s and the spaces around them off, by hand: a lazy `(.*?)\s*#*\s*$` is quadratic on a long run of spaces
       let e = h[2].trimEnd().length
       while (e > 0 && h[2][e - 1] === '#') e--
-      h[2] = h[2].slice(0, e).trimEnd()
+      // (closing #s stand apart: the one of "C#" is text)
+      h[2] = e === 0 || isSp(h[2][e - 1]) ? h[2].slice(0, e).trimEnd() : h[2].trimEnd()
       flush()
       closeList()
-      out.push(`<h${h[1].length}>${mathInline(h[2])}</h${h[1].length}>`)
+      out.push(`<h${h[1].length}>${mathInline(h[2], true, true)}</h${h[1].length}>`)
       continue
     }
     if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
@@ -449,7 +539,7 @@ export function markdownToHtml(md: string): string {
     if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '')) {
       flush()
       closeList()
-      const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => mathInline(c.trim()))
+      const cells = (l: string) => tableCells(l).map((c) => mathInline(c.trim()))
       const rows = [`<tr>${cells(line).map((c) => `<th><b>${c}</b></th>`).join('')}</tr>`]
       i++
       while (i + 1 < lines.length && lines[i + 1].includes('|') && lines[i + 1].trim()) rows.push(`<tr>${cells(lines[++i]).map((c) => `<td>${c}</td>`).join('')}</tr>`)
@@ -479,7 +569,12 @@ export function markdownToHtml(md: string): string {
     }
     if (list && /^\s{2,}\S/.test(line)) {
       // lazy continuation of the previous item
-      out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, () => ` ${mathInline(line.trim())}</li>`)
+      const above = lines[i - 1].trim()
+      const slash = hardSlash(above)
+      const rest = mathInline(line.trim())
+      // (a backtick left as text on both sides may be a code span over the two lines, where there is no break)
+      const br = (slash || lines[i - 1].endsWith('  ')) && !(openTick(above) && openTick(line))
+      out[out.length - 1] = out[out.length - 1].replace(slash && br ? /\\?<\/li>$/ : /<\/li>$/, () => `${br ? '<br>' : ' '}${rest}</li>`)
       continue
     }
     closeList()

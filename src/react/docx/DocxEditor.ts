@@ -16,7 +16,7 @@ import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, inser
 import { changeSpans, hasChanges, resolveRuns, trackEdit } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
-import { withMarkers } from './markers'
+import { withMarkers, markerIn } from './markers'
 import { collapsed, deleteRange, formatRange, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
@@ -997,7 +997,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const loc of locs ?? []) {
         const p = loc.list[loc.index] as Paragraph
         if ((loc.list[loc.index - 1] as Paragraph | undefined)?.pid === p.pid) continue
-        const q = { ...p, marker: m ? { text: m.text, s: m.s, tab: m.tab } : undefined, lst: m?.lst }
+        const q = { ...p, marker: markerIn(m), lst: m?.lst }
         this.put(loc.pa, q)
         this.converted(p, q)
         touched = true
@@ -1821,7 +1821,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return { ...p, runs: sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])) }
     })
     if (parts.some((p) => p.runs.some((r) => r.t !== 'text' && !(r.t === 'ref' && r.math)))) return false
-    data.setData('text/html', docxBodyHtml(parts))
+    data.setData('text/html', docxBodyHtml(parts, undefined, 'clipboard'))
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true

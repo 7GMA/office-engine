@@ -308,7 +308,7 @@ export class Numbering {
   }
 
   /** Advances the counter for (numId, ilvl) and returns the marker text. */
-  next(numId: string, ilvl: number): { text: string; level: Level } | undefined {
+  next(numId: string, ilvl: number): { text: string; level: Level; n: number; fmt: string } | undefined {
     const inst = this.nums.get(numId)
     const level = this.level(numId, ilvl)
     if (!inst || !level) return undefined
@@ -330,7 +330,7 @@ export class Numbering {
     for (let d = 0; d < ilvl; d++) if (c[d] === undefined) c[d] = startOf(d)
     if (level.fmt === 'bullet') {
       const t = level.text
-      return { text: BULLETS[t] ?? (t || '•'), level }
+      return { text: BULLETS[t] ?? (t || '•'), level, n: c[ilvl], fmt: level.fmt }
     }
     const text = level.text.replace(/%(\d)/g, (_, d: string) => {
       const l = Number(d) - 1
@@ -339,6 +339,6 @@ export class Numbering {
       // legal numbering: every number of the level, its own included, is Arabic
       return formatNumber(v, level.isLgl && lv?.fmt !== 'none' ? 'decimal' : lv?.fmt ?? 'decimal')
     })
-    return { text, level }
+    return { text, level, n: c[ilvl], fmt: level.isLgl && level.fmt !== 'none' ? 'decimal' : level.fmt }
   }
 }

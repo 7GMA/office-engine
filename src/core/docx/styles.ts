@@ -276,11 +276,14 @@ export class StyleSheet {
   defaultTable?: string
   docRs: RunStyle = {}
   docPs: ParaStyle = {}
+  /** the language of the text (`w:lang` of the default run properties) */
+  lang?: string
 
   constructor(root: XEl | undefined, private theme: Theme) {
     if (!root) return
     const dd = kid(root, 'docDefaults')
     this.docRs = readRPr(path(dd, 'rPrDefault', 'rPr'), theme)
+    this.lang = path(dd, 'rPrDefault', 'rPr', 'lang')?.a.val
     this.docPs = readPPr(path(dd, 'pPrDefault', 'pPr')).ps
     for (const s of kids(root, 'style')) {
       const def = readDef(s)
