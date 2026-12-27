@@ -427,6 +427,19 @@ describe('collab docx: typing under a change of blocks', () => {
     expect(t.transform(other, bad({ moved: [[2, 0, 1, 999, 0]] }))).toBe(other)
   }, 30_000)
 
+  // (#489: two undos at the same moment, one of a join, one of a deletion across a table)
+  test('a paragraph both bring back is not in a change twice', () => {
+    const p = (pid: number, text: string) => ({ t: 'p', pid, ps: {}, runs: [{ t: 'text', text, s: {} }] }) as unknown as Paragraph
+    const t = new DocxCollab(null as unknown as DocumentClient)
+    const split = { t: 'paras', before: [1], next: [p(1, 'C'), p(4, 'E')], base: ['CE'] } as unknown as DocxOp
+    const back = { t: 'blocks', before: [{ p: 1 }], prev: null, next: [p(1, 'A'), p(3, 'C'), p(4, 'E')], set: [1], moved: [[1, 0, 1, 3, 0], [1, 1, 2, 4, 0]] } as unknown as DocxOp
+    const later = { t: 'blocks', before: [{ p: 1 }, { p: 3 }, { p: 4 }], prev: null, next: [p(1, 'CE')], set: [1], moved: [[1, 0, 1, 1, 0], [4, 0, 1, 1, 1]] } as unknown as DocxOp
+    for (const op of [back, later]) {
+      const { before, next } = t.transform(op, split) as Extract<DocxOp, { t: 'blocks' }>
+      for (const pids of [before.map((k) => ('p' in k ? k.p : 0)), next.map((b) => (b as Paragraph).pid!)]) expect(pids).toEqual([...new Set(pids)])
+    }
+  })
+
   test('cells said to be merged that are not: ignored, by every copy', async () => {
     const cell = (...blocks: Paragraph[]) => ({ blocks, colSpan: 1, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })
     const p = (pid: number) => ({ t: 'p', pid, ps: {}, runs: [{ t: 'text', text: `p${pid}`, s: {} }] }) as unknown as Paragraph
