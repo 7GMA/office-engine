@@ -1,4 +1,4 @@
-import type { Block, CellSpec, Inline, Paragraph, ParaSpec, SpecRun, Table, TableSpec } from './types'
+import type { Block, CellSpec, Inline, Paragraph, ParaSpec, SpecRun, Table, TableSpec, TrackMark } from './types'
 
 /**
  * A page number field with more than its name: the name and its switches (`PAGE \* roman`, `NUMPAGES \# "00"`), or
@@ -8,25 +8,36 @@ import type { Block, CellSpec, Inline, Paragraph, ParaSpec, SpecRun, Table, Tabl
 export const PAGE_FIELD = /^(PAGE|NUMPAGES|SECTIONPAGES)((?:\s+\\\*\s+[A-Za-z]+|\s+\\#\s+"[^"\\]{0,64}")*)$/i
 
 export function inlineSpec(x: Inline): SpecRun {
+  if (x.t === 'text') return { text: x.text, src: x.src, set: x.d && Object.keys(x.d).length ? x.d : undefined, lk: x.lk, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}) }
+  // what every kind of object carries: the link it is in and the tracked change it is part of
+  const wear = { ...(x.lk ? { lk: x.lk } : {}), ...(x.tc ? { tc: x.tc } : {}) }
   switch (x.t) {
-    case 'text':
-      return { text: x.text, src: x.src, set: x.d && Object.keys(x.d).length ? x.d : undefined, lk: x.lk, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}) }
     case 'field':
-      return { obj: 'field', kind: x.kind, ...(x.instr ? { instr: x.instr } : {}), ...(x.src ? { src: x.src } : {}) }
+      return { obj: 'field', kind: x.kind, ...(x.instr ? { instr: x.instr } : {}), ...(x.src ? { src: x.src } : {}), ...(x.other ? { other: x.other } : {}), ...(x.result !== undefined ? { result: x.result } : {}), ...wear }
     case 'img':
-      if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}) }
-      return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, cm: x.cm?.length ? x.cm : undefined } : { text: '' }
+      if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, cm: x.cm?.length ? x.cm : undefined, ...wear }
+      return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, cm: x.cm?.length ? x.cm : undefined, ...wear } : { text: '' }
     default:
-      if (x.src) return { obj: 'copy', src: x.src, ...(x.tc ? { tc: x.tc } : {}) }
+      if (x.src) return { obj: 'copy', src: x.src, ...wear }
       // a pasted formula: made from its TeX
-      if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...(x.tc ? { tc: x.tc } : {}) }
+      if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...wear }
       // a pasted symbol character (its source run is another document's): written as a w:sym again, with its font
-      return x.t === 'ref' && x.sym ? { obj: 'sym', sym: x.sym, ...(x.tc ? { tc: x.tc } : {}) } : { text: '' }
+      return x.t === 'ref' && x.sym ? { obj: 'sym', sym: x.sym, ...wear } : { text: '' }
   }
 }
 
-/** the w:id a tracked change the editor made is written with until the save numbers it (see `numberChanges`) */
+/**
+ * The w:id a tracked change is written with until the save numbers it (see `numberChanges`), where it cannot have the
+ * one its mark says: a change the editor made (it has none), a change of the file written as a second element or in a
+ * copy. `tc:<which>`, and `:<the mark's id>` after it where it has one.
+ */
 export const TRACK_SLOT = 'tc:'
+/** the id of the mark a change element with `w:id` `id` gives: a mark written and read back is the same mark */
+export const markId = (id: string | undefined): string | undefined => (id?.startsWith(TRACK_SLOT) ? /^tc:\d+:([^]*)$/.exec(id)?.[1] : id)
+
+/** whether what has the tracked mark `tc` goes when changes are accepted (deleted text) or rejected (inserted text) */
+// (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
+export const goesWith = (tc: TrackMark, accept: boolean): boolean => (accept ? tc.k === 'del' : tc.k === 'ins' || !!tc.ins)
 
 /**
  * The section break the paragraph that ends at `blocks[i]` is written with (`ParaSpec.keepSect`): the one shown after it,
@@ -39,7 +50,14 @@ export function sectAfter(blocks: Block[], i: number): number | boolean {
   return after?.t === 'sect' && (after.from ?? true)
 }
 
-/** Write-back spec for a paragraph (all page-break parts sharing one pid). */
+/**
+ * Write-back spec for a paragraph (all page-break parts sharing one pid).
+ *
+ * What a copy of a room writes for a paragraph depends on nothing but its model, never on which copy has had it read
+ * back from what it wrote: one may write the next edit from the model the edit left, another from the worker's reading
+ * of it. So whatever of the model decides what is written must be read back from the written XML as it was (a tracked
+ * change keeps its mark, see `TRACK_SLOT`).
+ */
 export function paraSpec(parts: Paragraph[]): ParaSpec {
   const p0 = parts[0]
   return {
@@ -49,6 +67,7 @@ export function paraSpec(parts: Paragraph[]): ParaSpec {
     pd: p0.pd,
     pristine: !parts.some((p) => p.edited) && (p0.from === undefined || p0.from === p0.pid),
     parts: parts.map((p) => p.runs.map(inlineSpec)),
+    ...(parts.some((p, i) => i && p.br) ? { breaks: parts.slice(1).map((p) => p.br ?? null) } : {}),
   }
 }
 

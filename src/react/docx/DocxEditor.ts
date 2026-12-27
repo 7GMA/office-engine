@@ -13,7 +13,7 @@ import { opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts,
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
-import { changeSpans, hasChanges, resolveRuns, trackEdit } from './track'
+import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, markerIn } from './markers'
@@ -256,7 +256,7 @@ const overAll = (e: Entry): [number, number] | undefined => (overAlike(e.before,
 
 /** whether two paragraphs hold the same: text, the user's own formatting, links, comments, tracked changes */
 const sameContent = (a: Paragraph, b: Paragraph) => {
-  const said = (p: Paragraph) => JSON.stringify([p.pd, p.runs.map((r) => (r.t === 'text' ? [r.text, r.d, r.lk, r.cm, r.tc] : r.t))])
+  const said = (p: Paragraph) => JSON.stringify([p.pd, p.br?.tc, p.runs.map((r) => (r.t === 'text' ? [r.text, r.d, r.lk, r.cm, r.tc] : r.t))])
   return said(a) === said(b)
 }
 
@@ -498,6 +498,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       orig: [],
       edited: true,
       pb: false,
+      br: undefined,
       ver: 0,
       caret: right.length ? undefined : ((runAt(left, plen(left)) as Inline | undefined) ?? p.caret),
     }
@@ -1272,9 +1273,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     })
   }
 
-  /** whether the paragraphs at `pas` hold the text those of `list`, the entry's, do, or already the one they go back to in `to` */
+  /**
+   * Whether the paragraphs at `pas` are those of `list`, the entry's, as it put them (`sameNow`: nobody edited them
+   * since; the worker's reading of what was written may have taken their place, and tell of an object otherwise than
+   * what was sent), or hold the text they do, or already the one they go back to in `to`
+   */
   private asLeft(pas: string[], list: Paragraph[], to: Paragraph[]): boolean {
     return pas.every((pa, i) => {
+      if (this.sameNow(list[i], this.para(pa)!)) return true
       const now = runsText(this.para(pa)!.runs as RRun[])
       return now === runsText(list[i].runs as RRun[]) || to.some((p) => p.pid === list[i].pid && now === runsText(p.runs as RRun[]))
     })
@@ -2171,7 +2177,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
     if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
     if (!url) {
-      this.patchRuns(sel, (r) => ({ ...r, href: undefined, lk: undefined }), caret)
+      this.patchRuns(sel, (r) => ({ ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
     const href = /^[a-z][\w+.-]*:/i.test(url.trim()) || url.startsWith('#') ? url.trim() : 'https://' + url.trim()
@@ -2182,22 +2188,89 @@ export class DocxEditor implements RichHost<Paragraph> {
       opInsertRuns(this, sel, [[{ t: 'text', text: url, href, lk, s: { ...(runAt(this.para(sel.a.pa)?.runs as RRun[] ?? [], sel.a.o)?.s ?? {}), ...style }, d: style } as RRun]], { label: 'link' })
       return
     }
-    this.patchRuns(sel, (r) => ({ ...r, href, lk, s: { ...(r.s ?? {}), ...style }, d: { ...(r.d ?? {}), ...style } }), caret)
+    // (an object in the link that was goes with the new one; its look is not set)
+    this.patchRuns(sel, (r) => (r.t === 'text' ? { ...r, href, lk, s: { ...(r.s ?? {}), ...style }, d: { ...(r.d ?? {}), ...style } } : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
   }
 
-  /** applies `fn` to the text runs inside the selection; `caret`: the selection afterwards */
-  private patchRuns(sel: Sel, fn: (r: RRun) => RRun, caret = sel) {
+  /** applies `fn` to the text runs inside the selection; `caret`: the selection afterwards; `link`: the link put there, if any */
+  private patchRuns(sel: Sel, fn: (r: RRun) => RRun, caret = sel, link?: { lk?: string }) {
     const r = this.selectedParas(sel)
     if (!r) return
-    const next = r.pas.map((pa, i) => {
+    let pas = r.pas
+    let next = pas.map((pa, i) => {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
       const [left, rest] = splitRuns(p.runs as RRun[], a)
       const [mid, right] = splitRuns(rest, b - a)
-      return this.withRuns(p, [...left, ...mid.map((x) => (x.t === 'text' ? fn(x) : x)), ...right])
+      // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it)
+      return this.withRuns(p, [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right])
     })
-    this.replace(r.pas, next, caret, { label: 'format' })
+    if (link) ({ pas, next } = this.linkBreaks(r, next, link.lk))
+    this.replace(pas, next, caret, { label: 'format' })
+  }
+
+  /**
+   * What an edit of the link over `r` (to `lk`, or to none) does to the page breaks, which a save writes in the link
+   * the model names (`br.lk`). A break in a link inside the selection is treated as an object in a link is. At each end
+   * of the selection, where the link there is taken off: the breaks next to it that are in that link, through parts with
+   * no runs, stay where a run still in the link stands beyond them (they are inside what is left of it). Otherwise
+   * nothing but breaks is left of the link on that side, and they go with the text: no link is left around bare breaks,
+   * which nobody could see or select. `next`: the parts `r.pas`, their runs done; returned with every part whose break
+   * changes.
+   */
+  private linkBreaks(r: { pas: string[]; s: { pa: string; o: number }; e: { pa: string; o: number } }, next: Paragraph[], lk: string | undefined) {
+    const pas = [...r.pas]
+    const out = [...next]
+    const relink = (p: Paragraph): Paragraph => {
+      const { lk: _lk, ...br } = p.br!
+      return { ...p, br: lk ? { ...br, lk } : br, edited: true }
+    }
+    const runsOf = (p: Paragraph) => (p.runs as RRun[]).filter((x) => rlen(x))
+    // what is selected, in order: the link of each break and run
+    const links = r.pas.flatMap((pa, i) => {
+      const p = this.para(pa)!
+      const a = i === 0 ? r.s.o : 0
+      const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
+      const br = i && this.para(r.pas[i - 1])!.pid === p.pid ? p.br : undefined
+      if (br?.lk && br.lk !== lk) out[i] = relink(out[i])
+      return [...(br ? [br.lk] : []), ...runsOf({ ...p, runs: sliceRunsOf(p, a, b) }).map((x) => x.lk)]
+    })
+    const outward = (by: -1 | 1, from: string, gone: string) => {
+      const passed: [string, Paragraph][] = []
+      for (let at = from, p = this.para(at)!; ; ) {
+        const to = shiftPa(at, by)
+        const q = this.para(to)
+        if (!q || q.pid !== p.pid) break
+        // (the break between the two parts is the later one's)
+        const [where, part] = by < 0 ? [at, p] : [to, q]
+        if (part.br?.lk !== gone) break
+        passed.push([where, part])
+        const runs = runsOf(q)
+        if (runs.length) {
+          if (runs[by < 0 ? runs.length - 1 : 0].lk === gone) return
+          break
+        }
+        at = to
+        p = q
+      }
+      for (const [where, part] of passed) {
+        const i = pas.indexOf(where)
+        if (i >= 0) out[i] = relink(out[i])
+        else if (by < 0) {
+          pas.unshift(where)
+          out.unshift(relink(part))
+        } else {
+          pas.push(where)
+          out.push(relink(part))
+        }
+      }
+    }
+    const first = links[0]
+    const last = links[links.length - 1]
+    if (first && first !== lk && r.s.o === 0) outward(-1, r.s.pa, first)
+    if (last && last !== lk && r.e.o === plen(this.para(r.e.pa)!.runs as RRun[])) outward(1, r.e.pa, last)
+    return { pas, next: out }
   }
 
   insertPageBreak() {
@@ -2518,17 +2591,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     let done = 0
     if (all) {
       // one paragraph (or one run of neighbouring top-level paragraphs) at a time
-      const hits = this.allParas().filter((x) => hasChanges(x.p))
+      const paras = this.allParas()
+      // (a part a page break ends is taken with the one after it: the break may go)
+      const hits = paras.filter((x, i) => hasChanges(x.p) || (paras[i + 1]?.p.pid === x.p.pid && !!paras[i + 1].p.br?.tc))
       const groups: { pa: string; p: Paragraph }[][] = []
       for (const h of hits) {
         const g = groups[groups.length - 1]
         const last = g?.[g.length - 1]
-        if (last && !last.pa.includes('.') && !h.pa.includes('.') && Number(h.pa) === Number(last.pa) + 1) g.push(h)
+        if (last && h.pa === shiftPa(last.pa, 1) && (!h.pa.includes('.') || h.p.pid === last.p.pid)) g.push(h)
         else groups.push([h])
       }
       const h0 = this.history.length
-      for (const g of groups) {
-        const next = g.map(({ p }) => ({ ...p, runs: resolveRuns(p.runs, 0, plen(p.runs as RRun[]), accept), edited: true }))
+      // (from the end: a break that goes takes a block with it, and the addresses after it move)
+      for (const g of groups.reverse()) {
+        const next = resolveBreaks(g.map(({ p }) => ({ ...p, runs: resolveRuns(p.runs, 0, plen(p.runs as RRun[]), accept), edited: true })), accept)
         done += g.reduce((n, x) => n + changeSpans(x.p).length, 0)
         this.replace(
           g.map((x) => x.pa),
@@ -2547,7 +2623,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s, e] = ordered(this, sel)
     const pas = this.span(s.pa, e.pa)
     if (!pas) return 0
-    const next = pas.map((pa, i) => {
+    // the caret at the start of a part stands on the page break before it, when that is a change: on that alone
+    if (s.pa === e.pa && s.o === 0 && e.o === 0 && this.breakAt(s.pa)) {
+      const prev = shiftPa(s.pa, -1)
+      const next = resolveBreaks([this.para(prev)!, this.para(s.pa)!], accept)
+      const at = next.length > 1 ? s : { pa: prev, o: plen(this.para(prev)!.runs as RRun[]) }
+      this.replace([prev, s.pa], next, { a: at, f: at }, { label, want: true, remount: true })
+      return 1
+    }
+    const resolved = pas.map((pa, i) => {
       const p = this.para(pa)!
       let a = i === 0 ? s.o : 0
       let b = i === pas.length - 1 ? e.o : plen(p.runs as RRun[])
@@ -2558,12 +2642,21 @@ export class DocxEditor implements RichHost<Paragraph> {
         a = span.a
         b = span.b
       }
-      done += changeSpans({ ...p, runs: sliceRunsOf(p, a, b) }).length
+      done += changeSpans({ ...p, runs: sliceRunsOf(p, a, b) }).filter((x) => !x.brk).length
       return { ...p, runs: resolveRuns(p.runs, a, b, accept), edited: true }
     })
+    // (the page breaks inside the selection)
+    const next = resolveBreaks(resolved, accept)
+    done += resolved.filter((p, i) => p.br?.tc && i && resolved[i - 1].pid === p.pid).length
     if (!done) return 0
     this.replace(pas, next, { a: s, f: s }, { label, want: true, remount: true })
     return done
+  }
+
+  /** whether the block at `pa` is a part of a paragraph after a page break that is a tracked change */
+  private breakAt(pa: string): boolean {
+    const p = this.para(pa)
+    return !!p?.br?.tc && this.para(shiftPa(pa, -1))?.pid === p.pid
   }
 
   /** Selects the next (or previous) tracked change after the caret; false when there is none. */
@@ -2572,20 +2665,27 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     const [s, e] = sel ? ordered(this, sel) : [null, null]
     const here = (dir > 0 ? e : s) ?? { pa: dir > 0 ? '0' : String(this.st.blocks.length), o: 0 }
-    const spans = all.flatMap((x) => changeSpans(x.p).map((c) => ({ pa: x.pa, ...c })))
-    const after = (x: { pa: string; a: number; b: number }) => {
+    const spans = all.flatMap((x) => changeSpans(x.p).flatMap((c) => (c.brk && !this.breakAt(x.pa) ? [] : [{ pa: x.pa, ...c }])))
+    const after = (x: { pa: string; a: number; b: number; brk?: true }) => {
       const c = this.cmp(x.pa, here.pa)
-      return dir > 0 ? c > 0 || (c === 0 && x.a >= here.o && !(s && x.pa === s.pa && x.a === s.o && e && x.b === e.o)) : c < 0 || (c === 0 && x.b <= here.o && !(s && x.pa === s.pa && x.a === s.o))
+      // (not the one that is selected. A page break is no characters: the change after it starts where it does, and the
+      // caret on it has it only where a step through the changes put it there)
+      const selected = !!s && !!e && x.pa === s.pa && x.a === s.o && x.b === e.o && (!x.brk || (this.reached?.pa === x.pa && this.reached.o === x.a))
+      return c !== 0 ? c * dir > 0 : !selected && (dir > 0 ? x.a >= here.o : x.b <= here.o)
     }
     const hit = dir > 0 ? spans.find(after) : [...spans].reverse().find(after)
     if (!hit) return false
     const to = { a: { pa: hit.pa, o: hit.a }, f: { pa: hit.pa, o: hit.b } }
+    this.reached = to.a
     this.pendingSel = to
     this.input.lastSel = to
     this.changed()
     this.emitState(to)
     return true
   }
+
+  /** where the last step through the changes went */
+  private reached?: { pa: string; o: number }
 
   // ---------------------------------------------------------------- headers / footers
 
@@ -2965,7 +3065,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       tracking: this.tracking,
       inChange: (() => {
         const [, e2] = ordered(this, sel)
-        return changeSpans(p).some((x) => (s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
+        // (a page break is met by the caret on it: a selection that starts after it does not hold it)
+        const caret = s.pa === e2.pa && s.o === e2.o
+        return changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
       b: !!rs.b,

@@ -8,15 +8,15 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
 import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
-import { fileTable, isBlockId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
-import { markerLook, type DocxDocument, type GenRun } from './parser'
+import { fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
+import { fieldInstr, fieldKind, markerLook, type DocxDocument, type GenRun } from './parser'
 import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
 import type {
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
@@ -201,10 +201,14 @@ export function origPara(doc: DocxDocument, pid: number): RNode | undefined {
   return itemParas(doc, loc.item)[loc.ord]?.node
 }
 
-/** for each run of a source paragraph, the wrapper elements (content control, smart tag, direction…) it lies in, outermost first */
-const wrapCache = new WeakMap<RNode, Map<RNode, RNode[]>>()
-function wrapChains(p: RNode): Map<RNode, RNode[]> {
-  let m = wrapCache.get(p)
+/** what of the elements around a run is written again around it (a paragraph written again has nothing else of them) */
+const AROUND = new Set([...WRAPPERS, 'hyperlink', 'ins', 'del', 'moveTo', 'moveFrom'])
+const CHANGES = new Set(['ins', 'del', 'moveTo', 'moveFrom'])
+
+/** for each run of a source paragraph, the elements of `AROUND` it lies in, outermost first */
+const aroundCache = new WeakMap<RNode, Map<RNode, RNode[]>>()
+function aroundRuns(p: RNode): Map<RNode, RNode[]> {
+  let m = aroundCache.get(p)
   if (m) return m
   m = new Map()
   const parent = new Map<RNode, RNode>()
@@ -213,12 +217,12 @@ function wrapChains(p: RNode): Map<RNode, RNode[]> {
     const l = local(c.q)
     if (RUN_LIKE.has(l)) {
       const chain: RNode[] = []
-      for (let n: RNode | undefined = par; n && n !== p; n = parent.get(n)) if (WRAPPERS.has(local(n.q))) chain.unshift(n)
-      m!.set(c, chain)
+      for (let n: RNode | undefined = par; n && n !== p; n = parent.get(n)) if (AROUND.has(local(n.q))) chain.push(n)
+      m!.set(c, chain.reverse())
     }
     return RUN_STOP.has(l)
   }, DOCX_UNDERSTOOD)
-  wrapCache.set(p, m)
+  aroundCache.set(p, m)
   return m
 }
 
@@ -240,11 +244,10 @@ function wrapClose(n: RNode): string {
 }
 
 const runCache = new WeakMap<RNode, RNode[]>()
-/** the wrappers of the source run `src` points to */
-function wrapsOf(doc: DocxDocument, src: SrcRef | undefined): RNode[] {
-  const run = origRun(doc, src)
-  const p = src && origPara(doc, src[0])
-  return (run && p && wrapChains(p).get(run)) || []
+function runsOfPara(p: RNode): RNode[] {
+  let runs = runCache.get(p)
+  if (!runs) runCache.set(p, (runs = collectRunsRaw(p)))
+  return runs
 }
 
 /** the mark a converter left on a field (see `legacy/odf/odt-record.ts`): in the properties of its run */
@@ -257,10 +260,8 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   if (!src) return undefined
   const p = origPara(doc, src[0])
   if (!p) return undefined
-  let runs = runCache.get(p)
-  if (!runs) runCache.set(p, (runs = collectRunsRaw(p)))
   // (a reference may come from a peer: the name of something every list has is not a run)
-  const run = Number.isInteger(src[1]) ? runs[src[1]] : undefined
+  const run = Number.isInteger(src[1]) ? runsOfPara(p)[src[1]] : undefined
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
@@ -737,30 +738,37 @@ function delTextXml(text: string, W: string): string {
     .replace(new RegExp(`</${W}t>`, 'g'), `</${W}delText>`)
 }
 
+/** the w:id of the file a change keeps, when it may (see `changeId`) */
+const ownTrackId = (id: string | undefined, ids: TrackIds) => (ids.keep && id !== undefined && /^\d{1,9}$/.test(id) ? id : undefined)
+
 /**
- * A run wrapped in its tracked change. The change keeps the w:id the file gave it (a review tool, a macro or a diff tells
+ * The w:id a tracked change is written with. It keeps the one the file gave it (a review tool, a macro or a diff tells
  * changes apart by it); a fresh one is made when it cannot: the id was used already (a change split by editing is two
  * elements, and one id must not stand for both), came from another paragraph (a copy), or is not a number. A fresh id
  * is a placeholder (`tc:`): the save numbers the changes by where they stand in the document (`numberChanges`), not
  * by how many times their paragraphs were written, which is not the same on two copies of the document.
  */
-function trackXml(W: string, tc: TrackMark, run: string, ids: TrackIds): string {
-  const tag = tc.k === 'ins' ? (tc.mv ? 'moveTo' : 'ins') : tc.mv ? 'moveFrom' : 'del'
-  const own = ownTrackId(tc, ids) !== undefined && !ids.used.has(tc.id!) ? tc.id : undefined
-  const id = own ?? `${TRACK_SLOT}${ids.used.size}`
-  ids.used.add(id)
-  const attrs = ` ${W}id="${id}"` + (tc.author ? ` ${W}author="${escText(tc.author).replace(/"/g, '&quot;')}"` : '') + (tc.date ? ` ${W}date="${escText(tc.date)}"` : '')
-  const out = `<${W}${tag}${attrs}>${run}</${W}${tag}>`
-  // text deleted after someone inserted it: the deletion inside the insertion, as Word writes it
-  return tc.k === 'del' && tc.ins ? trackXml(W, tc.ins, out, ids) : out
+function changeId(id: string | undefined, ids: TrackIds): string {
+  const own = ownTrackId(id, ids)
+  const out = own !== undefined && !ids.used.has(own) ? own : `${TRACK_SLOT}${ids.used.size}${id === undefined ? '' : `:${id}`}`
+  ids.used.add(out)
+  return out
 }
 
-/** the w:id of the file a change keeps, when it may (see `trackXml`) */
-const ownTrackId = (tc: TrackMark, ids: TrackIds) => (ids.keep && tc.id !== undefined && /^\d{1,9}$/.test(tc.id) ? tc.id : undefined)
+const ID_ATTR = /(?:^|\s)((?:[\w.-]+:)?id)\s*=/
+/** `n` (a tracked change) with `id` for its w:id */
+function putChangeId(n: RNode, id: string, W: string) {
+  setAttr(n, ID_ATTR.exec(n.a)?.[1] ?? `${W}id`, id)
+}
 
-/** what a change is, for runs to join under it: its kind, author, time, the insertion it deletes, the file's id */
-const trackKey = (tc: TrackMark, ids: TrackIds): string =>
-  JSON.stringify([tc.k, tc.author, tc.date, !!tc.mv, ownTrackId(tc, ids), tc.ins ? [tc.ins.k, tc.ins.author, tc.ins.date, !!tc.ins.mv, ownTrackId(tc.ins, ids)] : null])
+const changeTag = (tc: TrackMark) => (tc.k === 'ins' ? (tc.mv ? 'moveTo' : 'ins') : tc.mv ? 'moveFrom' : 'del')
+const changeAttr = (n: RNode, name: string) => getAttr(n, name, true)
+/** whether the element `n` of the file is the change `tc` */
+const isChange = (n: RNode, tc: TrackMark) => local(n.q) === changeTag(tc) && changeAttr(n, 'id') === tc.id && changeAttr(n, 'author') === tc.author && changeAttr(n, 'date') === tc.date
+/** what a change is, for runs next to each other to stand in one element: its kind, author, time, the file's id */
+const changeKey = (tag: string, author: string | undefined, date: string | undefined, id: string | undefined): string => JSON.stringify([tag, author, date, id])
+/** all a mark of the model says */
+const markKey = (tc: TrackMark | undefined): string => (tc ? JSON.stringify([tc.k, tc.id, tc.author, tc.date, !!tc.mv, tc.ins && markKey(tc.ins)]) : '')
 
 /**
  * A pattern for the tags of XML as written: `tag` (one capture group and on) is not met in a comment, a CDATA section or
@@ -769,13 +777,18 @@ const trackKey = (tc: TrackMark, ids: TrackIds): string =>
  */
 const inTags = (tag: string) => new RegExp(`<!--[^]*?-->|<!\\[CDATA\\[[^]*?\\]\\]>|<\\?[^]*?\\?>|${tag}`, 'g')
 
+/** the elements of a tracked change that have a w:id: of runs and paragraphs, of their properties, of tables */
+const CHANGE_ELEMENTS = 'ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange|numberingChange|cellIns|cellDel|cellMerge|tcPrChange|trPrChange|tblPrChange|tblPrExChange|tblGridChange'
+/** the start of a change element up to its w:id, where that is a placeholder (see `TRACK_SLOT`); however its attributes are quoted */
+const TRACKED_ID = inTags(`(<(?:[\\w.-]+:)?(?:${CHANGE_ELEMENTS})(?:\\s+[\\w.:-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*?\\s+(?:[\\w.-]+:)?id=")${TRACK_SLOT}\\d+(?::[^"]*)?(?=")`)
+
 /**
  * The tracked changes written with a placeholder id numbered in the order they stand in `xml`, from `base` (above the
  * file's own ids): the same document is numbered the same, however its paragraphs came to be written.
  */
 export function numberChanges(xml: string, base: number): string {
   let n = base
-  return xml.replace(inTags(`(<(?:[\\w.-]+:)?(?:ins|del|moveFrom|moveTo)(?:\\s+[\\w.:-]+="[^"]*")*?\\s+(?:[\\w.-]+:)?id=")${TRACK_SLOT}\\d+(?=")`), (all: string, head?: string) => (head ? `${head}${n++}` : all))
+  return xml.replace(TRACKED_ID, (all: string, head?: string) => (head ? `${head}${n++}` : all))
 }
 
 /** the tracked-change ids written in one paragraph; `keep`: the paragraph is the file's own (a copy gets fresh ids) */
@@ -844,40 +857,400 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
   }
 }
 
-/**
- * The w:hyperlink of the file that the run `src` lies in, when it still points where the model's link `lk` does (a link
- * the user retargeted is a new one: its other attributes belonged to the old target).
- */
-const linkCache = new WeakMap<RNode, Map<RNode, RNode>>()
-function linkOf(doc: DocxDocument, src: SrcRef | undefined, lk: string): RNode | undefined {
-  const p = src && origPara(doc, src[0])
-  if (!src || !p) return undefined
-  let runs = runCache.get(p)
-  if (!runs) runCache.set(p, (runs = collectRunsRaw(p)))
-  const run = runs[src[1]]
-  if (!run) return undefined
-  let m = linkCache.get(p)
-  if (!m) {
-    m = new Map()
-    const parent = new Map<RNode, RNode>()
-    walkOoxml(p, (c, par) => {
-      parent.set(c, par)
-      const l = local(c.q)
-      if (RUN_LIKE.has(l))
-        for (let n: RNode | undefined = par; n && n !== p; n = parent.get(n))
-          if (local(n.q) === 'hyperlink') {
-            m!.set(c, n)
-            break
-          }
-      return RUN_STOP.has(l)
-    }, DOCX_UNDERSTOOD)
-    linkCache.set(p, m)
+/** an element written around runs: a wrapper the model does not hold, the run's link, a tracked change it is in */
+type Around =
+  | { k: 'wrap'; node: RNode }
+  /** `node`: the w:hyperlink of the file, when the run comes from one that is still the link it was (not retargeted) */
+  | { k: 'link'; lk: string; node?: RNode }
+  /** `node`: the element of the file; `tc`: a change that has none there */
+  | { k: 'tc'; key: string; node?: RNode; tc?: TrackMark }
+
+/** whether the next run, in `b`, goes on in the element `a` that is open */
+function goesOn(a: Around, b: Around): boolean {
+  if (a.k === 'wrap') return b.k === 'wrap' && a.node === b.node
+  if (a.k === 'tc') return b.k === 'tc' && a.key === b.key
+  // (a run with no source element, typed at the end of a link's text, goes on in the link that is open)
+  return b.k === 'link' && a.lk === b.lk && (!a.node || !b.node || a.node === b.node)
+}
+
+/** the link a w:hyperlink of the file is, as the model names it */
+function linkKey(hl: RNode): string | undefined {
+  const rid = getAttr(hl, 'r:id')
+  const anchor = getAttr(hl, prefixOf(hl.q) + 'anchor')
+  return rid ? 'r:' + rid : anchor ? 'a:' + anchor : undefined
+}
+function innerLink(nodes: RNode[]): RNode | undefined {
+  for (let i = nodes.length - 1; i >= 0; i--) if (local(nodes[i].q) === 'hyperlink') return nodes[i]
+  return undefined
+}
+
+/** the mark the parser gives a run that stands in `nodes` */
+function markOf(nodes: RNode[]): TrackMark | undefined {
+  let tc: TrackMark | undefined
+  for (const n of nodes) {
+    const tag = local(n.q)
+    if (!CHANGES.has(tag)) continue
+    const id = changeAttr(n, 'id')
+    const prev: TrackMark | undefined = tc
+    tc = {
+      k: tag === 'ins' || tag === 'moveTo' ? 'ins' : 'del',
+      id: markId(id),
+      author: changeAttr(n, 'author'),
+      date: changeAttr(n, 'date'),
+      ...(tag === 'moveTo' || tag === 'moveFrom' ? { mv: true } : {}),
+    }
+    if (tc.k === 'del' && prev?.k === 'ins') tc.ins = prev
   }
-  const hl = m.get(run)
-  if (!hl) return undefined
-  const rid = attrOf(hl, 'r:id')
-  const anchor = attrOf(hl, prefixOf(hl.q) + 'anchor')
-  return (rid ? 'r:' + rid : anchor ? 'a:' + anchor : undefined) === lk ? hl : undefined
+  return tc
+}
+
+/**
+ * What a run is written in, outermost first: the elements of the file it stood in (`nodes`), in their order, with its
+ * link and its tracked change as the model has them now. The wrappers stay. The file's w:hyperlink stays where it is
+ * still the run's link. Where the run's mark is the one `nodes` give it, their change elements stay as they are (more
+ * than a mark can say, too); else each change of the mark takes its element there, and one that has none there is
+ * innermost, as is a link that is new.
+ */
+function aroundOf(nodes: RNode[], lk: string | undefined, tc: TrackMark | undefined, ids: TrackIds): Around[] {
+  const same = markKey(markOf(nodes)) === markKey(tc)
+  const marks = tc ? (tc.ins ? [tc.ins, tc] : [tc]) : []
+  const found = new Map<RNode, TrackMark>()
+  const missing: TrackMark[] = []
+  if (!same)
+    for (const m of marks) {
+      const n = nodes.find((x) => !found.has(x) && isChange(x, m))
+      if (n) found.set(n, m)
+      else missing.push(m)
+    }
+  const hl = lk ? innerLink(nodes) : undefined
+  const link = hl && linkKey(hl) === lk ? hl : undefined
+  const out: Around[] = []
+  for (const n of nodes) {
+    const tag = local(n.q)
+    if (WRAPPERS.has(tag)) out.push({ k: 'wrap', node: n })
+    else if (tag === 'hyperlink') {
+      if (n === link) out.push({ k: 'link', lk: lk!, node: n })
+    } else if (same || found.has(n))
+      out.push({ k: 'tc', key: changeKey(tag, changeAttr(n, 'author'), changeAttr(n, 'date'), ownTrackId(changeAttr(n, 'id'), ids)), node: n })
+  }
+  if (lk && !link) {
+    const at = out.findIndex((a) => a.k === 'tc')
+    out.splice(at < 0 ? out.length : at, 0, { k: 'link', lk })
+  }
+  for (const m of missing) {
+    // (the insertion a deletion is of goes around the deletion)
+    const inner = m === tc?.ins ? out.findIndex((a) => a.k === 'tc' && !!a.node && found.get(a.node) === tc) : -1
+    out.splice(inner < 0 ? out.length : inner, 0, { k: 'tc', key: changeKey(changeTag(m), m.author, m.date, ownTrackId(m.id, ids)), tc: m })
+  }
+  return out
+}
+
+const layerKey = (a: Exclude<Around, { k: 'wrap' }>): string => (a.k === 'link' ? 'l' + a.lk : 'c' + a.key)
+
+/**
+ * For each wrapper, the links and changes around it that all of its runs are in. A wrapper is one element (a content
+ * control has an id): what only some of its runs are in goes inside it (`arrange`), or it would be cut in two.
+ */
+function outsideWraps(chains: Around[][]): Map<RNode, Set<string>> {
+  const out = new Map<RNode, Set<string>>()
+  for (const chain of chains) {
+    const keys = new Set<string>()
+    for (const a of chain) {
+      if (a.k !== 'wrap') {
+        keys.add(layerKey(a))
+        continue
+      }
+      const all = out.get(a.node)
+      if (!all) out.set(a.node, new Set(keys))
+      else for (const key of all) if (!keys.has(key)) all.delete(key)
+    }
+  }
+  return out
+}
+
+/**
+ * What the format does not let an element hold directly, whatever a file it was read from held: a tracked change at run
+ * level holds runs, content controls, smart tags and custom XML, not a hyperlink or a simple field (those hold
+ * changes), and no hyperlink holds another.
+ */
+const NOT_IN: Record<string, ReadonlySet<string>> = { hyperlink: new Set([...CHANGES, 'hyperlink']), fldSimple: CHANGES }
+const mayHold = (parent: string, child: string): boolean => !NOT_IN[child]?.has(parent)
+
+/** the name of the element `a` is written as */
+const elementOf = (a: Around): string => (a.k === 'link' ? 'hyperlink' : a.node ? local(a.node.q) : changeTag((a as Extract<Around, { k: 'tc' }>).tc!))
+
+/**
+ * `chain` in an order the format allows. Only for a chain that is not the file's own: that one stands as the file has
+ * it. A link goes around the changes it may not be in; no change is around a wrapper the link may not be in.
+ */
+function allowed(chain: Around[]): Around[] {
+  const out: Around[] = []
+  for (const a of chain) {
+    let at = out.length
+    while (at && !mayHold(elementOf(out[at - 1]), elementOf(a))) at--
+    out.splice(at, 0, a)
+  }
+  return out
+}
+
+/** whether text written in `chain` is deleted text to the file: it is in a deletion, or where moved text was */
+const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
+
+const DELETED_NAME: Record<string, string> = { t: 'delText', instrText: 'delInstrText' }
+const KEPT_NAME: Record<string, string> = { delText: 't', delInstrText: 'instrText' }
+/** elements that hold no text of the runs around them: what is in a drawing has its own changes, and math its own text (m:t) */
+const APART = new Set(['rPr', 'pPr', 'sdtPr', 'sdtEndPr', 'drawing', 'pict', 'object', 'AlternateContent', 'oMath', 'oMathPara'])
+
+/**
+ * `n` with its text in the elements the file wants where it is written: `w:delText` and `w:delInstrText` in a deletion
+ * (`deleted`, or one inside `n`), `w:t` and `w:instrText` outside. Which it is follows from where it is written now,
+ * never from the element it is copied from. `n` itself when every element is as it must be.
+ */
+function textFor(n: RNode, deleted: boolean): RNode {
+  if (APART.has(local(n.q))) return n
+  let changed = false
+  const c = n.c.map((x): RChild => {
+    if (!isNode(x)) return x
+    const l = local(x.q)
+    if (APART.has(l)) return x
+    const name = (deleted ? DELETED_NAME : KEPT_NAME)[l]
+    const out = name ? { ...x, q: prefixOf(x.q) + name } : textFor(x, deleted || l === 'del' || l === 'moveFrom')
+    changed ||= out !== x
+    return out
+  })
+  return changed ? { ...n, c } : n
+}
+
+/** the changes all of a simple field's content is in, one inside the other: as if they stood around it */
+function changesInside(fld: RNode): RNode[] {
+  const out: RNode[] = []
+  for (let n = fld; ; ) {
+    const kids = kidsOf(n).filter((c) => local(c.q) !== 'proofErr')
+    if (kids.length !== 1 || !CHANGES.has(local(kids[0].q))) return out
+    out.push((n = kids[0]))
+  }
+}
+const holdsChange = (n: RNode): boolean => kidsOf(n).some((c) => CHANGES.has(local(c.q)) || holdsChange(c))
+
+/** `chain` with what is not around a wrapper for all of its runs moved inside it (see `outsideWraps`) */
+function arrange(chain: Around[], outer: Map<RNode, Set<string>>): Around[] {
+  const out: Around[] = []
+  let pending: Exclude<Around, { k: 'wrap' }>[] = []
+  for (const a of chain) {
+    if (a.k !== 'wrap') {
+      pending.push(a)
+      continue
+    }
+    const all = outer.get(a.node)
+    const rest: typeof pending = []
+    for (const x of pending) (all?.has(layerKey(x)) ? out : rest).push(x)
+    pending = rest
+    out.push(a)
+  }
+  return out.concat(pending)
+}
+
+/** a complex field that begins and ends in one paragraph: its runs, and the places of its marks in the first and the last */
+interface FieldRuns {
+  from: number
+  to: number
+  begin: number
+  end: number
+  instr: string
+  /** it holds nothing but its marks, its instruction and the text of its result: nothing the model holds apart from it */
+  plain: boolean
+}
+
+/** what the result of a page field may hold to be written from its runs: the model holds nothing of it apart from the field */
+const FIELD_RESULT = new Set(['rPr', 't', 'delText', 'tab', 'lastRenderedPageBreak'])
+
+/** the complex fields of a paragraph of the file, by the run the model names each by (`separate`, else `end`); null: two have it */
+const fieldCache = new WeakMap<RNode, Map<number, FieldRuns | null>>()
+function fieldsOf(p: RNode): Map<number, FieldRuns | null> {
+  let out = fieldCache.get(p)
+  if (out) return out
+  out = new Map()
+  const open: (Omit<FieldRuns, 'to' | 'end' | 'plain'> & { gone: string; sep?: number; other: number })[] = []
+  /** how much was met so far that a field written from its runs may not hold */
+  let other = 0
+  for (const [k, r] of runsOfPara(p).entries()) {
+    if (local(r.q) !== 'r') {
+      other++
+      continue
+    }
+    for (const [i, c] of r.c.entries()) {
+      if (!isNode(c)) continue
+      const tag = local(c.q)
+      const f = open[open.length - 1]
+      if (tag === 'fldChar') {
+        const type = getAttr(c, 'fldCharType', true)
+        if (type === 'begin') {
+          if (f) other++
+          open.push({ from: k, begin: i, instr: '', gone: '', other })
+        } else if (type === 'separate' && f) f.sep = k
+        else if (type === 'end' && f) {
+          open.pop()
+          const at = f.sep ?? k
+          out.set(at, out.has(at) ? null : { from: f.from, to: k, begin: f.begin, end: i, instr: f.instr.trim() ? f.instr : f.gone, plain: f.other === other })
+        }
+      } else if (tag === 'instrText' || tag === 'delInstrText') {
+        if (f && f.sep === undefined) f[tag === 'instrText' ? 'instr' : 'gone'] += attrText(c.c.filter((x) => typeof x === 'string').join(''))
+        else other++
+      } else if (!FIELD_RESULT.has(tag)) other++
+    }
+  }
+  fieldCache.set(p, out)
+  return out
+}
+
+/**
+ * Whether the field `instr` of the file is the one the model has as `run` (checked: a spec may come from a peer), and
+ * one of a page number that may be written back: an instruction is something Word runs (see `PAGE_FIELD`).
+ */
+const sameField = (instr: string, run: { kind: string; instr?: string }) =>
+  PAGE_FIELD.test(instr.trim().replace(/\s+/g, ' ')) && fieldKind(instr) === run.kind && fieldInstr(instr)?.instr === run.instr
+
+/** whether the simple field `n` holds nothing but the text of its result */
+const plainResult = (n: RNode): boolean =>
+  kidsOf(n).every((c) => (local(c.q) === 'r' ? kidsOf(c).every((x) => FIELD_RESULT.has(local(x.q))) : (AROUND.has(local(c.q)) || local(c.q) === 'proofErr') && plainResult(c)))
+
+/** the `w:r` elements under `n` with `set` applied to their properties */
+function formatRuns(n: RNode, set: RunSet, W: string) {
+  if (local(n.q) !== 'r') {
+    for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W)
+    return
+  }
+  let rPr = kidOf(n, 'rPr')
+  if (!rPr) n.c.unshift((rPr = el(W + 'rPr')))
+  applyRunSet(rPr, set, W)
+  rPr.self = false
+  n.self = false
+}
+
+const CONTROL_TAG = inTags(`<(\\/?)(?:[\\w.-]+:)?(sdtPr|AlternateContent|Choice|Fallback|id)(?=[\\s/>])((?:"[^"]*"|'[^']*'|[^"'>])*)>`)
+/**
+ * Before the id of a content control written from the file: which control it is (`sdt:paragraph.which:`), until the save
+ * has seen how often that one is written (`numberControls`).
+ */
+const CONTROL_VAL = /(\s(?:[\w.-]+:)?val\s*=\s*["'])(?:sdt:(\d+\.\d+):)?(-?\d+)(?=["'])/
+
+/** `xml` with each content control's id as `fn` says (`of`: the control of the file it is marked as) */
+function mapControls(xml: string, fn: (id: number, of: string | undefined) => string | number): string {
+  let inPr = false
+  /** for each mc:AlternateContent open: what its choice made of each id, for its fallback to say the same */
+  const alts: { choice: Map<string, string | number>; in?: string }[] = []
+  return xml.replace(CONTROL_TAG, (tag: string, close?: string, name?: string, attrs = '') => {
+    // (a comment, a CDATA section or a processing instruction)
+    if (name === undefined) return tag
+    const self = attrs.endsWith('/')
+    if (name === 'sdtPr') inPr = !close && !self
+    else if (name === 'AlternateContent') {
+      if (close) alts.pop()
+      else if (!self) alts.push({ choice: new Map() })
+    } else if (name === 'Choice' || name === 'Fallback') {
+      const alt = alts[alts.length - 1]
+      if (alt) alt.in = close || self ? undefined : name
+    } else if (inPr && !close) {
+      return tag.replace(CONTROL_VAL, (_, head: string, of: string | undefined, val: string) => {
+        let id: string | number | undefined
+        for (const alt of alts) if (alt.in === 'Fallback') id ??= alt.choice.get(val)
+        id ??= fn(Number(val), of)
+        for (const alt of alts) if (alt.in === 'Choice') alt.choice.set(val, id)
+        return head + id
+      })
+    }
+    return tag
+  })
+}
+
+/** the content controls of a paragraph of the file, by their element: which each is (the paragraph's id and its number there) */
+const controlNames = new WeakMap<RNode, string>()
+const namedParas = new WeakSet<RNode>()
+function nameControls(pid: number, p: RNode) {
+  if (namedParas.has(p)) return
+  namedParas.add(p)
+  let k = 0
+  const rec = (n: RNode) => {
+    if (local(n.q) === 'sdt') controlNames.set(n, `${pid}.${k++}`)
+    for (const c of n.c) if (isNode(c)) rec(c)
+  }
+  rec(p)
+}
+
+/** `xml`, written from the run `run` of the file, with the content controls in it (a text box's) marked as that run's */
+function markControls(xml: string, run: RNode): string {
+  if (!xml.includes('sdtPr')) return xml
+  const left: { name: string; id: string }[] = []
+  const rec = (n: RNode) => {
+    const id = local(n.q) === 'sdt' ? kidOf(kidOf(n, 'sdtPr'), 'id') : undefined
+    const name = id && controlNames.get(n)
+    if (name) left.push({ name, id: getAttr(id!, 'val', true) ?? '' })
+    for (const c of n.c) if (isNode(c)) rec(c)
+  }
+  rec(run)
+  return mapControls(xml, (id) => {
+    const i = left.findIndex((x) => x.id === String(id))
+    return i < 0 ? id : `sdt:${left.splice(i, 1)[0].name}:${id}`
+  })
+}
+
+/**
+ * Where one content control of the file is written more than once (split by Enter, copied and pasted), its first writing
+ * keeps its id (`w:sdtPr/w:id`) and each other one gets an id no control of the body or of another part (`others`) has.
+ * One that `standing` says the file's own XML of its paragraph still has is written there already. Controls that are
+ * different ones in the file keep the ids it gave them, equal or not. Worked out from the XML as it is saved, so it is
+ * the same on every copy of a room. Nothing in the file refers to a control by this id: a data binding names a store and
+ * a path, a repeating section's items are those inside it.
+ */
+export async function numberControls(xml: string, standing: (pid: number) => boolean, others: () => Promise<string[]>): Promise<string> {
+  if (!xml.includes('="sdt:')) return xml
+  const written = new Set<string>()
+  const taken = new Set<number>()
+  /** whether this writing of the control `of` is another one of it */
+  const again = (of: string) => {
+    const is = written.has(of) || standing(Number(of.split('.')[0]))
+    written.add(of)
+    return is
+  }
+  let more = false
+  mapControls(xml, (id, of) => {
+    taken.add(id)
+    if (of !== undefined && again(of)) more = true
+    return id
+  })
+  written.clear()
+  if (more) for (const part of await others()) mapControls(part, (id) => (taken.add(id), id))
+  let next = 0
+  for (const id of taken) next = Math.max(next, id)
+  return mapControls(xml, (id, of) => {
+    if (of === undefined || !again(of)) return id
+    do next = next >= 0x7fffffff ? 1 : next + 1
+    while (taken.has(next))
+    taken.add(next)
+    return next
+  })
+}
+
+/** a run of a paragraph as it is about to be written: what stands around it, and what goes before and after it */
+interface Piece {
+  around: Around[]
+  /** no run of the file says which wrappers it is in */
+  loose?: boolean
+  /** the run of the file it is written from, for the points that stood before it */
+  src?: SrcRef
+  /** the comment threads whose range starts before it, and ends after it */
+  starts: string[]
+  ends: string[]
+  /** the elements of the file around it, outermost first */
+  nodes: RNode[]
+  /** those of `nodes` that stand inside its `w:fldSimple` in the file */
+  inner?: RNode[]
+  /** it is written as a `w:fldSimple`, which the changes around it may have to go inside */
+  field?: boolean
+  /** what is written is not the element of the file: what stood around that one does not say what may stand around it */
+  made?: boolean
+  /** `around`: what it is written in; `inside`: the changes that go inside its `w:fldSimple` */
+  write: (around: Around[], inside: Around[]) => void
 }
 
 /** the w:sectPr of a paragraph of the file, as it is read (one in an mc:AlternateContent too) */
@@ -934,6 +1307,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
   const markRPr = kidOf(pPr, 'rPr')
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
+  // (those of its mark and its properties too)
+  if (!ids.keep)
+    walkOoxml(pPr, (c) => {
+      const l = local(c.q)
+      if ((CHANGES.has(l) || /^(rPr|pPr|sectPr)Change$/.test(l)) && ID_ATTR.test(c.a)) putChangeId(c, changeId(undefined, ids), W)
+      return false
+    }, DOCX_UNDERSTOOD)
   const points = pointMarks(doc, spec)
   const here = tpl ? inside(scopeOf(doc, tpl), tpl.a) : bodyScope(doc)
   const from = sectFrom(doc, spec)
@@ -948,40 +1328,79 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
    * what is not written: the look shown, which source run they came from. So a run typed here and the same text
    * received from a peer were written as two runs on one copy and one on another.
    */
-  let lastText: { start: number; end: number; text: string; key: string; head: string; tail: string; content: (text: string) => string } | undefined
+  let lastText: { start: number; end: number; text: string; key: string; props: string; content: (text: string) => string } | undefined
   /** the new pictures written so far: each one's id until the save numbers it (see `DRAWING_SLOT`) */
   let pictures = 0
-  let openLink: string | undefined
-  // the w:hyperlink of the file the open link was written from (its attributes were carried along)
-  let openLinkNode: RNode | undefined
-  let openLinkTag: { q: string; a: string } | undefined
-  const closeLink = () => {
-    if (openLinkTag) body += `</${openLinkTag.q}>`
-    openLink = undefined
-    openLinkNode = undefined
-    openLinkTag = undefined
-  }
-  // content controls, smart tags… around the runs, as the source had them
-  const openWraps: RNode[] = []
-  const wrapScopes: Scope[] = []
+  /** the elements open around what is written next, outermost first */
+  const open: { a: Around; tail: string; scope: Scope }[] = []
   /** the scope of what is written next */
-  const scope = () => inside(wrapScopes[wrapScopes.length - 1] ?? here, openLinkTag?.a ?? '')
-  const syncWrap = (chain: RNode[]) => {
-    let k = 0
-    while (k < openWraps.length && k < chain.length && openWraps[k] === chain[k]) k++
-    if (k === openWraps.length && k === chain.length) return
-    closeLink()
-    while (openWraps.length > k) {
-      body += wrapClose(openWraps.pop()!)
-      wrapScopes.pop()
-    }
-    for (const n of chain.slice(k)) {
-      const wrap = reopened({ ...n, c: n.c.filter((c) => isNode(c) && /Pr$/.test(c.q)) }, n.q, W, scopeOf(doc, n), scope())
+  const scope = () => (open.length ? open[open.length - 1].scope : here)
+  /** the source runs whose tracked change of format was written */
+  const formatted = new Set<RNode>()
+
+  const openElement = (a: Around) => {
+    const at = scope()
+    if (a.k === 'wrap') {
+      let pr = a.node.c.filter((c) => isNode(c) && /Pr$/.test(c.q))
+      const name = local(a.node.q) === 'sdt' ? controlNames.get(a.node) : undefined
+      if (name)
+        pr = pr.map((c) => {
+          const own = clone(c)
+          const id = isNode(own) ? kidOf(own, 'id') : undefined
+          const val = id && getAttr(id, 'val', true)
+          if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
+          return own
+        })
+      const wrap = reopened({ ...a.node, c: pr }, a.node.q, W, scopeOf(doc, a.node), at)
       body += wrapOpen(wrap)
-      wrapScopes.push(inside(scope(), wrap.a))
-      openWraps.push(n)
+      open.push({ a, tail: wrapClose(a.node), scope: inside(at, wrap.a) })
+      return
     }
+    const head = headOf(a, at)
+    body += `<${head.q}${head.attrs}>`
+    open.push({ a: { ...a }, tail: `</${head.q}>`, scope: inside(at, head.attrs) })
   }
+  /** the name and attributes a link or a change is written with where `at` holds */
+  const headOf = (a: Exclude<Around, { k: 'wrap' }>, at: Scope): { q: string; attrs: string } => {
+    if (a.node) {
+      // the attributes of the file's own element come along (w:tooltip, w:history, w:tgtFrame, w:docLocation…)
+      const own = reopened({ ...a.node, c: [] }, a.node.q, W, scopeOf(doc, a.node), at)
+      if (a.k === 'tc') putChangeId(own, changeId(changeAttr(a.node, 'id'), ids), W)
+      return { q: own.q, attrs: own.a }
+    }
+    if (a.k === 'link') return { q: `${W}hyperlink`, attrs: a.lk.startsWith('r:') ? ` r:id="${escAttr(a.lk.slice(2))}"` : ` ${W}anchor="${escAttr(a.lk.slice(2))}"` }
+    const tc = a.tc!
+    return { q: W + changeTag(tc), attrs: ` ${W}id="${escAttr(changeId(tc.id, ids))}"` + (tc.author ? ` ${W}author="${escText(tc.author).replace(/"/g, '&quot;')}"` : '') + (tc.date ? ` ${W}date="${escText(tc.date)}"` : '') }
+  }
+  /** the simple field `fld` (from the scope `from`) as it is written here, its content in the changes `changes` */
+  const fieldXml = (fld: RNode, from: Scope, changes: Around[]): string => {
+    const own = moved(textFor(fld, deletes(open.map((x) => x.a).concat(changes))), from, scope())
+    if (!changes.length) return serialize(own)
+    let at = inside(scope(), own.a)
+    let start = ''
+    let end = ''
+    for (const a of changes) {
+      const head = headOf(a as Exclude<Around, { k: 'wrap' }>, at)
+      at = inside(at, head.attrs)
+      start += `<${head.q}${head.attrs}>`
+      end = `</${head.q}>` + end
+    }
+    return `<${own.q}${own.a}>${start}${serialize(own.c)}${end}</${own.q}>`
+  }
+  const closeTo = (k: number) => {
+    while (open.length > k) body += open.pop()!.tail
+  }
+  /** how many of the open elements the run with `around` goes on in */
+  const shared = (around: Around[]) => {
+    let k = 0
+    while (k < open.length && k < around.length && goesOn(open[k].a, around[k])) {
+      const a = open[k].a
+      const b = around[k++]
+      if (a.k === 'link' && b.k === 'link') a.node ??= b.node
+    }
+    return k
+  }
+
   const runXml = (rPr: RNode | undefined, content: string) => `<${W}r>${rPr && rPr.c.length ? serialize(rPr) : ''}${content}</${W}r>`
   const baseRPr = (src: SrcRef | undefined) => {
     const sr = origRun(doc, src)
@@ -997,6 +1416,14 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
     removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
+  /** the tracked change of format in `rPr`, written from the run `src` of the file, has an id of its own each time but the first */
+  const ownFormatChange = (rPr: RNode | undefined, src: SrcRef | undefined) => {
+    const change = kidOf(rPr, 'rPrChange')
+    const run = change && src ? origRun(doc, [src[0], src[1]]) : undefined
+    if (!change || !run) return
+    if (!ids.keep || formatted.has(run)) putChangeId(change, changeId(undefined, ids), W)
+    formatted.add(run)
+  }
 
   // comment ranges: each thread's part of its range starts before the first run it covers here and ends after the last
   const firstAt = new Map<string, SpecRun>()
@@ -1009,70 +1436,184 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
         lastAt.set(id, run)
       }
     }
-  const openMarks = (run: SpecRun) => {
-    // (the points of the file that stood before the run this one is written from: bookmarks, permission ranges)
-    body += points.before('src' in run ? run.src : undefined, scope())
-    for (const id of run.cm ?? []) if (firstAt.get(id) === run) body += markStart(W, id)
-  }
-  const closeMarks = (run: SpecRun) => {
-    for (const id of run.cm ?? []) {
-      if (lastAt.get(id) !== run) continue
-      closeLink()
-      body += markEnd(W, id)
-      map.push({})
+
+  const pieces: Piece[] = []
+  /** a run that stands where the run `src` of the file did, with the link and the change the model gives it */
+  const piece = (src: SrcRef | undefined, lk: string | undefined, tc: TrackMark | undefined, write: Piece['write']): Piece => {
+    const run = origRun(doc, src && [src[0], src[1]])
+    const p = src && origPara(doc, src[0])
+    const nodes = run && p && aroundRuns(p).get(run)
+    if (p) nameControls(src![0], p)
+    const out: Piece = {
+      around: aroundOf(nodes || [], lk, tc, ids),
+      nodes: nodes || [],
+      ...(nodes ? {} : { loose: true }),
+      ...(run && local(run.q) === 'fldSimple' ? { field: true } : {}),
+      src,
+      starts: [],
+      ends: [],
+      write,
     }
+    pieces.push(out)
+    return out
+  }
+
+  /** a page number field as the file has it, with the format the user gave it; false: not one that can be */
+  const fileField = (run: Extract<SpecRun, { obj: 'field' }>): boolean => {
+    const node = origRun(doc, run.src)
+    const p = run.src && origPara(doc, run.src[0])
+    if (!node || !p || run.src![2] !== undefined) return false
+    nameControls(run.src![0], p)
+    if (local(node.q) === 'fldSimple') {
+      if (!sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
+      // (changes around part of its result are kept while the model still says there are some: accepted or rejected, the
+      // field is written anew)
+      const all = changesInside(node)
+      const content = all.length ? all[all.length - 1] : node
+      const mixed = holdsChange(content)
+      if (mixed && !run.other) return false
+      const out = piece(run.src, run.lk, run.tc, (_around, changes) => {
+        const own = clone({ ...node, c: content.c })
+        if (run.set) formatRuns(own, run.set, W)
+        body += fieldXml(own, scopeOf(doc, content), changes)
+        map.push({ src: run.src, d: run.set })
+      })
+      out.inner = all
+      out.nodes = [...out.nodes, ...all]
+      out.around = aroundOf(out.nodes, run.lk, run.tc, ids)
+      return true
+    }
+    const at = run.src![1]
+    const f = fieldsOf(p).get(at)
+    if (!f?.plain || !sameField(f.instr, run)) return false
+    const runs = runsOfPara(p)
+    const around = aroundRuns(p)
+    const anchor = around.get(runs[at]) ?? []
+    const hl = innerLink(anchor)
+    const marked = markKey(run.tc) !== markKey(markOf(anchor))
+    const relinked = run.lk !== (hl && linkKey(hl))
+    // A field whose runs are in different changes stays so while the model says of it what the file does, and that there
+    // are others (`other`): under another link too. Accepted or rejected, it is written anew with the mark the model has
+    // left it.
+    let mixed = false
+    for (let k = f.from; k <= f.to && !mixed; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
+    if (mixed && (marked || !run.other)) return false
+    for (let k = f.from; k <= f.to; k++) {
+      const source = runs[k]
+      const nodes = around.get(source) ?? []
+      const link = innerLink(nodes)
+      const src: SrcRef = [run.src![0], k]
+      pieces.push({
+        around: aroundOf(nodes, relinked ? run.lk : link && linkKey(link), marked ? run.tc : markOf(nodes), ids),
+        nodes,
+        src,
+        starts: [],
+        ends: [],
+        write: (chain) => {
+          const own = clone(source)
+          // (what the first and the last run hold outside the field is text of its own, which the model has)
+          own.c = own.c.filter((c, i) => !isNode(c) || local(c.q) === 'rPr' || ((k !== f.from || i >= f.begin) && (k !== f.to || i <= f.end)))
+          if (run.set) formatRuns(own, run.set, W)
+          ownFormatChange(kidOf(own, 'rPr'), src)
+          body += serialize(moved(textFor(own, deletes(chain)), scopeOf(doc, source), scope()))
+          map.push({ src: k === at ? run.src : src, d: run.set })
+        },
+      })
+    }
+    return true
   }
 
   spec.parts.forEach((part, pi) => {
     if (pi > 0) {
-      closeLink()
-      syncWrap([])
-      body += `<${W}r><${W}br ${W}type="page"/></${W}r>`
-      map.push({})
+      // (the run of the file the break is in: its properties, and what it stands in)
+      const br = spec.breaks?.[pi - 1]
+      piece(br?.src, br?.lk, br?.tc, () => {
+        const rPr = br?.src ? baseRPr(br.src) : undefined
+        ownFormatChange(rPr, br?.src)
+        body += runXml(rPr, `<${W}br ${W}type="page"/>`)
+        map.push(br?.src ? { src: br.src } : {})
+      })
     }
     for (const run of part as SpecRun[]) {
-      if ('obj' in run) {
-        closeLink()
-        syncWrap('src' in run ? wrapsOf(doc, run.src) : [])
-        openMarks(run)
-        if (run.obj === 'field') {
-          let rPr = baseRPr(undefined)
-          if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
-          const from = origRun(doc, run.src)
-          const mark = sourceMark(from)
-          if (mark) (rPr ??= el(W + 'rPr')).c.push(clone(mark))
-          // (the instruction of the file, when it is one of a page number: checked here too, a spec may come from a peer)
-          const instr = typeof run.instr === 'string' && PAGE_FIELD.test(run.instr) ? run.instr : run.kind
-          body += `<${W}fldSimple ${W}instr=" ${escAttr(instr)} ">${runXml(rPr, `<${W}t>1</${W}t>`)}</${W}fldSimple>`
-          map.push({ ...(from ? { src: run.src } : {}), d: run.set })
-        } else if (run.obj === 'sym') {
-          // (from the clipboard or a peer: checked)
-          const y = run.sym
-          if (y && typeof y.char === 'string' && /^[0-9A-Fa-f]{1,4}$/.test(y.char) && (y.font === undefined || typeof y.font === 'string')) {
-            const xml = runXml(baseRPr(undefined), `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
-            body += run.tc ? trackXml(W, run.tc, xml, ids) : xml
-            map.push({ cm: run.cm })
+      if (!('obj' in run) && !run.text) continue
+      const from = pieces.length
+      if (!('obj' in run)) {
+        piece(run.src, run.lk, run.tc, (around) => {
+          let rPr = baseRPr(run.src)
+          if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+          let props = rPr && rPr.c.length ? serialize(rPr) : ''
+          // Runs that differ in the comment threads covering them stay two: the one written is converted back with what
+          // the first of them holds (`map`), and the second would lose its threads in the editor's model, on the copy
+          // that converts it.
+          const key = props + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '')
+          if (lastText && lastText.end === body.length && lastText.key === key) {
+            // written the same way as the text run just before it, with nothing between them: one run (see `lastText`)
+            lastText.text += run.text
+            body = body.slice(0, lastText.start) + `<${W}r>${lastText.props}${lastText.content(lastText.text)}</${W}r>`
+            lastText.end = body.length
+            return
           }
-        } else if (run.obj === 'image') {
+          const start = body.length
+          const deleted = deletes(around)
+          const content = (text: string) => (deleted ? delTextXml(text, W) : textContentXml(text, W))
+          if (props) {
+            ownFormatChange(rPr, run.src)
+            props = serialize(rPr!)
+          }
+          body += `<${W}r>${props}${content(run.text)}</${W}r>`
+          map.push({ src: run.src, d: run.set, cm: run.cm })
+          lastText = { start, end: body.length, text: run.text, key, props, content }
+        })
+      } else if (run.obj === 'field') {
+        if (!fileField(run)) {
+          const from = origRun(doc, run.src)
+          const out = piece(run.src, run.lk, run.tc, (_around, changes) => {
+            let rPr = baseRPr(from ? run.src : undefined)
+            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            const mark = sourceMark(from)
+            if (mark && !kidOf(rPr, mark.q)) (rPr ??= el(W + 'rPr')).c.push(clone(mark))
+            // (the instruction of the file, when it is one of a page number: checked here too, a spec may come from a peer)
+            const instr = typeof run.instr === 'string' && PAGE_FIELD.test(run.instr) ? run.instr : run.kind
+            // (what the file last showed for it, where that is known)
+            const result = typeof run.result === 'string' && run.result && run.result.length <= 1000 ? textContentXml(run.result, W) : `<${W}t>1</${W}t>`
+            const fld = parseRaw(`<${W}fldSimple ${W}instr=" ${escAttr(instr)} ">${runXml(rPr, result)}</${W}fldSimple>`)[0] as RNode
+            body += fieldXml(fld, scope(), changes)
+            map.push({ ...(from ? { src: run.src } : {}), d: run.set })
+          })
+          out.field = true
+          out.made = true
+        }
+      } else if (run.obj === 'sym') {
+        // (from the clipboard or a peer: checked)
+        const y = run.sym
+        if (y && typeof y.char === 'string' && /^[0-9A-Fa-f]{1,4}$/.test(y.char) && (y.font === undefined || typeof y.font === 'string'))
+          piece(undefined, run.lk, run.tc, () => {
+            body += runXml(baseRPr(undefined), `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
+            map.push({ cm: run.cm })
+          })
+      } else if (run.obj === 'image') {
+        piece(undefined, run.lk, run.tc, () => {
           body += imageRunXml(W, run.rid, run.w, run.h, `${DRAWING_SLOT}${spec.pid}.${pictures++}`, run.name, run.alt)
           map.push({ cm: run.cm })
-        } else if (run.obj === 'math') {
-          // (from the clipboard or a peer: checked)
-          const m = run.math
-          if (m && typeof m.tex === 'string' && (m.delim === '$' || m.delim === '$$')) {
-            const xml = mathOmml({ tex: m.tex, delim: m.delim }, W, true)
-            body += run.tc ? trackXml(W, run.tc, xml, ids) : xml
+        })
+      } else if (run.obj === 'math') {
+        // (from the clipboard or a peer: checked)
+        const m = run.math
+        if (m && typeof m.tex === 'string' && (m.delim === '$' || m.delim === '$$'))
+          piece(undefined, run.lk, run.tc, () => {
+            body += mathOmml({ tex: m.tex, delim: m.delim }, W, true)
             map.push({ cm: run.cm })
-          }
-        } else {
-          const src = origRun(doc, run.src)
-          if (src) {
-            const raw = (r: RNode) => serialize(moved(r, scopeOf(doc, src), scope()))
+          })
+      } else {
+        const src = origRun(doc, run.src)
+        if (src)
+          piece(run.src, run.lk, run.tc, (around, changes) => {
+            let own = src
             if (run.size || run.alt !== undefined || run.rid) {
-              const r = clone(src)
+              own = clone(src)
               const cx = run.size && String(Math.round(run.size[0] * 12700))
               const cy = run.size && String(Math.round(run.size[1] * 12700))
-              walkOoxml(r, (n) => {
+              walkOoxml(own, (n) => {
                 const l = local(n.q)
                 if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
@@ -1084,58 +1625,87 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
                   setAttr(n, m ? `${m[1]}:embed` : 'r:embed', run.rid)
                 }
               })
-              body += run.tc ? trackXml(W, run.tc, raw(r), ids) : raw(r)
-            } else body += run.tc ? trackXml(W, run.tc, raw(src), ids) : raw(src)
+            }
+            if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
+            else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
             map.push({ src: run.src, cm: run.cm })
-          }
-        }
-        closeMarks(run)
-        continue
+          })
       }
-      if (run.text) syncWrap(wrapsOf(doc, run.src))
-      // the link's source element, when the run comes from one that is still the link it was (not retargeted)
-      const hl = run.lk ? linkOf(doc, run.src, run.lk) : undefined
-      // (a run with no source element, typed at the end of a link's text, goes on in the link that is open)
-      if (run.lk !== openLink || (hl && openLinkNode && hl !== openLinkNode)) {
-        closeLink()
-        if (run.lk) {
-          // the attributes of the file's own w:hyperlink come along (w:tooltip, w:history, w:tgtFrame, w:docLocation…)
-          const attr = run.lk.startsWith('r:') ? `r:id="${escAttr(run.lk.slice(2))}"` : `${W}anchor="${escAttr(run.lk.slice(2))}"`
-          openLinkTag = hl ? { q: hl.q, a: reopened({ ...hl, c: [] }, hl.q, W, scopeOf(doc, hl), scope()).a } : { q: `${W}hyperlink`, a: ` ${attr}` }
-          body += `<${openLinkTag.q}${openLinkTag.a}>`
-          openLink = run.lk
-          openLinkNode = hl
-        }
+      // (what cannot be written any more still ends or starts the ranges it was covered by)
+      if (pieces.length === from) piece(undefined, undefined, undefined, () => {})
+      for (const id of run.cm ?? []) {
+        if (firstAt.get(id) === run) pieces[from].starts.push(id)
+        if (lastAt.get(id) === run) pieces[pieces.length - 1].ends.push(id)
       }
-      else if (hl && !openLinkNode) openLinkNode = hl
-      let rPr = baseRPr(run.src)
-      if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
-      if (!run.text) continue
-      openMarks(run)
-      const props = rPr && rPr.c.length ? serialize(rPr) : ''
-      // (a tracked change too: text of one change, written alike, is one run of one change element). Runs that differ
-      // in the comment threads covering them stay two: the one written is converted back with what the first of them
-      // holds (`map`), and the second would lose its threads in the editor's model, on the copy that converts it.
-      const key = props + '\u0000' + (run.tc ? trackKey(run.tc, ids) : '') + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '')
-      if (lastText && lastText.end === body.length && lastText.key === key) {
-        // written the same way as the text run just before it, with nothing between them: one run (see `lastText`)
-        lastText.text += run.text
-        body = body.slice(0, lastText.start) + lastText.head + `<${W}r>${props}${lastText.content(lastText.text)}</${W}r>` + lastText.tail
-        lastText.end = body.length
-      } else {
-        const start = body.length
-        const content = (text: string) => (run.tc?.k === 'del' ? delTextXml(text, W) : textContentXml(text, W))
-        // (the change element around the run, if any: its id is the one this run's change gets)
-        const [head, tail] = run.tc ? trackXml(W, run.tc, '\u0002', ids).split('\u0002') : ['', '']
-        body += head + runXml(rPr, content(run.text)) + tail
-        map.push({ src: run.src, d: run.set, cm: run.cm })
-        lastText = { start, end: body.length, text: run.text, key, head, tail, content }
-      }
-      closeMarks(run)
     }
   })
-  closeLink()
-  syncWrap([])
+
+  // what stands around each run: wrappers are not cut in two, and a run with no source (a picture put in, a page break
+  // made here) stays inside those that the runs on both its sides are in
+  const outer = outsideWraps(pieces.filter((x) => !x.loose).map((x) => x.around))
+  const after: (Piece | undefined)[] = []
+  for (let i = pieces.length - 1, next: Piece | undefined; i >= 0; i--) {
+    after[i] = next
+    if (!pieces[i].loose) next = pieces[i]
+  }
+  let before: Piece | undefined
+  pieces.forEach((x, i) => {
+    if (!x.loose) {
+      before = x
+      return
+    }
+    const a = before?.around.filter((y) => y.k === 'wrap') ?? []
+    const b = after[i]?.around.filter((y) => y.k === 'wrap') ?? []
+    const own = new Set(x.around.flatMap((y) => (y.k === 'wrap' ? [] : [layerKey(y)])))
+    let k = 0
+    while (k < a.length && k < b.length && a[k].node === b[k].node && [...(outer.get(a[k].node) ?? [])].every((key) => own.has(key))) k++
+    x.around = [...a.slice(0, k), ...x.around]
+  })
+
+  // the one rule: an element stays open while the next run is in it, and is closed when it is not
+  let ending: string[] = []
+  const endRanges = (next: Around[]) => {
+    // (a range ends right after its run: inside the content controls there, never inside a tracked change, and inside a
+    // link only when the next run goes on in it)
+    const on = shared(next)
+    let k = open.length
+    while (k && (open[k - 1].a.k === 'tc' || (k > on && open[k - 1].a.k === 'link'))) k--
+    closeTo(k)
+    for (const id of ending) {
+      body += markEnd(W, id)
+      map.push({})
+    }
+    ending = []
+  }
+  for (const x of pieces) {
+    let around = arrange(x.around, outer)
+    // whether it is what the file has around this run: then it is written so, else as the format allows
+    const own = !x.made && around.length === x.nodes.length && around.every((a, i) => a.node === x.nodes[i])
+    if (!own) around = allowed(around)
+    // (a simple field is written whole: a change it may not be in goes inside it, and so does one the file has there)
+    let changes: Around[] = []
+    if (x.field) {
+      let k = around.length
+      if (!own) while (k && !mayHold(elementOf(around[k - 1]), 'fldSimple')) k--
+      // (those inside it in the file)
+      while (own && k && x.inner?.includes(x.nodes[k - 1])) k--
+      changes = around.slice(k)
+      around = around.slice(0, k)
+    }
+    if (ending.length) endRanges(around)
+    const k = shared(around)
+    closeTo(k)
+    // the points that stood before it (bookmarks, permission ranges) and the ranges that start at it: before its change
+    let i = k
+    while (i < around.length && around[i].k !== 'tc') openElement(around[i++])
+    body += points.before(x.src, scope())
+    for (const id of x.starts) body += markStart(W, id)
+    while (i < around.length) openElement(around[i++])
+    x.write(around, changes)
+    ending = x.ends
+  }
+  if (ending.length) endRanges([])
+  closeTo(0)
 
   // the points whose place was not met (the runs around them are gone, or none comes after them): a start goes to the
   // start of the paragraph and an end to its end, so that what a cross-reference or a table of contents elsewhere points
@@ -3023,7 +3593,13 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   }
   out.push(doc.suffix)
   const others = () => Promise.all([...doc.rels.values()].filter((r) => !r.external && /\/(header|footer|footnotes|endnotes|comments)$/.test(r.type) && doc.pkg.has(r.target)).map((r) => doc.pkg.text(r.target)))
-  return numberNewControls(numberDrawings(numberChanges(fixRanges(doc, out.join('')), doc.nextTrackId), drawingBase(doc)), others)
+  const here = new Set(doc.order())
+  // (a paragraph written as the file's own XML: its controls stand there)
+  const standing = (pid: number) => here.has(pid) && !doc.genXml.has(pid) && !regen.has(pid)
+  // (ranges first: that pass takes marks out and puts them elsewhere. The controls written again from one of the file
+  // before those of new table rows, which take ids clear of every number there is by then)
+  const numbered = numberDrawings(await numberControls(numberChanges(fixRanges(doc, out.join('')), doc.nextTrackId), standing, others), drawingBase(doc))
+  return numberNewControls(numbered, others)
 }
 
 /**

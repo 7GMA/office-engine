@@ -199,7 +199,7 @@ const uniq = (xs: number[]) => [...new Set(xs)]
 const parasOf = (t: Table) => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.filter((b): b is Paragraph => b.t === 'p' && b.pid !== undefined)))
 
 /** `x` with its resource tag `prop` set to `key` (none: without one) */
-function keyed<T extends Inline>(x: T, prop: 'ck' | 'lck', key: string | undefined): T {
+function keyed<T extends object>(x: T, prop: 'ck' | 'lck', key: string | undefined): T {
   const has = (x as Record<string, unknown>)[prop]
   if (has === key) return x
   const { [prop]: _gone, ...rest } = x as Record<string, unknown>
@@ -461,6 +461,8 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
   a.from === b.from &&
   a.sid === b.sid &&
   !!a.pb === !!b.pb &&
+  // (the page break before a part: a tracked change on it, accepted or rejected, changes nothing else)
+  JSON.stringify(a.br ?? null) === JSON.stringify(b.br ?? null) &&
   JSON.stringify(a.pd ?? null) === JSON.stringify(b.pd ?? null) &&
   JSON.stringify(a.ps) === JSON.stringify(b.ps) &&
   JSON.stringify(a.orig ?? null) === JSON.stringify(b.orig ?? null)
@@ -668,19 +670,23 @@ export class DocxCollab implements Adapter<DocxOp> {
   // and rooms whose log they wrote): a run is mapped to the id this client has for that op.
 
   private remap<T extends Block | Inline>(x: T): T {
-    if (x.t === 'img') {
-      const ck = (x as { ck?: string }).ck
-      const r = ck ? this.res.get(ck) : undefined
-      return r && typeof r === 'object' ? { ...x, rid: r.rid, target: r.path } : x
-    }
-    if (x.t === 'text') {
-      const ck = (x as { lck?: string }).lck
-      const r = ck ? this.res.get(ck) : undefined
-      return typeof r === 'string' ? { ...x, lk: r } : x
-    }
-    if (x.t === 'p') return { ...x, runs: x.runs.map((r) => this.remap(r)) }
+    if (x.t === 'p') return { ...x, runs: x.runs.map((r) => this.remap(r)), ...(x.br ? { br: this.remapLink(x.br) } : {}) }
     if (x.t === 'tbl') return { ...x, rows: x.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map((b) => this.remap(b)) })) })) }
-    return x
+    if (x.t === 'sect') return x
+    let out: Inline = x
+    if (out.t === 'img') {
+      const ck = (out as { ck?: string }).ck
+      const r = ck ? this.res.get(ck) : undefined
+      if (r && typeof r === 'object') out = { ...out, rid: r.rid, target: r.path }
+    }
+    return this.remapLink(out) as T
+  }
+
+  /** what names a link (a run of any kind, a page break in one), with the id this client has for it */
+  private remapLink<T extends object>(x: T): T {
+    const ck = (x as { lck?: string }).lck
+    const r = ck ? this.res.get(ck) : undefined
+    return typeof r === 'string' ? { ...x, lk: r } : x
   }
 
   /**
@@ -689,11 +695,15 @@ export class DocxCollab implements Adapter<DocxOp> {
    * others mapped the run back to that link: the new address shown, the old one written in the file.)
    */
   private tag<T extends Block | Inline>(x: T): T {
-    if (x.t === 'img') return keyed(x, 'ck', x.rid ? this.resKey.get(x.rid) : undefined) as T
-    if (x.t === 'text') return keyed(x, 'lck', x.lk ? this.resKey.get(x.lk) : undefined) as T
-    if (x.t === 'p') return { ...x, runs: x.runs.map((r) => this.tag(r)), caret: undefined }
+    if (x.t === 'p') return { ...x, runs: x.runs.map((r) => this.tag(r)), ...(x.br ? { br: this.tagLink(x.br) } : {}), caret: undefined }
     if (x.t === 'tbl') return { ...x, rows: x.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map((b) => this.tag(b)) })) })) }
-    return x
+    if (x.t === 'sect') return x
+    const out: Inline = x.t === 'img' ? keyed(x as Inline, 'ck', x.rid ? this.resKey.get(x.rid) : undefined) : (x as Inline)
+    return this.tagLink(out) as T
+  }
+
+  private tagLink<T extends { lk?: string }>(x: T): T {
+    return keyed(x, 'lck', x.lk ? this.resKey.get(x.lk) : undefined)
   }
 
   private async fetchRes(op: DocxOp) {

@@ -199,7 +199,7 @@ export function escAttr(s: string): string {
 }
 
 /** an attribute value as written as what it stands for: tab, line feed and carriage return as written are spaces (see `attrValue` in xml.ts) */
-function attrText(raw: string): string {
+export function attrText(raw: string): string {
   return unescape(/[\t\n\r]/.test(raw) ? raw.replace(/\r\n|[\t\n\r]/g, ' ') : raw)
 }
 

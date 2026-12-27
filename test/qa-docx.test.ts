@@ -292,7 +292,8 @@ describe('P3-002…006 an edited paragraph keeps what the engine does not model'
     const { xml } = await edit(cplx + '<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>3</w:t></w:r></w:fldSimple>')
     expect(xml).toContain('PAGE')
     expect(xml).toContain('NUMPAGES')
-    expect(xml).not.toMatch(/fldCharType="begin"/)
+    // (from their own runs: the edit is elsewhere in the paragraph)
+    expect(xml).toContain(cplx)
   })
   test('(c) hidden text stays in the file', async () => {
     const hid = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>secret</w:t></w:r>'
