@@ -2,9 +2,10 @@
  * What the grid draws across cells rather than in one cell's box, in the order the printed page does (`draw.ts`):
  * fills, gridlines (not under text that runs over them), text, borders (one line for the edge two cells share).
  */
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { edgeBorder, type BorderLine, type Side } from '../../core/xlsx/borders'
-import { stopsOf } from '../../core/xlsx/textrun'
-import type { CellOut } from '../../core/xlsx/types'
+import { firstFrom, stopsOf } from '../../core/xlsx/textrun'
+import type { CellOut, Range } from '../../core/xlsx/types'
 
 /** a row's cells in column order, by column, and the columns of those that stop text */
 export interface RowIndex {
@@ -85,4 +86,59 @@ export function borderLines(rows: number[], cols: number[], rowPos: (r: number) 
   along(true, rows, cols)
   along(false, cols, rows)
   return out
+}
+
+/**
+ * A pane as drawn, kept while what it is drawn from stays: its elements, and the cells of its own it painted, by row,
+ * the columns in order.
+ */
+export interface Pane {
+  el: ReactNode
+  cells: Map<number, number[]>
+}
+
+/** whether the same panes, none drawn anew, are on the screen */
+export const samePanes = (a: Pane[], b: Pane[]) => a.length === b.length && a.every((p, i) => p === b[i])
+
+/**
+ * `aria-selected` of the painted cells. It is set on the elements, not by rendering them: the selection is no part of
+ * what a pane is drawn from, so a move of it draws no cell again, and React, which is never given the attribute, leaves
+ * it as set. After a render in which a pane was drawn anew (a scroll, an edit: its elements are new, or kept from cells
+ * said otherwise) every painted cell is set; after one that only moved the selection, those that left it or entered it.
+ */
+export function useAriaSelected(root: RefObject<HTMLElement | null>, panes: Pane[], rect: Range, id: (r: number, c: number) => string) {
+  const said = useRef<{ root: HTMLElement; panes: Pane[]; rect: Range; cells: Map<string, Element> } | null>(null)
+  useLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    const was = said.current
+    const drawn = !was || was.root !== el || !samePanes(was.panes, panes)
+    let cells = was?.cells
+    if (!cells || drawn) {
+      cells = new Map()
+      // (a copy of a cell, painted by a pane that does not own it, has no id)
+      for (const x of el.getElementsByClassName('de-cell')) if (x.id) cells.set(x.id, x)
+    }
+    const selected = (r: number, c: number) => r >= rect.r0 && r <= rect.r1 && c >= rect.c0 && c <= rect.c1
+    const say = (r: number, c: number) => {
+      const x = cells.get(id(r, c))
+      const now = selected(r, c) ? 'true' : 'false'
+      if (x && x.getAttribute('aria-selected') !== now) x.setAttribute('aria-selected', now)
+    }
+    if (drawn) for (const p of panes) for (const [r, cols] of p.cells) for (const c of cols) say(r, c)
+    else {
+      const old = was.rect
+      if (old.r0 !== rect.r0 || old.r1 !== rect.r1 || old.c0 !== rect.c0 || old.c1 !== rect.c1)
+        for (const p of panes)
+          for (const [r, cols] of p.cells) {
+            // the columns of this row that were selected, and those that are: the cells in one and not the other
+            const a: [number, number] = r >= old.r0 && r <= old.r1 ? [old.c0, old.c1 + 1] : [0, 0]
+            const b: [number, number] = r >= rect.r0 && r <= rect.r1 ? [rect.c0, rect.c1 + 1] : [0, 0]
+            const at = [a[0], a[1], b[0], b[1]].sort((x, y) => x - y)
+            for (const [from, to] of [[at[0], at[1]], [at[2], at[3]]])
+              for (let k = firstFrom(cols, from, (c) => c); k < cols.length && cols[k] < to; k++) say(r, cols[k])
+          }
+    }
+    said.current = { root: el, panes: [...panes], rect, cells }
+  })
 }

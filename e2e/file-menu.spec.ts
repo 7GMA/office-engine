@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { bareDocx, para } from '../test/docx-builder'
 import { docxParas, openFile, paraText, SAMPLES, useBrowser, viewer, xlsxSheet, type Viewer } from './harness'
 
 useBrowser()
@@ -111,7 +112,8 @@ describe('Download as', () => {
     expect(md.text).toContain('# 1. Highlights')
     expect(md.text).toContain('- Revenue grew 24% year over year')
     expect(md.text).toContain('[example.com](https://example.com)')
-    expect(md.text).toMatch(/\| Region \| Q1 \| Q2 \| Total \|/)
+    // (the header cells of the sample are bold: cells keep their formatting)
+    expect(md.text).toMatch(/\| \*\*Region\*\* \| \*\*Q1\*\* \| \*\*Q2\*\* \| \*\*Total\*\* \|/)
   })
 
   test('xlsx: native, CSV, TSV', async () => {
@@ -155,6 +157,69 @@ describe('Download as', () => {
       }
       if (src.endsWith('xlsx')) expect(html.text).toContain('<table class="de-print-table de-print-grid"')
     }
+  })
+
+  test('web page of a document: links go to their places, headings are headings, the language and right to left are said', async () => {
+    const link = '<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Contents</w:t></w:r></w:hyperlink></w:p>'
+    const heading = '<w:p><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:bookmarkStart w:id="1" w:name="_Toc1"/><w:bookmarkEnd w:id="1"/><w:r><w:t>Target</w:t></w:r></w:p>'
+    const doc = await bareDocx(link + heading + para('Plain') + para('שלום', '<w:bidi/>'), { rPrDefault: '<w:sz w:val="22"/><w:lang w:val="vi-VN"/>' })
+    const v = await viewer({}, { wait: false })
+    const b64 = Buffer.from(await doc.arrayBuffer()).toString('base64')
+    await v.page.evaluate(([b]) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b as string), (c) => c.charCodeAt(0))]), name: 'places.docx' }), [b64] as const)
+    await v.ready('docx')
+    const { text } = await v.downloadAs('Web page')
+    const page = await v.page.context().newPage()
+    await page.setContent(text)
+    const got = await page.evaluate(() => {
+      const h = document.querySelector('h2')!
+      const plain = [...document.querySelectorAll<HTMLElement>('.de-p')].find((p) => p.textContent === 'Plain')!
+      const look = (e: Element) => [getComputedStyle(e).fontSize, getComputedStyle(e).fontWeight, getComputedStyle(e).marginTop, e.getBoundingClientRect().height]
+      return {
+        lang: document.documentElement.lang,
+        href: document.querySelector('a[data-anchor]')!.getAttribute('href'),
+        target: document.getElementById('_Toc1')?.closest('h2')?.textContent,
+        heading: look(h),
+        plain: look(plain),
+        rtl: document.querySelector('[dir="rtl"]')?.textContent,
+      }
+    })
+    expect(got).toMatchObject({ lang: 'vi-VN', href: '#_Toc1', target: 'Target', rtl: 'שלום' })
+    // a heading element looks as the paragraph it is, not as a browser draws an h2
+    expect(got.heading).toEqual(got.plain)
+    await page.close()
+    expect(v.errors).toEqual([])
+  })
+
+  test('web page of a document: a header row shown again, and a heading in a text box of a heading, repeat no id and no heading', async () => {
+    const h = (level: number) => `<w:pPr><w:outlineLvl w:val="${level}"/></w:pPr>`
+    const mark = (name: string, id: number) => `<w:bookmarkStart w:id="${id}" w:name="${name}"/><w:bookmarkEnd w:id="${id}"/>`
+    const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+    const head = `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell(`<w:p>${h(3)}${mark('HeadRow', 1)}<w:r><w:t>Head</w:t></w:r></w:p>`)}</w:tr>`
+    const body = Array.from({ length: 120 }, (_, k) => `<w:tr>${cell(para(`row ${k}`))}</w:tr>`).join('')
+    const table = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>${head}${body}</w:tbl>`
+    const box = `<w:r><w:pict><v:shape style="width:200pt;height:40pt"><v:textbox><w:txbxContent><w:p>${h(2)}${mark('InBox', 2)}<w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+    const around = `<w:p>${h(4)}<w:r><w:t>Around</w:t></w:r>${box}</w:p>`
+    const doc = await bareDocx(around + table)
+    const v = await viewer({}, { wait: false })
+    const b64 = Buffer.from(await doc.arrayBuffer()).toString('base64')
+    await v.page.evaluate(([b]) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b as string), (c) => c.charCodeAt(0))]), name: 'repeat.docx' }), [b64] as const)
+    await v.ready('docx')
+    const { text } = await v.downloadAs('Web page')
+    const page = await v.page.context().newPage()
+    await page.setContent(text)
+    const got = await page.evaluate(() => ({
+      rows: [...document.querySelectorAll('tr')].filter((tr) => tr.textContent === 'Head\u200B' || tr.textContent === 'Head').length,
+      headRow: document.querySelectorAll('[id="HeadRow"]').length,
+      h4: document.querySelectorAll('h4').length,
+      inBox: document.querySelectorAll('[id="InBox"]').length,
+      nested: document.querySelectorAll(':is(h1,h2,h3,h4,h5,h6) :is(h1,h2,h3,h4,h5,h6)').length,
+      h5: document.querySelector('h5')?.textContent?.includes('Around'),
+    }))
+    // the table runs over several pages, its header row shown on each
+    expect(got.rows).toBeGreaterThan(1)
+    expect(got).toMatchObject({ headRow: 1, h4: 1, inBox: 1, nested: 0, h5: true })
+    await page.close()
+    expect(v.errors).toEqual([])
   })
 
   test('PDF goes to the print dialog with every page', async () => {
@@ -310,6 +375,36 @@ describe('New / Open', () => {
     await v.menu('Save')
     const saved = await v.waitEvent('save', n + 1)
     expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe(MD.replace('Some words here.', 'Some words here!.'))
+  })
+
+  test('a numbered list of a Markdown file, one item edited: its items are saved numbered as before', async () => {
+    const v = await viewer({ onSave: true, editable: true }, { wait: false })
+    await v.page.evaluate(() => window.__setProps({ src: new Blob(['Steps\n\n1. one\n2. two\n3. three\n\nEnd.\n']), name: 'steps.md' }))
+    await v.ready('docx')
+    await v.edit()
+    await v.selectText('two', 'end')
+    await v.page.keyboard.type('!')
+    await v.page.locator('.de-pages', { hasText: 'two!' }).waitFor()
+    const n = (await v.events('save')).length
+    await v.menu('Save')
+    const saved = await v.waitEvent('save', n + 1)
+    expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe('Steps\n\n1. one\n1. two!\n1. three\n\nEnd.\n')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a character reference in a list of a Markdown file is saved as it was typed', async () => {
+    const v = await viewer({ onSave: true, editable: true }, { wait: false })
+    await v.page.evaluate(() => window.__setProps({ src: new Blob(['- one &mdash; two\n- edit here\n']), name: 'dash.md' }))
+    await v.ready('docx')
+    await v.edit()
+    await v.selectText('here', 'end')
+    await v.page.keyboard.type('!')
+    await v.page.locator('.de-pages', { hasText: 'here!' }).waitFor()
+    const n = (await v.events('save')).length
+    await v.menu('Save')
+    const saved = await v.waitEvent('save', n + 1)
+    expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe('- one &mdash; two\n- edit here!\n')
+    expect(v.errors).toEqual([])
   })
 
   test('Open: Office file as is; unsupported file reports an error', async () => {

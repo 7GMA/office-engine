@@ -526,8 +526,14 @@ export class RichInput {
   private override: { model: Sel; dom: Sel; acts: number } | null = null
   /** presses in the text and keys that move the caret, so far: what the reader does to the selection comes with one */
   private acts = 0
+  /** the pointer is down in the text */
+  private held = false
   private onAct = () => {
     this.acts++
+    this.held = true
+  }
+  private onRelease = () => {
+    this.held = false
   }
   /**
    * The caret an edit asked for, until the DOM shows it: the next key press can come before the view is rebuilt, and
@@ -559,10 +565,13 @@ export class RichInput {
     root.addEventListener('keydown', this.onKeyDown)
     root.addEventListener('mousedown', this.onMouseDown)
     root.addEventListener('pointerdown', this.onAct)
+    root.addEventListener('selectstart', this.onSelectStart)
     root.addEventListener('focus', this.onFocus)
     root.addEventListener('copy', this.onCopy)
     root.addEventListener('cut', this.onCopy)
     document.addEventListener('selectionchange', this.onSelChange)
+    document.addEventListener('pointerup', this.onRelease, true)
+    document.addEventListener('pointercancel', this.onRelease, true)
     // a selection change whose frame a detach cancelled (a re-render re-attaching in between) is followed now
     if (this.missedSel) {
       this.missedSel = false
@@ -580,10 +589,14 @@ export class RichInput {
     r.removeEventListener('keydown', this.onKeyDown)
     r.removeEventListener('mousedown', this.onMouseDown)
     r.removeEventListener('pointerdown', this.onAct)
+    r.removeEventListener('selectstart', this.onSelectStart)
     r.removeEventListener('focus', this.onFocus)
     r.removeEventListener('copy', this.onCopy)
     r.removeEventListener('cut', this.onCopy)
     document.removeEventListener('selectionchange', this.onSelChange)
+    document.removeEventListener('pointerup', this.onRelease, true)
+    document.removeEventListener('pointercancel', this.onRelease, true)
+    this.held = false
     if (this.raf) this.missedSel = true
     cancelAnimationFrame(this.raf)
     this.raf = 0 // or the next selection change waits forever for a frame that was cancelled
@@ -1069,6 +1082,17 @@ export class RichInput {
     this.acts++
     this.expected = null
     this.pressed = performance.now()
+  }
+
+  /**
+   * The browser's own select-all (the selection menu of a phone, Edit > Select All), which no key press tells of.
+   * Chromium and WebKit announce it on the editing root itself; a selection made with the keys starts at the node the
+   * caret is in, and one dragged from beside the pages has the pointer down. Left to the browser it ends on a page
+   * element, or nowhere when the page has a header (see `selectAll`), and an edit then went to the caret before it.
+   */
+  private onSelectStart = (e: Event) => {
+    if (e.target !== this.root || this.held || this.composing) return
+    if (this.selectAll()) e.preventDefault()
   }
 
   /**

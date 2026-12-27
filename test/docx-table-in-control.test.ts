@@ -268,7 +268,8 @@ describe('what else shares the item with the table', () => {
     expect(undeclared(body)).toEqual([])
     expect(body).toContain(`<z:bookmarkStart${ns('z')} z:id="1" z:name="b1"/><z:bookmarkEnd${ns('z')} z:id="1"/>`)
     expect(body).toContain(`<y:bookmarkStart${other}${ns('y')} y:id="2" v1:n="1" y:name="b2"/><y:bookmarkEnd${ns('y')} y:id="2"/>${mark(3)}`)
-    expect(body).toMatch(/<z:tbl xmlns:/)
+    // (the table stays in its control, which declares what it uses)
+    expect(body).toMatch(/<w:sdt [^>]*xmlns:z=[^>]*><w:sdtPr><w:tag w:val="c"\/><\/w:sdtPr><w:sdtContent><w:p>.*?<\/w:p><z:tbl>/)
   })
 
   test('a table with nothing in its cells, and one an unknown reader takes otherwise', async () => {

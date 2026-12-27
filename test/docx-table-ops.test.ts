@@ -3,7 +3,7 @@ import { Engine } from '../src/core/worker/engine'
 import { tableSpec } from '../src/core/docx/spec'
 import type { Block, Paragraph, Table, TableCell } from '../src/core/docx/types'
 import { borderXml } from '../src/core/docx/writer'
-import { cellsIn, distributeCols, gridOf, mergeCells, newTable, patchCells, rectOf, setBorders, unmergeCell } from '../src/react/docx/tables'
+import { cellsIn, distributeCols, gridOf, insertRow, mergeCells, newTable, patchCells, rectOf, setBorders, unmergeCell } from '../src/react/docx/tables'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { bareDocx, para as docxPara, table } from './docx-builder'
@@ -301,5 +301,17 @@ describe('a paste that brings a table into a paragraph a page break cuts', () =>
     const again = await xml()
     expect(again.indexOf('w:type="page"', again.indexOf('>last line<'))).toBeGreaterThan(0)
     client.destroy()
+  })
+})
+
+describe('a row added beside one deleted as a tracked change', () => {
+  test('is not marked deleted: it is in the downloads while still empty', () => {
+    const t = newTable(2, 2, 400, mk)
+    t.rows[0].del = true
+    t.rows[0].cells[0].blocks = []
+    for (const below of [true, false]) {
+      const rows = insertRow(t, 0, below, mk).rows
+      expect(rows.map((r) => !!r.del)).toEqual(below ? [true, false, false] : [false, true, false])
+    }
   })
 })

@@ -15,6 +15,7 @@ import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME } from './syntax'
 import { nextMatch, removeEnclosed } from './scan'
+import { importParas } from './htmlimport'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
 
@@ -287,13 +288,8 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   return mime ?? sniff(new TextDecoder().decode(head), whole)
 }
 
-const fromHtml = (html: string, dom = true): ImportPara[] =>
-  htmlToParas(html, dom).map((p) => ({
-    heading: p.heading,
-    list: p.list,
-    ...(p.start !== undefined ? { start: p.start } : {}),
-    runs: p.runs.flatMap((r): ImportRun[] => (r.t === 'text' ? [{ text: r.text, set: r.d, href: r.href }] : r.t === 'ref' && r.math ? [{ text: '', math: r.math }] : [])),
-  }))
+// (no levels, tables or pictures: a file is saved again as what the document shows, see plainmerge)
+const fromHtml = (html: string, dom = true): ImportPara[] => importParas(htmlToParas(html, dom))
 
 /** a diagram's pictures, or (when it cannot be drawn) why, and its source */
 function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
@@ -343,7 +339,8 @@ function codePara(f: Fence, body: string[]): ImportPara {
       return l.slice(k)
     })
     .join('\n')
-  return { runs: text ? [{ text }] : [], code: f.lang }
+  const runs: ImportRun[] = text ? [{ text }] : []
+  return { runs, code: f.lang }
 }
 
 /** Markdown: the text; code blocks as code paragraphs, those in a diagram language (```mermaid, ```plantuml, ```dot) as drawings */

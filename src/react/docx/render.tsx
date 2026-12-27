@@ -19,6 +19,12 @@ export interface RenderCtx {
   pages: number
   measuring: boolean
   editable: boolean
+  /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
+  web?: boolean
+  /** shown again (a header row on a later page): no id and no heading element a second time */
+  repeat?: boolean
+  /** in the text box of a heading: a heading element cannot hold another */
+  inHeading?: boolean
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -275,7 +281,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
     )
   const anchor = anchorName(target)
   return anchor ? (
-    <a data-anchor={anchor} role="link" tabIndex={0}>
+    <a href={ctx.web ? `#${anchor}` : undefined} data-anchor={anchor} role="link" tabIndex={0}>
       {child}
     </a>
   ) : (
@@ -358,6 +364,17 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
   }
 }
 
+/** the bookmarks of the paragraphs in the blocks, at any depth */
+function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
+  for (const b of blocks) {
+    if (b.t === 'p') {
+      for (const name of b.bm ?? []) into.add(name)
+      for (const x of b.runs) if (x.t === 'box') namesIn(x.blocks, into)
+    } else if (b.t === 'tbl') for (const row of b.rows) for (const c of row.cells) namesIn(c.blocks, into)
+  }
+  return into
+}
+
 /**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
@@ -383,6 +400,13 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
+  // (a paragraph split across pages is one heading, at its first part)
+  const outlined = ctx.web && first && !ctx.repeat
+  const level = outlined && !ctx.inHeading && p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
+  // (the bookmarks of its text boxes are listed with its own: each is on the paragraph of the box)
+  const boxed = outlined && p.bm ? namesIn(p.runs.flatMap((x) => (x.t === 'box' ? x.blocks : []))) : undefined
+  const inner = level ? { ...ctx, inHeading: true } : ctx
+  const Tag = (level ? `h${level}` : 'div') as 'div'
   let o = 0
   const runs: ReactNode[] = []
   p.runs.forEach((x, i) => {
@@ -392,12 +416,13 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={ctx} o={a} pieces={pieces} tabs={tabs} />)
+      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} />)
     }
     o += n
   })
   return (
-    <div
+    <Tag
+      dir={ctx.web && p.ps.bidi ? 'rtl' : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
       style={style}
       data-pa={pa}
@@ -414,6 +439,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
           {p.marker.tab && !hang ? '\t' : ''}
         </span>
       )}
+      {outlined && p.bm?.map((name) => (boxed?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
       {!visible &&
         (editable ? (
@@ -423,7 +449,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
         ) : (
           '\u200B'
         ))}
-    </div>
+    </Tag>
   )
 }
 
@@ -480,7 +506,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}
-            ctx={ctx}
+            ctx={copy && ctx.web ? { ...ctx, repeat: true } : ctx}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
             sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
             nested

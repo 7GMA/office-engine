@@ -140,6 +140,8 @@ function entryName(bytes: Uint8Array, utf8: boolean): string {
 
 export class ZipArchive {
   private entries = new Map<string, ZipEntry>()
+  /** the directory was read to its end: it lists as many entries as it says, and holds nothing else */
+  whole = false
   /** the entries that are folders (an empty one has no other trace), with how many files the directory lists before each */
   readonly folders: { name: string; time: number; date: number; before: number }[] = []
 
@@ -198,7 +200,8 @@ export class ZipArchive {
     const cd = await src.read(cdOffset, cdSize)
     const cdv = new DataView(cd.buffer, cd.byteOffset, cd.byteLength)
     let p = 0
-    for (let n = 0; n < count && p + 46 <= cd.length; n++) {
+    let n = 0
+    for (; n < count && p + 46 <= cd.length; n++) {
       if (cdv.getUint32(p, true) !== SIG_CEN) break
       const flags = cdv.getUint16(p + 8, true)
       const method = cdv.getUint16(p + 10, true)
@@ -238,6 +241,7 @@ export class ZipArchive {
       } else this.folders.push({ name, time, date, before: this.entries.size })
       p += 46 + nameLen + extraLen + commentLen
     }
+    this.whole = n === count && p === cd.length
   }
 
   list(): ZipEntry[] {

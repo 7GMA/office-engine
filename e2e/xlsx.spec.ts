@@ -40,6 +40,52 @@ async function topAt(v: Viewer, a: string, b: string) {
 }
 
 describe('xlsx editing', () => {
+  test('the focused field describes the selection as the arrow keys move it', async () => {
+    const blob = await book({ sheets: [{ name: 'Totals', rows: rows([['Item', 'Total'], ['Alpha', { f: '40+2', v: 42 }]]) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'totals.xlsx', editable: true })
+    const field = v.page.locator('.de-cell-sink:focus')
+    await v.formula('A2')
+    expect(await field.getAttribute('aria-label')).toBe('A2, Alpha')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B2"]').waitFor()
+    expect(await field.getAttribute('aria-label')).toBe('B2, 42, has formula')
+    const grid = v.page.getByRole('grid', { name: 'Totals' })
+    expect(await field.getAttribute('aria-controls')).toBe(await grid.getAttribute('id'))
+    const cell = v.page.getByRole('gridcell', { name: '42' })
+    // The first row and column hold the headers.
+    expect(await cell.getAttribute('aria-rowindex')).toBe('3')
+    expect(await cell.getAttribute('aria-colindex')).toBe('3')
+    expect(await cell.getAttribute('aria-selected')).toBe('true')
+    await v.page.keyboard.press('Shift+ArrowUp')
+    expect(await field.getAttribute('aria-label')).toBe('B1 to B2')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="C2"]').waitFor()
+    expect(await field.getAttribute('aria-label')).toBe('C2, blank')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a read-only sheet keeps frozen and scrolling cells in one accessible row', async () => {
+    const head = '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" topLeftCell="B1" state="frozen"/></sheetView></sheetViews>'
+    const blob = await book({ sheets: [{ name: 'Plan', head, rows: rows([['Alpha', 0]]) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'plan.xlsx', texts: 'de' })
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B1"]').waitFor()
+    expect(await v.page.locator('.de-grid:focus').getAttribute('aria-label')).toBe('Plan, B1, 0')
+    const grid = v.page.getByRole('grid', { name: 'Plan' })
+    expect(await grid.getAttribute('aria-readonly')).toBe('true')
+    expect(await grid.getByRole('columnheader', { name: 'A', exact: true }).count()).toBe(1)
+    const row = grid.getByRole('rowheader', { name: '1', exact: true }).locator('..')
+    const ids = await row.getAttribute('aria-owns')
+    expect(await v.page.evaluate((s) => s?.split(' ').map((id) => document.getElementById(id)?.textContent), ids)).toEqual(['Alpha', '0'])
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="C1"]').waitFor()
+    expect(await v.page.locator('.de-grid:focus').getAttribute('aria-label')).toBe('Plan, C1, leer')
+    expect(v.errors).toEqual([])
+  })
+
   test('values, formulas and recalculation', async () => {
     const v = await open()
     await v.typeCell('J10', '5')
@@ -532,6 +578,120 @@ describe('xlsx editing', () => {
     await v.page.keyboard.press('ControlOrMeta+y')
     await v.page.waitForTimeout(300)
     expect(await v.shown('J10')).toBe('third')
+  })
+})
+
+describe('xlsx arrays over several cells', () => {
+  const opened = async (sheet: { rows: string; tail?: string }, params: Record<string, string> = {}, parts?: Record<string, string>) => {
+    const blob = await book({ sheets: [{ name: 'S', ...sheet }], parts })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'array.xlsx', editable: true, ...params })
+    await v.page.locator('.de-ebar').waitFor()
+    return v
+  }
+
+  test('rows deleted under a filter: where one run of them cuts an array, none goes', async () => {
+    // (row 5 is filtered out; the array of C4:C5 reaches into it, so the run of rows 2 to 4 cuts it, and row 6 alone would not)
+    const rows = [1, 2, 3, 4, 5, 6].map((r) => `<row r="${r}"${r === 5 ? ' hidden="1"' : ''}><c r="A${r}" t="inlineStr"><is><t>row${r}</t></is></c>${r === 4 ? '<c r="C4"><f t="array" ref="C4:C5">1</f><v>1</v></c>' : r === 5 ? '<c r="C5"><v>1</v></c>' : ''}<c r="E${r}" t="inlineStr"><is><t>${r === 1 ? 'h' : r === 5 ? 'y' : 'x'}</t></is></c></row>`).join('')
+    const v = await opened({ rows, tail: '<autoFilter ref="E1:E6"><filterColumn colId="0"><filters><filter val="x"/></filters></filterColumn></autoFilter>' })
+    await v.waitShown('A6', 'row6')
+    await v.selectRange('A2', 'A6')
+    await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    for (const r of [2, 3, 4, 6]) await v.waitShown(`A${r}`, `row${r}`)
+  })
+
+  test('a date stamped on a cell of a pivot table is refused, and gives the cell no date format', async () => {
+    const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    const rel = (type: string, target: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}"/></Relationships>`
+    const v = await opened(
+      { rows: rows([['Row', 'Sum'], ['x', 10]]) },
+      {},
+      {
+        'xl/worksheets/_rels/sheet1.xml.rels': rel('pivotTable', '../pivotTables/pivotTable1.xml'),
+        'xl/pivotTables/pivotTable1.xml': `<pivotTableDefinition xmlns="${NS}" name="P" cacheId="1"><location ref="A1:B2" firstHeaderRow="1" firstDataRow="1" firstDataCol="1"/></pivotTableDefinition>`,
+        'xl/pivotTables/_rels/pivotTable1.xml.rels': rel('pivotCacheDefinition', '../pivotCache/pivotCacheDefinition1.xml'),
+        'xl/pivotCache/pivotCacheDefinition1.xml': `<pivotCacheDefinition xmlns="${NS}"><cacheSource type="worksheet"><worksheetSource ref="D1:E2" sheet="S"/></cacheSource><cacheFields count="0"/></pivotCacheDefinition>`,
+      },
+    )
+    await v.waitShown('B2', '10')
+    await v.clickCell('B2')
+    await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.locator('.de-toast').filter({ hasText: 'PivotTable' }).waitFor()
+    // (what is typed after it is applied after whatever the stamp sent)
+    await v.typeCell('D4', 'after')
+    await v.waitShown('D4', 'after')
+    await v.waitShown('B2', '10')
+  })
+
+  test('cells that cannot be cut are copied: pasted right away, and the next copy pastes as ever', async () => {
+    const rows = '<row r="1"><c r="A1"><v>5</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">3+4</f><v>7</v></c></row><row r="4"><c r="C4"><v>7</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('C4')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    await v.clickCell('A6')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A6', '7')
+    await v.waitShown('C4', '7')
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await v.clickCell('A8')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A8', '5')
+  })
+
+  test('a single Replace goes on past a result of an array formula', async () => {
+    const rows = '<row r="1"><c r="A1"><v>7</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">3+4</f><v>7</v></c></row><row r="4"><c r="C4"><v>7</v></c></row><row r="5"><c r="E5"><v>7</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('A2')
+    await v.page.keyboard.press('ControlOrMeta+f')
+    await v.page.locator('.de-find input[aria-label="Find"]').fill('7')
+    const says = (text: string) => v.page.waitForFunction((t) => document.querySelector('.de-find-count')?.textContent === t, text)
+    await says('1 / 4')
+    await v.btn('Replace').click()
+    await v.page.locator('.de-find input[aria-label="Replace with"]').fill('8')
+    const replace = v.page.locator('.de-find button.de-btn', { hasText: /^Replace$/ })
+    await replace.click() // A1 is written: three are left, the first of them the array's formula
+    await says('1 / 3')
+    await replace.click()
+    await says('2 / 3')
+    await replace.click()
+    await says('3 / 3')
+    await replace.click()
+    await v.waitShown('E5', '8')
+    await v.waitShown('C4', '7')
+    await says('2 / 2')
+  })
+
+  test('a cut that is pasted where it cannot go is still a cut: pasted elsewhere, the references follow', async () => {
+    const rows = '<row r="1"><c r="A1"><v>5</v></c><c r="B1"><f>A1*2</f><v>10</v></c></row><row r="3"><c r="C3"><f t="array" ref="C3:C4">1</f><v>1</v></c></row><row r="4"><c r="C4"><v>1</v></c></row>'
+    const v = await opened({ rows })
+    await v.clickCell('A1')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.waitShown('A1', '')
+    await v.clickCell('C4')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
+    await v.clickCell('A6')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('A6', '5')
+    expect(await v.formula('B1')).toBe('=A6*2')
+  })
+
+  test('an edit of a part is refused with the reason, in the reader\'s language; a refused merge says nothing was dropped', async () => {
+    const array = '<row r="1"><c r="C1"><f t="array" ref="C1:C3">A1:A3*2</f><v>2</v></c></row><row r="2"><c r="C2"><v>4</v></c></row><row r="3"><c r="C3"><v>6</v></c></row>'
+    const blob = await book({ sheets: [{ name: 'S', rows: array }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'array.xlsx', editable: true, texts: 'de' })
+    await v.page.locator('.de-ebar').waitFor()
+    const toast = v.page.locator('.de-toast')
+    await v.typeCell('C2', '99')
+    await toast.filter({ hasText: 'Teil einer Matrixformel' }).waitFor()
+    await v.waitShown('C2', '4')
+    await v.selectRange('C2', 'D2')
+    await v.pick('Zellen verbinden', 'Alle verbinden')
+    await toast.filter({ hasText: 'können nicht verbunden werden' }).waitFor()
   })
 })
 
@@ -1829,6 +1989,49 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     expect(v.errors).toEqual([])
   })
 
+  // (#199, #200) typed, pasted and edited again: the locale's order of day and month, times, an apostrophe
+  for (const [locale, date, text] of [['de-DE', '2.1.2025', '02.01.2025'], ['en-US', '1/2/2025', '1/2/2025']]) {
+    test(`${locale}: a date, a time and a text after an apostrophe, typed; a date pasted`, async () => {
+      const v = await openIn(locale)
+      await v.typeCell('J10', date)
+      await v.typeCell('J11', '13:45')
+      await v.typeCell('J12', "'0123")
+      await v.clickCell('J13')
+      await pasteEvent(v, { 'text/plain': date })
+      // (each cell once the worker has written it)
+      await shownIs(v, 'J13', text)
+      await shownIs(v, 'J10', text)
+      await shownIs(v, 'J11', '13:45')
+      await shownIs(v, 'J12', '0123')
+      expect(await v.formula('J10')).toBe(text)
+      expect(await v.formula('J12')).toBe("'0123")
+      expect(await kinds(v, ['J10', 'J11', 'J12', 'J13'])).toEqual([
+        ['J10', 'number', '45659'],
+        ['J11', 'number', String((13 * 60 + 45) / 1440)],
+        ['J12', 'string', '0123'],
+        ['J13', 'number', '45659'],
+      ])
+      expect(v.errors).toEqual([])
+    })
+  }
+
+  // pasted text is read as typed text is, in the viewer's locale (in de-DE "1.5" is no number)
+  for (const [locale, pasted, want] of [
+    ['de-DE', ['1,5', '1.234', '1.5', '01.02.2025'], [['number', '1.5'], ['number', '1234'], ['string', '1.5'], ['number', '45689']]],
+    ['en-US', ['1/2/2025', '12:30', '(100)', "'0123"], [['number', '45659'], ['number', String(12.5 / 24)], ['number', '-100'], ['string', '0123']]],
+  ] as const) {
+    test(`${locale}: a block of text pasted is read as typed text is`, async () => {
+      const v = await openIn(locale)
+      await v.clickCell('J10')
+      await pasteEvent(v, { 'text/plain': pasted.join('\n') })
+      await v.clickCell('A1')
+      // (the last of them once the worker has written it)
+      await shownIs(v, 'J13', /./)
+      expect(await kinds(v, ['J10', 'J11', 'J12', 'J13'])).toEqual(want.map((w, i) => [`J${10 + i}`, ...w]) as never)
+      expect(v.errors).toEqual([])
+    })
+  }
+
   test('the font size box: 12,5 in de-DE; 12,5 and 12.5 without a locale; what is not a size keeps the size it had', async () => {
     const de = await openIn('de-DE')
     await de.clickCell('J10')
@@ -1873,11 +2076,11 @@ describe('xlsx text over the cells beside it, and borders', () => {
   const e = (ref: string, s: number) => `<c r="${ref}" s="${s}"/>`
   const r = (n: number, ...cells: string[]) => `<row r="${n}">${cells.join('')}</row>`
 
-  async function look(data: string, merges: string[] = [], views = '') {
+  async function look(data: string, merges: string[] = [], views = '', editable = false) {
     const tail = merges.length ? `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''
     const blob = await book({ sheets: [{ name: 'L', rows: data, head: `${views}<cols><col min="1" max="4" width="14" customWidth="1"/></cols>`, tail }], styles: LOOK })
     const bytes = Buffer.from(await blob.arrayBuffer())
-    const v = await viewer({ src: 'look.xlsx', name: 'look.xlsx' }, { wait: false, setup: (x) => x.page.route('**/look.xlsx', (route) => route.fulfill({ body: bytes })) })
+    const v = await viewer({ src: 'look.xlsx', name: 'look.xlsx', editable }, { wait: false, setup: (x) => x.page.route('**/look.xlsx', (route) => route.fulfill({ body: bytes })) })
     await v.page.locator('.de-cell').first().waitFor()
     return v
   }
@@ -2009,6 +2212,101 @@ describe('xlsx text over the cells beside it, and borders', () => {
     await v.page.waitForFunction(() => document.querySelector('[data-row]')!.getAttribute('data-row') === '2')
     const top = await v.page.evaluate(() => Math.min(...[...document.querySelectorAll('.de-bd')].map((b) => b.getBoundingClientRect().top - b.closest('.de-region')!.getBoundingClientRect().top)))
     expect(top).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  /**
+   * What the grid says of its cells: those said to be selected, and what is wrong: an id twice, a cell with one that no
+   * row or two rows own, an owned id that no element has or that is another row's, rows with cells out of column order.
+   */
+  const said = (v: Viewer) =>
+    v.page.evaluate(() => {
+      const wrong: string[] = []
+      const cells = [...document.querySelectorAll<HTMLElement>('[role="gridcell"][id]')]
+      const byId = new Map(cells.map((c) => [c.id, c]))
+      if (byId.size !== cells.length) wrong.push('an id twice')
+      const owned = new Map<string, number>()
+      for (const row of document.querySelectorAll('[role="row"][aria-owns]')) {
+        let last = 0
+        for (const id of row.getAttribute('aria-owns')!.split(' ')) {
+          const c = byId.get(id)
+          owned.set(id, (owned.get(id) ?? 0) + 1)
+          if (!c) wrong.push(`no element ${id}`)
+          else if (c.getAttribute('aria-rowindex') !== row.getAttribute('aria-rowindex') || Number(c.getAttribute('aria-colindex')) <= last) wrong.push(`out of place ${id}`)
+          else last = Number(c.getAttribute('aria-colindex'))
+        }
+      }
+      for (const c of cells) if (owned.get(c.id) !== 1) wrong.push(`owned ${owned.get(c.id) ?? 0} times: ${c.id}`)
+      const ref = (c: HTMLElement) => String.fromCharCode(63 + Number(c.getAttribute('aria-colindex'))) + (Number(c.getAttribute('aria-rowindex')) - 1)
+      for (const c of cells) if (!c.hasAttribute('aria-selected')) wrong.push(`no aria-selected ${ref(c)}`)
+      return { wrong, selected: cells.filter((c) => c.getAttribute('aria-selected') === 'true').map(ref).sort() }
+    })
+
+  test('rows own their painted cells and aria-selected follows the selection, with no cell drawn again for it, across frozen panes, a scroll and an edit (#373)', async () => {
+    const grid = [3, 4, 5].map((n) => r(n, t(`A${n}`, `a${n}`), t(`B${n}`, `b${n}`), t(`C${n}`, `c${n}`))).join('')
+    const v = await look(
+      r(1, t('A1', 'title that runs from the frozen column over the others')) + grid + r(60, t('A60', 'a60'), t('P60', 'far')),
+      ['B7:C8'],
+      '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" state="frozen"/></sheetView></sheetViews>',
+      true,
+    )
+    await v.clickCell('A3')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 1)
+    expect(await said(v)).toEqual({ wrong: [], selected: ['A3'] })
+    // what a move of the selection changes on the cells
+    await v.page.evaluate(() => {
+      const w = window as unknown as { __changed: string[] }
+      w.__changed = []
+      new MutationObserver((all) => {
+        for (const m of all) {
+          const cell = (m.target instanceof Element ? m.target : m.target.parentElement)!.closest('.de-cell')
+          if (cell) w.__changed.push(m.type === 'attributes' ? m.attributeName! : m.type)
+          else for (const n of [...m.addedNodes, ...m.removedNodes]) if (n instanceof Element && n.classList.contains('de-cell')) w.__changed.push('cell replaced')
+        }
+      }).observe(document.querySelector('.de-grid')!, { subtree: true, childList: true, attributes: true, characterData: true })
+    })
+    const changed = () => v.page.evaluate(() => (window as unknown as { __changed: string[] }).__changed.splice(0))
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B3"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3'] })
+    // the cell left and the cell entered
+    expect(await changed()).toEqual(['aria-selected', 'aria-selected'])
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.keyboard.press('Shift+ArrowRight')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 4)
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3', 'B4', 'C3', 'C4'] })
+    expect(await changed()).toEqual(['aria-selected', 'aria-selected', 'aria-selected'])
+
+    // scrolled under the standing selection, and back: the cells painted then are said as those before
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollTop = 70))
+    await v.page.waitForFunction(() => !document.querySelector('[data-row="3"]'))
+    expect(await said(v)).toEqual({ wrong: [], selected: [] })
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollTop = 0))
+    await v.page.waitForFunction(() => !!document.querySelector('[data-row="3"]'))
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3', 'B4', 'C3', 'C4'] })
+
+    // an edit draws the panes anew
+    await v.typeCell('B5', 'edited')
+    await v.page.waitForFunction(() => [...document.querySelectorAll('.de-cell')].some((c) => c.textContent === 'edited'))
+    await v.page.locator('.de-fx[data-shown="B6"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: [] })
+    await v.page.keyboard.press('ArrowUp')
+    await v.page.locator('.de-fx[data-shown="B5"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B5'] })
+    expect(v.errors).toEqual([])
+  })
+
+  test('a cell whose text runs over others is named by its own text, and those it runs over are not named by it (#373)', async () => {
+    const long = 'A long title that runs over the cells beside it'
+    const v = await look(r(1, t('A1', long), e('B1', 1), e('C1', 1)) + r(2, t('C2', 'Right aligned text that runs to the left', 3)))
+    await v.clickCell('A3')
+    const row = (n: number) => v.page.getByRole('grid').getByRole('rowheader', { name: String(n), exact: true }).locator('..')
+    const names = async (n: number) => (await row(n).getAttribute('aria-owns'))!.split(' ').map((id) => v.page.evaluate((id) => document.getElementById(id)!.textContent, id))
+    expect(await Promise.all(await names(1))).toEqual([long, '', ''])
+    expect(await Promise.all(await names(2))).toEqual(['Right aligned text that runs to the left'])
+    // as the browser computes it
+    expect(await v.page.getByRole('gridcell', { name: long, exact: true }).count()).toBe(1)
+    expect(await v.page.getByRole('gridcell', { name: /runs/ }).count()).toBe(2)
     expect(v.errors).toEqual([])
   })
 

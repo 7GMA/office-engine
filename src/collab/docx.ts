@@ -848,6 +848,9 @@ export class DocxCollab implements Adapter<DocxOp> {
     const mine = new Set(pending.flatMap((o) => this.touched(o)))
     // (the revert of a change of a table puts back its cells as they were: with those someone added a paragraph to since)
     for (const o of pending) if (o.t === 'blocks' && toldBy(o).cells) for (const b of this.st.blocks) if (b.t === 'tbl' && o.next.some((x) => matches(x, bkey(b)!))) for (const p of parasOf(b)) mine.add('p' + p.pid)
+    // (a change of several blocks can be held up here by what someone else put between them: once that goes again, it is to be
+    // made after all, whichever blocks are named)
+    if (pending.some((o) => o.t === 'blocks' && o.before.length > 1) && remote.some((o) => (o.t === 'blocks' || o.t === 'paras') && o.before.length)) return true
     return remote.some((o) => this.touched(o).some((k) => mine.has(k)))
   }
 

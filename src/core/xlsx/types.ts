@@ -136,6 +136,8 @@ export interface CellDetail {
   value: string
   formula?: string
   type: string
+  /** text entered after an apostrophe, which the editor of the cell shows before it */
+  quoted?: boolean
   /** where the cell links to, when it does (see `CellLink`) */
   links?: CellLink[]
   /** the rule the file gives the cell for what may be typed in it, when it has one */
@@ -200,6 +202,14 @@ export interface CellLink {
   from: 'file' | 'formula' | 'text'
 }
 
+/**
+ * What an input was read as where it was typed. `'n'`: the number, and the number format typing gives a cell of the
+ * General format ('' for none). `'b'`: TRUE or FALSE. `'e'`: the error value. `'s'`: the input is the text. `"'"`: the
+ * input is the text, typed after an apostrophe (which the input no longer has). `'f'`: the input is the formula, with
+ * its "=" (its format: `CellInput.fmt`).
+ */
+export type CellReading = ['n', number, string] | ['b', boolean] | ['e', string] | ['s'] | ["'"] | ['f']
+
 export interface CellInput {
   r: number
   c: number
@@ -212,6 +222,13 @@ export interface CellInput {
    * resolved where the input is applied.
    */
   fmt?: string
+  /**
+   * Set by a shared session where the input was typed, and applied as it says by everyone (see `CellReading`): the
+   * separators of numbers and the data of dates differ between browsers, servers and their versions.
+   */
+  read?: CellReading
+  /** set with `read`: the cell held text typed after an apostrophe, whose mark the input takes away (a style changes) */
+  unquote?: boolean
 }
 
 /** how the inputs of an `xlsx.set` are read */
@@ -221,6 +238,12 @@ export interface SetOptions {
    * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
    */
   locale?: string
+  /**
+   * The year a date typed without one is of (`3/4`, `Jan 5`): left out, this year. 0: the inputs are not what a person
+   * typed now (the fields of a text file, the values of a list): only the forms such text always had are read, so that
+   * a time, a date without a year or a leading apostrophe stay as written. A value of the cell's list that is text stays text.
+   */
+  year?: number
   /**
    * Refuse the inputs a person could not type: when the list of a cell (its data validation) takes no other values
    * than its own and one of `cells` is another, nothing changes and the call fails with the message for it. Left out,
@@ -414,3 +437,11 @@ export interface FindMatch {
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
 export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'
+
+/** why an edit that would cut through a structure of the sheet is refused (see `whole.ts`; the view says each in its language) */
+export const ARRAY_PART = 'This would change part of an array formula, which is one formula for all of its cells. Change, clear or delete all of them together, and insert rows or columns outside it.'
+export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
+export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
+export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
+export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'

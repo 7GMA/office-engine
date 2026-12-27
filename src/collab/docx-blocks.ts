@@ -259,6 +259,9 @@ function joined(op: BlocksOp, e: ParaEdit | undefined): Joined | undefined {
     return k !== undefined && 'p' in k && k.p === p && spans.some(([from]) => from === p)
   }
   if (first < 0 || !e.before.every(within)) return undefined
+  // (an undo that brings back a paragraph `op` has too: it is moved, not there twice)
+  const has = (pid: number) => op.before.some((k) => 'p' in k && k.p === pid) || op.next.some((b) => isPara(b) && b.pid === pid)
+  if (e.next.some((p) => !e.before.includes(p.pid!) && has(p.pid!))) return undefined
   const all: Paragraph[] = []
   const rows: Joined['rows'] = new Map()
   const next: Block[] = []

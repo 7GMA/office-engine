@@ -402,6 +402,12 @@ export const en = {
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     /** the cell's input field */
     cell: 'Cell',
+    /** The selection read by a screen reader as the keyboard moves around the sheet. */
+    cellRange: (a: string, b: string) => `${a} to ${b}`,
+    cellBlank: 'blank',
+    cellFormula: 'has formula',
+    cellComment: 'has comment',
+    cellLink: 'has link',
     status: (rows: number, cols: number, locale: string | undefined = undefined) => `${rows.toLocaleString(locale)} ${rows === 1 ? 'row' : 'rows'} × ${cols.toLocaleString(locale)} ${cols === 1 ? 'col' : 'cols'}`,
     statusLoading: ' · loading…',
     /** the selection's figures at the right of the sheet tabs; `selectionPartial`: only the first rows were counted */
@@ -455,6 +461,12 @@ export const en = {
     filterOn: 'Create a filter',
     filterOff: 'Remove filter',
     filterTable: 'These cells are part of a table, which has a filter of its own.',
+    arrayPart: 'This would change part of an array formula, which is one formula for all of its cells. Change, clear or delete all of them together, and insert rows or columns outside it.',
+    arraySort: 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.',
+    arrayMerge: 'These cells hold an array formula: they cannot be merged.',
+    tableMerge: 'These cells are part of a table: cells of a table cannot be merged.',
+    pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
+    pivotWhole: 'The selection holds a PivotTable, which cannot be changed or removed here.',
     filterDelete: 'The filtered rows are in too many separate blocks to delete at once: select fewer rows',
     filterColumn: (col: string) => `Filter column ${col}`,
     filterColumnOn: (col: string) => `Column ${col} is filtered`,

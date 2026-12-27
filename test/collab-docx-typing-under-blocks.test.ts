@@ -20,6 +20,7 @@ import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opBackspace, opDelete, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
 import { idsTwice } from './collab-fuzz-docx'
+import { Wire } from './collab-fuzz-lib'
 import { bareDocx, para, table } from './docx-builder'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -35,11 +36,11 @@ async function load(src: Blob) {
   return { client, st, ed }
 }
 
-async function join(hub: CollabHub, name: string, src: Blob, base = 0) {
+async function join(hub: CollabHub, name: string, src: Blob, base = 0, by?: Wire) {
   const x = await load(src)
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
   const wire = { ms: 1 }
-  const collab = startCollab(x.client, { transport: new MemoryTransport(hub, () => wire.ms), room: 'd', user: { name }, base })
+  const collab = startCollab(x.client, { transport: by ?? new MemoryTransport(hub, () => wire.ms), room: 'd', user: { name }, base })
   return { ...x, wire, collab }
 }
 type Copy = Awaited<ReturnType<typeof join>>
@@ -427,6 +428,19 @@ describe('collab docx: typing under a change of blocks', () => {
     expect(t.transform(other, bad({ moved: [[2, 0, 1, 999, 0]] }))).toBe(other)
   }, 30_000)
 
+  // (#489: two undos at the same moment, one of a join, one of a deletion across a table)
+  test('a paragraph both bring back is not in a change twice', () => {
+    const p = (pid: number, text: string) => ({ t: 'p', pid, ps: {}, runs: [{ t: 'text', text, s: {} }] }) as unknown as Paragraph
+    const t = new DocxCollab(null as unknown as DocumentClient)
+    const split = { t: 'paras', before: [1], next: [p(1, 'C'), p(4, 'E')], base: ['CE'] } as unknown as DocxOp
+    const back = { t: 'blocks', before: [{ p: 1 }], prev: null, next: [p(1, 'A'), p(3, 'C'), p(4, 'E')], set: [1], moved: [[1, 0, 1, 3, 0], [1, 1, 2, 4, 0]] } as unknown as DocxOp
+    const later = { t: 'blocks', before: [{ p: 1 }, { p: 3 }, { p: 4 }], prev: null, next: [p(1, 'CE')], set: [1], moved: [[1, 0, 1, 1, 0], [4, 0, 1, 1, 1]] } as unknown as DocxOp
+    for (const op of [back, later]) {
+      const { before, next } = t.transform(op, split) as Extract<DocxOp, { t: 'blocks' }>
+      for (const pids of [before.map((k) => ('p' in k ? k.p : 0)), next.map((b) => (b as Paragraph).pid!)]) expect(pids).toEqual([...new Set(pids)])
+    }
+  })
+
   test('cells said to be merged that are not: ignored, by every copy', async () => {
     const cell = (...blocks: Paragraph[]) => ({ blocks, colSpan: 1, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })
     const p = (pid: number) => ({ t: 'p', pid, ps: {}, runs: [{ t: 'text', text: `p${pid}`, s: {} }] }) as unknown as Paragraph
@@ -463,4 +477,62 @@ describe('collab docx: typing under a change of blocks', () => {
       c.client.destroy()
     }
   }, 30_000)
+})
+
+describe('a change of several blocks waits, and someone puts a table between them and takes it out again', () => {
+  const at = (a: number, o: number, b = a, p = o): Sel => ({ a: { pa: String(a), o }, f: { pa: String(b), o: p } })
+  const cases: [string, string, (ed: DocxEditor) => void, string][] = [
+    ['a deletion across tables', para('X') + para('PA') + table([['t']]) + table([['v']]) + para('PC') + para('End'), (ed) => opDelete(ed, at(1, 1, 3, 1)), 'X PC End'],
+    [
+      'a deletion across tables, then its paragraph joined to the one before',
+      para('X') + para('PA') + table([['t']]) + table([['v']]) + para('PC') + para('End'),
+      (ed) => {
+        opDelete(ed, at(1, 1, 3, 1))
+        opBackspace(ed, at(1, 0))
+      },
+      'XPC End',
+    ],
+  ]
+  for (const [name, body, change, want] of cases)
+    test(name, async () => {
+      const hub = new CollabHub()
+      const src = await bareDocx(body)
+      const [wa, wb] = [new Wire(hub), new Wire(hub)]
+      const [a, b] = [await join(hub, 'Ann', src, 0, wa), await join(hub, 'Bob', src, 0, wb)]
+      const all = [a, b]
+      /** the messages of one way and copy, as far as there are any */
+      const pass = async (w: Wire, way: 'deliverUp' | 'deliverDown') => {
+        for (let i = 0; i < 5; i++) {
+          while (w[way]());
+          await sleep(2)
+          await Promise.all(all.map((c) => c.collab.session.idle()))
+        }
+      }
+      for (let i = 0; i < 3; i++) for (const w of [wa, wb]) (await pass(w, 'deliverUp'), await pass(w, 'deliverDown'))
+      expect(all.map((c) => c.collab.status)).toEqual(['live', 'live'])
+
+      const spare = { ...a.st.blocks[2], tid: 900, item: undefined } as Block
+      // Ann takes a table out: that is on its way. What she does next waits for the answer
+      a.ed.replaceBlocks(2, 1, [], null)
+      await sleep(2)
+      await a.collab.session.idle()
+      change(a.ed)
+      expect(a.collab.pending).toBeGreaterThan(1)
+      expect(wa.up.length).toBe(1)
+      b.ed.replaceBlocks(3, 0, [spare], null)
+      await pass(wb, 'deliverUp')
+      await pass(wb, 'deliverDown')
+      // (he has not seen yet that the table before it is gone)
+      await pass(wa, 'deliverUp')
+      b.ed.replaceBlocks(3, 1, [], null)
+      await pass(wb, 'deliverUp')
+      await pass(wa, 'deliverDown')
+      for (let i = 0; i < 3; i++) for (const w of [wa, wb]) (await pass(w, 'deliverUp'), await pass(w, 'deliverDown'))
+      expect(all.map((c) => c.collab.pending)).toEqual([0, 0])
+      await same(all, hub, src, want)
+      for (const c of all) {
+        c.collab.close()
+        c.client.destroy()
+      }
+    }, 30_000)
 })

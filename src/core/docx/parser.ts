@@ -442,7 +442,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab' },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -1104,6 +1104,7 @@ export class Converter {
         row.exact = th.a.hRule === 'exact'
       }
       if (kid(trPr, 'tblHeader')) row.header = true
+      if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = num(kid(trPr, 'gridBefore')?.a.val, 0)!
       const cells: Tmp[] = []
@@ -1655,6 +1656,7 @@ export class DocxDocument {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
       styles: this.styles.quickStyles(),
+      ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
     }

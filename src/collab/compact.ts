@@ -12,8 +12,15 @@
  *   const client = await DocumentClient.open(from.init ? uploadFile : snapshotFile, { worker: false })
  *   const snap = await compact(client, { from: snapshotMeta, batches })
  *   const file = await client.call('save')        // store it, then hub.snapshot(room, snap)
+ *
+ * That file is for joining. A file handed to a person goes through `downloadCopy` first.
  */
+import { OpcPackage } from '../core/opc'
+import { DELETED_PART, readDeleted } from '../core/pptx/prune'
+import { BlobSource } from '../core/source'
 import type { DocumentClient } from '../core/worker/client'
+import { ZipArchive } from '../core/zip'
+import { undated } from '../core/zipwrite'
 import type { DocxOp } from './docx'
 import { docxHost, docxWritten } from './docx-host'
 import { docxInit } from './docx-snapshot'
@@ -87,6 +94,8 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
   const init = from.init ? { init: from.init, ...(from.origin !== undefined ? { origin: from.origin } : {}) } : {}
   // site 0 is never assigned by a hub: every batch is someone else's
   const transport = new ReplayTransport({ t: 'welcome', site: 0, seq, from: from.seq, log: batches, peers: [], ctx: from.ctx, ...init })
+  // (a deletion can be taken back after the snapshot: its file keeps what one removes, for those who join from it)
+  if (client.kind === 'pptx') await client.direct('collab.pptx.keep', true)
   const collab = startCollab(client, { transport, room: '', user: { name: 'compact' }, base: from.seq })
   try {
     await new Promise<void>((resolve, reject) => {
@@ -114,6 +123,30 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
     return snap
   } finally {
     collab.close()
+  }
+}
+
+/**
+ * A snapshot's file as it is to be handed to a person (a download, a version of the history). A presentation's
+ * snapshot keeps what was deleted from its slides, for those who join from it and can take the deletion back: such a
+ * file is opened (`open`, as for `compact`) and saved, which leaves that out; the same snapshot gives the same bytes
+ * each time. A package without such a note is returned as it is. A file that cannot be read, or one whose note
+ * cannot, is an error: nothing says that it holds no deletion. (So this is for a snapshot or a version built from
+ * one. An upload is served as it came: it may be protected, or no package at all.)
+ */
+export async function downloadCopy(file: Uint8Array, open: (file: Blob) => Promise<DocumentClient>): Promise<Uint8Array> {
+  const blob = new Blob([file as BlobPart])
+  const zip = await ZipArchive.open(new BlobSource(blob))
+  // (a directory cut short lists only some of the parts, and the note is written last)
+  if (!zip.whole || !(zip.has('[Content_Types].xml') || zip.has('mimetype'))) throw new Error('downloadCopy: the file is damaged, or not a document package')
+  if (!zip.has(DELETED_PART)) return file
+  // (opening the document goes on without a note it cannot read)
+  await readDeleted(new OpcPackage(zip))
+  const client = await open(blob)
+  try {
+    return await undated(new Uint8Array(await (await client.call('save')).arrayBuffer()))
+  } finally {
+    client.destroy()
   }
 }
 

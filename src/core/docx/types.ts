@@ -278,6 +278,8 @@ export interface ListMarker {
   s: RunStyle
   /** marker followed by tab (default) */
   tab: boolean
+  /** the number the marker is of, and its format (w:numFmt): what a download tells a list's numbering by */
+  num?: { n: number; fmt: string }
 }
 
 export interface Paragraph {
@@ -385,7 +387,8 @@ export interface TableSpec {
   tid: number
   item?: number
   cols: number[]
-  rows: { src?: number; cells: CellSpec[] }[]
+  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it) */
+  rows: { src?: number; made?: boolean; cells: CellSpec[] }[]
 }
 
 /**
@@ -423,7 +426,7 @@ export interface EditOp {
 
 export interface EditResult {
   blocks: Record<number, Block[]>
-  markers: Record<number, { text: string; s: RunStyle; tab: boolean; lst?: 'bullet' | 'number' } | null>
+  markers: Record<number, (ListMarker & { lst?: 'bullet' | 'number' }) | null>
 }
 
 /** built-in paragraph styles the picker always offers (created on first use when missing) */
@@ -534,9 +537,13 @@ export interface TableRow {
   cells: TableCell[]
   /** original row index */
   src?: number
+  /** made in the editor, like the row `src` */
+  made?: boolean
   h?: number
   exact?: boolean
   header?: boolean
+  /** the row is deleted as a tracked change (w:trPr/w:del) */
+  del?: boolean
   /** the row is not split across pages (w:cantSplit) */
   cantSplit?: boolean
 }
@@ -623,6 +630,8 @@ export interface DocxMeta {
   /** body default font (CSS) and size */
   font?: string
   sz?: number
+  /** the language of the document's text, as its default run properties say it (w:lang) */
+  lang?: string
   /** where a tab goes without a tab stop set: every so many pt from the text margin (w:defaultTabStop); absent: half an inch */
   tab?: number
   /** lines under text go on under the spaces a line ends with (w:ulTrailSpace: Word's "draw underline on trailing spaces") */

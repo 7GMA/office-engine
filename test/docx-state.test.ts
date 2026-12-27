@@ -327,6 +327,8 @@ describe('DOCX conversion answers during an IME composition (#28)', () => {
     expect(ed.para(hire)?.lst).toBeUndefined()
     expect(ed.para(hire)?.marker).toBeUndefined()
     expect([ship, apac].map((pa) => ed.para(pa)?.marker?.text)).toEqual(['1.', '2.'])
+    // (the number a download numbers the list by comes with the marker)
+    expect([ship, apac].map((pa) => ed.para(pa)?.marker?.num?.n)).toEqual([1, 2])
     // the composed text, then the answer applied at its end
     expect(states).toHaveLength(count + 2)
     expect(states.at(-1)).toEqual({ state: ed.state(ed.input.sel()), busy: true })

@@ -1273,6 +1273,8 @@ async function check(ctx: Ctx, d: Driver, base: Blob, g: GenLog, quiet: boolean)
     try {
       await d.prepare(c)
       await compact(c, { batches: room.log })
+      // (what compact saves is a file to join from, which keeps what was deleted: compared is the document it holds)
+      if (c.kind === 'pptx') await c.direct('collab.pptx.keep', false)
       const df = firstDiff(docs[0], await saveParts(c, d))
       if (df) found.push({ kind: 'compact', message: `compact of the log from the base differs from replica 0 in ${df.part}`, ...df })
     } catch (e) {

@@ -1,4 +1,5 @@
-import { normalize, type ZipArchive } from './zip'
+import { BlobSource } from './source'
+import { normalize, ZipArchive } from './zip'
 
 // slicing-by-8 (Kounavis and Berry): t[k * 256 + n] is the CRC of the byte n followed by k zero bytes, which takes
 // the CRC eight bytes a step instead of one, about four times as fast
@@ -201,7 +202,7 @@ const partName = (name: string) => name.replace(/\\/g, '/').replace(/^\/+/, '')
  * `changes`: path → new data, or null to delete. `folders`: the entries of folders are kept too (Office Open XML
  * packages have none, OpenDocument ones do).
  */
-export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, PartData | null>, type = 'application/zip', opts: { folders?: boolean } = {}): Promise<Blob> {
+export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, PartData | null>, type = 'application/zip', opts: { folders?: boolean; undated?: boolean } = {}): Promise<Blob> {
   const enc = new TextEncoder()
   const parts: BlobPart[] = []
   const central: Uint8Array[] = []
@@ -212,6 +213,8 @@ export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, Pa
 
   const writeEntry = (name: string, method: number, crc: number, csize: number, size: number, time: number, date: number, body: BlobPart[]) => {
     const nameBytes = enc.encode(name)
+    // (1980-01-01 00:00, the first date a ZIP can hold, and what Office writes)
+    if (opts.undated) (time = 0), (date = 33)
     const utf8 = /[^\x20-\x7e]/.test(name) ? 0x800 : 0
     // Sizes or an offset of 4 GB or more are written in the entry's ZIP64 field, the 32 bits holding 0xffffffff: the
     // local header's field has both sizes, the directory's the sizes and then the offset, those it needs (APPNOTE
@@ -338,6 +341,15 @@ export async function rebuildZip(zip: ZipArchive | null, changes: Map<string, Pa
     tail.push(rec)
   }
   return new Blob([...parts, ...(central as BlobPart[]), ...tail, eocd], { type })
+}
+
+/**
+ * The archive `file` with every entry dated 1980-01-01 (its parts copied as stored): the same parts give the same
+ * bytes, whenever each was written.
+ */
+export async function undated(file: Uint8Array): Promise<Uint8Array> {
+  const zip = await ZipArchive.open(new BlobSource(new Blob([file as BlobPart])))
+  return new Uint8Array(await (await rebuildZip(zip, new Map(), 'application/zip', { folders: true, undated: true })).arrayBuffer())
 }
 
 /** Writes a new archive (all entries deflated). */

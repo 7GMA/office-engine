@@ -457,9 +457,11 @@ Document content stays in its original language. Default new sheet names, the au
 - What is saved is the number (`<v>1.5</v>`), the same in every locale; changing `locale` changes no value of a workbook. A number edited again shows the locale's decimal separator (`1,5` in the formula bar and the cell), which reads back as the same number.
 - Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale.
 - With `locale`, the Page setup and Header & footer fields are text fields read by the same rules; without it they stay the browser's number fields.
-- Collaboration: the tag goes with each cell edit (`locale` of the shared `set` operation), so every participant, and a server replaying the log with `compact`, reads `1,5` the same. Participants should run a version that knows it: an older one reads such an edit with a decimal point.
+- Collaboration: a number is read where it is typed and the shared `set` operation carries it, so every participant, and a server replaying the log with `compact`, holds the same whatever their number data.
 
 For standalone views or controls, wrap them in `<StringsProvider locale="de-DE">` or supply a table with that locale. The worker also accepts the tag directly in `client.call('xlsx.set', sheet, cells, { locale: 'de-DE' })`; `mount(el, { src, locale: 'de-DE' })`; `<office-viewer locale="de-DE">`.
+
+`locale` also says how a typed date is read: the order of day and month, the separator and the month names ([Features](features.md#what-is-typed-into-a-cell)). `client.call('xlsx.set', sheet, cells, { locale, year })`: `year` is the one a date typed without a year takes (left out: this year); `year: 0` says the inputs are not typing (the fields of a file), and only the forms read before (`yyyy-mm-dd`, `d/m/yyyy`, numbers) are converted. A shared cell edit carries what each input was read as where it was typed (`CellInput.read`), so every participant holds the same.
 
 ### Fonts
 
@@ -660,6 +662,14 @@ highlight('ts', 'const a = 1') // [['k', 'const'], ['', ' a = '], ['n', '1']]: c
                                // f function, y type, a attribute / property, t tag, m meta, o operator ('' plain)
 languageOf('c++')              // 'cpp' (undefined: a language it does not color)
 ```
+
+**Refused edits.** `xlsx.set`, `xlsx.replace` and `xlsx.sheetOp` reject with an `Error` whose `message` says why, and change nothing, when a protected sheet forbids the edit, and when the edit would cut through a structure of the sheet that is one thing over several cells:
+
+- an array formula entered over a range: its cells are written or cleared all together or not at all (typed or pasted over whole, it is gone and its cells are ordinary ones), never sorted or merged, and rows or columns are inserted and deleted around it, or delete all of it;
+- a table: its cells are not merged;
+- a PivotTable can be read and not edited or removed: its cells are not written, cleared, merged or sorted, and rows or columns are not inserted through it or deleted from it, also when the edit covers all of it (rows and columns inserted or deleted before it move it; deleting its sheet works).
+
+Where one of the cells of an edit is refused, the whole call is. `xlsx.replace` is many small edits: it passes over the results of array formulas entered over a range and the cells of PivotTables, as it passes over formulas, and replaces elsewhere (not over the cells a dynamic formula spills into: a replace there writes into the spill and blocks it). `xlsx.vet(sheet, ops)` rejects as `xlsx.sheetOp` would for the first of `ops` it would refuse, and changes nothing: for an edit made of several operations. Each of them is checked against the sheet as it is, not as it would be after the ones before it in the list: a list whose later operations only apply once an earlier one has moved things can be refused (`sheetOp` checks each again when it is applied). Formats, column widths and row heights are not refused for this.
 
 ### Reading font files
 

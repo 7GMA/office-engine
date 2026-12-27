@@ -123,7 +123,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
 }
 
 export { CollabHub, type HubOptions, type HubConnection, type RoomLog, type RoomState } from './hub'
-export { compact, type CompactOptions } from './compact'
+export { compact, downloadCopy, type CompactOptions } from './compact'
 export { RoomStore, MemoryBlobStore, type BlobStore, type RoomHead, type RoomStoreOptions, type Version } from './store'
 export { CollabSession, type Adapter, type CollabStatus } from './session'
 export { MemoryTransport, WebSocketTransport, type Transport, type TransportStatus } from './transport'

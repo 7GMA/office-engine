@@ -11,6 +11,7 @@ import {
 import { EMU_PER_PX } from '../units'
 import { slideHidden, type PartPatch, type PptxPresentation } from './parser'
 import { isCommentRel, unlinkedSlide } from './comments'
+import { deletedIds, dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
 import type { Box, PresentationMeta, ShapeOp, SlideModel, SlideOp } from './types'
 import { dict } from '../dict'
 
@@ -51,9 +52,9 @@ function maxId(nodes: RChild[]): number {
   return max
 }
 
-/** the ids (`cNvPr@id`) a slide uses */
-function usedIds(nodes: RChild[]): Set<number> {
-  const used = new Set<number>()
+/** the ids (`cNvPr@id`) a slide uses, with those in `taken` */
+function usedIds(nodes: RChild[], taken: number[]): Set<number> {
+  const used = new Set<number>(taken)
   for (const n of nodes) {
     if (!isNode(n)) continue
     walkOoxml(n, (c) => {
@@ -86,9 +87,11 @@ function derivedId(id: number, k: number): number {
  * rest of a duplicated group get ids derived from it. Without one (an operation from before ids travelled with it),
  * or when it is taken (an id chosen at random twice, or an old operation), the ids count up from the largest on the
  * slide: the same on every replica that has the same slide, which is what a rebase makes of them.
+ * `taken`: the ids of deleted shapes, which the slide's animations and connectors may still name (see `prune.ts`): a new
+ * shape under one would get what was the deleted one's.
  */
-function allocIds(nodes: RChild[], want: unknown, n: number): number[] {
-  const used = usedIds(nodes)
+function allocIds(nodes: RChild[], want: unknown, n: number, taken: number[]): number[] {
+  const used = usedIds(nodes, taken)
   const out: number[] = []
   if (validShapeId(want) && !used.has(want)) {
     used.add(want)
@@ -101,7 +104,7 @@ function allocIds(nodes: RChild[], want: unknown, n: number): number[] {
     }
     return out
   }
-  let id = maxId(nodes)
+  let id = taken.reduce((a, b) => Math.max(a, b), maxId(nodes))
   while (out.length < n) out.push(++id)
   return out
 }
@@ -246,6 +249,7 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
   pres.touched = true
   if (e.parts) {
     for (const x of e.parts) pres.pkg.setPart(x.path, redo ? x.after : x.before)
+    if (e.slideNote) restoreSlideNote(pres.deleted, e.slideNote, redo)
     // the comments of a deleted slide come back with it (and go again on redo)
     for (const c of e.gone ?? []) pres.comments.set(c.id, redo ? null : c)
     const meta = await refreshMeta(pres)
@@ -284,14 +288,18 @@ export async function slideImageRel(pres: PptxPresentation, slide: string, media
 }
 
 export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]): Promise<SlideModel> {
-  return editSlide(pres, index, (nodes, tree, A, P) => {
+  return editSlide(pres, index, async (nodes, tree, A, P) => {
+    const path = pres.meta.slides[index].path
+    const rels = await pres.pkg.rels(path)
+    let prefixes: Set<string> | undefined
+    const taken = () => deletedIds(pres.deleted.get(path))
     const find = (top: number) => {
       const i = tree.c.findIndex((c) => isNode(c) && idOf(c) === top)
       return i >= 0 ? { node: tree.c[i] as RNode, i } : undefined
     }
     for (const op of ops) {
       if (op.op === 'insert') {
-        const [id] = allocIds(nodes, op.id, 1)
+        const [id] = allocIds(nodes, op.id, 1, taken())
         const xml = shapeXml(op.kind, id, op.box, A, P, op.text, op.rid)
         tree.c.push(parseRaw(xml)[0])
         continue
@@ -316,9 +324,13 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
         case 'xfrm':
           setXfrm(node, op.box, A, P)
           break
-        case 'delete':
+        case 'delete': {
+          let noted = pres.deleted.get(path)
+          if (!noted) pres.deleted.set(path, (noted = new Set()))
+          noteDeleted(node, (prefixes ??= relPrefixes(serialize(nodes))), rels, noted)
           tree.c.splice(i, 1)
           break
+        }
         case 'order': {
           const shapes = () => tree.c.map((c, k) => (isNode(c) && !/^(nvGrpSpPr|grpSpPr|extLst)$/.test(local(c.q)) ? k : -1)).filter((k) => k >= 0)
           const before = shapes()
@@ -341,7 +353,7 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
           walkOoxml(copy, (c) => {
             if (local(c.q) === 'cNvPr') pr.push(c)
           })
-          const ids = allocIds(nodes, op.id, pr.length)
+          const ids = allocIds(nodes, op.id, pr.length, taken())
           pr.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
           const off = (() => {
             let o: RNode | undefined
@@ -505,7 +517,7 @@ function syncSections(root: RNode, lst: RNode, placed?: string): void {
   }
 }
 
-async function insertSlidePart(pres: PptxPresentation, after: number, xml: string, rels: string): Promise<void> {
+async function insertSlidePart(pres: PptxPresentation, after: number, xml: string, rels: string): Promise<string> {
   const path = pres.pkg.freeName('ppt/slides', 'slide', 'xml')
   pres.pkg.setPart(path, xml)
   pres.pkg.setPart(relsPathFor(path), rels)
@@ -521,6 +533,7 @@ async function insertSlidePart(pres: PptxPresentation, after: number, xml: strin
   lst.self = false
   syncSections(root, lst, String(id))
   pres.pkg.setPart(pres.mainPath, serialize(nodes))
+  return path
 }
 
 /** the relationship types of what belongs to one slide (or to one chart): a copy of the slide copies them (pictures, layouts, other slides stay shared) */
@@ -582,17 +595,6 @@ async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], sl
   visit(root)
   if (changed) pres.pkg.setPart(part, serialize(nodes))
   return loose
-}
-
-/** the prefixes `xml` declares for the relationships' namespace */
-const relPrefixes = (xml: string) =>
-  new Set([...xml.matchAll(/xmlns:([\w.-]+)\s*=\s*["']http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships["']/g)].map((m) => m[1]))
-
-/** the relationship ids `n` and what is below it name (attributes in the relationships' namespace) */
-function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>()): Set<string> {
-  for (const m of n.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (prefixes.has(m[1])) out.add(m[3] ?? m[4] ?? '')
-  for (const c of n.c) if (isNode(c)) relIdsIn(c, prefixes, out)
-  return out
 }
 
 function removeNodes(n: RNode, gone: Set<RNode>) {
@@ -711,7 +713,8 @@ export async function slideOp(pres: PptxPresentation, op: SlideOp): Promise<Pres
       : op.op === 'delete' ? [op.index, Math.max(0, op.index - 1)]
       : op.op === 'move' ? [op.from, op.to]
       : [op.index, op.index]
-    pres.undoStack.push({ path: '', before: '', after: '', parts, gone: gone.length ? gone : undefined, focus })
+    const slideNote = op.op === 'delete' ? noteSlideDeleted(pres.deleted) : undefined
+    pres.undoStack.push({ path: '', before: '', after: '', parts, gone: gone.length ? gone : undefined, focus, slideNote })
     if (pres.undoStack.length > 200) pres.undoStack.shift()
     pres.redoStack = []
   }
@@ -752,7 +755,10 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
         if (pres.pkg.has(target)) setAttr(c, 'Target', relativeTarget(dirOf(src.path), await pres.pkg.clonePart(target, isOwned, made)))
       }
       rels = serialize(rn)
-      await insertSlidePart(pres, op.index, xml, rels)
+      const copy = await insertSlidePart(pres, op.index, xml, rels)
+      // The copy takes nothing of what was deleted from the original: no undo can bring a shape back into it.
+      const noted = pres.deleted.get(src.path)
+      if (noted) await dropDeleted(pres.pkg, [copy], new Map([[copy, notedOfCopy(noted, await pres.pkg.rels(src.path), await pres.pkg.rels(copy))]]))
       break
     }
     case 'delete': {

@@ -193,6 +193,8 @@ export interface Methods {
    * not a value of its cell's list, where the list stops the others; null when none is refused
    */
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
+  /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
+  'xlsx.vet'(sheet: number, ops: SheetOp[]): void
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
@@ -254,12 +256,15 @@ export interface Methods {
   'pdf.read'(start: number, end: number): Uint8Array
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
+  'collab.xlsx.vet'(op: XOp): void
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void
   /** collaboration: a shared PPTX operation (recorded as slide snapshots) */
   'collab.pptx.apply'(op: POp): { res: PptxCollabResult; rec: number | null; carried?: PCarried }
   'collab.pptx.revert'(rec: number): PptxCollabResult
+  /** collaboration: whether this copy's saves are files others join from, which keep what was deleted from the slides (see `compact`) */
+  'collab.pptx.keep'(keep: boolean): void
   /**
    * collaboration: a fingerprint (16 hex digits) of the shared document as this copy holds it: equal on every copy that
    * applied the same operations, whatever order it got them in (null: a kind without one). See `Adapter.digest`.

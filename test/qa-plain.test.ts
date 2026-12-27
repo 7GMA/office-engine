@@ -4,6 +4,7 @@
  */
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph } from '../src/core/docx/types'
+import { markdownParas } from '../src/core/plain'
 import { mergeSource } from '../src/core/plainmerge'
 import { Engine } from '../src/core/worker/engine'
 import { docxBodyHtml, docxToMarkdown } from '../src/react/file/text'
@@ -170,6 +171,58 @@ describe('Markdown / HTML saved after an edit as a document', () => {
   })
 })
 
+describe('an HTML file with lists, saved after an edit', () => {
+  const marked = (blocks: Block[]) => blocks.flatMap((b) => (b.t === 'p' && b.marker ? [`${b.marker.text} ${b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')}`] : []))
+
+  test('items holding paragraphs (<li><p>) are list items: unedited the file is as it was, an edit writes a list', async () => {
+    const src = '<!doctype html>\n<ul>\n<li><p>one</p></li>\n<li><p>two</p></li>\n</ul>\n<p>bye</p>\n'
+    const blocks = await blocksOf(src, 'a.html')
+    expect(marked(blocks)).toEqual(['• one', '• two'])
+    expect(saveHtml(src, blocks)).toBe(src)
+    typeInto(blocks, 'two')
+    const out = saveHtml(src, blocks)
+    expect(out).toContain('<li>one</li>\n<li>twoX</li></ul>')
+    expect(out).toContain('<p>bye</p>')
+  })
+
+  test('the numbers of a list go on after a list inside it', async () => {
+    expect(marked(await blocksOf('<ol start="5"><li>five<ul><li>x</li></ul></li><li>six</li></ol>', 'a.html'))).toEqual(['5. five', '• x', '6. six'])
+    expect(marked(await blocksOf('<ol><li><p>a</p><p>more</p></li><li><p>b</p></li></ol>', 'a.html'))).toEqual(['1. a', '2. b'])
+  })
+
+  test('a blank start is no start, and an item left out at the top of the page is counted: the file stays as it is', async () => {
+    for (const [src, shown] of [
+      ['<ol start=""><li>a</li></ol>\n', ['1. a']],
+      ['<ol><li><ol><li>s</li></ol></li><li>b</li></ol>\n', ['1. s', '2. b']],
+    ] as const) {
+      const blocks = await blocksOf(src, 'a.html')
+      expect(marked(blocks)).toEqual([...shown])
+      expect(saveHtml(src, blocks)).toBe(src)
+    }
+  })
+
+  test('headings in list items are not turned into list items', async () => {
+    const cards = '<ul>\n<li><h3>Title</h3><p>text</p></li>\n<li><h3>Second</h3><p>bye</p></li>\n</ul>\n'
+    const blocks = await blocksOf(cards, 'a.html')
+    expect(saveHtml(cards, blocks)).toBe(cards)
+    typeInto(blocks, 'bye')
+    const out = saveHtml(cards, blocks)
+    expect(out).toContain('<h3>Title</h3>')
+    expect(out).toContain('<h3>Second</h3>')
+    const empty = '<ul>\n<li><h3><img src="http://r/1.png"></h3><b>x</b> y</li>\n</ul>\n<p>bye</p>\n'
+    expect(saveHtml(empty, await blocksOf(empty, 'a.html'))).toBe(empty)
+  })
+
+  test('an edit beside a table that is not closed keeps the head, the comment and the picture', async () => {
+    const src = '<!doctype html><html><head><style>x</style></head><body>\n<!--keep-->\n<img src="http://r/1.png">\n<div class="d"><table><tr><td>a</div>\n<p>bye</p>\n</body></html>\n'
+    const blocks = await blocksOf(src, 'a.html')
+    expect(saveHtml(src, blocks)).toBe(src)
+    typeInto(blocks, 'bye')
+    const out = saveHtml(src, blocks)
+    for (const keep of ['<style>x</style>', '<!--keep-->', '<img src="http://r/1.png">', 'byeX']) expect(out).toContain(keep)
+  })
+})
+
 describe('Markdown escapes', () => {
   const SRC = 'Not \\*emphasis\\* here, a back\\\\slash, \\_under\\_, \\# hash, \\[x\\](y), \\`tick\\`, \\~\\~no\\~\\~ and \\<tag\\>.\n\n\\# not a heading\n\n1\\. not a list\n'
 
@@ -329,5 +382,107 @@ describe('QA 2026-11-22 (Markdown): rules, underscores, bold links, alerts', () 
       expect(out).toContain('quotedX')
       expect(out).not.toContain(`> ${next}`)
     }
+  })
+})
+
+describe('a Markdown file written back is escaped as its own reader needs, and no more', () => {
+  /** the file saved after `!` is typed after "here", as the app saves it */
+  const typed = async (src: string, at = 'here') => {
+    const blocks = await blocksOf(src, 'a.md')
+    typeInto(blocks, at, '!')
+    return mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))
+  }
+
+  test('a character reference stays one, in an item beside the edited one and in the edited text', async () => {
+    expect(await typed('- one &mdash; two\n- edit here\n')).toBe('- one &mdash; two\n- edit here!\n')
+    expect(await typed('Price &euro; 5, edit here\n')).toBe('Price &euro; 5, edit here!\n')
+    expect(await typed('- &amp; &copy; &nbsp; &#169; AT&T\n- edit here\n')).toBe('- &amp; &copy; &nbsp; &#169; AT&T\n- edit here!\n')
+  })
+
+  test('a heading that holds a tag: kept when another paragraph is edited, and an edit of it is saved', async () => {
+    for (const heading of ['# <del>old</del> **~~new~~**', '## ![pic](http://e.com/i.png) *w4* **<del>w17</del>** ~~w8~~']) {
+      expect(await typed(`${heading}\n\nedit here\n`)).toBe(`${heading}\n\nedit here!\n`)
+    }
+    const src = '## <del>old</del> name\n\nrest\n'
+    const blocks = await blocksOf(src, 'a.md')
+    const h = blocks.find((b): b is Paragraph => b.t === 'p' && b.runs.some((r) => r.t === 'text' && r.text.includes('name')))!
+    h.runs = h.runs.flatMap((r) => {
+      if (r.t !== 'text' || !r.text.includes('name')) return [r]
+      const at = r.text.indexOf('name')
+      return [{ ...r, text: r.text.slice(0, at) }, { ...r, s: { ...r.s }, text: 'name', href: 'https://example.com' }].filter((x) => x.text)
+    })
+    const saved = mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))!
+    expect(saved).toContain('[name](https://example.com)')
+    expect(saved).toContain('del')
+    expect(saved.endsWith('\n\nrest\n')).toBe(true)
+  })
+
+  test('an item that starts like a heading or a list is not escaped', async () => {
+    expect(await typed('- # Title\n- + plus\n- - dash\n- 1. one\n- edit here\n')).toBe('- # Title\n- + plus\n- - dash\n- 1. one\n- edit here!\n')
+  })
+
+  const HEADINGS = ['**a** b', '***bi*** a', '*a* b', '<strong>a</strong> b', 'a <em>e</em> b', 'a <del>d</del> b', '<u>u</u> b', '**a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g', 'The <strong>API</strong> of it', '__a__ _b_ c', 'a ~~s~~ `c` b', 'x<del>d</del>y']
+  /** the headings (level, text) that main (c6df455) writes again when another paragraph is edited, and what it writes */
+  const REWRITTEN: Record<string, string> = {
+    '1 **a** b': '# a b',
+    '2 **a** b': '## a b',
+    '3 **a** b': '### a b',
+    '4 **a** b': '#### a b',
+    '5 *a* b': '##### a b',
+    '6 *a* b': '###### a b',
+    '5 __a__ _b_ c': '##### a b c',
+    '6 __a__ _b_ c': '###### a b c',
+    '5 **a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g': '##### a b \\<strong\\>c\\</strong\\> \\<em\\>d\\</em\\> \\<del\\>e\\</del\\> \\<u\\>f\\</u\\> g',
+    '6 **a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g': '###### a b \\<strong\\>c\\</strong\\> \\<em\\>d\\</em\\> \\<del\\>e\\</del\\> \\<u\\>f\\</u\\> g',
+  }
+
+  test('headings of all six levels are saved as main saves them: tags in them are the text they were', async () => {
+    for (let level = 1; level <= 6; level++) {
+      for (const text of HEADINGS) {
+        const heading = `${'#'.repeat(level)} ${text}`
+        expect(await typed(`${heading}\n\nedit here\n`)).toBe(`${REWRITTEN[`${level} ${text}`] ?? heading}\n\nedit here!\n`)
+      }
+    }
+  })
+
+  test('a look given to or taken from a word of a heading is saved as main saves it', async () => {
+    const restyled = async (src: string, change: (r: Extract<Paragraph['runs'][number], { t: 'text' }>) => void) => {
+      const blocks = await blocksOf(src, 'a.md')
+      const p = blocks.find((b): b is Paragraph => b.t === 'p' && b.runs.some((r) => r.t === 'text' && r.text.includes('manual')))!
+      p.runs = p.runs.flatMap((r) => {
+        if (r.t !== 'text' || !r.text.includes('manual')) return [r]
+        const at = r.text.indexOf('manual')
+        const mid = { ...r, s: { ...r.s }, text: 'manual' }
+        change(mid)
+        return [{ ...r, text: r.text.slice(0, at) }, mid, { ...r, text: r.text.slice(at + 6) }].filter((x) => x.text)
+      })
+      return mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))
+    }
+    expect(await restyled('# Read the manual now\n\nrest\n', (r) => void (r.s.strike = true))).toBe('# Read the ~~manual~~ now\n\nrest\n')
+    expect(await restyled('###### Read the manual now\n\nrest\n', (r) => void (r.href = 'https://example.com'))).toBe('###### Read the [manual](https://example.com) now\n\nrest\n')
+    expect(await restyled('## Read the ~~manual~~ now\n\nrest\n', (r) => void (r.s.strike = false))).toBe('## Read the manual now\n\nrest\n')
+  })
+
+  test('a line that is a marker alone, before a break, is not lost', async () => {
+    for (const marker of ['-', '+', '#', '##', '1.', '2)']) {
+      const blocks: Block[] = [{ t: 'p', ps: {}, runs: [{ t: 'text', text: `${marker}\nmore text`, s: {} }] }]
+      for (const how of [{}, { saved: true }]) expect(markdownParas(docxToMarkdown(blocks, undefined, how), false).map((p) => p.runs.map((r) => r.text).join(''))).toEqual([`${marker}\nmore text`])
+    }
+    expect(await typed('-\\\nmore here\n')).toBe('\\-  \nmore here!\n')
+  })
+
+  test('a .html file written back is what main writes: the fuller form of a download is not for a save', async () => {
+    const src = '<ol start="3">\n<li>one</li>\n<li>two  spaces</li></ol>\n<p style="text-align:justify">edit here</p>\n<pre>a\n  b</pre>\n'
+    const blocks = await blocksOf(src, 'a.html')
+    for (const b of blocks as Paragraph[]) for (const r of b.runs) if (r.t === 'text') r.text += '!'
+    // main (c6df455) writes exactly this: no start of the list, no white-space span
+    expect(mergeSource(src, 'html', blocks, (bs) => docxBodyHtml(bs, undefined, 'file'))).toBe('<ol>\n<li>one!</li>\n<li>two spaces!</li></ol>\n<p>edit here!</p>\n<p>a<br>  b!</p>\n\n\n\n')
+    expect(docxBodyHtml(blocks)).toContain('<ol start="3">')
+  })
+
+  test('the text of a document is literal: what reads as a character reference in it is escaped', () => {
+    const blocks: Block[] = [{ t: 'p', ps: {}, runs: [{ t: 'text', text: '&copy; # not', s: {} }] }]
+    expect(docxToMarkdown(blocks)).toBe('\\&copy; # not\n')
+    expect(docxToMarkdown(blocks, undefined, { file: true })).toBe('&copy; # not\n')
   })
 })
