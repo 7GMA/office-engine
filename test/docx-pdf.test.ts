@@ -822,6 +822,27 @@ describe('headers, footers and fields', () => {
     expect(pages.map((p) => lines(p)[0].text)).toEqual(['FIRST', 'EVEN', 'ODD'])
   })
 
+  test('a section on an odd page begins there: its first page header is on that page, and the page before is empty', async () => {
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', para('HDR')), 'word/header3.xml': HDR('header', para('FIRST')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/><Relationship Id="rH3" Type="${R}/header" Target="header3.xml"/>`,
+      sectPr: `<w:headerReference w:type="first" r:id="rH3"/><w:type w:val="oddPage"/><w:titlePg/>${sect()}`,
+    }
+    const body = para('a') + `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>${sect()}</w:sectPr></w:pPr></w:p>` + many(60)
+    const pages = await layout(body, parts)
+    expect(pages.map((p) => lines(p)[0]?.text ?? '')).toEqual(['HDR', '', 'FIRST', 'HDR'])
+  })
+
+  test('the empty page before a section on an odd page has no page border, even with borders on the first page only', async () => {
+    const red = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="4" w:color="FF0000"/>`
+    const borders = `<w:pgBorders w:display="firstPage">${red('top')}${red('left')}${red('bottom')}${red('right')}</w:pgBorders>`
+    const parts: DocxParts = { sectPr: `<w:type w:val="oddPage"/>${sect()}${borders}` }
+    const body = para('a') + `<w:p><w:pPr><w:sectPr>${sect()}</w:sectPr></w:pPr></w:p>` + many(60)
+    const pages = await layout(body, parts)
+    const drawn = pages.map((p) => p.items.filter((i) => i.t === 'path' && JSON.stringify(i).includes('"r":255,"g":0,"b":0')).length)
+    expect(drawn).toEqual([0, 0, 4, 0])
+  })
+
   test('a section without headers of its own shows those of the section before', async () => {
     const parts: DocxParts = {
       files: { 'word/header1.xml': HDR('header', para('HDR')) },

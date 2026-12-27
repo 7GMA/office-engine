@@ -13,6 +13,7 @@ import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { openHref } from '../../url'
 import { highlight, languageOf } from '../../syntax'
+import { isSectionPages } from '../sections'
 import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
 import type { Env, FieldValues } from './env'
 
@@ -463,8 +464,7 @@ async function leaders(env: Env, s: RunStyle, size: number): Promise<TextSeg['le
 /** the text a field shows, with the values of where it is */
 export function fieldText(x: Extract<Inline, { t: 'field' }>, f: FieldValues): string {
   if (x.kind === 'PAGE') return f.page(x.instr)
-  // (SECTIONPAGES is a NUMPAGES field whose instruction says so)
-  return /^SECTIONPAGES\b/i.test(x.instr ?? '') ? f.sectionPages(x.instr) : f.pages(x.instr)
+  return isSectionPages(x.instr) ? f.sectionPages(x.instr) : f.pages(x.instr)
 }
 
 /**

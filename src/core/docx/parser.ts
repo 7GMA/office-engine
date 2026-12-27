@@ -150,7 +150,7 @@ export interface ConvHooks {
   /** the chart read from the chart part at `target`, where it could be */
   chart?(target: string): ChartModel | undefined
   /** a section ends in the paragraph being read: its properties */
-  section?(sectPr: XEl): void
+  section?(sectPr: XEl, pid?: number): void
   /** a note's own mark (w:footnoteRef / w:endnoteRef), when notes are read for the PDF layout */
   noteMark?(): string | undefined
   /**
@@ -761,7 +761,7 @@ export class Converter {
       out.push(p)
     }
     if (d.sectPr) {
-      this.hooks.section?.(d.sectPr)
+      this.hooks.section?.(d.sectPr, pid)
       out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
     }
   }
@@ -1557,6 +1557,10 @@ export class DocxDocument {
 
   /** relationship ids of the headers / footers shown (final section) */
   hfRefs?: Record<HFKind, string | undefined>
+  /** every header / footer part a section of the body names */
+  private sectRefs = new Set<string>()
+  /** the paragraphs of the file that end a section */
+  sectPids = new Set<number>()
   /** the parts of even pages (shown when `evenOdd`); the editor does not change them */
   evenRefs: { header?: string; footer?: string } = {}
   /** the file sets different headers / footers for odd and even pages */
@@ -1614,15 +1618,32 @@ export class DocxDocument {
   /** the headers / footers, converted with the styles as they are now; undefined when the document has none */
   async headers(): Promise<HeaderFooters | undefined> {
     const r = this.hfRefs
-    if (!r || !(Object.values(r).some(Boolean) || this.evenRefs.header || this.evenRefs.footer)) return undefined
-    return {
-      header: await this.headerFooter(r.header),
-      footer: await this.headerFooter(r.footer),
-      firstHeader: await this.headerFooter(r.firstHeader),
-      firstFooter: await this.headerFooter(r.firstFooter),
-      evenHeader: await this.headerFooter(this.evenRefs.header),
-      evenFooter: await this.headerFooter(this.evenRefs.footer),
+    if (!r || !(Object.values(r).some(Boolean) || this.evenRefs.header || this.evenRefs.footer || this.sectRefs.size)) return undefined
+    // each part read once, however many sections and kinds name it
+    const read = new Map<string, Block[] | undefined>()
+    const part = async (id: string | undefined) => {
+      const target = id ? this.rels.get(id)?.target : undefined
+      if (!target) return undefined
+      if (!read.has(target)) read.set(target, await this.headerFooter(id))
+      return read.get(target)
     }
+    const out: HeaderFooters = {
+      header: await part(r.header),
+      footer: await part(r.footer),
+      firstHeader: await part(r.firstHeader),
+      firstFooter: await part(r.firstFooter),
+      evenHeader: await part(this.evenRefs.header),
+      evenFooter: await part(this.evenRefs.footer),
+      parts: new Map(),
+      refs: { ...r },
+    }
+    for (const id of [...Object.values(r), this.evenRefs.header, this.evenRefs.footer, ...this.sectRefs]) {
+      if (!id || out.parts!.has(id)) continue
+      // (a part of an earlier section that cannot be read does not keep the document from opening)
+      const blocks = await part(id).catch((e: Error) => void console.warn('[office-engine] header / footer not read:', e.message))
+      if (blocks) out.parts!.set(id, blocks)
+    }
+    return out
   }
 
   /** a header / footer part's blocks, by its relationship id */
@@ -1704,6 +1725,9 @@ export class DocxDocument {
     // The headers and footers the sections so far name, by kind: a section that names none of a kind has the one of
     // the section before it ("link to previous": Word writes the reference once, in the first section).
     const carried = new Map<string, string>()
+    let lastTitlePg = false
+    /** nothing comes after the last section break: the body's own section has no page */
+    let endsWithBreak = false
     const hooks: ConvHooks = {
       table: (el) => {
         let list = this.tables.get(item)
@@ -1715,8 +1739,16 @@ export class DocxDocument {
         list.push({ id, from, to: from + paras.length })
         return id
       },
-      section: (sectPr) => {
-        for (const tag of ['headerReference', 'footerReference']) for (const r of kids(sectPr, tag)) if (r.a['r:id']) carried.set(`${tag}:${r.a.type ?? 'default'}`, r.a['r:id'])
+      section: (sectPr, pid) => {
+        if (pid !== undefined) this.sectPids.add(pid)
+        const tp = kid(sectPr, 'titlePg')
+        lastTitlePg = !!tp && tp.a.val !== '0' && tp.a.val !== 'false'
+        for (const tag of ['headerReference', 'footerReference'])
+          for (const r of kids(sectPr, tag))
+            if (r.a['r:id']) {
+              carried.set(`${tag}:${r.a.type ?? 'default'}`, r.a['r:id'])
+              this.sectRefs.add(r.a['r:id'])
+            }
       },
       para: (el, rec, inner) => {
         const ord = ords.get(el)
@@ -1783,6 +1815,7 @@ export class DocxDocument {
       // (all an item gives at once: an mc:AlternateContent is read as the elements of its branch)
       const made = pending.slice(before)
       if (made.length === 1 && made[0].t === 'tbl') this.tableItems.add(index)
+      if (made.length) endsWithBreak = made[made.length - 1].t === 'sect'
       if (!firstSect) for (const b of made) if (b.t === 'sect') firstSect = b.page
     }
     let capture: Capture | undefined
@@ -1830,8 +1863,10 @@ export class DocxDocument {
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
-      const ref = (tag: string, type: string) => kids(sect, tag).find((r) => (r.a.type ?? 'default') === type)?.a['r:id'] ?? carried.get(`${tag}:${type}`)
-      meta.titlePg = !!kid(sect, 'titlePg') && kid(sect, 'titlePg')?.a.val !== '0' && kid(sect, 'titlePg')?.a.val !== 'false'
+      // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
+      // unless the document ends with a section break: then the one that break ends.
+      const ref = (tag: string, type: string) => (endsWithBreak ? undefined : kids(sect, tag).find((r) => (r.a.type ?? 'default') === type)?.a['r:id']) ?? carried.get(`${tag}:${type}`)
+      meta.titlePg = endsWithBreak ? lastTitlePg : !!kid(sect, 'titlePg') && kid(sect, 'titlePg')?.a.val !== '0' && kid(sect, 'titlePg')?.a.val !== 'false'
       this.titlePg = meta.titlePg
       // first-page parts are known even when "different first page" is off (turning it on shows them)
       const first = (tag: string) => ref(tag, 'first')

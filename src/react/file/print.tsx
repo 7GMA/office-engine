@@ -11,6 +11,8 @@ export interface Printable {
   node: ReactNode
   /** CSS `@page` size: '612pt 792pt', 'landscape', 'auto' */
   size: string
+  /** named `@page` sizes, for pages that set `page: <name>` (paper of several sizes) */
+  named?: Record<string, string>
   /** CSS `@page` margin */
   margin: string
   /** shown to the user (e.g. output was truncated) */
@@ -52,7 +54,8 @@ html, body { margin: 0; padding: 0; background: #fff; }
 }
 `
 
-const cssFor = (p: Printable) => `${stylesText}\n${PRINT_CSS}\n@page { size: ${p.size}; margin: ${p.margin}; }\n`
+const cssFor = (p: Printable) =>
+  `${stylesText}\n${PRINT_CSS}\n@page { size: ${p.size}; margin: ${p.margin}; }\n` + Object.entries(p.named ?? {}).map(([name, size]) => `@page ${name} { size: ${size}; margin: ${p.margin}; }\n`).join('')
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 

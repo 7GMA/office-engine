@@ -4,7 +4,7 @@
  */
 import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import type {
-  Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableOp,
 } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
@@ -303,6 +303,9 @@ const levelOf = (p: Paragraph): number => p.pd?.ilvl ?? p.ilvl ?? 0
  * (`pageBreak: false`, as the second half of a split has it) was said of the style it had.
  */
 const restyled = (p: Paragraph, style: string): ParaDirty => ({ ...p.pd, style, ...(p.pd?.pageBreak === false && style !== p.sid ? { pageBreak: null } : {}) })
+
+/** the top-level block of a paragraph's address */
+const blockOf = (pa: string) => Number(pa.split('.')[0])
 
 export class DocxEditor implements RichHost<Paragraph> {
   readonly input: RichInput
@@ -1835,8 +1838,11 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- blocks (tables)
 
-  /** content width (pt) of the page, for sizing new tables / images */
-  contentW = 468
+  /**
+   * The width (pt) of the text where block `bi` is, for sizing new tables and pictures there. Asked at the moment of
+   * use: sections differ, and the caret moves without the view rendering.
+   */
+  widthAt: (bi: number) => number = () => 468
   /** document default font (CSS) / size, shown when a run inherits them */
   defaultFont?: string
   defaultSz?: number
@@ -2000,7 +2006,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     while (bi >= 0 && this.st.blocks[bi]?.t === 'p' && (this.st.blocks[bi + 1] as Paragraph | undefined)?.t === 'p' && (this.st.blocks[bi + 1] as Paragraph).pid === (this.st.blocks[bi] as Paragraph).pid) bi++
     const p = this.st.blocks[bi]
     if (!sel || sel.f.pa.includes('.') || p?.t !== 'p' || p.pid === undefined) return
-    const t: Table = { ...newTable(rowsN, colsN, this.contentW, () => this.emptyPara(p)), tid: this.nextPid++ }
+    const t: Table = { ...newTable(rowsN, colsN, this.widthAt(bi), () => this.emptyPara(p)), tid: this.nextPid++ }
     const after: Block[] = [p, t]
     const nextBlock = this.st.blocks[bi + 1]
     if (!nextBlock || nextBlock.t !== 'p') after.push(this.emptyPara(p))
@@ -2162,7 +2168,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const ext = (f.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
       const { rid, path } = await this.client.call('docx.image', await f.arrayBuffer(), ext)
       const dims = await imageSize(f)
-      const scale = Math.min(1, this.contentW / Math.max(1, dims.w * 0.75))
+      const scale = Math.min(1, this.widthAt(blockOf(ordered(this, sel)[0].pa)) / Math.max(1, dims.w * 0.75))
       runs.push({ t: 'img', target: path, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1), rid })
     }
     opInsertRuns(this, sel, [runs as RRun[]], { label: 'image' })
@@ -2291,7 +2297,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s] = ordered(this, sel)
     this.patchObjects(sel, (x) => {
       if (x.t !== 'img') return x
-      const k = f === 'fit' ? this.contentW / x.w : f
+      const k = f === 'fit' ? this.widthAt(blockOf(s.pa)) / x.w : f
       return { ...x, w: +(x.w * k).toFixed(1), h: +(x.h * k).toFixed(1), resized: true }
     })
     this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
@@ -2325,7 +2331,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** links the document takes and pictures it stores, for every run of the pasted paragraphs (cells too) */
-  private async resolvePasted(items: PastedPara[]) {
+  private async resolvePasted(sel: Sel, items: PastedPara[]) {
     const links = new Map<string, string | undefined>()
     const all: PastedPara[] = []
     const collect = (ps: PastedPara[]) =>
@@ -2348,7 +2354,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           const ext = (blob.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
           const { rid, path } = await this.client.call('docx.image', await blob.arrayBuffer(), ext)
           const dims = r.w && r.h ? { w: r.w / 0.75, h: r.h / 0.75 } : await imageSize(blob)
-          const scale = Math.min(1, this.contentW / Math.max(1, dims.w * 0.75))
+          const scale = Math.min(1, this.widthAt(blockOf(ordered(this, sel)[0].pa)) / Math.max(1, dims.w * 0.75))
           runs.push({ ...r, target: path, rid, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1) })
         } else runs.push(r)
       }
@@ -2357,7 +2363,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   private async pasteItems(sel: Sel, items: PastedPara[]) {
-    await this.resolvePasted(items)
+    await this.resolvePasted(sel, items)
     // a table needs the paragraph split where it goes: the selection is deleted first
     if (items.some((p) => p.table) && !collapsed(sel)) {
       const [s] = ordered(this, sel)
@@ -2419,7 +2425,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       paras
         .filter((q) => !q.table)
         .map((q) => ({ ...mk(), runs: q.runs, edited: true }))
-    const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), this.contentW, mk), tid: this.nextPid++ }
+    const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), this.widthAt(bi), mk), tid: this.nextPid++ }
     const [l, r] = splitRuns(p.runs as RRun[], s.o)
     let next: Block[]
     let caret: string
@@ -2524,15 +2530,18 @@ export class DocxEditor implements RichHost<Paragraph> {
   // ---------------------------------------------------------------- page setup
 
   /** the page setup changed (here or by a collaborator) */
-  onPage?: (page: PageSetup) => void
+  onPage?: (page: PageSetup, sects?: SectSetups) => void
   /** the page setup as last changed in this session (undefined: as in the file) */
   pageNow?: PageSetup
+  /** the section breaks as a save would write them now (undefined: as in the file) */
+  sectsNow?: SectSetups
 
   paged(res: PageSetResult) {
     if (this.taken.has(res)) return
     this.taken.add(res)
     this.pageNow = res.page
-    this.onPage?.(res.page)
+    this.sectsNow = res.sects
+    this.onPage?.(res.page, res.sects)
     this.onDirty?.()
   }
 
@@ -2690,14 +2699,16 @@ export class DocxEditor implements RichHost<Paragraph> {
   // ---------------------------------------------------------------- headers / footers
 
   /** the headers / footers changed (here or by a collaborator) */
-  onHF?: (r: { headers: HeaderFooters; titlePg: boolean }) => void
+  onHF?: (r: Omit<HFSetResult, 'undo'>) => void
   /** headers / footers as last changed in this session (undefined: as in the file) */
-  hfNow?: { headers: HeaderFooters; titlePg: boolean }
+  hfNow?: Omit<HFSetResult, 'undo'>
 
   hfed(res: HFSetResult) {
     if (this.taken.has(res)) return
     this.taken.add(res)
-    this.hfNow = { headers: res.headers, titlePg: res.titlePg }
+    const { undo: _, ...now } = res
+    this.hfNow = now
+    this.sectsNow = now.sects
     this.onHF?.(this.hfNow)
     this.onDirty?.()
   }
@@ -2965,7 +2976,9 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** natural pixel size of the picture → pt, limited to the text width */
   imageOriginal(nw: number, nh: number) {
-    const k = Math.min(1, this.contentW / Math.max(1, nw * 0.75))
+    const sel = this.imageSel()
+    if (!sel) return
+    const k = Math.min(1, this.widthAt(blockOf(ordered(this, sel)[0].pa)) / Math.max(1, nw * 0.75))
     this.setImageSize(nw * 0.75 * k, nh * 0.75 * k)
   }
 

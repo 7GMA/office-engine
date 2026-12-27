@@ -17,6 +17,8 @@ export interface RenderCtx {
   /** 0-based page index, -1 while measuring */
   page: number
   pages: number
+  /** what a PAGE / NUMPAGES field shows on this page (absent: the page's place and the count) */
+  field?: (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) => string
   measuring: boolean
   editable: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
@@ -315,7 +317,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       return linked(ctx, x.href, span)
     }
     case 'field': {
-      const v = x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
+      const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
         <span {...obj} style={runCss(x.s)}>
           {v}
