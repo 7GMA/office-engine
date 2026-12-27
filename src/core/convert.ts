@@ -618,6 +618,9 @@ function runXml(r: ImportRun): string {
   return body ? `<w:r>${rPrXml(r.set)}${body}</w:r>` : ''
 }
 
+/** what the style of a heading of this level (1-6) gives all its text: what a run of it need not say */
+export const headingLook = (level: number) => ({ b: level >= 1 && level <= 4, i: level >= 5 })
+
 function headingStyles(): string {
   const sizes = [20, 16, 14, 12, 11, 11]
   let x = ''
@@ -626,7 +629,7 @@ function headingStyles(): string {
     x +=
       `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/>` +
       `<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="${n <= 2 ? 360 : 240}" w:after="${n <= 2 ? 120 : 80}"/><w:outlineLvl w:val="${k}"/></w:pPr>` +
-      `<w:rPr>${n <= 4 ? '<w:b/>' : ''}${n >= 5 ? '<w:i/>' : ''}<w:color w:val="${n <= 2 ? '1F3864' : '2F5496'}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
+      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${n <= 2 ? '1F3864' : '2F5496'}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
   })
   return x
 }
