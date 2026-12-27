@@ -115,6 +115,7 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   connectedCallback() {
+    this.upgradeProperties()
     if (this.viewer) return
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
     const host = document.createElement('div')
@@ -125,9 +126,24 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   disconnectedCallback() {
-    this.viewer?.destroy()
-    this.viewer = undefined
-    if (this.shadowRoot) this.shadowRoot.innerHTML = ''
+    // a move (append elsewhere, a list reorder) disconnects and connects again at once: keep the viewer and its edits
+    queueMicrotask(() => {
+      if (this.isConnected) return
+      this.viewer?.destroy()
+      this.viewer = undefined
+      if (this.shadowRoot) this.shadowRoot.innerHTML = ''
+    })
+  }
+
+  /** a property set before the element was defined is an own property that hides the accessor: hand it over */
+  private upgradeProperties() {
+    const self = this as unknown as Record<string, unknown>
+    for (const name of ['file', 'icons', 'strings', 'fonts', 'pdfjs']) {
+      if (!Object.prototype.hasOwnProperty.call(this, name)) continue
+      const value = self[name]
+      delete self[name]
+      self[name] = value
+    }
   }
 
   attributeChangedCallback() {
