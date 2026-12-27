@@ -4,6 +4,8 @@ import { parasToDocx } from '../src/core/convert'
 import { BlobSource } from '../src/core/source'
 import type { Paragraph } from '../src/core/docx/types'
 import { ZipArchive } from '../src/core/zip'
+import { bareDocx } from '../test/docx-builder'
+import { problems } from '../test/docx-valid'
 import { docxBlocks, docxParas, paraText, PNG, runsOf, SAMPLES, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -14,6 +16,7 @@ const open = async () => {
   return v
 }
 const INTRO = 'This document shows '
+const mainXml = async (bytes: Uint8Array) => (await ZipArchive.open(new BlobSource(new Blob([bytes as BlobPart])))).text('word/document.xml')
 
 describe('docx editing', () => {
   test('typing, dirty state and save', async () => {
@@ -531,4 +534,92 @@ describe('docx selection across pages', () => {
       expect(v.errors).toEqual([])
     })
   }
+})
+
+describe('what stands around the runs of an edited paragraph', () => {
+  test('a tracked page number, a linked picture, a contents line and a control with a page break: typed, split, undone, saved', async () => {
+    const fc = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+    const t = (s: string) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`
+    const number = `<w:ins w:id="5" w:author="Bob">${fc('begin')}<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>${fc('separate')}${t('4')}${fc('end')}</w:ins>`
+    const picture = `<w:hyperlink w:anchor="top"><w:r><w:drawing><wp:inline><wp:extent cx="127000" cy="127000"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId9"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:hyperlink>`
+    const contents = `<w:hyperlink w:anchor="top"><w:r><w:t>Chapter</w:t><w:tab/></w:r>${fc('begin')}<w:r><w:instrText xml:space="preserve"> PAGEREF top \\h </w:instrText></w:r>${fc('separate')}${t('3')}${fc('end')}</w:hyperlink>`
+    const control = `<w:sdt><w:sdtPr><w:id w:val="77"/></w:sdtPr><w:sdtContent>${t('upper')}<w:r><w:br w:type="page"/></w:r>${t('lower')}</w:sdtContent></w:sdt>`
+    const doc = await bareDocx(`<w:p>${t('Lead ')}${number}${picture}</w:p><w:p>${contents}</w:p><w:p>${control}</w:p>`, {
+      files: { 'word/media/a.png': PNG },
+      types: '<Default Extension="png" ContentType="image/png"/>',
+      rels: '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/>',
+    })
+    const v = await viewer({ editable: true, onSave: true }, { wait: false })
+    const b64 = Buffer.from(await doc.arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'around.docx' }), b64)
+    await v.ready('docx')
+    await v.page.locator('.de-ebar').first().waitFor()
+    const pages = (text: string) => v.page.waitForFunction((s) => document.querySelector('.de-pages')?.textContent?.includes(s), text)
+
+    await v.selectText('Lead', 'end')
+    await v.page.keyboard.type('X')
+    await pages('LeadX')
+    await v.selectText('Chapter', 'end')
+    await v.page.keyboard.type('Y')
+    await pages('ChapterY')
+    await v.selectText('upper', 'end')
+    await v.page.keyboard.type('Z')
+    await pages('upperZ')
+    const paragraphs = () => v.page.evaluate(() => document.querySelectorAll('.de-pages [data-pa]').length)
+    const before = await paragraphs()
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForFunction((n) => document.querySelectorAll('.de-pages [data-pa]').length > n, before)
+    const split = await mainXml((await v.save()).bytes)
+    expect(problems(split)).toEqual([])
+    await v.btn('Undo').click()
+    await v.page.waitForFunction((n) => document.querySelectorAll('.de-pages [data-pa]').length === n, before)
+    const xml = await mainXml((await v.save()).bytes)
+    expect(problems(xml)).toEqual([])
+    expect(xml).toContain(`${number}<w:hyperlink w:anchor="top"><w:r><w:drawing>`)
+    expect(xml.match(/<w:hyperlink /g)?.length).toBe(2)
+    expect(xml).toContain('<w:instrText xml:space="preserve"> PAGEREF top \\h </w:instrText>')
+    expect(xml.match(/<w:sdt>/g)?.length).toBe(1)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Review buttons: a deleted page number rejected, undone and redone; next change reaches a tracked page break and accepts it', async () => {
+    const fc = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+    const t = (s: string) => `<w:r><w:t xml:space="preserve">${s}</w:t></w:r>`
+    const number = `<w:del w:id="3" w:author="Bob">${fc('begin')}<w:r><w:delInstrText xml:space="preserve"> PAGE </w:delInstrText></w:r>${fc('separate')}<w:r><w:delText xml:space="preserve">7</w:delText></w:r>${fc('end')}</w:del>`
+    const doc = await bareDocx(`<w:p>${t('Page ')}${number}${t(' of')}</w:p><w:p>${t('upper')}<w:del w:id="4" w:author="Bob"><w:r><w:br w:type="page"/></w:r></w:del>${t('lower')}</w:p>`)
+    const v = await viewer({ editable: true, onSave: true }, { wait: false })
+    const b64 = Buffer.from(await doc.arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'review.docx' }), b64)
+    await v.ready('docx')
+    await v.page.locator('.de-ebar').first().waitFor()
+    const struck = (n: number) => v.page.waitForFunction((n) => document.querySelectorAll('.de-pages [data-obj][data-tc="del"]').length === n, n)
+    const saved = async () => mainXml((await v.save()).bytes)
+
+    await struck(1)
+    const before = await saved()
+    await v.selectText('Page', 'start')
+    await v.pick('Review changes', 'Next change')
+    await v.pick('Review changes', 'Reject change')
+    await struck(0)
+    const rejected = await saved()
+    expect(problems(rejected)).toEqual([])
+    expect(rejected).toContain('<w:instrText xml:space="preserve"> PAGE </w:instrText>')
+    expect(rejected).not.toContain('<w:del w:id="3"')
+    await v.btn('Undo').click()
+    await struck(1)
+    expect(await saved()).toBe(before)
+    await v.btn('Redo').click()
+    await struck(0)
+    expect(await saved()).toBe(rejected)
+
+    await v.selectText('Page', 'start')
+    await v.pick('Review changes', 'Next change')
+    await v.pick('Review changes', 'Accept change')
+    await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages [data-pa]')].some((e) => e.textContent === 'upperlower'))
+    const xml = await saved()
+    expect(problems(xml)).toEqual([])
+    expect(xml).not.toContain('w:type="page"')
+    expect(xml).not.toContain('<w:del ')
+    expect(v.errors).toEqual([])
+  })
 })

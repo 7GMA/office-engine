@@ -8,6 +8,7 @@
  * one already deleted in the file stays deleted).
  */
 import type { Inline, Paragraph, TrackMark } from '../../core/docx/types'
+import { goesWith } from '../../core/docx/spec'
 import { normalize, plen, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 type Tok = { b: true } | { b?: false; ch: string; run: Inline; tc?: TrackMark; obj?: boolean }
@@ -112,7 +113,9 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
 
   // what stays of the removed text: deleted marks. The author's own insertion taken out again is gone for good;
   // someone else's becomes a deletion, so the reviewer still sees it. Objects go for real, unless already deleted.
-  const stays = removed.filter((t): t is Extract<Tok, { b?: false }> => isText(t) && (t.tc?.k === 'del' || (!t.obj && !(t.tc?.k === 'ins' && t.tc.author === mark.author))))
+  // (an object the edit puts back as it was, a deleted one a selection goes over, is not taken out: it would be twice)
+  const back = new Set(inserted.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
+  const stays = removed.filter((t): t is Extract<Tok, { b?: false }> => isText(t) && !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || (!t.obj && !(t.tc?.k === 'ins' && t.tc.author === mark.author))))
   const struck = (t: Tok | undefined) => !!t && isText(t) && t.tc?.k !== 'del'
   const text = (t: Tok) => isText(t) && !t.obj
   // In the paragraph, the text before the edit is followed by what stays (deletions made before, and the text struck
@@ -167,28 +170,53 @@ export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolea
   const [l, rest] = splitRuns(runs as RRun[], a)
   const [mid, r] = splitRuns(rest, b - a)
   const kept = (mid as Inline[]).flatMap((x) => {
-    if (!x.tc) return [x]
-    // (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
-    const goes = accept ? x.tc.k === 'del' : x.tc.k === 'ins' || !!x.tc.ins
-    if (goes) return []
-    const { tc: _tc, ...plain } = x
-    return [plain as Inline]
+    // (the changes of a field's other runs go with it: it is written anew, see `Inline.other`)
+    const { tc, other, sides, ...plain } = x as Inline & { other?: TrackMark; sides?: [string, string] }
+    if (!tc && !other) return [x]
+    // (and what is left of its result is what that side had)
+    return tc && goesWith(tc, accept) ? [] : [{ ...plain, ...(sides ? { result: sides[accept ? 0 : 1] } : {}) } as Inline]
   })
   return normalize([...l, ...kept, ...r] as RRun[]) as Inline[]
 }
 
-export const hasChanges = (p: Paragraph) => p.runs.some((r) => !!r.tc)
+/**
+ * The page breaks between `paras` (parts of one paragraph, one after the other) accepted or rejected: one that goes
+ * joins the parts beside it, one that stays loses its mark.
+ */
+export function resolveBreaks(paras: Paragraph[], accept: boolean): Paragraph[] {
+  const out: Paragraph[] = []
+  for (const p of paras) {
+    const tc = p.br?.tc
+    const last = out[out.length - 1]
+    if (!tc || !last || last.pid !== p.pid) out.push(p)
+    else if (goesWith(tc, accept)) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true }
+    else {
+      const { tc: _tc, ...br } = p.br!
+      out.push({ ...p, br, edited: true })
+    }
+  }
+  return out
+}
 
-/** [start, end) of each run of tracked change in a paragraph */
-export function changeSpans(p: Paragraph): { a: number; b: number; tc: TrackMark }[] {
-  const out: { a: number; b: number; tc: TrackMark }[] = []
+export const hasChanges = (p: Paragraph) => !!p.br?.tc || p.runs.some((r) => !!markOf(r))
+
+/** the change a run is shown to have: its own, else that of a field's other runs */
+const markOf = (r: Inline): TrackMark | undefined => r.tc ?? (r.t === 'field' ? r.other : undefined)
+
+/**
+ * [start, end) of each run of tracked change in a paragraph. `brk`: the page break before this part of it, a change of
+ * its own at the start (no characters: the caret stands on it).
+ */
+export function changeSpans(p: Paragraph): { a: number; b: number; tc: TrackMark; brk?: true }[] {
+  const out: { a: number; b: number; tc: TrackMark; brk?: true }[] = p.br?.tc ? [{ a: 0, b: 0, tc: p.br.tc, brk: true }] : []
   let o = 0
   for (const r of p.runs) {
     const n = r.t === 'text' ? r.text.length : 1
-    if (r.tc) {
+    const tc = markOf(r)
+    if (tc) {
       const last = out[out.length - 1]
-      if (last && last.b === o && last.tc.k === r.tc.k && last.tc.author === r.tc.author) last.b = o + n
-      else out.push({ a: o, b: o + n, tc: r.tc })
+      if (last && !last.brk && last.b === o && last.tc.k === tc.k && last.tc.author === tc.author) last.b = o + n
+      else out.push({ a: o, b: o + n, tc })
     }
     o += n
   }

@@ -107,6 +107,13 @@ export interface RunSet {
   va?: 'sup' | 'sub' | null
 }
 
+/** where a page break of the file stands: the run it is in, and what that run is part of */
+export interface PageBreak {
+  src?: SrcRef
+  tc?: TrackMark
+  lk?: string
+}
+
 /** a tracked change on a run: inserted or deleted text, by whom and when (Word's w:ins / w:del) */
 export interface TrackMark {
   k: 'ins' | 'del'
@@ -146,6 +153,8 @@ export type Inline =
     }
   | {
       t: 'img'
+      /** the w:hyperlink of the file it is part of, as a text run's (kept by every kind of object) */
+      lk?: string
       cm?: string[]
       target: string
       w: number
@@ -166,16 +175,20 @@ export type Inline =
       crop?: [number, number, number, number]
     }
   /** `instr`: what the file says more than the kind (`PAGE \* roman`, `SECTIONPAGES`): written back with the field */
-  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; tc?: TrackMark }
-  | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float }
+  /**
+   * `result`: the text the file has for it (with its changes accepted). `other`: some of its runs are in a tracked change
+   * that is not its own (`tc`); `sides`: what the result reads then with the changes accepted, and rejected
+   */
+  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string] }
+  | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string }
   /** `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo }
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
    */
   /** `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; fld?: string; sym?: SymChar }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; fld?: string; sym?: SymChar; lk?: string }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -292,6 +305,8 @@ export interface Paragraph {
   markFont?: string
   /** explicit page break before this paragraph (from w:br type=page or pageBreakBefore) */
   pb?: boolean
+  /** a part after a w:br type=page of the file: the run that break is in, to be written back as it was */
+  br?: PageBreak
   /** paragraph id (editable paragraphs only); split parts share it */
   pid?: number
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */
@@ -343,14 +358,16 @@ export interface ParaDirty {
 
 export type SpecRun =
   | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark }
-  | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string; cm?: string[]; tc?: TrackMark }
-  | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string; cm?: string[] }
-  /** `src`: the field of the file it is, for the mark a converter left on it (see `legacy/odf/odt-record.ts`) */
-  | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; src?: SrcRef; set?: RunSet; cm?: string[] }
-  /** a TeX formula with no source run (pasted): written as a new equation */
-  | { obj: 'math'; math: TexMath; cm?: string[]; tc?: TrackMark }
-  /** a symbol character with no source run (pasted from another document): written as a new w:sym */
-  | { obj: 'sym'; sym: SymChar; cm?: string[]; tc?: TrackMark }
+  | ((
+      | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string }
+      | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string }
+      /** `src`: the field of the file it is, written back from it */
+      | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; src?: SrcRef; set?: RunSet; other?: TrackMark; result?: string }
+      /** a TeX formula with no source run (pasted): written as a new equation */
+      | { obj: 'math'; math: TexMath }
+      /** a symbol character with no source run (pasted from another document): written as a new w:sym */
+      | { obj: 'sym'; sym: SymChar }
+    ) & { lk?: string; cm?: string[]; tc?: TrackMark })
 
 export interface ParaSpec {
   pid: number
@@ -359,6 +376,8 @@ export interface ParaSpec {
   pd?: ParaDirty
   /** page-break separated parts */
   parts: SpecRun[][]
+  /** the page break before each part after the first, where it is one of the file */
+  breaks?: (PageBreak | null)[]
   pristine?: boolean
   /** the section break it ends with: that of a paragraph of the file (`SectionBreak.from`), or none; not said: its own, when it is the file's */
   keepSect?: number | boolean

@@ -1,0 +1,208 @@
+/**
+ * Copies of a room save the same document.xml, whatever each of them has read back of what it wrote: two copies edit a
+ * document of tracked fields, tracked page breaks, links around objects and content controls (typing, Enter, Backspace,
+ * reviews, undo and redo), a third joins late; after every round the three are compared.
+ *
+ *   SAME_SEEDS=300 SAME_FROM=1 bun test test/collab-docx-same-xml.test.ts   more seeds
+ */
+import { describe, expect, test } from 'bun:test'
+import type { Paragraph } from '../src/core/docx/types'
+import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
+import { BlobSource } from '../src/core/source'
+import { startCollab, type Collab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { registerHost } from '../src/collab/hosts'
+import { MemoryTransport } from '../src/collab/transport'
+import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
+import { opBackspace, opEnter, opInsert } from '../src/react/edit/input'
+import { plen, type RRun, type Sel } from '../src/react/edit/rich'
+import type { Block } from '../src/core/docx/types'
+import { bareDocx } from './docx-builder'
+import { problems } from './docx-valid'
+
+const t = (s: string, name = 't') => `<w:r><w:${name} xml:space="preserve">${s}</w:${name}></w:r>`
+const by = (tag: string, id: number, inner: string) => `<w:${tag} w:id="${id}" w:author="B" w:date="2020-01-01T00:00:00Z">${inner}</w:${tag}>`
+const fc = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+const page = (gone = false) => {
+  const i = gone ? 'delInstrText' : 'instrText'
+  return `${fc('begin')}<w:r><w:${i} xml:space="preserve"> PAGE </w:${i}></w:r>${fc('separate')}${t('5', gone ? 'delText' : 't')}${fc('end')}`
+}
+const br = '<w:r><w:br w:type="page"/></w:r>'
+const note = '<w:r><w:footnoteReference w:id="1"/></w:r>'
+const BODIES = [
+  `<w:p>${t('ak')}${by('ins', 100, t('bk') + page() + t('cp'))}</w:p>`,
+  `<w:p>${t('ak')}${by('del', 100, t('bk', 'delText') + page(true) + t('cp', 'delText'))}${t('dq')}</w:p>`,
+  `<w:p>${t('ab')}${fc('begin')}<w:r><w:instrText> PAGE </w:instrText></w:r>${fc('separate')}${by('del', 101, t('3', 'delText'))}${by('ins', 102, t('4'))}${fc('end')}${t('cd')}</w:p>`,
+  `<w:p>${t('one')}${by('del', 103, br)}${t('two')}${by('ins', 104, br + t('three'))}</w:p>`,
+  `<w:p><w:hyperlink w:anchor="top">${t('li')}${note}${br}<w:fldSimple w:instr=" PAGE ">${t('7')}</w:fldSimple>${t('nk')}</w:hyperlink>${t('end')}</w:p>`,
+  `<w:p>${by('ins', 105, `<w:sdt><w:sdtPr><w:id w:val="7"/></w:sdtPr><w:sdtContent>${t('in')}${note}${page()}<w:hyperlink w:anchor="a">${t('go')}</w:hyperlink>${t('out')}</w:sdtContent></w:sdt>`)}</w:p>`,
+]
+
+async function open(hub: CollabHub, name: string, src: Blob, rnd: (n: number) => number) {
+  const client = await DocumentClient.open(src, { worker: false })
+  // (the worker answers an edit when it can: an edit made meanwhile goes from the model the last one left)
+  const direct = client.direct.bind(client) as (m: string, ...a: unknown[]) => Promise<unknown>
+  client.direct = ((m: string, ...a: unknown[]) => direct(m, ...a).then(async (r) => (m === 'docx.edit' ? (await Bun.sleep(rnd(3)), r) : r))) as typeof client.direct
+  const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
+  client.on('docx:blocks', (b) => st.blocks.push(...b))
+  const done = new Promise<void>((r) => client.on('docx:done', () => r()))
+  void client.call('docx.start')
+  await done
+  const ed = new DocxEditor(client, st, () => {})
+  let at: Sel | null = null
+  ed.input.sel = () => at
+  ed.input.readSel = () => null
+  registerHost(client, 'docx', { editor: ed, st })
+  const collab = startCollab(client, { transport: new MemoryTransport(hub, () => 1 + rnd(4)), room: 'r', user: { name } })
+  const select = (a: Sel) => (at = ed.input.lastSel = a)
+  return { client, st, ed, collab, select }
+}
+type Copy = Awaited<ReturnType<typeof open>>
+
+async function settle(cs: { collab: Collab; ed: DocxEditor }[]) {
+  for (let i = 0; i < 400; i++) {
+    await Bun.sleep(4)
+    await Promise.all(cs.map((c) => c.collab.session.idle()))
+    if (cs.every((c) => c.collab.pending === 0 && c.collab.status === 'live' && !c.ed.busy) && new Set(cs.map((c) => c.collab.session.rev)).size === 1) return
+  }
+  throw new Error('did not settle')
+}
+
+const xml = async (x: Copy) => (await ZipArchive.open(new BlobSource(await x.client.call('save')))).text('word/document.xml')
+
+/** one thing a person does, at a place of the document as `x` has it */
+function act(x: Copy, rnd: (n: number) => number, tables: boolean): string {
+  const all = places(x.st.blocks)
+  if (!all.length) return 'none'
+  const { pa: i, p } = all[rnd(all.length)]
+  const len = plen(p.runs as RRun[])
+  const o = rnd(len + 1)
+  const caret = { a: { pa: i, o }, f: { pa: i, o } }
+  const range = { a: { pa: i, o: 0 }, f: { pa: i, o: len } }
+  // (a row put in or taken out, the caret in a cell)
+  if (tables && i.includes('.') && !rnd(6)) {
+    const kind = (['rowBelow', 'rowAbove', 'delRow'] as const)[rnd(3)]
+    x.select(caret)
+    x.ed.tableOp(kind)
+    return `${kind}@${i}`
+  }
+  const kind = rnd(14)
+  x.select(kind === 7 || kind === 12 ? range : caret)
+  if (kind === 0) opEnter(x.ed, caret)
+  else if (kind === 1) opBackspace(x.ed, caret)
+  else if (kind === 2) x.ed.undo()
+  else if (kind === 3) x.ed.redo()
+  else if (kind === 4) x.ed.review(!!rnd(2), true)
+  else if (kind === 5) x.ed.gotoChange(rnd(2) ? 1 : -1)
+  else if (kind === 6 || kind === 7) x.ed.review(!!rnd(2))
+  else if (kind === 8) x.ed.insertPageBreak()
+  else if (kind === 9) x.ed.setTracking(!x.ed.tracking)
+  else if (kind === 12) x.ed.format({ b: true }, { b: true })
+  else opInsert(x.ed, caret, 'q')
+  return `${kind}@${i}.${o}`
+}
+
+const W15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"'
+const control = (id: number, pr: string, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/>${pr}</w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>${inner}</w:p></w:tc>`
+const row = (id: number, a: string, b: string) => control(id, `<w15:repeatingSectionItem ${W15}/>`, `<w:tr>${cell(a)}${cell(b)}</w:tr>`)
+/** a table of a repeating section whose cells hold tracked fields, controls and a tracked break */
+const TABLE = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${control(
+  50,
+  `<w15:repeatingSection ${W15}/>`,
+  row(51, t('ce') + by('ins', 110, t('bk') + page() + t('cp')), control(52, '', t('held') + note)) + row(53, control(54, '', page(false) + t('x')), by('del', 111, page(true)) + t('yz')),
+)}</w:tbl>`
+
+/** where the paragraphs of the document are: those of the table's cells too */
+function places(blocks: readonly Block[]): { pa: string; p: Paragraph }[] {
+  return blocks.flatMap((b, i) =>
+    b.t === 'p' ? [{ pa: String(i), p: b }] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((c, ci) => c.blocks.flatMap((x, k) => (x.t === 'p' ? [{ pa: `${i}.${ri}.${ci}.${k}`, p: x }] : [])))) : [],
+  )
+}
+
+/** what differs between the saved files of a room run from `seed` (undefined: nothing) */
+async function run(seed: number, tables = false): Promise<string | undefined> {
+  let s = seed * 7919 + 11
+  const rnd = (n: number) => (s = (s * 48271) % 2147483647) % n
+  const paragraphs = BODIES[seed % BODIES.length] + (rnd(2) ? BODIES[rnd(BODIES.length)].replaceAll('w:id="', 'w:id="2') : '')
+  const body = tables ? paragraphs + TABLE + `<w:p>${t('end')}</w:p>` : paragraphs
+  const src = await bareDocx(body)
+  const valid = !problems(body).length
+  const hub = new CollabHub()
+  const copies = [await open(hub, 'a', src, rnd), await open(hub, 'b', src, rnd)]
+  await settle(copies)
+  const log: string[] = []
+  try {
+    for (let round = 0; round < 6; round++) {
+      // one edits and the other types, or both do anything
+      for (let k = 0, n = 1 + rnd(3); k < n; k++) {
+        const who = rnd(2)
+        log.push(`${'ab'[who]}:${act(copies[who], rnd, tables)}`)
+        if (rnd(2)) await Bun.sleep(rnd(5))
+      }
+      await settle(copies)
+      log.push('|')
+      if (round === 2) {
+        copies.push(await open(hub, 'c', src, rnd))
+        await settle(copies)
+      }
+      const [first, ...rest] = await Promise.all(copies.map(xml))
+      for (const [k, other] of rest.entries())
+        if (other !== first) {
+          let at = 0
+          while (first[at] === other[at]) at++
+          return `seed ${seed}: copy ${'bc'[k]} saves otherwise than a after ${log.join(' ')}\n  a: ${first.slice(at - 300, at + 300)}\n  ${'bc'[k]}: ${other.slice(at - 300, at + 300)}`
+        }
+      if (/<[^<>]*\s[\w:]+="(tc|sdt|dp):/.test(first)) return `seed ${seed}: a placeholder is saved after ${log.join(' ')}`
+      if (valid && problems(first.slice(first.indexOf('<w:body>') + 8, first.lastIndexOf('<w:sectPr'))).some((p) => / id |outside a deletion|in a deletion/.test(p))) return `seed ${seed}: not valid after ${log.join(' ')}: ${first}`
+    }
+  } finally {
+    for (const c of copies) c.collab.close()
+    for (const c of copies) c.client.destroy()
+  }
+}
+
+describe('collab docx: the same file from every copy', () => {
+  const many = Number(process.env.SAME_SEEDS) || 0
+  const from = Number(process.env.SAME_FROM) || 1
+  const seeds = many ? Array.from({ length: many }, (_, i) => from + i) : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 42, 72, 95]
+
+  // the case found in review: typing on both sides of a tracked field, from one copy and then the other
+  test('a page field in a tracked change with text after it, typed at from two copies', async () => {
+    for (const body of BODIES.slice(0, 2)) {
+      const src = await bareDocx(body)
+      const hub = new CollabHub()
+      const copies = [await open(hub, 'a', src, () => 0), await open(hub, 'b', src, () => 0)]
+      await settle(copies)
+      for (const [who, o] of [[1, 4], [0, 2]]) {
+        const at = { a: { pa: '0', o }, f: { pa: '0', o } }
+        copies[who].select(at)
+        opInsert(copies[who].ed, at, 'Q')
+        await settle(copies)
+      }
+      copies.push(await open(hub, 'c', src, () => 0))
+      await settle(copies)
+      const [a, b, c] = await Promise.all(copies.map(xml))
+      expect(b).toBe(a)
+      expect(c).toBe(a)
+      for (const x of copies) x.collab.close()
+      for (const x of copies) x.client.destroy()
+    }
+  })
+
+  for (const tables of [false, true])
+    test(
+      `${seeds.length} seeds of random edits${tables ? ', with a table whose rows are put in and taken out' : ''}`,
+      async () => {
+        const failed: string[] = []
+        for (const seed of seeds) {
+          const f = await run(seed, tables).catch((e) => `seed ${seed}: ${e.stack ?? e}`)
+          if (f) failed.push(f)
+        }
+        if (failed.length) console.log(`${failed.length} of ${seeds.length} seeds failed\n` + failed.slice(0, 5).join('\n\n'))
+        expect(failed.length).toBe(0)
+      },
+      1_800_000,
+    )
+})

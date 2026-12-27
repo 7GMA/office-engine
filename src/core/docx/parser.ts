@@ -14,10 +14,10 @@ import {
   border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt,
+  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
-import { fileTable, PAGE_FIELD, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
+import { fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -45,6 +45,40 @@ interface FieldState {
   late?: FieldState
   /** the innermost link */
   link?: string
+  /** of a page number field: the tracked changes its runs are in (each once, undefined: none), and its object */
+  marks?: Map<string, TrackMark | undefined>
+  made?: Inline
+  /** its instruction where it is deleted text (`w:delInstrText`) */
+  gone?: string
+  /** it ends in the paragraph it begins in: only such a one is named by deleted text */
+  whole?: boolean
+  /** of a page number field: the text of its result, each piece with the tracked change it is in */
+  shown?: [string, TrackMark | undefined][]
+}
+
+/** the instruction that names a field: the one that stands, or, of a field deleted whole, the one that was */
+const instrOf = (f: { instr: string; gone?: string; whole?: boolean; ended?: boolean }) => (f.instr.trim() || !(f.whole || f.ended) ? f.instr : (f.gone ?? ''))
+
+/** what the result `shown` of a page field reads with its changes accepted, and rejected */
+const sidesOf = (shown: [string, TrackMark | undefined][]): [string, string] => {
+  const side = (accept: boolean) => shown.map(([text, tc]) => (tc && goesWith(tc, accept) ? '' : text)).join('')
+  return [side(true), side(false)]
+}
+
+/** records that a run of field `f` is in the change `tc`, or in none */
+const inChange = (f: FieldState, tc: TrackMark | undefined) => (f.marks ??= new Map()).set(JSON.stringify(tc) ?? '', tc)
+
+/** the object of a page number field whose runs are not all in its own change says so (`other`): accepting or rejecting changes acts on it */
+function otherChanges(f: FieldState): void {
+  const x = f.made
+  if (x?.t !== 'field') return
+  if (f.shown) x.result = sidesOf(f.shown)[0]
+  if (!f.marks) return
+  const own = JSON.stringify(x.tc) ?? ''
+  if ([...f.marks.keys()].every((k) => k === own)) return
+  const other = [...f.marks].find(([k, tc]) => k !== own && tc)?.[1] ?? x.tc
+  if (other) x.other = other
+  if (other && f.shown) x.sides = sidesOf(f.shown)
 }
 
 function settle(f: FieldState, below: FieldState | undefined): void {
@@ -56,7 +90,9 @@ function settle(f: FieldState, below: FieldState | undefined): void {
 
 interface Sink {
   push(x: Inline): void
-  pageBreak(): void
+  pageBreak(br: PageBreak): void
+  /** the object pushed last */
+  last(): Inline | undefined
   /** the last character pushed joins comment `id` (a comment without a range of its own) */
   markLast(id: string): void
   /** a bookmark starts here: it stands where the next content is, after a page break before it */
@@ -158,13 +194,13 @@ function unfield(blocks: Block[], open: ReadonlySet<number>): void {
   }
 }
 
-function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
+export function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
   const m = /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.exec(instr)
   if (!m) return undefined
   return m[1].toUpperCase() === 'PAGE' ? 'PAGE' : 'NUMPAGES'
 }
 
-function fieldInstr(instr: string): { instr: string } | undefined {
+export function fieldInstr(instr: string): { instr: string } | undefined {
   const text = instr.trim().replace(/\s+/g, ' ')
   return PAGE_FIELD.test(text) && !/^(PAGE|NUMPAGES)$/i.test(text) ? { instr: text } : undefined
 }
@@ -343,7 +379,7 @@ function textOfRuns(e: XEl): string {
  * end of the list is none of them: the file never ends it, as far as can be told, and nothing is hidden because of it.
  */
 function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl> } {
-  type Open = { instr: string; from: number; phase: 'instr' | 'result'; mark: XEl; ended?: boolean }
+  type Open = { instr: string; gone?: string; from: number; phase: 'instr' | 'result'; mark: XEl; ended?: boolean }
   const out = new Set<XEl>()
   const closed = new Set<XEl>()
   const paged = new Set<XEl>()
@@ -374,10 +410,14 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
           if (f) {
             f.ended = true
             closed.add(f.mark)
-            if (fieldKind(f.instr)) found.push({ f, to: all.length, around: inInstr[inInstr.length - 1] })
+            if (fieldKind(instrOf(f))) found.push({ f, to: all.length, around: inInstr[inInstr.length - 1] })
           }
         }
-      } else if (c.n === 'instrText' && open.length && open[open.length - 1].phase === 'instr') open[open.length - 1].instr += c.t
+      } else if ((c.n === 'instrText' || c.n === 'delInstrText') && open.length && open[open.length - 1].phase === 'instr') {
+        const f = open[open.length - 1]
+        if (c.n === 'instrText') f.instr += c.t
+        else f.gone = (f.gone ?? '') + c.t
+      }
     }
   }
   // (a field inside the instruction of another is not one the converter models: its runs are kept as they are; in a
@@ -413,7 +453,7 @@ const pick = (o: { src?: SrcRef }, _k: 'src'): { src?: SrcRef } => (o.src ? { sr
 
 /** run children the converter reads (or that carry nothing): any other child makes the run one to keep as it is */
 const RUN_KNOWN = new Set([
-  'rPr', 'fldChar', 'instrText', 't', 'delText', 'tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym', 'drawing', 'commentReference',
+  'rPr', 'fldChar', 'instrText', 'delInstrText', 't', 'delText', 'tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym', 'drawing', 'commentReference',
   'pict', 'object', 'footnoteReference', 'endnoteReference', 'lastRenderedPageBreak', 'annotationRef', 'footnoteRef', 'endnoteRef', 'separator',
   'continuationSeparator', 'contentPart', 'ruby',
 ])
@@ -447,6 +487,17 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   }
 }
 
+const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'moveFrom'])
+
+/** the mark of what stands in the change element `c`, inside what has the mark `around` */
+function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
+  const id = markId(c.a.id)
+  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
+  // a deletion inside an insertion: both stay (rejecting everything must take the text out)
+  if (tc.k === 'del' && around?.k === 'ins') tc.ins = around
+  return tc
+}
+
 export class Converter {
   private fields: FieldState[] = []
   private fieldSeq = 0
@@ -460,6 +511,8 @@ export class Converter {
   private tableLayer?: Layer
   /** the tracked change (w:ins / w:del) the runs being read belong to */
   private tc?: TrackMark
+  /** the w:hyperlink the runs being read lie in */
+  private lk?: string
   private boxDepth = 0
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
@@ -644,6 +697,8 @@ export class Converter {
         this.made++
         // pictures, boxes, fields, note references inside w:ins / w:del belong to the change too
         if (this.tc && x.t !== 'text' && !x.tc) x = { ...x, tc: this.tc } as Inline
+        // and those in a link are part of it, as its text is
+        if (this.lk && x.t !== 'text') x = { ...x, lk: this.lk } as Inline
         const runs = cur.runs
         const last = runs[runs.length - 1]
         if (x.t === 'text' && !x.cm) delete x.cm
@@ -672,8 +727,9 @@ export class Converter {
         if (last.t === 'img' || last.text.length <= 1) runs[i] = { ...last, cm }
         else runs.splice(i, 1, { ...last, text: last.text.slice(0, -1) }, { ...last, text: last.text.slice(-1), cm })
       },
-      pageBreak: () => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}) }
+      last: () => cur.runs[cur.runs.length - 1],
+      pageBreak: (br) => {
+        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -710,6 +766,15 @@ export class Converter {
     }
   }
 
+  /** the text of a simple field's result, each piece with the tracked change it is in (`tc`: the one around `e`) */
+  private resultOf(e: XEl, tc: TrackMark | undefined, out: [string, TrackMark | undefined][] = []): [string, TrackMark | undefined][] {
+    for (const c of e.c) {
+      if (c.n === 't' || c.n === 'delText') out.push([c.t, tc])
+      else if (c.n !== 'rPr') this.resultOf(c, CHANGE_NAMES.has(c.n) ? changeMark(c, tc) : tc, out)
+    }
+    return out
+  }
+
   /** source reference + user formatting (+ comment marks) of a run element */
   private srcOf(r: XEl): { src?: SrcRef; d?: RunSet; cm?: string[] } {
     const cur = this.cur
@@ -737,7 +802,10 @@ export class Converter {
           const link = id ? 'r:' + id : c.a.anchor ? 'a:' + c.a.anchor : undefined
           // (each w:hyperlink is its own: two of one target can differ in tooltip, frame…, and the writer carries those along)
           this.wraps.push(++this.wrapSeq)
+          const outer = this.lk
+          this.lk = link ?? lk
           this.inlines(c.c, base, target ?? href, link ?? lk, sink)
+          this.lk = outer
           this.wraps.pop()
           break
         }
@@ -745,8 +813,22 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
-          if (kind) sink.push({ t: 'field', kind, ...fieldInstr(c.a.instr ?? ''), s, ...this.srcOf(c) })
-          else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
+          if (kind) {
+            // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
+            const prev = this.tc
+            let n = c
+            for (;;) {
+              const inner = n.c.filter((x) => x.n !== 'proofErr')
+              if (inner.length !== 1 || !CHANGE_NAMES.has(inner[0].n)) break
+              this.tc = changeMark((n = inner[0]), this.tc)
+            }
+            const within = [...CHANGE_NAMES].map((name) => desc(n, name)).find(Boolean)
+            const other = within ? changeMark(within, this.tc) : undefined
+            const shown = this.resultOf(c, prev)
+            const sides = shown.length ? sidesOf(shown) : undefined
+            sink.push({ t: 'field', kind, ...fieldInstr(c.a.instr ?? ''), s, ...this.srcOf(c), ...(sides ? { result: sides[0] } : {}), ...(other ? { other, ...(sides ? { sides } : {}) } : {}) })
+            this.tc = prev
+          } else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
             const late = LATE_FIELD.test(c.a.instr ?? '') ? (c.a.instr ?? '').trim().slice(0, 200) : undefined
@@ -760,11 +842,7 @@ export class Converter {
         case 'del':
         case 'moveFrom': {
           const prev = this.tc
-          // (a change the editor made has no id of the file: the one it is written with until the save numbers it is not its own)
-          const id = c.a.id?.startsWith(TRACK_SLOT) ? undefined : c.a.id
-          this.tc = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
-          // a deletion inside an insertion: both stay (rejecting everything must take the text out)
-          if (this.tc.k === 'del' && prev?.k === 'ins') this.tc.ins = prev
+          this.tc = changeMark(c, prev)
           this.inlines(c.c, base, href, lk, sink)
           this.tc = prev
           break
@@ -847,6 +925,8 @@ export class Converter {
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
       sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}) })
+    const open = this.fields[this.fields.length - 1]
+    if (open) inChange(open, tc)
     for (const c of r.c) {
       const f = this.fields[this.fields.length - 1]
       // only the result of the outermost field is shown: no instruction, and nothing of a field inside an instruction
@@ -858,21 +938,34 @@ export class Converter {
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
-            const g: FieldState = { instr: '', phase: 'instr', n: ++this.fieldSeq, closed: !cut || this.fieldMarks.closed.has(c), paged: !cut || this.fieldMarks.paged.has(c) }
+            const g: FieldState = { instr: '', whole: this.fieldMarks.closed.has(c), phase: 'instr', n: ++this.fieldSeq, closed: !cut || this.fieldMarks.closed.has(c), paged: !cut || this.fieldMarks.paged.has(c) }
             settle(g, f)
+            inChange(g, tc)
             this.fields.push(g)
             this.openFields.add(g.n)
           } else if (type === 'separate' && f) {
             f.phase = 'result'
-            f.kind = f.paged ? fieldKind(f.instr) : undefined
+            f.kind = f.paged ? fieldKind(instrOf(f)) : undefined
             const link = /HYPERLINK\s+(?:\\l\s+)?"([^"]+)"/.exec(f.instr)
             if (link) f.href = /\\l/.test(f.instr) ? '#' + link[1] : link[1]
             settle(f, this.fields[this.fields.length - 2])
-            if (f.kind && !inInstr(this.fields.length - 1)) sink.push({ t: 'field', kind: f.kind, ...fieldInstr(f.instr), s, src })
+            if (f.kind && !inInstr(this.fields.length - 1)) {
+              sink.push({ t: 'field', kind: f.kind, ...fieldInstr(instrOf(f)), s, src })
+              f.made = sink.last()
+            }
           } else if (type === 'end') {
             if (f && f.phase === 'instr') {
-              const kind = f.paged ? fieldKind(f.instr) : undefined
-              if (kind && !inInstr(this.fields.length - 1)) sink.push({ t: 'field', kind, ...fieldInstr(f.instr), s, src })
+              const kind = f.paged ? fieldKind(instrOf(f)) : undefined
+              if (kind && !inInstr(this.fields.length - 1)) {
+                sink.push({ t: 'field', kind, ...fieldInstr(instrOf(f)), s, src })
+                f.made = sink.last()
+              }
+            }
+            if (f) {
+              otherChanges(f)
+              // (the runs of a field inside another are that one's too)
+              const around = this.fields[this.fields.length - 2]
+              if (around) for (const x of f.marks?.values() ?? []) inChange(around, x)
             }
             this.fields.pop()
             this.openFields.delete(f?.n ?? 0)
@@ -882,8 +975,12 @@ export class Converter {
         case 'instrText':
           if (f) f.instr += c.t
           break
+        case 'delInstrText':
+          if (f) f.gone = (f.gone ?? '') + c.t
+          break
         case 't':
         case 'delText':
+          if (f?.kind && f.phase === 'result' && c.t) (f.shown ??= []).push([c.t, tc])
           if (hidden) break
           if (c.t) {
             // (the result of a field the PDF layout works out again: its instruction comes along)
@@ -896,7 +993,7 @@ export class Converter {
           if (!hidden) text('\t')
           break
         case 'br':
-          if (c.a.type === 'page') sink.pageBreak()
+          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}) })
           else text('\n')
           break
         case 'cr':
@@ -951,7 +1048,7 @@ export class Converter {
     }
     // the runs of a field the converter does not model as one (DATE, MERGEFIELD, TOC…), and runs made of markup it does not read
     // (and the text of a field nested in an instruction, which is not shown)
-    if (r.c.some((c) => !RUN_KNOWN.has(c.n) || ((c.n === 'fldChar' || c.n === 'instrText' || c.n === 't' || c.n === 'delText' || c.n === 'tab' || c.n === 'ptab') && !this.inField.has(r))) || r.a['#mc']) keep()
+    if (r.c.some((c) => !RUN_KNOWN.has(c.n) || ((c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText' || c.n === 't' || c.n === 'delText' || c.n === 'tab' || c.n === 'ptab') && !this.inField.has(r))) || r.a['#mc']) keep()
   }
 
   private target(id: string | undefined): string | undefined {
@@ -963,9 +1060,13 @@ export class Converter {
   private boxBlocks(roots: XEl[]): Block[] {
     const blocks: Block[] = []
     const saved = this.cur
+    // (a link around the box is not one around what is written in it)
+    const link = this.lk
+    this.lk = undefined
     this.boxDepth++
     for (const t of roots) for (const c of t.c) this.blocks(c, blocks)
     this.boxDepth--
+    this.lk = link
     this.cur = saved
     return blocks
   }

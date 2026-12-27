@@ -86,7 +86,9 @@ describe('page number fields', () => {
     const edited: Paragraph = { ...p, edited: true, runs: [{ ...first, text: 'On page ' }, ...p.runs.slice(1)] }
     await engine.call('docx.edit', [{ anchor: p.pid!, list: [paraSpec([edited])] }])
     const xml = await mainXml((await engine.call('save', [])) as Blob)
-    expect([...xml.matchAll(/w:instr="([^"]*)"/g)].map((m) => m[1])).toEqual([' PAGE \\* ROMAN ', ' SECTIONPAGES ', ' PAGE \\* roman \\* MERGEFORMAT ', ' NUMPAGES ', ' PAGE '])
+    expect([...xml.matchAll(/w:instr="([^"]*)"/g)].map((m) => m[1])).toEqual([' PAGE \\* ROMAN ', ' SECTIONPAGES ', ' NUMPAGES ', ' PAGE '])
+    // (the complex field is written from its own runs, as it was)
+    expect(xml).toContain(complex)
     expect(xml).toContain('On page ')
     expect(xml).not.toContain('DDEAUTO')
   })
