@@ -137,6 +137,19 @@ describe('pptx editing', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('scrolling past a picked slide updates the target for slide commands', async () => {
+    const v = await open()
+    await v.page.locator('.de-slide-frame[data-slide="1"]').click({ position: { x: 5, y: 5 } })
+    await v.page.locator('.de-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+    await v.page.waitForFunction(() => document.querySelector('.de-bar')?.textContent?.includes('Slide 5 of 5'), undefined, { timeout: 5000 })
+    expect(await v.page.locator('.de-thumb[aria-current="true"] .de-thumb-n').innerText()).toBe('5')
+    await v.pick('Slide', 'Delete slide')
+    await v.page.waitForFunction(() => document.querySelector('.de-bar')?.textContent?.includes('of 4'))
+    const s = await saved(v)
+    expect(JSON.stringify((await s.slide(0)).els)).toContain('office-engine')
+    expect(v.errors).toEqual([])
+  })
+
   test('a slide background and a thumbnail can each change the active slide', async () => {
     const v = await viewer({ src: 'samples/sample.pptx', editable: true }, { viewport: { width: 1000, height: 1100 } })
     const second = v.page.locator('.de-slide-frame[data-slide="2"]')

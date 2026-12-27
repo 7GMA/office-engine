@@ -255,7 +255,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const [activePath, setActivePath] = useState<string>()
   const active = useMemo(() => (activePath ? meta.slides.findIndex((s) => s.path === activePath) : -1), [activePath, meta.slides])
   const visible = Math.min(meta.count - 1, Math.max(0, Math.floor((scroll.y + size.h / 3 - PAD) / pitch)))
-  const current = viewer.editable ? selected?.slide ?? (active >= 0 ? active : visible) : visible
+  const picked = selected?.slide ?? active
+  const pickedTop = PAD + picked * pitch
+  const inView = picked >= 0 && pickedTop < scroll.y + size.h && pickedTop + slideH > scroll.y
+  const current = viewer.editable && inView ? picked : visible
 
   // thumbnails
   const tScale = (THUMB_W - 46) / meta.w
