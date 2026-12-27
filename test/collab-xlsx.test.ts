@@ -931,3 +931,88 @@ describe('collab xlsx: cells cut and pasted take what says where they are, on ev
     b.destroy()
   }, 30_000)
 })
+
+describe('collab xlsx: an insert undone before the room has ordered it', () => {
+  type Step = SheetOp | { put: string; r: number } | { paste: string[]; r: number } | 'undo' | 'redo' | 'settle' | 'away' | 'back' | { bob: SheetOp }
+  const add = (at: number, n = 1): SheetOp => ({ op: 'insertRows', at, n })
+  const del = (at: number, n = 1): SheetOp => ({ op: 'deleteRows', at, n })
+
+  /** column A holds 1 to 5: what Ann's steps, none waiting for the one before, leave in it (and Bob's) */
+  async function column(steps: Step[], axis: 'row' | 'col' = 'row') {
+    const hub = new CollabHub()
+    const wb = await book({ sheets: [{ name: 'S', rows: rows(axis === 'row' ? [[1], [2], [3], [4], [5]] : [[1, 2, 3, 4, 5]]) }] })
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(wb, { worker: false })
+      await client.call('xlsx.load', 0)
+      const transport = new MemoryTransport(hub, () => 0)
+      return { client, transport, collab: startCollab(client, { transport, room: 'u', user: { name } }) }
+    }
+    const [a, b] = [await join('Ann'), await join('Bob')]
+    const both = [a.collab, b.collab]
+    await settle(both)
+    let asked: Promise<unknown>[] = []
+    for (const s of steps) {
+      if (s === 'undo' || s === 'redo') asked.push(a.client.call(`xlsx.${s}`))
+      else if (s === 'settle') {
+        await Promise.all(asked)
+        asked = []
+        await settle(both)
+      } else if (s === 'away' || s === 'back') {
+        await sleep(30)
+        if (s === 'away') a.transport.drop()
+        else a.transport.connect()
+      } else if ('bob' in s) asked.push(b.client.call('xlsx.sheetOp', 0, s.bob))
+      else if ('put' in s) asked.push(a.client.call('xlsx.set', 0, [{ r: s.r, c: 0, input: s.put }]))
+      else if ('paste' in s) asked.push(a.client.call('xlsx.set', 0, s.paste.map((input, i) => ({ r: s.r + i, c: 0, input }))))
+      else asked.push(a.client.call('xlsx.sheetOp', 0, s))
+    }
+    await Promise.all(asked)
+    await settle(both)
+    const read = async (x: DocumentClient) => {
+      const cells = await Promise.all(Array.from({ length: 10 }, (_, i) => x.call('xlsx.cell', 0, axis === 'row' ? i : 0, axis === 'row' ? 0 : i)))
+      return cells.map((c) => c?.value || '_').join('').replace(/_+$/, '')
+    }
+    const [mine, theirs] = [await read(a.client), await read(b.client)]
+    const history = getLocalHistory(a.client)
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+    expect(theirs).toBe(mine)
+    return { column: mine, history }
+  }
+
+  for (const [what, steps, expected] of [
+    ['undone at once', [add(2), 'undo'], '12345'],
+    ['undone and redone', [add(2), 'undo', 'redo'], '12_345'],
+    ['undone, redone, undone', [add(2), 'undo', 'redo', 'undo'], '12345'],
+    ['two, the last undone', [add(2), add(4), 'undo'], '12_345'],
+    ['two, both undone', [add(2), add(4), 'undo', 'undo'], '12345'],
+    ['two at once, undone once they are there', [add(2), add(4), 'settle', 'undo'], '12_345'],
+    ['three at one place, two undone, one redone', [add(0), add(0), add(0), 'undo', 'undo', 'redo'], '__12345'],
+    ['undone, then typing below', [add(2), 'undo', { put: 'x', r: 3 }], '123x5'],
+    ['undone, then a block over its place', [add(2), 'undo', { paste: ['p', 'q'], r: 1 }], '1pq45'],
+    ['undone, then a sort of all', [add(2), 'undo', { op: 'sort', range: { r0: 0, c0: 0, r1: 4, c1: 0 }, col: 0, desc: true }], '54321'],
+    ['two, both undone at once and redone one by one', [add(1), 'settle', add(4), 'undo', 'undo', 'settle', 'redo', 'settle', 'redo'], '1_23_45'],
+    ['one of two undone, redone, both undone at once, both redone at once', [add(1), 'settle', add(4), 'settle', 'undo', 'redo', 'undo', 'undo', 'settle', 'redo', 'redo'], '1_23_45'],
+    ['undone, then another insert', [add(2), 'undo', add(0)], '_12345'],
+    ['there already: undone, redone, undone at once', [add(2), 'settle', 'undo', 'redo', 'undo'], '12345'],
+    ['undone while away, Bob inserts above', ['away', add(2), 'undo', { bob: add(0) }, 'back'], '_12345'],
+    ['undone while away, Bob deletes the row below', ['away', add(2), 'undo', { bob: del(2) }, 'back'], '1245'],
+    ['two while away, one undone, Bob deletes the first row', ['away', add(2), add(4), 'undo', { bob: del(0) }, 'back'], '2_345'],
+    ['there already, undone while away, Bob deletes the same row', [add(2), 'settle', 'away', 'undo', { bob: del(2) }, 'back'], '12345'],
+    ['there already, undone and redone while away, Bob inserts above', [add(2), 'settle', 'away', 'undo', 'redo', { bob: add(0) }, 'back'], '_12_345'],
+  ] as [string, Step[], string][])
+    test(`${what}: no row but the inserted ones goes`, async () => {
+      expect((await column(steps)).column).toBe(expected)
+    })
+
+  test('what is typed while an insert waits goes to its row, also when Bob inserts at the same place first', async () => {
+    expect((await column(['away', add(1, 2), { put: 'x', r: 2 }, { bob: add(1) }, 'back'])).column).toBe('1___2x45')
+  })
+
+  test('columns alike, and the history says what is left to undo', async () => {
+    expect(await column([{ op: 'insertCols', at: 1, n: 2 }, 'undo'], 'col')).toEqual({ column: '12345', history: { undo: 0, redo: 1 } })
+    expect(await column([add(2), 'undo', 'redo'])).toEqual({ column: '12_345', history: { undo: 1, redo: 0 } })
+  })
+})

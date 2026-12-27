@@ -24,7 +24,18 @@ export type XOp =
   /** `patch.style`: a paint-format op names its format as content (see `XfSpec`); `patch.xf` is what versions before sent, an index of the sender's table */
   | { t: 'fmt'; id: string; sheet: string; range: Range; patch: FmtPatchX }
   /** `name`: the sheet's name where the operation was made, for rows / columns inserted or deleted (formulas typed meanwhile elsewhere read it by that name) */
-  | { t: 'sheet'; id: string; sheet: string; op: SheetOp; name?: string }
+  | {
+      t: 'sheet'
+      id: string
+      sheet: string
+      op: SheetOp
+      name?: string
+      /**
+       * Never sent: this op takes back the rows / columns op of that id (or makes it again), which still waits for the
+       * hub's order. It is of the same rows, wherever that one puts them, and nothing moves it until then.
+       */
+      after?: string
+    }
   | { t: 'replace'; id: string; sheet: string; query: string; by: string; opts?: FindOptions; at?: { r: number; c: number } }
   | { t: 'book'; id: string; op: PBookOp }
   /**
@@ -285,6 +296,12 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
 /** `op` adjusted to apply after `prior` (deterministic) */
 export function transformX(op: XOp, prior: XOp): XOp | null {
   if (op.t === 'comment') return transformComment(op, prior)
+  if (op.t === 'sheet' && op.after !== undefined) {
+    if (prior.t !== 'sheet' || prior.id !== op.after) return op
+    const { after: _, ...rest } = op
+    const { at, n } = prior.op as { at: number; n: number }
+    return { ...rest, op: { ...op.op, at, n } as SheetOp }
+  }
   // rows, columns or sheets moved under what the operation to take back changed: it is out of reach (every copy
   // forgets its records then, and what this one says of it names cells that are elsewhere now)
   if (op.t === 'revert' && isStructural(prior)) return null
