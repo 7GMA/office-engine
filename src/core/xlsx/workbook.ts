@@ -1221,6 +1221,12 @@ export class XlsxWorkbook {
           default:
             cells.push([c, '', s, 0])
         }
+        const out = cells[cells.length - 1]
+        // held: it shows nothing, yet has a formula, or a value (hidden by its format) that is not an empty text,
+        // however the file stores one. A shared formula's cells have their own text only once they are written out:
+        // until then they are in `depOf`.
+        const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
+        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = [c, '', s, out[3], out[4], undefined, 1]
       }
       const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })

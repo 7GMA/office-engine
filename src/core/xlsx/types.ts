@@ -107,8 +107,11 @@ export interface TextRun {
   va?: 'superscript' | 'subscript'
 }
 
-/** [col, text, styleIndex, kind (0 text,1 number,2 center), color?, parts of a rich text?] */
-export type CellOut = [number, string, number, number, string?, TextRun[]?]
+/**
+ * [col, text, styleIndex, kind (0 text,1 number,2 center), color?, parts of a rich text?, held: 1 when the cell shows
+ * nothing and is not empty, having a formula or a value that is not an empty text (text beside it stops at it)]
+ */
+export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?]
 
 export interface RowOut {
   r: number

@@ -63,10 +63,37 @@ const keep = (key: string, h: number) => {
   heights.set(key, h)
 }
 
-/** a font arrived: the heights measured before it are the fallback's */
+/**
+ * widths of cells' texts on one line, by font, then text (a long one is not copied into a key): a text that runs on is
+ * asked for at every frame it is in
+ */
+const lines = new Map<string, Map<string, number>>()
+let held = 0
+
+/** `textWidth` of a text, or the sum of its parts' in their fonts (rich text), each measured once */
+export function lineWidth(text: string, css: Css, base: Base, basePx: number, parts?: { t: string; css?: object }[]): number {
+  if (parts) return parts.reduce((w, p) => w + lineWidth(p.t, { ...css, ...(p.css as Css) }, base, basePx), 0)
+  const font = fontOf(css, base, basePx)
+  let w = lines.get(font)?.get(text)
+  if (w === undefined) {
+    if (held >= HALF) {
+      lines.clear()
+      held = 0
+    }
+    let of = lines.get(font)
+    if (!of) lines.set(font, (of = new Map()))
+    of.set(text, (w = textWidth(text, css, base, basePx)))
+    held++
+  }
+  return w
+}
+
+/** a font arrived: the heights and widths measured before it are the fallback's */
 export const forgetHeights = () => {
   heights.clear()
   older.clear()
+  lines.clear()
+  held = 0
 }
 
 /**
