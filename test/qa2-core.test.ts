@@ -397,3 +397,23 @@ describe('a formula that is not finished when it is entered', () => {
     expect(await o.shown(0, 1, 6)).toBe('#NAME?')
   })
 })
+
+describe('a formula with a mistake in it when it is entered', () => {
+  test('one that does not parse is kept as the text typed, not stored as a formula Excel cannot read', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 2, 3]]) }] }))
+    const inputs = ['=A1+*2', '=)', '=1,2,3', '=A1==2', '=A1 +* (B1']
+    for (const [c, input] of inputs.entries()) await o.set(0, 'ABCDE'[c] + '2', input)
+    expect(await Promise.all(inputs.map((_, c) => o.shown(0, 1, c)))).toEqual(inputs)
+    expect(await Promise.all(inputs.map((_, c) => o.formula(0, 1, c)))).toEqual(inputs.map(() => undefined))
+    const xml = await (await o.save()).text('xl/worksheets/sheet1.xml')
+    // the file holds no formula and no error for what was typed; Excel opens it
+    expect(xml).not.toContain('<f>')
+    expect(xml).not.toContain('#NAME?')
+    // a formula that parses, finished or with parentheses left open, is still a formula
+    await o.set(0, 'A3', '=SUM(A1:C1')
+    await o.set(0, 'B3', '=1+')
+    expect([await o.shown(0, 2, 0), await o.formula(0, 2, 0), await o.shown(0, 2, 1)]).toEqual(['6', '=SUM(A1:C1)', '=1+'])
+    const saved = await (await o.save()).text('xl/worksheets/sheet1.xml')
+    expect([...saved.matchAll(/<f>([^<]*)<\/f>/g)].map((m) => m[1])).toEqual(['SUM(A1:C1)'])
+  })
+})
