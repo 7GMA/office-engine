@@ -83,3 +83,47 @@ test('a document beyond the browser scroll-height limit reaches, finds and edits
   expect(saved.at(-1)?.runs.filter((r) => r.t === 'text').map((r) => r.text).join('')).toBe('END_MARKER!')
   expect(v.errors).toEqual([])
 })
+
+/** a Markdown file opened in the editor, and what Save writes of it */
+async function markdown(src: string) {
+  const v = await viewer({ onSave: true, editable: true }, { wait: false })
+  await v.page.evaluate((text) => window.__setProps({ src: new Blob([text]), name: 'notes.md' }), src)
+  await v.ready('docx')
+  await v.edit()
+  const saved = async () => {
+    const n = (await v.events('save')).length
+    await v.menu('Save')
+    return Buffer.from((await v.waitEvent('save', n + 1)).b64 as string, 'base64').toString('utf8')
+  }
+  return { v, saved }
+}
+
+test('text typed into an item of a numbered list: every other line is saved as the file has it', async () => {
+  const { v, saved } = await markdown('Steps\n\n3) first\n4) second\n5) third\n')
+  await v.selectText('second', 'end')
+  await v.page.keyboard.type('!')
+  await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('second!'))
+  expect(await saved()).toBe('Steps\n\n3) first\n4) second!\n5) third\n')
+  expect(v.errors).toEqual([])
+})
+
+test('two lines of a quote edited: both are saved, in the quote', async () => {
+  const { v, saved } = await markdown('> alpha\n> beta\n')
+  for (const word of ['alpha', 'beta']) {
+    await v.selectText(word, 'end')
+    await v.page.keyboard.type('!')
+    await v.page.waitForFunction((word) => document.querySelector('.de-pages')!.textContent!.includes(`${word}!`), word)
+  }
+  expect(await saved()).toBe('> alpha!\n> beta!\n')
+  expect(v.errors).toEqual([])
+})
+
+test('Enter in the middle of a quote line: no half and no later line is lost', async () => {
+  const { v, saved } = await markdown('> alpha beta\n> gamma\n')
+  await v.selectText('beta', 'start')
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages .de-p')].some((p) => p.textContent === 'beta'))
+  const text = await saved()
+  for (const word of ['alpha', 'beta', 'gamma']) expect(text).toContain(word)
+  expect(v.errors).toEqual([])
+})

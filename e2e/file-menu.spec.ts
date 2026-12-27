@@ -377,7 +377,7 @@ describe('New / Open', () => {
     expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe(MD.replace('Some words here.', 'Some words here!.'))
   })
 
-  test('a numbered list of a Markdown file, one item edited: its items are saved numbered as before', async () => {
+  test('a numbered list of a Markdown file, one item edited: every other line is saved as the file has it', async () => {
     const v = await viewer({ onSave: true, editable: true }, { wait: false })
     await v.page.evaluate(() => window.__setProps({ src: new Blob(['Steps\n\n1. one\n2. two\n3. three\n\nEnd.\n']), name: 'steps.md' }))
     await v.ready('docx')
@@ -388,7 +388,7 @@ describe('New / Open', () => {
     const n = (await v.events('save')).length
     await v.menu('Save')
     const saved = await v.waitEvent('save', n + 1)
-    expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe('Steps\n\n1. one\n1. two!\n1. three\n\nEnd.\n')
+    expect(Buffer.from(saved.b64 as string, 'base64').toString('utf8')).toBe('Steps\n\n1. one\n2. two!\n3. three\n\nEnd.\n')
     expect(v.errors).toEqual([])
   })
 

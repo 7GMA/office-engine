@@ -422,25 +422,11 @@ describe('a Markdown file written back is escaped as its own reader needs, and n
   })
 
   const HEADINGS = ['**a** b', '***bi*** a', '*a* b', '<strong>a</strong> b', 'a <em>e</em> b', 'a <del>d</del> b', '<u>u</u> b', '**a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g', 'The <strong>API</strong> of it', '__a__ _b_ c', 'a ~~s~~ `c` b', 'x<del>d</del>y']
-  /** the headings (level, text) that main (c6df455) writes again when another paragraph is edited, and what it writes */
-  const REWRITTEN: Record<string, string> = {
-    '1 **a** b': '# a b',
-    '2 **a** b': '## a b',
-    '3 **a** b': '### a b',
-    '4 **a** b': '#### a b',
-    '5 *a* b': '##### a b',
-    '6 *a* b': '###### a b',
-    '5 __a__ _b_ c': '##### a b c',
-    '6 __a__ _b_ c': '###### a b c',
-    '5 **a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g': '##### a b \\<strong\\>c\\</strong\\> \\<em\\>d\\</em\\> \\<del\\>e\\</del\\> \\<u\\>f\\</u\\> g',
-    '6 **a** *b* <strong>c</strong> <em>d</em> <del>e</del> <u>f</u> g': '###### a b \\<strong\\>c\\</strong\\> \\<em\\>d\\</em\\> \\<del\\>e\\</del\\> \\<u\\>f\\</u\\> g',
-  }
-
-  test('headings of all six levels are saved as main saves them: tags in them are the text they were', async () => {
+  test('headings of all six levels that were not edited keep their bytes when another paragraph is edited', async () => {
     for (let level = 1; level <= 6; level++) {
       for (const text of HEADINGS) {
         const heading = `${'#'.repeat(level)} ${text}`
-        expect(await typed(`${heading}\n\nedit here\n`)).toBe(`${REWRITTEN[`${level} ${text}`] ?? heading}\n\nedit here!\n`)
+        expect(await typed(`${heading}\n\nedit here\n`)).toBe(`${heading}\n\nedit here!\n`)
       }
     }
   })
@@ -484,5 +470,169 @@ describe('a Markdown file written back is escaped as its own reader needs, and n
     const blocks: Block[] = [{ t: 'p', ps: {}, runs: [{ t: 'text', text: '&copy; # not', s: {} }] }]
     expect(docxToMarkdown(blocks)).toBe('\\&copy; # not\n')
     expect(docxToMarkdown(blocks, undefined, { file: true })).toBe('&copy; # not\n')
+  })
+})
+
+/** the file as the app saves it after `change` to its blocks, where something of the file can be kept */
+async function resaved(src: string, change: (blocks: Block[]) => void, name = 'a.md') {
+  const blocks = await blocksOf(src, name)
+  change(blocks)
+  return mergeSource(src, name === 'a.md' ? 'markdown' : 'html', blocks, (bs) => (name === 'a.md' ? docxToMarkdown(bs, undefined, { saved: true }) : docxBodyHtml(bs, undefined, 'file')))
+}
+const textIn = (b: Block) => (b.t === 'p' ? b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('') : '')
+/** the paragraph reading `text` (after its task box, when it has one) */
+const indexOfText = (blocks: Block[], text: string) => blocks.findIndex((b) => textIn(b).replace(/^[☐☑]\s*/, '') === text)
+/** `more` typed at the end of each paragraph reading one of `texts` */
+const typedAt =
+  (...texts: string[]) =>
+  (blocks: Block[]) => {
+    for (const i of texts.map((t) => indexOfText(blocks, t))) {
+      const p = blocks[i] as Paragraph
+      const run = p.runs[p.runs.length - 1] as { t: 'text'; text: string; s: object }
+      blocks[i] = { ...p, runs: [...p.runs.slice(0, -1), { ...run, text: run.text + 'X' }] }
+    }
+  }
+/** a new paragraph like the one reading `after`, put after it */
+const newAfter = (blocks: Block[], after: string, text: string) => {
+  const i = indexOfText(blocks, after)
+  blocks.splice(i + 1, 0, { ...(blocks[i] as Paragraph), pid: undefined, runs: [{ t: 'text', text, s: {} }] })
+}
+
+describe('a list of which only the text of items was edited', () => {
+  test('keeps every other line, and each edited item its own marker and number', async () => {
+    for (const [src, texts, want] of [
+      ['1. a\n2. b\n3. c\n', ['b'], '1. a\n2. bX\n3. c\n'],
+      ['5) a\n6) b\n7) c\n', ['a', 'c'], '5) aX\n6) b\n7) cX\n'],
+      ['* a\n*  b\n   + c\n', ['b'], '* a\n*  bX\n   + c\n'],
+      ['+ [ ] a\n+ [x] b\n\n+ c', ['b'], '+ [ ] a\n+ [x] bX\n\n+ c'],
+      ['- a\r\n- b\n  goes on\n- c\r\n', ['c'], '- a\r\n- b\n  goes on\n- cX\r\n'],
+      ['- a\r\n- b\n- c\r\n', ['b'], '- a\r\n- bX\n- c\r\n'],
+      ['intro\n\n3. a\n3. b\n\nend\n', ['a', 'end'], 'intro\n\n3. aX\n3. b\n\nendX\n'],
+    ] as const) {
+      expect(await resaved(src, typedAt(...texts))).toBe(want)
+    }
+  })
+
+  // what main (92ecd77) writes for each, byte for byte
+  test('any other edit of a list is written as before', async () => {
+    const L = '1. alpha\n2. bravo\n3. charlie\n'
+    const cases: [string, (blocks: Block[]) => void, string][] = [
+      // added, taken out, moved
+      [L, (b) => (typedAt('alpha')(b), newAfter(b, 'charlie', 'delta')), '1. alphaX\n1. bravo\n1. charlie\n1. delta\n'],
+      [L, (b) => (typedAt('alpha')(b), void b.splice(indexOfText(b, 'bravo'), 1)), '1. alphaX\n1. charlie\n'],
+      [L, (b) => void b.push(...b.splice(0, 1)), '1. bravo\n1. charlie\n1. alpha\n'],
+      // turned into text, split, joined
+      [L, (b) => (typedAt('alpha')(b), void (b[1] = { ...(b[1] as Paragraph), marker: undefined, lst: undefined, ps: {} })), '1. alphaX\n\nbravo\n\n1. charlie\n'],
+      [L, (b) => (newAfter(b, 'bravo', 'vo'), void ((b[1] as Paragraph).runs = [{ t: 'text', text: 'bra', s: {} }])), '1. alpha\n1. bra\n1. vo\n1. charlie\n'],
+      [L, (b) => (void b.splice(1, 1), void ((b[0] as Paragraph).runs = [{ t: 'text', text: 'alphabravo', s: {} }])), '1. alphabravo\n1. charlie\n'],
+      // an item of two lines
+      [L, (b) => void ((b[1] as Paragraph).runs = [{ t: 'text', text: 'bravo\n# x', s: {} }]), '1. alpha\n1. bravo  \n   \\# x\n1. charlie\n'],
+      // a level given (with another item edited)
+      [L, (b) => (typedAt('alpha')(b), void (b[1] = { ...(b[1] as Paragraph), ps: { indL: 72 } })), '1. alphaX\n   1. bravo\n1. charlie\n'],
+    ]
+    for (const [src, change, want] of cases) expect(await resaved(src, change)).toBe(want)
+  })
+
+  test('a chunk with more than items and their lines is written as before', async () => {
+    for (const [src, text, want] of [
+      // a paragraph beside the list, a line of a quote, a table, an item without text
+      ['1. alpha\n2. bravo\ntail\n', 'alpha', '1. alphaX\n1. bravo\n\ntail\n'],
+      ['- a b\n> c d\n', 'c d', '- a b\n\n*c dX*\n'],
+      ['> c\n2. a\n3. b\n', 'c', '*cX*\n\n1. a\n1. b\n'],
+      ['1. alpha\n2. bravo\n| t |\n| --- |\n', 'alpha', '1. alphaX\n1. bravo\n\n**t**\n'],
+      ['1. alpha\n2.\n3. charlie\n', 'alpha', '1. alphaX\n\n2.\n\n1. charlie\n'],
+    ]) {
+      expect(await resaved(src, typedAt(text))).toBe(want)
+    }
+    // (an item new after a list, with a quote further on: it is not written into the quote)
+    const out = await resaved('- a\n- b\n\n> aa\n> bb\n', (b) => (typedAt('b', 'aa')(b), newAfter(b, 'bX', 'c')))
+    expect(out).toBe('- a\n- bX\n- c\n\n*aaX*\n\n> bb\n')
+  })
+
+  test('saved twice, and with an edit undone', async () => {
+    const once = (await resaved('1. a\n2. b\n', typedAt('a')))!
+    expect(await resaved(once, typedAt('b'))).toBe('1. aX\n2. bX\n')
+    expect(await resaved('1. a\n2. b\n', () => {})).toBe('1. a\n2. b\n')
+  })
+
+  test('saving takes time in proportion to the items of a list', async () => {
+    const time = async (n: number) => {
+      const src = Array.from({ length: n }, (_, i) => `- item ${i}\n`).join('')
+      const blocks = await blocksOf(src, 'a.md')
+      typeInto(blocks, `item ${n >> 1}`)
+      let best = Infinity
+      for (let k = 0; k < 3; k++) {
+        const t = performance.now()
+        mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))
+        best = Math.min(best, performance.now() - t)
+      }
+      return best
+    }
+    await time(1000)
+    // (4 times the items: 16 times the time were each looked for among all)
+    expect(await time(16000)).toBeLessThan(10 * (await time(4000)) + 100)
+  })
+})
+
+describe('a file of many quotes, one of them edited', () => {
+  test('is saved in time in proportion to the quotes', async () => {
+    const time = async (n: number) => {
+      const src = Array.from({ length: n }, (_, i) => `> quote ${i}\n\npara ${i}\n\n`).join('')
+      const blocks = await blocksOf(src, 'a.md')
+      typeInto(blocks, `quote ${n >> 1}`)
+      let best = Infinity
+      for (let k = 0; k < 3; k++) {
+        const t = performance.now()
+        mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))
+        best = Math.min(best, performance.now() - t)
+      }
+      return best
+    }
+    await time(500)
+    // (4 times the quotes: 16 times the time were the text written so far read again for each)
+    expect(await time(8000)).toBeLessThan(10 * (await time(2000)) + 100)
+  }, 30000)
+})
+
+describe('a heading of a Markdown file', () => {
+  test('saves a look given to or taken from a word of it, at every level', async () => {
+    for (let level = 1; level <= 6; level++) {
+      const h = '#'.repeat(level)
+      const look = (s: object) => (blocks: Block[]) => {
+        const p = blocks[0] as Paragraph
+        const run = p.runs[0] as { t: 'text'; text: string; s: object }
+        p.runs = [{ ...run, text: 'Read the ' }, { ...run, text: 'manual', s: { ...run.s, ...s } }]
+      }
+      expect(await resaved(`${h} Read the manual\n\nrest\n`, look({ strike: true }))).toBe(`${h} Read the ~~manual~~\n\nrest\n`)
+    }
+  })
+
+  test('keeps its line, marks and all, when a word is given a look Markdown cannot write there', async () => {
+    for (let level = 1; level <= 6; level++) {
+      const src = `${'#'.repeat(level)} **a** and *b*\n\nrest\n`
+      for (const look of [{ u: 'single' }, { hl: 'yellow' }, { color: 'FF0000' }, { va: 'super' }])
+        for (const at of [0, 1, 2])
+          expect(
+            await resaved(src, (blocks) => {
+              const r = (blocks[0] as Paragraph).runs[at] as { s: object }
+              Object.assign(r, { s: { ...r.s, ...look } })
+            }),
+          ).toBe(src)
+    }
+  })
+
+  test('of an HTML file is saved as before, whatever look part of it has', async () => {
+    const src = '<h5 class="c" id="s"><span style="font-style:normal">Section five</span></h5>\n<p>edit here</p>\n'
+    expect(await resaved(src, () => {}, 'a.html')).toBe(src)
+    expect(await resaved(src, typedAt('edit here'), 'a.html')).toStartWith('<h5 class="c" id="s"><span style="font-style:normal">Section five</span></h5>\n')
+  })
+})
+
+describe('an edited block quote loses no line', () => {
+  test('a new paragraph after an edited line, and two lines edited together', async () => {
+    expect(await resaved('> aa\n\nend\n', (b) => (typedAt('aa')(b), newAfter(b, 'aaX', 'new')))).toBe('> aaX\n\nnew\n\nend\n')
+    expect(await resaved('> aa\n> bb\n', (b) => (typedAt('aa')(b), newAfter(b, 'aaX', 'new')))).toBe('> aaX\n\nnew\n\n> bb\n')
+    expect(await resaved('> aa\n> bb\n', typedAt('aa', 'bb'))).toBe('> aaX\n> bbX\n')
+    expect(await resaved('> aa\r\n> bb\r\n> cc\r\n\r\nend\r\n', typedAt('aa', 'bb', 'cc'))).toBe('> aaX\r\n> bbX\r\n> ccX\r\n\r\nend\r\n')
   })
 })

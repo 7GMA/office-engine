@@ -6,7 +6,7 @@
  * paragraphs all came back unchanged is kept verbatim, and only what was edited is written from the model.
  */
 import type { Block, Inline, Paragraph, TexMath } from './docx/types'
-import type { ImportPara } from './convert'
+import { headingLook, type ImportPara } from './convert'
 import { closesFence, fenceOf, htmlParas, markdownParas } from './plain'
 
 /** the text of a code block as it reads (tracked deletions and hidden text left out) */
@@ -23,7 +23,7 @@ interface Part {
 }
 
 /** runs of equal look as one, whitespace taking the look of what is before it; '' when there is no text */
-function runsKey(parts: { key: string; text: string }[], heading: boolean): string {
+function runsKey(parts: { key: string; text: string }[], lookless: boolean): string {
   const out: Part[] = []
   for (const p of parts) {
     if (!p.text) continue
@@ -46,7 +46,7 @@ function runsKey(parts: { key: string; text: string }[], heading: boolean): stri
   }
   out[0].text = out[0].text.trimStart()
   out[out.length - 1].text = out[out.length - 1].text.trimEnd()
-  return out.map((p) => `${heading ? '' : p.key}\u0001${p.text.replace(/\s+/g, ' ')}`).join('\u0002')
+  return out.map((p) => `${lookless ? '' : p.key}\u0001${p.text.replace(/\s+/g, ' ')}`).join('\u0002')
 }
 
 /** what a paragraph's signature reads, whatever it looks like */
@@ -64,22 +64,27 @@ const mathPart = (m: TexMath) => ({ key: 'm', text: m.delim + m.tex + m.delim })
 const codeSig = (lang: string, text: string) => `CODE|${lang}|${text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/g, '')}`
 
 /** what the paragraph reads and looks like, for telling an edited one from one that came back as imported */
-function importSig(p: ImportPara): string {
+function importSig(p: ImportPara, format: MergeFormat): string {
   if (p.image) return 'IMG'
   if (p.code !== undefined) return codeSig(p.code, p.runs.map((r) => r.text).join(''))
   const link = (r: { href?: string }) => (r.href ? 'a' + r.href : '')
+  // in a Markdown heading, what its style gives all of it says nothing of a run: the bold or italic of its level, and
+  // its color. An underline or a highlight is left out too: neither can be written there, and the line, written again,
+  // would only lose the marks it has. (The looks of a heading of an HTML file are not told apart.)
+  const level = format === 'markdown' ? (p.heading ?? 0) : 0
+  const given = headingLook(level)
   const parts = p.runs.map((r) => {
     if (r.math) return mathPart(r.math)
     const s = r.set ?? {}
     const href = link(r)
-    const key = [s.b ? 'b' : '', s.i ? 'i' : '', s.strike ? 's' : '', !href && s.u && s.u !== 'none' ? 'u' : '', s.font && MONO.test(s.font) ? 'c' : '', href, !href && s.color ? 'k' + norm(s.color) : '', s.hl ? 'h' + norm(s.hl) : ''].join('')
+    const key = [s.b && !given.b ? 'b' : '', s.i && !given.i ? 'i' : '', s.strike ? 's' : '', !href && !level && s.u && s.u !== 'none' ? 'u' : '', s.font && MONO.test(s.font) ? 'c' : '', href, !href && !level && s.color ? 'k' + norm(s.color) : '', !level && s.hl ? 'h' + norm(s.hl) : ''].join('')
     return { key, text: r.text }
   })
-  const text = runsKey(parts, !!p.heading)
+  const text = runsKey(parts, !!p.heading && format === 'html')
   return text ? `${p.heading ?? 0}|${p.list ?? ''}|${text}` : ''
 }
 
-function blockSig(b: Block): string {
+function blockSig(b: Block, format: MergeFormat): string {
   if (b.t !== 'p') return 'TABLE' + Math.random()
   const p: Paragraph = b
   if (p.code !== undefined) return codeSig(p.code, codeText(p.runs))
@@ -87,6 +92,8 @@ function blockSig(b: Block): string {
   const heading = lvl !== undefined && lvl < 6
   const list = p.marker ? (ORDERED.test(p.marker.text.trim()) ? 'number' : 'bullet') : ''
   const parts: { key: string; text: string }[] = []
+  const level = format === 'markdown' && heading ? lvl + 1 : 0
+  const given = headingLook(level)
   let img = false
   for (const r of p.runs as Inline[]) {
     if (r.t === 'img') {
@@ -100,11 +107,11 @@ function blockSig(b: Block): string {
     }
     const href = r.t === 'text' && r.href ? 'a' + r.href : ''
     const s = r.s
-    const key = [s.b ? 'b' : '', s.i ? 'i' : '', s.strike || s.dstrike ? 's' : '', !href && s.u && s.u !== 'none' ? 'u' : '', s.font && MONO.test(s.font) ? 'c' : '', href, !href && s.color && s.color !== 'auto' ? 'k' + norm(s.color) : '', s.hl && s.hl !== 'none' ? 'h' + norm(s.hl) : ''].join('')
+    const key = [s.b && !given.b ? 'b' : '', s.i && !given.i ? 'i' : '', s.strike || s.dstrike ? 's' : '', !href && !level && s.u && s.u !== 'none' ? 'u' : '', s.font && MONO.test(s.font) ? 'c' : '', href, !href && !level && s.color && s.color !== 'auto' ? 'k' + norm(s.color) : '', !level && s.hl && s.hl !== 'none' ? 'h' + norm(s.hl) : ''].join('')
     parts.push({ key, text: r.text })
   }
   if (img && !parts.length) return 'IMG'
-  const text = runsKey(parts, heading)
+  const text = runsKey(parts, heading && format === 'html')
   return text ? `${heading ? lvl + 1 : 0}|${list}|${text}` : ''
 }
 
@@ -290,6 +297,64 @@ function htmlChunks(src: string, descend: boolean): string[] {
   return out
 }
 
+// ---------------------------------------------------------------- list lines
+
+/** a line that is an item with text: its indent, marker, the spaces after it, its task box */
+const ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+)(\[[ xX]\][ \t]+)?(?=\S)/
+const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/
+
+/** a paragraph's kind: a heading of a level, a list item of a kind, a picture, code of a language */
+const shape = (sig: string) => sig.split('|', 2).join('|')
+
+/** whether the paragraph was indented in the editor (an import of Markdown is flat) */
+const indented = (p: Paragraph) => Math.round(((p.ps.indL ?? 36) - 36) / 36) > 0
+
+/**
+ * A list of which only the text of items was edited, with each edited item written again behind the marker it has and
+ * every other line as it was. `now`: the document's paragraphs, one for each the chunk has, and whether each is to be
+ * written. null when that is not certain: a line of the chunk is not blank, an item or more of the item above it, a
+ * paragraph is no longer of its kind, an edited item does not take one line, or the result does not read as the document.
+ */
+function relisted(chunk: Chunk, now: { b: Block; sig: string; edited: boolean }[], write: (blocks: Block[]) => string): string | null {
+  const ls = lines(chunk.text)
+  /** the lines of each item: from, to */
+  const items: [number, number][] = []
+  for (let k = 0; k < ls.length; k++) {
+    const l = ls[k]
+    if (!l.trim()) continue
+    const last = items[items.length - 1]
+    if (!RULE.test(l) && ITEM.test(l)) items.push([k, k + 1])
+    // (indented, right under the item, and not the beginning of a block of its own, a quote's included)
+    else if (last?.[1] === k && /^\s{2,}/.test(l) && !BLOCK_START.test(l.trimStart()) && !l.trimStart().startsWith('>')) last[1] = k + 1
+    else return null
+  }
+  if (items.length !== now.length) return null
+  for (const [x, { b, sig, edited }] of now.entries()) {
+    if (b.t !== 'p' || !b.marker || indented(b) || shape(sig) !== shape(chunk.sigs[x])) return null
+    if (!edited) continue
+    const [from, to] = items[x]
+    const had = ITEM.exec(ls[from])!
+    const md = write([b]).replace(/\s+$/, '')
+    const marker = /^[ \t]*(?:-|\d+[.)])[ \t]+/.exec(md)
+    if (!marker || /[\r\n]/.test(md)) return null
+    let body = md.slice(marker[0].length)
+    let task = ''
+    // a task stays one: the reader shows its box as a character
+    if (had[4] && /^[☐☑]/.test(body)) {
+      task = body[0] === '☐' ? '[ ] ' : had[4].includes('X') ? '[X] ' : '[x] '
+      body = body.slice(1).trimStart()
+    }
+    ls[from] = had[1] + had[2] + had[3] + task + body + (/(\r\n|\r|\n)$/.exec(ls[to - 1])?.[0] ?? '')
+    ls.fill('', from + 1, to)
+  }
+  const text = ls.join('')
+  const read = markdownParas(text, false)
+    .map((p) => importSig(p, 'markdown'))
+    .filter(Boolean)
+  const same = (a: string, b: string) => shape(a) === shape(b) && sigText(a) === sigText(b)
+  return read.length === now.length && read.every((s, x) => same(s, now[x].sig)) ? text : null
+}
+
 // ---------------------------------------------------------------- merge
 
 interface Chunk {
@@ -300,7 +365,7 @@ interface Chunk {
 
 function chunked(src: string, format: MergeFormat): Chunk[] | null {
   const parse = (t: string) => (format === 'markdown' ? markdownParas(t, false) : htmlParas(t, false))
-  const sigsOf = (t: string) => parse(t).map(importSig).filter(Boolean)
+  const sigsOf = (t: string) => parse(t).map((p) => importSig(p, format)).filter(Boolean)
   const whole = sigsOf(src)
   const attempts = format === 'markdown' ? [withFrontMatter(markdownChunks(src, true)), withFrontMatter(markdownChunks(src, false))] : [htmlChunks(src, true), htmlChunks(src, false)]
   for (const texts of attempts) {
@@ -404,7 +469,7 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
       owner.push(k)
     }),
   )
-  const units = blocks.map((b) => ({ b, sig: blockSig(b) })).filter((u) => u.sig)
+  const units = blocks.map((b) => ({ b, sig: blockSig(b, format) })).filter((u) => u.sig)
   const m = align(a, units.map((u) => u.sig))
   if (!m) return null
   const matched = new Uint8Array(a.length)
@@ -414,11 +479,6 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
       matched[i] = 1
       at[i] = j
     }
-  })
-  // a chunk is kept when all its paragraphs came back, one after the other
-  const keep = chunks.map((_, k) => {
-    const mine = owner.flatMap((o, i) => (o === k ? [i] : []))
-    return mine.every((i, x) => matched[i] && (x === 0 || at[i] === at[mine[x - 1]] + 1))
   })
   // chunks with no paragraph (front matter dropped, markup, comments) wait for the paragraph that follows them
   const before = new Map<number, number[]>()
@@ -430,19 +490,67 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
   const eol = /\r\n/.test(source) ? '\r\n' : /\r/.test(source) && !/\n/.test(source) ? '\r' : '\n'
   // block quotes that were edited keep their lines (and so a `> [!NOTE]` line) that came back unchanged
   const quote = chunks.map((c) => (format === 'markdown' ? quoteRows(c) : null))
-  const first = chunks.map((_, k) => owner.indexOf(k))
+  /** the paragraphs of each chunk (looked for once each: a file may have thousands of chunks) */
+  const of: number[][] = chunks.map(() => [])
+  owner.forEach((k, i) => of[k].push(i))
+  const first = of.map((mine) => mine[0] ?? -1)
+  // where the file and the document have as many paragraphs between two that came back, each stands for the one in its
+  // turn: the document's for a paragraph of the file, and the file's for one of the document
+  const stands = Int32Array.from(at)
+  const turn = new Int32Array(units.length).fill(-1)
+  for (let j = 0, i = 0; j <= units.length; j++) {
+    if (j < units.length && m[j] < 0) continue
+    const end = j < units.length ? m[j] : a.length
+    let from = j
+    while (from > 0 && m[from - 1] < 0) from--
+    if (end - i === j - from)
+      for (let x = 0; x < j - from; x++) {
+        stands[i + x] = from + x
+        turn[from + x] = i + x
+      }
+    i = end + 1
+  }
+  /** a list item new to the file, or out of its turn */
+  const added = (j: number) => {
+    const u = units[j]
+    return !!u && m[j] < 0 && turn[j] < 0 && u.b.t === 'p' && !!u.b.marker
+  }
+  // a list of which only text was edited is taken as it stands, its edited lines written: as if it had come back
+  if (format === 'markdown')
+    chunks.forEach((c, k) => {
+      const mine = of[k]
+      if (quote[k] || mine.every((i) => matched[i])) return
+      const from = stands[mine[0]]
+      if (from < 0 || mine.some((i, x) => stands[i] !== from + x) || added(from - 1) || added(from + mine.length)) return
+      const now = mine.map((i, x) => {
+        const u = units[from + x]
+        // (a picture or a note mark is not in the signature)
+        return { ...u, edited: m[from + x] !== i || (u.b.t === 'p' && u.b.runs.some((r) => r.t !== 'text' && !(r.t === 'ref' && r.math))) }
+      })
+      const text = relisted(c, now, write)
+      if (text === null) return
+      c.text = text
+      mine.forEach((i, x) => {
+        m[from + x] = i
+        matched[i] = 1
+        at[i] = from + x
+      })
+    })
+  // a chunk is kept when all its paragraphs came back, one after the other
+  const keep = chunks.map((_, k) => {
+    const mine = of[k]
+    return mine.every((i, x) => matched[i] && (x === 0 || at[i] === at[mine[x - 1]] + 1))
+  })
   const rowDone = new Set<number>()
   // the row of paragraph `i` of a quote chunk (its `>` lines before it first), `line`: what stands for it, null: it is gone
   const row = (i: number, line: string | null) => {
     if (rowDone.has(i)) return
     rowDone.add(i)
-    const text = quote[owner[i]]!.rows[i - first[owner[i]]].pre + (line ?? '')
-    if (text) parts.push({ v: text })
-  }
-  // the quote's last paragraph is passed: what follows it in the chunk (blank lines before the next block)
-  const tail = (i: number) => {
     const k = owner[i]
-    if (quote[k] && !keep[k] && i === first[k] + quote[k]!.rows.length - 1 && quote[k]!.tail) parts.push({ v: quote[k]!.tail })
+    const text = quote[k]!.rows[i - first[k]].pre + (line ?? '')
+    if (text) parts.push({ v: text })
+    // the quote's last paragraph: what follows it in the chunk (blank lines before the next block) comes now
+    if (i === first[k] + quote[k]!.rows.length - 1 && quote[k]!.tail) parts.push({ v: quote[k]!.tail })
   }
   const parts: ({ v: string } | { b: Block[] })[] = []
   const done = new Set<number>()
@@ -460,14 +568,14 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
   glue(0)
   while (ai < a.length || bj < units.length) {
     if (bj < units.length && m[bj] < 0) {
-      // an edited paragraph where one of a block quote was: still a line of it
-      if (ai < a.length && !matched[ai] && quote[owner[ai]] && !keep[owner[ai]]) row(ai, quoted(units[bj++].b, write, eol))
+      // the next line of the quote, edited too, takes its own line of the file
+      if (rowDone.has(ai) && turn[bj] === ai + 1 && owner[ai + 1] === owner[ai]) ai++
+      // an edited paragraph where one of a block quote was: still a line of it. One that has no line of its own is
+      // written as any new paragraph (it used to be left out)
+      if (ai < a.length && !matched[ai] && quote[owner[ai]] && !keep[owner[ai]] && !rowDone.has(ai)) row(ai, quoted(units[bj++].b, write, eol))
       else add(units[bj++].b)
     } else if (ai < a.length && !matched[ai]) {
-      if (quote[owner[ai]] && !keep[owner[ai]]) {
-        row(ai, null)
-        tail(ai)
-      }
+      if (quote[owner[ai]] && !keep[owner[ai]]) row(ai, null)
       glue(++ai)
     } else if (ai < a.length && bj < units.length) {
       const k = owner[ai]
@@ -476,7 +584,6 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
         done.add(k)
       } else if (quote[k]) {
         row(ai, quote[k]!.rows[ai - first[k]].line)
-        tail(ai)
       } else add(units[bj].b)
       glue(++ai)
       bj++
@@ -484,15 +591,21 @@ export function mergeSource(source: string, format: MergeFormat, blocks: Block[]
   }
   for (const i of [...before.keys()]) glue(i)
   let out = ''
+  // (its last characters: reading them off the whole text each time takes time in proportion to the text)
+  let end = ''
+  const emit = (t: string) => {
+    out += t
+    end = (end + t.slice(-4)).slice(-4)
+  }
   for (const p of parts) {
     let t = 'v' in p ? p.v : write(p.b).replace(/\r?\n/g, eol)
     if ('b' in p) {
       t = t.replace(/\s+$/, '') + eol + (format === 'markdown' ? eol : '')
       // a written block follows a kept one that ends without its line break
-      if (out && !/(\r\n|\r|\n)$/.test(out)) out += eol
-      if (out && format === 'markdown' && !/(\r\n|\r|\n)(\r\n|\r|\n)$/.test(out)) out += eol
-    } else if (out && !/(\r\n|\r|\n)$/.test(out) && /^\S/.test(t) && format === 'markdown') out += eol + eol
-    out += t
+      if (out && !/(\r\n|\r|\n)$/.test(end)) emit(eol)
+      if (out && format === 'markdown' && !/(\r\n|\r|\n)(\r\n|\r|\n)$/.test(end)) emit(eol)
+    } else if (out && !/(\r\n|\r|\n)$/.test(end) && /^\S/.test(t) && format === 'markdown') emit(eol + eol)
+    emit(t)
   }
   // the file ends as it did: one line break, or none
   const last = parts[parts.length - 1]

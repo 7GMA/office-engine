@@ -198,15 +198,20 @@ describe('what a download of a document holds', () => {
 })
 
 describe('the Markdown a saved file is written with', () => {
-  test('numbers the lists of a rewritten chunk as main saved them, and a download with their own numbers', async () => {
+  test('a save keeps the numbers of a list edited in its text, numbers a rewritten chunk `1.`, and a download numbers it all', async () => {
     for (const src of ['1. a\n1. b\n1. c\n', '1. a\n2. b\n3. c\n']) {
       const { blocks } = await blocksOf(src, 'a.md')
       const b = blocks[1] as Paragraph
       ;(b.runs[0] as { text: string }).text += 'X'
-      // main (c6df455) saves this for both files
-      expect(mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))).toBe('1. a\n1. bX\n1. c\n')
+      // only the edited line is written again, with the marker it had
+      expect(mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))).toBe(src.replace('b', 'bX'))
       expect(docxToMarkdown(blocks)).toBe('1. a\n2. bX\n3. c\n')
     }
+    // a chunk that is more than a list (a table stands in it) is written as a save writes a list: every item `1.`
+    const src = '1. a\n2. b\n3. c\n| x |\n| --- |\n'
+    const { blocks } = await blocksOf(src, 'a.md')
+    ;((blocks[1] as Paragraph).runs[0] as { text: string }).text += 'X'
+    expect(mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))).toStartWith('1. a\n1. bX\n1. c\n')
   })
 
   test('keeps the lines after a break in their item, and a backtick inside its code', () => {
