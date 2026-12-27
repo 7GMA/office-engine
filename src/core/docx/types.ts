@@ -486,7 +486,7 @@ export interface StyleLook {
   after?: number | null
 }
 
-export type HeaderFooters = Pick<DocxMeta, 'header' | 'footer' | 'firstHeader' | 'firstFooter' | 'evenHeader' | 'evenFooter'>
+export type HeaderFooters = Pick<DocxMeta, 'header' | 'footer' | 'firstHeader' | 'firstFooter' | 'evenHeader' | 'evenFooter' | 'parts' | 'refs'>
 
 export type HFKind = 'header' | 'footer' | 'firstHeader' | 'firstFooter'
 
@@ -512,6 +512,8 @@ export interface HFSet {
 export interface HFSetResult {
   headers: HeaderFooters
   titlePg: boolean
+  /** see `DocxMeta.sects` */
+  sects?: SectSetups
   /** the change that puts the headers / footers back */
   undo: HFSet
 }
@@ -613,6 +615,8 @@ export interface PageSet {
 
 export interface PageSetResult {
   page: PageSetup
+  /** see `DocxMeta.sects` */
+  sects?: SectSetups
   /** the change that puts the page setup back */
   undo: PageSet
 }
@@ -631,6 +635,9 @@ export interface SectionBreak {
 }
 
 export type Block = Paragraph | Table | SectionBreak
+
+/** section breaks by the paragraph of the file they are from (a break block's `from`) */
+export type SectSetups = Map<number, { page: PageSetup; sx: SectExtra }>
 
 export interface DocxMeta {
   page: PageSetup
@@ -659,8 +666,14 @@ export interface DocxMeta {
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */
   sectKind?: string
-  /** the last section's properties the PDF layout uses */
+  /** the last section's page numbers, header / footer references, borders… */
   sx?: SectExtra
+  /** every header / footer part a section shows, by relationship id */
+  parts?: Map<string, Block[]>
+  /** the parts of the last section by kind (those the editor changes) */
+  refs?: Partial<Record<HFKind, string>>
+  /** the section breaks as a save writes them, once the page setup or a header / footer was changed here */
+  sects?: SectSetups
 }
 
 export const DEFAULT_PAGE: PageSetup = { w: 612, h: 792, mt: 72, mr: 72, mb: 72, ml: 72, header: 36, footer: 36 }

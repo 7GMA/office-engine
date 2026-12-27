@@ -16,9 +16,10 @@ import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
-import { fieldInstr, fieldKind, markerLook, type DocxDocument, type GenRun } from './parser'
+import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun } from './parser'
 import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
 import type {
+  SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
@@ -3412,6 +3413,34 @@ function applyHF(sect: RNode, doc: DocxDocument) {
   if (doc.titlePgSet !== undefined) setOrdered(sect, doc.titlePgSet ? el(W + 'titlePg') : undefined, 'titlePg', SECT_ORDER)
 }
 
+/** what a save does to every section: the headers / footers and the page setup changed here */
+function sectChanges(doc: DocxDocument): (sect: RNode) => void {
+  const set = doc.pageSet
+  const page: PageSetup = { ...doc.page, ...set }
+  return (sect) => {
+    applyHF(sect, doc)
+    if (set) applyPageSet(sect, set, page)
+  }
+}
+
+/**
+ * Each section break of the file as a save writes it, read as the file is read: what the pages on screen are laid out
+ * by after a change. (The body's own section is `DocxMeta.page` and `titlePg`.)
+ */
+export function sectionSetups(doc: DocxDocument): SectSetups {
+  const change = sectChanges(doc)
+  const out: SectSetups = new Map()
+  for (const pid of doc.sectPids) {
+    const own = sectOf(doc, pid)
+    if (!own) continue
+    const sect = clone(own)
+    change(sect)
+    const read = parseXml(serialize(sect), undefined, DOCX_UNDERSTOOD)
+    out.set(pid, { page: pageSetup(read), sx: sectExtra(read) })
+  }
+  return out
+}
+
 /** per document: the tables of the file (`Table.item`) whose columns moved when they were last written */
 const colsShifted = new WeakMap<DocxDocument, Set<number>>()
 
@@ -3626,12 +3655,7 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
   if (doc.sectTouched) body ??= doc.prefix + doc.items.join('') + doc.suffix
   // a body without a final sectPr (allowed: Word's defaults apply) gets one, or the changes below would be lost
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = withBodySect(body!)
-  if (doc.hfNew.size || doc.titlePgSet !== undefined) body = rewriteSects(body!, (sect) => applyHF(sect, doc))
-  if (doc.pageSet) {
-    const set = doc.pageSet
-    const page: PageSetup = { ...doc.page, ...set }
-    body = rewriteSects(body!, (sect) => applyPageSet(sect, set, page))
-  }
+  if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = rewriteSects(body!, sectChanges(doc))
   // an equation made from TeX (pasted): its TeX attributes are in a namespace Word must be told to ignore
   if (body?.includes(' oe:tex=')) body = withMathNs(body)
   return { body, comments: files }

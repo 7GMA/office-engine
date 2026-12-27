@@ -1,0 +1,112 @@
+/**
+ * Which section a page belongs to, what it shows from it and what number it has: one rule, for the pages of a PDF
+ * (`layout/flow.ts`) and those of the view (`react/docx`).
+ */
+import { formatNumber } from './numbering'
+import type { Block, DocxMeta, PageSetup, SectExtra } from './types'
+
+export interface Section {
+  /** the section's blocks end before this one: the break that ends it, else the end of the document */
+  end: number
+  page: PageSetup
+  sx?: SectExtra
+  /** how it starts after the one before: 'nextPage', 'continuous', 'evenPage', 'oddPage', 'nextColumn' */
+  kind: string
+  /** header / footer ids in effect (those a section does not set are the section before's) */
+  hf: SectExtra['hf']
+}
+
+/**
+ * The sections of a document: one for each break, then the body's own (`meta`), which has no blocks when the document
+ * ends with a break and is left out then. A break's setup is its block's, unless a change made here has it otherwise
+ * (`meta.sects`, by the paragraph of the file the break is from).
+ */
+export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' | 'sectKind' | 'sects'>): Section[] {
+  const out: Section[] = []
+  let start = 0
+  let hf: SectExtra['hf'] = {}
+  const push = (end: number, page: PageSetup, sx: SectExtra | undefined, kind: string) => {
+    hf = { ...hf, ...sx?.hf }
+    out.push({ end, page, sx, kind, hf })
+    start = end + 1
+  }
+  // (a plain loop: the view does this again with every change of a long document)
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i]
+    if (b.t !== 'sect') continue
+    const now = b.from === undefined ? undefined : meta.sects?.get(b.from)
+    push(i, now?.page ?? b.page, now?.sx ?? b.sx, b.kind)
+  }
+  if (blocks.length > start || !out.length) push(blocks.length, meta.page, meta.sx, meta.sectKind ?? 'nextPage')
+  return out
+}
+
+/** a continuous section goes on on the page only when its paper is the same */
+export const samePaper = (a: PageSetup, b: PageSetup) => a.w === b.w && a.h === b.h
+
+/** the header and footer a page shows: its section's first, even or default ones */
+export type HFPageKind = 'first' | 'even' | 'default'
+
+export interface PageNumbering {
+  /** the section the page began in */
+  sec: number
+  /** its index among that section's pages */
+  inSection: number
+  /** its number as shown */
+  number: number
+  hfKind: HFPageKind
+  /** left empty before a section that begins on the even or odd page after it (`parityOf`) */
+  blank?: boolean
+}
+
+/**
+ * The numbering of the page after `prev` (none: the first page), which begins in section `sec`. After a blank page the
+ * number goes on, and the section begins: this is its first page, with the first page's header.
+ */
+export function numberPage(prev: PageNumbering | undefined, sec: number, sx: Pick<SectExtra, 'titlePg' | 'pgStart'> | undefined, evenOdd: boolean | undefined): PageNumbering {
+  const first = !prev || prev.sec !== sec
+  const inSection = first || prev.blank ? 0 : prev.inSection + 1
+  const number = first && sx?.pgStart !== undefined ? sx.pgStart : (prev?.number ?? 0) + 1
+  const hfKind = inSection === 0 && sx?.titlePg ? 'first' : evenOdd && number % 2 === 0 ? 'even' : 'default'
+  return { sec, inSection, number, hfKind }
+}
+
+/**
+ * The parity of the number a section's first page is to have ('evenPage', 'oddPage'): a page that would not have it is
+ * left out before it, and counted.
+ */
+export const parityOf = (kind: string) => (kind === 'evenPage' ? 0 : kind === 'oddPage' ? 1 : undefined)
+
+/** the header's and the footer's key in `SectExtra.hf` for each kind of page */
+export const HF_OF = {
+  first: ['firstHeader', 'firstFooter'],
+  even: ['evenHeader', 'evenFooter'],
+  default: ['header', 'footer'],
+} as const
+
+/** the number format a field's switch asks for, else the section's */
+export function numFormat(instr: string | undefined, fmt: string | undefined): string {
+  const m = /\\\*\s*(\w+)/.exec(instr ?? '')
+  const sw = m?.[1]
+  if (sw) {
+    if (sw === 'roman') return 'lowerRoman'
+    if (sw === 'ROMAN' || sw === 'Roman') return 'upperRoman'
+    if (sw === 'alphabetic') return 'lowerLetter'
+    if (sw === 'ALPHABETIC' || sw === 'Alphabetic') return 'upperLetter'
+    if (/^arabicdash$/i.test(sw)) return 'numberInDash'
+    if (/^arabic$/i.test(sw)) return 'decimal'
+    if (/^cardtext$/i.test(sw)) return 'cardinalText'
+    if (/^ordtext$/i.test(sw)) return 'ordinalText'
+    if (/^ordinal$/i.test(sw)) return 'ordinal'
+  }
+  return fmt ?? 'decimal'
+}
+
+export function pageNumber(n: number, fmt: string): string {
+  if (fmt === 'numberInDash') return `- ${n} -`
+  if (fmt === 'decimal' || n <= 0) return String(n)
+  return formatNumber(n, fmt)
+}
+
+/** a NUMPAGES field that counts its section's pages only (SECTIONPAGES is one whose instruction says so) */
+export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.test(instr ?? '')

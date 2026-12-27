@@ -7,8 +7,8 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { formatNumber } from '../numbering'
-import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, SectExtra, Table } from '../types'
+import { HF_OF, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
 import { borderLine, drawPara, paraBox, partH, stack, tableBox, type PBox, type Sink, type Stack, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
@@ -30,15 +30,7 @@ export interface FlowOptions {
   limit?: number
 }
 
-interface Section {
-  blocks: Block[]
-  page: PageSetup
-  sx?: SectExtra
-  /** how it starts after the one before: 'nextPage', 'continuous', 'evenPage', 'oddPage', 'nextColumn' */
-  kind: string
-  /** header / footer ids in effect (inherited from the sections before) */
-  hf: SectExtra['hf']
-}
+type Section = DocSection & { blocks: Block[] }
 
 interface Frame {
   x: number
@@ -54,15 +46,10 @@ interface Placed {
   fl: Float
 }
 
-interface PageState {
-  sec: number
+interface PageState extends PageNumbering {
   setup: PageSetup
-  /** the page's index in the document, its index in its section, its number as shown */
+  /** the page's index in the document */
   index: number
-  inSection: number
-  number: number
-  /** the header / footer kind it shows */
-  hfKind: 'first' | 'even' | 'default'
   /** body bounds (px) */
   top: number
   bottom: number
@@ -142,33 +129,9 @@ export function held(items: DrawItem[]): number {
   return n
 }
 
-/** the number format a field's switch asks for, else the section's */
-function numFormat(instr: string | undefined, fmt: string | undefined): string {
-  const m = /\\\*\s*(\w+)/.exec(instr ?? '')
-  const sw = m?.[1]
-  if (sw) {
-    if (sw === 'roman') return 'lowerRoman'
-    if (sw === 'ROMAN' || sw === 'Roman') return 'upperRoman'
-    if (sw === 'alphabetic') return 'lowerLetter'
-    if (sw === 'ALPHABETIC' || sw === 'Alphabetic') return 'upperLetter'
-    if (/^arabicdash$/i.test(sw)) return 'numberInDash'
-    if (/^arabic$/i.test(sw)) return 'decimal'
-    if (/^cardtext$/i.test(sw)) return 'cardinalText'
-    if (/^ordtext$/i.test(sw)) return 'ordinalText'
-    if (/^ordinal$/i.test(sw)) return 'ordinal'
-  }
-  return fmt ?? 'decimal'
-}
-
-export function pageNumber(n: number, fmt: string): string {
-  if (fmt === 'numberInDash') return `- ${n} -`
-  if (fmt === 'decimal' || n <= 0) return String(n)
-  return formatNumber(n, fmt)
-}
-
 /** Flows a document into pages of drawing commands. */
 export async function flow(env: Env, input: FlowInput, opts: FlowOptions = {}): Promise<Page[]> {
-  const sections = sectionsOf(input)
+  const sections = flowSections(input)
   // the fields of the body that need what a whole pass finds: a second pass shows them (a third when pages moved)
   const late = input.blocks.some(function has(b: Block): boolean {
     if (b.t === 'p') return b.runs.some((x) => (x.t === 'field' && x.kind === 'NUMPAGES') || ((x.t === 'text' || x.t === 'ref') && !!x.fld && /^\s*PAGEREF/i.test(x.fld)) || (x.t === 'box' && x.blocks.some(has)))
@@ -201,24 +164,13 @@ function sameBookmarks(a: Map<string, [number, number]>, b: Map<string, [number,
   return true
 }
 
-function sectionsOf(input: FlowInput): Section[] {
-  const out: Section[] = []
-  let cur: Block[] = []
-  let hf: SectExtra['hf'] = {}
-  const push = (page: PageSetup, sx: SectExtra | undefined, kind: string) => {
-    hf = { ...hf, ...(sx?.hf ?? {}) }
-    out.push({ blocks: cur, page, sx, kind, hf })
-    cur = []
-  }
-  for (const b of input.blocks) {
-    if (b.t === 'sect') push(b.page, b.sx, b.kind)
-    else cur.push(b)
-  }
-  const meta = input.meta
-  // (the last section is the body's: its blocks may be none when the document ends with a section break)
-  if (cur.length || !out.length) push(meta.page, meta.sx, meta.sectKind ?? 'nextPage')
-  else if (meta.sx) out[out.length - 1].hf = { ...out[out.length - 1].hf }
-  return out
+function flowSections(input: FlowInput): Section[] {
+  let start = 0
+  return sectionsOf(input.blocks, input.meta).map((s) => {
+    const blocks = input.blocks.slice(start, s.end)
+    start = s.end + 1
+    return { ...s, blocks }
+  })
 }
 
 class Flow {
@@ -319,12 +271,12 @@ class Flow {
     return this.hfCache.get(id)
   }
 
-  /** the header and footer ids a page shows */
-  private hfIds(sec: number, kind: PageState['hfKind']): { header?: string; footer?: string } {
+  /** the header and footer ids a page shows (one left empty shows none) */
+  private hfIds({ sec, hfKind, blank }: PageNumbering): { header?: string; footer?: string } {
+    if (blank) return {}
     const hf = this.sections[sec].hf
-    if (kind === 'first') return { header: hf.firstHeader, footer: hf.firstFooter }
-    if (kind === 'even') return { header: hf.evenHeader, footer: hf.evenFooter }
-    return { header: hf.header, footer: hf.footer }
+    const [header, footer] = HF_OF[hfKind]
+    return { header: hf[header], footer: hf[footer] }
   }
 
   /**
@@ -361,17 +313,13 @@ class Flow {
     if (this.pages.length) this.holdPage(this.page)
     const section = this.sections[sec]
     const setup = section.page
-    const prev = this.page as PageState | undefined
-    const firstOfSection = !prev || prev.sec !== sec
-    const inSection = firstOfSection ? 0 : prev.inSection + 1
-    const number = firstOfSection && section.sx?.pgStart !== undefined ? section.sx.pgStart : (prev?.number ?? 0) + 1
-    const hfKind: PageState['hfKind'] = inSection === 0 && section.sx?.titlePg ? 'first' : this.input.meta.evenOdd && number % 2 === 0 ? 'even' : 'default'
+    const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
     const page: PageState = {
-      sec, setup, index: this.pages.length, inSection, number, hfKind, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0,
+      ...no, setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0,
       body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
     }
     // the body starts below the header and ends above the footer when they reach past the margins
-    const ids = this.hfIds(sec, hfKind)
+    const ids = this.hfIds(no)
     const hb = await this.hfBox(ids.header, setup, page)
     const fb = await this.hfBox(ids.footer, setup, page)
     const head = hb.box
@@ -476,7 +424,7 @@ class Flow {
   private async startSection(s: number) {
     const sec = this.sections[s]
     const page = this.page
-    const same = page.setup.w === sec.page.w && page.setup.h === sec.page.h
+    const same = samePaper(page.setup, sec.page)
     if (sec.kind === 'continuous' && same) {
       // on the page as it is, below what is there (the columns before balanced), in the new section's columns
       page.used[page.col] = Math.max(page.used[page.col], page.y)
@@ -498,13 +446,10 @@ class Flow {
       this.sectionOf.set(page, s)
       return
     }
+    // a section on an even or odd page: an empty page between, without header and footer, when it would not be
+    const want = parityOf(sec.kind)
+    if (want !== undefined && numberPage(page, s, sec.sx, this.input.meta.evenOdd).number % 2 !== want) await this.newPage(s, true)
     await this.newPage(s)
-    // a section on an even or odd page: a blank page between when it would not be
-    const want = sec.kind === 'evenPage' ? 0 : sec.kind === 'oddPage' ? 1 : -1
-    if (want >= 0 && this.page.number % 2 !== want) {
-      this.page.content = true
-      await this.newPage(s)
-    }
   }
 
   /** the sections continuous breaks brought onto a page that began in another (their text's section) */
@@ -1100,7 +1045,7 @@ class Flow {
     const sec = this.sections[p.sec]
     // page borders
     const pbr = sec.sx?.borders
-    if (pbr && !(pbr.display === 'firstPage' && p.inSection > 0) && !(pbr.display === 'notFirstPage' && p.inSection === 0)) {
+    if (pbr && !p.blank && !(pbr.display === 'firstPage' && p.inSection > 0) && !(pbr.display === 'notFirstPage' && p.inSection === 0)) {
       const [st, sr, sb, sl] = pbr.space.map((v) => v * PX)
       const box = pbr.from === 'page' ? [sl, st, W - sr, H - sb] : [s.ml * PX - sl, s.mt * PX - st, W - s.mr * PX + sr, H - s.mb * PX + sb]
       const [x1, y1, x2, y2] = box
@@ -1110,7 +1055,7 @@ class Flow {
       if (pbr.right) items.push(...borderLine(pbr.right, x2, y1, x2, y2))
     }
     // header and footer, with the page's fields; their floats (watermarks, logos) by the page
-    const ids = this.hfIds(p.sec, p.hfKind)
+    const ids = this.hfIds(p)
     const hfBack: DrawItem[] = []
     const hfItems: DrawItem[] = []
     const hfSink: Sink = {

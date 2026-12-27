@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { Block, DocxMeta, HFKind, PageSetup, Paragraph } from '../../core/docx/types'
+import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
+import { isSectionPages, numFormat, pageNumber } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -28,7 +29,7 @@ import { mergeSource } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
-import { columnsOf, headOf, pageAt, pageHF, pagesOf, paginate, pieceOf, type Lines, type PageSlice } from './paginate'
+import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { lineStarts, paraLines, tableLines } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
@@ -81,6 +82,11 @@ function outlineOf(blocks: Block[], titleId: string | undefined) {
 }
 const editable = (b: Block | undefined): b is Paragraph => !!b && b.t === 'p' && b.pid !== undefined && !b.ro
 
+/** the document's properties with a change of its headers / footers */
+const withHF = (m: DocxMeta, r: Omit<HFSetResult, 'undo'>): DocxMeta => ({
+  ...m, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, parts: undefined, refs: undefined, ...r.headers, titlePg: r.titlePg, sects: r.sects,
+})
+
 export interface DocxViewProps {
   client: DocumentClient
   onStatus?: (s: string) => void
@@ -90,7 +96,8 @@ export interface DocxViewProps {
 export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProps) {
   const viewer = useViewer()
   const str = useStrings()
-  const st = useRef<DocState & { lines: WeakMap<Block, Lines> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  // (`measuredIn`: the section setup each block was measured in)
+  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
   const [pageDlg, setPageDlg] = useState(false)
@@ -115,6 +122,28 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }),
     [client, st, bump],
   )
+  /**
+   * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
+   * where the box was scrolled to on the way there
+   */
+  const held = useRef<{ b: Block; sub: string; dy: number; y?: number } | null>(null)
+  const scrolledTo = useRef<() => number>(() => 0)
+  const holdPlace = useCallback(() => {
+    const sc = scrollRef.current
+    const h = held.current
+    if ((h && (h.y === undefined || Math.abs(scrolledTo.current() - h.y) <= 1)) || !sc || !pagesRef.current) return
+    held.current = null
+    const top = sc.getBoundingClientRect().top
+    for (const el of pagesRef.current.querySelectorAll<HTMLElement>('[data-pa]:not([data-from])')) {
+      const r = el.getBoundingClientRect()
+      if (r.bottom <= top + 1) continue
+      const pa = el.dataset.pa!
+      const bi = parseInt(pa, 10)
+      if (st.blocks[bi]) held.current = { b: st.blocks[bi], sub: pa.slice(String(bi).length), dy: r.top - top }
+      return
+    }
+  }, [st, scrollRef])
+  scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number }>({ open: false, q: '', idx: 0, tick: 0 })
@@ -134,13 +163,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt ? p : x))
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
-    editor.onPage = (pg) => setMeta((m) => (m ? { ...m, page: pg } : m))
-    editor.onHF = (r) => setMeta((m) => (m ? { ...m, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, ...r.headers, titlePg: r.titlePg } : m))
+    editor.onPage = (pg, sects) => {
+      holdPlace()
+      setMeta((m) => (m ? { ...m, page: pg, sects } : m))
+    }
+    editor.onHF = (r) => setMeta((m) => (m ? withHF(m, r) : m))
     editor.onPainter = setPainter
     return () => {
       editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
     }
-  }, [editor])
+  }, [editor, holdPlace])
 
   // collaboration sessions edit through this editor once the document is fully loaded
   useEffect(() => (done && !done.error ? registerHost(client, 'docx', { editor, st }) : undefined), [client, editor, st, done])
@@ -148,13 +180,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   useEffect(() => {
     const offs = [
       client.on('docx:blocks', (b) => {
+        // (a break says how the blocks before it are to be set: what is read stays where it is)
+        if (b.some((x) => x.t === 'sect')) holdPlace()
         for (const x of b) st.blocks.push(x)
         bump()
       }),
       client.on('docx:meta', (m) => {
         // a page setup made before the file finished loading (a collaborator's, replayed) wins over the file's
         let next = editor.pageNow ? { ...m, page: editor.pageNow } : m
-        if (editor.hfNow) next = { ...next, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, ...editor.hfNow.headers, titlePg: editor.hfNow.titlePg }
+        if (editor.hfNow) next = withHF(next, editor.hfNow)
+        if (editor.sectsNow) next = { ...next, sects: editor.sectsNow }
         setMeta(next)
         if (m.styles) editor.styles = m.styles
       }),
@@ -165,14 +200,21 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       client.call('docx.start').catch(() => {})
     }
     return () => offs.forEach((f) => f())
-  }, [client, bump, st, editor])
+  }, [client, bump, st, editor, holdPlace])
 
+  // (the body's: the Page Setup dialog and the document's properties speak of it)
   const page: PageSetup = meta?.page ?? DEFAULT_PAGE
-  const cols = page.cols && page.cols > 1 ? page.cols : 1
-  const colGap = cols > 1 ? (page.colGap ?? 36) : 0
-  // text is laid out (and measured) one column wide
-  const contentW = (page.w - page.ml - page.mr - colGap * (cols - 1)) / cols
-  const availPx = (page.h - page.mt - page.mb) * PX
+  // every section's page setup: its text is measured, and its pages are cut, by it
+  const sectionCache = useRef<SectionCache>(undefined)
+  const secs = secsFor(st.blocks, meta, version, sectionCache)
+  const metaRef = useRef(meta)
+  metaRef.current = meta
+  useEffect(() => {
+    editor.widthAt = (bi) => {
+      const now = viewSections(st.blocks, metaRef.current)
+      return now[sectionOf(now, bi)].width
+    }
+  }, [editor, st])
 
   // ---- measurement (see below, once the pages shown are known) ----
   const [batch, setBatch] = useState(40)
@@ -181,10 +223,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   /** the pages are laid out again before this render is painted: what depends on where things are waits for that */
   const relayout = useRef(false)
   const measureRef = useRef<HTMLDivElement>(null)
-  const widthKey = `${contentW}|${meta?.font}|${meta?.sz}|${meta?.tab}`
-  const lastKey = useRef(widthKey)
-  if (lastKey.current !== widthKey) {
-    lastKey.current = widthKey
+  const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}`
+  const lastKey = useRef(fontKey)
+  if (lastKey.current !== fontKey) {
+    lastKey.current = fontKey
     st.heights = new WeakMap()
     st.lines = new WeakMap()
     st.dirty.clear()
@@ -192,12 +234,26 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   const total = st.blocks.length
   // measured first: edited blocks
-  const queue: { b: Block; i: number; starts?: boolean }[] = []
+  const queue: { b: Block; i: number; at: ViewSection; starts?: boolean }[] = []
   const queued = new Set<Block>()
   const enqueue = (b: Block, i: number, starts?: boolean) => {
     if (queued.has(b)) return
     queued.add(b)
-    queue.push({ b, i, starts })
+    queue.push({ b, i, at: secs[sectionOf(secs, i)], starts })
+  }
+  // Blocks measured in another width than their section now has (its end has arrived, or the page setup changed) are
+  // measured again, the pages keeping their old setup until then. A few are treated as edited ones, more in slices
+  const stale = useRef<{ secs: ViewSection[] | null; from: number; left: boolean }>({ secs: null, from: 0, left: false })
+  const isStale = (i: number) => {
+    const was = st.measuredIn.get(st.blocks[i])
+    return !!was && !st.dirty.has(st.blocks[i]) && was.width !== secs[sectionOf(secs, i)].width
+  }
+  if (stale.current.secs !== secs) {
+    const found: number[] = []
+    // (one section, the same width: nothing to look for)
+    for (let i = 0; i < Math.min(st.frontier, total) && found.length <= 10; i++) if (isStale(i)) found.push(i)
+    if (found.length <= 10) for (const i of found) st.dirty.add(st.blocks[i])
+    stale.current = { secs, from: found[0] ?? 0, left: found.length > 10 }
   }
   for (const b of st.dirty) {
     if (queue.length >= 50) break
@@ -209,13 +265,28 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // A few edited blocks (typing) are measured again before this render is painted, and the pages cut again then (see
   // the measure effect): until that, the pages stay as they were cut. Else they are cut again on every update.
   const soon = edited > 0 && edited <= 10
+  // (found here, before what asks whether any are left)
+  if (stale.current.left) {
+    const end = Math.min(st.frontier, total)
+    let n = 0
+    // (on from where the last slice was found; round once more for what an edit moved before that)
+    for (let round = 0; !n && round < 2; round++) {
+      for (let i = stale.current.from; i < end && n < batch; i++)
+        if (isStale(i)) {
+          if (!n++) stale.current.from = i
+          enqueue(st.blocks[i], i, st.lines.get(st.blocks[i])?.at !== undefined)
+        }
+      if (!n) stale.current.from = 0
+    }
+    if (!n) stale.current.left = false
+  }
   const cut = useRef<{ version: number; key: string; total: number; pages: PageSlice[] } | null>(null)
-  const cutKey = `${availPx}|${cols}|${meta?.final}|${meta?.sectKind}`
+  const cutKey = useMemo(() => `${meta?.final}|${secs.map((s) => `${s.avail},${s.cols},${+s.breaks}`).join(';')}`, [meta, secs])
   const c0 = cut.current
   let laid: PageSlice[]
   if (c0 && c0.key === cutKey && c0.total === total && (c0.version === version || soon)) laid = c0.pages
   else {
-    laid = paginate(st.blocks, st.heights, Math.min(st.frontier, total), availPx, cols, (meta?.final && meta.sectKind) || 'nextPage', st.lines)
+    laid = paginate(st.blocks, st.heights, Math.min(st.frontier, total), secs[0].avail, secs[0].cols, undefined, st.lines, secs, st.measuredIn)
     cut.current = { version, key: cutKey, total, pages: laid }
   }
   // while an input method composes, the pages stay as they are: a paragraph cut elsewhere would be rebuilt under it
@@ -225,12 +296,23 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   if (!composing) frozen.current = { pages, total }
 
   // ---- layout ----
-  const pageW = page.w * PX
-  const pageH = page.h * PX
+  const numbered = numberPages(pages, secs, meta)
+  /** the section page `pi` shows, with the setup the page was cut with */
+  const sectionAt = (pi: number): ViewSection => {
+    const now = secs[numbered[pi].sec]
+    const was = pages[pi].setup
+    return !was || was.width === now.width ? now : { ...now, box: was.box, avail: was.avail, width: was.width, cols: was.cols }
+  }
+  const boxes = numbered.map((_, i) => sectionAt(i).box)
+  // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
+  const pageW = boxes.reduce((a, b) => Math.max(a, b.w * PX), 0)
+  const pageH = boxes.reduce((a, b) => Math.max(a, b.h * PX), 0)
   const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / pageW)) : 1
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
-  const complete = !!done && st.frontier >= total
-  const pageHeights = pages.map((p) => Math.max(pageH, (page.mt + page.mb) * PX + p.used) * z)
+  const complete = !!done && st.frontier >= total && !stale.current.left
+  /** a page's height at zoom 1: its paper's, or what a row taller than it needs */
+  const heightOf = (p: PageSlice, box: PageSetup) => Math.max(box.h * PX, (box.mt + box.mb) * PX + p.used)
+  const pageHeights = pages.map((p, i) => heightOf(p, boxes[i]) * z)
   const tops: number[] = []
   let acc = PAD
   for (const h of pageHeights) {
@@ -238,7 +320,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     acc += h + GAP
   }
   const skeleton = complete ? 0 : 1
-  const totalH = acc + skeleton * (pageH * z + GAP) + PAD - GAP
+  const lastBox = boxes[boxes.length - 1]
+  const totalH = acc + skeleton * (lastBox.h * PX * z + GAP) + PAD - GAP
   const spacerH = Math.min(totalH, MAX_SCROLL_PX)
   const maxLogicalY = Math.max(0, totalH - size.h)
   // Past the cap the box scrolls over less than the document is long. `scroll.map` says which place of the document
@@ -290,7 +373,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   const stampOf = (b: Block | undefined, text = true) => (!b ? '' : b.t === 'p' ? `${b.pid}` + (text ? `\n${runsText(b.runs as RRun[])}` : '') : b.t === 'tbl' ? `t${b.tid}` : b.t)
   const totalW = Math.max(size.w, pageW * z + PAD * 2)
-  const left = Math.max(PAD, (totalW - pageW * z) / 2)
+  const leftOf = (box: PageSetup) => Math.max(PAD, (totalW - box.w * PX * z) / 2)
 
   const first = tops.length ? lowerIndex(tops, scrollY - pageH * z) : 0
   const last = tops.length ? lowerIndex(tops, scrollY + size.h + 200) : -1
@@ -300,24 +383,24 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // drawn once it is: the model's heights are measured at zoom 1, and a page at another zoom rounds its lines a little
   // differently, which adds up over the blocks above
   const anchor = useRef<{ gen: number; bi: number; dy: number; y: number } | null>(null)
+  /** the height block `bi` takes on page `pi`: one begun on the page before, from the cut (its space after kept) */
+  const partH = (pi: number, bi: number) => {
+    const b = st.blocks[bi]
+    const h = st.heights.get(b) ?? 0
+    const from = bi === pages[pi].start ? pages[pi].from : 0
+    const l = from ? st.lines.get(b) : undefined
+    return l ? h - l.ys[from] : h
+  }
+  const blockTop = (pi: number, bi: number) => {
+    let y = tops[pi] + boxes[pi].mt * PX * z
+    for (let i = pages[pi].start; i < bi; i++) y += partH(pi, i) * z
+    return y
+  }
   useIsoLayoutEffect(() => {
     const sc = scrollRef.current
     const root = pagesRef.current
     const a = anchor.current
     if (!sc || !root || !tops.length) return
-    /** the height block `bi` takes on page `pi`: one begun on the page before, from the cut (its space after kept) */
-    const partH = (pi: number, bi: number) => {
-      const b = st.blocks[bi]
-      const h = st.heights.get(b) ?? 0
-      const from = bi === pages[pi].start ? pages[pi].from : 0
-      const l = from ? st.lines.get(b) : undefined
-      return l ? h - l.ys[from] : h
-    }
-    const blockTop = (pi: number, bi: number) => {
-      let y = tops[pi] + page.mt * PX * z
-      for (let i = pages[pi].start; i < bi; i++) y += partH(pi, i) * z
-      return y
-    }
     if (again.current.next === 0 && a?.gen !== fonts.gen) {
       // (nothing measured again yet: these are the pages the reader sees)
       const y = scroll.now()
@@ -335,6 +418,28 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       // (released once the block is placed by what is drawn)
       if (again.current.next < 0 && el) anchor.current = null
     } else anchor.current = null
+  })
+  useIsoLayoutEffect(() => {
+    const sc = scrollRef.current
+    const h = held.current
+    if (!h) return
+    const bi = st.blocks.indexOf(h.b)
+    // (not after the reader has scrolled on)
+    if (!sc || !pagesRef.current || !tops.length || bi < 0 || (h.y !== undefined && Math.abs(scroll.now() - h.y) > 1)) {
+      held.current = null
+      return
+    }
+    const el = pagesRef.current.querySelector<HTMLElement>(`[data-pa="${bi}${h.sub}"]:not([data-from])`)
+    if (el) {
+      scrollByY(el.getBoundingClientRect().top - sc.getBoundingClientRect().top - h.dy)
+      held.current = null
+      return
+    }
+    // its page is not drawn yet: there by what was measured, and by what is drawn after the next render
+    const pi = pages.findIndex((p) => bi >= p.start && bi < p.end)
+    if (pi < 0) return
+    scrollToY(blockTop(pi, bi) - h.dy)
+    h.y = scroll.now()
   })
   const pageCount = complete ? pages.length : 0
   // Both ends of the selection stay mounted, so the DOM selection survives scrolling. A removed page moves its end of
@@ -419,7 +524,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     // (tab stops change where the lines break: laid out before the lines are read)
     layoutTabs(el)
     const res = queue.map((q, k) => {
-      const c = el.children[k] as HTMLElement | undefined
+      const c = el.children[k]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b)
       else if (c && q.b.t === 'p') {
@@ -434,8 +539,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     })
     const dt = performance.now() - renderStart
     const save = () => {
+      // (the pages are about to be cut again with other paper for some of them)
+      if (stale.current.left) holdPlace()
       queue.forEach((q, k) => {
         st.heights.set(q.b, res[k].h)
+        st.measuredIn.set(q.b, q.at)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
         st.dirty.delete(q.b)
@@ -461,7 +569,6 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     done()
   })
 
-  editor.contentW = contentW
   editor.defaultFont = meta?.font
   editor.defaultSz = meta?.sz
   const cur = tops.length ? lowerIndex(tops, scrollY + size.h / 3) + 1 : 0
@@ -712,18 +819,23 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         printWait.current = resolve
         bump()
       })
+      // paper of several sizes: a named @page each, which its pages ask for
+      const sizes = boxes.map((b) => `${b.w}pt ${b.h}pt`)
+      const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
       return {
-        size: `${page.w}pt ${page.h}pt`,
+        size: sizes[0],
         margin: '0',
+        named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
         lang,
         node: pages.map((p, i) => {
+          const box = boxes[i]
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
           // browser cuts it into sheets: nothing is clipped at the sheet's edge
-          const h = Math.max(pageH, (page.mt + page.mb) * PX + p.used)
-          const tall = h > pageH
+          const h = heightOf(p, box)
+          const tall = h > box.h * PX
           return (
-            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${page.w}pt`, height: tall ? `${h}px` : `${page.h}pt` }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} page={page} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} avail={availPx} />
+            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: names.size > 1 ? names.get(sizes[i]) : undefined }}>
+              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} />
             </div>
           )
         }),
@@ -868,7 +980,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         nw = w0 * k
         nh = h0 * k
       }
-      const maxW = (contentW / ptPerPx) * 1.0
+      const maxW = (editor.widthAt(Number(img.pa.split('.')[0])) / ptPerPx) * 1.0
       w = Math.max(8, Math.min(nw, maxW * 2))
       h = Math.max(8, nh)
       el.style.width = `${w * ptPerPx}pt`
@@ -1189,9 +1301,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         }}
       >
         {meta && queue.length > 0 && fontsReady && (
-          <div ref={measureRef} className="de-measure de-doc" style={{ ...docStyle, width: `${contentW}pt` }}>
-            {queue.map(({ b, i }) => (
-              <BlockView key={i} block={b} ctx={measureCtx} sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])} />
+          <div ref={measureRef} className="de-measure de-doc" style={docStyle}>
+            {queue.map(({ b, i, at }) => (
+              // each in the width of its section
+              <div key={i} style={{ width: `${at.width}pt` }}>
+                <BlockView block={b} ctx={measureCtx} sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])} />
+              </div>
             ))}
           </div>
         )}
@@ -1251,9 +1366,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 slice={p}
                 blocks={st.blocks}
                 meta={meta}
-                page={page}
+                at={numbered[i]}
+                section={sectionAt(i)}
                 top={tops[i] - scrollOffset}
-                left={left}
+                left={leftOf(boxes[i])}
                 height={pageHeights[i]}
                 zoom={z}
                 client={client}
@@ -1262,11 +1378,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 colResize={colResize}
                 onHF={isEditing && done && !nativeOdt ? openHF : undefined}
                 lines={st.lines}
-                avail={availPx}
               />
             ),
           )}
-          {skeleton > 0 && <div className="de-page-skeleton" contentEditable={false} style={{ top: acc - scrollOffset, left, width: pageW * z, height: pageH * z }} />}
+          {skeleton > 0 && <div className="de-page-skeleton" contentEditable={false} style={{ top: acc - scrollOffset, left: leftOf(lastBox), width: lastBox.w * PX * z, height: lastBox.h * PX * z }} />}
         </div>
         {imgBox && (
           <div className="de-img-sel" style={{ left: imgBox.x, top: imgBox.y, width: imgBox.w, height: imgBox.h }}>
@@ -1363,7 +1478,9 @@ interface PageViewProps {
   slice: PageSlice
   blocks: Block[]
   meta: DocxMeta | null
-  page: PageSetup
+  /** the page's number and kind, and the section it takes its setup and headers from */
+  at: ViewPage
+  section: ViewSection
   top: number
   left: number
   height: number
@@ -1376,21 +1493,28 @@ interface PageViewProps {
   colResize?: RenderCtx['colResize']
   /** editing: a double click on the header / footer area edits it */
   onHF?: (k: HFKind) => void
-  /** where the blocks' lines / rows are, and the height of a page's text (px) */
+  /** where the blocks' lines / rows are */
   lines: WeakMap<Block, Lines>
-  avail: number
 }
 
-function PageView({ index, count, slice, blocks, meta, page, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, avail }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
-  const ctx = useMemo<RenderCtx>(
-    () => ({ client, page: index, pages: count, measuring: false, editable: editing, web, colResize: editing ? colResize : undefined, t: str }),
-    [client, index, count, editing, web, colResize, str],
-  )
+  const { box: page, avail } = section
+  const { number, sectionPages, docPages } = at
+  const fmt = section.sx?.pgFmt
+  const ctx = useMemo<RenderCtx>(() => {
+    // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
+    const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
+      kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, web, colResize: editing ? colResize : undefined, t: str }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, web, colResize, str])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
-  // the first page's, the even pages' (when the file has different odd and even ones) or the default
-  const { header, footer, hk, fk } = pageHF(meta ?? undefined, index)
+  // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
+  const { header, footer, hk, fk, editHeader, editFooter } = pageHF(meta ?? undefined, { hfKind: at.hfKind, refs: section.hf })
+  // a double click edits only a part it shows: another section's cannot be changed here
+  const onHeader = onHF && editHeader ? () => onHF(hk) : undefined
+  const onFooter = onHF && editFooter ? () => onHF(fk) : undefined
   // each column's blocks; a block split across pages (or columns) shows the lines / rows it has here
   const columns = columnsOf(slice).map((c) => {
     const items = []
@@ -1437,14 +1561,10 @@ function PageView({ index, count, slice, blocks, meta, page, top, left, height, 
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
       <div className="de-page-inner de-doc" style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
-        {onHF && (
-          <>
-            <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={() => onHF(hk)} />
-            <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={() => onHF(fk)} />
-          </>
-        )}
+        {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
+        {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHF && (() => onHF(hk))}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}
@@ -1463,7 +1583,7 @@ function PageView({ index, count, slice, blocks, meta, page, top, left, height, 
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHF && (() => onHF(fk))}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}

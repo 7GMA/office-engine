@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { Engine } from '../src/core/worker/engine'
 import type { Block, DocxMeta } from '../src/core/docx/types'
+import { OpcPackage } from '../src/core/opc'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx, para, wordPart } from '../test/docx-builder'
 import { useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -85,6 +89,108 @@ describe('docx header & footer', () => {
     expect(m.titlePg).toBe(true)
     expect(lineOf(m.header?.[0])).toBe('CÔNG TY ABC — Báo cáo quý')
     expect(m.header?.[0].t === 'p' && m.header[0].ps.align).toBe('right')
+    expect(v.errors).toEqual([])
+  })
+})
+
+/** three sections (#204, #208): A4 portrait, Letter landscape, A5; the third takes the second's header */
+const sections = () => {
+  const ref = (tag: string, id: string) => `<w:${tag}Reference w:type="default" r:id="${id}"/>`
+  const paper = (w: number, h: number) => `<w:pgSz w:w="${w}" w:h="${h}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>`
+  const fld = (instr: string) => `<w:fldSimple w:instr=" ${instr} "><w:r><w:t>1</w:t></w:r></w:fldSimple>`
+  const part = (tag: 'hdr' | 'ftr', inner: string) => wordPart(tag, `<w:p>${inner}</w:p>`)
+  const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+  const first = `<w:sectPr>${ref('header', 'h1')}${ref('footer', 'f1')}${paper(11906, 16838)}<w:pgNumType w:fmt="lowerRoman" w:start="5"/></w:sectPr>`
+  const second = `<w:sectPr>${ref('header', 'h2')}<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
+  const rel = (id: string, kind: 'header' | 'footer') => `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${kind}" Target="${id}.xml"/>`
+  return bareDocx(`${para('one')}<w:p><w:pPr>${first}</w:pPr></w:p>${para('two')}<w:p><w:pPr>${second}</w:pPr></w:p>${para('three')}`, {
+    sectPr: `${paper(8391, 11906)}<w:pgNumType w:start="1"/>`,
+    files: {
+      'word/h1.xml': part('hdr', run('Cover header')),
+      'word/h2.xml': part('hdr', run('Body header')),
+      'word/f1.xml': part('ftr', `${fld('PAGE \\* ROMAN')}${run(' and ')}${fld('PAGE')}${run(' of ')}${fld('NUMPAGES \\* roman')}${run(', section of ')}${fld('SECTIONPAGES')}`),
+    },
+    rels: rel('h1', 'header') + rel('h2', 'header') + rel('f1', 'footer'),
+  })
+}
+
+async function openBuilt(blob: Blob) {
+  const v = await viewer({ editable: true, onSave: true }, { wait: false })
+  const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+  await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'sections.docx', zoom: 0.5 }), b64)
+  await v.ready('docx')
+  await v.page.waitForFunction(() => /Page \d+ of 3 ·/.test(document.querySelector('.de-bar .de-status')?.textContent ?? ''))
+  await v.page.locator('.de-page[data-page="3"] .de-hf').first().waitFor()
+  return v
+}
+
+/** of each page: its paper (px at zoom 1), its header and footer */
+const pagesOf = (v: Awaited<ReturnType<typeof viewer>>) =>
+  v.page.locator('.de-page').evaluateAll((els) =>
+    els.map((pg) => {
+      const inner = pg.querySelector<HTMLElement>('.de-page-inner')!
+      const hf = (bottom: boolean) => [...inner.querySelectorAll<HTMLElement>('.de-hf')].find((e) => !!e.style.bottom === bottom)?.textContent ?? ''
+      return [inner.offsetWidth, inner.offsetHeight, hf(false), hf(true)]
+    }),
+  )
+
+describe('docx sections', () => {
+  test('each page has the paper, header, footer and page number of its section', async () => {
+    const v = await openBuilt(await sections())
+    expect(await pagesOf(v)).toEqual([
+      [794, 1123, 'Cover header', 'V and v of iii, section of 1'],
+      // (the footer is the section before's; numbers go on in digits from a section that sets no format)
+      [1056, 816, 'Body header', 'VI and 6 of iii, section of 1'],
+      [559, 794, 'Body header', 'I and 1 of iii, section of 1'],
+    ])
+    // paper of three sizes is printed as three
+    await v.page.evaluate(() => {
+      ;(window as any).__printed = null
+      new MutationObserver((ms) => {
+        for (const m of ms)
+          for (const n of m.addedNodes) {
+            if ((n as HTMLElement).tagName !== 'IFRAME') continue
+            const w = (n as HTMLIFrameElement).contentWindow!
+            w.print = () => {
+              ;(window as any).__printed = '<!doctype html>' + w.document.documentElement.outerHTML
+            }
+            w.document.execCommand = () => false
+          }
+      }).observe(document.body, { childList: true })
+    })
+    await v.page.keyboard.press('ControlOrMeta+p')
+    await v.page.waitForFunction(() => (window as any).__printed, null, { timeout: 30_000 })
+    const sheet = await v.ctx.newPage()
+    await sheet.setContent(await v.page.evaluate(() => (window as any).__printed))
+    const pdf = (await sheet.pdf({ preferCSSPageSize: true, printBackground: true })).toString('latin1')
+    const boxes = [...pdf.matchAll(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/g)].map((m) => [Math.round(Number(m[1])), Math.round(Number(m[2]))])
+    expect(boxes).toEqual([
+      [595, 842],
+      [792, 612],
+      [420, 595],
+    ])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a header is edited where it is shown only if the editor writes that part', async () => {
+    const v = await openBuilt(await sections())
+    const header = (n: number) => v.page.locator(`.de-page[data-page="${n}"] .de-hf`).first()
+    const dlg = v.page.locator('form[aria-label="Header and footer"]')
+    // the first section's own header: the editor writes the parts of the last section only, so nothing opens
+    // (the zones over the margins take the double click: the footer is the last section's part on every page)
+    expect(await v.page.locator('.de-page[data-page="1"] .de-hf-zone').evaluateAll((z) => z.map((e) => e.getAttribute('title')))).toEqual(['Double-click to edit the footer'])
+    await header(1).dblclick({ force: true })
+    // the header the second section shows is the last section's too: edited there
+    await header(2).dblclick({ force: true })
+    await dlg.waitFor()
+    expect(await dlg.locator('textarea').inputValue()).toBe('Body header')
+    await dlg.locator('textarea').fill('Edited header')
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-page[data-page="2"] .de-hf')?.textContent === 'Edited header')
+    expect((await pagesOf(v)).map((p) => p[2])).toEqual(['Cover header', 'Edited header', 'Edited header'])
+    const saved = new OpcPackage(await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart]))))
+    expect(await saved.text('word/h1.xml')).toContain('Cover header')
+    expect(await saved.text('word/h2.xml')).toContain('Edited header')
     expect(v.errors).toEqual([])
   })
 })

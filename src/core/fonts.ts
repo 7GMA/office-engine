@@ -136,6 +136,6 @@ export function docxFonts(blocks: Iterable<Block>, into = new Set<string>()): Se
 /** …and of what every page shows: the body's default font, headers and footers */
 export function docxPageFonts(meta: DocxMeta, into = new Set<string>()): Set<string> {
   if (meta.font) into.add(meta.font)
-  for (const part of [meta.header, meta.footer, meta.firstHeader, meta.firstFooter, meta.evenHeader, meta.evenFooter]) if (part) docxFonts(part, into)
+  for (const part of [meta.header, meta.footer, meta.firstHeader, meta.firstFooter, meta.evenHeader, meta.evenFooter, ...(meta.parts?.values() ?? [])]) if (part) docxFonts(part, into)
   return into
 }

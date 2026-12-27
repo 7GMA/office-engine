@@ -7,7 +7,7 @@ import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
 import { parseXml, parseXmlStream } from '../src/core/xml'
 import { formatNumber } from '../src/core/docx/numbering'
-import { pageHF } from '../src/react/docx/paginate'
+import { numberPages, pageHF, viewSections, type PageSlice } from '../src/react/docx/paginate'
 
 const WNS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -328,11 +328,17 @@ describe('P3-033 even pages take the even header and footer', () => {
     return (await openDocx(file)).meta
   }
   const text = (b?: Block[]) => (b?.[0] as Paragraph | undefined)?.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')
+  /** what page `i` of a document of one section shows */
+  const hfAt = (meta: DocxMeta, i: number) => {
+    const secs = viewSections([], meta)
+    const pages = numberPages(Array.from({ length: i + 1 }, () => ({ start: 0, end: 0, used: 0, from: 0 }) as PageSlice), secs, meta)
+    return pageHF(meta, { hfKind: pages[i].hfKind, refs: secs[0].hf })
+  }
   test('with evenAndOddHeaders: first, even, default (odd)', async () => {
     const meta = await open(true)
     expect(meta.evenOdd).toBe(true)
     const at = (i: number) => {
-      const hf = pageHF(meta, i)
+      const hf = hfAt(meta, i)
       return `${text(hf.header)}|${text(hf.footer)}`
     }
     expect([0, 1, 2, 3, 4, 5].map(at)).toEqual(['FIRST H|undefined', 'EVEN H|EVEN F', 'DEFAULT H|DEFAULT F', 'EVEN H|EVEN F', 'DEFAULT H|DEFAULT F', 'EVEN H|EVEN F'])
@@ -340,7 +346,7 @@ describe('P3-033 even pages take the even header and footer', () => {
   test('without it the even parts are not used', async () => {
     const meta = await open(false, false)
     expect(meta.evenOdd).toBeFalsy()
-    expect([0, 1, 2].map((i) => text(pageHF(meta, i).header))).toEqual(['DEFAULT H', 'DEFAULT H', 'DEFAULT H'])
+    expect([0, 1, 2].map((i) => text(hfAt(meta, i).header))).toEqual(['DEFAULT H', 'DEFAULT H', 'DEFAULT H'])
   })
 })
 

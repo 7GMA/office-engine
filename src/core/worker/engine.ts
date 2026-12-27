@@ -1,5 +1,5 @@
 import { DocxDocument } from '../docx/parser'
-import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, saveDocx, setHeaderFooter, setPage, setStyleLook } from '../docx/writer'
+import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, saveDocx, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
@@ -253,12 +253,17 @@ export class Engine {
         return ensureStyle(this.need(this.docx), args[0] as CanonStyle)
       case 'docx.styleSet':
         return setStyleLook(this.need(this.docx), args[0] as string, args[1] as StyleLook)
-      case 'docx.page':
+      // (with what a save writes into every section: the view shows each of them so)
+      case 'docx.page': {
         this.notInOdt('The page setup')
-        return setPage(this.need(this.docx), args[0] as PageSet)
-      case 'docx.hf':
+        const doc = this.need(this.docx)
+        return setPage(doc, args[0] as PageSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
+      }
+      case 'docx.hf': {
         this.notInOdt('Headers and footers')
-        return setHeaderFooter(this.need(this.docx), args[0] as HFSet)
+        const doc = this.need(this.docx)
+        return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
+      }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
       case 'comments.list':
