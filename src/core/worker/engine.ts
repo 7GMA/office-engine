@@ -343,6 +343,9 @@ export class Engine {
         return (this.pcollab ??= new PptxCollabWorker(this.need(this.pptx))).apply(args[0] as POp)
       case 'collab.pptx.revert':
         return (this.pcollab ??= new PptxCollabWorker(this.need(this.pptx))).revert(args[0] as number)
+      case 'collab.pptx.keep':
+        this.need(this.pptx).keepDeleted = args[0] as boolean
+        return
       case 'collab.digest':
         return this.xlsx ? xlsxDigest(this.xed()) : this.pptx ? pptxDigest(this.pptx) : this.docx ? docxDigest(this.docx) : null
       case 'collab.docx.places':

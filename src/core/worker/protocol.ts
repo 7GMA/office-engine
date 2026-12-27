@@ -260,6 +260,8 @@ export interface Methods {
   /** collaboration: a shared PPTX operation (recorded as slide snapshots) */
   'collab.pptx.apply'(op: POp): { res: PptxCollabResult; rec: number | null; carried?: PCarried }
   'collab.pptx.revert'(rec: number): PptxCollabResult
+  /** collaboration: whether this copy's saves are files others join from, which keep what was deleted from the slides (see `compact`) */
+  'collab.pptx.keep'(keep: boolean): void
   /**
    * collaboration: a fingerprint (16 hex digits) of the shared document as this copy holds it: equal on every copy that
    * applied the same operations, whatever order it got them in (null: a kind without one). See `Adapter.digest`.

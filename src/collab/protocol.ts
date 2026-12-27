@@ -18,8 +18,10 @@
  *   was opened, and footers and fields of notes they lost before are in them (each copy converts the upload itself);
  *   a change of a DOCX table leaves the paragraphs in its cells to each copy, and says where the text of a paragraph it
  *   cut or joined went, and an edit names the section breaks it replaces
+ * - 3: a presentation notes what is deleted from a slide and its saves leave that out; a copy of a slide does not take
+ *   it along, and a new shape does not take a deleted one's id
  */
-export const OPS_REV = 2
+export const OPS_REV = 3
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

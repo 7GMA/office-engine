@@ -3,6 +3,7 @@ import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
+import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
@@ -286,6 +287,8 @@ export interface UndoEntry {
   parts?: PartPatch[]
   gone?: DocComment[]
   focus?: [number, number]
+  /** a slide delete: its note (see `prune.ts`) */
+  slideNote?: string
   /** a text edit: the text it is of (slide, shape, cell), so that typing going on in it stays one step */
   text?: string
   /** a text edit: what tells the runs of the slide's edited texts from those of the file, before and after it */
@@ -366,6 +369,11 @@ export class PptxPresentation {
       slides,
     }
     const pres = new PptxPresentation(pkg, mainPath, kid(root, 'defaultTextStyle'), meta)
+    // (the deck opens without it; `downloadCopy`, which must not miss a deletion, reads it and fails)
+    pres.deleted = await readDeleted(pkg).catch((e: Error) => {
+      console.warn('[office-engine] the note of deletions not read:', e.message)
+      return new Map()
+    })
     pres.comments = await readPptxComments(pkg, rels, slides, meta).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
@@ -536,6 +544,10 @@ export class PptxPresentation {
   // ---------------------------------------------------------------- editing
 
   private genMaps = new Map<string, GenPara[]>()
+  /** what was deleted from the slides: what a save drops with the shapes (see `prune.ts`) */
+  deleted: Deleted = new Map()
+  /** the saves are files a collaboration joins from (see `compact`): they keep what was deleted */
+  keepDeleted = false
   /** structural edits (shapes, slides) */
   touched = false
   /** edits of a slide (its XML before / after: shapes, text) and of the slide list, for undo */
@@ -908,9 +920,15 @@ export class PptxPresentation {
   }
 
   async save(): Promise<Blob> {
-    // What a save adds (the comment parts, the slides' links to them) is written into a copy of the package: the
-    // presentation goes on as it was, and what it saves later is what a copy that never saved does.
+    // What a save adds (the comment parts, the slides' links to them) and drops (what deleted shapes leave) is done in
+    // a copy of the package: the presentation goes on as it was, and what it saves later is what a copy that never
+    // saved does.
     const pkg = this.pkg.fork()
+    if (this.keepDeleted) writeDeleted(pkg, this.deleted)
+    else {
+      if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
+      if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
+    }
     // (also when a shape a thread was anchored to moved from under it: the file would give the thread back elsewhere)
     if (this.comments.dirty || (await staleAnchors(pkg, this.comments, this.meta.slides))) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides)
     return pkg.save(PPTX_MIME)

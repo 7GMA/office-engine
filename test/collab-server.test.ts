@@ -7,7 +7,11 @@ import { startCollab, type Collab } from '../src/collab'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
 import type { Paragraph } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { opInsert } from '../src/react/edit/input'
+import { unzipBlob } from './package-closed'
+import { buildDeck, fullDeck } from './pptx-delete-deck'
 import { plen, runsText, type RRun } from '../src/react/edit/rich'
 
 const SAMPLE = `${import.meta.dir}/../playground/public/samples/sample.xlsx`
@@ -70,6 +74,70 @@ async function colJ(client: DocumentClient, n: number) {
 }
 
 describe('reference collab server', () => {
+  test('a deck asked for by seq holds nothing of what was deleted; the file to join from keeps it', async () => {
+    let http = await start(17_000 + Math.floor(Math.random() * 1000))
+    await fetch(`${http}/rooms/deck/file`, { method: 'PUT', body: await buildDeck(fullDeck()), headers: { 'X-File-Name': 'deck.pptx' } })
+    const client = await DocumentClient.open(`${http}/rooms/deck/file?base=0`, { worker: false })
+    const collab = startCollab(client, { transport: http.replace('http', 'ws') + '/collab', room: 'deck', user: { name: 'Ann' } })
+    for (let i = 0; i < 300 && collab.status !== 'live'; i++) await sleep(10)
+    // (seq 1: the chart with a workbook and a linked text go; then enough batches for a snapshot past it)
+    await client.call('pptx.shapes', 0, [{ op: 'delete', top: 5 }, { op: 'delete', top: 2 }])
+    await settle([collab])
+    for (let i = 0; i < 4; i++) {
+      await client.call('pptx.shapes', 0, [{ op: 'xfrm', top: 13, box: { x: i, y: i, w: 50, h: 50 } }])
+      await settle([collab])
+    }
+    collab.close()
+    client.destroy()
+    let meta: { seq: number; snapshot: number } = { seq: -1, snapshot: -2 }
+    for (let i = 0; i < 200 && meta.snapshot !== meta.seq; i++) {
+      meta = await (await fetch(`${http}/rooms/deck`)).json()
+      await sleep(50)
+    }
+    expect(meta).toMatchObject({ seq: 5, snapshot: 5 })
+
+    const get = async (query: string) => {
+      const res = await fetch(`${http}/rooms/deck/file?${query}`)
+      expect(res.status).toBe(200)
+      return Object.fromEntries(Object.entries(await unzipBlob(await res.blob())).map(([k, v]) => [k, new TextDecoder().decode(v)]))
+    }
+    const CHART = ['ppt/charts/chart11.xml', 'ppt/charts/style11.xml', 'ppt/embeddings/book11.xlsx']
+    // the stored snapshot, and a version built from one on demand
+    for (const seq of [5, 2]) {
+      const file = await get(`seq=${seq}`)
+      expect(Object.keys(file)).not.toContain('office-engine/deleted.xml')
+      expect(Object.keys(file).filter((p) => CHART.includes(p) || p === 'docProps/thumbnail.jpeg')).toEqual([])
+      expect(file['ppt/slides/_rels/slide1.xml.rels']).not.toMatch(/rIdChart1"|example\.com/)
+      expect(file['[Content_Types].xml']).not.toContain('chart11.xml')
+      expect(Object.values(file).join()).not.toMatch(/workbook 11 secret|example\.com/)
+    }
+    // the same bytes under the same tag, whenever the copy is made: stored or built on demand, and after a restart
+    const raw = async (url: string, query: string, headers?: Record<string, string>) => {
+      const res = await fetch(`${url}/rooms/deck/file?${query}`, { headers })
+      return { status: res.status, tag: res.headers.get('etag')!, bytes: new Uint8Array(await res.arrayBuffer()) }
+    }
+    const first = [await raw(http, 'seq=5'), await raw(http, 'seq=2')]
+    const again = await start(16_000 + Math.floor(Math.random() * 1000))
+    for (const [i, seq] of [5, 2].entries()) {
+      const next = await raw(again, `seq=${seq}`)
+      expect(next.tag).toBe(first[i].tag)
+      expect(next.bytes).toEqual(first[i].bytes)
+      // (every entry is dated 1980-01-01: two builds seconds apart would not differ by it)
+      const zip = await ZipArchive.open(new BlobSource(new Blob([next.bytes])))
+      expect(new Set(zip.list().map((e) => `${e.date} ${e.time}`))).toEqual(new Set(['33 0']))
+    }
+    const rest = await raw(again, 'seq=5', { Range: 'bytes=100-', 'If-Range': first[0].tag })
+    expect([rest.status, rest.bytes]).toEqual([206, first[0].bytes.slice(100)])
+    // a range of another build of the file is not answered with a part of this one
+    const other = await raw(again, 'seq=5', { Range: 'bytes=100-', 'If-Range': '"another"' })
+    expect([other.status, other.bytes.length]).toEqual([200, first[0].bytes.length])
+
+    http = again
+    const join = await get('base=5')
+    expect(Object.keys(join).filter((p) => CHART.includes(p)).sort()).toEqual(CHART)
+    expect(join['office-engine/deleted.xml']).toContain('rIdChart1')
+  }, 30_000)
+
   test('edits are stored as an op log, snapshotted, survive a restart and form a version history', async () => {
     const port = 19_000 + Math.floor(Math.random() * 1000)
     let http = await start(port)
