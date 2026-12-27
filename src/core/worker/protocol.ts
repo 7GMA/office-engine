@@ -257,6 +257,8 @@ export interface Methods {
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
+  /** collaboration: whether the rows / columns `op` deletes hold something put in them */
+  'collab.xlsx.holds'(op: XOp): boolean
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void

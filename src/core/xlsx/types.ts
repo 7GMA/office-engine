@@ -465,3 +465,5 @@ export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be me
 export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
+/** why rows / columns inserted in a room are not taken out again by an undo */
+export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'

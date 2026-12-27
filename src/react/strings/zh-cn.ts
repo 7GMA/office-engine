@@ -461,6 +461,7 @@ export const zhCn: Strings = {
     arrayMerge: '这些单元格包含数组公式，无法合并。',
     tableMerge: '这些单元格属于一个表格，表格中的单元格无法合并。',
     pivotPart: '这些单元格属于数据透视表，其内容由源数据生成：此处无法覆盖输入、合并、排序、拆分或移除。',
+    insertKept: '您插入的行或列中已有之后输入的数据，因此予以保留。如不需要，请将其删除。',
     pivotWhole: '所选内容包含数据透视表，此处无法更改或移除它。',
     filterDelete: '筛选后的行分散在太多不连续的区域中，无法一次删除：请选择较少的行',
     filterColumn: (col: string) => `筛选 ${col} 列`,

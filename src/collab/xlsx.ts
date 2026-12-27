@@ -6,7 +6,7 @@
  */
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
-import type { BookOp, CellInput, Range, SetOptions, SheetOp, WorkbookMeta } from '../core/xlsx/types'
+import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta } from '../core/xlsx/types'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
@@ -34,7 +34,10 @@ interface Inverse {
   done?: string
   /** the rows are in the sheet once `last` is applied */
   in: boolean
-  /** its rows cannot be named any more (deleted by others, others' rows among them), or the insert was refused */
+  /**
+   * nothing to undo or redo any more: its rows cannot be named (deleted by others, others' rows among them), they hold
+   * what was entered in them since, or the insert was refused
+   */
   gone?: boolean
 }
 
@@ -222,12 +225,24 @@ export class XlsxCollab implements Adapter<XOp> {
     to.push(e)
     this.publishHistory()
     if (e.kind === 'op') return this.submit!({ t: 'revert', id: this.id(), target: e.id, which })
-    const op: XOp = { t: 'sheet', id: this.id(), sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo }
+    const op: XOp = { t: 'sheet', id: this.id(), sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo, ...(which === 'prev' ? { ifEmpty: true } : {}) }
     e.ids.push(op.id)
     this.steps.set(op, e)
-    return this.submit!(op).catch((err) => {
+    // (it was let through and came to nothing, or was not sent: the step is as the op applied last left it)
+    const over = () => {
       this.steps.delete(op)
+      if (e.last === op.id) [e.last, e.in] = [e.done, e.live]
+    }
+    return this.submit!(op).then((r) => (over(), r), (err: Error) => {
+      over()
       if (err instanceof Nothing) return null
+      if (err.message === INSERT_KEPT) {
+        // (the rows stay: the step is passed by, so that the next undo is of what was done before it)
+        e.gone = true
+        for (const stack of [this.undoStack, this.redoStack]) if (stack.includes(e)) stack.splice(stack.indexOf(e), 1)
+        this.publishHistory()
+        throw err
+      }
       // refused (the rows would now cut through a structure of the sheet): the step is where it was
       const [back, on] = which === 'prev' ? [this.undoStack, this.redoStack] : [this.redoStack, this.undoStack]
       const i = on.indexOf(e)
@@ -264,6 +279,7 @@ export class XlsxCollab implements Adapter<XOp> {
     } else {
       // (its rows as everything applied so far left them)
       if (e.last !== undefined) op.op = puts ? e.redo : e.undo
+      if (op.ifEmpty) await this.empty(op)
       try {
         await this.client.direct('collab.xlsx.vet', op)
       } catch (err) {
@@ -275,9 +291,21 @@ export class XlsxCollab implements Adapter<XOp> {
     e.in = puts
   }
 
-  due(op: XOp): XOp | null {
-    // (what it waited for came to nothing: others deleted those rows, or their sheet)
-    return op.t === 'sheet' && op.after !== undefined ? null : op
+  /** refuses the undo of an insert whose rows / columns hold what was entered in them since */
+  private async empty(op: XOp): Promise<void> {
+    if (await this.client.direct('collab.xlsx.holds', op)) throw new Error(INSERT_KEPT)
+  }
+
+  async due(op: XOp, behind: boolean): Promise<XOp | null | undefined> {
+    if (op.t !== 'sheet') return op
+    // (what it waited for came to nothing: others deleted those rows, or their sheet, or the rows stay)
+    if (op.after !== undefined) return null
+    if (!op.ifEmpty) return op
+    // (the rows are looked at again: it may have waited long, for a connection, and others typed meanwhile)
+    if (behind) return undefined
+    await this.empty(op)
+    const { ifEmpty: _, ...sent } = op
+    return sent
   }
 
   async apply(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {

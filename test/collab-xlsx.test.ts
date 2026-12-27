@@ -5,7 +5,7 @@ import { CollabHub } from '../src/collab/hub'
 import { startCollab, type Collab } from '../src/collab'
 import { MemoryTransport } from '../src/collab/transport'
 import { transformX, type XOp } from '../src/collab/xlsx-ops'
-import type { Range, SheetOp } from '../src/core/xlsx/types'
+import { INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
 import { ZipArchive } from '../src/core/zip'
 import { openSource } from '../src/core/source'
 import { book, rows, type CellSpec } from './xlsx-builder'
@@ -933,14 +933,14 @@ describe('collab xlsx: cells cut and pasted take what says where they are, on ev
 })
 
 describe('collab xlsx: an insert undone before the room has ordered it', () => {
-  type Step = SheetOp | { put: string; r: number } | { paste: string[]; r: number } | 'undo' | 'redo' | 'settle' | 'away' | 'back' | { bob: SheetOp }
+  type Step = SheetOp | { put: string; r: number } | { paste: string[]; r: number } | 'undo' | 'redo' | 'settle' | 'away' | 'back' | { bob: SheetOp } | { bobPuts: string; r: number } | { bobDoes: (c: DocumentClient) => Promise<unknown> }
   const add = (at: number, n = 1): SheetOp => ({ op: 'insertRows', at, n })
   const del = (at: number, n = 1): SheetOp => ({ op: 'deleteRows', at, n })
 
   /** column A holds 1 to 5: what Ann's steps, none waiting for the one before, leave in it (and Bob's) */
-  async function column(steps: Step[], axis: 'row' | 'col' = 'row') {
+  async function column(steps: Step[], axis: 'row' | 'col' = 'row', file?: Blob) {
     const hub = new CollabHub()
-    const wb = await book({ sheets: [{ name: 'S', rows: rows(axis === 'row' ? [[1], [2], [3], [4], [5]] : [[1, 2, 3, 4, 5]]) }] })
+    const wb = file ?? await book({ sheets: [{ name: 'S', rows: rows(axis === 'row' ? [[1], [2], [3], [4], [5]] : [[1, 2, 3, 4, 5]]) }] })
     const join = async (name: string) => {
       const client = await DocumentClient.open(wb, { worker: false })
       await client.call('xlsx.load', 0)
@@ -951,8 +951,10 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
     const both = [a.collab, b.collab]
     await settle(both)
     let asked: Promise<unknown>[] = []
+    /** what an undo or a redo was refused for */
+    const said: string[] = []
     for (const s of steps) {
-      if (s === 'undo' || s === 'redo') asked.push(a.client.call(`xlsx.${s}`))
+      if (s === 'undo' || s === 'redo') asked.push(a.client.call(`xlsx.${s}`).catch((e: Error) => said.push(e.message)))
       else if (s === 'settle') {
         await Promise.all(asked)
         asked = []
@@ -961,7 +963,9 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
         await sleep(30)
         if (s === 'away') a.transport.drop()
         else a.transport.connect()
-      } else if ('bob' in s) asked.push(b.client.call('xlsx.sheetOp', 0, s.bob))
+      } else if ('bobDoes' in s) asked.push(s.bobDoes(b.client))
+      else if ('bobPuts' in s) asked.push(b.client.call('xlsx.set', 0, [{ r: axis === 'row' ? s.r : 0, c: axis === 'row' ? 0 : s.r, input: s.bobPuts }]))
+      else if ('bob' in s) asked.push(b.client.call('xlsx.sheetOp', 0, s.bob))
       else if ('put' in s) asked.push(a.client.call('xlsx.set', 0, [{ r: s.r, c: 0, input: s.put }]))
       else if ('paste' in s) asked.push(a.client.call('xlsx.set', 0, s.paste.map((input, i) => ({ r: s.r + i, c: 0, input }))))
       else asked.push(a.client.call('xlsx.sheetOp', 0, s))
@@ -979,7 +983,7 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
       x.client.destroy()
     }
     expect(theirs).toBe(mine)
-    return { column: mine, history }
+    return { column: mine, history, said }
   }
 
   for (const [what, steps, expected] of [
@@ -1012,7 +1016,139 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
   })
 
   test('columns alike, and the history says what is left to undo', async () => {
-    expect(await column([{ op: 'insertCols', at: 1, n: 2 }, 'undo'], 'col')).toEqual({ column: '12345', history: { undo: 0, redo: 1 } })
-    expect(await column([add(2), 'undo', 'redo'])).toEqual({ column: '12_345', history: { undo: 1, redo: 0 } })
+    expect(await column([{ op: 'insertCols', at: 1, n: 2 }, 'undo'], 'col')).toEqual({ column: '12345', history: { undo: 0, redo: 1 }, said: [] })
+    expect(await column([add(2), 'undo', 'redo'])).toEqual({ column: '12_345', history: { undo: 1, redo: 0 }, said: [] })
+  })
+
+  // #528: Undo deleted the inserted rows with what had been entered in them since
+  const all: SheetOp = { op: 'sort', range: { r0: 0, c0: 0, r1: 5, c1: 0 }, col: 0, desc: true }
+  const comment = (r: number) => (c: DocumentClient) => c.call('comments.set', 'c1', { id: 'c1', author: { name: 'Bob' }, time: '2026-01-01T00:00:00Z', text: 'why?', at: { sheet: c.info.xlsx!.sheets[0].path, r, c: 3 } })
+  for (const [what, steps, expected, undo, redo] of [
+    ['typed by someone else', [add(2), 'settle', { bobPuts: 'x', r: 2 }, 'settle', 'undo'], '12x345', 0],
+    ['typed in one of two rows', [add(2, 2), 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo'], '12_x345', 0],
+    ['a formula with an empty result', [add(2), 'settle', { bobPuts: '=""', r: 2 }, 'settle', 'undo'], '12_345', 0],
+    ['a comment', [add(2), 'settle', { bobDoes: comment(2) }, 'settle', 'undo'], '12_345', 0],
+    ['put there by a sort of ours that is in the history no more', [add(2), 'settle', all, 'settle', { bob: add(0) }, 'settle', 'undo'], '_54321', 0],
+    ['typed by us, in the history no more', [add(2), 'settle', { put: 'x', r: 2 }, 'settle', { bob: add(0) }, 'settle', 'undo'], '_12x345', 0],
+    ['the next undo is of what was done before', [add(0), 'settle', add(3), 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo', 'settle', 'undo'], '12x345', 0, 1],
+    ['the rows moved since', [add(2), 'settle', { bob: add(0) }, 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo'], '_12x345', 0],
+    ['typed by someone else while the undo waited for a connection', [add(2), 'settle', 'away', 'undo', { bobPuts: 'x', r: 2 }, 'back'], '12x345', 0],
+    ['typed after another change made meanwhile', [add(2), 'settle', 'away', 'undo', { bob: add(0) }, 'away', { bobPuts: 'x', r: 3 }, 'back'], '_12x345', 0],
+    ['typed by someone else, and by us elsewhere before the room has said so', [add(2), 'settle', 'away', 'undo', { bobPuts: 'x', r: 2 }, 'back', { put: 'z', r: 7 }], '12x345_z', 1],
+    ['undone before the room has said so', [add(2), 'settle', 'away', { bobPuts: 'x', r: 2 }, 'back', 'undo'], '12x345', 0],
+    ['typed by us while the undo waited', [add(2), 'settle', 'away', 'undo', { put: 'x', r: 2 }, 'back'], '12x345', 1],
+    ['undone and redone while away', [add(2), 'settle', 'away', 'undo', 'redo', { bobPuts: 'x', r: 2 }, 'back'], '12x345', 0],
+    ['what we did after the undo is made all the same', [add(2), 'settle', 'away', 'undo', add(0), { put: 'y', r: 5 }, { bobPuts: 'x', r: 2 }, 'back'], '_12x34y', 1],
+  ] as [string, Step[], string, number, number?][])
+    test(`inserted rows stay with what was entered in them since: ${what}`, async () => {
+      const got = await column(steps)
+      expect(got).toEqual({ column: expected, said: [INSERT_KEPT], history: { undo, redo: redo ?? 0 } })
+    })
+
+  for (const [what, steps, expected] of [
+    ['typed and taken out again', [add(2), 'settle', { bobPuts: 'x', r: 2 }, 'settle', { bobPuts: '', r: 2 }, 'settle', 'undo'], '12345'],
+    ['a fill only', [add(2), 'settle', { bobDoes: (c) => c.call('xlsx.format', 0, { r0: 2, c0: 0, r1: 2, c1: 3 }, { fill: '#ff0000' }) }, 'settle', 'undo'], '12345'],
+    ['a value a formula above spills there', [add(5, 2), 'settle', { bobDoes: (c) => c.call('xlsx.set', 0, [{ r: 4, c: 1, input: '=SEQUENCE(3)' }]) }, 'settle', 'undo'], '12345'],
+    ['typed next to them', [add(2), 'settle', { bobPuts: 'x', r: 1 }, { bobPuts: 'y', r: 3 }, 'settle', 'undo'], '1xy45'],
+  ] as [string, Step[], string][])
+    test(`inserted rows go when nothing entered is in them: ${what}`, async () => {
+      expect(await column(steps)).toEqual({ column: expected, history: { undo: 0, redo: 1 }, said: [] })
+    })
+
+  /** a room where Ann has inserted a row after the first two, and `read`s column A */
+  async function inserted() {
+    const hub = new CollabHub()
+    const wb = await book({ sheets: [{ name: 'S', rows: rows([[1], [2], [3], [4], [5]]) }] })
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(wb, { worker: false })
+      await client.call('xlsx.load', 0)
+      const transport = new MemoryTransport(hub, () => 0)
+      const start = () => startCollab(client, { transport: new MemoryTransport(hub, () => 0), room: 'u', user: { name } })
+      return { client, transport, start, collab: startCollab(client, { transport, room: 'u', user: { name } }) }
+    }
+    const [a, b] = [await join('Ann'), await join('Bob')]
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.sheetOp', 0, add(2))
+    await settle([a.collab, b.collab])
+    const read = async (x: DocumentClient) => (await Promise.all(Array.from({ length: 8 }, (_, r) => x.call('xlsx.cell', 0, r, 0)))).map((c) => c?.value || '_').join('').replace(/_+$/, '')
+    return { a, b, read }
+  }
+
+  test('an undo that waits is still asked about in the session that takes over', async () => {
+    const { a, b, read } = await inserted()
+    a.transport.drop()
+    const undo = a.client.call('xlsx.undo').catch((e: Error) => e.message)
+    await sleep(30)
+    a.collab.close()
+    expect(await undo).toBe('Collaboration closed')
+    await b.client.call('xlsx.set', 0, [{ r: 2, c: 0, input: 'x' }])
+    await settle([b.collab])
+    const again = a.start()
+    await settle([again, b.collab])
+    expect([await read(a.client), await read(b.client)]).toEqual(['12x345', '12x345'])
+    for (const x of [again, b.collab]) x.close()
+    for (const x of [a, b]) x.client.destroy()
+  })
+
+  test('an undo that waits is asked about once all is there, also when the connection breaks again while it catches up', async () => {
+    const { a, b, read } = await inserted()
+    const bob = async (r: number, input: string) => {
+      await b.client.call('xlsx.set', 0, [{ r, c: 0, input }])
+      await settle([b.collab])
+    }
+    a.transport.drop()
+    const undo = a.client.call('xlsx.undo').catch((e: Error) => e.message)
+    await bob(7, 'y')
+    const direct = a.client.direct.bind(a.client) as (...args: unknown[]) => Promise<unknown>
+    let broke = false
+    ;(a.client as { direct: unknown }).direct = async (...args: unknown[]) => {
+      if (args[0] === 'collab.xlsx.apply' && args[2] === 'remote' && !broke) {
+        broke = true
+        a.transport.drop()
+        await bob(2, 'x')
+        a.transport.connect()
+        await sleep(0)
+      }
+      return direct(...args)
+    }
+    a.transport.connect()
+    expect(await undo).toBe(INSERT_KEPT)
+    await settle([a.collab, b.collab])
+    expect([await read(a.client), await read(b.client)]).toEqual(['12x345_y', '12x345_y'])
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  })
+
+  test('an undo that failed before it was sent can be asked for again', async () => {
+    const { a, b, read } = await inserted()
+    const { client } = a
+    const direct = client.direct.bind(client) as (...args: unknown[]) => Promise<unknown>
+    let asked = 0
+    ;(client as { direct: unknown }).direct = (...args: unknown[]) => (args[0] === 'collab.xlsx.holds' && ++asked === 2 ? Promise.reject(new Error('worker gone')) : direct(...args))
+    await expect(client.call('xlsx.undo')).rejects.toThrow('worker gone')
+    expect(getLocalHistory(client)).toEqual({ undo: 1, redo: 0 })
+    await client.call('xlsx.undo')
+    await settle([a.collab, b.collab])
+    expect([await read(client), await read(b.client)]).toEqual(['12345', '12345'])
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  })
+
+  test('inserted columns alike: the name a table gives its new column is nobody\'s, another one is', async () => {
+    const cols: Step = { op: 'insertCols', at: 1, n: 1 }
+    expect(await column([cols, 'settle', { bobPuts: 'x', r: 1 }, 'settle', 'undo'], 'col')).toEqual({ column: '1x2345', history: { undo: 0, redo: 0 }, said: [INSERT_KEPT] })
+    const table = await book({
+      sheets: [{ name: 'S', rows: rows([['a', 'b'], [1, 2]]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+      parts: {
+        'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:B2"><tableColumns count="2"><tableColumn id="1" name="a"/><tableColumn id="2" name="b"/></tableColumns></table>',
+        'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+      },
+    })
+    expect(await column([cols, 'settle', 'undo'], 'col', table)).toEqual({ column: 'ab', history: { undo: 0, redo: 1 }, said: [] })
+    expect(await column([cols, 'settle', { bobPuts: 'n', r: 1 }, 'settle', 'undo'], 'col', table)).toEqual({ column: 'anb', history: { undo: 0, redo: 0 }, said: [INSERT_KEPT] })
   })
 })

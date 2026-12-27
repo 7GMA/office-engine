@@ -62,8 +62,12 @@ export interface Adapter<Op> {
    * others have it too, so it cannot be refused then.
    */
   vet?(op: Op): Promise<void>
-  /** a pessimistic op about to be sent, as it is by now; null: it came to nothing, its caller is answered with null */
-  due?(op: Op): Op | null
+  /**
+   * A pessimistic op about to be sent, as it is by now; null: it came to nothing, its caller is answered with null.
+   * Throws when it is refused by now (see `vet`): it is not sent, and its caller is told. `behind`: connected again,
+   * and what was missed while away is not all applied yet; undefined: it is to be asked about again once it is.
+   */
+  due?(op: Op, behind: boolean): Promise<Op | null | undefined> | Op | null | undefined
   /** whether remote ops interact with pending local ones (default: true → rebase) */
   conflicts?(pending: Op[], remote: Op[]): boolean
   /**
@@ -166,6 +170,10 @@ export class CollabSession<Op = unknown> {
   private queue: Promise<void>
   private joined = false
   private online = false
+  /** how many times the connection opened: a message belongs to the one it came by */
+  private link = 0
+  /** connected, and the batches missed while away are not all applied yet */
+  private behind = false
   private counter = 0
   private listeners = new Map<keyof SessionEvents, Set<(d: never) => void>>()
   private presence: unknown
@@ -189,10 +197,15 @@ export class CollabSession<Op = unknown> {
     this.queue = Promise.resolve(adapter.ready?.()).catch((e) => this.fail((e as Error).message))
     const resume = opts.resume
     if (resume) this.queue = this.queue.then(() => resume).then((st) => (this.adopt(st as SessionState<Op>) ? transport.connect() : undefined))
-    transport.onMessage = (m) => this.enqueue(() => this.onMessage(m))
+    transport.onMessage = (m) => {
+      const link = this.link
+      this.enqueue(() => this.onMessage(m, link))
+    }
     transport.onStatus = (s) => {
       if (s === 'open') {
         this.online = true
+        this.behind = true
+        this.link++
         transport.send(
           this.joined
             ? { t: 'hello', room: opts.room, user: opts.user, have: this.rev, last: this.last(), site: this.site, key: this.key, rev: OPS_REV }
@@ -288,7 +301,7 @@ export class CollabSession<Op = unknown> {
           this.buffer.push({ op, applied: true, undo: res.undo })
           resolve(res.result)
         }
-        this.flush()
+        await this.flush()
       }),
     )
   }
@@ -417,7 +430,7 @@ export class CollabSession<Op = unknown> {
     })
   }
 
-  private async onMessage(m: HubMsg) {
+  private async onMessage(m: HubMsg, link: number) {
     if (this.closed || this.status === 'error') return
     switch (m.t) {
       case 'welcome': {
@@ -441,13 +454,15 @@ export class CollabSession<Op = unknown> {
           // document stayed editable, and what was typed forked from the room's)
           if (this.statusNow() === 'error') return
         }
+        // (the connection may have broken and opened again meanwhile: what was missed then is in the welcome to come)
+        if (link === this.link) this.behind = false
         if (this.inflight) {
           // not sequenced before the connection dropped: its ops were rebased onto everything up to
           // `rev` meanwhile, so that is their base now (the hub ignores it if the first send arrived)
           this.inflight.base = this.rev
           this.transport.send({ t: 'ops', id: this.inflight.id, base: this.rev, ops: this.inflight.items.map((i) => i.op).filter(notNull) })
         }
-        this.flush()
+        await this.flush()
         if (this.presence !== undefined) this.transport.send({ t: 'presence', data: this.presence })
         this.setStatus('live')
         this.scheduleDigest()
@@ -519,7 +534,7 @@ export class CollabSession<Op = unknown> {
     this.rev = b.seq
     const max = this.opts.logWindow ?? 5000
     if (this.log.length > max) this.log.splice(0, this.log.length - max)
-    this.flush()
+    await this.flush()
     this.adapter.settled?.()
     this.emit('change', undefined)
     this.scheduleDigest()
@@ -685,18 +700,32 @@ export class CollabSession<Op = unknown> {
     this.log.push({ seq: b.seq, site: b.site, ops: items.map((i) => i.op).filter(notNull), id: b.id })
   }
 
-  private flush() {
-    if (this.inflight || !this.buffer.length || !this.online || !this.joined || this.status === 'error') return
+  private get sendable(): boolean {
+    return !this.inflight && !!this.buffer.length && this.online && this.joined && !this.closed && this.status !== 'error'
+  }
+
+  /** (called in the queue: nothing is applied while it waits for `due`) */
+  private async flush() {
+    const waits = (it: Item<Op>) => it.op !== null && !it.applied && !!this.adapter.pessimistic?.(it.op)
+    if (this.adapter.due)
+      for (let it: Item<Op> | undefined; this.sendable && (it = this.buffer.find(waits)); ) {
+        try {
+          const op = await this.adapter.due(it.op as Op, this.behind)
+          // (the connection may have gone meanwhile: it is asked again when it is back)
+          if (op === undefined || (op && !this.sendable)) return
+          it.op = op
+          if (op) break
+          it.done?.(null)
+        } catch (e) {
+          it.op = null
+          it.fail?.(e as Error)
+        }
+        it.done = it.fail = undefined
+      }
+    if (!this.sendable) return
     // a batch ends with its first op that waits for the hub: the ops after it are made on a document without it, and
     // are moved past it (`ack`) before they are sent — sent in its batch, they went to the room as made, wrong
-    const cut = this.buffer.findIndex((it) => {
-      if (it.op === null || it.applied || !this.adapter.pessimistic?.(it.op)) return false
-      if (this.adapter.due) it.op = this.adapter.due(it.op)
-      if (it.op) return true
-      it.done?.(null)
-      it.done = undefined
-      return false
-    })
+    const cut = this.buffer.findIndex(waits)
     const items = cut >= 0 ? this.buffer.slice(0, cut + 1) : this.buffer
     this.buffer = cut >= 0 ? this.buffer.slice(cut + 1) : []
     const id = `${this.site}-${Date.now().toString(36)}-${++this.counter}`
