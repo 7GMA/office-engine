@@ -1562,7 +1562,9 @@ export class XlsxWorkbook {
         if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
         else if (t === T_SST || t === T_STR) {
           const str = t === T_SST ? (this.sst[val as number] ?? '') : (val as string)
-          item = { text: formatText(str, fmt), input: str }
+          // a list of helper cells is often hidden with `;;;`: a format changes what the list offers only where it
+          // places the text (`@`), so hiding or replacing it empties no list and makes no value of an empty text
+          item = { text: fmt?.includes('@') ? formatText(str, fmt) : str, input: str }
         } else if (t === T_BOOL) item = { text: val ? 'TRUE' : 'FALSE', input: val ? 'TRUE' : 'FALSE' }
         else if (t === T_DATE) {
           const serial = isoToSerial(val as string, this.date1904)

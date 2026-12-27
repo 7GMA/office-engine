@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs'
 import { Engine } from '../src/core/worker/engine'
 import type { Block, DocxMeta, Paragraph } from '../src/core/docx/types'
 import type { SheetProgress } from '../src/core/xlsx/types'
-import { formatValue } from '../src/core/xlsx/numfmt'
+import { evaluateFormula } from '../src/core/xlsx/formula'
+import { formatText, formatValue } from '../src/core/xlsx/numfmt'
 import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { openSource } from '../src/core/source'
@@ -106,6 +107,88 @@ describe('numfmt', () => {
     expect(f((86400 - 0.04) / 86400, 'h:mm:ss.0')).toBe('0:00:00.0')
     expect(f((86400 - 0.06) / 86400, 'h:mm:ss.0')).toBe('23:59:59.9')
     expect(f(-0.00001, 'h:mm:ss')).toBe('########')
+  })
+  // https://github.com/p10node/office-engine/issues/194
+  test('General inside a longer format is the number, not the letters', () => {
+    expect(f(12, 'General" kg"')).toBe('12 kg')
+    expect(f(12, '"No. "General')).toBe('No. 12')
+    expect(formatValue(-5, '[Red]General')).toEqual({ text: '-5', color: '#ff0000' })
+    expect(f(5, 'General;General;"-"')).toBe('5')
+    expect(f(-5, 'General;General;"-"')).toBe('5')
+    expect(f(0, 'General;General;"-"')).toBe('-')
+    expect(f(3.5, '[$-409]General')).toBe('3.5')
+    expect(f(-5, '"$"General')).toBe('-$5')
+    expect(f(123, '[DBNum1]General')).toBe('123')
+  })
+  // https://github.com/p10node/office-engine/issues/365
+  test('a fourth section is the one for text: it hides it or takes its place', () => {
+    const t = (fmt: string) => formatText('secret', fmt)
+    expect(t(';;;')).toBe('')
+    expect(t('0;-0;0;')).toBe('')
+    expect(t('0;-0;0;"n/a"')).toBe('n/a')
+    expect(t('"foo";"bar";"baz";"qux"')).toBe('qux')
+    expect(t('0;0;0;"<"@">"')).toBe('<secret>')
+    expect(t('0;0;0;General')).toBe('secret')
+    // with fewer sections text is shown as it is
+    expect([t(';;'), t('0;-0;0'), t('General" kg"')]).toEqual(['secret', 'secret', 'secret'])
+    expect(evaluateFormula('TEXT("abc",";;;")', { provider: { value: () => null, bounds: () => ({ rows: 0, cols: 0 }), hasSheet: () => true }, r: 0, c: 0 })).toBe('')
+  })
+  // https://github.com/p10node/office-engine/issues/369
+  test('fractions are the continued-fraction convergents Excel shows', () => {
+    expect(f(12.3, '# ?/?')).toBe('12 1/3')
+    expect(f(-123.456, '# ??/??')).toBe('-123 26/57')
+    expect(f(0.7, '?/?')).toBe('2/3')
+    // a wide denominator took seconds when every one was tried
+    const from = performance.now()
+    for (let i = 1; i <= 100; i++) f(i / 997, '# ??/?????????')
+    expect(performance.now() - from).toBeLessThan(1000)
+  })
+  test('spaces around the slash of a fraction; a slash with no fraction is a character', () => {
+    // these looped until memory ran out
+    expect(f(1.5, '# ?/?')).toBe('1 1/2')
+    expect(f(1.5, '# ? / ?')).toBe('1 1 / 2')
+    expect(f(0.5, '# ?? / 16')).toBe('  8 / 16')
+    expect(f(5, '0 / "month"')).toBe('5 / month')
+  })
+  test('a value that is not finite (1e999 in a file) is written as its name, and nothing is computed from it', () => {
+    // each of these looped for ever, or threw
+    expect([f(Infinity, '# ?/?'), f(-Infinity, '# ??/??'), f(NaN, '# ?/?'), f(1e308, '# ?/?%'), f(Infinity, '0.00E+00')]).toEqual(['Infinity', '-Infinity', 'NaN', 'Infinity', 'Infinity'])
+    expect([f(Infinity, '"$"#,##0'), f(1e308, '0%'), f(NaN, 'yyyy-mm-dd')]).toEqual(['$Infinity', 'Infinity%', '########'])
+  })
+  test('a letter is a year or an era only where a recorded value says so', () => {
+    // `B1` and `B2` before a date name a calendar
+    expect([f(45000, 'B2dd/mm/yyyy'), f(45000, '[$-1170000]b2dd/mm/yyyy;@'), f(45000, 'B1yyyy-mm-dd')]).toEqual(['215/03/2023', '215/03/2023', '12023-03-15'])
+    expect(f(45000, '[$-404]e/m/d')).toBe('e/3/15')
+    expect([f(0, '0;0;e'), f(-1, '0;b')]).toEqual(['e', '-1'])
+    expect(f(45000, '[$-411]0 ge')).toBe('45000 e')
+    expect(f(5, '@"x"@')).toBe('5x5')
+  })
+  test('the sign of a fraction is kept whatever its literals hold; under 1/999 the value is what it was', () => {
+    expect([f(0.001, '# ???/???'), f(-0.001, '# ???/???'), f(-0.0001, '# ???/???'), f(-0.001, '?/?'), f(-0.01, '# ?/8')]).toEqual(['   1/999', '-   1/999', '-0        ', '-0/1', '-0    '])
+    // a `/` in a literal, in a currency tag or escaped is not the fraction's
+    expect([f(-1.5, '"w/ "# ?/?'), f(-0.5, '"N/A "?/?'), f(-1.5, '\\/# ?/?')]).toEqual(['-w/ 1 1/2', '-N/A 1/2', '-/1 1/2'])
+    expect([f(-2.25, '[$kr/-414] # ?/?'), f(-2.5, '[$B/.-180A] # ??/??'), f(-0.75, '"w/o "?/4')]).toEqual(['-kr/ 2 1/4', '-B/. 2  1/2 ', '-w/o 3/4'])
+    expect(f(-0.0001, '"Q1 "# ?/?')).toBe('-Q1 0    ')
+    expect(formatValue(-1.5, '"w/ "# ?/?', false, true).text).toBe('-w/ 1 1/2')
+  })
+  test('numbered colours and am/pm', () => {
+    expect(formatValue(5, '[Color10]#,##0')).toEqual({ text: '5', color: '#008000' })
+    expect(formatValue(5, '[Color 3]0').color).toBe(formatValue(5, '[Red]0').color)
+    expect(formatValue(5, '[Color57]0').color).toBeUndefined()
+    expect(f(0.75, 'h:mm am/pm')).toBe('6:00 PM')
+    expect(f(0.75, 'h:mm a/p')).toBe('6:00 p')
+    expect(f(0.75, '[$-809]h:mm am/pm')).toBe('6:00 pm')
+  })
+  test('era, weekday and year codes, as far as recorded values say', () => {
+    expect(f(45000, '[$-411]ge.m.d')).toBe('R5.3.15')
+    // the first day of an era, and the day before it
+    expect([f(43586, '[$-411]ge.m.d'), f(43585, '[$-411]ge.m.d')]).toEqual(['R1.5.1', 'H31.4.30'])
+    expect(f(45000, '[$-411]aaaa')).toBe('水曜日')
+    expect(f(0.7, 'e')).toBe('1900')
+    expect(f(1, 'b')).toBe('43')
+    expect(f(1, '@@')).toBe('1')
+    // letters of a word typed without quotes are no year, nor are those beside a number
+    expect([f(5, '0 lb'), f(5, '0 e'), f(5, 'Free')]).toEqual(['5 l', '5 e', 'Free'])
   })
   // https://github.com/p10node/office-engine/issues/3
   test('matches Excel on the issue #3 repros', () => {
