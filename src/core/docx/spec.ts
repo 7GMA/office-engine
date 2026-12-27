@@ -92,6 +92,7 @@ export function tableSpec(t: Table): TableSpec {
     cols: t.cols,
     rows: t.rows.map((r) => ({
       src: r.src,
+      ...(r.made ? { made: true } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,
