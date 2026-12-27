@@ -116,8 +116,12 @@ export function useAriaSelected(root: RefObject<HTMLElement | null>, panes: Pane
     let cells = was?.cells
     if (!cells || drawn) {
       cells = new Map()
-      // (a copy of a cell, painted by a pane that does not own it, has no id)
-      for (const x of el.getElementsByClassName('de-cell')) if (x.id) cells.set(x.id, x)
+      // (a copy of a cell, painted by a pane that does not own it, has no id; it may be the element of a cell that was
+      // selected, kept by React for the copy: it says nothing of the selection)
+      for (const x of el.getElementsByClassName('de-cell')) {
+        if (x.id) cells.set(x.id, x)
+        else x.removeAttribute('aria-selected')
+      }
     }
     const selected = (r: number, c: number) => r >= rect.r0 && r <= rect.r1 && c >= rect.c0 && c <= rect.c1
     const say = (r: number, c: number) => {

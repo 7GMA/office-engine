@@ -2296,6 +2296,21 @@ describe('xlsx text over the cells beside it, and borders', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('a selected cell that scrolls out and is painted only for its running text is not said to be selected (#373)', async () => {
+    const v = await look([2, 3, 4].map((n) => r(n, t(`A${n}`, 'a text long enough to run over the cells beside it'))).join('') + r(10, t('P10', 'far')), undefined, undefined, true)
+    await v.clickCell('A2')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 3)
+    // column A leaves the view; its texts still run into it, painted by copies that are no cells of the grid
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollLeft = 200))
+    await v.page.waitForFunction(() => !document.querySelector('[role="gridcell"][id][aria-colindex="2"]'))
+    await v.page.locator('.de-cell:not([id])').first().waitFor()
+    expect(await v.page.evaluate(() => document.querySelectorAll('.de-cell:not([id])[aria-selected]').length)).toBe(0)
+    expect((await said(v)).wrong).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+
   test('a cell whose text runs over others is named by its own text, and those it runs over are not named by it (#373)', async () => {
     const long = 'A long title that runs over the cells beside it'
     const v = await look(r(1, t('A1', long), e('B1', 1), e('C1', 1)) + r(2, t('C2', 'Right aligned text that runs to the left', 3)))
