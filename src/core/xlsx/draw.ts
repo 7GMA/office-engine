@@ -23,6 +23,8 @@ import { formatGeneral } from './numfmt'
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
 import { cellAsks, cellFit, fittedHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
+import { givenBorder, parseBorder, sharedBorder, type BorderLine, type Side } from './borders'
+import { acrossEnd, centersAcross, crossedColumns, mayRunOver, mergedSpans, occupied, stopsOf, textRoom, textStart, type Span } from './textrun'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, Merge, TextRun } from './types'
 import { colName, type SheetData, type XlsxWorkbook } from './workbook'
@@ -230,15 +232,9 @@ export class MergeIndex {
   }
 }
 
-interface Border {
-  w: number
-  style: string
-  color: Rgba
-}
-
 interface Row {
   cells: Map<number, CellOut>
-  /** the cells with text, by column, in order */
+  /** the cells that stop text (`textrun.ts`: with a value or a formula), by column, in order */
   filled: number[]
   /** the row's own format (`RowOut.s`) */
   s?: number
@@ -498,8 +494,8 @@ export class SheetDrawer {
           const filled: number[] = []
           for (const c of row.cells) {
             cells.set(c[0], this.printed(c))
-            // (an error printed as nothing is still a value: text does not run over its cell)
-            if (c[1] !== '') filled.push(c[0])
+            // (an error printed as nothing is still a value, as is a formula's empty text: text does not run over them)
+            if (occupied(c)) filled.push(c[0])
           }
           this.rowCache.set(row.r, { cells, filled, ...(row.s ? { s: row.s } : {}) })
         }
@@ -546,8 +542,8 @@ export class SheetDrawer {
       c1 = Math.max(c1, c)
     }
     const last = Math.min(MAX_ROWS - 1, Math.max(this.d.maxRow, this.d.rows.length - 1))
-    /** the last text of each row that may run on to the right of it */
-    const tails: { r: number; cell: CellOut }[] = []
+    /** the last text of each row that may run on to the right of it, and the columns after it that would stop it */
+    const tails: { r: number; cell: CellOut; stops: number[] }[] = []
     const byRow = [...this.merges].sort((a, b) => a.r0 - b.r0)
     const turned = new MergeSweep(byRow)
     for (let a = 0; a <= last; a += 2000) {
@@ -564,7 +560,22 @@ export class SheetDrawer {
         }
         if (fit) await this.fitRow(row.r, fit, turned)
         // (text not shown, in a hidden row or column, runs over nothing)
-        if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail })
+        if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail, stops: stopsOf(row.cells, tail[0]) })
+        // (and a text centred across the empty cells past the last one needs them)
+        if (this.rowAxis.size(row.r) > 0) {
+          // (found once a row, at its first such cell: a row may be thousands of them)
+          let of: { stops: number[]; merged: Span[]; at: Map<number, CellOut> } | undefined
+          for (const cell of row.cells) {
+            const css = this.styles[cell[2]]
+            if (!cell[1] || !centersAcross(css, cell[3])) continue
+            of ??= { stops: stopsOf(row.cells), merged: mergedSpans(this.mergesOver(row.r, row.r)), at: new Map(row.cells.map((x) => [x[0], x])) }
+            const { at, stops, merged } = of
+            const room = textRoom(cell[0], stops, merged)
+            if (!room) continue
+            const end = acrossEnd(cell[0], room.right, (c) => this.styles[at.get(c)?.[2] ?? this.colStyles.get(c) ?? 0])
+            if (end > c1 && (await this.width(shownText(cell[1], css), this.runStyle(css, cell[4]))) + 2 * PAD_X > this.colAxis.size(cell[0])) c1 = end
+          }
+        }
       }
     }
     for (const m of this.merges) {
@@ -578,19 +589,18 @@ export class SheetDrawer {
       add(this.rowAt(box.y + box.h - 0.5), this.colAt(box.x + box.w - 0.5))
     }
     // text running on past the last column is printed whole, as Excel prints it: the columns it runs over are printed
-    const over = new MergeSweep(byRow)
-    tails.sort((x, y) => x.r - y.r)
-    for (const { r, cell } of tails) {
+    for (const { r, cell, stops } of tails) {
       const c = cell[0]
       if (c < c1 - SPILL_COLS) continue
       const style = this.runStyle(this.styles[cell[2]] ?? {}, cell[4])
       // (a guess first: most texts fit their cell, and are not measured)
       if (cell[1].length * style.size * 0.7 <= this.colAxis.size(c) - 2 * PAD_X) continue
-      // (a merged cell's text is its own)
-      if (over.at(r, c)) continue
+      // (a merged cell's text is its own; the columns past what stops the text are not its to print)
+      const room = textRoom(c, stops, mergedSpans(this.mergesOver(r, r)))
+      if (!room) continue
       const wide = (await this.width(shownText(cell[1], this.styles[cell[2]]), style)) + 2 * PAD_X
       let reach = c
-      for (let x = this.colAxis.size(c); x < wide && reach < Math.min(MAX_COL - 1, c + SPILL_COLS); ) x += this.colAxis.size(++reach)
+      for (let x = this.colAxis.size(c); x < wide && reach < Math.min(room.right, c + SPILL_COLS); ) x += this.colAxis.size(++reach)
       if (reach > c1) c1 = reach
     }
     return r1 < 0 ? undefined : { r0, c0, r1, c1 }
@@ -652,7 +662,8 @@ export class SheetDrawer {
   private runsRight(cell: CellOut): boolean {
     const css = this.styles[cell[2]] ?? {}
     const align = css.textAlign as string | undefined
-    return (!align || align === 'left') && css.whiteSpace !== 'pre-wrap' && !css.textRotate && !css.shrinkToFit
+    // (asked of texts only: a number's `###` never runs)
+    return (!align || align === 'left') && mayRunOver(css, 0)
   }
 
   /** the row at `y` px from the sheet's top */
@@ -992,19 +1003,12 @@ export class SheetDrawer {
       return true
     }
 
-    type Side = 'borderTop' | 'borderBottom' | 'borderLeft' | 'borderRight'
-    /** the border a place gives to one side: its own, and for the edge of a merged cell the first cell's where it has none */
-    const given = (r: number, c: number, side: Side): Border | undefined => {
+    const sideAt = (r: number, c: number, side: Side): BorderLine | undefined => {
       const rr = r >= 0 && c >= 0 ? this.rowCache.get(r) : undefined
-      if (!rr) return undefined
-      const own = parseBorder(this.styles[styleAt(c, rr)]?.[side])
-      const m = covered.get(key(r, c))
-      if (!m) return own
-      const outward = side === 'borderLeft' ? c === m.c0 : side === 'borderRight' ? c === m.c1 : side === 'borderTop' ? r === m.r0 : r === m.r1
-      if (!outward) return undefined
-      const first = this.rowCache.get(m.r0)
-      return own ?? parseBorder(first ? this.styles[styleAt(m.c0, first)]?.[side] : undefined)
+      return rr && parseBorder(this.styles[styleAt(c, rr)]?.[side])
     }
+    /** the border a place gives to one side (`borders.ts`); nothing where its row is not read */
+    const given = (r: number, c: number, side: Side): BorderLine | undefined => (r >= 0 && c >= 0 && this.rowCache.has(r) ? givenBorder(r, c, side, covered.get(key(r, c)), sideAt) : undefined)
     // the shown column (row) before and after one: a hidden one has no edge
     const before = (axis: SizeAxis, i: number) => {
       for (i--; i >= 0 && axis.size(i) === 0; i--);
@@ -1019,17 +1023,7 @@ export class SheetDrawer {
      * edge (a page break, the end of the repeated rows) the place across is on another page or in another block,
      * and a cell draws the border it has, as Excel prints it
      */
-    const across = (r: number, c: number, side: Side): Border | undefined => (r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1 ? given(r, c, side) : undefined)
-    /**
-     * The border drawn on an edge two places share, each giving its own: the heavier one (`stronger`), the right or
-     * lower place's when they weigh the same. The grid does not choose: each cell has its borders inside its own box,
-     * side by side, so Excel's rule is used, and one line is drawn. `first`: the place left of / above the edge.
-     */
-    const shared = (mine: Border | undefined, other: Border | undefined, first: boolean): Border | undefined => {
-      if (!mine || !other) return mine
-      const d = strength(mine) - strength(other)
-      return d > 0 || (d === 0 && !first) ? mine : undefined
-    }
+    const across = (r: number, c: number, side: Side): BorderLine | undefined => (r >= b.r0 && r <= b.r1 && c >= b.c0 && c <= b.c1 ? given(r, c, side) : undefined)
 
     /** a link over the cells [r0, r1] × [c0, c1], as far as they are in the region */
     const linkOver = (link: CellLink, r0: number, c0: number, r1: number, c1: number) => {
@@ -1100,12 +1094,12 @@ export class SheetDrawer {
       const left = before(this.colAxis, m.c0)
       const right = after(this.colAxis, m.c1, MAX_COL)
       for (const c of this.colAxis.shown(Math.max(m.c0, b.c0 - 1), Math.min(m.c1, b.c1 + 1))) {
-        this.edge(borders, shared(sideOf(m.r0, c, 'borderTop'), across(above, c, 'borderBottom'), false), X(c), y, X(c + 1), y)
-        this.edge(borders, shared(sideOf(m.r1, c, 'borderBottom'), across(below, c, 'borderTop'), true), X(c), y + h, X(c + 1), y + h)
+        this.edge(borders, sharedBorder(sideOf(m.r0, c, 'borderTop'), across(above, c, 'borderBottom'), false), X(c), y, X(c + 1), y)
+        this.edge(borders, sharedBorder(sideOf(m.r1, c, 'borderBottom'), across(below, c, 'borderTop'), true), X(c), y + h, X(c + 1), y + h)
       }
       for (const r of this.rowAxis.shown(Math.max(m.r0, b.r0), Math.min(m.r1, b.r1))) {
-        this.edge(borders, shared(sideOf(r, m.c0, 'borderLeft'), across(r, left, 'borderRight'), false), x, Y(r), x, Y(r + 1))
-        this.edge(borders, shared(sideOf(r, m.c1, 'borderRight'), across(r, right, 'borderLeft'), true), x + w, Y(r), x + w, Y(r + 1))
+        this.edge(borders, sharedBorder(sideOf(r, m.c0, 'borderLeft'), across(r, left, 'borderRight'), false), x, Y(r), x, Y(r + 1))
+        this.edge(borders, sharedBorder(sideOf(r, m.c1, 'borderRight'), across(r, right, 'borderLeft'), true), x + w, Y(r), x + w, Y(r + 1))
       }
       borders.push(...this.diagonals(css, x, y, w, h))
     }
@@ -1126,9 +1120,9 @@ export class SheetDrawer {
         const w = this.colAxis.size(c)
         fills.push(...this.fill(css, x, y, w, h))
         // (what a neighbour gives is looked for only where the cell has a border to give)
-        const side = (v: string | number | undefined, at: () => Border | undefined, first: boolean) => {
+        const side = (v: string | number | undefined, at: () => BorderLine | undefined, first: boolean) => {
           const own = parseBorder(v)
-          return own ? shared(own, at(), first) : undefined
+          return own ? sharedBorder(own, at(), first) : undefined
         }
         this.edge(borders, side(css.borderTop, () => across(above, c, 'borderBottom'), false), x, y, x + w, y)
         this.edge(borders, side(css.borderBottom, () => across(below, c, 'borderTop'), true), x, y + h, x + w, y + h)
@@ -1141,6 +1135,7 @@ export class SheetDrawer {
       const lo = Math.min(b.c0, Math.max(spill[0], b.c0 - SPILL_COLS))
       const hi = Math.max(b.c1, Math.min(spill[1], b.c1 + SPILL_COLS))
       const filled = row.filled.filter((c) => c >= lo && c <= hi && !covered.has(key(r, c)))
+      const merged = filled.length ? mergedSpans(this.mergesOver(r, r)) : []
       for (let k = 0; k < filled.length; k++) {
         if (over()) break rows
         const c = filled[k]
@@ -1148,15 +1143,12 @@ export class SheetDrawer {
         const w = this.colAxis.size(c)
         if (w <= 0) continue
         const css = this.styles[cell[2]] ?? {}
-        // the empty cells around it it may run over: as far as the next cell with a value or a merged cell, within `spill`
-        const prev = k > 0 ? filled[k - 1] : -1
-        const next = k + 1 < filled.length ? filled[k + 1] : Infinity
-        let left = c
-        while (left - 1 >= Math.max(lo, prev + 1) && !covered.has(key(r, left - 1))) left--
-        let right = c
-        while (right + 1 <= Math.min(hi, next - 1) && !covered.has(key(r, right + 1))) right++
+        // the empty cells around it it may run over, within `spill` (`cell` is not under a merged one: there is room)
+        const room = textRoom(c, row.filled, merged)!
+        const left = Math.max(lo, room.left)
+        const right = Math.min(hi, room.right)
         const own = c >= b.c0 && c <= b.c1
-        if (own) await formulaLinkAt(r, c, { r0: r, c0: c, r1: r, c1: c })
+        if (own && !cell[6]) await formulaLinkAt(r, c, { r0: r, c0: c, r1: r, c1: c })
         // a cell off the region matters only when its text can reach it
         if (!own && (c < b.c0 ? right < b.c0 : left > b.c1)) continue
         // (tilted text runs on over the cells to the right, but not over one with a fill: the grid draws it after)
@@ -1169,12 +1161,14 @@ export class SheetDrawer {
           }
           return cols.filter((cc) => cc > c).map((cc) => [X(cc), X(cc + 1)])
         }
-        const { items, reach } = await this.cellText(cell, css, X(c), y, w, h, { x0: X(left), x1: X(right + 1) }, covers)
+        // centred across the selection: over this cell and the empty ones after it set the same way
+        const span = centersAcross(css, cell[3]) ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)]) + 1) - X(c) : undefined
+        const { items, reach } = await this.cellText(cell, css, X(c), y, w, h, { x0: X(left), x1: X(right + 1) }, covers, span)
         texts.push(...items)
         if (grid && reach) {
           let set = hiddenLines.get(r)
           if (!set) hiddenLines.set(r, (set = new Set()))
-          for (let cc = left + 1; cc <= right; cc++) if (X(cc) > reach[0] + 0.5 && X(cc) < reach[1] - 0.5) set.add(cc)
+          for (const cc of crossedColumns(left, right, reach[0], reach[1], X)) set.add(cc)
         }
       }
     }
@@ -1238,10 +1232,10 @@ export class SheetDrawer {
   }
 
   /** a border along an edge, as Excel draws it: on the gridline, its corners joined */
-  private edge(out: DrawItem[], b: Border | undefined, x0: number, y0: number, x1: number, y1: number) {
+  private edge(out: DrawItem[], b: BorderLine | undefined, x0: number, y0: number, x1: number, y1: number) {
     if (!b) return
     const horiz = y0 === y1
-    const paint = { t: 'color' as const, color: this.setup.blackAndWhite ? BLACK : b.color }
+    const paint = { t: 'color' as const, color: this.setup.blackAndWhite ? BLACK : (parseColor(b.color) ?? BLACK) }
     if (b.style === 'double') {
       // two lines a line apart
       for (const off of [-1, 1]) {
@@ -1332,7 +1326,7 @@ export class SheetDrawer {
    * A cell's text in its box (x, y, w, h): aligned, wrapped, shrunk or turned as its format says, clipped to the cell,
    * or to the empty cells around it it may run over (`run`): then `reach` is how far it goes.
    */
-  private async cellText(cell: CellOut, css: CellCss, x: number, y: number, w: number, h: number, run: { x0: number; x1: number } | null, covers?: () => [number, number][]): Promise<{ items: DrawItem[]; reach?: [number, number] }> {
+  private async cellText(cell: CellOut, css: CellCss, x: number, y: number, w: number, h: number, run: { x0: number; x1: number } | null, covers?: () => [number, number][], span?: number): Promise<{ items: DrawItem[]; reach?: [number, number] }> {
     const [, raw, , kind, color] = cell
     if (!raw) return { items: [] }
     const style = this.runStyle(css, color)
@@ -1401,10 +1395,10 @@ export class SheetDrawer {
       laid = await layoutParagraphs(this.opts.fonts, paras(factor, 'left'), 1e6, { wrap: false, onMissing })
     }
     const tw = laid.width
-    const lx = align === 'right' ? w - padR - tw : align === 'center' ? (w - tw) / 2 : padL
+    const lx = textStart(span !== undefined ? 'center' : align, span ?? w, tw, padL, padR)
     const placed: DrawItem = { t: 'group', transform: translate(x + lx, y + top(laid.height)), items: laid.items }
     // text wider than its cell runs over the empty cells beside it (not a number, which shows ### instead)
-    if (tw > inner + 0.5 && run && kind !== 1 && !shrunk) return { items: [clipped([placed], run.x0, run.x1)], reach: [Math.max(run.x0, x + lx), Math.min(run.x1, x + lx + tw)] }
+    if ((tw > inner + 0.5 || (span ?? w) > w) && run && kind !== 1 && !shrunk) return { items: [clipped([placed], run.x0, run.x1)], reach: [Math.max(run.x0, x + lx), Math.min(run.x1, x + lx + tw)] }
     return { items: [clipped([placed], x, x + w)] }
   }
 
@@ -1599,24 +1593,6 @@ export class SheetDrawer {
     return [{ t: 'image', image, x: 0, y: 0, w, h }]
   }
 }
-
-/** how heavy a border is, for the one an edge shows: its width first, then double over single, solid over dashed over dotted */
-function strength(b: Border): number {
-  return b.w * 4 + (b.style === 'double' ? 3 : b.style === 'solid' ? 2 : b.style === 'dashed' ? 1 : 0)
-}
-
-/** `1px solid #000` as styles.ts writes a border */
-function parseBorder(v: string | number | undefined): Border | undefined {
-  if (typeof v !== 'string') return undefined
-  // (a sheet has a handful of borders, each asked for by every cell that has it and by its neighbours)
-  if (PARSED.has(v)) return PARSED.get(v)
-  const m = /^([\d.]+)px (solid|dashed|dotted|double) (.+)$/.exec(v.trim())
-  const out = m ? { w: Number(m[1]), style: m[2], color: parseColor(m[3]) ?? BLACK } : undefined
-  if (PARSED.size >= 4096) PARSED.clear()
-  PARSED.set(v, out)
-  return out
-}
-const PARSED = new Map<string, Border | undefined>()
 
 function safe(fn: () => string, dflt: string): string {
   try {

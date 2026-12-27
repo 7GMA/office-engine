@@ -147,6 +147,8 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
       if (h && h !== 'general') {
         hAlign = h
         css.textAlign = h === 'center' || h === 'centerContinuous' ? 'center' : h === 'right' ? 'right' : h === 'justify' || h === 'distributed' ? 'justify' : 'left'
+        // centred over the empty cells after it too (`textrun.ts`): no CSS of its own, the views take it out
+        if (h === 'centerContinuous') css.centerAcross = 1
       }
       const v = al.a.vertical
       css.alignItems = v === 'top' ? 'flex-start' : v === 'center' ? 'center' : 'flex-end'

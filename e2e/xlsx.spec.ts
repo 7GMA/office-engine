@@ -457,9 +457,10 @@ describe('xlsx editing', () => {
 
     await v.selectRange('J12', 'K13')
     await v.btn('Borders').click()
+    const lines = await v.page.locator('.de-bd').count()
     await v.page.locator('button[aria-label="All borders"]').click()
-    await v.page.waitForTimeout(300)
-    expect((await cellBox(v, 'K13'))?.style ?? '').toMatch(/border/)
+    // (the lines are drawn over the cells, one an edge: not by the cells' boxes)
+    await v.page.waitForFunction((n) => document.querySelectorAll('.de-bd').length > n, lines)
     expect((await saved(v)).cell('J10')).toBe('$12.50')
   })
 
@@ -950,6 +951,8 @@ describe('xlsx input and keys (QA 19/11/2026)', () => {
     await v.page.keyboard.press('Tab')
     await v.page.keyboard.type('c')
     await v.page.keyboard.press('Enter')
+    // (the jump goes by the rows the grid has: those of before the last edit's answer would stop it short)
+    await shownIs(v, 'M20', 'c')
     await v.clickCell('K20')
     await v.page.keyboard.press('ControlOrMeta+ArrowRight')
     await atRef(v, 'M20')
@@ -2056,5 +2059,308 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     await sizeShows(none, '14.5')
     expect(await stylesXml(none)).toContain('<sz val="14.5"/>')
     expect(none.errors).toEqual([])
+  })
+})
+
+describe('xlsx text over the cells beside it, and borders', () => {
+  const sides = (which: string, style = 'thin') => `<border>${['left', 'right', 'top', 'bottom'].map((n) => (which.includes(n[0]) ? `<${n} style="${style}"/>` : `<${n}/>`)).join('')}</border>`
+  // 1 a fill, 2 centred, 3 right, 4 centred across, 5 every side, 6…11 the sides of a box of 3 × 2 cells
+  const BORDERS = ['<border/>', sides('lrtb'), ...['lt', 't', 'tr', 'lb', 'b', 'rb'].map((x) => sides(x, 'medium'))]
+  const align = (h: string) => `<xf><alignment horizontal="${h}"/></xf>`
+  const LOOK =
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2EFDA"/></patternFill></fill></fills>' +
+    `<borders count="${BORDERS.length}">${BORDERS.join('')}</borders><cellXfs count="13"><xf/><xf fillId="2"/>${align('center')}${align('right')}${align('centerContinuous')}` +
+    BORDERS.slice(1).map((_, i) => `<xf borderId="${i + 1}"/>`).join('') + '<xf numFmtId="164"/></cellXfs></styleSheet>'
+  const t = (ref: string, v: string, s = 0) => `<c r="${ref}" s="${s}" t="inlineStr"><is><t>${v}</t></is></c>`
+  const e = (ref: string, s: number) => `<c r="${ref}" s="${s}"/>`
+  const r = (n: number, ...cells: string[]) => `<row r="${n}">${cells.join('')}</row>`
+
+  async function look(data: string, merges: string[] = [], views = '', editable = false) {
+    const tail = merges.length ? `<mergeCells count="${merges.length}">${merges.map((m) => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''
+    const blob = await book({ sheets: [{ name: 'L', rows: data, head: `${views}<cols><col min="1" max="4" width="14" customWidth="1"/></cols>`, tail }], styles: LOOK })
+    const bytes = Buffer.from(await blob.arrayBuffer())
+    const v = await viewer({ src: 'look.xlsx', name: 'look.xlsx', editable }, { wait: false, setup: (x) => x.page.route('**/look.xlsx', (route) => route.fulfill({ body: bytes })) })
+    await v.page.locator('.de-cell').first().waitFor()
+    return v
+  }
+  /** what is on top along the middle of row `row` at `x` px of column `col`: a cell's text, a gridline, or neither */
+  const top = (v: Viewer, col: string, row: number, x: number) =>
+    v.page.evaluate(
+      ({ col, row, x }) => {
+        const head = (s: string) => [...document.querySelectorAll('.de-head-c, .de-head-r')].find((h) => h.textContent === s)!.getBoundingClientRect()
+        const c = head(col)
+        const r = head(String(row))
+        const hit = document.elementsFromPoint(x < 0 ? c.right + x : c.left + x, r.top + r.height / 2)[0]!
+        return hit.classList.contains('de-gl-v') ? 'gridline' : (hit.closest('.de-cell')?.textContent ?? '')
+      },
+      { col, row, x },
+    )
+  /** the texts of the row's cells that reach past their cell, with how far they are seen */
+  const seen = (v: Viewer, text: string) =>
+    v.page.evaluate((text) => {
+      const cell = [...document.querySelectorAll<HTMLElement>('.de-cell')].find((c) => c.textContent === text)!
+      const span = cell.querySelector('span')!.getBoundingClientRect()
+      const box = cell.getBoundingClientRect()
+      const [, right = 0, , left = right] = (/inset\(([^)]*)\)/.exec(cell.style.clipPath)?.[1] ?? '0 0 0 0').split(' ').map(parseFloat)
+      const cut = !cell.style.clipPath
+      return { left: span.left, right: span.right, from: cut ? box.left : box.left + left, to: cut ? box.right : box.right - right, box: { left: box.left, width: box.width } }
+    }, text)
+
+  test('text runs over a filled empty cell, to both sides and centred across, stops at a formula, and takes the gridlines with it (#175, #176, #177, #180)', async () => {
+    const url = 'a long address that runs over the cell with a fill'
+    const v = await look(
+      r(1, t('A1', url), e('B1', 1)) +
+        r(2, t('A2', 'Text before formula blank result'), '<c r="B2" t="str"><f>""</f><v></v></c>') +
+        r(3, t('B3', 'Centered report title long text', 2)) +
+        r(4, t('C4', 'Right aligned long note text', 3)) +
+        r(5, t('A5', 'Center across selection title', 4), e('B5', 4), e('C5', 4), e('D5', 4)) +
+        r(6, t('A6', 'Text before a hidden number'), '<c r="B6" s="12"><v>7</v></c>') +
+        r(7, t('A7', 'x'), t('B7', 'Right aligned between two filled cells', 3), t('C7', 'y')),
+    )
+    // over the fill of B1, which is under it
+    expect(await top(v, 'B', 1, 4)).toBe(url)
+    const a = await seen(v, url)
+    expect(a.to).toBeGreaterThanOrEqual(a.right - 0.5)
+    // no gridline through it; the one of the row below, where nothing runs, is there
+    expect(await top(v, 'A', 1, -1)).toBe(url)
+    expect(await top(v, 'C', 2, -1)).toBe('gridline')
+    // the formula's empty text ends the run at the edge of A2
+    const f = await seen(v, 'Text before formula blank result')
+    expect(f.to - f.from).toBeCloseTo(f.box.width, 0)
+    for (const text of ['Centered report title long text', 'Right aligned long note text', 'Center across selection title']) {
+      const x = await seen(v, text)
+      expect(x.from).toBeLessThanOrEqual(x.left + 0.5)
+      expect(x.to).toBeGreaterThanOrEqual(x.right - 0.5)
+      expect(x.right - x.left).toBeGreaterThan(x.box.width)
+    }
+    const c = await seen(v, 'Centered report title long text')
+    expect((c.left + c.right) / 2).toBeCloseTo(c.box.left + c.box.width / 2, 0)
+    const rt = await seen(v, 'Right aligned long note text')
+    expect(rt.right).toBeLessThanOrEqual(rt.box.left + rt.box.width)
+    const n = await seen(v, 'Text before a hidden number')
+    expect(n.to - n.from).toBeCloseTo(n.box.width, 0)
+    // with no room on either side it keeps to its right edge and is cut at the left, as on paper
+    const between = await seen(v, 'Right aligned between two filled cells')
+    expect(between.right).toBeLessThanOrEqual(between.box.left + between.box.width)
+    expect(between.right).toBeGreaterThan(between.box.left + between.box.width - 8)
+    expect(between.left).toBeLessThan(between.box.left)
+    // centred over A5:D5, not over its cell
+    const x = await seen(v, 'Center across selection title')
+    expect((x.left + x.right) / 2).toBeCloseTo(x.box.left + x.box.width * 2, 0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('across a freeze line a text and a border go only while the other pane is not scrolled', async () => {
+    const [right, left, centred] = ['Right aligned text from the scrolling columns', 'Left aligned text from a frozen column runs on', 'Centred text that lies across the freeze line']
+    // column A is frozen: texts from it run right, texts beside it run into it
+    const v = await look(
+      r(3, t('C3', right, 3)) + r(4, t('A4', left)) + r(5, t('B5', centred, 2)) + r(60, t('P60', 'far')),
+      [],
+      '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="2" topLeftCell="B3" state="frozen"/></sheetView></sheetViews>',
+    )
+    /** the panes a text is drawn in: the frozen column's and the scrolling one */
+    const panes = (text: string) =>
+      v.page.evaluate((text) => {
+        const x = [...document.querySelectorAll('.de-head-c')].find((h) => h.textContent === 'A')!.getBoundingClientRect().left
+        const of = [...document.querySelectorAll('.de-region')].filter((g) => [...g.querySelectorAll('.de-cell')].some((c) => c.textContent === text))
+        return of.map((g) => (Math.abs(g.getBoundingClientRect().left - x) < 1 ? 'frozen' : 'scrolling')).sort()
+      }, text)
+    const at = (col: string) => v.page.evaluate((col) => [...document.querySelectorAll('.de-head-c')].find((h) => h.textContent === col)?.getBoundingClientRect().left ?? -1, col)
+    const scroll = async (x: number, y: number) => {
+      const was = await at('F')
+      await v.page.locator('.de-grid').evaluate((el, [x, y]) => Object.assign(el, { scrollLeft: x, scrollTop: y }), [x, y])
+      await v.page.waitForFunction(([was, x]) => Math.abs([...document.querySelectorAll('.de-head-c')].find((h) => h.textContent === 'F')!.getBoundingClientRect().left - (was - x)) < 2, [was, x])
+    }
+    expect(await panes(right)).toEqual(['frozen', 'scrolling'])
+    expect(await panes(left)).toEqual(['frozen', 'scrolling'])
+    expect(await panes(centred)).toEqual(['frozen', 'scrolling'])
+    await scroll(30, 0)
+    expect(await panes(right)).toEqual(['scrolling'])
+    expect(await panes(left)).toEqual(['frozen'])
+    expect(await panes(centred)).toEqual(['scrolling'])
+    // and back
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollLeft = 0))
+    await v.page.waitForFunction((right) => [...document.querySelectorAll('.de-cell')].filter((c) => c.textContent === right).length === 2, right)
+    expect(v.errors).toEqual([])
+  })
+
+  test('the border of the first scrolling row and column goes with it, and is not cut at the top of the view', async () => {
+    // B3: a border on its left and top
+    const frozen = await look(r(3, e('B3', 6)) + r(60, t('P60', 'far')), [], '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="2" topLeftCell="B3" state="frozen"/></sheetView></sheetViews>')
+    /** the lines of the frozen panes: those down in the frozen column's, those across in the frozen rows' */
+    const lines = () =>
+      frozen.page.evaluate(() => {
+        const head = (s: string) => [...document.querySelectorAll('.de-head-c, .de-head-r')].find((h) => h.textContent === s)!.getBoundingClientRect()
+        const of = [...document.querySelectorAll('.de-bd')].map((b) => ({ line: b.getBoundingClientRect(), pane: b.closest('.de-region')!.getBoundingClientRect() }))
+        return {
+          down: of.filter((x) => x.line.height > x.line.width && Math.abs(x.pane.left - head('A').left) < 1).length,
+          across: of.filter((x) => x.line.width > x.line.height && Math.abs(x.pane.top - head('1').top) < 1).length,
+        }
+      })
+    await frozen.page.locator('.de-bd').first().waitFor()
+    expect(await lines()).toEqual({ down: 1, across: 1 })
+    await frozen.page.locator('.de-grid').evaluate((el) => Object.assign(el, { scrollLeft: 30, scrollTop: 30 }))
+    // (row 3 is above the view now: it has no header once that is drawn)
+    await frozen.page.waitForFunction(() => !document.querySelector('[data-row="2"]'))
+    expect(await lines()).toEqual({ down: 0, across: 0 })
+
+    // no frozen rows: scrolled so that a row starts at the top of the view, its top border is inside it
+    const v = await look(r(3, e('A3', 6)) + r(60, t('P60', 'far')))
+    await v.page.locator('.de-bd').first().waitFor()
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollTop = 40))
+    await v.page.waitForFunction(() => document.querySelector('[data-row]')!.getAttribute('data-row') === '2')
+    const top = await v.page.evaluate(() => Math.min(...[...document.querySelectorAll('.de-bd')].map((b) => b.getBoundingClientRect().top - b.closest('.de-region')!.getBoundingClientRect().top)))
+    expect(top).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  /**
+   * What the grid says of its cells: those said to be selected, and what is wrong: an id twice, a cell with one that no
+   * row or two rows own, an owned id that no element has or that is another row's, rows with cells out of column order.
+   */
+  const said = (v: Viewer) =>
+    v.page.evaluate(() => {
+      const wrong: string[] = []
+      const cells = [...document.querySelectorAll<HTMLElement>('[role="gridcell"][id]')]
+      const byId = new Map(cells.map((c) => [c.id, c]))
+      if (byId.size !== cells.length) wrong.push('an id twice')
+      const owned = new Map<string, number>()
+      for (const row of document.querySelectorAll('[role="row"][aria-owns]')) {
+        let last = 0
+        for (const id of row.getAttribute('aria-owns')!.split(' ')) {
+          const c = byId.get(id)
+          owned.set(id, (owned.get(id) ?? 0) + 1)
+          if (!c) wrong.push(`no element ${id}`)
+          else if (c.getAttribute('aria-rowindex') !== row.getAttribute('aria-rowindex') || Number(c.getAttribute('aria-colindex')) <= last) wrong.push(`out of place ${id}`)
+          else last = Number(c.getAttribute('aria-colindex'))
+        }
+      }
+      for (const c of cells) if (owned.get(c.id) !== 1) wrong.push(`owned ${owned.get(c.id) ?? 0} times: ${c.id}`)
+      const ref = (c: HTMLElement) => String.fromCharCode(63 + Number(c.getAttribute('aria-colindex'))) + (Number(c.getAttribute('aria-rowindex')) - 1)
+      for (const c of cells) if (!c.hasAttribute('aria-selected')) wrong.push(`no aria-selected ${ref(c)}`)
+      return { wrong, selected: cells.filter((c) => c.getAttribute('aria-selected') === 'true').map(ref).sort() }
+    })
+
+  test('rows own their painted cells and aria-selected follows the selection, with no cell drawn again for it, across frozen panes, a scroll and an edit (#373)', async () => {
+    const grid = [3, 4, 5].map((n) => r(n, t(`A${n}`, `a${n}`), t(`B${n}`, `b${n}`), t(`C${n}`, `c${n}`))).join('')
+    const v = await look(
+      r(1, t('A1', 'title that runs from the frozen column over the others')) + grid + r(60, t('A60', 'a60'), t('P60', 'far')),
+      ['B7:C8'],
+      '<sheetViews><sheetView workbookViewId="0"><pane xSplit="1" ySplit="1" topLeftCell="B2" state="frozen"/></sheetView></sheetViews>',
+      true,
+    )
+    await v.clickCell('A3')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 1)
+    expect(await said(v)).toEqual({ wrong: [], selected: ['A3'] })
+    // what a move of the selection changes on the cells
+    await v.page.evaluate(() => {
+      const w = window as unknown as { __changed: string[] }
+      w.__changed = []
+      new MutationObserver((all) => {
+        for (const m of all) {
+          const cell = (m.target instanceof Element ? m.target : m.target.parentElement)!.closest('.de-cell')
+          if (cell) w.__changed.push(m.type === 'attributes' ? m.attributeName! : m.type)
+          else for (const n of [...m.addedNodes, ...m.removedNodes]) if (n instanceof Element && n.classList.contains('de-cell')) w.__changed.push('cell replaced')
+        }
+      }).observe(document.querySelector('.de-grid')!, { subtree: true, childList: true, attributes: true, characterData: true })
+    })
+    const changed = () => v.page.evaluate(() => (window as unknown as { __changed: string[] }).__changed.splice(0))
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.locator('.de-fx[data-shown="B3"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3'] })
+    // the cell left and the cell entered
+    expect(await changed()).toEqual(['aria-selected', 'aria-selected'])
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.keyboard.press('Shift+ArrowRight')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 4)
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3', 'B4', 'C3', 'C4'] })
+    expect(await changed()).toEqual(['aria-selected', 'aria-selected', 'aria-selected'])
+
+    // scrolled under the standing selection, and back: the cells painted then are said as those before
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollTop = 70))
+    await v.page.waitForFunction(() => !document.querySelector('[data-row="3"]'))
+    expect(await said(v)).toEqual({ wrong: [], selected: [] })
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollTop = 0))
+    await v.page.waitForFunction(() => !!document.querySelector('[data-row="3"]'))
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B3', 'B4', 'C3', 'C4'] })
+
+    // an edit draws the panes anew
+    await v.typeCell('B5', 'edited')
+    await v.page.waitForFunction(() => [...document.querySelectorAll('.de-cell')].some((c) => c.textContent === 'edited'))
+    await v.page.locator('.de-fx[data-shown="B6"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: [] })
+    await v.page.keyboard.press('ArrowUp')
+    await v.page.locator('.de-fx[data-shown="B5"]').waitFor()
+    expect(await said(v)).toEqual({ wrong: [], selected: ['B5'] })
+    expect(v.errors).toEqual([])
+  })
+
+  test('a selected cell that scrolls out and is painted only for its running text is not said to be selected (#373)', async () => {
+    const v = await look([2, 3, 4].map((n) => r(n, t(`A${n}`, 'a text long enough to run over the cells beside it'))).join('') + r(10, t('P10', 'far')), undefined, undefined, true)
+    await v.clickCell('A2')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await v.page.waitForFunction(() => document.querySelectorAll('[aria-selected="true"][role="gridcell"]').length === 3)
+    // column A leaves the view; its texts still run into it, painted by copies that are no cells of the grid
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollLeft = 200))
+    await v.page.waitForFunction(() => !document.querySelector('[role="gridcell"][id][aria-colindex="2"]'))
+    await v.page.locator('.de-cell:not([id])').first().waitFor()
+    expect(await v.page.evaluate(() => document.querySelectorAll('.de-cell:not([id])[aria-selected]').length)).toBe(0)
+    expect((await said(v)).wrong).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a cell whose text runs over others is named by its own text, and those it runs over are not named by it (#373)', async () => {
+    const long = 'A long title that runs over the cells beside it'
+    const v = await look(r(1, t('A1', long), e('B1', 1), e('C1', 1)) + r(2, t('C2', 'Right aligned text that runs to the left', 3)))
+    await v.clickCell('A3')
+    const row = (n: number) => v.page.getByRole('grid').getByRole('rowheader', { name: String(n), exact: true }).locator('..')
+    const names = async (n: number) => (await row(n).getAttribute('aria-owns'))!.split(' ').map((id) => v.page.evaluate((id) => document.getElementById(id)!.textContent, id))
+    expect(await Promise.all(await names(1))).toEqual([long, '', ''])
+    expect(await Promise.all(await names(2))).toEqual(['Right aligned text that runs to the left'])
+    // as the browser computes it
+    expect(await v.page.getByRole('gridcell', { name: long, exact: true }).count()).toBe(1)
+    expect(await v.page.getByRole('gridcell', { name: /runs/ }).count()).toBe(2)
+    expect(v.errors).toEqual([])
+  })
+
+  test('text from far left of the view is still there (#179)', async () => {
+    const banner = 'This is a very long banner line '.repeat(8).trim()
+    const v = await look(r(1, t('A1', banner)) + r(3, t('BH3', 'far')))
+    await v.page.locator('.de-grid').evaluate((el) => (el.scrollLeft = 1100))
+    // (column A is some 1100 px left of the view: A to J are gone, and more than 8 columns with them)
+    await v.page.waitForFunction(() => Number(document.querySelector<HTMLElement>('.de-head-c')?.dataset.col) > 9)
+    const shown = await v.page.evaluate(() => {
+      const span = [...document.querySelectorAll('.de-cell > span')].find((x) => x.textContent!.startsWith('This is'))
+      return span && span.getBoundingClientRect().right - document.querySelector('.de-grid')!.getBoundingClientRect().left
+    })
+    expect(shown).toBeGreaterThan(100)
+    expect(v.errors).toEqual([])
+  })
+
+  test('one line for the edge two cells share; a merged cell has its right and bottom edges (#181, #193)', async () => {
+    const all = (n: number) => r(n, e(`A${n}`, 5), e(`B${n}`, 5), e(`C${n}`, 5))
+    const v = await look(all(1) + all(2) + r(4, t('A4', 'm', 6), e('B4', 7), e('C4', 8)) + r(5, e('A5', 9), e('B5', 10), e('C5', 11)), ['A4:C5'])
+    await v.page.locator('.de-bd').first().waitFor()
+    const lines = await v.page.evaluate(() => {
+      const head = (s: string) => [...document.querySelectorAll('.de-head-c, .de-head-r')].find((h) => h.textContent === s)!.getBoundingClientRect()
+      const o = { x: head('A').left, y: head('1').top }
+      const boxes = [...document.querySelectorAll('.de-bd')].map((b) => b.getBoundingClientRect())
+      const of = (b: DOMRect) => ({ x: Math.round(b.left - o.x), y: Math.round(b.top - o.y), w: Math.round(b.width), h: Math.round(b.height) })
+      const cells = [...document.querySelectorAll<HTMLElement>('.de-cell')].flatMap((c) => ['Top', 'Right', 'Bottom', 'Left'].filter((s) => getComputedStyle(c)[`border${s}Width` as 'borderTopWidth'] !== '0px'))
+      return { boxes: boxes.map(of), cells: cells.length, col: head('A').width, row: head('1').height }
+    })
+    // the cells draw none of their own
+    expect(lines.cells).toBe(0)
+    const w = lines.col
+    const h = lines.row
+    const down = lines.boxes.filter((b) => b.h > b.w && b.y < 2 * h)
+    // four lines down the range of 3 × 2, each one px wide: none beside another
+    expect(down.map((b) => [b.x, b.w])).toEqual([[0, 1], [w - 1, 1], [2 * w - 1, 1], [3 * w - 1, 1]])
+    // the box about the merged cell: all four edges, 2 px
+    const box = lines.boxes.filter((b) => b.y > 2 * h)
+    expect(box.map((b) => (b.w > b.h ? `across ${b.y} ${b.h}` : `down ${b.x} ${b.w}`)).sort()).toEqual([`across ${3 * h - 1} 2`, `across ${5 * h - 1} 2`, 'down 0 2', `down ${3 * w - 1} 2`].sort())
+    expect(v.errors).toEqual([])
   })
 })

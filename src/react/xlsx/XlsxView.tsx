@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_MERGE } from '../../core/xlsx/types'
 import { parseTsv, shiftedClip, tsvCell } from '../../core/xlsx/clip'
@@ -31,6 +31,10 @@ import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { fitNumber, fontPx, forgetWidths } from './fit'
+import { givenBorder, parseBorder, type Side } from '../../core/xlsx/borders'
+import { acrossEnd, centersAcross, crossedColumns, firstFrom, mayRunOver, mergedSpans, textRoom, textStart } from '../../core/xlsx/textrun'
+import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
+import { lineWidth } from './measure'
 import { useDocFonts } from '../common/fonts'
 import { htmlToTsv } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
@@ -190,6 +194,8 @@ class XlsxStore {
     if (!getLocalHistory(this.client)) this.standaloneHistory = history
   }
   private listeners = new Set<() => void>()
+  /** how many times the view was told of a change: what it drew from the store is drawn again when this moves on */
+  revision = 0
   private editListeners = new Set<() => void>()
   private off: () => void
 
@@ -225,6 +231,7 @@ class XlsxStore {
   }
 
   emit() {
+    this.revision++
     for (const fn of this.listeners) fn()
   }
 
@@ -978,6 +985,37 @@ function LinkCard(props: {
   )
 }
 
+/** each side of a cell with the padding on it */
+const PADS = [['borderTop', 'paddingTop'], ['borderBottom', 'paddingBottom'], ['borderLeft', 'paddingLeft'], ['borderRight', 'paddingRight']] as const
+/** the padding of a side of a cell's box: its format's (an indent), else `.de-cell`'s own */
+const padding = (css: Record<string, string | number>, side: Side, pad: string) => parseFloat(String(css[pad] ?? (side === 'borderTop' ? 0 : side === 'borderBottom' ? 1 : 3)))
+
+/** what a format gives a cell's box, found once a format: a scroll draws thousands of boxes */
+const BOXES = new WeakMap<object, CSSProperties>()
+/**
+ * The style of a cell's box. Its borders are lines of their own, over all cells, one an edge: the box only keeps the
+ * room they take about its text.
+ */
+function boxOf(css: Record<string, string | number>): CSSProperties {
+  let box = BOXES.get(css)
+  if (!box) {
+    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, ...rest } = css
+    // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
+    if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
+    for (const [side, pad] of PADS) {
+      const b = parseBorder(css[side])
+      if (b) rest[pad] = padding(css, side, pad) + b.w
+    }
+    BOXES.set(css, (box = rest as CSSProperties))
+  }
+  return box
+}
+
+/** a border along its edge (`layers.ts`), over the cells and their text */
+const borderEl = ({ key, across, at, from, to, css }: Line, ox: number, oy: number) => (
+  <div key={key} className="de-bd" style={across ? { top: at - oy, left: from - ox, width: to - from, borderTop: css } : { left: at - ox, top: from - oy, height: to - from, borderLeft: css }} />
+)
+
 const JUSTIFY: Record<string, string> = dict({ center: 'center', right: 'flex-end', left: 'flex-start', justify: 'flex-start' })
 
 interface Selection {
@@ -1261,6 +1299,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fonts = useDocFonts()
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stacks = useMemo(() => new Set([meta.baseFont, ...styles].map((x) => x?.fontFamily).filter((f): f is string => typeof f === 'string')), [styles.length])
+  // (a workbook without a border has no edges to look for)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const bordered = useMemo(() => styles.some((x) => x && PADS.some(([side]) => x[side] !== undefined)), [styles.length])
   const fontsKey = `${fonts.ready(stacks)}|${fonts.gen}`
   const lastFonts = useRef(fontsKey)
   if (lastFonts.current !== fontsKey) {
@@ -1445,16 +1486,79 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Frozen panes split a row between regions. Keep the painted cells where they are and let
   // the row next to its header own them in column order. The headers take index 1 on each axis.
   const gridId = useId()
-  const rowCells = new Map<number, number[]>()
   const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
 
-  function region(key: string, rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, left: number, top: number, w: number, h: number) {
-    if (w <= 0 || h <= 0 || rr1 < rr0 || cc1 < cc0) return null
-    const out: ReactNode[] = []
-    if (s.gridLines) {
-      for (let r = rr0; r <= rr1; r++) out.push(<div key={'h' + r} className="de-gl-h" style={{ top: rowAxis.pos(r + 1) - oy - 1 }} />)
-      for (let c = cc0; c <= cc1; c++) out.push(<div key={'v' + c} className="de-gl-v" style={{ left: colAxis.pos(c + 1) - ox - 1 }} />)
+  /** the format of a place: its cell's, else its row's or column's own */
+  const styleAt = (r: number, c: number): number => {
+    const row = store.row(sheet, r)
+    return (row && rowIndex(row).at.get(c)?.[2]) ?? store.placeStyle(sheet, r, c)
+  }
+
+  /** the lines of the borders about the cells [rr0, rr1] × [cc0, cc1] */
+  function edges(rr0: number, rr1: number, cc0: number, cc1: number, rowSide: [number, number], colSide: [number, number], ox: number, oy: number): Line[] {
+    // the shown rows / columns, with the one before and the one after
+    const shown = (axis: Axis, a: number, b: number) => {
+      let before = a - 1
+      while (before >= 0 && !axis.size(before)) before--
+      const list = [before]
+      for (let i = a; i <= b; i++) if (axis.size(i)) list.push(i)
+      let after = b + 1
+      while (after < MAX_ROWS && !axis.size(after)) after++
+      list.push(after)
+      return list
     }
+    const rows = shown(rowAxis, rr0, rr1)
+    const cols = shown(colAxis, cc0, cc1)
+    const near = s.merges.filter((m) => m.r1 >= rows[0] && m.r0 <= rows[rows.length - 1] && m.c1 >= cols[0] && m.c0 <= cols[cols.length - 1])
+    const merged = new Map<number, Merge>()
+    for (const m of near)
+      for (let r = Math.max(m.r0, rows[0]); r <= Math.min(m.r1, rows[rows.length - 1]); r++)
+        for (let c = Math.max(m.c0, cols[0]); c <= Math.min(m.c1, cols[cols.length - 1]); c++) merged.set(r * 16384 + c, m)
+    const own = (r: number, c: number, side: Side) => parseBorder(styles[styleAt(r, c)]?.[side])
+    return borderLines(rows, cols, (r) => rowAxis.pos(r), (c) => colAxis.pos(c), (r, c, side, next) => {
+      // (nothing across a freeze line that does not show beside this pane: `paneSide`)
+      if (r < Math.max(0, rowSide[0]) || r > rowSide[1] || c < Math.max(0, colSide[0]) || c > colSide[1]) return undefined
+      const m = merged.get(r * 16384 + c)
+      // (a merged cell's edge rows / columns may be hidden: theirs is the edge all the same)
+      if (m && (side === 'borderBottom' && next > m.r1)) r = m.r1
+      else if (m && (side === 'borderTop' && next < m.r0)) r = m.r0
+      else if (m && (side === 'borderRight' && next > m.c1)) c = m.c1
+      else if (m && (side === 'borderLeft' && next < m.c0)) c = m.c0
+      return givenBorder(r, c, side, m, own)
+    }, ox, oy)
+  }
+
+  /**
+   * The cells, gridlines and borders of a pane, kept while nothing they are drawn from changes: moving the selection
+   * draws the same ones, so no text run and no border is found again (and React leaves them as they are).
+   */
+  const drawnLayers = useRef(new Map<string, { from: unknown[]; pane: Pane }>())
+  /** the panes of this render: what each of them painted, for what is said of the cells outside their elements */
+  const panes: Pane[] = []
+  function layers(key: string, rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number): ReactNode {
+    // (the store counts its changes: cells read, edits, sizes, merges; the rest is what a scroll or a font changes)
+    const from = [s, store.revision, rowAxis, rowAxis.version, colAxis, colAxis.version, s.merges, styles.length, fontsKey, rr0, rr1, cc0, cc1, ox, oy, h, frozen.rows, frozen.cols, scrollX > 0, scrollY > 0]
+    const had = drawnLayers.current.get(key)
+    let pane = had && had.from.length === from.length && had.from.every((x, i) => x === from[i]) ? had.pane : undefined
+    if (!pane) {
+      const cells = new Map<number, number[]>()
+      pane = { el: <Fragment key="layers">{cellLayers(rr0, rr1, cc0, cc1, ox, oy, h, cells)}</Fragment>, cells }
+      for (const cols of cells.values()) cols.sort((a, b) => a - b)
+      drawnLayers.current.set(key, { from, pane })
+    }
+    panes.push(pane)
+    return pane.el
+  }
+
+  function cellLayers(rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number, painted: Map<number, number[]>): ReactNode[] {
+    // (the pane's side of each freeze line, once the other side is scrolled: the one place that says it)
+    const rowSide = paneSide(frozen.rows, scrollY, rr1 < frozen.rows)
+    const colSide = paneSide(frozen.cols, scrollX, cc1 < frozen.cols)
+    const out: ReactNode[] = []
+    /** cells whose text runs on: after all the others, so that no fill lies over it */
+    const running: ReactNode[] = []
+    /** by the column a gridline is at the right of, the rows where text runs over it */
+    const crossed = new Map<number, Set<number>>()
     const covered = new Set<number>()
     const anchors: Merge[] = []
     for (const m of visMerges) {
@@ -1463,7 +1567,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       for (let r = Math.max(m.r0, rr0); r <= Math.min(m.r1, rr1); r++)
         for (let c = Math.max(m.c0, cc0); c <= Math.min(m.c1, cc1); c++) covered.add(r * 16384 + c)
     }
-    const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, filled?: Set<number>, merged?: Merge) => {
+    // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
+    // that on the right
+    const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
       const [c, raw, si, kind, color, runs] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
@@ -1472,19 +1578,37 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       let text = raw
       if (kind === 1 && raw) text = fitNumber(raw, cw - 6, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
       text = shownText(text, css)
-      const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit, ...rest } = css
-      // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
-      if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
+      const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
       const justify = (textAlign && JUSTIFY[textAlign as string]) || (kind === 1 ? 'flex-end' : kind === 2 ? 'center' : 'flex-start')
-      let ov = 0
-      if (text && !rot && !whiteSpace && !shrinkToFit && justify === 'flex-start' && !merged && filled) {
-        let next = c + 1
-        while (next <= cc1 + 8 && !filled.has(next) && !covered.has(r * 16384 + next)) next++
-        ov = colAxis.pos(next) - colAxis.pos(c)
+      // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
+      let over: { clipPath: string; shift: number } | undefined
+      if (text && room && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
+        const x = colAxis.pos(c)
+        const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
+        const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
+        const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
+        const tw = lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
+        if (tw > cw - padL - padR + 0.5 || span > cw) {
+          const shift = (span - cw) / 2
+          const x0 = colAxis.pos(room.left)
+          const x1 = colAxis.pos(room.right + 1)
+          // (where the flex box puts the text)
+          const at = x + textStart(span > cw ? 'center' : justify === 'flex-end' ? 'right' : justify === 'center' ? 'center' : 'left', span, tw, padL, padR)
+          // a cell off the view matters only when its text reaches it
+          if ((c < cc0 && Math.min(at + tw, x1) <= colAxis.pos(cc0)) || (c > cc1 && Math.max(at, x0) >= colAxis.pos(cc1 + 1))) return null
+          over = { clipPath: `inset(0 ${x + cw - x1}px 0 ${x0 - x}px)`, shift }
+          if (s.gridLines)
+            for (const cc of crossedColumns(room.left, room.right, at, at + tw, (i) => colAxis.pos(i))) {
+              let rows = crossed.get(cc - 1)
+              if (!rows) crossed.set(cc - 1, (rows = new Set()))
+              rows.add(r)
+            }
+        }
       }
+      if (!over && (c < cc0 || c > cc1) && !merged && room && !(rot && c < cc0 && c >= cc0 - 8)) return null
       const style: CSSProperties = {
-        ...(rest as CSSProperties),
+        ...boxOf(css),
         left: colAxis.pos(c) - ox,
         top: rowAxis.pos(r) - oy,
         width: cw,
@@ -1497,8 +1621,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (a word wider than its cell breaks, as on the printed page)
       if (whiteSpace) Object.assign(style, { whiteSpace, overflowWrap: 'break-word' })
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
-      if (merged && !rest.background) style.background = 'linear-gradient(#fff, #fff) 0 0 / calc(100% - 1px) calc(100% - 1px) no-repeat'
-      const overflow = ov > cw
+      if (merged && !css.background) style.background = 'linear-gradient(#fff, #fff) 0 0 / calc(100% - 1px) calc(100% - 1px) no-repeat'
+      if (over) Object.assign(style, { overflow: 'visible', clipPath: over.clipPath })
       // tilted text goes out over the cells to the right, not over the rows above and below
       const tilt = !!text && rot !== 0 && Math.abs(rot) < 90 && !whiteSpace && justify === 'flex-start'
       if (tilt) Object.assign(style, { overflow: 'visible', clipPath: 'inset(0 -4000px 0 0)' })
@@ -1508,20 +1632,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
         if (w > cw - 6) shrink = { transform: `scale(${Math.max(0.2, (cw - 6) / w)})`, transformOrigin: justify === 'flex-end' ? 'right center' : justify === 'center' ? 'center' : 'left center', whiteSpace: 'nowrap', flex: 'none' }
       }
+      // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
+      // the flex box, it would show its start
+      const anchored: CSSProperties | undefined = !whiteSpace && justify !== 'flex-start' ? { flex: 'none' } : undefined
       // the web and mail addresses of a text: links, as the card under the cell says when it is selected
       // (found in the text as it is, where a line break ends an address, and placed in the text as shown)
       const links = kind === 0 && !runs && text ? findLinks(raw).map((l) => (whiteSpace ? l : { ...l, start: oneLineAt(raw, l.start), end: oneLineAt(raw, l.end) })) : undefined
-      // Text spilling into the pane and a merge crossing a frozen edge can be painted twice.
-      const visible = r >= rr0 && c >= cc0
+      // Text spilling into the pane and a merge crossing a frozen edge can be painted twice: the pane whose own the
+      // cell is names it.
+      const visible = r >= rr0 && r <= rr1 && c >= cc0 && c <= cc1
       if (visible) {
-        const cells = rowCells.get(r)
+        const cells = painted.get(r)
         if (cells) cells.push(c)
-        else rowCells.set(r, [c])
+        else painted.set(r, [c])
       }
       return (
         <div
           key={`${r}:${c}`}
-          className={overflow ? 'de-cell de-ov' : 'de-cell'}
+          className={over ? 'de-cell de-ov' : 'de-cell'}
           style={style}
           id={visible ? cellId(r, c) : undefined}
           role="gridcell"
@@ -1530,10 +1658,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           aria-colindex={c + 2}
           aria-rowspan={merged && merged.r1 - r + 1}
           aria-colspan={merged && merged.c1 - c + 1}
-          aria-selected={r >= rect.r0 && r <= rect.r1 && c >= rect.c0 && c <= rect.c1}
         >
           {text && (
-            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : overflow ? { maxWidth: ov - 6, overflow: 'hidden', flex: 'none' } : shrink}>
+            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>
           )}
@@ -1560,20 +1687,73 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         }
       }
     }
+    const near = s.merges.filter((m) => m.r1 >= rr0 && m.r0 <= rr1)
     for (let r = rr0; r <= rr1; r++) {
       const row = store.row(sheet, r)
       if (!row) continue
-      let filled: Set<number> | undefined
-      for (const cell of row) {
+      const { cells, at, stops } = rowIndex(row)
+      const merged = mergedSpans(near.filter((m) => m.r0 <= r && m.r1 >= r))
+      const draw = (cell: CellOut) => {
         const c = cell[0]
-        if (c < cc0 - 8 || c > cc1) continue
-        if (covered.has(r * 16384 + c)) continue
-        if (c < cc0 && (!cell[1] || cell[3] !== 0)) continue
-        if (anchors.some((m) => m.r0 === r && m.c0 === c)) continue
-        if (!filled && cell[3] === 0 && cell[1]) filled = new Set(row.filter((x) => x[1] !== '').map((x) => x[0]))
-        out.push(cellEl(r, cell, undefined, undefined, filled))
+        if (c < colSide[0] || c > colSide[1] || covered.has(r * 16384 + c) || anchors.some((m) => m.r0 === r && m.c0 === c)) return
+        // (off the view, only a text can reach it)
+        if ((c < cc0 || c > cc1) && (!cell[1] || cell[3] === 1)) return
+        // the text's room: up to the next cell that stops it, or a merged cell (`textrun.ts`)
+        const room = textRoom(c, stops, merged)
+        // (a cell under a merged one shows nothing)
+        if (!room) return
+        const el = cellEl(r, cell, undefined, undefined, room)
+        if (el) (el.props.className === 'de-cell' ? out : running).push(el)
       }
+      // the cells left and right of the view whose text may run into it: the nearest that stops text on each side
+      const left = stops[firstFrom(stops, cc0, (x) => x) - 1]
+      const right = stops[firstFrom(stops, cc1 + 1, (x) => x)]
+      if (left !== undefined && left < cc0 - 8) draw(at.get(left)!)
+      for (let k = firstFrom(cells, cc0 - 8, (x) => x[0]); k < cells.length && cells[k][0] <= cc1; k++) draw(cells[k])
+      if (right !== undefined) draw(at.get(right)!)
     }
+    out.push(...running)
+    if (s.gridLines) {
+      // under the cells: a fill covers them, and those a text runs over are left out
+      const lines: ReactNode[] = []
+      for (let r = rr0; r <= rr1; r++) lines.push(<div key={'h' + r} className="de-gl-h" style={{ top: rowAxis.pos(r + 1) - oy - 1 }} />)
+      for (let c = cc0; c <= cc1; c++) {
+        const x = colAxis.pos(c + 1) - ox - 1
+        const rows = crossed.get(c)
+        if (!rows) {
+          lines.push(<div key={'v' + c} className="de-gl-v" style={{ left: x }} />)
+          continue
+        }
+        let from = 0
+        for (const r of [...rows].sort((a, b) => a - b).concat(-1)) {
+          const to = r < 0 ? h : rowAxis.pos(r) - oy
+          if (to > from) lines.push(<div key={`v${c}:${r}`} className="de-gl-v" style={{ left: x, top: from, bottom: 'auto', height: to - from }} />)
+          if (r >= 0) from = rowAxis.pos(r + 1) - oy
+        }
+      }
+      out.unshift(...lines)
+    }
+    if (bordered) for (const line of edges(rr0, rr1, cc0, cc1, rowSide, colSide, ox, oy)) out.push(borderEl(line, ox, oy))
+    return out
+  }
+
+  /** the ids of the cells painted in row `r`, in column order: found anew only when a pane was drawn anew */
+  const ownedIds = useRef({ of: [] as Pane[], rows: new Map<number, string>() })
+  function ownedBy(r: number): string | undefined {
+    const had = ownedIds.current
+    if (!samePanes(had.of, panes)) ownedIds.current = { of: [...panes], rows: new Map() }
+    let ids = ownedIds.current.rows.get(r)
+    if (ids === undefined) {
+      ids = panes.flatMap((p) => p.cells.get(r) ?? []).sort((a, b) => a - b).map((c) => cellId(r, c)).join(' ')
+      ownedIds.current.rows.set(r, ids)
+    }
+    return ids || undefined
+  }
+  useAriaSelected(scrollRef, panes, rect, cellId)
+
+  function region(key: string, rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, left: number, top: number, w: number, h: number) {
+    if (w <= 0 || h <= 0 || rr1 < rr0 || cc1 < cc0) return null
+    const out: ReactNode[] = [layers(key, rr0, rr1, cc0, cc1, ox, oy, h)]
     // pictures and charts over the cells, where they reach into this pane
     const px0 = colAxis.pos(cc0)
     const px1 = colAxis.pos(cc1 + 1)
@@ -1782,7 +1962,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (let r = rr0; r <= rr1; r++) {
       const rh = rowAxis.size(r)
       if (!rh) continue
-      const owned = rowCells.get(r)?.sort((a, b) => a - b).map((c) => cellId(r, c)).join(' ')
+      const owned = ownedBy(r)
       out.push(
         <div key={r} role="row" aria-rowindex={r + 2} aria-owns={owned}>
           <div data-row={r} role="rowheader" aria-colindex={1} className={r >= rect.r0 && r <= rect.r1 ? 'de-head-r de-head-on' : 'de-head-r'} style={{ left: 0, top: rowAxis.pos(r) - oy, width: HW, height: rh }}>

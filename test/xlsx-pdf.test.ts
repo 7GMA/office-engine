@@ -9,6 +9,8 @@ import { MAX_COL, MAX_ROWS } from '../src/core/xlsx/limits'
 import { hfFor, nameAreas, pageSetup, pageSize, parseHeaderFooter, printNames } from '../src/core/xlsx/pagesetup'
 import { MergeIndex, SheetDrawer, workbookPages } from '../src/core/xlsx/draw'
 import { cellAsks, oneLineAt } from '../src/core/xlsx/rowfit'
+import { book } from './xlsx-builder'
+import { colName } from '../src/core/xlsx/workbook'
 import { FontBook } from '../src/core/font/book'
 import { Engine } from '../src/core/worker/engine'
 import { parseXml } from '../src/core/xml'
@@ -215,6 +217,21 @@ describe('pages of a sheet', () => {
   })
 })
 
+/** the clip of a text of a page, from and to: its cell, or the cells it runs over */
+function clipSpan(page: Page, text: string): number[] | undefined {
+  const find = (items: DrawItem[], clip?: number[]): number[] | undefined => {
+    for (const it of items) {
+      if (it.t === 'group') {
+        const c = it.clip ? [it.clip[0], it.clip[2]].map((s) => (s.k === 'Z' ? 0 : s.x)) : clip
+        const r = find(it.items, c)
+        if (r) return r
+      } else if (it.t === 'text' && it.text === text) return clip
+    }
+    return undefined
+  }
+  return find(page.items)
+}
+
 describe('cells drawn as the grid draws them', () => {
   const page0 = async (sheet: PrintSheet, names?: string) => {
     const { wb } = await open([sheet], names)
@@ -246,23 +263,95 @@ describe('cells drawn as the grid draws them', () => {
     // 58 px of room, a character 14.67 px wide: three characters
     expect(t.map((x) => x.text)).toContain('1.2')
     expect(t.map((x) => x.text)).toContain('###')
-    // the clip of a text: its cell, or the cells it runs over
-    const clipOf = (text: string) => {
-      const find = (items: DrawItem[], clip?: number[]): number[] | undefined => {
-        for (const it of items) {
-          if (it.t === 'group') {
-            const c = it.clip ? [it.clip[0], it.clip[2]].map((s) => (s.k === 'Z' ? 0 : s.x)) : clip
-            const r = find(it.items, c)
-            if (r) return r
-          } else if (it.t === 'text' && it.text === text) return clip
-        }
-        return undefined
-      }
-      return find(page.items)
-    }
-    expect(clipOf('runs over')).toEqual([0, 128])
-    expect(clipOf('stops here')).toEqual([0, 64])
+    expect(clipSpan(page, 'runs over')).toEqual([0, 128])
+    expect(clipSpan(page, 'stops here')).toEqual([0, 64])
   })
+
+  // (the rules the grid uses too: `textrun.ts`)
+  test('a cell that holds a value or a formula stops the text also when it shows nothing: no columns are printed past it', async () => {
+    const styles =
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+      '<fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="2"><xf/><xf numFmtId="164"/></cellXfs></styleSheet>'
+    const long = `<c r="A1" t="inlineStr"><is><t>${'long text '.repeat(20)}</t></is></c>`
+    for (const beside of ['<c r="B1" t="str"><f>""</f><v></v></c>', '<c r="B1" s="1"><v>42</v></c>']) {
+      const engine = new Engine(() => {})
+      await engine.open(new Uint8Array(await (await book({ sheets: [{ name: 'A', rows: `<row r="1">${long}${beside}</row>` }], styles })).arrayBuffer()), { name: 'book.xlsx' })
+      await engine.call('fonts.set', [[{ family: 'Calibri', src: EM }]])
+      const wb = (engine as unknown as { xlsx: Parameters<typeof SheetDrawer.open>[0] }).xlsx
+      const { pages } = await workbookPages(wb, [0], opts())
+      expect((await wb.block(0, 0, 1)).rows[0].cells[1]).toMatchObject({ 1: '', 6: 1 })
+      expect(pages.map((p) => texts(p).length)).toEqual([1])
+      expect(clipSpan(pages[0], 'long text '.repeat(20))).toEqual([0, 64])
+    }
+  })
+
+  test('"center across selection" centres a text over its cell and the empty ones set the same way, past the last value too (#177)', async () => {
+    const title = '<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>a title longer than a cell</t></is></c><c r="B1" s="1"/><c r="C1" s="1"/><c r="D1" s="1"/></row>'
+    const styles =
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders>' +
+      '<cellXfs count="2"><xf/><xf><alignment horizontal="centerContinuous"/></xf></cellXfs></styleSheet>'
+    const engine = new Engine(() => {})
+    await engine.open(new Uint8Array(await (await book({ sheets: [{ name: 'A', rows: title + row(3, ['x']), tail: '<printOptions gridLines="1"/>' }], styles })).arrayBuffer()), { name: 'book.xlsx' })
+    await engine.call('fonts.set', [[{ family: 'Calibri', src: EM }]])
+    const { pages } = await workbookPages((engine as unknown as { xlsx: Parameters<typeof SheetDrawer.open>[0] }).xlsx, [0], opts())
+    // over A1:D1, 256 px, printed though nothing is in B to D
+    expect(clipSpan(pages[0], 'a title longer than a cell')).toEqual([0, 256])
+    const t = texts(pages[0]).find((x) => x.text.startsWith('a title'))!
+    const x = texts(pages[0]).find((y) => y.text === 'x')!
+    // 26 characters, the 5 spaces half as wide
+    expect(t.x - (x.x - 3)).toBeCloseTo((256 - 23.5 * 14.667) / 2, 0)
+  })
+
+  test('a formula that gives an empty text stops the text beside it (#176), an empty text that is no formula\'s does not, however it is stored', async () => {
+    const sst = {
+      parts: { 'xl/sharedStrings.xml': '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><t></t></si></sst>' },
+      rels: '<Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>',
+      types: '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>',
+    }
+    const text = '<c r="A1" t="inlineStr"><is><t>runs beside</t></is></c>'
+    const open1 = async (beside: string) => {
+      const engine = new Engine(() => {})
+      await engine.open(new Uint8Array(await (await book({ sheets: [{ name: 'A', rows: `<row r="1">${text}${beside}</row>` }], ...sst })).arrayBuffer()), { name: 'book.xlsx' })
+      await engine.call('fonts.set', [[{ family: 'Calibri', src: EM }]])
+      const wb = (engine as unknown as { xlsx: Parameters<typeof SheetDrawer.open>[0] }).xlsx
+      const { pages } = await workbookPages(wb, [0], opts())
+      return { cell: (await wb.block(0, 0, 1)).rows[0].cells[1], clip: clipSpan(pages[0], 'runs beside') }
+    }
+    const formula = await open1('<c r="B1" t="str"><f>""</f><v></v></c>')
+    expect(formula.cell).toEqual([1, '', 0, 0, undefined, undefined, 1])
+    expect(formula.clip).toEqual([0, 64])
+    for (const empty of ['<c r="B1" t="s"><v>0</v></c>', '<c r="B1" t="inlineStr"><is><t></t></is></c>', '<c r="B1" t="str"><v></v></c>']) {
+      const x = await open1(empty)
+      expect(x.cell[1]).toBe('')
+      expect(x.cell[6]).toBeUndefined()
+      expect(x.clip![1]).toBeGreaterThan(64)
+    }
+  })
+
+  test('a long row of texts centred across the selection is laid out in time that grows with it, not with its square', async () => {
+    const styles =
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders>' +
+      '<cellXfs count="2"><xf/><xf><alignment horizontal="centerContinuous"/></xf></cellXfs></styleSheet>'
+    /** the best of three times a row of `n` cells takes to be read and split into pages */
+    const time = async (n: number) => {
+      const cells = Array.from({ length: n }, (_, c) => `<c r="${colName(c)}1" s="1" t="inlineStr"><is><t>t</t></is></c>`).join('')
+      const engine = new Engine(() => {})
+      await engine.open(new Uint8Array(await (await book({ sheets: [{ name: 'A', rows: `<row r="1">${cells}</row>` }], styles })).arrayBuffer()), { name: 'book.xlsx' })
+      const wb = (engine as unknown as { xlsx: Parameters<typeof SheetDrawer.open>[0] }).xlsx
+      await SheetDrawer.open(wb, 0, opts())
+      let best = Infinity
+      for (let i = 0; i < 3; i++) {
+        const from = performance.now()
+        await SheetDrawer.open(wb, 0, opts())
+        best = Math.min(best, performance.now() - from)
+      }
+      return best
+    }
+    // 8 times the cells: some 8 times the time when it grows with them, over 60 with their square
+    await time(1000)
+    const small = await time(1000)
+    expect((await time(8000)) / small).toBeLessThan(24)
+  }, 60_000)
 
   test('fills, borders, merged cells; gridlines and headings when the sheet asks for them', async () => {
     const sheet = reportSheet(3)
