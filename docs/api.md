@@ -625,7 +625,7 @@ await doc.call('xlsx.block', 0, 1000, 1100) // formatted cells, rows [1000, 1100
 await doc.call('pptx.slide', 12)           // slide model with layout/master/theme resolved
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '=SUM(A1:A4)' }])
 await doc.call('xlsx.set', 0, [{ r: 5, c: 1, input: '1.234,5' }], { locale: 'de-DE' }) // numbers typed in a locale: 1234.5
-const clip = await doc.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 9, c1: 2 })   // cells as they are (values, formats, formulas) + `text` for the clipboard
+const clip = await doc.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 9, c1: 2 })   // cells as they are (values, formats, formulas) + `text` for the clipboard. Rows the sheet's filter hides are left out, and `rows` then says which row each row of `cells` is (hand it on as `from.rows`); a fourth argument `true` takes them too (cells to cut)
 await doc.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 20, c0: 0, r1: 29, c1: 2 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 } })
 await doc.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 0, r1: 9, c1: 0 }, dir: 'down' }) // A2:A10 take what A1 holds (formulas keep their relative references); `dir: 'right'` fills across
 await doc.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 0, r1: 9, c1: 0 }, dir: 'down', mode: 'series', src: { r0: 0, c0: 0, r1: 1, c1: 0 } }) // Excel's Fill Series: A3:A10 continue what A1:A2 hold: numbers and dates by their least-squares line (their difference for two, a step of 1 for one), text that ends in a number counted up ("Item 1" -> "Item 2"; "week 09" -> "week 10"), anything else repeated as a block (formulas with their relative references). `src` must be the first rows (columns) of `range`, else it fails before changing anything
@@ -636,6 +636,7 @@ await doc.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 3, r1: 1048
 await doc.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 1, c0: 1, r1: 99, c1: 1 }, rule: { values: ['Red', 'Green'] } }) // B2:B100 take a value of a list (`rule: { source: 'Lists!$A$1:$A$9' }`: held by cells; `strict: false`: others too; `rule: null` takes the validation off)
 await doc.call('xlsx.listValues', 0, 1, 1) // { values, inputs, capped? }: the list of B2 as shown, and what `xlsx.set` takes for each
 await doc.call('xlsx.set', 0, [{ r: 1, c: 1, input: 'Pink' }], { validate: true }) // as typed by a person: fails with the message of the list that does not take it (without `validate` every value goes in)
+await doc.call('xlsx.set', 0, cells, { around: true }) // lines of a pasted text laid over the rows a filter shows: fails where they would reach cells below the filter's range that hold something
 await doc.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 99, c1: 3 } })       // the sheet's filter over A1:D100 (row 1 is its header); `range: null` takes it off
 await doc.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['Red', ''] })               // column B shows the rows of "Red" and of blank cells; `shown: null` clears it
 const list = await doc.call('xlsx.filterValues', 0, 1) // { values, shown, capped?, other? }: what column B shows in the rows the other columns let through, and what is checked
@@ -662,6 +663,8 @@ highlight('ts', 'const a = 1') // [['k', 'const'], ['', ' a = '], ['n', '1']]: c
                                // f function, y type, a attribute / property, t tag, m meta, o operator ('' plain)
 languageOf('c++')              // 'cpp' (undefined: a language it does not color)
 ```
+
+**Filtered rows.** `xlsx.format`, `xlsx.replace` and the `clear`, `fill` and `paste` of `xlsx.sheetOp` leave the rows the sheet's filter hides as they are; a `paste` writes the rows of its block into the rows shown, from the one of `range` on. The result's `skipped` lists the rows left out, as runs `[first, last]`; the same list given as `skip` (of the operation, or of the patch) is used instead of the filter's. For a `paste` the list reaches 1,000 shown rows past where its block ends, not to the end of the sheet: in a room, more rows than that deleted from under a paste that is still on its way could bring it onto a hidden row. `clear` with `hidden: true` and a `paste` with `moved` or `kept` (cells cut) take every row; such a paste, and `merge`, are refused where they would drop what a hidden row holds, and a `paste` that goes around hidden rows where that would take it over cells below the filter's range that hold something. `deleteRows` takes every row it names, hidden or not.
 
 **Refused edits.** `xlsx.set`, `xlsx.replace` and `xlsx.sheetOp` reject with an `Error` whose `message` says why, and change nothing, when a protected sheet forbids the edit, and when the edit would cut through a structure of the sheet that is one thing over several cells:
 

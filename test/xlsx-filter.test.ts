@@ -251,3 +251,201 @@ describe('xlsx filter', () => {
     expect(await o.shown(0, 7, 2)).toBe('69')
   })
 })
+
+describe('xlsx filter: a command on a selection leaves the rows it hides as they are (#355)', () => {
+  const STYLES = (xfs: string) => `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders>${xfs}</styleSheet>`
+  const filtered = async (grid = GRID, tail = '') => {
+    const o = await open(tail, { styles: STYLES('<cellXfs count="1"><xf/></cellXfs>') }, grid)
+    await op(o, { op: 'filter', range: ALL })
+    await op(o, { op: 'filterBy', col: 1, shown: ['Red', ''] })
+    return o
+  }
+  const col = (o: Opened, c: number, n = 6) => Promise.all(Array.from({ length: n }, (_, i) => o.shown(0, i + 1, c)))
+  const paste = async (o: Opened, clip: any, r: number, c: number) =>
+    op(o, { op: 'paste', range: { r0: r, c0: c, r1: r, c1: c }, cells: clip.cells, from: { sheet: clip.sheet, r0: clip.range.r0, c0: clip.range.c0, rows: clip.rows } })
+  const copy = (o: Opened, range: unknown, hidden?: boolean) => o.engine.call('xlsx.copy', [0, range, hidden]) as Promise<any>
+  const sheet = async (o: Opened) => (await o.save()).text('xl/worksheets/sheet1.xml')
+  const styled = async (o: Opened) => [...(await sheet(o)).matchAll(/<c r="([A-Z]+\d+)" s="[1-9]\d*"/g)].map((m) => m[1])
+
+  test('fill down, from the first row shown, and fill right', async () => {
+    const o = await filtered()
+    const res = await op(o, { op: 'fill', range: { r0: 1, c0: 2, r1: 6, c1: 2 }, dir: 'down' })
+    expect(await col(o, 2)).toEqual(['3', '12', '3', '5', '7', '3'])
+    expect(res.skipped).toEqual([[2, 2], [4, 5]])
+    await o.engine.call('xlsx.undo', [])
+    expect(await col(o, 2)).toEqual(['3', '12', '40', '5', '7', '2'])
+    // a range that starts on a hidden row is filled from the first one shown
+    await op(o, { op: 'fill', range: { r0: 2, c0: 2, r1: 6, c1: 2 }, dir: 'down' })
+    expect(await col(o, 2)).toEqual(['3', '12', '40', '5', '7', '40'])
+    await op(o, { op: 'fill', range: { r0: 1, c0: 0, r1: 4, c1: 1 }, dir: 'right' })
+    expect(await col(o, 1)).toEqual(['Apple', 'Yellow', 'Cherry', 'Yellow', 'Green', ''])
+  })
+
+  test('a series runs over the rows shown, and a double click or a drag leaves the hidden ones', async () => {
+    const o = await filtered()
+    // the rows 1 and 3 shown hold 3 and 40: the next row shown goes on from them
+    await op(o, { op: 'fill', range: { r0: 1, c0: 2, r1: 6, c1: 2 }, dir: 'down', mode: 'auto', src: { r0: 1, c0: 2, r1: 3, c1: 2 } })
+    expect(await col(o, 2)).toEqual(['3', '12', '40', '5', '7', '77'])
+  })
+
+  test('bold, a border and a whole column formatted: the cells of hidden rows keep their format', async () => {
+    const o = await filtered()
+    const format = (range: unknown, patch: unknown) => o.engine.call('xlsx.format', [0, range, patch]) as Promise<any>
+    await format({ r0: 1, c0: 2, r1: 6, c1: 2 }, { b: true })
+    expect(await styled(o)).toEqual(['C2', 'C4', 'C7'])
+    await o.engine.call('xlsx.undo', [])
+    await format({ r0: 0, c0: 2, r1: 1048575, c1: 2 }, { b: true })
+    expect(await styled(o)).toEqual(['C1', 'C2', 'C4', 'C7'])
+    await o.engine.call('xlsx.undo', [])
+    // an outline goes around the rows formatted: its top is on the first of them (C4, the row of C3 being hidden)
+    await format({ r0: 2, c0: 2, r1: 6, c1: 2 }, { border: 'outer' })
+    expect(await styled(o)).toEqual(['C4', 'C7'])
+    const styleAt = async (r: number) => ((await o.engine.call('xlsx.block', [0, r, r + 1])) as any).rows[0].cells.find((x: any) => x[0] === 2)[2]
+    // left and right and top; left and right and bottom
+    expect(await styleAt(3)).not.toBe(await styleAt(6))
+  })
+
+  test('copy takes the rows shown, with their formulas read from where they were; cells cut go all', async () => {
+    const grid = GRID.map((r, i) => (i ? [...r, { f: `C${i + 1}*2` }] : r))
+    const o = await filtered(grid)
+    const clip = await copy(o, { r0: 1, c0: 0, r1: 4, c1: 3 })
+    expect(clip.text).toBe('Apple\tRed\t3\t6\nCherry\tRed\t40\t80')
+    expect(clip.rows).toEqual([1, 3])
+    // pasted below the list: the second row reads its own row's quantity there, two rows below the first
+    await paste(o, clip, 9, 0)
+    expect([await o.shown(0, 9, 3), await o.shown(0, 10, 3), await o.shown(0, 10, 0)]).toEqual(['6', '80', 'Cherry'])
+    expect(await sheet(o)).toContain('<f>C11*2</f>')
+    // cut: the block as it is, the hidden rows with it
+    expect((await copy(o, { r0: 1, c0: 0, r1: 4, c1: 0 }, true)).text).toBe('Apple\nBanana\nCherry\nLemon')
+  })
+
+  test('a block pasted over the list goes to the rows shown, and on below them', async () => {
+    const o = await filtered()
+    const clip = await copy(o, { r0: 1, c0: 0, r1: 6, c1: 0 })
+    const res = await paste(o, clip, 1, 2)
+    expect(await col(o, 2)).toEqual(['Apple', '12', 'Cherry', '5', '7', 'Plum'])
+    expect(res.range).toEqual({ r0: 1, c0: 2, r1: 6, c1: 2 })
+    // a block of two copied from rows with nothing hidden, one row further down than it would have been
+    await paste(o, await copy(o, { r0: 0, c0: 0, r1: 1, c1: 0 }), 3, 2)
+    expect(await col(o, 2, 7)).toEqual(['Apple', '12', 'Fruit', '5', '7', 'Apple', ''])
+  })
+
+  test('cells cut are one block: a paste that would drop what a hidden row holds is refused, as is a merge', async () => {
+    const o = await filtered()
+    const clip = await copy(o, { r0: 0, c0: 0, r1: 1, c1: 0 }, true)
+    const moved = (r: number, c: number) => op(o, { op: 'paste', range: { r0: r, c0: c, r1: r + 1, c1: c }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true })
+    await expect(moved(3, 2)).rejects.toThrow('Rows the filter hides hold data that pasting here would drop')
+    expect(await col(o, 2)).toEqual(['3', '12', '40', '5', '7', '2'])
+    await expect(op(o, { op: 'merge', range: { r0: 3, c0: 0, r1: 4, c1: 0 } })).rejects.toThrow('that merging would drop')
+    await expect(op(o, { op: 'merge', range: { r0: 3, c0: 0, r1: 4, c1: 1 }, mode: 'across' })).rejects.toThrow('that merging would drop')
+    // (nothing to drop there: merged down, the hidden row's cell is its column's second)
+    await op(o, { op: 'merge', range: { r0: 6, c0: 0, r1: 6, c1: 1 } })
+  })
+
+  test('the lines of a pasted text are refused in the one call that enters them, where they would reach what is below the list', async () => {
+    const o = await filtered([...GRID, ['total', null, 999]])
+    const lines = (rows: number[]) => rows.map((r) => ({ r, c: 2, input: '7' }))
+    const set = (rows: number[], opts?: unknown) => o.engine.call('xlsx.set', [0, lines(rows), opts])
+    await expect(set([1, 3, 6, 7], { around: true })).rejects.toThrow('cells below the list that hold data')
+    expect(await col(o, 2, 7)).toEqual(['3', '12', '40', '5', '7', '2', '999'])
+    // (whatever order the cells are given in)
+    await expect(set([7, 6, 3, 1], { around: true })).rejects.toThrow('cells below the list that hold data')
+    await set([1, 3, 6], { around: true })
+    expect(await col(o, 2, 7)).toEqual(['7', '12', '7', '5', '7', '7', '999'])
+    // asked for both checks, a list still says what its cells take
+    await op(o, { op: 'validate', range: { r0: 1, c0: 2, r1: 1, c1: 2 }, rule: { values: ['a', 'b'] } })
+    await expect(set([1, 3], { around: true, validate: true })).rejects.toThrow('list')
+    await set([1, 3], { around: true })
+    // (cells typed, not the lines of a text)
+    await set([7])
+    expect(await o.shown(0, 7, 2)).toBe('7')
+  })
+
+  test('what a host sends in place of the rows to leave out, or of the rows copied, is left aside', async () => {
+    for (const skip of ['abc', 3, {}, [null], [[5, 1]], [[0, 1e300]], [[-1, 2]]]) {
+      for (const extra of [{}, { kept: true }, { moved: false }]) {
+        const o = await filtered()
+        const rows = skip === 'abc' ? [1e300, -5, 'x'] : skip
+        const res = await op(o, { op: 'paste', range: { r0: 1, c0: 3, r1: 2, c1: 3 }, cells: [[[0, 7, 0]], [[0, 8, 0]]], from: { sheet: '', r0: 1, c0: 3, rows }, skip, ...extra })
+        expect(res).toBeTruthy()
+        // (cells cut are one block; the others go around the rows the filter hides here)
+        expect(await col(o, 3, 3)).toEqual('kept' in extra ? ['7', '8', ''] : ['7', '', '8'])
+      }
+    }
+  })
+
+  test('a row a pasted formula is said to come from that no sheet has is taken for the row of the block', async () => {
+    const o = await filtered()
+    await op(o, { op: 'paste', range: { r0: 1, c0: 3, r1: 1, c1: 3 }, cells: [[[0, 0, 0, 'C2']]], from: { sheet: '', r0: 1, c0: 3, rows: [1e300] } })
+    expect(await o.formula(0, 1, 3)).toBe('=C2')
+  })
+
+  test('one cell pasted high in a long list names the hidden rows about it, not those to the end of the sheet', async () => {
+    const grid: (CellSpec | null)[][] = [['Fruit', 'Color', 'Qty']]
+    for (let i = 1; i <= 6000; i++) grid.push(['x', i % 2 ? 'Red' : 'Yellow', i])
+    const o = await open('', {}, grid)
+    await op(o, { op: 'filter', range: { r0: 0, c0: 0, r1: 6000, c1: 2 } })
+    await op(o, { op: 'filterBy', col: 1, shown: ['Red'] })
+    const res = await op(o, { op: 'paste', range: { r0: 1, c0: 2, r1: 1, c1: 2 }, cells: [[[0, 7, 0]]], from: { sheet: '', r0: 1, c0: 2 } })
+    // (as far as the block reaches, and a thousand rows shown past it: others may delete rows under it meanwhile)
+    expect(res.skipped.length).toBeGreaterThanOrEqual(1000)
+    expect(res.skipped.length).toBeLessThanOrEqual(1001)
+  })
+
+  test('a block that goes around the hidden rows is refused where it would reach what is below the list', async () => {
+    const grid = [...GRID, ['total', null, 999]]
+    const o = await filtered(grid)
+    const clip = await copy(await filtered(), { r0: 0, c0: 0, r1: 6, c1: 0 })
+    const block = (c0: number, n: number) => ({ op: 'paste', range: { r0: 1, c0, r1: n, c1: c0 }, cells: Array.from({ length: n }, () => [[0, 7, 0]]), from: { sheet: clip.sheet, r0: 1, c0 } })
+    // four lines go to the rows 1, 3, 6 and on to the total's
+    await expect(op(o, block(2, 4))).rejects.toThrow('cells below the list that hold data')
+    expect(await col(o, 2, 7)).toEqual(['3', '12', '40', '5', '7', '2', '999'])
+    await expect(o.engine.call('xlsx.vet', [0, [block(2, 4)]])).rejects.toThrow('cells below the list')
+    // three fit in the list; beside the total there is nothing to write over
+    await op(o, block(2, 3))
+    expect(await col(o, 2, 7)).toEqual(['7', '12', '7', '5', '7', '7', '999'])
+    await op(o, block(1, 4))
+    expect(await col(o, 1, 7)).toEqual(['7', 'Yellow', '7', 'Yellow', 'Green', '7', '7'])
+    // a block longer than the list would have written over the total anyway
+    await o.engine.call('xlsx.undo', [])
+    await o.engine.call('xlsx.undo', [])
+    await op(o, block(2, 7))
+    expect((await col(o, 2, 10))[6]).toBe('7')
+  })
+
+  test('replace passes over the hidden rows', async () => {
+    const o = await filtered()
+    const replace = (at?: unknown) => o.engine.call('xlsx.replace', [0, 'e', 'E', {}, at]) as Promise<any>
+    expect(await replace({ r: 4, c: 0 })).toBeNull()
+    await replace()
+    expect(await col(o, 0)).toEqual(['ApplE', 'Banana', 'ChErry', 'Lemon', 'Lime', 'Plum'])
+    expect(await col(o, 1)).toEqual(['REd', 'Yellow', 'REd', 'Yellow', 'Green', ''])
+  })
+
+  test('a protected sheet is not asked about the locked cells of hidden rows', async () => {
+    // column C: unlocked in the rows the filter shows (1, 3, 6), locked in the others
+    const grid = GRID.map((r, i) => ([1, 3, 6].includes(i) ? [r[0], r[1], { s: 1, v: r[2] as number }] : r))
+    const tail = '<sheetProtection sheet="1" autoFilter="0"/><autoFilter ref="A1:C7"/>'
+    const styles = STYLES('<cellXfs count="2"><xf/><xf applyProtection="1"><protection locked="0"/></xf></cellXfs>')
+    const o = await open(tail, { styles }, grid)
+    await op(o, { op: 'filterBy', col: 1, shown: ['Red', ''] })
+    await op(o, { op: 'clear', range: { r0: 1, c0: 2, r1: 6, c1: 2 } })
+    expect(await col(o, 2)).toEqual(['', '12', '', '5', '7', ''])
+  })
+
+  test('rows hidden by hand, with no filter, are filled, copied and formatted like any other', async () => {
+    const o = await open()
+    await op(o, { op: 'hideRows', a: 2, b: 2, hidden: true })
+    expect((await copy(o, { r0: 1, c0: 0, r1: 3, c1: 0 })).text).toBe('Apple\nBanana\nCherry')
+    await op(o, { op: 'fill', range: { r0: 1, c0: 2, r1: 3, c1: 2 }, dir: 'down' })
+    expect(await col(o, 2)).toEqual(['3', '3', '3', '5', '7', '2'])
+  })
+
+  test('a sort leaves the rows hidden by hand where they are (#358)', async () => {
+    const o = await open('', {}, [['k', 'n'], ['d', 4], ['z', 99], ['b', 2], ['a', 1]])
+    await op(o, { op: 'hideRows', a: 2, b: 2, hidden: true })
+    const res = await op(o, { op: 'sort', range: { r0: 1, c0: 0, r1: 4, c1: 1 }, col: 0 })
+    expect(await col(o, 0, 4)).toEqual(['a', 'z', 'b', 'd'])
+    expect(res.sorted).toEqual([3, 1, 2, 0])
+  })
+})

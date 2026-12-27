@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
-import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -32,6 +32,7 @@ import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { fitNumber, fontPx, forgetWidths } from './fit'
 import { givenBorder, parseBorder, type Side } from '../../core/xlsx/borders'
+import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, centersAcross, crossedColumns, firstFrom, mayRunOver, mergedSpans, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { lineWidth } from './measure'
@@ -1068,6 +1069,8 @@ function canPoint(e: EditState, fc: FormulaContext | null): boolean {
 }
 
 const REF_COLORS = ['#1a73e8', '#e8710a', '#9334e6', '#188038', '#d93025', '#12a4b8', '#e52592', '#b08800']
+/** what SUBTOTAL calls the functions AutoSum writes */
+const SUBTOTALS: Record<string, number> = dict({ SUM: 9, AVERAGE: 1, COUNT: 2, MAX: 4, MIN: 5 })
 const refKey = (t: string) => t.replace(/\$/g, '').toUpperCase()
 
 const ARROWS: Record<string, [number, number]> = dict({ ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] })
@@ -2133,8 +2136,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const sayRefused = (e: unknown) => {
     console.error('[office-engine]', e)
     const said = (e as Error).message
-    // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`; why inserted rows stay)
-    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept }
+    // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`; why inserted rows stay; why one
+    // cannot go around the rows a filter hides)
+    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow }
     // (the file's own message is said as it is)
     setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
   }
@@ -2242,6 +2246,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     await lastRun.current
   }
 
+  /** whether the filter hides row `r`: what is typed or pasted into a selection goes past it (`filtered.ts`) */
+  const filtered = (r: number) => filteredRow(s.filter?.range, r, rowAxis.size(r) === 0)
+  /** the first `n` rows from `from` on that the filter does not hide */
+  const shownRows = (from: number, n: number) => {
+    const out: number[] = []
+    for (let r = from; out.length < n; r++) if (!filtered(r)) out.push(r)
+    return out
+  }
+  const shownWithin = (r0: number, r1: number) => {
+    let n = 0
+    for (let r = r0; r <= r1; r++) if (!filtered(r)) n++
+    return n
+  }
+
   /** Ctrl+Enter: the entry goes into every cell of the selection (a formula keeps its relative references) */
   const commitFill = () => {
     const e = edit
@@ -2253,6 +2271,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = closeFormula(e.value)
     const cells: CellInput[] = []
     for (let r = R.r0; r <= R.r1; r++) {
+      if (e.sheet === sid && filtered(r)) continue
       for (let c = R.c0; c <= R.c1; c++) {
         const m = e.sheet === sid ? mergeAt(r, c) : undefined
         if (m && (m.r0 !== r || m.c0 !== c)) continue
@@ -2746,12 +2765,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   })
 
   /** the selection as clipboard text, when all its rows are at hand (else null: the worker has them) */
-  const tsv = (): string | null => {
+  const tsv = (cut: boolean): string | null => {
     const r1 = Math.min(rect.r1, s.rows - 1)
     const c1 = Math.min(rect.c1, s.cols - 1)
     if (r1 - rect.r0 > 2000 || !store.loaded(sheet, rect.r0, Math.max(rect.r0, r1))) return null
     const lines: string[] = []
     for (let r = rect.r0; r <= Math.max(rect.r0, r1); r++) {
+      // (cells cut go all, those of the rows the filter hides too)
+      if (!cut && filtered(r)) continue
       const row = store.row(sheet, r)
       const vals: string[] = []
       for (let c = rect.c0; c <= Math.max(rect.c0, c1); c++) vals.push(tsvCell(row?.find((x) => x[0] === c)?.[1] ?? ''))
@@ -2778,11 +2799,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const copySel = (e: React.ClipboardEvent, cut: boolean) => {
     e.preventDefault()
     const range = { ...rect }
-    const local = tsv()
+    const local = tsv(cut)
     if (local !== null) e.clipboardData.setData('text/plain', local)
     store.clip = null
     client
-      .call('xlsx.copy', sheet, range)
+      .call('xlsx.copy', sheet, range, cut)
       .then(async (data) => {
         if (local === null) await navigator.clipboard.writeText(data.text)
         const g = data.range
@@ -2998,20 +3019,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     else if (down ? h === 1 : w === 1) ok = await sheetOp({ op: 'fill', range: ext, dir })
     else {
       const clip = await client.call('xlsx.copy', place(), src)
-      const rows = down ? ext.r1 - src.r1 : h
+      // (the rows the filter hides are not there: the block is of the source rows shown, repeated over the rows shown)
+      const sh = clip.cells.length
+      const rows = down ? shownWithin(src.r1 + 1, ext.r1) : sh
       const cols = down ? w : ext.c1 - src.c1
       const cells: ClipCell[][] = []
-      for (let i = 0; i < rows; i++) {
+      const origins: number[] = []
+      for (let i = 0; i < rows && sh; i++) {
         const line: ClipCell[] = []
         for (let j = 0; j < cols; j++) {
-          const cell = clip.cells[down ? i % h : i]?.[down ? j : j % w] ?? null
-          const tile = down ? Math.floor(i / h) : Math.floor(j / w)
-          line.push(shiftedClip(cell, down ? tile * h : 0, down ? 0 : tile * w))
+          const cell = clip.cells[i % sh]?.[down ? j : j % w] ?? null
+          // (a formula is moved down by the paste, from the row it was copied from)
+          line.push(shiftedClip(cell, 0, down ? 0 : Math.floor(j / w) * w))
         }
         cells.push(line)
+        origins.push(clip.rows?.[i % sh] ?? src.r0 + (i % sh))
       }
       const range = down ? { r0: src.r1 + 1, c0: src.c0, r1: ext.r1, c1: src.c1 } : { r0: src.r0, c0: src.c1 + 1, r1: src.r1, c1: ext.c1 }
-      ok = await sheetOp({ op: 'paste', range, cells, from: { sheet: clip.sheet, r0: src.r0, c0: src.c0 } })
+      ok = await sheetOp({ op: 'paste', range, cells, from: { sheet: clip.sheet, r0: src.r0, c0: src.c0, rows: origins } })
     }
     const res = lastEdit.current as XlsxEditResult | null
     // (a fill that was refused, a protected sheet's say, filled nothing: no tag offers to make it again)
@@ -3255,24 +3280,37 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** AutoSum-style: the function over the numbers above (or left of) the active cell */
   const autoFn = (fn = 'SUM') => {
     const { ar, ac } = sel
+    // Over a filtered list the total under a column is of the rows it shows: SUBTOTAL, as Excel writes it there. Not a
+    // sum across a row, whose own row the filter may hide, nor one beside the list.
+    const under = (ref: string, r0: number, r1: number, c0: number, c1: number) => {
+      const f = s.filter
+      let filtering = false
+      if (f && r0 >= f.range.r0 && r1 <= f.range.r1 && c0 >= f.range.c0 && c1 <= f.range.c1) {
+        filtering = f.cols.length > 0
+        for (let r = r0; r <= r1 && !filtering; r++) filtering = filtered(r)
+      }
+      return filtering && SUBTOTALS[fn] ? `=SUBTOTAL(${SUBTOTALS[fn]},${ref})` : `=${fn}(${ref})`
+    }
     if (!oneCell) {
       // a selected block: result goes under it
       const ref = `${colName(rect.c0)}${rect.r0 + 1}:${colName(rect.c1)}${rect.r1 + 1}`
-      void run(client.call('xlsx.set', place(), [{ r: rect.r1 + 1, c: rect.c0, input: `=${fn}(${ref})` }]))
+      // (under it, past the rows the filter hides: they hold data of their own)
+      void run(client.call('xlsx.set', place(), [{ r: shownRows(rect.r1 + 1, 1)[0], c: rect.c0, input: rect.r1 > rect.r0 ? under(ref, rect.r0, rect.r1, rect.c0, rect.c1) : `=${fn}(${ref})` }]))
       return
     }
     const num = (r: number, c: number) => store.row(sheet, r)?.find((x) => x[0] === c)?.[3] === 1
     let r = ar - 1
     while (r >= 0 && num(r, ac)) r--
     let ref = ''
-    if (r < ar - 1) ref = `${colName(ac)}${r + 2}:${colName(ac)}${ar}`
+    let r0 = ar
+    if (r < ar - 1) [ref, r0] = [`${colName(ac)}${r + 2}:${colName(ac)}${ar}`, r + 1]
     else {
       let c = ac - 1
       while (c >= 0 && num(ar, c)) c--
       if (c < ac - 1) ref = `${colName(c + 1)}${ar + 1}:${colName(ac - 1)}${ar + 1}`
     }
     if (!ref) return void startEdit(`=${fn}(`)
-    void run(client.call('xlsx.set', place(), [{ r: ar, c: ac, input: `=${fn}(${ref})` }]))
+    void run(client.call('xlsx.set', place(), [{ r: ar, c: ac, input: r0 < ar ? under(ref, r0, ar - 1, ac, ac) : `=${fn}(${ref})` }]))
   }
   const sortBy = async (desc: boolean) => {
     // The rows of the table around the selection, whole (the selected cells alone would be parted from their rows):
@@ -3373,12 +3411,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (ops[k]) void sheetOp(ops[k])
   }
   /** merged cells that the block `r0..r1` × `c0..c1` would fill in other cells than their first, with something */
-  const mergedHit = (b: Range, filledAt: (r: number, c: number) => boolean) =>
-    s.merges.some((m) => {
-      if (m.r1 < b.r0 || m.r0 > b.r1 || m.c1 < b.c0 || m.c0 > b.c1) return false
-      for (let r = Math.max(m.r0, b.r0); r <= Math.min(m.r1, b.r1); r++) for (let c = Math.max(m.c0, b.c0); c <= Math.min(m.c1, b.c1); c++) if ((r !== m.r0 || c !== m.c0) && filledAt(r, c)) return true
+  const mergedHit = (rows: number[], c0: number, c1: number, filledAt: (i: number, j: number) => boolean) => {
+    const at = new Map(rows.map((r, i) => [r, i]))
+    const [r0, r1] = [rows[0], rows[rows.length - 1]]
+    return s.merges.some((m) => {
+      if (m.r1 < r0 || m.r0 > r1 || m.c1 < c0 || m.c0 > c1) return false
+      for (let r = Math.max(m.r0, r0); r <= Math.min(m.r1, r1); r++) {
+        const i = at.get(r)
+        if (i !== undefined) for (let c = Math.max(m.c0, c0); c <= Math.min(m.c1, c1); c++) if ((r !== m.r0 || c !== m.c0) && filledAt(i, c - c0)) return true
+      }
       return false
     })
+  }
   const MERGED_PASTE = str.xlsx.mergedPaste
   const pasteText = (raw: string) => {
     const norm = (t: string) => t.replace(/\r\n?/g, '\n').replace(/\n$/, '')
@@ -3390,7 +3434,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const h = copied.length
       const w = Math.max(1, ...copied.map((row) => row.length))
       // one copied block into a selection that holds a whole number of them: it fills the selection (copied cells are not cut ones)
-      const selH = rect.r1 - rect.r0 + 1
+      // (the rows of it the filter does not hide)
+      const selH = shownWithin(rect.r0, rect.r1)
       const selW = rect.c1 - rect.c0 + 1
       // cells cut: still a move while the cells emptied are as the cut left them, a comment put on them included
       const pending = clip.cut ? clip.from.pending : null
@@ -3402,13 +3447,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const line: ClipCell[] = []
         for (let j = 0; j < w * tiles.c; j++) {
           const src = copied[i % h]?.[j % w] ?? null
-          line.push(shiftedClip(src, Math.floor(i / h) * h, Math.floor(j / w) * w))
+          line.push(shiftedClip(src, 0, Math.floor(j / w) * w))
         }
         cells.push(line)
       }
+      // (a formula is moved down by the paste, from the row it was copied from: not the next one in a filtered list)
+      const rows = clip.data.rows || tiles.r > 1 ? cells.map((_, i) => clip.data.rows?.[i % h] ?? range.r0 + (i % h)) : undefined
       const dest = { r0: at.r, c0: at.c, r1: at.r + cells.length - 1, c1: at.c + w * tiles.c - 1 }
-      if (cells.length * w * tiles.c > 1 && mergedHit(dest, (r, c) => !!cells[r - dest.r0]?.[c - dest.c0] && cells[r - dest.r0][c - dest.c0]![1] !== '')) return setToast(MERGED_PASTE)
-      const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: clip.data.sheet, r0: range.r0, c0: range.c0 }
+      // where its rows go: cells cut stay one block
+      const goes = pending ? cells.map((_, i) => at.r + i) : shownRows(at.r, cells.length)
+      if (cells.length * w * tiles.c > 1 && mergedHit(goes, dest.c0, dest.c1, (i, j) => !!cells[i]?.[j] && cells[i][j]![1] !== '')) return setToast(MERGED_PASTE)
+      const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: clip.data.sheet, r0: range.r0, c0: range.c0, ...(rows ? { rows } : {}) }
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
       const carried = pending && pasteCut(pending, moved ?? dest, moved ? pending.name : meta.sheets[sheet].name)
       const pasted = sheetOp({ op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) })
@@ -3427,6 +3476,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const cells: CellInput[] = []
       if ((rect.r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1) > 100_000) return setToast(str.xlsx.fillLimit(100_000, str.locale))
       for (let r = rect.r0; r <= rect.r1; r++) {
+        if (filtered(r)) continue
         for (let c = rect.c0; c <= rect.c1; c++) {
           const m = mergeAt(r, c)
           if (!m || (m.r0 === r && m.c0 === c)) cells.push({ r, c, input: rows[0][0] })
@@ -3435,11 +3485,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       void run(client.call('xlsx.set', place(), cells, typed))
       return
     }
-    const cells = rows.flatMap((line, i) => line.map((v, j) => ({ r: at.r + i, c: at.c + j, input: v })))
-    const block = { r0: at.r, c0: at.c, r1: at.r + rows.length - 1, c1: at.c + Math.max(1, ...rows.map((l) => l.length)) - 1 }
-    if (cells.length > 1 && mergedHit(block, (r, c) => (rows[r - block.r0]?.[c - block.c0] ?? '') !== '')) return setToast(str.xlsx.mergedPaste)
+    // (the lines of a text go to the rows shown, past those the filter hides)
+    const goes = shownRows(at.r, rows.length)
+    const cells = rows.flatMap((line, i) => line.map((v, j) => ({ r: goes[i], c: at.c + j, input: v })))
+    const c1 = at.c + Math.max(1, ...rows.map((l) => l.length)) - 1
+    if (cells.length > 1 && mergedHit(goes, at.c, c1, (i, j) => (rows[i]?.[j] ?? '') !== '')) return setToast(str.xlsx.mergedPaste)
     if (cells.length > 100_000) setToast(str.xlsx.pasteLimit(100_000, cells.length, str.locale))
-    if (cells.length) void run(client.call('xlsx.set', place(), cells.slice(0, 100_000), typed))
+    if (!cells.length) return
+    // Lines that go past a hidden row: the worker refuses them where that would write over what is below the list. In the
+    // same call, sent at once: a save, an undo or a key that follows comes after the paste.
+    const around = goes[goes.length - 1] !== at.r + rows.length - 1
+    void run(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed))
   }
   const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
   const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))

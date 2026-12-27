@@ -35,10 +35,13 @@ interface Spec {
   filter?: string
   formula?: string
   rows?: string
+  ref?: string
+  /** the sheet's own filter */
+  autoFilter?: string
 }
 
-const table = ({ filter = '<autoFilter ref="A1:C3"/>', formula = F(1) }: Spec = {}) =>
-  `<table xmlns="${NS}" id="1" name="T" displayName="T" ref="A1:C4" totalsRowCount="1">${filter}<tableColumns count="3"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="2" name="Qty" totalsRowFunction="sum"/><tableColumn id="3" name="Cost"><calculatedColumnFormula>${formula}</calculatedColumnFormula></tableColumn></tableColumns></table>`
+const table = ({ filter = '<autoFilter ref="A1:C3"/>', formula = F(1), ref = 'A1:C4' }: Spec = {}) =>
+  `<table xmlns="${NS}" id="1" name="T" displayName="T" ref="${ref}" totalsRowCount="1">${filter}<tableColumns count="3"><tableColumn id="1" name="Item" totalsRowLabel="Total"/><tableColumn id="2" name="Qty" totalsRowFunction="sum"/><tableColumn id="3" name="Cost"><calculatedColumnFormula>${formula}</calculatedColumnFormula></tableColumn></tableColumns></table>`
 
 const spec = (s: Spec = {}): BookSpec => ({
   sheets: [
@@ -46,6 +49,7 @@ const spec = (s: Spec = {}): BookSpec => ({
       name: 'Data',
       rows: s.rows ?? ROWS,
       tail:
+        (s.autoFilter ?? '') +
         '<conditionalFormatting sqref="E1"><cfRule type="expression" priority="1"><formula>SUM(T[Qty])&gt;0</formula></cfRule></conditionalFormatting>' +
         '<dataValidations count="1"><dataValidation type="whole" operator="lessThan" sqref="E2"><formula1>SUM(T[Qty])</formula1></dataValidation></dataValidations>' +
         `<tableParts count="1"><tablePart r:id="rId1"/></tableParts>`,
@@ -379,9 +383,9 @@ describe('in a shared session', () => {
     const f = await unzip(await client.call('save'))
     return (await Promise.all(['xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml', 'xl/tables/table1.xml'].map((p) => f.text(p)))).join('\n')
   }
-  async function room() {
+  async function room(s: Spec = {}) {
     const hub = new CollabHub()
-    const file = await book(spec())
+    const file = await book(spec(s))
     const a = await join(hub, 'Ann', file)
     const b = await join(hub, 'Bo', file)
     const settled = () => settle([a.collab, b.collab])
@@ -391,8 +395,8 @@ describe('in a shared session', () => {
   const type = (c: DocumentClient, ref: string, input: string) => c.call('xlsx.set', 0, [{ ...at(ref), input }])
 
   /** `first` reaches the hub before `second`, neither having heard of the other */
-  async function together(first: (c: DocumentClient) => Promise<unknown>, second: (c: DocumentClient) => Promise<unknown>) {
-    const t = await room()
+  async function together(first: (c: DocumentClient) => Promise<unknown>, second: (c: DocumentClient) => Promise<unknown>, s: Spec = {}) {
+    const t = await room(s)
     t.a.hold()
     t.b.hold()
     // (rows and columns are applied only once the hub has ordered them: their calls end after it is heard again)
@@ -410,6 +414,28 @@ describe('in a shared session', () => {
   }
   const rename = (c: DocumentClient) => type(c, 'B1', 'Amount')
   const formula = (c: DocumentClient) => type(c, 'E6', '=MAX(T[Qty])')
+
+  /** rows 2 and 3 of data and no totals: the first of the data rows (row 2) filtered out, the block of a paste goes past it */
+  const FILTERED: Spec = { autoFilter: '<autoFilter ref="A1:C3"/>', rows: ROWS.replace('<row r="2">', '<row r="2" hidden="1">') }
+  const over = (c: DocumentClient) =>
+    c.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: 1, r1: 1, c1: 1 }, cells: [[[2, 'Amount', 0]], [[0, 10, 0]]], from: { sheet: '', r0: 0, c0: 1 } })
+
+  test('a block pasted over a header and past a hidden row, with a formula typed meanwhile or rows inserted above', async () => {
+    for (const [first, second] of [[over, formula], [formula, over]]) {
+      const t = await together(first, second, FILTERED)
+      expect(names(t.xml)).toEqual(['Item', 'Amount', 'Cost'])
+      expect(t.xml).toContain('<f>MAX(T[Amount])</f>')
+      const data = async (c: DocumentClient) => (await c.call('xlsx.block', 0, 1, 3)).rows.map((r) => r.cells.find((x) => x[0] === 1)?.[1])
+      expect(await data(t.a.client)).toEqual(['3', '10'])
+    }
+    const insert = (c: DocumentClient) => c.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 2 })
+    for (const [first, second] of [[over, insert], [insert, over]]) {
+      const t = await together(first, second, FILTERED)
+      expect(names(t.xml)).toEqual(['Item', 'Amount', 'Cost'])
+      const col = async (c: DocumentClient) => (await c.call('xlsx.block', 0, 2, 5)).rows.map((r) => r.cells.find((x) => x[0] === 1)?.[1])
+      expect(await col(t.a.client)).toEqual(['Amount', '3', '10'])
+    }
+  })
 
   test('a header renamed while another types a formula that names the column: it names it as it is called now', async () => {
     for (const [first, second] of [[rename, formula], [formula, rename]]) {
@@ -594,4 +620,46 @@ describe('in a shared session', () => {
       for (const x of two) (x.collab.close(), x.client.destroy())
     }
   }, 120_000)
+})
+
+// A sheet's filter over the cells of a table (a table's own filter is not one the commands know of)
+describe('a table in a filtered list: a command on a selection goes around the hidden rows and keeps its header', () => {
+  const row = (r: number, item: string, qty: number, hidden = false) =>
+    `<row r="${r}"${hidden ? ' hidden="1"' : ''}>${cell(`A${r}`, item)}${cell(`B${r}`, qty)}</row>`
+  /** T on A1:C5, three rows of data and the totals row; the second of the data rows filtered out */
+  const LIST: Spec = {
+    ref: 'A1:C5',
+    autoFilter: '<autoFilter ref="A1:C4"/>',
+    filter: '',
+    rows: `<row r="1">${cell('A1', 'Item')}${cell('B1', 'Qty')}${cell('C1', 'Cost')}</row>` + row(2, 'x', 3) + row(3, 'y', 4, true) + row(4, 'z', 1) + `<row r="5">${cell('A5', 'Total')}${cell('B5', { f: 'SUBTOTAL(109,T[Qty])' })}</row>`,
+  }
+  const block = async (o: Opened, col: number) => Promise.all([0, 1, 2, 3].map((r) => o.shown(0, r, col)))
+  const pasting = (cells: string[]) => ({ op: 'paste', range: { r0: 0, c0: 1, r1: cells.length - 1, c1: 1 }, cells: cells.map((v) => [[/^\d+$/.test(v) ? 0 : 2, /^\d+$/.test(v) ? Number(v) : v, 0]]), from: { sheet: '', r0: 0, c0: 1 } })
+
+  test('a formula pasted past a hidden row follows a rename in the table it lands in', () => {
+    const paste: XOp = { t: 'sheet', id: 'p', sheet: 's', op: { op: 'paste', range: { r0: 0, c0: 0, r1: 1, c1: 0 }, cells: [[[0, 1, 0]], [[0, 0, 0, '[@Qty]']]], from: { sheet: 's', r0: 0, c0: 0 }, skip: [[1, 1]] } }
+    // (its second line goes to row 3, the first of the table's)
+    const renamed: XOp = { t: 'set', id: 'r', sheet: 's', cells: [], renamed: [{ table: 'T', from: 'Qty', to: 'Amount', sheet: 's', area: { r0: 2, c0: 0, r1: 4, c1: 2 } }] }
+    expect(JSON.stringify(transformX(paste, renamed))).toContain('[@Amount]')
+  })
+
+  test('a header typed, a block pasted over the header and on, a sort, a clear', async () => {
+    const o = await open(LIST)
+    await o.set(0, 'B1', 'Count')
+    expect(names(await part(o))).toEqual(['Item', 'Count', 'Cost'])
+    const res = await op(o, pasting(['Amount', '10', '20']))
+    expect(res.skipped).toEqual([[2, 2]])
+    expect(res.renamed).toMatchObject([{ from: 'Count', to: 'Amount' }])
+    expect(names(await part(o))).toEqual(['Item', 'Amount', 'Cost'])
+    expect(await block(o, 1)).toEqual(['Amount', '10', '4', '20'])
+    expect(await o.formula(0, 4, 1)).toBe('=SUBTOTAL(109,T[Amount])')
+    await op(o, { op: 'sort', range: { r0: 1, c0: 0, r1: 3, c1: 2 }, col: 1, desc: true })
+    expect(await block(o, 0)).toEqual(['Item', 'z', 'y', 'x'])
+    await op(o, { op: 'clear', range: { r0: 0, c0: 1, r1: 3, c1: 1 } })
+    expect(names(await part(o))).toEqual(['Item', 'Column1', 'Cost'])
+    expect(await block(o, 1)).toEqual(['Column1', '', '4', ''])
+    for (let i = 0; i < 4; i++) await undo(o)
+    expect(names(await part(o))).toEqual(['Item', 'Qty', 'Cost'])
+    expect(await block(o, 1)).toEqual(['Qty', '3', '4', '1'])
+  })
 })

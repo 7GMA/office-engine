@@ -4,7 +4,8 @@
  */
 import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
-import type { BookOp, CellInput, ClipCell, Range, SheetProgress, XlsxEditResult } from '../core/xlsx/types'
+import type { BookOp, CellInput, ClipCell, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
+import { isRuns } from '../core/xlsx/filtered'
 import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
@@ -56,6 +57,8 @@ export interface Carried {
   rec?: XRec
   /** the columns of tables the operation renamed (see `XOp`) */
   renamed?: HeaderRename[]
+  /** the rows an edit of a selection leaves as they are (see `SkipRows`), whether or not it changed anything here */
+  skip?: SkipRows
 }
 
 export class XlsxCollabWorker {
@@ -116,6 +119,12 @@ export class XlsxCollabWorker {
 
   /** `kind`: a local op (or one replayed) may be taken back, a remote one never is (see `ApplyKind`) */
   async apply(op: XOp, kind: ApplyKind = 'local'): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
+    // a pasted text that would reach what is below a filtered list: refused where it is made, before anything changes and
+    // in the one call that makes it, so that what is sent after it comes after it
+    if (kind === 'local' && op.t === 'set' && op.around) {
+      const no = await this.ed.refused(await this.sheet(op.sheet), op.cells, { around: true })
+      if (no) throw new Error(no.message)
+    }
     const styles = await this.ed.styleMark()
     // (before the op is marked: resolving reads, it marks nothing)
     // (read once, on the machine it was typed on: the others and a replay take what it says)
@@ -127,6 +136,15 @@ export class XlsxCollabWorker {
     } finally {
       this.ed.markEnd()
     }
+  }
+
+  /** the rows `op` leaves as they are by this copy's filter (undefined: it is no edit that leaves any out) */
+  private async skipOf(op: XOp): Promise<SkipRows | undefined> {
+    const rows = (r0: number, r1: number): SheetOp => ({ op: 'clear', range: { r0, c0: 0, r1, c1: 0 } })
+    const of = op.t === 'fmt' ? (isRuns(op.patch.skip) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
+    // (an edit of a sheet that is gone does nothing: see `run`)
+    const sheet = of && 'sheet' in op ? this.wb.sheets.findIndex((s) => s.path === op.sheet) : -1
+    return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
   }
 
   private async applyMarked(op: XOp, styles: Record<string, number>, marks: MarkOwner | null, kind: ApplyKind, inputs?: CellInput[]): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
@@ -143,13 +161,17 @@ export class XlsxCollabWorker {
             : undefined
     // Applied here as the others apply it: with its formats as content, adopted into this table (the local copy too,
     // and a replay: one path everywhere, so a format the table holds twice is the same entry on every replica)
+    // an edit of a selection says the rows the filter hides here, before it is applied: one that then finds nothing to
+    // do here must find nothing in those rows elsewhere either
+    const skip = kind === 'local' ? await this.skipOf(op) : undefined
+    if (skip) carried = { ...carried, skip }
     // an operation taken back: what it changed, from this copy's record of it, when the operation does not say it
     if (op.t === 'revert' && op.rec === undefined) {
       const ch = this.own(op.target)
       const rec = ch && (await this.ed.portable(ch))
       if (rec) carried = { rec }
     }
-    const run: XOp =
+    let run: XOp =
       carried?.style && op.t === 'fmt'
         ? { ...op, patch: { ...op.patch, style: carried.style } }
         : carried?.styles && op.t === 'sheet' && op.op.op === 'paste'
@@ -159,6 +181,7 @@ export class XlsxCollabWorker {
             : carried?.rec && op.t === 'revert'
               ? { ...op, rec: carried.rec }
               : op
+    if (skip) run = leaving(run, skip)
     // What the editor recorded before is not this operation's (edits made before the room was joined; an operation
     // that changes nothing records nothing): reverting it would undo those instead.
     this.ed.takeRecord()
@@ -231,7 +254,7 @@ export class XlsxCollabWorker {
       case 'sheet':
         return ed.sheetOp(await this.sheet(op.sheet), op.op)
       case 'replace':
-        return ed.replace(await this.sheet(op.sheet), op.query, op.by, op.opts, op.at)
+        return ed.replace(await this.sheet(op.sheet), op.query, op.by, { ...op.opts, skip: op.skip }, op.at)
       case 'book': {
         const o = op.op
         let b: BookOp
@@ -546,3 +569,11 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
 }
 
 const stableObj = (x: Record<string, string>) => Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+
+/** `op` saying it leaves the rows of `skip` */
+function leaving(op: XOp, skip: SkipRows): XOp {
+  if (op.t === 'fmt') return { ...op, patch: { ...op.patch, skip } }
+  if (op.t === 'replace') return { ...op, skip }
+  if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste')) return { ...op, op: { ...op.op, skip } }
+  return op
+}

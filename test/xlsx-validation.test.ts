@@ -367,3 +367,50 @@ describe('xlsx data validation', () => {
     expect(xml).toContain(ext)
   })
 })
+
+describe('xlsx data validation and a sort (#358)', () => {
+  const FILE =
+    '<dataValidations count="2"><dataValidation type="list" sqref="A1"><formula1>"b,x"</formula1></dataValidation>' +
+    '<dataValidation type="custom" sqref="B2:B3"><formula1>B2&lt;&gt;$D$1</formula1></dataValidation></dataValidations>'
+  const sorting = async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([['b', 1], ['c', 2], ['a', 3], ['d', 4]]), tail: FILE }] }))
+    await op(o, { op: 'sort', range: { r0: 0, c0: 0, r1: 3, c1: 1 }, col: 0 })
+    return o
+  }
+  const sqrefs = async (o: Opened) => [...(await sheetXml(o)).matchAll(/<dataValidation\b[^>]*sqref="([^"]*)"/g)].map((m) => m[1])
+
+  test('the validations of the sorted cells go with their rows, and come back with Undo', async () => {
+    const o = await sorting()
+    // rows were b, c, a, d: now a, b, c, d
+    expect(await sqrefs(o)).toEqual(['A2', 'B1 B3'])
+    expect((await rule(o, 'A2'))?.values).toEqual(['b', 'x'])
+    expect(await rule(o, 'A1')).toBeUndefined()
+    // (a formula that reads its own row reads it still)
+    expect(await sheetXml(o)).toContain('<formula1>B1&lt;&gt;$D$1</formula1>')
+    await o.engine.call('xlsx.undo', [])
+    expect(await sqrefs(o)).toEqual(['A1', 'B2:B3'])
+    expect(await sheetXml(o)).toContain('<formula1>B2&lt;&gt;$D$1</formula1>')
+    await o.engine.call('xlsx.redo', [])
+    expect(await sqrefs(o)).toEqual(['A2', 'B1 B3'])
+    const again = await openBook((await o.save()).blob)
+    expect((await rule(again, 'A2'))?.values).toEqual(['b', 'x'])
+  })
+
+  test('cells of one validation that a sort parts and brings together again are one range', async () => {
+    const tail = '<dataValidations count="1"><dataValidation type="list" sqref="A1:A3"><formula1>"b,x"</formula1></dataValidation></dataValidations>'
+    // by column A the ruled rows part (rows 1, 3, 5); by column B they are as they were
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([['a', 1], ['c', 2], ['e', 3], ['b', 4], ['d', 5]]), tail }] }))
+    const sort = (col: number) => op(o, { op: 'sort', range: { r0: 0, c0: 0, r1: 4, c1: 1 }, col })
+    await sort(0)
+    expect(await sqrefs(o)).toEqual(['A1 A3 A5'])
+    await sort(1)
+    expect(await sqrefs(o)).toEqual(['A1:A3'])
+  })
+
+  test('one over the whole of the sorted rows stays as it is written', async () => {
+    const tail = '<dataValidations count="1"><dataValidation type="list" sqref="A1:A9"><formula1>"b,x"</formula1></dataValidation></dataValidations>'
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([['b'], ['a']]), tail }] }))
+    await op(o, { op: 'sort', range: { r0: 0, c0: 0, r1: 1, c1: 0 }, col: 0 })
+    expect(await sqrefs(o)).toEqual(['A1:A9'])
+  })
+})

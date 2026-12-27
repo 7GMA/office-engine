@@ -148,7 +148,7 @@ export class XlsxCollab implements Adapter<XOp> {
         const locale = inputLocale((a[2] as SetOptions | undefined)?.locale)
         // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
         const year = (a[2] as SetOptions | undefined)?.year ?? new Date().getFullYear()
-        return this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}) })
+        return this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}), ...((a[2] as SetOptions | undefined)?.around ? { around: true } : {}) })
       }
       case 'xlsx.format':
         return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
@@ -324,6 +324,8 @@ export class XlsxCollab implements Adapter<XOp> {
     // (the columns it renames are what this application renames, not what another made of it)
     delete op.renamed
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind)
+    // (checked where the paste was made, in that one call: nobody else is asked about it)
+    if (op.t === 'set') delete op.around
     // one that wrote header cells of tables, with the columns it renamed
     if (carried?.renamed) op.renamed = carried.renamed
     if (kind === 'local' && rec === null && !isStructural(op)) this.idle.add(op)
@@ -341,6 +343,13 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
     // a sort goes to the room with the order it made here: the same rows move for everyone (see `transformX`)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'sort' && !op.op.order && res?.sorted) op.op = { ...op.op, order: res.sorted }
+    // an edit of a selection, with the rows it left as they were here: a filter set at the same moment changes nothing of it
+    if (kind === 'local' && carried?.skip) {
+      const skip = carried.skip
+      if (op.t === 'fmt') op.patch = { ...op.patch, skip }
+      else if (op.t === 'replace') op.skip = skip
+      else if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste')) op.op = { ...op.op, skip }
+    }
     // the values of a filter column, with the rows they hid here: the same rows hide for everyone
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filterBy' && !op.op.hidden && res?.filtered) op.op = { ...op.op, hidden: res.filtered }
     // the view follows a collaborator's rows / columns with its selection and the cell being typed in

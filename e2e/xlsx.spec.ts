@@ -2446,3 +2446,160 @@ describe('xlsx text over the cells beside it, and borders', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('xlsx commands on a filtered list (#355)', () => {
+  // rows 3, 5 and 6 are filtered out
+  const GRID = [['Fruit', 'Color', 'Qty'], ['Apple', 'Red', 3], ['Banana', 'Yellow', 12], ['Cherry', 'Red', 40], ['Lemon', 'Yellow', 5], ['Lime', 'Green', 7], ['Plum', 'Red', 2]]
+  const RED = '<autoFilter ref="A1:C7"><filterColumn colId="1"><filters><filter val="Red"/></filters></filterColumn></autoFilter>'
+  const filtered = async (grid: (string | number | null)[][] = GRID, tail = RED, params: Parameters<typeof viewer>[0] = {}) => {
+    const xml = rows(grid).replace(/<row r="([356])"/g, '<row r="$1" hidden="1"')
+    const blob = await book({ sheets: [{ name: 'S', rows: xml, tail }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'list.xlsx', editable: true, onSave: true, ...params })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.waitShown('A7', 'Plum')
+    return v
+  }
+  /** the saved cells of a column in the rows 2 to 7 */
+  const column = async (v: Viewer, c: string) => {
+    const s = await saved(v)
+    return [2, 3, 4, 5, 6, 7].map((r) => s.cell(`${c}${r}`) ?? '')
+  }
+  const settle = (v: Viewer) => v.page.waitForTimeout(400)
+
+  test('Ctrl+Enter, one value pasted and a block pasted go to the rows shown', async () => {
+    const v = await filtered()
+    await v.selectRange('D2', 'D7')
+    await v.page.keyboard.type('9')
+    await v.page.keyboard.press('ControlOrMeta+Enter')
+    await settle(v)
+    expect(await column(v, 'D')).toEqual(['9', '', '9', '', '', '9'])
+    await v.selectRange('E2', 'E7')
+    await pasteEvent(v, { 'text/plain': 'Z' })
+    await settle(v)
+    expect(await column(v, 'E')).toEqual(['Z', '', 'Z', '', '', 'Z'])
+    await v.clickCell('C2')
+    await pasteEvent(v, { 'text/plain': '1\n2\n3' })
+    await settle(v)
+    expect(await column(v, 'C')).toEqual(['1', '12', '2', '5', '7', '3'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a text pasted across a hidden row is written at once: a save, an undo or a Delete in the same task comes after it', async () => {
+    /** the paste, and the key before anything answers */
+    const pasteThen = (v: Viewer, key: string, mod = true) =>
+      v.page.evaluate(
+        ([k, m]) => {
+          const dt = new DataTransfer()
+          dt.setData('text/plain', '7\n8')
+          const at = document.activeElement ?? document.body
+          at.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+          at.dispatchEvent(new KeyboardEvent('keydown', { key: k as string, ctrlKey: m as boolean, metaKey: m as boolean, bubbles: true, cancelable: true }))
+        },
+        [key, mod] as const,
+      )
+    const v = await filtered()
+    await v.clickCell('C2')
+    const n = (await v.events('save')).length
+    await pasteThen(v, 's')
+    const e = await v.waitEvent('save', n + 1)
+    const file = await xlsxSheet(fromB64(e.b64 as string))
+    expect([file.cell('C2'), file.cell('C3'), file.cell('C4')]).toEqual(['7', '12', '8'])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await settle(v)
+    await v.clickCell('C2')
+    await pasteThen(v, 'z')
+    await settle(v)
+    expect(await column(v, 'C')).toEqual(['3', '12', '40', '5', '7', '2'])
+    await v.clickCell('C2')
+    await pasteThen(v, 'Delete', false)
+    await settle(v)
+    expect(await column(v, 'C')).toEqual(['', '12', '8', '5', '7', '2'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('copy takes the rows shown, a paste of it goes to the rows shown, and Undo takes it back', async () => {
+    const v = await filtered()
+    await v.selectRange('A2', 'A4')
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await settle(v)
+    await v.clickCell('D4')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await settle(v)
+    expect(await column(v, 'D')).toEqual(['', '', 'Apple', '', '', 'Cherry'])
+    // one copied block fills a selection that holds a whole number of them, counted in the rows shown
+    await v.clickCell('A2')
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await settle(v)
+    await v.selectRange('E2', 'E7')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await settle(v)
+    expect(await column(v, 'E')).toEqual(['Apple', '', 'Apple', '', '', 'Apple'])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await settle(v)
+    expect(await column(v, 'E')).toEqual(['', '', '', '', '', ''])
+    expect(v.errors).toEqual([])
+  })
+
+  test('the fill handle over several rows repeats them over the rows shown', async () => {
+    const v = await filtered()
+    await v.selectRange('A2', 'A4')
+    const h = (await v.page.locator('.de-fill-handle').first().boundingBox())!
+    const to = await v.cellPoint('A7')
+    await v.page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+    await v.page.mouse.down()
+    await v.page.mouse.move(to.x, to.y, { steps: 5 })
+    await v.page.mouse.up()
+    await settle(v)
+    expect(await column(v, 'A')).toEqual(['Apple', 'Banana', 'Cherry', 'Lemon', 'Lime', 'Apple'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('AutoSum across a row of the list, or beside it, stays a SUM', async () => {
+    const v = await filtered([...GRID.slice(0, 3).map((r, i) => (i ? [...r, null, 1] : r)), ...GRID.slice(3)])
+    // (B2 is text: E2 alone is summed, to the left of F2)
+    await v.clickCell('F2')
+    await v.page.keyboard.press('Alt+Equal')
+    await settle(v)
+    expect(await v.formula('F2')).toBe('=SUM(E2:E2)')
+    await v.clickCell('D2')
+    await v.page.keyboard.press('Alt+Equal')
+    await settle(v)
+    expect(await v.formula('D2')).toBe('=SUM(C2:C2)')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a filter with no criterion over rows hidden by hand: AutoSum leaves them out, as fill does', async () => {
+    const v = await filtered(GRID, '<autoFilter ref="A1:C7"/>')
+    await v.clickCell('C8')
+    await v.page.keyboard.press('Alt+Equal')
+    await settle(v)
+    expect(await v.formula('C8')).toBe('=SUBTOTAL(9,C2:C7)')
+    expect(await v.shown('C8')).toBe('45')
+  })
+
+  test('what cannot go around the hidden rows is refused in the language of the viewer', async () => {
+    const v = await filtered([...GRID, ['total', null, 999]], RED, { texts: 'de', onSave: false })
+    // a text of four lines would go on to the total
+    await v.clickCell('C2')
+    await pasteEvent(v, { 'text/plain': '1\n2\n3\n4' })
+    await v.page.locator('.de-toast').filter({ hasText: 'Zellen unter der Liste' }).waitFor()
+    await settle(v)
+    expect([await v.shown('C2'), await v.shown('C8')]).toEqual(['3', '999'])
+    await v.selectRange('A2', 'A4')
+    const at = await v.cellPoint('A2')
+    await v.page.mouse.click(at.x, at.y, { button: 'right' })
+    await v.page.getByRole('menuitem', { name: 'Zellen verbinden' }).click()
+    await v.page.locator('.de-toast').filter({ hasText: 'beim Verbinden verloren' }).waitFor()
+  })
+
+  test('AutoSum under a filtered list is a SUBTOTAL of the rows shown', async () => {
+    const v = await filtered()
+    await v.clickCell('C8')
+    await v.page.keyboard.press('Alt+Equal')
+    await settle(v)
+    expect(await v.formula('C8')).toBe('=SUBTOTAL(9,C2:C7)')
+    expect(await v.shown('C8')).toBe('45')
+    expect(v.errors).toEqual([])
+  })
+})
