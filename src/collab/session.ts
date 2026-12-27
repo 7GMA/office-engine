@@ -62,6 +62,8 @@ export interface Adapter<Op> {
    * others have it too, so it cannot be refused then.
    */
   vet?(op: Op): Promise<void>
+  /** a pessimistic op about to be sent, as it is by now; null: it came to nothing, its caller is answered with null */
+  due?(op: Op): Op | null
   /** whether remote ops interact with pending local ones (default: true → rebase) */
   conflicts?(pending: Op[], remote: Op[]): boolean
   /**
@@ -548,15 +550,19 @@ export class CollabSession<Op = unknown> {
    * prior op goes through the ops of the batch one by one, as the later ones see it: two keys typed one after the
    * other, and another site's key typed between the two places, gave the second key after it. The sender (`remote`)
    * and every other client (`canonical`) compute the same: the room agrees.
+   *
+   * `waiting`: `ops` are our own not yet sequenced, of more than one batch. One that waits for the hub is not in the
+   * document the ops after it were made on: `prior` goes on to them as it came to it, and `ack` moves them past it. (It
+   * is the last of its batch: no other client meets the case.)
    */
-  private over(ops: (Op | null)[], prior: Op[]): (Op | null)[] {
+  private over(ops: (Op | null)[], prior: Op[], waiting = false): (Op | null)[] {
     let out = ops
     for (const r of prior) {
       let seen: Op | null = r
       out = out.map((o) => {
         if (o === null || seen === null) return o
         const next = this.adapter.transform(o, seen)
-        seen = this.adapter.transform(seen, o, true)
+        if (!waiting || !this.adapter.pessimistic?.(o)) seen = this.adapter.transform(seen, o, true)
         return next
       })
     }
@@ -619,6 +625,7 @@ export class CollabSession<Op = unknown> {
     const next = this.over(
       pending.map((it) => it.op),
       ops,
+      true,
     )
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
@@ -682,7 +689,14 @@ export class CollabSession<Op = unknown> {
     if (this.inflight || !this.buffer.length || !this.online || !this.joined || this.status === 'error') return
     // a batch ends with its first op that waits for the hub: the ops after it are made on a document without it, and
     // are moved past it (`ack`) before they are sent — sent in its batch, they went to the room as made, wrong
-    const cut = this.buffer.findIndex((it) => it.op !== null && !it.applied && this.adapter.pessimistic?.(it.op) === true)
+    const cut = this.buffer.findIndex((it) => {
+      if (it.op === null || it.applied || !this.adapter.pessimistic?.(it.op)) return false
+      if (this.adapter.due) it.op = this.adapter.due(it.op)
+      if (it.op) return true
+      it.done?.(null)
+      it.done = undefined
+      return false
+    })
     const items = cut >= 0 ? this.buffer.slice(0, cut + 1) : this.buffer
     this.buffer = cut >= 0 ? this.buffer.slice(cut + 1) : []
     const id = `${this.site}-${Date.now().toString(36)}-${++this.counter}`

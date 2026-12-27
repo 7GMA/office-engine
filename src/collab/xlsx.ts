@@ -29,7 +29,17 @@ interface Inverse {
   ids: string[]
   /** the rows are in the sheet now (the insert was applied, and not undone since) */
   live: boolean
+  /** the last op of it that was let through, and the last that is applied: another one means it still waits for the hub */
+  last?: string
+  done?: string
+  /** the rows are in the sheet once `last` is applied */
+  in: boolean
+  /** its rows cannot be named any more (deleted by others, others' rows among them), or the insert was refused */
+  gone?: boolean
 }
+
+/** asked of a step that is so already, or gone: nothing to do, and nothing to say */
+class Nothing extends Error {}
 
 type UndoEntry = { kind: 'op'; id: string } | Inverse
 
@@ -79,6 +89,8 @@ export class XlsxCollab implements Adapter<XOp> {
   onPresence?: (p: XlsxPresence) => void
   private undoStack: UndoEntry[] = []
   private redoStack: UndoEntry[] = []
+  /** the step an op that inserts rows / columns, undoes that or redoes it belongs to, until it is let through (`vet`) */
+  private steps = new Map<XOp, Inverse>()
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
@@ -176,7 +188,8 @@ export class XlsxCollab implements Adapter<XOp> {
     let entry: UndoEntry | undefined
     if (op.t === 'sheet' && (op.op.op === 'insertRows' || op.op.op === 'insertCols')) {
       const del: SheetOp = { op: op.op.op === 'insertRows' ? 'deleteRows' : 'deleteCols', at: op.op.at, n: op.op.n }
-      entry = { kind: 'inverse', sheet: op.sheet, undo: del, redo: op.op, ids: [op.id], live: false }
+      entry = { kind: 'inverse', sheet: op.sheet, undo: del, redo: op.op, ids: [op.id], live: false, in: false }
+      this.steps.set(op, entry)
     } else if (!isStructural(op)) entry = { kind: 'op', id: op.id }
     if (entry) this.undoStack.push(entry)
     if (this.undoStack.length > 200) this.undoStack.shift()
@@ -186,7 +199,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // refused here (a value its cell's list does not take, a sort over merged cells), or without effect (a list taken
     // away where there is none): nothing to undo, and what could be redone still can
     const nothing = () => {
-      if (entry && this.undoStack.includes(entry)) this.undoStack.splice(this.undoStack.indexOf(entry), 1)
+      for (const stack of [this.undoStack, this.redoStack]) if (entry && stack.includes(entry)) stack.splice(stack.indexOf(entry), 1)
       if (this.redoStack === cleared && !cleared.length) this.redoStack = redo
       this.publishHistory()
     }
@@ -196,6 +209,7 @@ export class XlsxCollab implements Adapter<XOp> {
         return r
       },
       (e) => {
+        this.steps.delete(op)
         nothing()
         throw e
       },
@@ -208,9 +222,12 @@ export class XlsxCollab implements Adapter<XOp> {
     to.push(e)
     this.publishHistory()
     if (e.kind === 'op') return this.submit!({ t: 'revert', id: this.id(), target: e.id, which })
-    const id = this.id()
-    e.ids.push(id)
-    return this.submit!({ t: 'sheet', id, sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo }).catch((err) => {
+    const op: XOp = { t: 'sheet', id: this.id(), sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo }
+    e.ids.push(op.id)
+    this.steps.set(op, e)
+    return this.submit!(op).catch((err) => {
+      this.steps.delete(op)
+      if (err instanceof Nothing) return null
       // refused (the rows would now cut through a structure of the sheet): the step is where it was
       const [back, on] = which === 'prev' ? [this.undoStack, this.redoStack] : [this.redoStack, this.undoStack]
       const i = on.indexOf(e)
@@ -235,7 +252,32 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   async vet(op: XOp): Promise<void> {
-    await this.client.direct('collab.xlsx.vet', op)
+    const e = this.steps.get(op)
+    if (!e || op.t !== 'sheet') return void (await this.client.direct('collab.xlsx.vet', op))
+    this.steps.delete(op)
+    const puts = op.op.op === e.redo.op
+    if (e.gone || e.in === puts) throw new Nothing()
+    if (e.last !== e.done) {
+      // the op before it still waits: this one waits behind it, and is of the rows that one will have put in or taken out
+      // (as they come: there is nothing in them yet that could be cut through)
+      op.after = e.last
+    } else {
+      // (its rows as everything applied so far left them)
+      if (e.last !== undefined) op.op = puts ? e.redo : e.undo
+      try {
+        await this.client.direct('collab.xlsx.vet', op)
+      } catch (err) {
+        if (e.last === undefined) e.gone = true
+        throw err
+      }
+    }
+    e.last = op.id
+    e.in = puts
+  }
+
+  due(op: XOp): XOp | null {
+    // (what it waited for came to nothing: others deleted those rows, or their sheet)
+    return op.t === 'sheet' && op.after !== undefined ? null : op
   }
 
   async apply(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
@@ -282,14 +324,20 @@ export class XlsxCollab implements Adapter<XOp> {
         if (book) return !(book.op === 'delete' && book.path === e.sheet)
         if (e.ids.includes(opId)) {
           e.live = s!.op.startsWith('insert')
+          e.done = opId
+          // (where it was applied: what was ordered before it has moved it since it was made)
+          e.undo = { ...e.undo, at: s!.at, n: s!.n } as SheetOp
+          e.redo = { ...e.redo, at: s!.at, n: s!.n } as SheetOp
           return true
         }
-        // (an entry whose op is not applied yet moves with rows others insert or delete, as that op does: only when they are sequenced before it)
-        if (!e.live && kind !== 'remote') return true
+        // (rows undone, too: where they would come back)
         return shiftEntry(e, opSheet, s!.op.endsWith('Rows') ? 'row' : 'col', s!.at, s!.op.startsWith('insert') ? s!.n : -s!.n)
       }
-      this.undoStack = this.undoStack.filter(keep)
-      this.redoStack = this.redoStack.filter(keep)
+      // (a step just asked for may be in no stack any more: something was typed since)
+      const lost = new Set([...new Set([...this.undoStack, ...this.redoStack, ...this.steps.values()])].filter((e) => !keep(e)))
+      for (const e of lost) if (e.kind === 'inverse') e.gone = true
+      this.undoStack = this.undoStack.filter((e) => !lost.has(e))
+      this.redoStack = this.redoStack.filter((e) => !lost.has(e))
       this.publishHistory()
     }
     if (kind !== 'local' && seen) this.client.notify('collab:xlsx', kind === 'replay' ? { ...seen, rebased: true } : { ...seen, remote: true })
