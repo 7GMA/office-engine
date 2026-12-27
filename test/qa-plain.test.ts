@@ -170,6 +170,58 @@ describe('Markdown / HTML saved after an edit as a document', () => {
   })
 })
 
+describe('an HTML file with lists, saved after an edit', () => {
+  const marked = (blocks: Block[]) => blocks.flatMap((b) => (b.t === 'p' && b.marker ? [`${b.marker.text} ${b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')}`] : []))
+
+  test('items holding paragraphs (<li><p>) are list items: unedited the file is as it was, an edit writes a list', async () => {
+    const src = '<!doctype html>\n<ul>\n<li><p>one</p></li>\n<li><p>two</p></li>\n</ul>\n<p>bye</p>\n'
+    const blocks = await blocksOf(src, 'a.html')
+    expect(marked(blocks)).toEqual(['• one', '• two'])
+    expect(saveHtml(src, blocks)).toBe(src)
+    typeInto(blocks, 'two')
+    const out = saveHtml(src, blocks)
+    expect(out).toContain('<li>one</li>\n<li>twoX</li></ul>')
+    expect(out).toContain('<p>bye</p>')
+  })
+
+  test('the numbers of a list go on after a list inside it', async () => {
+    expect(marked(await blocksOf('<ol start="5"><li>five<ul><li>x</li></ul></li><li>six</li></ol>', 'a.html'))).toEqual(['5. five', '• x', '6. six'])
+    expect(marked(await blocksOf('<ol><li><p>a</p><p>more</p></li><li><p>b</p></li></ol>', 'a.html'))).toEqual(['1. a', '2. b'])
+  })
+
+  test('a blank start is no start, and an item left out at the top of the page is counted: the file stays as it is', async () => {
+    for (const [src, shown] of [
+      ['<ol start=""><li>a</li></ol>\n', ['1. a']],
+      ['<ol><li><ol><li>s</li></ol></li><li>b</li></ol>\n', ['1. s', '2. b']],
+    ] as const) {
+      const blocks = await blocksOf(src, 'a.html')
+      expect(marked(blocks)).toEqual([...shown])
+      expect(saveHtml(src, blocks)).toBe(src)
+    }
+  })
+
+  test('headings in list items are not turned into list items', async () => {
+    const cards = '<ul>\n<li><h3>Title</h3><p>text</p></li>\n<li><h3>Second</h3><p>bye</p></li>\n</ul>\n'
+    const blocks = await blocksOf(cards, 'a.html')
+    expect(saveHtml(cards, blocks)).toBe(cards)
+    typeInto(blocks, 'bye')
+    const out = saveHtml(cards, blocks)
+    expect(out).toContain('<h3>Title</h3>')
+    expect(out).toContain('<h3>Second</h3>')
+    const empty = '<ul>\n<li><h3><img src="http://r/1.png"></h3><b>x</b> y</li>\n</ul>\n<p>bye</p>\n'
+    expect(saveHtml(empty, await blocksOf(empty, 'a.html'))).toBe(empty)
+  })
+
+  test('an edit beside a table that is not closed keeps the head, the comment and the picture', async () => {
+    const src = '<!doctype html><html><head><style>x</style></head><body>\n<!--keep-->\n<img src="http://r/1.png">\n<div class="d"><table><tr><td>a</div>\n<p>bye</p>\n</body></html>\n'
+    const blocks = await blocksOf(src, 'a.html')
+    expect(saveHtml(src, blocks)).toBe(src)
+    typeInto(blocks, 'bye')
+    const out = saveHtml(src, blocks)
+    for (const keep of ['<style>x</style>', '<!--keep-->', '<img src="http://r/1.png">', 'byeX']) expect(out).toContain(keep)
+  })
+})
+
 describe('Markdown escapes', () => {
   const SRC = 'Not \\*emphasis\\* here, a back\\\\slash, \\_under\\_, \\# hash, \\[x\\](y), \\`tick\\`, \\~\\~no\\~\\~ and \\<tag\\>.\n\n\\# not a heading\n\n1\\. not a list\n'
 

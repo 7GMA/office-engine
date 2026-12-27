@@ -280,6 +280,45 @@ describe('mail: Internet message structure', () => {
   })
 })
 
+describe('mail: lists of an HTML body', () => {
+  test('a numbered list starts at its start number, and goes on after a list inside it', async () => {
+    const html = '<ol><li>one</li><li>two</li></ol><p>Later:</p><ol><li>alpha</li></ol><ol start="7"><li>seven<ul><li>in</li></ul></li><li>eight</li></ol>'
+    const { blocks } = await open(eml(['Subject: s', 'Content-Type: text/html; charset=utf-8'], html), 'a.eml')
+    expect(paras(blocks).filter((p) => p.marker).map((p) => `${p.marker!.text} ${textOf(p)}`)).toEqual(['1. one', '2. two', '1. alpha', '7. seven', '◦ in', '8. eight'])
+  })
+
+  const listed = async (html: string) => {
+    const { blocks } = await open(eml(['Subject: s', 'Content-Type: text/html; charset=utf-8'], html), 'a.eml')
+    const said = (bs: Block[]): string[] => bs.flatMap((b) => (b.t === 'p' ? (b.marker ? [`${b.marker.text} ${textOf(b)}`] : []) : b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => said(c.blocks))) : []))
+    return said(blocks)
+  }
+
+  test('start 0 is kept; a blank start, or one that is no number, is no start', async () => {
+    expect(await listed('<ol start="0"><li>a</li><li>b</li></ol>')).toEqual(['0. a', '1. b'])
+    for (const start of ['', '  ', 'x', '2.5']) expect(await listed(`<ol start="${start}"><li>a</li></ol>`)).toEqual(['1. a'])
+  })
+
+  test('a nested list has its own start, and a list in a table cell has one too', async () => {
+    expect(await listed('<ol><li>a<ol start="4"><li>x</li></ol></li><li>b</li></ol>')).toEqual(['1. a', 'd. x', '2. b'])
+    expect(await listed('<table><tr><td><ol start="3"><li>c<ul><li>in</li></ul></li><li>d</li></ol></td></tr></table>')).toEqual(['3. c', '◦ in', '4. d'])
+  })
+
+  test('an item without text of its own is counted, at the start of the body too', async () => {
+    for (const before of ['', '<p>p</p>']) {
+      const inner = await listed(`${before}<ol><li><ol><li>s</li><li>t</li></ol></li><li>b</li></ol>`)
+      expect(inner.slice(-3)).toEqual(['a. s', 'b. t', '2. b'])
+    }
+    // no empty item is shown for what starts the body
+    expect(await listed('<ol start="5"><li></li><li><h3>H</h3><ol><li>s</li></ol></li><li>b</li></ol>')).toEqual(['a. s', '7. b'])
+    expect(await listed('<table><tr><td><ol><li><ol><li>s</li></ol></li><li>b</li></ol></td></tr></table>')).toEqual(['a. s', '2. b'])
+  })
+
+  test('a paragraph first in a list item is the item’s text, and a nested item is a level deeper', async () => {
+    const { blocks } = await open(eml(['Subject: s', 'Content-Type: text/html; charset=utf-8'], '<ul><li><p>one</p><ul><li><p>in</p></li></ul></li><li><div>two</div></li></ul>'), 'a.eml')
+    expect(paras(blocks).filter((p) => p.marker).map((p) => [p.ilvl, textOf(p)])).toEqual([[0, 'one'], [1, 'in'], [0, 'two']])
+  })
+})
+
 describe('mail: Outlook items', () => {
   test('the sample: sender, recipients by type, sent time, importance, HTML body, attachments in order, the attached item', () => {
     const m = readMsg(sampleMsg())

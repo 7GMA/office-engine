@@ -222,6 +222,8 @@ export interface ImportPara {
   level?: number
   /** a numbered list that does not count from 1: the number of its first item */
   start?: number
+  /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
+  listId?: object
   align?: 'center'
   image?: ImportImage
   /** a table in place of the paragraph (`runs` is not used) */
@@ -534,7 +536,7 @@ function headingStyles(): string {
   return x
 }
 
-function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number }[]): string {
+function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[]): string {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const BULLETS = ['•', '◦', '▪']
   const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman']
@@ -549,9 +551,9 @@ function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number }[]): st
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('bullet')}</w:abstractNum>`
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
   // one instance per list, numbered lists restart at 1
-  nums.forEach(({ kind, start }, k) => {
+  nums.forEach(({ kind, start, level }, k) => {
     x += `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : 1}"/>`
-    if (kind === 'number') x += `<w:lvlOverride w:ilvl="0"><w:startOverride w:val="${start ?? 1}"/></w:lvlOverride>`
+    if (kind === 'number') x += `<w:lvlOverride w:ilvl="${level ?? 0}"><w:startOverride w:val="${start ?? 1}"/></w:lvlOverride>`
     x += '</w:num>'
   })
   return x + '</w:numbering>'
@@ -603,7 +605,9 @@ class BodyWriter {
   readonly links: string[] = []
   /** pictures (diagrams as SVG text, pictures as bytes): their part names and data */
   readonly media: { name: string; data: string | Uint8Array }[] = []
-  readonly nums: { kind: 'bullet' | 'number'; start?: number }[] = []
+  readonly nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[] = []
+  /** the number (w:numId) of each list that says which items are its own */
+  private readonly listNums = new Map<object, number>()
   /** code paragraph styles by language: their ids */
   readonly codeIds = new Map<string, string>()
   /** an equation was written (the document declares Office Math) */
@@ -628,6 +632,7 @@ class BodyWriter {
   /** paragraphs and tables; `width`: the px they are laid out in (a table cell's) */
   blocks(paras: ImportPara[], width = this.areaW): string {
     let prevList: 'bullet' | 'number' | undefined
+    let prevNum = 0
     let body = ''
     let table = false
     for (const p of paras) {
@@ -647,8 +652,16 @@ class BodyWriter {
       else if (p.heading && p.heading >= 1 && p.heading <= 6) pPr += `<w:pStyle w:val="Heading${p.heading}"/>`
       else if (list) pPr += '<w:pStyle w:val="ListParagraph"/>'
       if (list) {
-        if (list !== prevList || p.start !== undefined) this.nums.push({ kind: list, ...(p.start !== undefined && list === 'number' ? { start: p.start } : {}) })
-        pPr += `<w:numPr><w:ilvl w:val="${Math.max(0, Math.min(8, p.level ?? 0))}"/><w:numId w:val="${this.nums.length}"/></w:numPr>`
+        const level = Math.max(0, Math.min(8, p.level ?? 0))
+        // (bullets count nothing: those of one look share a number as long as they follow each other)
+        const own = list === 'number' ? p.listId : undefined
+        let num = own ? this.listNums.get(own) : list === prevList ? prevNum : undefined
+        if (num === undefined || p.start !== undefined) {
+          num = this.nums.push({ kind: list, ...(p.start !== undefined && list === 'number' ? { start: p.start } : {}), ...(level ? { level } : {}) })
+          if (own) this.listNums.set(own, num)
+        }
+        prevNum = num
+        pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list
       if (p.rule) pPr += '<w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/></w:pBdr>'

@@ -331,6 +331,35 @@ describe('HTML without a DOM', () => {
   })
 })
 
+describe('list items the reader finds', () => {
+  const textOf = (p: ReturnType<typeof htmlToParas>[number]) => p.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')
+  const shown = (html: string) => htmlToParas(html, false).map((p) => [p.list ?? '', textOf(p)])
+
+  test('a paragraph or div first in a list item is the item’s own text (<li><p>)', () => {
+    expect(shown('<ul><li><p>one</p></li><li>\n  <div> <p> two </p> </div>\n</li></ul>')).toEqual([['bullet', 'one'], ['bullet', 'two']])
+    // further blocks of the item are paragraphs of their own, without a mark
+    expect(shown('<ol><li><p>a</p><p>more</p></li><li><div></div><p>c</p></li></ol>')).toEqual([['number', 'a'], ['', 'more'], ['number', 'c']])
+    // text before the block is the item's, the block follows
+    expect(shown('<ul><li>x<p>y</p></li></ul>')).toEqual([['bullet', 'x'], ['', 'y']])
+  })
+
+  test('a heading in a list item stays a heading beside the item, never one paragraph that is both', () => {
+    const ps = htmlToParas('<ul><li><h3>Title</h3><p>text</p></li></ul>', false)
+    // (the empty bullet before it, first in the page, is trimmed away as before)
+    expect(ps.map((p) => [p.list ?? '', p.heading ?? 0, textOf(p)])).toEqual([['', 3, 'Title'], ['', 0, 'text']])
+  })
+
+  test('an HTML file is read flat and without pictures; a list after a list inside it knows it is the same one', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpAXQAAAABJRU5ErkJggg=='
+    const ps = htmlParas(`<p><img src="${png}"></p><ol start="3"><li>a<ul><li>x</li></ul></li><li>b</li></ol>`, false)
+    expect(ps.flatMap((p) => p.runs).some((r) => r.picture)).toBe(false)
+    const items = ps.filter((p) => p.list)
+    expect(items.map((p) => [p.list, p.level, p.start])).toEqual([['number', undefined, 3], ['bullet', undefined, undefined], ['number', undefined, undefined]])
+    expect(items[2].listId).toBe(items[0].listId!)
+    expect(items[1].listId).not.toBe(items[0].listId)
+  })
+})
+
 describe('long web pages are read once', () => {
   /** the result of `f`, which has to come within a second (the bound is wide: linear code needs a few milliseconds) */
   const quickly = <T>(f: () => T): T => {
@@ -350,6 +379,22 @@ describe('long web pages are read once', () => {
     const ps = quickly(() => htmlParas('<div class="mermaid">graph LR\n A --> B ' + '<'.repeat(200_000) + '</div>', false))
     expect(ps.length).toBeGreaterThan(0)
   })
+
+  // (the next item of each list left out was looked for through the whole page: 6 s for 40,000 lists)
+  test('many empty lists before the first thing shown', () => {
+    const took = (lists: number) => {
+      const html = '<ol><li></li></ol>'.repeat(lists)
+      return Math.min(
+        ...[0, 1, 2].map(() => {
+          const from = performance.now()
+          expect(htmlToParas(html, false)).toEqual([])
+          return performance.now() - from
+        }),
+      )
+    }
+    // eight times as long: about eight times the time (the square would be sixty-four)
+    expect(took(40_000)).toBeLessThan(32 * Math.max(5, took(5_000)))
+  }, 60_000)
 
   test('long style and size values', () => {
     const html = `<p style="background:${'rgb('.repeat(100_000)}">a</p><p><img width="5${' '.repeat(150_000)}x" src="data:image/png;base64,AA">b</p><p style="${'mso-list:'.repeat(40_000)}">c</p>`

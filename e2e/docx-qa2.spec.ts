@@ -366,3 +366,16 @@ describe('QA 2: table, find, print', () => {
     expect(out.clipped).toBe(false)
   })
 })
+
+describe('pasted lists', () => {
+  test('a list whose items hold paragraphs (<li><p>) is pasted as list items with their text', async () => {
+    const v = await blank()
+    // the wrapper Google Docs puts around what it copies, then a numbered list
+    const docs = '<b style="font-weight:normal" id="docs-internal-guid-1"><ul><li dir="ltr"><p dir="ltr" role="presentation"><span>one</span></p></li><li dir="ltr"><p dir="ltr" role="presentation"><span>two</span></p></li></ul></b>'
+    await paste(v, { html: `${docs}<ol><li><p>three</p></li><li><p>four</p></li></ol>`, text: 'one\ntwo\nthree\nfour' })
+    await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('four'))
+    const items = paras(await saved(v)).filter((p) => p.marker || paraText(p))
+    expect(items.map((p) => [p.lst, paraText(p)])).toEqual([['bullet', 'one'], ['bullet', 'two'], ['number', 'three'], ['number', 'four']])
+    expect(v.errors).toEqual([])
+  }, testTime(60_000))
+})
