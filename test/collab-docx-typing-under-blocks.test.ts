@@ -257,6 +257,35 @@ describe('collab docx: typing under a change of blocks', () => {
         }
   }, 60_000)
 
+  // (#499)
+  const BESIDE = para('One') + table([['a']]) + para('Two') + para('Three') + para('End')
+  const TWO = para('Zero') + BESIDE
+  const JOIN: [string, string, Act, Act, string][] = [
+    ['the last with the next, deleted across the table', BESIDE, remove(at(0, 1, 2, 1)), back(3), 'OwoThree End'],
+    ['and text on both sides', BESIDE, remove(at(0, 1, 2, 1)), remove(at(2, 2, 3, 2)), 'Owree End'],
+    ['and two of the next', BESIDE, remove(at(0, 1, 2, 1)), remove(at(2, 2, 4, 1)), 'Ownd'],
+    ['the last with the next, a table pasted', BESIDE, paste(2, 1), back(3), 'One [a] T [t] woThree End'],
+    ['the first with the one before, deleted across the table', TWO, remove(at(1, 1, 3, 1)), back(1), 'ZeroOwo Three End'],
+    ['and text of it that stays', TWO, remove(at(1, 1, 3, 1)), remove(at(0, 2, 1, 2)), 'Zewo Three End'],
+    ['the first with the one before, a table pasted', TWO, paste(1, 1), back(1), 'ZeroO [t] ne [a] Two Three End'],
+  ]
+  for (const [name, body, ann, bob, want] of JOIN)
+    test(`a paragraph of the change joined to one beside it: ${name}`, async () => {
+      for (const first of ['Ann', 'Bob'] as const) await race(body, first, ann, bob, (_a, _b, check) => check(want))
+    }, 30_000)
+
+  test('a join with a paragraph beside a deletion across the table, from any place: nothing is there twice, nothing deleted is back', async () => {
+    for (const [x, y] of [[0, 1], [1, 2], [2, 0], [3, 3]])
+      for (const [p, o] of [0, 1, 2, 3].flatMap((o) => [[0, o], [3, o]]))
+        for (const first of ['Ann', 'Bob'] as const) {
+          // (Bob: from `o` of 'Zero' into 'One', or of 'Two' into 'Three')
+          const want = p ? ['Zero', 'One'.slice(0, x) + 'Two'.slice(y, Math.max(y, o)) + 'ree', 'End'] : ['Zero'.slice(0, o) + 'One'.slice(2, Math.max(2, x)) + 'Two'.slice(y), 'Three', 'End']
+          await race(TWO, first, remove(at(1, x, 3, y)), remove(at(p, o, p + 1, 2)), async (a, b) => {
+            for (const c of [a, b]) expect(said(c.st.blocks)).toEqual(want)
+          })
+        }
+  }, 60_000)
+
   test('a look given to text that goes puts none of it back', async () => {
     const [b, none] = [(pa: number, o: number, p: number) => bold(at(pa, o, pa, p)), '']
     for (const first of ['Ann', 'Bob'] as const)

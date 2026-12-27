@@ -307,6 +307,7 @@ function joined(op: BlocksOp, e: ParaEdit | undefined): Joined | undefined {
 /** `op` after `prior`, sequenced first, which split, joined or added paragraphs of it: see `joined` */
 function blocksOverStarts(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
   const e = editOf(prior)
+  if (e?.cuts.length && toldBy(op).moved.length) op = withBeside(op, e)
   const j = joined(op, e)
   if (!e || !j) return undefined
   const out = j.typed.reduceRight(blocksOverText, j.op)
@@ -345,13 +346,42 @@ function blocksOverStarts(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
   return { ...out, before, next, set: [...set], moved }
 }
 
+/** `op` as if it also had the paragraphs of `e` right before and after its own, and left them as they were */
+function withBeside(op: BlocksOp, e: ParaEdit): BlocksOp {
+  const isIn = (pid: number) => op.before.some((k) => 'p' in k && k.p === pid)
+  const from = e.before.findIndex(isIn)
+  const to = e.before.length - [...e.before].reverse().findIndex(isIn)
+  const ends = (k: BlocksOp['before'][number] | undefined, pid: number) => k !== undefined && 'p' in k && k.p === pid
+  if (from < 0 || (from > 0 && !ends(op.before[0], e.before[from])) || (to < e.before.length && !ends(op.before[op.before.length - 1], e.before[to - 1]))) return op
+  // (their text: what `e` kept of it, and what it took out)
+  const now = asRow(e.next, []).runs
+  const was: RRun[] = []
+  let [at, kept] = [0, 0]
+  for (const [o, del, n] of [...e.cuts, [Infinity, 0, 0]]) {
+    const same = Math.min(o - at, plen(now) - kept)
+    was.push(...sliceRuns(now, kept, kept + same), ...(del ? [{ t: 'text', text: e.base.join(BREAK).slice(o, o + del), s: {} } as RRun] : []))
+    at = o + del
+    kept += same + n
+  }
+  const beside = (i: number, end: number) =>
+    e.before.slice(i, end).map((pid, k): Paragraph => {
+      const o = e.base.slice(0, i + k).reduce((n, t) => n + t.length + 1, 0)
+      return { ...(e.next.find((p) => p.pid === pid) ?? e.next[0]), pid, runs: sliceRuns(was, o, o + e.base[i + k].length) as Inline[] }
+    })
+  const [head, tail] = [beside(0, from), beside(to, e.before.length)]
+  if ([...head, ...tail].some((p) => op.next.some((b) => isPara(b) && b.pid === p.pid))) return op
+  const keys = (ps: Paragraph[]) => ps.map((p) => ({ p: p.pid! }))
+  const spans = (ps: Paragraph[]) => ps.map((p): Span => [p.pid!, 0, plen(p.runs as RRun[]), p.pid!, 0])
+  return { ...op, before: [...keys(head), ...op.before, ...keys(tail)], next: [...head, ...op.next, ...tail], moved: [...spans(head), ...toldBy(op).moved, ...spans(tail)] }
+}
+
 /**
  * The other way round: `op` split, joined or added paragraphs that `prior`, sequenced first, takes apart or joins. It is
  * a change of those its places are in now. Null: nothing of it is left. Undefined: see `joined`
  */
 export function startsOverBlocks(op: ParasOp, prior: BlocksOp): ParaEdit | null | undefined {
   const e = editOf(op)
-  const j = joined(prior, e)
+  const j = joined(e?.cuts.length && toldBy(prior).moved.length ? withBeside(prior, e) : prior, e)
   if (!e || !j) return undefined
   const spans = toldBy(j.op).moved
   const found = j.typed.flatMap((t) => {
