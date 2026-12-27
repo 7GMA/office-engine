@@ -31,8 +31,10 @@
  * - 5: a header cell of a table written renames the column, in the table and in all that names it, and holds text; rows
  *   and columns inserted or deleted change the table's counts, filter, sort and formulas, and a table with no cells
  *   left is gone
+ * - 6: a clear, fill, paste, format or replacement leaves the rows a filter hides as they are, and says which they were
+ *   (`skip`); a sort leaves rows hidden by hand in place too, and takes the data validations of its rows with them
  */
-export const OPS_REV = 5
+export const OPS_REV = 6
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

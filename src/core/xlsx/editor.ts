@@ -17,8 +17,9 @@ import { numberSyntax, readTyped, type TypedNumber } from '../number-input'
 import { readDateTime } from './typed-date'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
-import { LIST_REFUSED, listFormula, followValidations, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
+import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
+import { filteredRow, inRuns, isRuns, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
+import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
@@ -35,7 +36,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { TABLE_FILTER } from './types'
+import { HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, TABLE_FILTER } from './types'
 import { relocationBack } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -178,6 +179,9 @@ const FILTER_VALUES_MAX = 10_000
 
 /** the runs of hidden rows a filter operation says at most (`XlsxEditResult.filtered`): past it, they are not said */
 const FILTER_RUNS_MAX = 20_000
+
+/** rows shown past a pasted block whose hidden neighbours it still names (see `leavingOut`) */
+const PASTE_SPARE = 1000
 
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
@@ -523,7 +527,7 @@ function readInput(input: string, read: unknown, style: number, fmt: string): Pa
 export type { XfSpec }
 
 /** a format patch that may carry its format as content (`style`) besides a style index (`xf`, what an older version sends) */
-export type FmtPatchX = FmtPatch & { style?: XfSpec }
+export type FmtPatchX = FmtPatch & { style?: XfSpec; skip?: SkipRows }
 
 class StyleEditor {
   nodes: RChild[]
@@ -937,13 +941,16 @@ export class XlsxEditor {
       case 'rowHeight':
         return this.denySheet(d, 'formatRows', 'changing rows')
       case 'clear':
-        return this.denyLocked(d, op.range)
-      case 'fill':
-        return this.denyLocked(d, fillWritten(fillRange(op.range), op.dir, op.mode, op.src))
+        return rowsLeft(op.range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
+      case 'fill': {
+        const range = fillWritten(fillRange(op.range), op.dir, op.mode, op.src)
+        return range && rowsLeft(range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
+      }
       case 'paste': {
         const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
         if (!op.cells.length || !w) return
-        return this.denyLocked(d, { r0: op.range.r0, c0: op.range.c0, r1: Math.min(MAX_ROWS - 1, op.range.r0 + op.cells.length - 1), c1: Math.min(MAX_COL - 1, op.range.c0 + w - 1) })
+        const R = { r0: op.range.r0, c0: op.range.c0, r1: Math.min(MAX_ROWS - 1, pasteEnd(op)), c1: Math.min(MAX_COL - 1, op.range.c0 + w - 1) }
+        return rowsLeft(R, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
       }
       case 'sort':
         this.denySheet(d, 'sort', 'sorting')
@@ -990,22 +997,92 @@ export class XlsxEditor {
       case 'sort':
         return this.denyCut(sheet, d, { kind: 'sort', range: op.range })
       case 'clear':
-        return this.denyCut(sheet, d, { kind: 'write', range: op.range, ...(op.hidden || !d.filter ? {} : { kept: (r: number) => filteredOut(d, r) }) })
+        return this.denyCut(sheet, d, { kind: 'write', range: op.range, ...keptRows(op.skip) })
       case 'fill': {
         const range = fillWritten(fillRange(op.range), op.dir, op.mode, op.src)
-        return range && this.denyCut(sheet, d, { kind: 'write', range })
+        return range && this.denyCut(sheet, d, { kind: 'write', range, ...keptRows(op.skip) })
       }
       case 'paste': {
         const h = op.cells.length
         const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
         if (!h || !w) return
         const { r0, c0 } = op.range
-        this.denyCut(sheet, d, { kind: 'write', range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 } })
+        this.denyCut(sheet, d, { kind: 'write', range: { r0, c0, r1: pasteEnd(op), c1: c0 + w - 1 }, ...keptRows(op.skip) })
         // cells cut leave their place, which may be on another sheet
         const from = op.moved ? this.wb.sheets.findIndex((x) => x.path === op.from.sheet) : -1
         const source = this.wb.sheetsData.get(from)
         if (source) this.denyCut(from, source, { kind: 'write', range: { r0: op.from.r0, c0: op.from.c0, r1: op.from.r0 + h - 1, c1: op.from.c0 + w - 1 } })
       }
+    }
+  }
+
+  /** the rows from `r0` to `r1` the sheet's filter hides: what a command on a selection there leaves as it is (`filtered.ts`) */
+  private filteredRows(d: SheetData, r0: number, r1: number): RowRuns {
+    const rows: number[] = []
+    if (d.filter) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredOut(d, r)) rows.push(r)
+    return runsOf(rows)
+  }
+
+  /**
+   * `op` saying which rows it leaves as they are, where it does not say yet: those the filter hides where it is made.
+   * In a room it goes to the others so, and every copy writes the same cells, whatever it filters at that moment.
+   */
+  private leavingOut(d: SheetData, op: SheetOp): SheetOp {
+    if (op.op !== 'clear' && op.op !== 'fill' && op.op !== 'paste') return op
+    // (cells cut go all, and are pasted as the one block they are)
+    if ((op.op === 'clear' && op.hidden) || (op.op === 'paste' && (op.moved || op.kept))) return op.skip === undefined ? op : { ...op, skip: undefined }
+    if (isRuns(op.skip)) return op
+    const r0 = Math.max(0, op.range.r0)
+    if (op.op !== 'paste') return { ...op, skip: this.filteredRows(d, r0, op.range.r1) }
+    // A paste goes on past the rows of its range, over those the filter hides: as far as its block reaches, and further
+    // by as many rows as others may delete from under it meanwhile (`PASTE_SPARE`), not to the end of the sheet.
+    const hidden = this.filteredRows(d, r0, Infinity)
+    const end = Math.max(op.range.r1, rowsFrom(r0, op.cells.length + PASTE_SPARE, hidden).at(-1) ?? r0)
+    return { ...op, skip: hidden.filter(([a]) => a <= end) }
+  }
+
+  /**
+   * What cannot go around the rows the filter hides (cells merged, cells cut and pasted: one block) is refused where
+   * it would drop something they hold: `lost` says which cells of `range` it would.
+   */
+  private async denyHidden(d: SheetData, range: Range, why: string, lost: (r: number, c: number) => boolean = () => true) {
+    if (this.unchecked) return
+    for (const [a, b] of this.filteredRows(d, range.r0, range.r1)) {
+      await this.wb.ensure(d, a, b)
+      for (let r = a; r <= b; r++) if (this.filledIn(d, r, range.c0, range.c1, lost)) throw new Error(why)
+    }
+  }
+
+  /** whether row `r` holds a value or a formula in the columns `c0..c1`, in a cell `of` says counts */
+  private filledIn(d: SheetData, r: number, c0: number, c1: number, of: (r: number, c: number) => boolean = () => true): boolean {
+    const row = d.rows[r]
+    if (row)
+      for (let k = colAt(row, c0); k < row.length && (row[k] as number) <= c1; k += 4) {
+        const c = row[k] as number
+        if (((row[k + 1] !== T_EMPTY && row[k + 2] !== '') || d.formulas.has(r * MAX_COL + c)) && of(r, c)) return true
+      }
+    return false
+  }
+
+  /**
+   * A block that goes around the rows the filter hides ends further down than it is long: it is refused where the rows
+   * that pushes it to, below the list, hold something (a total, say), which nothing selected there said to write over.
+   */
+  private async denyBelow(d: SheetData, op: Extract<SheetOp, { op: 'paste' }>) {
+    if (this.unchecked || !d.filter || !op.skip?.length || !op.cells.length) return
+    const { r0, c0 } = op.range
+    const rows = rowsFrom(r0, op.cells.length, op.skip)
+    const c1 = c0 + op.cells.reduce((m, row) => Math.max(m, row.length), 0) - 1
+    if ((await this.coveredBelow(d, rows, Math.max(op.range.r1, r0 + op.cells.length - 1), c0, c1)) !== undefined) throw new Error(HIDDEN_BELOW)
+  }
+
+  /** the first of `rows` below the filter's range and past `end`, where the block would end, that holds something in the columns `c0..c1` */
+  private async coveredBelow(d: SheetData, rows: Iterable<number>, end: number, c0: number, c1: number): Promise<number | undefined> {
+    const last = Math.max(d.filter!.r1, end)
+    for (const r of rows) {
+      if (r <= last || r >= MAX_ROWS) continue
+      await this.wb.ensure(d, r, r)
+      if (this.filledIn(d, r, c0, c1)) return r
     }
   }
 
@@ -1016,10 +1093,24 @@ export class XlsxEditor {
   async vet(sheet: number, ops: SheetOp[]): Promise<void> {
     await this.ready()
     const d = this.sheet(sheet)
-    for (const op of ops) {
+    for (const given of ops) {
+      const op = this.leavingOut(d, given)
       this.guardOp(d, op)
       this.denyCutOp(sheet, d, op)
+      if (op.op === 'paste') await this.denyBelow(d, op)
     }
+  }
+
+  /**
+   * The rows an edit about to be made leaves as they are, for a room to send with it, whatever it then changes here
+   * (an edit that changes nothing is sent too, and must change nothing elsewhere for a filter either). Undefined: it
+   * leaves none out by the filter (cells cut). However many the runs: without them every copy would leave out what
+   * its own filter hides.
+   */
+  async skipOf(sheet: number, op: SheetOp): Promise<SkipRows | undefined> {
+    await this.ready()
+    const o = this.leavingOut(this.sheet(sheet), op)
+    return 'skip' in o ? o.skip : undefined
   }
 
   /**
@@ -1279,6 +1370,11 @@ export class XlsxEditor {
    * before (`SetOptions.validate`); a paste, a fill, a replace and what collaborators send are not checked.
    */
   async refused(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<Refused | null> {
+    if (opts.around) {
+      // (a pasted text: the lists refuse nothing of a paste, unless it is asked for too)
+      const no = await this.pastedBelow(sheet, inputs)
+      if (no || !opts.validate) return no
+    }
     // (most sheets have no such list: nothing to wait for)
     const read = this.wb.sheetsData.get(sheet)
     if (read?.done && !read.validations.some(stops)) return null
@@ -1310,6 +1406,25 @@ export class XlsxEditor {
       if (!ok) return { r, c, ...(v.a.errorTitle ? { title: v.a.errorTitle } : {}), message: v.a.error || LIST_REFUSED }
     }
     return null
+  }
+
+  /** `refused` for the lines of a pasted text (`SetOptions.around`): the first cell `denyBelow` would refuse them for */
+  private async pastedBelow(sheet: number, inputs: CellInput[]): Promise<Refused | null> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    if (this.unchecked || !d.filter || !inputs.length) return null
+    const lines = new Set<number>()
+    let first = Infinity
+    let c0 = MAX_COL
+    let c1 = 0
+    for (const { r, c } of inputs) {
+      lines.add(r)
+      first = Math.min(first, r)
+      c0 = Math.min(c0, c)
+      c1 = Math.max(c1, c)
+    }
+    const r = await this.coveredBelow(d, lines, first + lines.size - 1, c0, c1)
+    return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
   private inputContext(st: number, opts: SetOptions): InputContext {
@@ -1676,14 +1791,18 @@ export class XlsxEditor {
     const R = wholeCols || wholeRows ? this.used(d, range) : range
     await this.wb.ensure(d, R.r0, R.r1)
     const before = this.wb.styles.xfs.length
+    // (the rows the filter hides keep their formats; an outline goes around the rows formatted)
+    const skip = isRuns(given.skip) ? given.skip : this.filteredRows(d, range.r0, range.r1)
+    const blocks = rowsLeft(range, skip)
+    const outline = blocks.length ? { ...range, r0: blocks[0].r0, r1: blocks[blocks.length - 1].r1 } : range
     // (a format given as content is this workbook's entry for it: the index it has here, not the sender's)
-    const { style, ...bare } = given
+    const { style, skip: _, ...bare } = given
     const patch: FmtPatch = style ? { ...bare, xf: ed.adopt(style) } : bare
     const styled = (st: number, r: number, c: number): number => {
       if (patch.clear) return 0
       if (patch.xf !== undefined) return patch.xf
       if (!patch.border) return ed.derive(st, patch)
-      const sides = borderSides(patch.border, range, r, c)
+      const sides = borderSides(patch.border, outline, r, c)
       return Object.keys(sides).length ? ed.derive(st, { ...patch, sides } as FmtPatch) : st
     }
     // the format of a column / row itself: no borders but those every cell gets
@@ -1711,6 +1830,7 @@ export class XlsxEditor {
       const count = (R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1)
       if (count > MAX_CELLS_AT_ONCE) throw new Error(`Too many cells to format at once (${count.toLocaleString()}): select whole columns or rows instead`)
       for (let r = R.r0; r <= R.r1; r++) {
+        if (inRuns(skip, r)) continue
         const row = d.rows[r]
         let k = row ? colAt(row, R.c0) : 0
         for (let c = R.c0; c <= R.c1; c++) {
@@ -1724,7 +1844,7 @@ export class XlsxEditor {
       // the cells there are
       for (let r = R.r0; r <= R.r1; r++) {
         const row = d.rows[r]
-        if (!row) continue
+        if (!row || inRuns(skip, r)) continue
         for (let k = colAt(row, R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) put(r, row[k] as number, row[k + 3] as number, true)
       }
       const rowStyle = (a: RowAttrs | undefined) => (a?.x && (a.x.customFormat === '1' || a.x.customFormat === 'true') ? Number(a.x.s ?? 0) || 0 : undefined)
@@ -1735,7 +1855,7 @@ export class XlsxEditor {
         let made = 0
         for (const [r, a] of d.rowAttrs) {
           const st = rowStyle(a)
-          if (st === undefined) continue
+          if (st === undefined || inRuns(skip, r)) continue
           if (sheetWide) d.rowAttrs.set(r, { ...a, x: { ...a.x, s: String(own(st)), customFormat: '1' } })
           else for (let c = range.c0; c <= range.c1 && made < MAX_CELLS_MADE; c++) if (!getEntry(d, r, c)) (put(r, c, st, false), made++)
           d.dirtyRows.add(r)
@@ -1748,6 +1868,7 @@ export class XlsxEditor {
         const cols = d.colInfo.filter((ci) => ci.x?.style && ci.max - ci.min < 1024)
         let made = 0
         for (let r = range.r0; r <= last; r++) {
+          if (inRuns(skip, r)) continue
           const a = d.rowAttrs.get(r)
           const st = rowStyle(a)
           for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c)) (put(r, c, Number(ci.x!.style) || 0, false), made++)
@@ -1763,7 +1884,7 @@ export class XlsxEditor {
     const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)))
     this.undoStack[this.undoStack.length - 1].restyle = restyle
     res.styles = this.restyled(ed, before)
-    return res
+    return skipping(res, skip)
   }
 
   /** gives the cells of a format change the format they had before it, or have after (a cell the change made goes with it) */
@@ -2350,13 +2471,14 @@ export class XlsxEditor {
     return this.wb.sheets.map((s) => ({ name: s.name, d: this.wb.sheetsData.get(s.index)! }))
   }
 
-  async sheetOp(sheet: number, op: SheetOp): Promise<XlsxEditResult> {
-    return this.withHeaders(() => this.changeSheet(sheet, op))
+  async sheetOp(sheet: number, given: SheetOp): Promise<XlsxEditResult> {
+    return this.withHeaders(() => this.changeSheet(sheet, given))
   }
 
-  private async changeSheet(sheet: number, op: SheetOp): Promise<XlsxEditResult> {
+  private async changeSheet(sheet: number, given: SheetOp): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
+    const op = this.leavingOut(d, given)
     this.guardOp(d, op)
     this.denyCutOp(sheet, d, op)
     const name = this.wb.sheets[sheet].name
@@ -2444,6 +2566,8 @@ export class XlsxEditor {
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
+        // (merged, the cells of a block but its first lose their values)
+        if (op.op === 'merge') await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !blocks.some((b) => r === b.r0 && c === b.c0))
         const res = lay(() => {
           setMerge(d, R, false)
           if (op.op === 'merge') for (const b of blocks) setMerge(d, b, true)
@@ -2493,13 +2617,13 @@ export class XlsxEditor {
           d.dirtyView = true
         })
       case 'clear':
-        return this.clear(sheet, d, op.range, op.hidden)
+        return skipping(await this.clear(sheet, d, op.range, op.skip), op.skip)
       case 'paste':
-        return this.paste(sheet, d, op)
+        return skipping(await this.paste(sheet, d, op), op.skip)
       case 'fill': {
         const range = fillRange(op.range)
         await this.wb.ensure(d, range.r0, range.r1)
-        return this.fill(sheet, d, range, op.dir, op.mode, op.src)
+        return skipping(this.fill(sheet, d, range, op.skip ?? [], op.dir, op.mode, op.src), op.skip)
       }
       case 'sort':
         await this.wb.ensure(d, op.range.r0, op.range.r1)
@@ -2728,14 +2852,14 @@ export class XlsxEditor {
 
   /**
    * Clears the contents of every cell of `range` (formats stay), in one undo step. Every cell: also those of rows
-   * the view has not shown yet (a whole column selected, the whole sheet). Those the filter hides keep theirs, unless
-   * `hidden` says so too.
+   * the view has not shown yet (a whole column selected, the whole sheet). The rows of `skip` (those the filter hides)
+   * keep theirs; none for cells that were cut, which go all.
    */
-  private async clear(sheet: number, d: SheetData, range: Range, hidden = false): Promise<XlsxEditResult> {
+  private async clear(sheet: number, d: SheetData, range: Range, skip: RowRuns = []): Promise<XlsxEditResult> {
     const R = this.used(d, range)
     const inputs: CellInput[] = []
     const scan = (r: number, row: unknown[] | undefined) => {
-      if (!row || (!hidden && filteredOut(d, r))) return
+      if (!row || inRuns(skip, r)) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         if (c < R.c0 || c > R.c1) continue
@@ -2759,24 +2883,30 @@ export class XlsxEditor {
   /**
    * The cells of `range` as they are now, for `paste` (values, formulas, formats), and as text for other programs
    * (the values as shown, tab separated). Up to the last cell the sheet has: a whole column selected is copied
-   * whole, the rows not shown yet included.
+   * whole, the rows not shown yet included. The rows the filter hides are not copied, unless `hidden` says so (cells
+   * cut move as the one block they are).
    */
-  async copy(sheet: number, range: Range): Promise<XlsxClip> {
+  async copy(sheet: number, range: Range, hidden = false): Promise<XlsxClip> {
     await this.ready()
     const d = this.sheet(sheet)
     const R = this.used(d, range)
     const h = Math.max(1, R.r1 - R.r0 + 1)
     const w = Math.max(1, R.c1 - R.c0 + 1)
-    if (h * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to copy at once (${(h * w).toLocaleString()})`)
+    const skip = hidden ? [] : this.filteredRows(d, R.r0, R.r0 + h - 1)
+    const count = h - skip.reduce((n, [a, b]) => n + b - a + 1, 0)
+    if (count * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to copy at once (${(count * w).toLocaleString()})`)
     await this.wb.ensure(d, R.r0, R.r0 + h - 1)
     const cells: ClipCell[][] = []
     const lines: string[] = []
+    const rows: number[] = []
     let filled = 0
     for (let r0 = R.r0; r0 < R.r0 + h; r0 += 4096) {
       const r1 = Math.min(R.r0 + h, r0 + 4096)
       const shown = new Map<number, Map<number, string>>()
       for (const row of (await this.wb.block(sheet, r0, r1)).rows) shown.set(row.r, new Map(row.cells.map((c) => [c[0], c[1]])))
       for (let r = r0; r < r1; r++) {
+        if (inRuns(skip, r)) continue
+        rows.push(r)
         const line: ClipCell[] = []
         const text: string[] = []
         for (let c = R.c0; c < R.c0 + w; c++) {
@@ -2786,7 +2916,7 @@ export class XlsxEditor {
           // a value a dynamic array formula spilled here, copied with its formula: the formula fills the cell again where it is pasted
           if (e && f === undefined && d.dynamic.size) {
             const owner = this.wb.calc.spillOwner(sheet, key)
-            if (owner !== undefined && owner % MAX_COL >= R.c0 && owner % MAX_COL < R.c0 + w && Math.floor(owner / MAX_COL) >= R.r0 && Math.floor(owner / MAX_COL) < R.r0 + h) e = e[2] ? [T_EMPTY, '', e[2]] : null
+            if (owner !== undefined && owner % MAX_COL >= R.c0 && owner % MAX_COL < R.c0 + w && Math.floor(owner / MAX_COL) >= R.r0 && Math.floor(owner / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(owner / MAX_COL))) e = e[2] ? [T_EMPTY, '', e[2]] : null
           }
           // (a shared string by its text: its number means something in this workbook only)
           line.push(e || f !== undefined ? [e ? (e[0] === T_SST ? T_STR : e[0]) : T_EMPTY, e ? (e[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : e[1]) : '', e?.[2] ?? 0, ...(f !== undefined ? (d.dynamic.has(key) ? [f, true] : [f]) : [])] as ClipCell : null)
@@ -2798,7 +2928,7 @@ export class XlsxEditor {
       }
     }
     if (filled > MAX_CELLS_AT_ONCE) throw new Error(`Too many cells to copy at once (${filled.toLocaleString()})`)
-    return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells }
+    return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells, ...(skip.length ? { rows } : {}) }
   }
 
   /**
@@ -2811,9 +2941,15 @@ export class XlsxEditor {
     const { r0, c0 } = op.range
     const h = op.cells.length
     const w = Math.max(0, ...op.cells.map((row) => row.length))
-    if (r0 + h > MAX_ROWS || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
+    // (the rows of the block go to the rows from `r0` on, past those left out)
+    const to = rowsFrom(r0, h, op.skip ?? [])
+    const last = h ? to[h - 1] : r0 - 1
+    if (last >= MAX_ROWS || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
     if (h * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to paste at once (${(h * w).toLocaleString()})`)
-    await this.wb.ensure(d, r0, r0 + h - 1)
+    await this.wb.ensure(d, r0, last)
+    // (cut, the block is one: it cannot go around the rows the filter hides)
+    if ((op.moved || op.kept) && h && w) await this.denyHidden(d, { r0, c0, r1: last, c1: c0 + w - 1 }, HIDDEN_PASTE)
+    await this.denyBelow(d, op)
     const dr = op.kept ? 0 : r0 - op.from.r0
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
@@ -2834,12 +2970,17 @@ export class XlsxEditor {
       // (a format this workbook does not have: one of another document, or a broken operation)
       return Number.isInteger(s) && s >= 0 && s < styles ? s : 0
     }
+    // how far row `i` of the block went: from the row it was copied from (rows the filter hid there were not copied)
+    const rowsMoved = (i: number) => {
+      const from = op.from.rows?.[i]
+      return op.kept ? 0 : to[i] - (Number.isInteger(from) && from! >= 0 && from! < MAX_ROWS ? from! : op.from.r0 + i)
+    }
     const changes: CellChange[] = []
     const isHeader = this.headerCells(sheet)
     for (let i = 0; i < h; i++) {
       for (let j = 0; j < w; j++) {
         const cell = op.cells[i][j] ?? null
-        const r = r0 + i
+        const r = to[i]
         const c = c0 + j
         const key = r * MAX_COL + c
         const prev = getEntry(d, r, c)
@@ -2847,7 +2988,7 @@ export class XlsxEditor {
         if (!cell && !prev && prevF === undefined) continue
         // (a header takes the value of a formula pasted into it, not the formula)
         const f = cell && isHeader(r, c) ? undefined : cell?.[3]
-        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : translateFormula(f, dr, dc)
+        const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : translateFormula(f, rowsMoved(i), dc)
         const st = cell ? styleOf(cell[2]) : 0
         const next: Entry | null = !cell ? null : nextF !== undefined ? [T_STR, '=' + nextF, st] : clipEntry(cell, st)
         // (a formula copied is a dynamic array formula when the one it was copied from is)
@@ -2870,10 +3011,10 @@ export class XlsxEditor {
       for (const o of others) setFormula(this.wb.sheetsData.get(o.sheet)!, o.key, o.next)
     }
     // names, formats, validations, links, comments, charts: what else says where the cells cut are
-    const followed: Change = { sheet, cells: [], range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 } }
+    const followed: Change = { sheet, cells: [], range: { r0, c0, r1: last, c1: c0 + w - 1 } }
     if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed)
     this.apply(d, changes, 'next')
-    const res = this.record(sheet, changes, { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 })
+    const res = this.record(sheet, changes, { r0, c0, r1: last, c1: c0 + w - 1 })
     if (ed && [...adopted.values()].some((k) => k >= styles)) res.styles = this.restyled(ed, styles)
     const ch = this.undoStack[this.undoStack.length - 1]
     const { rules, parts, book, ref, cm } = followed
@@ -2887,18 +3028,21 @@ export class XlsxEditor {
   }
 
   /** replaces `query` in matching cells (one undo step); `at` limits it to one cell */
-  async replace(sheet: number, query: string, by: string, opts: FindOptions = {}, at?: { r: number; c: number }): Promise<XlsxEditResult | null> {
+  async replace(sheet: number, query: string, by: string, opts: FindOptions & { skip?: RowRuns } = {}, at?: { r: number; c: number }): Promise<XlsxEditResult | null> {
     return this.withHeaders(() => this.replaced(sheet, query, by, opts, at))
   }
 
-  private async replaced(sheet: number, query: string, by: string, opts: FindOptions, at?: { r: number; c: number }): Promise<XlsxEditResult | null> {
+  private async replaced(sheet: number, query: string, by: string, opts: FindOptions & { skip?: RowRuns }, at?: { r: number; c: number }): Promise<XlsxEditResult | null> {
     await this.ready()
     const d = this.sheet(sheet)
+    // (what the filter hides is not seen, and not replaced in)
+    const skip = isRuns(opts.skip) ? opts.skip : this.filteredRows(d, 0, Infinity)
     const q = comparable(query, opts.matchCase)
     const inputs: CellInput[] = []
     const asText = new Set<number>()
     const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
     for (const { r, c } of cells) {
+      if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
       const raw = opts.formulas && f ? '=' + f : held?.value
@@ -2923,16 +3067,18 @@ export class XlsxEditor {
     // (none of them cuts a structure: the passed over were the ones that would)
     this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
-    return typed.length ? this.enter(sheet, typed, { year: 0 }, asText) : null
+    return typed.length ? skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip) : null
   }
 
-  private fill(sheet: number, d: SheetData, range: Range, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
-    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, dir, src, mode === 'auto')
+  private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
+    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, src, mode === 'auto')
     expandShared(d)
     const changes: CellChange[] = []
-    for (let r = range.r0; r <= range.r1; r++) {
+    const left = rowsLeft(range, skip)
+    for (const block of left) for (let r = block.r0; r <= block.r1; r++) {
       for (let c = range.c0; c <= range.c1; c++) {
-        const sr = dir === 'down' ? range.r0 : r
+        // (filled down from the first row that is filled)
+        const sr = dir === 'down' ? left[0].r0 : r
         const sc = dir === 'right' ? range.c0 : c
         if (sr === r && sc === c) continue
         // a cell under a merged one is not shown: nothing is filled into it
@@ -2958,8 +3104,9 @@ export class XlsxEditor {
    * `auto` is the drag of the fill handle: every column (row) is decided on its own, as Excel does. Two or more
    * numbers continue, one number is copied, one date or one text with a number counts up; the rest is repeated.
    * The result says `filled`: `series` when at least one column continued.
+   * The rows of `skip` are not there for it: the series runs over the others, as if they were next to each other.
    */
-  private seriesFill(sheet: number, d: SheetData, range: Range, dir: 'down' | 'right', given: Range, auto = false): XlsxEditResult {
+  private seriesFill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', given: Range, auto = false): XlsxEditResult {
     // (the source comes from a peer or a host: it is checked before anything is read or changed)
     const src = seriesSource(range, dir, given)
     expandShared(d)
@@ -2992,10 +3139,15 @@ export class XlsxEditor {
       return null
     }
     const text = (e: Entry | null): string | null => (e && (e[0] === T_SST || e[0] === T_STR) ? (e[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : String(e[1])) : null)
-    const len = dir === 'down' ? src.r1 - src.r0 + 1 : src.c1 - src.c0 + 1
+    // the lanes (columns filled down, rows filled right), and the places each runs along: its source first
+    const rows: number[] = []
+    for (const block of rowsLeft(range, skip)) for (let r = block.r0; r <= block.r1; r++) rows.push(r)
+    const cols = Array.from({ length: range.c1 - range.c0 + 1 }, (_, i) => range.c0 + i)
+    const [lanes, along] = dir === 'down' ? [cols, rows] : [rows, cols]
+    const len = dir === 'down' ? rows.filter((r) => r <= src.r1).length : src.c1 - src.c0 + 1
     let continued = false
-    for (let a = dir === 'down' ? range.c0 : range.r0; a <= (dir === 'down' ? range.c1 : range.r1); a++) {
-      const at = (i: number): [number, number] => dir === 'down' ? [src.r0 + i, a] : [a, src.c0 + i]
+    for (const a of len ? lanes : []) {
+      const at = (i: number): [number, number] => dir === 'down' ? [along[i], a] : [a, along[i]]
       const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; t: RegExpExecArray | null }[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
@@ -3036,13 +3188,11 @@ export class XlsxEditor {
       const digits = last.t?.[2] ?? ''
       // ("week 09": the zero padding is kept)
       const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0
-      for (let p = dir === 'down' ? range.r0 : range.c0; p <= (dir === 'down' ? range.r1 : range.c1); p++) {
-        const r = dir === 'down' ? p : a
-        const c = dir === 'down' ? a : p
-        if (r >= src.r0 && r <= src.r1 && c >= src.c0 && c <= src.c1) continue
+      for (let j = len; j < along.length; j++) {
+        const [r, c] = at(j)
         if (d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1 && (m.r0 !== r || m.c0 !== c))) continue
         const key = r * MAX_COL + c
-        const k = (dir === 'down' ? r - src.r1 : c - src.c1)
+        const k = j - len + 1
         const pickIndex = (k - 1) % len
         const pick = samples[pickIndex]
         let next: Entry | null = null
@@ -3083,7 +3233,7 @@ export class XlsxEditor {
    * Sorts the rows of `range` by column `col`, in Excel's order: numbers, then text (as it compares in formulas: by
    * letters, not by character codes; "item10" before "item2"), then FALSE and TRUE, then errors; cells without
    * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
-   * with them, comments with their cells. The rows the sheet's filter hides stay where they are.
+   * with them, comments, links and validations with their cells. Hidden rows (by the filter, or by hand) stay where they are.
    */
   private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
     expandShared(d)
@@ -3118,7 +3268,8 @@ export class XlsxEditor {
     }
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
     if (!fixed) {
-      const shown = order.filter((i) => !filteredOut(d, range.r0 + i))
+      // (rows hidden by the filter, or by hand, stay where they are)
+      const shown = order.filter((i) => !d.rowAttrs.get(range.r0 + i)?.hidden)
       const to = shown.slice()
       shown.sort((x, y) => {
         const a = rank[x]
@@ -3155,6 +3306,12 @@ export class XlsxEditor {
     const lay = this.sortHidden(d, range, order)
     const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay, ...(edits.length ? { ref: { kind: 'sections', edits } as RefChange } : {}) }
     if (ch.ref) this.follow(ch.ref)
+    // (and their validations)
+    const rules = sortValidations(d.validations, range, at)
+    if (rules.some((v, i) => v !== d.validations[i])) {
+      ch.rules = [{ sheet, range, before: d.validations, after: rules }]
+      setValidations(d, rules)
+    }
     this.newStep(ch)
     if (before.length) this.formulaTouched = true
     return { sheet, range, relocated: { kind: 'sort', sheet: this.wb.sheets[sheet].path, range }, recalc: this.recalcAll(), ...(lay ? { layout: this.layout(sheet) } : {}), ...sorted }
@@ -4166,7 +4323,16 @@ function fillWritten(range: Range, dir: 'down' | 'right', mode?: 'series' | 'aut
 }
 
 /** whether the sheet's filter has row `r` hidden */
-const filteredOut = (d: SheetData, r: number) => !!d.filter && r > d.filter.r0 && r <= d.filter.r1 && !!d.rowAttrs.get(r)?.hidden
+const filteredOut = (d: SheetData, r: number) => filteredRow(d.filter, r, !!d.rowAttrs.get(r)?.hidden)
+
+/** the result of an edit that left rows out, saying which */
+const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResult => (skip ? { ...res, skipped: skip } : res)
+
+/** the rows of `skip` as an edit's `kept` (see `whole.ts`) */
+const keptRows = (skip: RowRuns | undefined) => (skip?.length ? { kept: (r: number) => inRuns(skip, r) } : {})
+
+/** the last row a paste writes */
+const pasteEnd = (op: Extract<SheetOp, { op: 'paste' }>) => (op.skip?.length ? (rowsFrom(op.range.r0, op.cells.length, op.skip).at(-1) ?? op.range.r0) : op.range.r0 + op.cells.length - 1)
 
 function hideRow(d: SheetData, r: number, hidden: boolean) {
   const cur = d.rowAttrs.get(r)

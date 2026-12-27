@@ -198,7 +198,8 @@ export interface Methods {
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
-  'xlsx.copy'(sheet: number, range: Range): XlsxClip
+  /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
+  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**

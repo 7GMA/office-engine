@@ -289,8 +289,10 @@ export class Engine {
         return
       }
       case 'xlsx.set': {
-        // what a person types where a list says which values a cell takes: refused before anything changes
-        const no = (args[2] as SetOptions | undefined)?.validate && (await this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
+        // what a person types where a list says which values a cell takes, and a pasted text that would reach what is
+        // below a filtered list: refused before anything changes
+        const asked = args[2] as SetOptions | undefined
+        const no = (asked?.validate || asked?.around) && (await this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
         if (no) throw new Error(no.title ? `${no.title}: ${no.message}` : no.message)
         return this.withHistory(this.xed().setCells(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
       }
@@ -301,7 +303,7 @@ export class Engine {
       case 'xlsx.listValues':
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range)
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
       case 'xlsx.region':
         return this.xed().region(args[0] as number, args[1] as Range)
       case 'xlsx.filterValues':

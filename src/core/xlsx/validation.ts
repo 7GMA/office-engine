@@ -7,6 +7,7 @@
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
 import { anchoredAt, lost, outside, shiftSqref, type Rewrite, type Shift } from './follow'
 import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
+import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
 import { colName, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -136,6 +137,42 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
     out.push({ ...mapValidations([from], (f) => shiftFormula(f, { sheet: sheetName, formulaSheet: sheetName, ...s }))[0], ranges })
   }
   return out
+}
+
+/** the ranges with those of the same columns that touch or overlap made one, top to bottom */
+function joined(ranges: Range[]): Range[] {
+  const out: Range[] = []
+  for (const g of ranges.sort((a, b) => a.c0 - b.c0 || a.c1 - b.c1 || a.r0 - b.r0)) {
+    const last = out[out.length - 1]
+    if (last && last.c0 === g.c0 && last.c1 === g.c1 && g.r0 <= last.r1 + 1) last.r1 = Math.max(last.r1, g.r1)
+    else out.push({ ...g })
+  }
+  return out.sort((a, b) => a.r0 - b.r0 || a.c0 - b.c0)
+}
+
+/**
+ * The validations after the rows of `range` were sorted (row `i` of it went to row `to[i]`): each cell takes its own
+ * along, as it takes its format. One whose cells are where they were is the same object.
+ */
+export function sortValidations(list: DataValidation[], range: Range, to: number[]): DataValidation[] {
+  return list.map((v) => {
+    let moved = false
+    const inside = v.ranges.flatMap((g) => {
+      if (!meet(g, range)) return []
+      const [r0, r1] = [Math.max(g.r0, range.r0), Math.min(g.r1, range.r1)]
+      const [c0, c1] = [Math.max(g.c0, range.c0), Math.min(g.c1, range.c1)]
+      const rows: number[] = []
+      for (let r = r0; r <= r1; r++) rows.push(range.r0 + to[r - range.r0])
+      const runs = runsOf(rows)
+      if (runs.length !== 1 || runs[0][0] !== r0 || runs[0][1] !== r1) moved = true
+      return runs.map(([a, b]) => ({ r0: a, c0, r1: b, c1 }))
+    })
+    if (!moved) return v
+    const ranges = joined([...v.ranges.flatMap((g) => outside(g, range)), ...inside])
+    const next = placed(v, ranges)
+    // (written for its first cell, a formula may not reach that far up: then for its last)
+    return [v.f1, v.f2].some((f, i) => f !== undefined && lost(f, [next.f1, next.f2][i]!)) ? placed(v, ranges.reverse()) : next
+  })
 }
 
 /** the validations without the cells of `range`: one left without cells is gone */

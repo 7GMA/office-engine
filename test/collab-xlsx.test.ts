@@ -4,7 +4,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { CollabHub } from '../src/collab/hub'
 import { startCollab, type Collab } from '../src/collab'
 import { MemoryTransport } from '../src/collab/transport'
-import { transformX, type XOp } from '../src/collab/xlsx-ops'
+import { conflictsX, transformX, type XOp } from '../src/collab/xlsx-ops'
 import { INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
 import { ZipArchive } from '../src/core/zip'
 import { openSource } from '../src/core/source'
@@ -583,6 +583,46 @@ describe('collab xlsx', () => {
     close()
   }, 120_000)
 
+  test('the undo of a filter and a fill that leaves out more runs of rows than a filter says: the same cells for all', async () => {
+    for (const undoFirst of [false, true]) {
+      const { a, b, close } = await many(`filter-undone-${undoFirst}`)
+      await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: MANY, c1: 1 } })
+      await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 0, shown: ['a'] })
+      await settle([a.collab, b.collab])
+      const undo = () => a.client.call('xlsx.undo')
+      const fill = () => b.client.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 2, c0: 1, r1: MANY, c1: 1 }, dir: 'down' })
+      a.transport.drop()
+      b.transport.drop()
+      await undo()
+      await fill()
+      const [x, y] = undoFirst ? [a, b] : [b, a]
+      x.transport.connect()
+      await settle([x.collab])
+      y.transport.connect()
+      await settle([a.collab, b.collab])
+      const top = async (s: typeof a) => (await s.client.call('xlsx.block', 0, 1, 9)).rows.map((r) => r.cells.find((c) => c[0] === 1)?.[1])
+      expect(await top(b)).toEqual(await top(a))
+      close()
+    }
+  }, 60_000)
+
+  test('a replacement that finds nothing in the rows shown, with more runs of rows hidden than a filter says, replaces nothing elsewhere either', async () => {
+    const { a, b, state, close } = await many('filter-idle')
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: MANY, c1: 1 } })
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 0, shown: ['a'] })
+    await settle([a.collab, b.collab])
+    a.transport.drop()
+    // (12345 is in a row of "b")
+    expect(await a.client.call('xlsx.replace', 0, '12345', 'gone', { whole: true })).toBeNull()
+    await b.client.call('xlsx.sheetOp', 0, { op: 'filter', range: null })
+    await settle([b.collab])
+    a.transport.connect()
+    await settle([a.collab, b.collab])
+    for (const x of [a, b]) expect(await x.client.call('xlsx.find', 0, 'gone')).toEqual([])
+    expect(await state(b)).toEqual(await state(a))
+    close()
+  }, 60_000)
+
   test('a sort of more rows than it says the order of gives the same rows for all, also with a cell of another sheet typed at the same moment', async () => {
     const { a, b, state, close } = await many('sort-many')
     // Bob, offline, makes the cell "kind" reads a "b"; Ann sorts by "kind", A → Z: her first row stays first
@@ -1151,4 +1191,203 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
     expect(await column([cols, 'settle', 'undo'], 'col', table)).toEqual({ column: 'ab', history: { undo: 0, redo: 1 }, said: [] })
     expect(await column([cols, 'settle', { bobPuts: 'n', r: 1 }, 'settle', 'undo'], 'col', table)).toEqual({ column: 'anb', history: { undo: 0, redo: 0 }, said: [INSERT_KEPT] })
   })
+})
+
+describe('collab xlsx: an edit of a selection while the other editor filters its rows (#355)', () => {
+  const GRID: (CellSpec | null)[][] = [['kind', 'n', 'm'], ['a', 1, 10], ['b', 2, 20], ['a', 3, 30], ['b', 4, 40], ['a', 5, 50]]
+  const RANGE = { r0: 1, c0: 1, r1: 5, c1: 2 }
+  const pair = async () => {
+    const blob = await book({ sheets: [{ name: 'Data', rows: rows(GRID) }] })
+    const hub = new CollabHub()
+    const mk = async (name: string) => {
+      const client = await DocumentClient.open(blob, { worker: false })
+      await client.call('xlsx.load', 0)
+      await sleep(50)
+      const transport = new MemoryTransport(hub, () => 0)
+      return { client, transport, collab: startCollab(client, { transport, room: 'hidden', user: { name } }) }
+    }
+    const a = await mk('Ann')
+    const b = await mk('Bob')
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 5, c1: 2 } })
+    await settle([a.collab, b.collab])
+    const state = async (x: typeof a) => {
+      const zip = await ZipArchive.open(await openSource(await x.client.call('save')))
+      return new TextDecoder().decode(await zip.bytes(x.client.info.xlsx!.sheets[0].path)) + new TextDecoder().decode(await zip.bytes('xl/styles.xml').catch(() => new Uint8Array()))
+    }
+    /** the text of each cell of a column, and its style */
+    const column = async (x: typeof a, c: number) => (await x.client.call('xlsx.block', 0, 1, 8)).rows.map((r) => r.cells.find((v) => v[0] === c)?.slice(1, 3).join('/') ?? '')
+    const close = () => {
+      for (const x of [a, b]) x.collab.close()
+      for (const x of [a, b]) x.client.destroy()
+    }
+    return { a, b, state, column, close }
+  }
+  type Side = Awaited<ReturnType<typeof pair>>['a']
+  const EDITS: Record<string, (x: Side) => Promise<unknown>> = {
+    fill: (x) => x.client.call('xlsx.sheetOp', 0, { op: 'fill', range: RANGE, dir: 'down' }),
+    series: (x) => x.client.call('xlsx.sheetOp', 0, { op: 'fill', range: RANGE, dir: 'down', mode: 'series', src: { ...RANGE, r1: 1 } }),
+    clear: (x) => x.client.call('xlsx.sheetOp', 0, { op: 'clear', range: RANGE }),
+    paste: async (x) => x.client.call('xlsx.sheetOp', 0, { op: 'paste', range: RANGE, cells: [[[0, 7, 0]], [[0, 8, 0]], [[0, 9, 0]]], from: { sheet: x.client.info.xlsx!.sheets[0].path, r0: 1, c0: 1 } }),
+    format: (x) => x.client.call('xlsx.format', 0, RANGE, { b: true }),
+    replace: (x) => x.client.call('xlsx.replace', 0, '0', '9'),
+  }
+  const filterB = (x: Side) => x.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 0, shown: ['a'] })
+  const showAll = (x: Side) => x.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 0, shown: null })
+
+  for (const [name, edit] of Object.entries(EDITS)) {
+    test(`${name}: every copy writes the rows its author saw, in either order`, async () => {
+      // the filter is set (or cleared) by the one, the edit made by the other who has not seen it yet; either first
+      for (const [start, change] of [[showAll, filterB], [filterB, showAll]]) {
+        for (const editFirst of [false, true]) {
+          const { a, b, state, column, close } = await pair()
+          await start(a)
+          await settle([a.collab, b.collab])
+          // what the edit gives where nothing is filtered meanwhile
+          const alone = await pair()
+          await start(alone.a)
+          await edit(alone.a)
+          const want = [await alone.column(alone.a, 1), await alone.column(alone.a, 2)]
+          alone.close()
+          b.transport.drop()
+          if (editFirst) {
+            await edit(a)
+            await settle([a.collab])
+            await change(b)
+          } else {
+            await change(a)
+            await settle([a.collab])
+            await edit(b)
+          }
+          b.transport.connect()
+          await settle([a.collab, b.collab])
+          expect([await column(a, 1), await column(a, 2)]).toEqual(want)
+          expect(await state(b)).toBe(await state(a))
+          close()
+        }
+      }
+    })
+  }
+
+  // each finds nothing to do in the rows its author sees: only the hidden rows (2 and 4, the "b" ones) would take it
+  const IDLE: Record<string, [(x: Side) => Promise<unknown>, (x: Side) => Promise<unknown>]> = {
+    replace: [async () => {}, (x) => x.client.call('xlsx.replace', 0, '20', 'gone')],
+    clear: [(x) => x.client.call('xlsx.sheetOp', 0, { op: 'clear', range: RANGE }), (x) => x.client.call('xlsx.sheetOp', 0, { op: 'clear', range: RANGE })],
+    fill: [(x) => x.client.call('xlsx.sheetOp', 0, { op: 'fill', range: RANGE, dir: 'down' }), (x) => x.client.call('xlsx.sheetOp', 0, { op: 'fill', range: RANGE, dir: 'down' })],
+    format: [(x) => x.client.call('xlsx.format', 0, RANGE, { b: true }), (x) => x.client.call('xlsx.format', 0, RANGE, { b: true })],
+    paste: [async () => {}, (x) => x.client.call('xlsx.sheetOp', 0, { op: 'paste', range: RANGE, cells: [], from: { sheet: x.client.info.xlsx!.sheets[0].path, r0: 1, c0: 1 } })],
+  }
+  for (const [name, [first, edit]] of Object.entries(IDLE)) {
+    test(`${name} with nothing to do in the rows shown does nothing elsewhere either, also where the filter is gone by then`, async () => {
+      const { a, b, state, column, close } = await pair()
+      await filterB(a)
+      await first(a)
+      await settle([a.collab, b.collab])
+      const before = [await column(a, 1), await column(a, 2)]
+      a.transport.drop()
+      await edit(a)
+      await showAll(b)
+      await settle([b.collab])
+      a.transport.connect()
+      await settle([a.collab, b.collab])
+      expect([await column(a, 1), await column(a, 2)]).toEqual(before)
+      expect(await state(b)).toBe(await state(a))
+      close()
+    })
+  }
+
+  test('the lines of a pasted text that would reach what is below the list are not shared', async () => {
+    const { a, b, state, column, close } = await pair()
+    await a.client.call('xlsx.set', 0, [{ r: 6, c: 1, input: 'total' }])
+    await filterB(a)
+    await settle([a.collab, b.collab])
+    const lines = (rows: number[]) => rows.map((r) => ({ r, c: 1, input: '7' }))
+    await expect(a.client.call('xlsx.set', 0, lines([1, 3, 5, 6]), { around: true })).rejects.toThrow('cells below the list')
+    await a.client.call('xlsx.set', 0, lines([1, 3, 5]), { around: true })
+    await settle([a.collab, b.collab])
+    expect((await column(b, 1)).slice(0, 6).map((x) => x.split('/')[0])).toEqual(['7', '2', '7', '4', '7', 'total'])
+    expect(await state(b)).toBe(await state(a))
+    close()
+  })
+
+  test('an edit of a selection on a sheet that is gone does nothing', async () => {
+    const { a, close } = await pair()
+    const sheet = 'xl/worksheets/gone.xml'
+    for (const op of [
+      { t: 'fmt', id: 'x:1', sheet, range: RANGE, patch: { b: true } },
+      { t: 'replace', id: 'x:2', sheet, query: '1', by: '2' },
+      { t: 'sheet', id: 'x:3', sheet, op: { op: 'clear', range: RANGE } },
+    ] as XOp[])
+      expect(await a.client.call('collab.xlsx.apply', op, 'local')).toMatchObject({ res: null, rec: null })
+    close()
+  })
+
+  test('what a peer sends in place of the rows to leave out is no reason to stop', () => {
+    const insert: XOp = { t: 'sheet', id: 'i', sheet: 's', op: { op: 'insertRows', at: 0, n: 1 } }
+    const filter: XOp = { t: 'sheet', id: 'f', sheet: 's', op: { op: 'filterBy', col: 0, shown: ['a'] } }
+    for (const skip of ['abc', 3, {}, [null], [[5, 1]], [[0, 1e300]]] as any[]) {
+      const sent: XOp[] = [
+        { t: 'fmt', id: 'a', sheet: 's', range: RANGE, patch: { b: true, skip } },
+        { t: 'replace', id: 'b', sheet: 's', query: '1', by: '2', skip },
+        { t: 'sheet', id: 'c', sheet: 's', op: { op: 'clear', range: RANGE, skip } },
+        { t: 'sheet', id: 'd', sheet: 's', op: { op: 'paste', range: RANGE, cells: [[[0, 1, 0]], [[0, 2, 0]]], from: { sheet: 's', r0: 1, c0: 1 }, skip } },
+      ]
+      for (const op of sent) {
+        expect(transformX(op, insert)).toMatchObject({ id: op.id })
+        // (as one that names none: in the hub's order with what changes the rows hidden)
+        expect(conflictsX([filter], [op])).toBe(true)
+      }
+    }
+  })
+
+  test('rows inserted above meanwhile: the rows left out move with them', async () => {
+    const { a, b, state, column, close } = await pair()
+    await filterB(a)
+    await settle([a.collab, b.collab])
+    b.transport.drop()
+    await EDITS.fill(b)
+    await a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 2 })
+    await settle([a.collab])
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    expect((await column(a, 1)).slice(-5)).toEqual(['1/0', '2/0', '1/0', '4/0', '1/0'])
+    expect(await state(b)).toBe(await state(a))
+    close()
+  })
+})
+
+test('collab xlsx: a sort and a validation set at the same moment leave every copy with the same rules (#358)', async () => {
+  // a list on A1 and on D1:D3: the sort moves it from A1 to A2, between the two pieces the other change leaves of D
+  const tail = '<dataValidations count="1"><dataValidation type="list" sqref="A1 D1:D3"><formula1>"b"</formula1></dataValidation></dataValidations>'
+  const blob = await book({ sheets: [{ name: 'Data', rows: rows([['b'], ['a'], ['c']]), tail }] })
+  for (const sortFirst of [false, true]) {
+    const hub = new CollabHub()
+    const mk = async (name: string) => {
+      const client = await DocumentClient.open(blob, { worker: false })
+      await client.call('xlsx.load', 0)
+      await sleep(50)
+      const transport = new MemoryTransport(hub, () => 0)
+      return { client, transport, collab: startCollab(client, { transport, room: 'sorted-rules', user: { name } }) }
+    }
+    const a = await mk('Ann')
+    const b = await mk('Bob')
+    await settle([a.collab, b.collab])
+    const sort = (x: typeof a) => x.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 0, c0: 0, r1: 2, c1: 0 }, col: 0 })
+    // (on a cell apart from the sorted ones)
+    const validate = (x: typeof a) => x.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 1, c0: 3, r1: 1, c1: 3 }, rule: null })
+    b.transport.drop()
+    await (sortFirst ? sort : validate)(a)
+    await settle([a.collab])
+    await (sortFirst ? validate : sort)(b)
+    b.transport.connect()
+    await settle([a.collab, b.collab])
+    const rules = async (x: typeof a) => {
+      const zip = await ZipArchive.open(await openSource(await x.client.call('save')))
+      return /<dataValidations\b[\s\S]*?<\/dataValidations>/.exec(new TextDecoder().decode(await zip.bytes(x.client.info.xlsx!.sheets[0].path)))?.[0] ?? ''
+    }
+    expect(await rules(a)).toMatch(/sqref="[^"]*A2/)
+    expect(await rules(b)).toBe(await rules(a))
+    for (const x of [a, b]) x.collab.close()
+    for (const x of [a, b]) x.client.destroy()
+  }
 })

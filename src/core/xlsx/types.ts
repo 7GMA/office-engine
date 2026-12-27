@@ -251,6 +251,12 @@ export interface SetOptions {
    * every input goes in, as with a paste.
    */
   validate?: boolean
+  /**
+   * The inputs are the lines of a pasted text, laid over the rows the filter shows from the first of them on: where
+   * going past the hidden rows takes them over cells below the filter's range that hold something, nothing changes and
+   * the call fails with the message for it (as a `paste` sheet operation does).
+   */
+  around?: boolean
 }
 
 export type BorderKind = 'all' | 'outer' | 'inner' | 'none' | 'top' | 'bottom' | 'left' | 'right'
@@ -348,6 +354,8 @@ export interface XlsxEditResult {
   sorted?: number[]
   /** a filter operation: the rows the filter hides after it (as `hidden` of the operation) */
   filtered?: [number, number][]
+  /** an edit of a selection: the rows it left as they were (as `skip` of the operation) */
+  skipped?: SkipRows
   /** for the view, set by the collaboration layer: rows / columns a collaborator inserted (`n` > 0) or deleted (`n` < 0) at `at` */
   moved?: { axis: 'row' | 'col'; at: number; n: number }
 }
@@ -379,7 +387,15 @@ export interface XlsxClip {
   range: Range
   /** by row, then column */
   cells: ClipCell[][]
+  /** where rows the filter hides were left out of `range`: the row of the sheet each row of `cells` is (`from.rows` of a paste) */
+  rows?: number[]
 }
+
+/**
+ * The rows an edit leaves as they are, as runs [first, last] in order: those the sheet's filter hides. Left out, they
+ * are found where the edit is made; in a room the others are told them (`XlsxEditResult.skipped`).
+ */
+export type SkipRows = [number, number][]
 
 export type SheetOp =
   | { op: 'insertRows' | 'deleteRows' | 'insertCols' | 'deleteCols'; at: number; n: number }
@@ -396,10 +412,11 @@ export type SheetOp =
    * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
    * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
    */
-  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range }
+  /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
+  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
-  | { op: 'clear'; range: Range; hidden?: boolean }
+  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and cleared there): references to them follow them here.
@@ -409,8 +426,10 @@ export type SheetOp =
    * the workbook they were copied in: in a room, a collaborator's numbers its entries otherwise); without it, the
    * indexes are this workbook's
    * `kept`: the formulas are written for where they go, and are not moved (cells cut and then changed, see `PendingCut`).
+   * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
+   * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec> }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
@@ -472,5 +491,9 @@ export const TABLE_MERGE = 'These cells are part of a table: cells of a table ca
 export const TABLE_HEADER = 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
+/** why an edit that cannot go around the rows a filter hides is refused (see `filtered.ts`) */
+export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter) first.'
+export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter) first.'
+export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter, or make room below the list, first.'
 /** why rows / columns inserted in a room are not taken out again by an undo */
 export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'
