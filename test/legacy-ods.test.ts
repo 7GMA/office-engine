@@ -264,6 +264,38 @@ describe('ods → xlsx: tables', () => {
     expect((await d.detail(0, 1))!.value).toBe('46037')
   })
 
+  test('dates before the first one Excel has are kept as the text they show', async () => {
+    const row = (...cells: string[]) => `<table:table-row>${cells.join('')}</table:table-row>`
+    const date = (iso: string, shown: string, more = '') => cellXml(`table:style-name="ce1" ${more} office:value-type="date" office:date-value="${iso}"`, shown)
+    const auto =
+      '<number:date-style style:name="N1"><number:day number:style="long"/><number:text>.</number:text><number:month number:style="long"/><number:text>.</number:text><number:year number:style="long"/></number:date-style>' +
+      '<style:style style:name="ce1" style:family="table-cell" style:data-style-name="N1"/>'
+    const cells =
+      row(date('1850-03-01', '01.03.1850'), date('1899-12-31', '31.12.1899'), date('1850-03-01', '')) +
+      row(date('1850-03-01', '01.03.1850', 'table:formula="of:=DATE(1850;3;1)"')) +
+      row(date('1900-01-01', '01.01.1900'), date('1900-02-28', '28.02.1900'), date('1900-03-01', '01.03.1900'))
+    const book = await openBook(await ods(`<table:table table:name="D">${cells}</table:table>`, { auto }))
+    const s = await book.sheet(0)
+    expect(s.row(0, 3)).toEqual(['01.03.1850', '31.12.1899', '1850-03-01'])
+    expect((await s.detail(0, 0))!.value).toBe('01.03.1850')
+    expect((await s.detail(1, 0))!.formula).toBe('=DATE(1850,3,1)')
+    // from the first of January 1900 on they are dates
+    expect(s.row(2, 3)).toEqual(['01.01.1900', '28.02.1900', '01.03.1900'])
+    expect(await Promise.all([0, 1, 2].map(async (c) => (await s.detail(2, c))!.value))).toEqual(['1', '59', '61'])
+
+    // in the 1904 system the first date is its null date, serial 0
+    const mac = await openBook(
+      await ods(
+        '<table:calculation-settings><table:null-date table:date-value="1904-01-01"/></table:calculation-settings>' +
+          `<table:table table:name="D">${row(date('1903-12-31', '31.12.1903'), date('1904-01-01', '01.01.1904'))}</table:table>`,
+        { auto },
+      ),
+    )
+    const m = await mac.sheet(0)
+    expect(m.row(0, 2)).toEqual(['31.12.1903', '01.01.1904'])
+    expect((await m.detail(0, 1))!.value).toBe('0')
+  })
+
   test('cell styles: fonts, fills, borders, alignment, rotation, inheritance', async () => {
     const styles =
       '<style:default-style style:family="table-cell"><style:text-properties style:font-name="Arial" fo:font-size="11pt"/></style:default-style>' +
