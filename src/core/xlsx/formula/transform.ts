@@ -209,6 +209,79 @@ export function dropSheetInFormula(text: string, name: string): string {
   })
 }
 
+/** a column of a table is called otherwise (`to`) or is no more (`to` null); `from` null: the table is no more */
+export interface ColumnRename {
+  table: string
+  from: string | null
+  to: string | null
+}
+
+/** `'` is written before the characters a column name cannot hold as they are */
+const escapeColumn = (s: string) => s.replace(/[[\]#']/g, "'$&")
+/** a name that is bracketed on its own, also where it is the only column named: `T[[a.b]]` */
+const SPECIAL = /^[\s@]|\s$|[\t\n\r,:.[\]#'"{}$^&*+=\-<>/]/
+
+/**
+ * Structured references after columns of tables got other names or went, and tables went: what names a column says
+ * its name of now, what names something that is gone is #REF!. All names at once, so that two columns can swap
+ * theirs. `here`: the table the formula's cell is in, which a reference without a table name is of.
+ */
+export function columnRenamer(renames: ColumnRename[]): (text: string, here?: string) => string {
+  // by table: the new name of each column that has one (null: the table is gone)
+  const tables = new Map<string, Map<string, string | null> | null>()
+  for (const x of renames) {
+    const key = x.table.toLowerCase()
+    if (x.from === null) tables.set(key, null)
+    else if (x.from !== x.to && tables.get(key) !== null) {
+      let columns = tables.get(key)
+      if (!columns) tables.set(key, (columns = new Map()))
+      columns.set(x.from.toLowerCase(), x.to)
+    }
+  }
+  return (text, here) => {
+    if (!tables.size) return text
+    let params: Set<string> | undefined
+    return rewrite(text, (t) => {
+      if (t.t !== 'name' || t.sheet !== undefined) return undefined
+      const open = t.v.indexOf('[')
+      const table = open < 0 ? t.v : open > 0 ? t.v.slice(0, open) : here
+      const columns = table === undefined ? undefined : tables.get(table.toLowerCase())
+      if (columns === undefined) return undefined
+      // (an optional parameter of LAMBDA is written in brackets too: `[y]` is no column)
+      if (open === 0 && /\bLAMBDA\s*\(/i.test(text)) {
+        try {
+          if ((params ??= parameters(parseFormula(text))).has(t.v.slice(1, -1).trim().toLowerCase())) return undefined
+        } catch {
+          return undefined
+        }
+      }
+      if (columns === null) return '#REF!'
+      if (open < 0 || !t.v.endsWith(']')) return undefined
+      let changed = false
+      let gone = false
+      const renamed = (written: string): string | undefined => {
+        const to = columns.get(written.replace(/'([\s\S])/g, '$1').toLowerCase())
+        if (to === undefined) return undefined
+        changed = true
+        if (to === null) gone = true
+        return to ?? ''
+      }
+      let inner = t.v.slice(open + 1, -1)
+      if (inner.includes('[')) {
+        inner = inner.replace(/\[((?:'[\s\S]|[^[\]'])*)\]/g, (all, name: string) => {
+          const to = name.trim().startsWith('#') ? undefined : renamed(name)
+          return to === undefined ? all : `[${escapeColumn(to)}]`
+        })
+      } else {
+        const [, at, name] = /^\s*(@?)\s*([\s\S]*?)\s*$/.exec(inner)!
+        const to = name && !name.startsWith('#') ? renamed(name) : undefined
+        if (to !== undefined) inner = at + (SPECIAL.test(to) ? `[${escapeColumn(to)}]` : to)
+      }
+      return gone ? '#REF!' : changed ? `${t.v.slice(0, open + 1)}${inner}]` : undefined
+    })
+  }
+}
+
 /** Rename sheet qualifiers (`Old!A1`, `'Old'!A1:B2`, `Old!#REF!`, `Old!Name`, `Old:Last!A1`). */
 export function renameSheetInFormula(text: string, oldName: string, newName: string): string {
   const pre = `${quoteSheet(newName)}!`

@@ -21,11 +21,11 @@
  * or a shape of ANOTHER sheet (it names the sheet; only the references a sheet's own controls make are followed when
  * cells move; a sheet renamed or deleted is named by all of them).
  */
-import type { OpcPackage } from '../opc'
+import { relsPathFor, type OpcPackage } from '../opc'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
-import { dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import type { Range } from './types'
-import { colName, MAX_COL, MAX_ROWS, parseRef } from './workbook'
+import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
 /** rows or columns inserted (delta > 0) or deleted (delta < 0) at `at` */
 export interface Shift {
@@ -96,6 +96,8 @@ export type Transform =
   | { kind: 'move'; move: MoveOp }
   /** the rows of `range` of `sheet` sorted: row `i` of the range goes to row `to[i]` of it */
   | { kind: 'sort'; sheet: string; range: Range; to: number[] }
+  /** columns of tables renamed or gone, tables gone: what names them follows (see `columnRenamer`) */
+  | { kind: 'columns'; renames: ColumnRename[] }
 
 /**
  * How an element is on its cells, which is what decides whether it follows a move or a sort:
@@ -309,6 +311,11 @@ export function rewriteFor(t: Transform): Rewrite {
         const whole = sameName(on, m.from) && g?.length === 1 && g[0].r0 >= from.r0 && g[0].r1 <= from.r1 && g[0].c0 >= from.c0 && g[0].c1 <= from.c1
         return whole ? { sheet: m.to, ref: areaText(carried(g![0])) } : { sheet: on, ref }
       }
+      return same
+    }
+    case 'columns': {
+      const rename = columnRenamer(t.renames)
+      same.formula = (text) => rename(text)
       return same
     }
     case 'sort': {
@@ -645,7 +652,7 @@ const TAIL_ORDER = (
 ).split(' ')
 
 /** sections whose entries are the elements of one that holds them; `extLst` is one entry, a `conditionalFormatting` one each */
-const HELD = new Set(['protectedRanges', 'hyperlinks', 'cellWatches', 'ignoredErrors'])
+const HELD = new Set(['protectedRanges', 'hyperlinks', 'cellWatches', 'ignoredErrors', 'tableParts'])
 
 const named = (name: string) => (n: RChild): n is RNode => isNode(n) && local(n.q) === name
 
@@ -671,6 +678,7 @@ function setSection(nodes: RChild[], name: string, entries: RNode[], prefix: str
     }
     holder.c = entries
     holder.self = false
+    if (getAttr(holder, 'count') !== undefined) setAttr(holder, 'count', String(entries.length))
     put = [holder]
   }
   rest.splice(to, 0, ...put)
@@ -1023,7 +1031,8 @@ export async function followChange(
     } else {
       // (a sheet that is not the one the change is made on nor names it says nothing about it)
       const low = s.tail.toLowerCase()
-      if (!(named !== undefined && (nameIn(low, named) || s.log.some((c) => c.kind !== 'shift')))) continue
+      const names = t.kind === 'columns' ? t.renames.map((x) => x.table) : named === undefined ? [] : [named]
+      if (!(names.length && (names.some((n) => nameIn(low, n)) || s.log.some((c) => c.kind !== 'shift')))) continue
     }
     const nodes = tailNow(s)
     if (!nodes) continue
@@ -1076,6 +1085,19 @@ export async function followChange(
 
 /** what takes `edits` back (`which` 'prev') or makes them again */
 export const turned = (edits: SectionEdit[], which: 'prev' | 'next'): SectionEdit[] => (which === 'next' ? edits : edits.map((e) => ({ ...e, changes: inverted(e.changes) })))
+
+/** the sheet of `s` without the entries of `<tableParts>` that name the relationships `ids`: its tables are gone */
+export function dropTableParts(s: TailOf, ids: Set<string>): SectionEdit[] {
+  const nodes = tailNow(s)
+  if (!nodes) return []
+  const changes: SectionEdit['changes'] = []
+  entriesOf(nodes, 'tableParts').forEach((n, i) => {
+    if (ids.has(getAttr(n, 'id', true) ?? '')) changes.push([i, serialize([n]), []])
+  })
+  const holder = nodes.find((n): n is RNode => isNode(n) && local(n.q) === 'tableParts')
+  const prefix = prefixOf(/<\/((?:[\w.-]+:)?worksheet)\s*>\s*$/.exec(s.tail)?.[1] ?? '')
+  return changes.length ? [{ path: s.path, name: 'tableParts', prefix, changes, ...(holder?.a ? { holder: holder.a } : {}) }] : []
+}
 
 // ---------------------------------------------------------------- the other parts
 
@@ -1180,19 +1202,55 @@ export interface NewHeader {
   text: string
 }
 
+/** what `followParts` did */
+export interface FollowedParts {
+  /** the parts rewritten (a part that went has no text after) */
+  parts: PartEdit[]
+  /** the header cells of the columns tables got (a table names each of its columns in its first row) */
+  headers: NewHeader[]
+  /** the columns and tables that are gone: what names them has to say so */
+  gone: ColumnRename[]
+  /** the relationships of the sheets that led to a table that is gone (their `<tablePart>` goes too) */
+  removed: { path: string; id: string }[]
+}
+
+/** takes `paths` out of the package, with what only they held up: every part that changed for it, as it was and is */
+async function dropParts(pkg: OpcPackage, paths: string[]): Promise<PartEdit[]> {
+  const plan = await pkg.planRemoval(paths)
+  const touched = [...plan.dropped, ...plan.dropped.map(relsPathFor), ...plan.referrers.map((r) => relsPathFor(r.part)), '[Content_Types].xml']
+  const had = await Promise.all([...new Set(touched)].filter((p) => pkg.has(p)).map(async (path) => ({ path, prev: await pkg.text(path) })))
+  await pkg.removeParts(paths)
+  const out: PartEdit[] = []
+  for (const { path, prev } of had) {
+    const next = pkg.has(path) ? await pkg.text(path) : ''
+    if (next !== prev) out.push({ path, prev, next })
+  }
+  return out
+}
+
+/** gives columns of the table of `part` their names: `names` by place, left to right */
+export async function renameTableColumns(pkg: OpcPackage, part: string, names: Map<number, string>): Promise<PartEdit[]> {
+  return editParts(pkg, [part], (xml) => {
+    const nodes = parseRaw(xml)
+    const cols = kidsOf(kidOf(rootEl(nodes), 'tableColumns'), 'tableColumn')
+    for (const [i, name] of names) if (cols[i]) setAttr(cols[i], 'name', encodeColumn(name))
+    return serialize(nodes)
+  })
+}
+
 /**
  * The parts of the workbook besides the sheets, after `t`: the defined names (`mainPath` given; a renamed or deleted
  * sheet's are done with the list of sheets), the cells charts draw and pivot caches read, the cells form controls and
  * shapes are linked to (those of `own`, the sheets whose controls follow cells that move; every one of them for a sheet
  * renamed or deleted), and, for rows / columns inserted or deleted, the tables, pictures, charts and pivot tables of
- * the sheet itself, which are on cells (`own`). Returns the parts rewritten, and the header cells of the columns tables
- * got (a table names each of its columns in its first row).
+ * the sheet itself, which are on cells (`own`). The formulas of the tables of every sheet of `book` follow as those of
+ * cells do, and a table with none of its cells left is taken out of the package.
  */
-export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string): Promise<{ parts: PartEdit[]; headers: NewHeader[] }> {
+export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own): Promise<FollowedParts> {
   const parts: PartEdit[] = []
-  const headers: NewHeader[] = []
+  const found: FollowedParts = { parts, headers: [], gone: [], removed: [] }
   // (a sort moves cells within a range: nothing outside the sheet refers to their places)
-  if (t.kind === 'sort') return { parts, headers }
+  if (t.kind === 'sort') return found
   const rw = rewriteFor(t)
   const formula = (f: string) => rw.formula(f, '')
   if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, formula))))
@@ -1201,11 +1259,27 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   const rels = await Promise.all(own.map(async (s) => ({ name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
   const of = (type: string) => rels.flatMap((s) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target))
   if (t.kind === 'shift') {
-    parts.push(...(await editParts(pkg, of('table'), (xml) => followTable(xml, t.shift, headers))))
     parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift))))
     // the pivot tables of the sheet (where they are)
     parts.push(...(await editParts(pkg, of('pivotTable'), (xml) => followPivotLocation(xml, t.shift))))
   }
+  const rename = t.kind === 'columns' ? columnRenamer(t.renames) : undefined
+  const dropped: string[] = []
+  for (const s of book) {
+    const shift = t.kind === 'shift' && own.some((o) => o.path === s.path) ? t.shift : undefined
+    for (const rel of (await pkg.rels(s.path).catch(() => undefined))?.values() ?? []) {
+      if (!rel.type.endsWith('/table') || rel.external) continue
+      const table = (xml: string) => {
+        const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found)
+        if (next !== null) return next
+        dropped.push(rel.target)
+        found.removed.push({ path: s.path, id: rel.id })
+        return xml
+      }
+      parts.push(...(await editParts(pkg, [rel.target], table)))
+    }
+  }
+  if (dropped.length) parts.push(...(await dropParts(pkg, dropped)))
   // the pivot caches that read the cells (what they read)
   parts.push(...(await editParts(pkg, pkg.paths().filter(isPivotCache), (xml) => cacheSources(xml, rw))))
   // the cells form controls and shapes are linked to
@@ -1216,7 +1290,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
       const at = (type: string) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target)
       parts.push(...(await editParts(pkg, [...at('ctrlProp'), ...at('drawing')], links(mine))))
     }
-  return { parts, headers }
+  return found
 }
 
 // ---------------------------------------------------------------- parts changed, as content
@@ -1270,53 +1344,104 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
   return out.join('')
 }
 
-/** A table after the shift: its range and filter moved; columns inserted in it or deleted from it are its own. */
-function followTable(xml: string, s: Shift, headers: NewHeader[]): string {
+/**
+ * A table after a change. Its formulas (of a calculated column, of the totals row) read as `formula` says. Rows or
+ * columns of its sheet (`s`): its range, filter and sort move; a header or totals row deleted is one it has no more;
+ * columns inserted in it or deleted from it are its own. Null: none of its cells is left.
+ */
+function followTable(xml: string, s: Shift | undefined, formula: (text: string, table: string) => string, found: FollowedParts): string | null {
   const nodes = parseRaw(xml)
   const table = rootEl(nodes)
   const ref = table && getAttr(table, 'ref')
-  const m = ref ? RANGE.exec(ref) : null
-  if (!table || !m || !m[3]) return xml
-  const next = shiftSqref(ref!, [s])
-  // all its cells deleted: left as it is (taking a table out of a workbook is more than its part)
-  if (next === null) return xml
-  const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
-  const c1 = parseRef(`${m[3].toUpperCase()}${m[4]}`)[1]
+  const at = ref ? areasOf(ref.replace(/\$/g, ''))?.[0] : undefined
+  if (!table || !at) return xml
+  const name = getAttr(table, 'displayName') ?? getAttr(table, 'name') ?? ''
+  const next = s ? shiftSqref(ref!, [s]) : ref!
+  if (next === null) {
+    found.gone.push({ table: name, from: null, to: null })
+    return null
+  }
+  let changed = false
   const list = kidOf(table, 'tableColumns')
   const cols = kidsOf(list, 'tableColumn')
-  if (s.axis === 'col' && list && cols.length === c1 - c0 + 1) {
+  const deleted = (i: number) => !!s && s.delta < 0 && i >= s.at && i < s.at - s.delta
+  const header = getAttr(table, 'headerRowCount') !== '0'
+  // (formulas of a column are written for its first row of data: with that row gone, for the first one left)
+  const first = at.r0 + (header ? 1 : 0)
+  const skip = s?.axis === 'row' && deleted(first) ? s.at - s.delta - first : 0
+  for (const col of cols) {
+    for (const f of kidsOf(col)) {
+      const kind = local(f.q)
+      if (kind !== 'calculatedColumnFormula' && kind !== 'totalsRowFormula') continue
+      const was = textContent(f)
+      const from = kind === 'calculatedColumnFormula' && skip ? translateFormula(was, skip, 0) : was
+      const now = formula(from, name)
+      if (now === was) continue
+      f.c = [escText(now)]
+      changed = true
+    }
+  }
+  if (!s) return changed ? serialize(nodes) : xml
+
+  const to = areasOf(next)![0]
+  if (s.axis === 'row') {
+    if (header && deleted(at.r0)) {
+      setAttr(table, 'headerRowCount', '0')
+      table.c = table.c.filter((c) => !(isNode(c) && local(c.q) === 'autoFilter'))
+    }
+    if (Number(getAttr(table, 'totalsRowCount') ?? 0) > 0 && deleted(at.r1)) table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+  } else if (list && cols.length === at.c1 - at.c0 + 1) {
     const P = prefixOf(table.q)
-    if (s.delta > 0 && s.at > c0 && s.at <= c1) {
+    if (s.delta > 0 && s.at > at.c0 && s.at <= at.c1) {
       // columns inserted inside: each is a column of the table, named in its header row
       const names = new Set(cols.map((c) => (getAttr(c, 'name') ?? '').toLowerCase()))
       let id = Math.max(0, ...cols.map((c) => Number(getAttr(c, 'id')) || 0))
       const added: RNode[] = []
-      const hasHeader = getAttr(table, 'headerRowCount') !== '0'
       for (let k = 0, n = cols.length + 1; k < s.delta; k++) {
         while (names.has(`column${n}`)) n++
-        const name = `Column${n}`
-        names.add(name.toLowerCase())
-        added.push(el(P + 'tableColumn', { id: String(++id), name }))
+        const column = `Column${n}`
+        names.add(column.toLowerCase())
+        added.push(el(P + 'tableColumn', { id: String(++id), name: column }))
         // (the sheet's own row, where the table moved to if rows moved before)
-        if (hasHeader) headers.push({ r: r0, c: s.at + k, text: name })
+        if (header) found.headers.push({ r: at.r0, c: s.at + k, text: column })
       }
-      list.c.splice(list.c.indexOf(cols[s.at - c0]), 0, ...added)
+      list.c.splice(list.c.indexOf(cols[s.at - at.c0]), 0, ...added)
     } else if (s.delta < 0) {
-      const gone = new Set<RChild>(cols.filter((_, i) => c0 + i >= s.at && c0 + i < s.at - s.delta))
+      const gone = new Set<RChild>(cols.filter((_, i) => deleted(at.c0 + i)))
+      for (const c of gone) found.gone.push({ table: name, from: decodeColumn(getAttr(c as RNode, 'name') ?? ''), to: null })
       if (gone.size) list.c = list.c.filter((c) => !gone.has(c))
     }
     if (getAttr(list, 'count') !== undefined) setAttr(list, 'count', String(kidsOf(list, 'tableColumn').length))
   }
-  setAttr(table, 'ref', next)
+  setAttr(table, 'ref', next.includes(':') ? next : `${next}:${next}`)
+
+  const drop = (parent: RNode, child: RNode) => void parent.c.splice(parent.c.indexOf(child), 1)
+  /** moves the `ref` of `n`; one with all its cells deleted goes from `parent` */
+  const move = (parent: RNode, n: RNode): boolean => {
+    const was = getAttr(n, 'ref')
+    const now = was === undefined ? was : shiftSqref(was, [s])
+    if (now === null) drop(parent, n)
+    else if (now !== was) setAttr(n, 'ref', now!)
+    return now !== null
+  }
+  const sorts = (parent: RNode) => {
+    for (const st of kidsOf(parent, 'sortState')) {
+      if (!move(parent, st)) continue
+      const had = kidsOf(st, 'sortCondition')
+      // (a sort by nothing is no sort)
+      if (had.filter((c) => move(st, c)).length === 0 && had.length) drop(parent, st)
+    }
+  }
+  sorts(table)
   const filter = kidOf(table, 'autoFilter')
-  const fref = filter && getAttr(filter, 'ref')
-  if (filter && fref) {
-    const f = shiftSqref(fref, [s])
-    if (f) setAttr(filter, 'ref', f)
-    for (const st of kidsOf(filter, 'sortState')) {
-      const sr = getAttr(st, 'ref')
-      const moved = sr ? shiftSqref(sr, [s]) : null
-      if (moved) setAttr(st, 'ref', moved)
+  if (filter && move(table, filter)) {
+    sorts(filter)
+    // a filtered column is named by its place in the table: it keeps the column, wherever that is now
+    for (const f of kidsOf(filter, 'filterColumn')) {
+      const col = at.c0 + Number(getAttr(f, 'colId') ?? 0)
+      const now = s.axis === 'col' ? shiftIndex(col, s) : col
+      if (now === null) drop(filter, f)
+      else setAttr(f, 'colId', String(now - to.c0))
     }
   }
   return serialize(nodes)

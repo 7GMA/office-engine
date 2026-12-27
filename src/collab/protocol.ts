@@ -28,8 +28,11 @@
  *   links, comments, the cells charts draw); a sort takes the links of its rows with them; a deleted sheet is taken
  *   out of charts, conditional formats, sparklines and links; a conditional format's threshold that names a cell
  *   follows it whatever its type
+ * - 5: a header cell of a table written renames the column, in the table and in all that names it, and holds text; rows
+ *   and columns inserted or deleted change the table's counts, filter, sort and formulas, and a table with no cells
+ *   left is gone
  */
-export const OPS_REV = 4
+export const OPS_REV = 5
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

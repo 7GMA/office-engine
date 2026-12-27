@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
-import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_MERGE } from '../../core/xlsx/types'
-import { cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
 import { closeFormula, formulaContext, isFormula, rangeText, type FormulaContext } from '../../core/xlsx/formula/assist'
@@ -2134,7 +2134,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     console.error('[office-engine]', e)
     const said = (e as Error).message
     // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`; why inserted rows stay)
-    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept }
+    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept }
     // (the file's own message is said as it is)
     setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
   }
@@ -2793,7 +2793,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (cut && !(await sheetOp({ op: 'clear', range, hidden: true }))) clip.cut = false
         // (pending from here: the clearing is the cut's own)
         else if (cut) {
-          const own = pending()!
+          // (clearing header cells of a table renames its columns: what was cut names them as they are called now)
+          const renames = lastEdit.current?.renamed
+          const own = renames ? carryCut(pending()!, { kind: 'columns', renames }, () => undefined) : pending()!
           Object.assign(clip.from, { pending: own, notes: notesAt(own) })
         }
       })
@@ -3277,7 +3279,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // all of them when the selection is in one row, else the selected ones. Its header stays on top, like frozen rows.
     const picked = { ...rect }
     const col = sel.ac
-    let table: { range: Range; header: boolean }
+    let table: { range: Range; header: boolean; headerRows?: number[] }
     try {
       table = await client.call('xlsx.region', place(), picked)
     } catch (e) {
@@ -3287,6 +3289,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     let r0 = picked.r0 === picked.r1 ? R.r0 : Math.max(picked.r0, R.r0)
     const r1 = picked.r0 === picked.r1 ? R.r1 : Math.min(picked.r1, R.r1)
     if (r0 === R.r0 && table.header) r0++
+    // (nor is a table's header sorted, where the rows were found without it)
+    while (table.headerRows?.includes(r0)) r0++
     r0 = Math.max(r0, s.frozen.rows)
     if (r1 <= r0) return
     void sheetOp({ op: 'sort', range: { r0, c0: R.c0, r1, c1: R.c1 }, col, desc })

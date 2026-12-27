@@ -1,3 +1,4 @@
+import type { ColumnRename } from './formula/transform'
 export interface SheetInfo {
   name: string
   index: number
@@ -308,7 +309,12 @@ export type Relocation =
   /** a sheet deleted */
   | { kind: 'drop'; sheet: string }
 
+/** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
+export type HeaderRename = ColumnRename & { sheet: string; area: Range }
+
 export interface XlsxEditResult {
+  /** header cells of tables were written: the columns renamed with them */
+  renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
   relocated?: Relocation
   sheet: number
@@ -463,6 +469,7 @@ export const ARRAY_PART = 'This would change part of an array formula, which is 
 export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
 export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
 export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const TABLE_HEADER = 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
 /** why rows / columns inserted in a room are not taken out again by an undo */

@@ -2,7 +2,7 @@
  * Worker side of XLSX collaboration: runs operations on the XlsxEditor without its undo
  * history, keeping one exact record per applied operation (for rebasing and shared undo).
  */
-import type { Change, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
+import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
 import type { BookOp, CellInput, ClipCell, Range, SheetProgress, XlsxEditResult } from '../core/xlsx/types'
 import { canonCols, rowKey } from '../core/xlsx/layout'
@@ -54,6 +54,8 @@ export interface Carried {
   cells?: CellInput[]
   /** what the operation a revert takes back had changed, as content (see `XOp` revert) */
   rec?: XRec
+  /** the columns of tables the operation renamed (see `XOp`) */
+  renamed?: HeaderRename[]
 }
 
 export class XlsxCollabWorker {
@@ -181,6 +183,7 @@ export class XlsxCollabWorker {
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
     const ch = this.ed.takeRecord()
+    if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()
     // only an op that grew the style table may shrink it back: styles derived later by others must stay
     const grew = Object.keys(after).some((k) => after[k] !== styles[k])
@@ -252,14 +255,14 @@ export class XlsxCollabWorker {
           await this.sheet(op.rec.sheet)
           const said = await ed.adopted(op.rec, op.which)
           if (!said) throw new SkipOp()
-          const res = { ...ed.restoreRecord(said.ch, op.which), undone: op.which === 'prev' }
+          const res = { ...(await ed.restoreRecord(said.ch, op.which)), undone: op.which === 'prev' }
           if (said.styles) res.styles = [...(res.styles ?? []), ...said.styles]
           return res
         }
         // (an operation from before that was sent: each copy's own record of it)
         const ch = this.own(op.target)
         if (!ch) throw new SkipOp()
-        return { ...ed.restoreRecord(ch, op.which), undone: op.which === 'prev' }
+        return { ...(await ed.restoreRecord(ch, op.which)), undone: op.which === 'prev' }
       }
     }
   }

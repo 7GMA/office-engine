@@ -5,7 +5,7 @@
  * what is an edit's own to say is only which cells it writes, merges or moves.
  */
 import type { PivotInfo, TableInfo } from './formula'
-import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, PIVOT_PART, PIVOT_WHOLE, TABLE_MERGE, type CellInput, type Range } from './types'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, PIVOT_PART, PIVOT_WHOLE, TABLE_HEADER, TABLE_MERGE, type CellInput, type Range } from './types'
 import { colAt, MAX_COL, T_EMPTY, type SheetData } from './workbook'
 
 /** what an edit does to the cells of a sheet, as far as a structure cares */
@@ -158,6 +158,8 @@ export function cutBy(d: SheetData, sheet: string, edit: CellEdit, tables: Table
   const mine = pivots.filter((p) => p.sheet === sheet)
   if (edit.kind === 'shift') {
     const { axis, at, n } = edit
+    // (a table's header row names its columns: it goes with all of the table or not at all)
+    if (axis === 'row' && n < 0 && tables.some((t) => t.sheet === sheet && t.headers && t.r0 >= at && t.r0 < at - n && t.r1 >= at - n)) return TABLE_HEADER
     const span = (rg: Range) => (axis === 'row' ? [rg.r0, rg.r1] : [rg.c0, rg.c1])
     // rows inserted inside a structure split it (before its first one they move it, after its last they miss it)
     const splits = (rg: Range) => at > span(rg)[0] && at <= span(rg)[1]
@@ -172,6 +174,8 @@ export function cutBy(d: SheetData, sheet: string, edit: CellEdit, tables: Table
   }
   if (edit.kind === 'merge' || edit.kind === 'sort') {
     const hit = (rg: Range) => meets(rg, edit.range)
+    // (nor is it sorted into the data)
+    if (edit.kind === 'sort' && edit.range.r1 > edit.range.r0 && tables.some((t) => t.sheet === sheet && t.headers && hit({ ...t, r1: t.r0 }))) return TABLE_HEADER
     // (its cells are not cells to move or to join, all of them together neither)
     for (const [, rg] of arraysOf(d)) if (hit(rg)) return edit.kind === 'merge' ? ARRAY_MERGE : ARRAY_SORT
     const R = edit.range
