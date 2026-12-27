@@ -36,6 +36,12 @@ export interface Adapter<Op> {
    * was sequenced before `prior` and is adjusted for the ops made after `prior` (where the last one wins, that is `prior`).
    */
   transform(op: Op, prior: Op, seen?: boolean): Op | null
+  /**
+   * `apply` writes on the op it is given what it did besides what was sent (the columns of tables it renamed), and
+   * `transform` reads it off `prior`: the pending ops are moved past remote ones as they were applied (`conflicts` says
+   * which of them that may matter to).
+   */
+  readonly amends?: boolean
   /** ops of another client as they were sent, now merged here: also those of which nothing was left to do */
   arrived?(sent: Op[]): void
   /** what is sent in place of a local op that is not sequenced yet when nothing of it is left to do; null: nothing */
@@ -643,11 +649,14 @@ export class CollabSession<Op = unknown> {
       true,
     )
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
+    const made = pending.map((it) => it.op)
     const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
     if (rebase) await this.revertAll(pending)
     for (const op of ops) await this.applyRemote(op)
     pending.forEach((it, i) => (it.op = next[i] ?? (it.op && (this.adapter.nothing?.(it.op) ?? null))))
     if (!rebase) return
+    // (once more, past what they turned out to do)
+    if (this.adapter.amends) this.over(made, ops, true).forEach((op, i) => (pending[i].op = op))
     for (const it of pending) {
       if (!it.op || (this.adapter.pessimistic?.(it.op) && !it.applied && it.done)) continue
       await this.replay(it, 'replay')

@@ -858,7 +858,10 @@ export interface DefinedName {
 }
 
 /** a table column's name as written in its part: `_x000a_` is a line break */
-const decodeColumn = (s: string) => s.replace(/_x([0-9A-Fa-f]{4})_/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+export const decodeColumn = (s: string) => s.replace(/_x([0-9A-Fa-f]{4})_/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
+
+/** `s` as the name of a table column is written in its part (see `decodeColumn`) */
+export const encodeColumn = (s: string) => s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_').replace(/[\u0000-\u001f\uFFFE\uFFFF]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).padStart(4, '0')}_`)
 
 /**
  * The cell metadata records that mark dynamic array formulas: those of type XLDAPR whose properties say `fDynamic`.
@@ -1001,6 +1004,7 @@ export class XlsxWorkbook {
             headers: t.a.headerRowCount === '0' ? 0 : 1,
             totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
             columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
+            part: r.target,
           })
         }
         return out

@@ -93,6 +93,8 @@ export interface TableInfo {
   totals: number
   /** the names of its columns, left to right */
   columns: string[]
+  /** the part that describes it */
+  part?: string
 }
 
 /** a row or a column of the values of a pivot table: the members it is of (one per field, outermost first; none for the grand total) */

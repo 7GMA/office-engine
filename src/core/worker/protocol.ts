@@ -196,7 +196,7 @@ export interface Methods {
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
   'xlsx.vet'(sheet: number, ops: SheetOp[]): void
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
-  'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean }
+  'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   'xlsx.copy'(sheet: number, range: Range): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult

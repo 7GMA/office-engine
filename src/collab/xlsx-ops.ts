@@ -1,8 +1,8 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
-import { renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
+import { columnRenamer, renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp } from '../core/xlsx/types'
 import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
-import type { EnterOptions, FmtPatchX, XRec } from '../core/xlsx/editor'
+import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
 
@@ -15,7 +15,13 @@ export type PBookOp =
   | { op: 'move'; path: string; to: number }
   | { op: 'duplicate'; path: string }
 
-export type XOp =
+/**
+ * `renamed`: the operation wrote header cells of tables where it was made, which name these columns (`from` as `to`:
+ * the name stayed). Formulas typed meanwhile elsewhere still say the old names (see `transformX`).
+ */
+export type XOp = Operation & { renamed?: HeaderRename[] }
+
+type Operation =
   /**
    * Each cell says what it was read as where it was typed (`CellInput.read`), and every replica applies that. `locale`
    * and `year` are what it was typed with: they decide nothing for a cell that carries its reading; a cell without one
@@ -173,12 +179,12 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
  * The formulas an operation carries (typed ones, pasted ones), each rewritten by `fn`: what was typed while rows
  * moved or a sheet was renamed elsewhere reads the cells meant, where they are and as they are called now.
  */
-function mapFormulas(op: XOp, fn: (f: string) => string): XOp {
+function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string): XOp {
   if (op.t === 'set') {
     let changed = false
     const cells = op.cells.map((c) => {
       if (!isFormula(c)) return c
-      const f = fn(c.input.slice(1))
+      const f = fn(c.input.slice(1), c.r, c.c)
       if ('=' + f === c.input) return c
       changed = true
       return { ...c, input: '=' + f }
@@ -187,10 +193,11 @@ function mapFormulas(op: XOp, fn: (f: string) => string): XOp {
   }
   if (op.t === 'sheet' && op.op.op === 'paste') {
     let changed = false
-    const cells = op.op.cells.map((row) =>
-      row.map((cell): ClipCell => {
+    const { r0, c0 } = op.op.range
+    const cells = op.op.cells.map((row, i) =>
+      row.map((cell, j): ClipCell => {
         if (!cell || cell[3] === undefined) return cell
-        const f = fn(cell[3])
+        const f = fn(cell[3], r0 + i, c0 + j)
         if (f === cell[3]) return cell
         changed = true
         return [cell[0], cell[1], cell[2], f]
@@ -295,8 +302,31 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
   return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), kept: true } }
 }
 
+/** the columns `op` renamed; none where a peer sent something else in their place */
+function renamesOf(op: XOp): HeaderRename[] {
+  const text = (v: unknown) => v === null || typeof v === 'string'
+  const known = (x: HeaderRename) => !!x && typeof x.table === 'string' && text(x.from) && text(x.to) && typeof x.sheet === 'string' && !!x.area && [x.area.r0, x.area.c0, x.area.r1, x.area.c1].every(Number.isInteger)
+  return Array.isArray(op.renamed) && op.renamed.every(known) ? op.renamed : []
+}
+
+/**
+ * `op` after `prior` renamed columns of tables: the formulas it types name them as they are called now (the same as
+ * for a sheet renamed meanwhile), and a column it renames again is renamed from that name. `seen`: `op` came first, and
+ * a column renamed again after it has the later name: its own rename of that column is no more.
+ */
+function overColumns(op: XOp, renamed: HeaderRename[], seen?: boolean): XOp {
+  const rename = columnRenamer(renamed)
+  const on = 'sheet' in op ? op.sheet : undefined
+  const next = mapFormulas(op, (f, r, c) => rename(f, renamed.find((x) => x.sheet === on && r! >= x.area.r0 && r! <= x.area.r1 && c! >= x.area.c0 && c! <= x.area.c1)?.table))
+  const own = renamesOf(next)
+  if (!own.length) return next
+  const became = new Map(renamed.map((x) => [`${x.table}\n${x.from}`, x.to]))
+  if (seen) return { ...next, renamed: own.filter((x) => !became.has(`${x.table}\n${x.from}`)) }
+  return { ...next, renamed: own.map((x) => ({ ...x, from: became.get(`${x.table}\n${x.from}`) ?? x.from })) }
+}
+
 /** `op` adjusted to apply after `prior` (deterministic) */
-export function transformX(op: XOp, prior: XOp): XOp | null {
+export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   if (op.t === 'comment') return transformComment(op, prior)
   if (op.t === 'sheet' && op.after !== undefined) {
     if (prior.t !== 'sheet' || prior.id !== op.after) return op
@@ -307,6 +337,7 @@ export function transformX(op: XOp, prior: XOp): XOp | null {
   // rows, columns or sheets moved under what the operation to take back changed: it is out of reach (every copy
   // forgets its records then, and what this one says of it names cells that are elsewhere now)
   if (op.t === 'revert' && isStructural(prior)) return null
+  if (prior.renamed) op = overColumns(op, renamesOf(prior), seen)
   // The rows a filter hid where it was made are not those of both filters, nor of the rows sorted: every replica works them
   // out from the cells.
   if (prior.t === 'sheet' && refilters(prior.op) && op.t === 'sheet' && op.sheet === prior.sheet && op.op.op === 'filterBy' && op.op.hidden) {
@@ -336,7 +367,9 @@ export function transformX(op: XOp, prior: XOp): XOp | null {
     const name = prior.name
     return name === undefined ? op : mapFormulas(op, (f) => shiftFormula(f, { sheet: name, formulaSheet: '\u0000', axis, at: p.at, delta: n }))
   }
-  // on the sheet itself: the references without a sheet too
+  // on the sheet itself: the tables whose columns it renames are where the rows / columns left them
+  if (op.renamed) op = { ...op, renamed: renamesOf(op).map((x) => ({ ...x, area: shiftRange(x.area, axis, p.at, n) ?? x.area })) }
+  // the references without a sheet too
   op = mapFormulas(op, (f) => shiftFormula(f, prior.name === undefined ? { axis, at: p.at, delta: n } : { sheet: prior.name, formulaSheet: prior.name, axis, at: p.at, delta: n }))
   switch (op.t) {
     case 'set': {
@@ -562,6 +595,13 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if ((pending.some(cut) && remote.some(meetsCut)) || (remote.some(cut) && pending.some(meetsCut))) return true
   // a sort moves the threads of comments with their rows: a comment set on one of them is placed where the sort found it
   if (pending.some((p) => remote.some((r) => commentMoved(r, p)))) return true
+  // A header cell written is a column renamed: all that names it follows (formulas typed on the other side, on any
+  // cell), and which of two columns typed alike keeps the name is the order they are applied in.
+  const headers = (o: XOp) => o.renamed !== undefined
+  const names = (o: XOp) => headers(o) || formulas(o) || (o.t === 'sheet' && o.op.op === 'validate')
+  // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
+  const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'
+  if ((pending.some(headers) && remote.some(writes)) || (remote.some(headers) && pending.some(names))) return true
   const fp = remote.flatMap(footprints)
   return pending.some((p) => footprints(p).some((a) => fp.some((b) => b.sheet === a.sheet && overlap(a.range, b.range))))
 }

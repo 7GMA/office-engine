@@ -1,6 +1,6 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
-import { dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, translateFormula, type MoveOp } from './formula'
-import type { ClipCell, Range, Relocation, XlsxEditResult } from './types'
+import { columnRenamer, dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, translateFormula, type MoveOp } from './formula'
+import type { ClipCell, HeaderRename, Range, Relocation, XlsxEditResult } from './types'
 
 /** the block of cells a cut is to move when it is pasted: its sheet (part path), top left cell and size */
 export interface CutSource {
@@ -102,13 +102,20 @@ export function pasteCut(cut: PendingCut, to: { r0: number; c0: number }, here: 
 }
 
 /** a change of the sheets' cells or names, as a pending cut is told of it */
-export type CutChange = Relocation | { kind: 'rename'; sheet: string; was: string; name: string }
+export type CutChange = Relocation | { kind: 'rename'; sheet: string; was: string; name: string } | { kind: 'columns'; renames: HeaderRename[] }
 
 /** the pending cut after a change elsewhere, or after one that ends the move. `nameOf`: a sheet's name before it. */
 export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: string) => string | undefined): PendingCut {
   if (change.kind === 'rename') {
     const cells = mapClip(cut.cells, (f) => renameSheetInFormula(f, change.was, change.name))
     return { ...cut, cells, name: change.sheet === cut.sheet ? change.name : cut.name }
+  }
+  if (change.kind === 'columns') {
+    // (a reference without a table's name is of the table its cell was cut from)
+    const rename = columnRenamer(change.renames)
+    const here = (r: number, c: number) => change.renames.find((x) => x.sheet === cut.sheet && r >= x.area.r0 && r <= x.area.r1 && c >= x.area.c0 && c <= x.area.c1)?.table
+    const cells = cut.cells.map((row, i) => row.map((x, j) => (x?.[3] === undefined ? x : (x.map((v, k) => (k === 3 ? rename(x[3]!, here(cut.block.r0 + i, cut.block.c0 + j)) : v)) as ClipCell))))
+    return { ...cut, cells }
   }
   const next = { ...cut, at: cut.at && cutAfter(cut.at, change) }
   const name = (path: string) => (path === cut.sheet ? cut.name : nameOf(path))
@@ -141,6 +148,10 @@ export function cutEdited(cut: PendingCut, res: XlsxEditResult, sheets: { path: 
   else if (res.relocated) {
     const { before = [], ...was } = next
     next = { ...carryCut(was, res.relocated, nameOf), before: res.remote || res.undone ? undefined : [...before, was].slice(-keptOf(cut.block)) }
+  }
+  if (res.renamed?.length) {
+    const columns: CutChange = { kind: 'columns', renames: res.renamed }
+    next = { ...carryCut(next, columns, nameOf), before: next.before?.map((x) => carryCut(x, columns, nameOf)) }
   }
   for (const s of res.sheets ?? []) {
     const was = nameOf(s.path)

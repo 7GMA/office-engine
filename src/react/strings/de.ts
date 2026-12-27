@@ -448,6 +448,7 @@ export const de: Strings = {
     arraySort: 'Dieser Bereich enthält eine Matrixformel, deren Zellen nicht einzeln verschoben werden können: Er kann nicht sortiert werden.',
     arrayMerge: 'Diese Zellen enthalten eine Matrixformel: Sie können nicht verbunden werden.',
     tableMerge: 'Diese Zellen gehören zu einer Tabelle: Zellen einer Tabelle können nicht verbunden werden.',
+    tableHeader: 'Die Kopfzeile einer Tabelle bleibt bei ihrer Tabelle: Löschen Sie die ganze Tabelle, oder nehmen Sie die Kopfzeile vom Löschen oder Sortieren aus.',
     pivotPart: 'Diese Zellen gehören zu einer PivotTable, die aus ihren Quelldaten erzeugt wird: Sie kann hier weder überschrieben, verbunden, sortiert, geteilt noch entfernt werden.',
     insertKept: 'Die eingefügten Zeilen oder Spalten enthalten inzwischen eingegebene Daten und bleiben deshalb. Löschen, falls sie nicht gebraucht werden.',
     pivotWhole: 'Die Auswahl enthält eine PivotTable, die hier weder geändert noch entfernt werden kann.',

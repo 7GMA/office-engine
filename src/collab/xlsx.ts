@@ -254,8 +254,11 @@ export class XlsxCollab implements Adapter<XOp> {
 
   // ---------------------------------------------------------------- adapter
 
-  transform(op: XOp, prior: XOp): XOp | null {
-    return transformX(op, prior)
+  /** applying an op writes on it the columns it renamed: what later ops are moved past (see `Adapter.amends`) */
+  readonly amends = true
+
+  transform(op: XOp, prior: XOp, seen?: boolean): XOp | null {
+    return transformX(op, prior, seen)
   }
 
   conflicts(pending: XOp[], remote: XOp[]): boolean {
@@ -318,7 +321,11 @@ export class XlsxCollab implements Adapter<XOp> {
       const no = sheet < 0 ? null : await this.client.direct('xlsx.refused', sheet, op.cells, readOptions(op))
       if (no) throw new Error(no.title ? `${no.title}: ${no.message}` : no.message)
     }
+    // (the columns it renames are what this application renames, not what another made of it)
+    delete op.renamed
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind)
+    // one that wrote header cells of tables, with the columns it renamed
+    if (carried?.renamed) op.renamed = carried.renamed
     if (kind === 'local' && rec === null && !isStructural(op)) this.idle.add(op)
     // a paint format goes to the room as the format itself (a style index is this workbook's table, which a collaborator's differs from)
     if (kind === 'local' && op.t === 'fmt' && carried?.style && !op.patch.style) op.patch = { ...op.patch, style: carried.style }
