@@ -12,7 +12,10 @@ import { at, book, openBook, rows, type Opened } from './xlsx-builder'
 const NNBSP = '\u202f'
 const NBSP = '\u00a0'
 
-/** what each input typed without a locale gave before locales were read: type, value, text shown (from `main`) */
+/**
+ * what each input typed without a locale gave before locales were read: type, value, text shown (from `main`). Dates,
+ * times, fractions, "(5)" and "50 %", which were text, are read since (#199): `xlsx-typed-dates.test.ts`.
+ */
 const BEFORE: [string, string, string, string][] = [
   ['1', 'number', '1', '1'],
   ['-1', 'number', '-1', '-1'],
@@ -44,7 +47,6 @@ const BEFORE: [string, string, string, string][] = [
   ['-5%', 'number', '-0.05', '-5%'],
   ['.5%', 'number', '0.005', '0.5%'],
   ['5.%', 'number', '0.05', '5%'],
-  ['50 %', 'string', '50 %', '50 %'],
   ['1,000%', 'string', '1,000%', '1,000%'],
   ['1e2%', 'string', '1e2%', '1e2%'],
   ['%', 'string', '%', '%'],
@@ -81,10 +83,6 @@ const BEFORE: [string, string, string, string][] = [
   ['1_000', 'string', '1_000', '1_000'],
   [' 12 ', 'number', '12', '12'],
   [`12${NBSP}`, 'number', '12', '12'],
-  ['1/2', 'string', '1/2', '1/2'],
-  ['1 1/2', 'string', '1 1/2', '1 1/2'],
-  ['(5)', 'string', '(5)', '(5)'],
-  ['12:30', 'string', '12:30', '12:30'],
   ['2024-01-15', 'number', '45306', '2024-01-15'],
   ['15/01/2024', 'number', '45306', '15/01/2024'],
   ['#N/A', 'error', '#N/A', '#N/A'],
@@ -133,7 +131,8 @@ describe('cells: without a locale, as before', () => {
         const d = (await o.engine.call('xlsx.cell', [0, r, 0])) as { type: string; value: string }
         got.push([BEFORE[i][0], d?.type, d?.value, await o.shown(0, r, 0)])
       }
-      expect(got).toEqual(BEFORE)
+      // (in a locale the date typed shows in its short date, #200)
+      expect(got).toEqual(locale === 'en-US' ? BEFORE.map((x) => (x[0] === '15/01/2024' ? [...x.slice(0, 3), '1/15/2024'] : x)) : BEFORE)
     })
   }
 })

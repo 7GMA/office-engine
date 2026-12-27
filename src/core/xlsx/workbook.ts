@@ -272,11 +272,32 @@ export interface ListRead {
   capped: boolean
 }
 
+/** what one caller keeps over the cells it asks `listHit` about */
+export interface ListCache {
+  typed: Map<string, Map<string, ListItem> | null>
+  lines: Map<string, LineTexts>
+  ranges: Map<string, ListRead>
+}
+
+export const listCache = (): ListCache => ({ typed: new Map(), lines: new Map(), ranges: new Map() })
+
+interface LineTexts {
+  /** the places (rows of a column, columns of a row) read so far */
+  from: number
+  to: number
+  /** the places that show a text, and the text cells that hold it, by it in lower case */
+  shown: Map<string, number[]>
+  held: Map<string, number[]>
+  items: Map<number, ListItem>
+}
+
 export interface ListItem {
   text: string
   input: string
   num?: number
   date?: boolean
+  /** a cell that holds it as text */
+  str?: boolean
 }
 
 /** links of a sheet past which the rest are not read (Excel keeps 65,530 at most) */
@@ -1506,7 +1527,10 @@ export class XlsxWorkbook {
       const v = row[k + 2]
       const value = t === T_SST ? this.sst[v as number] ?? '' : t === T_BOOL ? (v ? 'TRUE' : 'FALSE') : String(v)
       const type = ['number', 'string', 'string', 'boolean', 'error', 'date', 'empty'][t]
-      out = { value, formula: formula ? '=' + formula : undefined, type }
+      const xf = this.styles.xfs[row[k + 3] as number]
+      // (not in a cell formatted as Text, which keeps an apostrophe typed as part of the text)
+      const quoted = type === 'string' && !formula && xf?.quote && xf.numFmt !== '@'
+      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}) }
       break
     }
     if (!d) return out
@@ -1531,7 +1555,16 @@ export class XlsxWorkbook {
     const v = d && validationAt(d.validations, r, c)
     if (!v || v.a.type !== 'list' || !v.f1) return undefined
     const typed = literalList(v.f1)
-    if (typed) return { items: typed.slice(0, max).map((text) => ({ text, input: text })), typed: true, capped: typed.length > max }
+    if (typed) {
+      // (one list for every cell of the rule, so that what is looked up in it is prepared once: see `cache`)
+      const id = `typed ${max} ${v.f1}`
+      let list = cache?.get(id)
+      if (!list) {
+        list = { items: typed.slice(0, max).map((text) => ({ text, input: text })), typed: true, capped: typed.length > max }
+        cache?.set(id, list)
+      }
+      return list
+    }
     const at = this.calc.cellsOf(sheet, formulaFor(v, v.f1, r, c), r, c)
     if (!at) return { items: [], typed: false, capped: false }
     const key = `${by} ${max} ${at.sheet} ${at.r0} ${at.c0} ${at.r1} ${at.c1}`
@@ -1542,6 +1575,125 @@ export class XlsxWorkbook {
     return read
   }
 
+  /** the value of a list that the cell at `row[k]` holds (undefined: none) */
+  private listValue(row: unknown[], k: number): ListItem | undefined {
+    const t = row[k + 1] as number
+    const val = row[k + 2]
+    const fmt = (this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0])?.numFmt
+    let item: ListItem
+    if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
+    else if (t === T_SST || t === T_STR) {
+      const str = t === T_SST ? (this.sst[val as number] ?? '') : (val as string)
+      // a list of helper cells is often hidden with `;;;`: a format changes what the list offers only where it
+      // places the text (`@`), so hiding or replacing it empties no list and makes no value of an empty text
+      item = { text: fmt?.includes('@') ? formatText(str, fmt) : str, input: str, str: true }
+    } else if (t === T_BOOL) item = { text: val ? 'TRUE' : 'FALSE', input: val ? 'TRUE' : 'FALSE' }
+    else if (t === T_DATE) {
+      const serial = isoToSerial(val as string, this.date1904)
+      const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
+      item = serial === null ? { text, input: text, str: true } : { text, input: String(serial), num: serial, date: true }
+    } else return undefined
+    return item
+  }
+
+  /**
+   * The value of the list cell (r, c) takes whose text is `text`: the first that shows it, else the first text cell
+   * that holds it; values typed in the rule (`typed`) are compared with their case, those of cells without it.
+   * `cache`: kept by one caller over many cells. The text of a source cell is worked out once in it however many lists
+   * hold the cell (a list with relative references is another range in every cell). Past `max` values: none.
+   */
+  async listHit(sheet: number, r: number, c: number, text: string, max: number, cache: ListCache): Promise<{ item: ListItem; typed: boolean } | undefined> {
+    const d = this.sheetsData.get(sheet)
+    const v = d && validationAt(d.validations, r, c)
+    if (!v || v.a.type !== 'list' || !v.f1) return undefined
+    let typed = cache.typed.get(v.f1)
+    if (typed === undefined) {
+      const items = literalList(v.f1)
+      // (the first of two alike is the one kept: set from the last)
+      cache.typed.set(v.f1, (typed = items && items.length <= max ? new Map(items.map((t) => [t, { text: t, input: t }] as const).reverse()) : null))
+    }
+    if (typed) {
+      const item = typed.get(text)
+      return item && { item, typed: true }
+    }
+    if (literalList(v.f1)) return undefined
+    const at = this.calc.cellsOf(sheet, formulaFor(v, v.f1, r, c), r, c)
+    if (!at) return undefined
+    await this.loadSheet(at.sheet, () => {})
+    const src = this.sheetsData.get(at.sheet)
+    if (!src) return undefined
+    const r1 = Math.min(at.r1, Math.max(src.maxRow, src.rows.length - 1))
+    // (a range that may hold more values than are compared: asked whether it does)
+    if ((r1 - at.r0 + 1) * (at.c1 - at.c0 + 1) > max && (await this.listItems(sheet, r, c, max, 'value', cache.ranges))?.capped) return undefined
+    const c1 = Math.min(at.c1, src.maxCol)
+    // the range as lines along its longer side, each indexed by text: a cell then asks as few lines as it can, whether
+    // the list runs down a column or along a row
+    const across = c1 - at.c0 > r1 - at.r0
+    const [first, last, from, to] = across ? [at.r0, r1, at.c0, c1] : [at.c0, c1, at.r0, r1]
+    const lines: LineTexts[] = []
+    for (let line = first; line <= last; line++) lines.push(await this.lineTexts(src, at.sheet, across, line, from, to, cache))
+    const key = text.toLowerCase()
+    for (const which of ['shown', 'held'] as const) {
+      // (the first of the range row by row)
+      let best: { at: number; line: LineTexts } | undefined
+      for (const line of lines) {
+        const places = line[which].get(key)
+        if (!places) continue
+        let lo = 0
+        let hi = places.length
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1
+          if (places[mid] < from) lo = mid + 1
+          else hi = mid
+        }
+        if (lo < places.length && places[lo] <= to && (!best || places[lo] < best.at)) best = { at: places[lo], line }
+        if (best && across) break
+      }
+      if (best) return { item: best.line.items.get(best.at)!, typed: false }
+    }
+    return undefined
+  }
+
+  /**
+   * The values of a column of a sheet (`across`: of a row) by their text, places `from..to` at least, read once each
+   * (see `listHit`)
+   */
+  private async lineTexts(src: SheetData, sheet: number, across: boolean, line: number, from: number, to: number, cache: ListCache): Promise<LineTexts> {
+    const id = `${sheet}:${across ? 'r' : 'c'}${line}`
+    let x = cache.lines.get(id)
+    // (ranges move on as the cells that take them do: one that starts further back is rare, and read anew)
+    if (!x || from < x.from) cache.lines.set(id, (x = { from, to: from - 1, shown: new Map(), held: new Map(), items: new Map() }))
+    if (to <= x.to) return x
+    const next = x.to + 1
+    x.to = to
+    const add = (map: Map<string, number[]>, key: string, place: number) => {
+      const places = map.get(key)
+      if (places) places.push(place)
+      else map.set(key, [place])
+    }
+    const take = (row: unknown[], k: number, place: number) => {
+      const item = this.listValue(row, k)
+      if (!item || item.text === '') return
+      x!.items.set(place, item)
+      add(x!.shown, item.text.toLowerCase(), place)
+      if (item.str) add(x!.held, item.input.toLowerCase(), place)
+    }
+    if (across) {
+      await this.ensure(src, line, line)
+      const row = src.rows[line]
+      if (row) for (let k = colAt(row, next); k < row.length && (row[k] as number) <= to; k += 4) take(row, k, row[k] as number)
+    } else {
+      await this.ensure(src, next, to)
+      for (let rr = next; rr <= to; rr++) {
+        const row = src.rows[rr]
+        if (!row) continue
+        const k = colAt(row, line)
+        if (row[k] === line) take(row, k, rr)
+      }
+    }
+    return x
+  }
+
   private async readList(at: { sheet: number; r0: number; c0: number; r1: number; c1: number }, max: number, by: 'text' | 'value'): Promise<ListRead> {
     const items: ListItem[] = []
     await this.loadSheet(at.sheet, () => {})
@@ -1549,28 +1701,13 @@ export class XlsxWorkbook {
     if (!src) return { items, typed: false, capped: false }
     const r1 = Math.min(at.r1, Math.max(src.maxRow, src.rows.length - 1))
     await this.ensure(src, at.r0, r1)
-    const xfs = this.styles.xfs
     const seen = new Set<string>()
     for (let rr = at.r0; rr <= r1; rr++) {
       const row = src.rows[rr]
       if (!row) continue
       for (let k = colAt(row, at.c0); k < row.length && (row[k] as number) <= at.c1; k += 4) {
-        const t = row[k + 1] as number
-        const val = row[k + 2]
-        const fmt = (xfs[row[k + 3] as number] ?? xfs[0])?.numFmt
-        let item: ListItem
-        if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
-        else if (t === T_SST || t === T_STR) {
-          const str = t === T_SST ? (this.sst[val as number] ?? '') : (val as string)
-          // a list of helper cells is often hidden with `;;;`: a format changes what the list offers only where it
-          // places the text (`@`), so hiding or replacing it empties no list and makes no value of an empty text
-          item = { text: fmt?.includes('@') ? formatText(str, fmt) : str, input: str }
-        } else if (t === T_BOOL) item = { text: val ? 'TRUE' : 'FALSE', input: val ? 'TRUE' : 'FALSE' }
-        else if (t === T_DATE) {
-          const serial = isoToSerial(val as string, this.date1904)
-          const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
-          item = serial === null ? { text, input: text } : { text, input: String(serial), num: serial, date: true }
-        } else continue
+        const item = this.listValue(row, k)
+        if (!item) continue
         const id = by === 'text' ? item.text : item.input
         if (item.text === '' || seen.has(id)) continue
         if (items.length >= max) return { items, typed: false, capped: true }

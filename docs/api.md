@@ -457,9 +457,11 @@ Document content stays in its original language. Default new sheet names, the au
 - What is saved is the number (`<v>1.5</v>`), the same in every locale; changing `locale` changes no value of a workbook. A number edited again shows the locale's decimal separator (`1,5` in the formula bar and the cell), which reads back as the same number.
 - Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale.
 - With `locale`, the Page setup and Header & footer fields are text fields read by the same rules; without it they stay the browser's number fields.
-- Collaboration: the tag goes with each cell edit (`locale` of the shared `set` operation), so every participant, and a server replaying the log with `compact`, reads `1,5` the same. Participants should run a version that knows it: an older one reads such an edit with a decimal point.
+- Collaboration: a number is read where it is typed and the shared `set` operation carries it, so every participant, and a server replaying the log with `compact`, holds the same whatever their number data.
 
 For standalone views or controls, wrap them in `<StringsProvider locale="de-DE">` or supply a table with that locale. The worker also accepts the tag directly in `client.call('xlsx.set', sheet, cells, { locale: 'de-DE' })`; `mount(el, { src, locale: 'de-DE' })`; `<office-viewer locale="de-DE">`.
+
+`locale` also says how a typed date is read: the order of day and month, the separator and the month names ([Features](features.md#what-is-typed-into-a-cell)). `client.call('xlsx.set', sheet, cells, { locale, year })`: `year` is the one a date typed without a year takes (left out: this year); `year: 0` says the inputs are not typing (the fields of a file), and only the forms read before (`yyyy-mm-dd`, `d/m/yyyy`, numbers) are converted. A shared cell edit carries what each input was read as where it was typed (`CellInput.read`), so every participant holds the same.
 
 ### Fonts
 

@@ -88,9 +88,10 @@ function monthOf(name: string): number {
   return i + 1
 }
 
-const year2 = (y: string) => (y.length === 2 ? Number(y) + (Number(y) < 30 ? 2000 : 1900) : Number(y))
+/** a year typed with two digits, as Windows has Excel read it: 00 to 29 of this century, 30 to 99 of the last */
+export const year2 = (y: string) => (y.length === 2 ? Number(y) + (Number(y) < 30 ? 2000 : 1900) : Number(y))
 
-function parseTime(s: string): number | null {
+export function parseTime(s: string): number | null {
   const m = TIME_RE.exec(s.trim())
   if (!m) return null
   let h = Number(m[1])

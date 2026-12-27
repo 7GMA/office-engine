@@ -13,10 +13,11 @@ import {
 import { comparable, findAll } from '../find'
 import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
-import { readTyped, type TypedNumber } from '../number-input'
+import { numberSyntax, readTyped, type TypedNumber } from '../number-input'
+import { readDateTime } from './typed-date'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { BookOp, BorderKind, CellInput, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult } from './types'
+import type { BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult } from './types'
 import { LIST_REFUSED, listFormula, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
@@ -29,7 +30,7 @@ import { dataTableXml, isXml, xtraOf } from './cellxtra'
 import { followNodes, followParts, followSheetTail, renameInCharts, sheetTail, type ForeignShift, type PartEdit } from './follow'
 import {
   colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
-  T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead,
+  T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
@@ -228,44 +229,50 @@ function setEntry(d: SheetData, r: number, c: number, e: Entry | null) {
   if (c > d.maxCol) d.maxCol = c
 }
 
-/**
- * A date typed as 2024-01-15 or 15/01/2024 (day first; month first when only that reads as a date: 1/15/2024), with
- * an optional time: its serial number and the format that shows it as typed. Undefined for what is not a date of
- * the calendar (31/02/2024, 15/15/2024): it stays text, never another date.
- */
-function dateInput(t: string, date1904: boolean): { serial: number; fmt: string } | undefined {
-  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(t)
-  let y: number, mo: number, d: number
-  let fmt = 'yyyy-mm-dd'
-  if (m) [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])]
-  else {
-    m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: (\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(t)
-    if (!m) return undefined
-    ;[d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])]
-    fmt = 'dd/mm/yyyy'
-    if (mo > 12 && d <= 12) {
-      ;[d, mo] = [mo, d]
-      fmt = 'mm/dd/yyyy'
-    }
-  }
-  const [hh, mi, ss] = [Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0)]
-  if (y < (date1904 ? 1904 : 1900) || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate() || hh > 23 || mi > 59 || ss > 59) return undefined
-  const ms = Date.UTC(y, mo - 1, d, hh, mi, ss)
-  // a workbook counting its dates from 1904 holds them 1462 days lower
-  const serial = ms / 86400000 + 25569 - (date1904 ? 1462 : 0)
-  // (the dates before March 1900 are off by the day Excel adds to February 1900: left as text)
-  if (!date1904 && serial < 61) return undefined
-  if (m[4] !== undefined) fmt += m[6] !== undefined ? ' hh:mm:ss' : ' hh:mm'
-  return { serial, fmt }
-}
-
 /** what the cell typed into is formatted as, for reading what is typed */
 interface InputContext {
   /** its number format ('' or "General": none) */
   fmt: string
   date1904: boolean
-  /** the BCP 47 tag numbers are typed in (undefined: a decimal point) */
+  /** the BCP 47 tag numbers and dates are typed in (undefined: a decimal point, the day before the month) */
   locale?: string
+  /** the year of a date typed without one; 0: not typed now (see `SetOptions.year`) */
+  year: number
+}
+
+/** `SetOptions` of a shared edit: `given`, its inputs say what they were read as where they were typed */
+export type EnterOptions = SetOptions & { given?: boolean }
+
+/** a value of a list as its comparison has it: case told apart for values typed in the rule, not for those of cells */
+const fold = (l: ListRead, s: string) => (l.typed ? s : s.toLowerCase())
+
+/** what `refused` looks up in a list, prepared once for all the cells that take it */
+interface ListIndex {
+  /** the texts of every value, and of those that are no number */
+  all: Set<string>
+  plain: Set<string>
+  nums: Set<number>
+  upper: Set<string>
+}
+
+const listIndexes = new WeakMap<ListRead, ListIndex>()
+
+function listIndex(l: ListRead): ListIndex {
+  let x = listIndexes.get(l)
+  if (x) return x
+  x = { all: new Set(), plain: new Set(), nums: new Set(), upper: new Set() }
+  const num = (s: string) => (s.trim() !== '' && Number.isFinite(Number(s)) ? Number(s) : undefined)
+  for (const it of l.items) {
+    const n = it.num ?? num(it.input)
+    for (const s of [fold(l, it.text), fold(l, it.input)]) {
+      x.all.add(s)
+      if (it.num === undefined && (l.typed || num(it.input) === undefined)) x.plain.add(s)
+    }
+    if (n !== undefined) x.nums.add(n)
+    x.upper.add(it.input.toUpperCase())
+  }
+  listIndexes.set(l, x)
+  return x
 }
 
 const noQuotes = (fmt: string) => fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '')
@@ -332,14 +339,75 @@ function readsOrCalls(text: string): boolean {
   return has(ast)
 }
 
+/** what was taken for a formula before sums were: an "=", or a "+", "-" or "@" before what reads a cell or calls a function */
+function isFormulaTyped(input: string): boolean {
+  if (input.startsWith('=')) return true
+  const t = input.trim()
+  return t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@') && readsOrCalls(t[0] === '@' ? t.slice(1) : t)
+}
+
+/** whether `text` is a sum or a product of numbers as written ("+1+1", "-5+3"), which Excel enters as a formula */
+function sumsNumbers(text: string, decimal: string): boolean {
+  // (formulas have a decimal point in every locale: where a comma is typed, "1.000" means a thousand to its writer)
+  if (decimal !== '.' && text.includes('.')) return false
+  let ast: Ast
+  try {
+    ast = parseFormula(text)
+  } catch {
+    return false
+  }
+  let sums = false
+  const numbers = (n: Ast): boolean => {
+    if (n.type === 'num') return true
+    if (n.type === 'unary' || n.type === 'percent') return numbers(n.arg)
+    if (n.type !== 'binary' || !'+-*/^'.includes(n.op)) return false
+    sums ||= n.op === '+' || n.op === '-'
+    return numbers(n.left) && numbers(n.right)
+  }
+  return numbers(ast) && sums
+}
+
+/**
+ * A phone number, which Excel would take for a sum: "+", a first group of 1 to 3 digits, then digits in groups set
+ * apart by one hyphen or one space, a group maybe in parentheses, 8 to 15 digits in all.
+ */
+function isPhone(t: string): boolean {
+  if (!/^\+(?:\d{1,3}|\(\d{1,3}\))(?:[- ](?:\d+|\(\d+\)))*$/.test(t)) return false
+  const digits = t.replace(/\D/g, '').length
+  return digits >= 8 && digits <= 15
+}
+
+/** "(100)", "1 1/2" and "5 %": the forms of a number that are read in a cell and not in the fields (`readTyped`) */
+function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string } | undefined {
+  const fraction = /^(-?)(\d{1,15})\s+(\d{1,5})\/(\d{1,5})$/.exec(t)
+  if (fraction) {
+    const [num, den] = [Number(fraction[3]), Number(fraction[4])]
+    if (!den || den > 32767 || num > 32767) return undefined
+    const places = '?'.repeat(Math.min(fraction[4].length, 3))
+    const value = Number(fraction[2]) + num / den
+    return { value: fraction[1] ? -value : value, fmt: `# ${places}/${places}` }
+  }
+  const negative = /^\(([^\s()+-](?:[^()]*[^\s()])?)\)$/.exec(t)
+  const inner = negative ? negative[1] : t
+  const n = readTyped(inner, ctx.locale) ?? (/\d %$/.test(inner) ? readTyped(inner.slice(0, -2) + '%', ctx.locale) : null)
+  // (without parentheses only "5 %" is left to read here; inside them a sign would be a second one)
+  if (!n || (!negative && n.kind !== 'percent') || (negative && (/^[-+]/.test(n.canon) || /^[$€£¥₫₩₹₽₱฿]?\s*[-+]/.test(inner))) || n.canon.replace(/\D/g, '').length > 15) return undefined
+  const sign = negative ? -1 : 1
+  if (n.kind === 'percent') return { value: (sign * n.value) / 100, fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
+  if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
+  return { value: Math.abs(n.value) >= 1 && noQuotes(ctx.fmt).includes('%') ? -n.value / 100 : -n.value }
+}
+
 /**
  * The cell for what was typed. `want`: the number format to give a cell that has none, so that what was typed as a
- * date or a percentage shows as one (as Excel does).
+ * date or a percentage shows as one (as Excel does). `quote`: it was typed after an apostrophe (`quotePrefix`).
  */
-function parseInput(input: string, style: number, ctx: InputContext = { fmt: '', date1904: false }): { e: Entry | null; f?: string; want?: string } {
+function parseInput(input: string, style: number, ctx: InputContext): { e: Entry | null; f?: string; want?: string; quote?: boolean } {
   if (input === '') return { e: style ? [T_EMPTY, '', style] : null }
   // a cell formatted as Text holds what is typed as it is typed: a phone number keeps its zeros, a formula is its text
   if (ctx.fmt === '@') return { e: [T_STR, input, style] }
+  // an apostrophe marks what follows as text, and is no part of it
+  if (input.startsWith("'") && ctx.year !== 0) return { e: [T_STR, input.slice(1), style], quote: true }
   if (input.startsWith('=') && input.length > 1) {
     const f = typedFormula(input.slice(1))
     // not a formula yet ("=1+"): the text typed, which a file can hold (a formula that does not read cannot: Excel repairs the file)
@@ -351,7 +419,8 @@ function parseInput(input: string, style: number, ctx: InputContext = { fmt: '',
   // calls a function: "-5" is a number, "- item" and "+84 912 345 678" are text.
   if (t.length > 1 && (t[0] === '+' || t[0] === '-' || t[0] === '@')) {
     const f = t[0] === '@' ? t.slice(1) : t
-    if (readsOrCalls(f)) return { e: [T_STR, '=' + f, style], f }
+    // (+1-800-555-1234, +84-91-234-5678: a phone number, which Excel would take for a sum)
+    if (readsOrCalls(f) || (t[0] !== '@' && ctx.year !== 0 && !isPhone(t) && !readTyped(t, ctx.locale) && sumsNumbers(f, numberSyntax(ctx.locale).decimal))) return { e: [T_STR, '=' + f, style], f }
   }
   if (ERROR_INPUT.test(t)) return { e: [T_ERR, t.toUpperCase(), style] }
   // a number in the separators of the locale it is typed in (a number too large to be one, 1e999, stays the text
@@ -364,11 +433,63 @@ function parseInput(input: string, style: number, ctx: InputContext = { fmt: '',
   if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
   if (n) return { e: [T_NUM, n.value, style], want: general ? amountFormat(n) : undefined }
+  if (ctx.year !== 0) {
+    const other = cellNumber(t, ctx)
+    if (other) return { e: [T_NUM, other.value, style], want: general ? other.fmt : undefined }
+  }
   if (general || isDateFormat(ctx.fmt)) {
-    const date = dateInput(t, ctx.date1904)
+    const date = readDateTime(t, ctx)
     if (date) return { e: [T_NUM, date.serial, style], want: general ? date.fmt : undefined }
   }
   return { e: [T_STR, input, style] }
+}
+
+type Parsed = ReturnType<typeof parseInput>
+
+/** an input as a shared edit says it: the input and what it was read as */
+function reading(input: string, p: Parsed): { input: string; read: CellReading } {
+  if (p.f !== undefined) return { input: `=${p.f}`, read: ['f'] }
+  if (p.quote) return { input: String(p.e![1]), read: ["'"] }
+  switch (p.e?.[0]) {
+    case T_NUM:
+      return { input, read: ['n', p.e[1] as number, p.want ?? ''] }
+    case T_BOOL:
+      return { input, read: ['b', !!p.e[1]] }
+    case T_ERR:
+      return { input, read: ['e', String(p.e[1])] }
+    default:
+      return { input, read: ['s'] }
+  }
+}
+
+/**
+ * The cell for an input that says what it was read as: nothing of the text is read with this machine's data. What it
+ * says comes from another machine and is checked: a reading that is none leaves the input as text.
+ */
+function readInput(input: string, read: unknown, style: number, fmt: string): Parsed {
+  if (input === '') return { e: style ? [T_EMPTY, '', style] : null }
+  const text: Parsed = { e: [T_STR, input, style] }
+  // (formatted as Text meanwhile: it holds text)
+  if (fmt === '@' || !Array.isArray(read)) return text
+  const [kind, v, want] = read as [unknown, unknown, unknown]
+  switch (kind) {
+    case 'n':
+      if (typeof v !== 'number' || !Number.isFinite(v) || typeof want !== 'string' || want.length > 255) return text
+      // (a format given to the cell meanwhile stays)
+      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt)) ? want : undefined }
+    case 'b':
+      return typeof v === 'boolean' ? { e: [T_BOOL, v ? 1 : 0, style] } : text
+    case 'e':
+      return typeof v === 'string' && ERROR_INPUT.test(v) ? { e: [T_ERR, v.toUpperCase(), style] } : text
+    case "'":
+      return { ...text, quote: true }
+    case 'f': {
+      const f = input.startsWith('=') && input.length > 1 ? typedFormula(input.slice(1)) : undefined
+      return f === undefined ? text : { e: [T_STR, `=${f}`, style], f }
+    }
+    default:
+      return text
+  }
 }
 
 // ---------------------------------------------------------------- styles
@@ -498,6 +619,15 @@ class StyleEditor {
     put('borders', 'borderId', spec.border)
     if (spec.numFmt !== undefined) setAttr(x, 'numFmtId', String(this.numFmtId(spec.numFmt, true)))
     return this.intern('cellXfs', x)
+  }
+
+  /** the format `xfIndex` with or without the mark of text typed after an apostrophe */
+  quoted(xfIndex: number, on: boolean): number {
+    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xf = clone(xfs[xfIndex] ?? xfs[0] ?? el(this.P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
+    if (on) setAttr(xf, 'quotePrefix', '1')
+    else setAttr(xf, 'quotePrefix', undefined)
+    return this.intern('cellXfs', xf)
   }
 
   derive(xfIndex: number, patch: FmtPatch): number {
@@ -903,16 +1033,84 @@ export class XlsxEditor {
     const l = await this.wb.listItems(sheet, r, c, LIST_VALUES_MAX)
     if (!l) return { values: [], inputs: [] }
     const st = this.lockStyleAt(this.sheet(sheet), r, c)
-    const ctx = { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904 }
-    const input = (it: ListItem) => {
-      if (it.num === undefined) return it.input
-      const iso = it.date && it.num > 0 && it.num < 2958466 ? new Date((it.num - 25569 + (ctx.date1904 ? 1462 : 0)) * 86400000).toISOString().slice(0, 10) : ''
-      return [it.text, iso, it.input].find((t) => {
-        const { e, f } = parseInput(t, st, ctx)
-        return f === undefined && e?.[0] === T_NUM && e[1] === it.num
-      }) ?? it.input
-    }
+    const input = (it: ListItem) => this.pickInput(it, st)
     return { values: l.items.map((i) => i.text), inputs: l.items.map(input), ...(l.capped ? { capped: true } : {}) }
+  }
+
+  /** what picking `it` in a cell of format `st` enters (`SetOptions.year` 0: a value of the file, not typing) */
+  private pickInput(it: ListItem, st: number): string {
+    if (it.num === undefined) return it.input
+    const ctx = this.inputContext(st, { year: 0 })
+    const iso = it.date && it.num > 0 && it.num < 2958466 ? new Date((it.num - 25569 + (ctx.date1904 ? 1462 : 0)) * 86400000).toISOString().slice(0, 10) : ''
+    return [it.text, iso, it.input].find((t) => {
+      const { e, f } = parseInput(t, st, ctx)
+      return f === undefined && e?.[0] === T_NUM && e[1] === it.num
+    }) ?? it.input
+  }
+
+  /**
+   * The one way from typing to a list: `typedInput` and `refused` ask it, with the text as typed, before any reading of
+   * it, so that no form that is read can get past a list. What cell (r, c) holds where the list decides that
+   * (undefined: `input` is read as any typing is). It does where `input` (after an apostrophe: the text that follows)
+   * is the shown text of a value of the list, by the list's comparison: of a value that is text, the cell takes the text
+   * as typed, whatever it looks like ("0123", "50%" or "-10-20" of a list are no numbers and no sums); of a number or a
+   * date, a plain number, percentage or amount is still the number typed, and anything else is that value, entered as
+   * picking it enters it: the list says which day is meant, typing cannot. What is not typed (`year` 0: a value picked
+   * from the list) takes the first of these only: a text picked stays text.
+   */
+  private async listSays(sheet: number, d: SheetData, r: number, c: number, input: string, st: number, ctx: InputContext, cache: ListCache): Promise<Parsed | undefined> {
+    // (a formula is what it computes, as before there were sums to read; a Text cell keeps all that is typed)
+    if (ctx.fmt === '@' || input === '' || isFormulaTyped(input) || validationAt(d.validations, r, c)?.a.type !== 'list') return undefined
+    const quote = input[0] === "'" && ctx.year !== 0
+    let text = quote ? input.slice(1) : input
+    let hit = await this.wb.listHit(sheet, r, c, text.trim(), LIST_CHECK_MAX, cache)
+    // (a value of the list may itself begin with an apostrophe, a stored "'90s": where nothing shows what follows one,
+    // the input as typed is asked for, and it is that text as it stands)
+    const whole = quote && !hit
+    if (whole) hit = await this.wb.listHit(sheet, r, c, (text = input).trim(), LIST_CHECK_MAX, cache)
+    if (!hit) return undefined
+    const { item, typed } = hit
+    // (a value typed in the rule is what picking it enters)
+    const kind = typed ? parseInput(item.input, 0, { fmt: '', date1904: ctx.date1904, year: 0 }) : undefined
+    if (kind ? kind.e?.[0] === T_STR && kind.f === undefined : item.str) return { e: [T_STR, text, st], ...(quote && !whole ? { quote } : {}) }
+    // (after an apostrophe it is text, never the number or date a value of the list is)
+    if (quote || ctx.year === 0 || (kind ? kind.e?.[0] !== T_NUM : item.num === undefined) || readTyped(text.trim(), ctx.locale)) return undefined
+    return parseInput(this.pickInput(item, st), st, this.inputContext(st, { year: 0 }))
+  }
+
+  /** `input` typed into cell (r, c): as its list says, where it does, else as `parseInput` reads it */
+  private async typedInput(sheet: number, d: SheetData, r: number, c: number, input: string, st: number, ctx: InputContext, cache: ListCache): Promise<Parsed> {
+    return (await this.listSays(sheet, d, r, c, input, st, ctx, cache)) ?? parseInput(input, st, ctx)
+  }
+
+  /**
+   * The inputs of a shared edit, each with what it is read as here (`CellInput.read`), for every replica to apply alike:
+   * with this machine's data and the format the cell has here.
+   */
+  async readInputs(sheet: number, inputs: CellInput[], opts: SetOptions): Promise<CellInput[]> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    await this.prepare(sheet, d, inputs)
+    const lists = listCache()
+    const out: CellInput[] = []
+    for (const x of inputs) {
+      // (read where it was typed: not read again)
+      if (x.read !== undefined) {
+        out.push(x)
+        continue
+      }
+      const st = getEntry(d, x.r, x.c)?.[2] ?? this.lockStyleAt(d, x.r, x.c)
+      const ctx = this.inputContext(st, opts)
+      const p = await this.typedInput(sheet, d, x.r, x.c, x.input, st, ctx, lists)
+      out.push({
+        ...x,
+        ...reading(x.input, p),
+        ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
+        // (a formula's format is that of the cells it reads here)
+        ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f) ?? '' } : {}),
+      })
+    }
+    return out
   }
 
   /**
@@ -929,9 +1127,9 @@ export class XlsxEditor {
     if (read?.done && !read.validations.some(stops)) return null
     await this.ready()
     const d = this.sheet(sheet)
-    const xfs = this.wb.styles.xfs
     // (cells that take the same list read it once: a value typed over a selection checks each of its cells)
     const lists = new Map<string, ListRead>()
+    const hits = listCache()
     for (const { r, c, input } of inputs) {
       const v = validationAt(d.validations, r, c)
       if (!v || !stops(v) || input === '') continue
@@ -939,20 +1137,35 @@ export class XlsxEditor {
       const l = await this.wb.listItems(sheet, r, c, LIST_CHECK_MAX, 'value', lists)
       if (!l || l.capped || (!l.typed && !l.items.length)) continue
       const st = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
-      const { e, f } = parseInput(input, st, { fmt: xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale })
-      if (f !== undefined || !e) continue
-      // values typed in the rule are told apart by case, those held by cells are not (as Excel compares them)
-      const same = (a: string, b: string) => (l.typed ? a === b : a.toLowerCase() === b.toLowerCase())
-      const text = input.trim()
-      const num = (s: string) => (s.trim() !== '' && Number.isFinite(Number(s)) ? Number(s) : undefined)
-      const ok = l.items.some((it) => same(it.text, text) || same(it.input, text) || (e[0] === T_NUM && (it.num ?? num(it.input)) === e[1]) || (e[0] === T_BOOL && it.input.toUpperCase() === (e[1] ? 'TRUE' : 'FALSE')))
+      const ctx = this.inputContext(st, opts)
+      const { e, f, quote } = parseInput(input, st, ctx)
+      // (a formula as `=`, or a reference or a call, starts one is let through: what it gives is not checked. What the
+      // list itself makes of the input is a value of the list.)
+      if (!e || (f !== undefined && isFormulaTyped(input)) || (await this.listSays(sheet, d, r, c, input, st, ctx, hits))) continue
+      const index = listIndex(l)
+      const text = fold(l, (quote ? input.slice(1) : input).trim())
+      const shows = (quote ? index.plain : index.all).has(text)
+      // (a number is a value of the list by what it is, or typed as a number that a value shows; what else was read as
+      // one, a date or a time, by what it is alone. Text that was not typed now is taken by what a value shows.)
+      // (a sum made of what starts with a sign is no value of the list)
+      const ok =
+        f !== undefined ? false : e[0] === T_NUM ? index.nums.has(e[1] as number) || (shows && (ctx.year === 0 || !!readTyped(text, opts.locale))) : shows || (e[0] === T_BOOL && index.upper.has(e[1] ? 'TRUE' : 'FALSE'))
       if (!ok) return { r, c, ...(v.a.errorTitle ? { title: v.a.errorTitle } : {}), message: v.a.error || LIST_REFUSED }
     }
     return null
   }
 
+  private inputContext(st: number, opts: SetOptions): InputContext {
+    return { fmt: this.wb.styles.xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear() }
+  }
+
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
-  async setCells(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<XlsxEditResult> {
+  async setCells(sheet: number, inputs: CellInput[], opts: EnterOptions = {}): Promise<XlsxEditResult> {
+    return this.enter(sheet, inputs, opts)
+  }
+
+  /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     if (d.protection) for (const { r, c } of inputs) this.denyLocked(d, { r0: r, c0: c, r1: r, c1: c })
@@ -963,18 +1176,36 @@ export class XlsxEditor {
     const xfs = this.wb.styles.xfs
     let ed: StyleEditor | undefined
     let rowsBefore: LayoutState['rowAttrs']
-    for (const { r, c, input, fmt } of inputs) {
+    const lists = listCache()
+    for (const x of inputs) {
+      const { r, c, fmt } = x
+      let input = x.input
       const key = r * MAX_COL + c
       const prev = getEntry(d, r, c)
       // (a cell typed into an empty place takes the format of its row, else of its column)
       const st = prev?.[2] ?? this.lockStyleAt(d, r, c)
-      const { e, f, want: typed } = parseInput(input, st, { fmt: xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts?.locale })
+      // a shared edit says what its inputs were read as; one that does not is read as before there were more forms
+      const carried = !!opts.given && x.read !== undefined
+      let p: Parsed
+      if (asText?.has(key) && input !== '') p = { e: [T_STR, input, st], quote: true }
+      else if (carried) p = readInput(input, x.read, st, xfs[st]?.numFmt ?? '')
+      else {
+        const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts)
+        // (a replacement and an older version's edit are read as before: no list is asked)
+        p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
+      }
+      const { e, f, want: typed, quote } = p
+      // (the text a formula or a quoted input is entered as: a line break in it wraps the cell)
+      if (quote && e) input = String(e[1])
       // a formula typed into a cell without a format shows as what it computes: a date, or as the cell it is (as resolved
       // where it was typed, when the input says)
       const want = typed ?? (e && f && !/[^\s]/.test((xfs[st]?.numFmt ?? '').replace(/^general$/i, '')) ? (fmt !== undefined ? fmt || undefined : this.formulaFormat(sheet, f)) : undefined)
       if (e && want) e[2] = (ed ??= await this.styles()).derive(st, { numFmt: want })
+      // the mark of text typed after an apostrophe goes on the cell, and goes when something else is entered (an edit of
+      // an older version leaves it, as that version does)
+      if (e && e[0] !== T_EMPTY && (!opts.given || carried) && !!quote !== !!xfs[st]?.quote) e[2] = (ed ??= await this.styles()).quoted(e[2], !!quote)
       if (e && e[0] === T_STR && !f && input.includes('\n')) {
-        if (!xfs[st]?.wrap) e[2] = (ed ??= await this.styles()).derive(st, { wrap: true })
+        if (!xfs[st]?.wrap) e[2] = (ed ??= await this.styles()).derive(e[2], { wrap: true })
         const a = d.rowAttrs.get(r)
         const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(r) ?? d.defaultRowH)
         const need = input.split('\n').length * Math.max(d.defaultRowH, Math.round((xfs[st]?.fontPt ?? 11) * 1.6 + 2))
@@ -994,22 +1225,6 @@ export class XlsxEditor {
     const res = this.record(sheet, changes, range, rowsBefore && layoutDelta({ rowAttrs: rowsBefore }, { rowAttrs: layoutState(d).rowAttrs }))
     if (styles?.length) res.styles = styles
     return res
-  }
-
-  /**
-   * `inputs` with the format each formula takes from the cells it reads resolved here (`CellInput.fmt`), for others to
-   * apply them as they come out here.
-   */
-  async resolveInputs(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<CellInput[]> {
-    await this.ready()
-    const d = this.sheet(sheet)
-    const xfs = this.wb.styles.xfs
-    return inputs.map((x) => {
-      if (x.fmt !== undefined || x.input.length < 2) return x
-      const st = getEntry(d, x.r, x.c)?.[2] ?? this.lockStyleAt(d, x.r, x.c)
-      const { e, f } = parseInput(x.input, st, { fmt: xfs[st]?.numFmt ?? '', date1904: this.wb.date1904, locale: opts.locale })
-      return e && f ? { ...x, fmt: this.formulaFormat(sheet, f) ?? '' } : x
-    })
   }
 
   /**
@@ -2214,10 +2429,12 @@ export class XlsxEditor {
     const d = this.sheet(sheet)
     const q = comparable(query, opts.matchCase)
     const inputs: CellInput[] = []
+    const asText = new Set<number>()
     const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
     for (const { r, c } of cells) {
       const f = d.formulas.get(r * MAX_COL + c)
-      const raw = opts.formulas && f ? '=' + f : (await this.wb.cell(sheet, r, c, false))?.value
+      const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
+      const raw = opts.formulas && f ? '=' + f : held?.value
       if (raw === undefined || (f && !opts.formulas)) continue
       let next = raw
       if (opts.whole) {
@@ -2226,9 +2443,12 @@ export class XlsxEditor {
         // from the last match on, so that the positions of the others stay
         for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) next = next.slice(0, from) + by + next.slice(to)
       }
-      if (next !== raw) inputs.push({ r, c, input: next })
+      if (next === raw) continue
+      inputs.push({ r, c, input: next })
+      if (held?.quoted) asText.add(r * MAX_COL + c)
     }
-    return inputs.length ? this.setCells(sheet, inputs) : null
+    // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
+    return inputs.length ? this.enter(sheet, inputs, { year: 0 }, asText) : null
   }
 
   private fill(sheet: number, d: SheetData, range: Range, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
@@ -2319,7 +2539,8 @@ export class XlsxEditor {
       const series = isNum ? len >= 2 || !auto || last.date : isText
       // the values the line through the source takes at x = len - 1 + k: the last value plus k steps, for one value
       const nums = samples.map((s) => (isNum ? s.n! : Number(s.t?.[2])))
-      let slope = 1
+      // (a lone date goes on by a day, a lone time of day by an hour, as in Excel)
+      let slope = isNum && len === 1 && last.date && nums[0] >= 0 && nums[0] < 1 ? 1 / 24 : 1
       let mean = nums[len - 1]
       let at0 = len - 1
       if (series && len >= 2) {

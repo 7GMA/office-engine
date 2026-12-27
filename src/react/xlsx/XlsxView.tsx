@@ -24,6 +24,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { numberText } from '../../core/number-input'
+import { dateEditText } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
 import { noteFunctions, recentFunctions } from './recent'
@@ -549,7 +550,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     })
     const cells: CellInput[] = []
     rows.forEach((row, r) => row.forEach((input, c) => input !== '' && cells.push({ r, c, input })))
-    if (cells.length) store.applied(await client.call('xlsx.set', store.indexOf(id), cells), meta)
+    // (the fields of a file, not typing: `SetOptions.year`)
+    if (cells.length) store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 }), meta)
     bump()
   }
   // (the sheet a rename, a menu or a question is about, by id: the list may change while it is open)
@@ -1944,9 +1946,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
     if (!d) return ''
     if (d.formula) return d.formula
-    // dates & times: show the formatted value rather than the serial number
-    if (d.type === 'number' && /[dmyhs]/i.test((meta.formats[styleOf(r, c)] ?? '').replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
-      return store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
+    if (d.quoted) return `'${d.value}`
+    // dates & times: what reads as the value again in the viewer's locale, not the serial number
+    const fmt = meta.formats[styleOf(r, c)] ?? ''
+    if (d.type === 'number' && /[dmyhs]/i.test(fmt.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) {
+      const text = store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
+      return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? text
     }
     return d.type === 'number' && locale && d.value !== '' && Number.isFinite(Number(d.value)) ? numberText(Number(d.value), locale) : d.value
   }
@@ -2999,7 +3004,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const l = listAt
     if (!l?.data || i < 0 || i >= l.data.inputs.length) return
     closeList()
-    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }])).then(() => widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }))
+    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 })).then(() => widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }))
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
   const openRules = async () => {
@@ -3187,14 +3192,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if (!m || (m.r0 === r && m.c0 === c)) cells.push({ r, c, input: rows[0][0] })
         }
       }
-      void run(client.call('xlsx.set', place(), cells))
+      void run(client.call('xlsx.set', place(), cells, typed))
       return
     }
     const cells = rows.flatMap((line, i) => line.map((v, j) => ({ r: at.r + i, c: at.c + j, input: v })))
     const block = { r0: at.r, c0: at.c, r1: at.r + rows.length - 1, c1: at.c + Math.max(1, ...rows.map((l) => l.length)) - 1 }
     if (cells.length > 1 && mergedHit(block, (r, c) => (rows[r - block.r0]?.[c - block.c0] ?? '') !== '')) return setToast(str.xlsx.mergedPaste)
     if (cells.length > 100_000) setToast(str.xlsx.pasteLimit(100_000, cells.length, str.locale))
-    if (cells.length) void run(client.call('xlsx.set', place(), cells.slice(0, 100_000)))
+    if (cells.length) void run(client.call('xlsx.set', place(), cells.slice(0, 100_000), typed))
   }
   const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
   const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))

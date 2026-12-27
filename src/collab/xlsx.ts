@@ -6,11 +6,11 @@
  */
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
-import type { BookOp, Range, SetOptions, SheetOp, WorkbookMeta } from '../core/xlsx/types'
+import type { BookOp, CellInput, Range, SetOptions, SheetOp, WorkbookMeta } from '../core/xlsx/types'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
-import { conflictsX, isStructural, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
+import { conflictsX, isStructural, readOptions, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
 // (`xlsx.import` is captured to be refused: see `intercept`)
@@ -131,7 +131,9 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.set': {
         // (the locale goes with the op: each replica, and a server replaying the log, reads the numbers as typed)
         const locale = inputLocale((a[2] as SetOptions | undefined)?.locale)
-        return this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: a[1], ...(locale ? { locale } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}) })
+        // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
+        const year = (a[2] as SetOptions | undefined)?.year ?? new Date().getFullYear()
+        return this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}) })
       }
       case 'xlsx.format':
         return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
@@ -230,7 +232,7 @@ export class XlsxCollab implements Adapter<XOp> {
       // what is typed here where a list says which values a cell takes: refused before it is shared (what the room
       // sends was let through where it was typed)
       const sheet = this.meta.sheets.findIndex((s) => s.path === op.sheet)
-      const no = sheet < 0 ? null : await this.client.direct('xlsx.refused', sheet, op.cells, op.locale ? { locale: op.locale } : undefined)
+      const no = sheet < 0 ? null : await this.client.direct('xlsx.refused', sheet, op.cells, readOptions(op))
       if (no) throw new Error(no.title ? `${no.title}: ${no.message}` : no.message)
     }
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind)
@@ -239,8 +241,9 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && op.t === 'fmt' && carried?.style && !op.patch.style) op.patch = { ...op.patch, style: carried.style }
     // a filter with the range it was put on here (cut to the cells this sheet has: the others' may reach further now)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact && carried && 'filter' in carried) op.op = { op: 'filter', range: carried.filter ?? null, exact: true }
-    // a formula typed with the format it took here from the cells it reads (they may have other formats elsewhere by then)
-    if (kind === 'local' && op.t === 'set' && carried?.fmts) op.cells = op.cells.map((c, i) => (carried.fmts![i] === undefined || c.fmt !== undefined ? c : { ...c, fmt: carried.fmts![i] }))
+    // the cells of a typed edit with what each was read as here: a number or a date as this machine's data reads it, a
+    // formula with the format of the cells it reads (they may have other formats elsewhere by then)
+    if (kind === 'local' && op.t === 'set' && carried?.cells) op.cells = carried.cells
     // and pasted cells with their formats as content
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'paste' && carried?.styles && !op.op.styles) op.op = { ...op.op, styles: carried.styles }
     // an operation taken back goes to the room with what it had changed: a copy that joined since holds no record of it

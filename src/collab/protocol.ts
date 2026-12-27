@@ -18,8 +18,11 @@
  *   was opened, and footers and fields of notes they lost before are in them (each copy converts the upload itself);
  *   a change of a DOCX table leaves the paragraphs in its cells to each copy, and says where the text of a paragraph it
  *   cut or joined went, and an edit names the section breaks it replaces
+ * - 3: a cell edit says what each of its cells was read as where it was typed (a number and its format, a boolean, an
+ *   error, text, a formula), with the forms Excel reads (times, dates, a leading apostrophe), and nothing of it is read
+ *   again
  */
-export const OPS_REV = 2
+export const OPS_REV = 3
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
