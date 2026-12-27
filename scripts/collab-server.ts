@@ -19,18 +19,21 @@
  *                                                   room's is its upload, which the hub's welcome brings to S (`Snapshot.init`)
  * GET / HEAD  /rooms/:room/file?seq=N              the document at N, header X-Collab-Seq, Range support. N between snapshots
  *                                                   is materialized on demand (version history). Without `seq` or `base`: the
- *                                                   uploaded file (seq 0), for clients that don't pass `base`
+ *                                                   uploaded file (seq 0), for clients that don't pass `base`.
+ *                                                   A deck asked for by `seq` (past 0) holds nothing of what was deleted
+ *                                                   (`downloadCopy`); one to join from (`base`) does
  * GET         /rooms/:room/history[?after=N]        { seq, snapshots: [{ seq, size, time }], edits: [{ seq, time, user }] }
  */
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { S3Client } from 'bun'
 import { decode, encode } from '../src/collab/codec'
-import { compact } from '../src/collab/compact'
+import { compact, downloadCopy } from '../src/collab/compact'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
 import type { Batch, ClientMsg, Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore, type BlobStore, type RoomHead } from '../src/collab/store'
 import { DocumentClient } from '../src/core/worker/client'
+import { crc32, undated } from '../src/core/zipwrite'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const DATA = process.env.DATA
@@ -252,12 +255,34 @@ async function documentAt(room: string, head: RoomHead, seq: number): Promise<Ui
   return bytes
 }
 
+/**
+ * The same for a person to keep: without what a deck's snapshot keeps of deletions (see `downloadCopy`), and the same
+ * bytes each time it is made, so that a download broken off can be resumed after this one has been forgotten.
+ */
+const downloads = new Map<string, { bytes: Uint8Array; tag: string }>()
+
+async function downloadAt(room: string, head: RoomHead, seq: number): Promise<{ bytes: Uint8Array; tag: string } | null> {
+  const key = `${room}|${head.epoch}|${seq}`
+  let made = downloads.get(key)
+  if (!made) {
+    const file = await documentAt(room, head, seq)
+    if (!file) return null
+    // (a version built on demand is dated when it was built, and so is the snapshot stored for it later)
+    const bytes = await undated(await downloadCopy(file, (blob) => DocumentClient.open(blob, { worker })))
+    // (the tag names these bytes: a version built from another snapshot may lay its parts out otherwise)
+    made = { bytes, tag: `-d${crc32(bytes).toString(16)}` }
+    downloads.set(key, made)
+    while (downloads.size > 8) downloads.delete(downloads.keys().next().value!)
+  }
+  return made
+}
+
 // ---------------------------------------------------------------- http
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, PUT, OPTIONS',
-  'Access-Control-Allow-Headers': 'Range, Content-Type, X-File-Name',
+  'Access-Control-Allow-Headers': 'Range, If-Range, Content-Type, X-File-Name',
   'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, X-File-Name, X-Collab-Seq, X-Collab-Base, ETag',
 }
 
@@ -307,18 +332,25 @@ Bun.serve<WsData>({
     if (!Number.isInteger(n) || n < 0 || n > seq) return new Response('No such version', { status: 404, headers: CORS })
     const at = joining ? await store.opens(room, n, head.epoch) : n
     if (at === null) return new Response('No snapshot to join from at this point', { status: 404, headers: CORS })
-    const bytes = await documentAt(room, head, at)
-    if (!bytes) return new Response('Version no longer available', { status: 410, headers: CORS })
+    // (a version asked for by `seq` is for a person; without it, or by `base`, the file is one to join from. Version 0
+    // is the upload, which no snapshot wrote: as it came)
+    const download = !joining && url.searchParams.has('seq') && at > 0
+    const made = download ? await downloadAt(room, head, at) : await documentAt(room, head, at).then((bytes) => bytes && { bytes, tag: '' })
+    if (!made) return new Response('Version no longer available', { status: 410, headers: CORS })
+    const { bytes } = made
+    const etag = `"${head.epoch}-${at}${made.tag}"`
     const headers: Record<string, string> = {
       ...CORS,
       'Accept-Ranges': 'bytes',
       'Content-Type': head.type,
       'X-File-Name': encodeURIComponent(head.name),
       ...(joining ? { 'X-Collab-Base': String(n) } : { 'X-Collab-Seq': String(at) }),
-      ETag: `"${head.epoch}-${at}"`,
+      ETag: etag,
       'Cache-Control': 'no-store',
     }
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
+    // (a range of other bytes than the ones the client has the start of would make a broken file: the whole one then)
+    const kept = req.headers.get('if-range')
+    const range = kept && kept !== etag ? null : /^bytes=(\d*)-(\d*)$/.exec(req.headers.get('range') ?? '')
     if (range) {
       const size = bytes.length
       let start = range[1] ? Number(range[1]) : size - Number(range[2])

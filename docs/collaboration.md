@@ -77,7 +77,7 @@ Uploading a new file starts a new epoch and deletes the previous one. The upload
 | `PUT /rooms/:room/file`                | sets the room's document (body = file, header `X-File-Name`) and starts a new history                       |
 | `GET /rooms/:room`                     | `{ name, size, seq, snapshot, peers }`                                                                      |
 | `GET /rooms/:room/file?base=S`         | the file to open to join from snapshot `S` (header `X-Collab-Base`): the document at `S`, a DOCX room's upload |
-| `GET /rooms/:room/file?seq=N`          | the document at `N` (Range support, header `X-Collab-Seq`); between snapshots it is built on demand         |
+| `GET /rooms/:room/file?seq=N`          | the document at `N`, for a person to keep (Range support, header `X-Collab-Seq`); between snapshots it is built on demand. A deck's holds nothing of what was deleted (`downloadCopy`) |
 | `GET /rooms/:room/file`                | the uploaded file (`seq` 0)                                                                                 |
 | `GET /rooms/:room/history?after=N`     | `{ seq, snapshots: [{ seq, size, time }], edits: [{ seq, time, user }] }`                                   |
 | `ws://…/collab`                        | hub protocol (`src/collab/protocol.ts`)                                                                     |
@@ -142,6 +142,15 @@ A client that joins from such a snapshot opens the upload (`file?base=S`). The h
 
 The snapshot's own file, `{seq}.bin`, is the document at `seq`: it is what `file?seq=S` serves (version history, downloads).
 
+**A snapshot is a file for joining, not for a person.** A presentation's snapshot holds what was deleted from its slides (charts and their workbooks, documents, videos, link addresses) until it is opened and saved. Whatever you hand to a person, a download or a version from the history, must be made that way: pass the stored or built file through `downloadCopy` (as the reference server does for `file?seq=N`), and serve the file as it is only to a client that joins from it (`base=S`). Other packages come back unchanged, the same snapshot gives the same bytes each time (so a download can be resumed), and a file it cannot read, or whose note it cannot read, is an error: never send the input in its place. The upload (version 0) is served as it came.
+
+Snapshots taken before the note existed have none: what was deleted before them stays in them and in the versions built on them.
+
+```ts
+import { downloadCopy } from '@p10node/office-engine/collab'
+const file = await downloadCopy(bytes, (blob) => DocumentClient.open(blob, { worker }))
+```
+
 Given `fresh` (a function that opens another copy of the upload), `compact` applies the `init` it worked out to that copy, as a joining client would. The fingerprint must be the one of the document the history built, or `compact` throws and there is no snapshot. The room then goes on as before: newcomers open the upload and replay the history. The reference server passes it for every snapshot.
 
 ### XLSX and PPTX snapshots
@@ -159,6 +168,8 @@ An XLSX or PPTX snapshot is the document saved at `seq`, and a client joins from
 The copy that makes the edit works the content out (the first time it applies the operation) and shares the operation with it. Every other copy, a rebase and `compact` apply what it says. The references a slide's text model gives (`k`, `src`) are a copy's own: they name the text as it is now, so a word made bold stays bold when the text is typed in again, and a reference taken from an older model keeps its meaning. An operation from before this (a text edit with `paras` only, a `revert` with no `rec`) is still applied, by the copies that hold what it names.
 
 **The store keeps a comment as the file gives it back.** `comments.set` makes it so before it stores it: the time to the second; in a workbook the id as a GUID (made from the id given when that is none: the comment still answers to the id it was given), the author without initials, one thread per cell (a thread set on a cell that has one answers it, and the hub's order says which of two set at once is the thread); in a presentation the place on the grid the file counts in (EMU), inside the slide. A thread anchored to a shape stays where the document has it when the shape moves: it is then written anchored to its slide. Text is kept without the characters XML has no place for. The people a presentation's comment mentions are kept as reading the file finds them (in its text, a name and an id, the longest name first): the file has no mention of its own, so a copy that read them and one that was given them may hold two people of one name in another order, and the fingerprint leaves the mentions out. It also leaves out what a file does not hold: a reply whose thread is gone, a thread on no cell or slide, the place in its file of a filter criterion kept as read.
+
+**What was deleted from a slide** stays in the copy, for undo, and a save leaves it out. A snapshot is a file others join from, so `compact` keeps it in (`collab.pptx.keep`) and notes in the file what was deleted (`office-engine/deleted.xml`, which no relationship leads to): a copy that joins saves what the others do, and can apply an undo. A snapshot's file therefore still holds a deleted chart or video, and is for joining only: a person gets it through `downloadCopy` (see [XLSX and PPTX snapshots](#xlsx-and-pptx-snapshots)), which opens and saves it.
 
 **A save is the document.** A save writes into a copy of the package and keeps nothing: the document, the workbook or the presentation goes on as if it had not been saved, and what it saves later is what a copy that never saved does. What a save of a workbook or a presentation writes does not depend on the file that was opened either:
 

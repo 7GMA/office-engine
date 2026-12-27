@@ -40,6 +40,8 @@ interface Rec {
   /** the drawing order, when the operation changed it (an insert, a delete, a reorder) */
   order?: Pair<string[]>
   bg?: Pair<string | null>
+  /** what it noted as deleted from the slide (see `core/pptx/prune`): a rollback forgets it, an undo does not */
+  noted?: string[]
 }
 
 export interface PptxCollabResult {
@@ -369,6 +371,7 @@ export class PptxCollabWorker {
     const i = this.index(path)
     if (i < 0) return { res: {}, rec: null }
     const before = await this.capture(path)
+    const had = pres.deleted.get(path)?.size ?? 0
     if (op.t === 'text') {
       // (an edit that did nothing where it was made)
       if (op.xml && !op.xml.length) return { res: {}, rec: null }
@@ -400,6 +403,8 @@ export class PptxCollabWorker {
     pres.undoStack = []
     pres.redoStack = []
     const rec = diffFrames(before, await this.capture(path), { id: ++this.seq, path, op: op.id })
+    const noted = pres.deleted.get(path)
+    if (noted && noted.size > had) rec.noted = [...noted].slice(had)
     this.add(rec)
     return { res: await this.model(path), rec: rec.id, ...(carried ? { carried } : {}) }
   }
@@ -412,6 +417,7 @@ export class PptxCollabWorker {
     const k = list ? list.findIndex((x) => x.rec === r) : -1
     if (k >= 0) list!.splice(k, 1)
     this.drop(r)
+    for (const k of r.noted ?? []) this.pres.deleted.get(r.path)?.delete(k)
     await this.restore(r, 'before')
     return this.model(r.path)
   }

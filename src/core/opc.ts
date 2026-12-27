@@ -510,6 +510,34 @@ export class OpcPackage {
   }
 
   /**
+   * How many relationships of the package's parts lead to each part: one walk of them all, asked as often as wanted
+   * (of the package as it is now).
+   */
+  async holders(): Promise<(part: string) => number> {
+    const n = new Map<string, number>()
+    for (const p of this.paths()) {
+      const owner = this.ownerOf(p)
+      if (owner === undefined) continue
+      for (const r of (await this.rels(owner)).values()) if (!r.external) n.set(normalize(r.target), (n.get(normalize(r.target)) ?? 0) + 1)
+    }
+    return (part) => n.get(normalize(part)) ?? 0
+  }
+
+  /**
+   * Does `cut`, which takes relationships away, and removes the parts that no relationship leads to any more
+   * because of it. What was out of reach before stays, and so does what such a part leads to.
+   */
+  async dropOrphaned(cut: () => Promise<void>): Promise<void> {
+    const before = await this.reach([''], new Set())
+    const orphans = this.paths().filter((p) => !before.has(normalize(p)) && !/(^|\/)_rels\/.*\.rels$/i.test(p))
+    await cut()
+    const after = await this.reach([''], new Set())
+    const held = await this.reach(orphans, new Set())
+    const lost = this.paths().filter((p) => before.has(normalize(p)) && !after.has(normalize(p)) && !held.has(normalize(p)))
+    if (lost.length) await this.removeParts(lost)
+  }
+
+  /**
    * Copies `part` under a new name (next to the original), and with it the parts below it that `own` says belong to
    * their holder (`own(type)` of the relationship); the others stay shared, pointed at by the copy as by the original.
    * A duplicated slide's chart is the case: the copy has a chart, a style, colors and an embedded workbook of its own,
