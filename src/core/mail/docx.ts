@@ -3,11 +3,11 @@
  * body (HTML with its tables and the pictures it carries, plain text, or Outlook's RTF), then the messages attached
  * to it. Pictures the HTML loads from the web are never fetched.
  */
-import { parasToDocx, parasXml, type ImportCell, type ImportPara, type ImportPicture, type ImportRun } from '../convert'
-import { htmlToParas, type PastedPara } from '../html'
+import { parasToDocx, parasXml, type ImportCell, type ImportPara, type ImportRun } from '../convert'
+import { htmlToParas } from '../html'
+import { importParas } from '../htmlimport'
 import { rtfToDocx } from '../legacy/rtf'
-import { base64 } from './mime'
-import { pictureExt, pictureSize } from './picture'
+import { pictureExt } from './picture'
 import type { MailAddress, MailAttachment, MailBody, MailMessage, MailTexts } from './types'
 
 const GREY = '#595959'
@@ -81,51 +81,6 @@ function row(label: string, value: ImportPara[]): ImportCell[] {
 
 // ---------------------------------------------------------------- bodies
 
-/** a picture of a data: URL (the HTML's own, or a cid: one made from an attachment), at the size the HTML gives or its own */
-function dataPicture(url: string, wPt: number, hPt: number, alt?: string): ImportPicture | null {
-  const m = /^data:[^,]*?;base64,(.*)$/is.exec(url)
-  if (!m) return null
-  const data = base64(m[1])
-  const ext = pictureExt(data)
-  if (!ext) return null
-  const own = pictureSize(data)
-  let w = wPt * (4 / 3)
-  let h = hPt * (4 / 3)
-  if (own) {
-    if (!w && !h) ({ w, h } = own)
-    else if (!w) w = (h * own.w) / own.h
-    else if (!h) h = (w * own.h) / own.w
-  }
-  if (!(w > 0 && h > 0)) return null
-  return { data, ext, w, h, ...(alt ? { alt } : {}) }
-}
-
-/** clipboard-style paragraphs (the HTML reader's) as document paragraphs; `drawn` is told the address of each picture put in them */
-function fromPasted(paras: PastedPara[], drawn?: (url: string) => void): ImportPara[] {
-  return paras.map((p): ImportPara => {
-    if (p.table) {
-      return {
-        runs: [],
-        table: {
-          rows: p.table.map((r) => r.map((c) => ({ paras: fromPasted(c.paras, drawn), colSpan: c.colSpan, rowSpan: c.rowSpan, ...(c.fill ? { fill: c.fill } : {}) }))),
-          borders: !!p.border,
-        },
-      }
-    }
-    const runs = p.runs.flatMap((r): ImportRun[] => {
-      if (r.t === 'text') return [{ text: r.text, set: r.d, href: r.href }]
-      if (r.t === 'img') {
-        const picture = dataPicture(r.target, r.w, r.h, r.alt)
-        if (picture) drawn?.(r.target)
-        return picture ? [{ text: '', picture }] : []
-      }
-      if (r.t === 'ref' && r.math) return [{ text: '', math: r.math }]
-      return []
-    })
-    return { runs, heading: p.heading, list: p.list, ...(p.level ? { level: p.level } : {}) }
-  })
-}
-
 /** the `src` of a picture loaded from the web, and any `src` (its quote and address) */
 const REMOTE_SRC = /\bsrc\s*=\s*(?:["']\s*)?(?:https?:)?\/\//gi
 const ANY_SRC = /\bsrc\s*=\s*(["']?)([^"'\s>]+)\1/gi
@@ -192,7 +147,7 @@ function htmlBody(html: string, attachments: MailAttachment[], ctx: Ctx): { para
     const a = byUrl.get(url)
     if (a) ctx.shown.add(a)
   }
-  return { paras: fromPasted(htmlToParas(resolved, false, { tables: true, layout: true }), drawn), remote }
+  return { paras: importParas(htmlToParas(resolved, false, { tables: true, layout: true }), { levels: true, drawn }), remote }
 }
 
 const URL_RE = /\bhttps?:\/\/[^\s<>"]+[^\s<>".,;:!?)\]'}]/g

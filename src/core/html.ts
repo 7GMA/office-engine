@@ -18,6 +18,8 @@ export interface PastedPara {
   level?: number
   /** the first item of a numbered list: the number it has (`<ol start>`, else 1) */
   start?: number
+  /** the `<ul>` / `<ol>` the item is one of: the same object for every item of a list, so a numbered one goes on counting after what stands between two of them */
+  listId?: object
   /** `rich` only: a table, in place of a paragraph (`runs` is empty) */
   table?: PastedCell[][]
   /** the table has lines between its cells (a `border` attribute or style) */
@@ -57,6 +59,11 @@ type Ctx = RunStyle & { href?: string; fontName?: string; box?: string }
 
 const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE'])
 const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
+/**
+ * A paragraph or `div`, first in a list item, holds the item's own text (`<li><p>`): no paragraph of its own. Not a
+ * heading: the item would be a heading and a list item at once, and a web page written from it keeps only the item.
+ */
+const ITEM_TEXT = /^(?:P|DIV)$/
 
 function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
@@ -222,7 +229,7 @@ function styledBorder(style: string): boolean {
 
 /**
  * Converts HTML (clipboard from Word, Google Docs, web pages; .html files) into paragraphs of formatted runs (`dom`: false reads it with the light parser also where DOMParser exists, as the worker does).
- * `rich` (the clipboard): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines and pictures are left out.
+ * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines and pictures are left out.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
  * one after the other, the tables in them as tables; the background of a block (a cell, a box) is not the text's
  */
@@ -268,7 +275,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   }
   /** an `<ol start>` being read: the number of its first item, at the depth of its items */
   let olStart: { depth: number; n: number } | null = null
-  const walk = (node: HNode, c: Ctx, list: 'bullet' | 'number' | undefined, depth: number, pre: boolean) => {
+  /** the paragraph of the list item opened last */
+  let item: PastedPara | null = null
+  /** `item` while it has nothing in it but the white space of the source */
+  const emptyItem = () => (item && item.runs.every((r) => r.t === 'text' && r.text === ' ') ? item : null)
+  const walk = (node: HNode, c: Ctx, list: 'bullet' | 'number' | undefined, depth: number, pre: boolean, listId?: object) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
@@ -313,7 +324,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           const tc = styleIn(el, c, true)
           for (const tr of tableRows(el)) {
             for (const cell of cellsOf(tr)) {
-              walk(cell, styleIn(cell, styleIn(tr, tc, true), true), list, depth, pre)
+              walk(cell, styleIn(cell, styleIn(tr, tc, true), true), list, depth, pre, listId)
               cur = null
             }
           }
@@ -325,7 +336,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
         if (cur && (cur as PastedPara).runs.length) (cur as PastedPara).runs.push(toRun('\t', c))
-        walk(el, styleIn(el, c, layout), list, depth, pre)
+        walk(el, styleIn(el, c, layout), list, depth, pre, listId)
         continue
       }
       const st = styleIn(el, c, layout)
@@ -334,30 +345,39 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const nextList = el.tagName === 'UL' ? 'bullet' : el.tagName === 'OL' ? 'number' : list
         const nextDepth = isList ? depth + 1 : depth
         let made: PastedPara | undefined
-        if (!isList && el.tagName !== 'TABLE' && el.tagName !== 'TBODY' && el.tagName !== 'THEAD') {
+        const own = cur && cur === item && ITEM_TEXT.test(el.tagName) ? emptyItem() : null
+        if (own) {
+          own.runs.length = 0
+        } else if (!isList && el.tagName !== 'TABLE' && el.tagName !== 'TBODY' && el.tagName !== 'THEAD') {
           const h = /^H([1-6])$/.exec(el.tagName)
           made = para({ heading: h ? Number(h[1]) : undefined, list: el.tagName === 'LI' ? nextList ?? 'bullet' : undefined, level: el.tagName === 'LI' && depth > 1 ? depth - 1 : undefined })
+          if (el.tagName === 'LI') {
+            item = made
+            if (listId) made.listId = listId
+          }
           if (el.tagName === 'LI' && olStart?.depth === depth) {
             made.start = olStart.n
             olStart = null
           }
         }
         if (el.tagName === 'OL') {
-          const n = Number(el.getAttribute('start') ?? 1)
+          // (a blank `start` is none, as in a browser; `Number` would read it as 0)
+          const n = Number(el.getAttribute('start')?.trim() || 1)
           // (every one: two lists one after the other are two lists, the second counting from 1 again)
           olStart = { depth: nextDepth, n: Number.isInteger(n) && n >= 0 && n <= 32767 ? n : 1 }
         }
-        walk(el, st, nextList, nextDepth, pre || el.tagName === 'PRE')
+        walk(el, st, nextList, nextDepth, pre || el.tagName === 'PRE', isList ? {} : listId)
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoLevel(css) : null
         if (made && mso) {
           made.list = NUMBERED.test(markers.get(made) ?? '') ? 'number' : 'bullet'
           if (Number(mso[1]) > 1) made.level = Math.min(8, Number(mso[1]) - 1)
         }
-        cur = null
+        // (an empty first block leaves the item waiting for its text)
+        cur = own && cur === own ? emptyItem() : null
         continue
       }
-      walk(el, st, list, depth, pre)
+      walk(el, st, list, depth, pre, listId)
     }
   }
   const markers = new Map<PastedPara, string>()
@@ -371,7 +391,23 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
   }
   const empty = (p: PastedPara) => !p.runs.length && !p.table
-  while (out.length && empty(out[0])) out.shift()
+  // an item left out here (all it holds is a list, or a heading) is still counted: its list goes on from the next one.
+  // (Counted in one pass, and the rest looked through once: a mail can hold any number of such lists)
+  const counted = new Map<object, number>()
+  let lead = 0
+  for (; lead < out.length && empty(out[lead]); lead++) {
+    const { listId, start } = out[lead]
+    const n = listId && (start ?? counted.get(listId))
+    if (listId && n !== undefined) counted.set(listId, Math.min(32767, n + 1))
+  }
+  out.splice(0, lead)
+  for (const p of out) {
+    if (!counted.size) break
+    const n = p.listId && counted.get(p.listId)
+    if (n === undefined) continue
+    p.start ??= n
+    counted.delete(p.listId!)
+  }
   while (out.length && empty(out[out.length - 1])) out.pop()
   return out
 }
