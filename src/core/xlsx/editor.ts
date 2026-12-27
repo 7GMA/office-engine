@@ -295,8 +295,9 @@ function amountFormat(n: TypedNumber): string {
 /** whether text reads as a formula that reads a cell or calls a function (what makes "+A1+B1" one, and not "-5" or "- item") */
 /**
  * A formula as it is entered: with the parentheses it leaves open closed ("=SUM(A1:A3" → "=SUM(A1:A3)", as Excel
- * does). Undefined when it ends where something must follow ("=1+", "=A1&", "=\"open text"): not a formula yet.
- * Anything else the reader does not understand is kept as typed: it may be a formula of a kind it does not know.
+ * does). Undefined when it does not parse: one that ends where something must follow ("=1+", "=A1&", "=\"open text")
+ * is not a formula yet, and one with a mistake before its end ("=A1+*2", "=)") is one the file cannot hold, as Excel
+ * repairs such a file (`parseInput`). Either is kept as the text typed.
  */
 function typedFormula(f: string): string | undefined {
   let text = f
@@ -306,9 +307,8 @@ function typedFormula(f: string): string | undefined {
       return text
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return f
-      if (e.message === 'unterminated string') return undefined
-      // wrong before its end: as typed it is something the reader does not know; with parentheses closed, it was not finished
-      if (e.pos !== -1) return closed ? undefined : f
+      // an open text, a mistake or a token where none may be: as typed it is no formula that reads
+      if (e.message === 'unterminated string' || e.pos !== -1) return undefined
       // (-1: the formula ended where more was expected: an argument list or a group left open, or an operator with nothing after it)
       text += ')'
     }
