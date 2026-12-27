@@ -5,7 +5,7 @@
  * The other kinds (whole numbers, dates, text lengths, custom formulas) are not enforced.
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
-import { shiftSqref, type Shift } from './follow'
+import { anchoredAt, lost, outside, shiftSqref, type Rewrite, type Shift } from './follow'
 import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
 import type { CellValidation, Range } from './types'
 import { colName, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -142,22 +142,53 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
 export function withoutRange(list: DataValidation[], range: Range): DataValidation[] {
   return list.flatMap((v) => {
     if (!v.ranges.some((g) => meet(g, range))) return [v]
-    const ranges: Range[] = []
-    for (const g of v.ranges) {
-      if (!meet(g, range)) {
-        ranges.push(g)
-        continue
-      }
-      // what is above, left, right, under
-      const r0 = Math.max(g.r0, range.r0)
-      const r1 = Math.min(g.r1, range.r1)
-      if (g.r0 < range.r0) ranges.push({ r0: g.r0, c0: g.c0, r1: range.r0 - 1, c1: g.c1 })
-      if (g.c0 < range.c0) ranges.push({ r0, c0: g.c0, r1, c1: range.c0 - 1 })
-      if (g.c1 > range.c1) ranges.push({ r0, c0: range.c1 + 1, r1, c1: g.c1 })
-      if (g.r1 > range.r1) ranges.push({ r0: range.r1 + 1, c0: g.c0, r1: g.r1, c1: g.c1 })
-    }
+    const ranges = v.ranges.flatMap((g) => outside(g, range))
     return ranges.length ? [placed(v, ranges)] : []
   })
+}
+
+/**
+ * The rules of each sheet after `rw` (a range moved): `lists` by the sheet's name, and the lists that come out. A rule
+ * on cells that went to another sheet goes there; one that says the same on the cells that stayed and those that moved
+ * stays one. A list that did not change is the same object.
+ */
+export function followValidations(lists: Map<string, DataValidation[]>, rw: Rewrite): Map<string, DataValidation[]> {
+  const out = new Map<string, DataValidation[]>([...lists.keys()].map((name) => [name, []]))
+  const changed = new Set<string>()
+  for (const [home, list] of lists) {
+    for (const v of list) {
+      const areas = sqrefOf(v.ranges)
+      const made: { sheet: string; v: DataValidation; first?: Range }[] = []
+      let pieces = rw.place(areas, home, 'rule', true)
+      if (pieces.some((p) => [v.f1, v.f2].some((f) => f !== undefined && lost(f, p.formula(f))))) pieces = rw.place(areas, home, 'rule', true, true)
+      for (const p of pieces) {
+        const ranges = parseSqref(p.areas)
+        if (!ranges.length) continue
+        const like = made.find((x) => x.sheet === p.sheet)
+        if (like) {
+          const [as] = mapValidations([v], anchoredAt(p, like.first))
+          if (as.f1 === like.v.f1 && as.f2 === like.v.f2) {
+            like.v = { ...like.v, ranges: [...like.v.ranges, ...ranges] }
+            continue
+          }
+        }
+        let [next] = mapValidations([v], p.formula)
+        // (on another sheet it is no element of the file there: it has no place in it)
+        if (p.sheet !== home) {
+          const { n: _n, ...rest } = next
+          next = rest
+        }
+        made.push({ sheet: p.sheet, v: p.areas === areas && p.sheet === home ? next : { ...next, ranges }, first: p.first })
+      }
+      if (made.length !== 1 || made[0].sheet !== home || made[0].v !== v) {
+        changed.add(home)
+        for (const m of made) changed.add(m.sheet)
+      }
+      for (const m of made) out.get(m.sheet)?.push(m.v)
+    }
+  }
+  for (const [name, list] of lists) if (!changed.has(name)) out.set(name, list)
+  return out
 }
 
 /** the validations on the cells of `range` only */

@@ -243,16 +243,16 @@ export class XlsxCollabWorker {
         if (op.rec === null) throw new SkipOp()
         if (op.rec !== undefined) {
           await this.sheet(op.rec.sheet)
-          const said = await ed.adopted(op.rec)
+          const said = await ed.adopted(op.rec, op.which)
           if (!said) throw new SkipOp()
-          const res = ed.restoreRecord(said.ch, op.which)
+          const res = { ...ed.restoreRecord(said.ch, op.which), undone: op.which === 'prev' }
           if (said.styles) res.styles = [...(res.styles ?? []), ...said.styles]
           return res
         }
         // (an operation from before that was sent: each copy's own record of it)
         const ch = this.own(op.target)
         if (!ch) throw new SkipOp()
-        return ed.restoreRecord(ch, op.which)
+        return { ...ed.restoreRecord(ch, op.which), undone: op.which === 'prev' }
       }
     }
   }

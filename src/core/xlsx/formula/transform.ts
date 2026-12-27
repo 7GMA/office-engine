@@ -144,19 +144,49 @@ export interface MoveOp {
   dc: number
 }
 
+/** how far the cells a formula is read for are from the one it is written for: the first and last of them */
+export interface Sweep {
+  r0: number
+  c0: number
+  r1: number
+  c1: number
+}
+
+const NO_SWEEP: Sweep = { r0: 0, c0: 0, r1: 0, c1: 0 }
+
+/** the references a formula names */
+export function refsIn(text: string): RefAddr[] {
+  const out: RefAddr[] = []
+  rewrite(text, (t) => {
+    if (t.t === 'ref') out.push(t.ref)
+    return undefined
+  })
+  return out
+}
+
 /**
  * Rewrite references after cells were moved: a reference to cells of the block (all of them inside it) follows them,
  * the others stay. `home`: the sheet the formula is on now; `was`: the sheet it was on, for a formula that moved with
  * the block to another sheet (what it read of its old sheet, it still reads there).
+ * `keep`: a reference that names its sheet goes on naming it, on that sheet too: a series of a chart or the data of a
+ * sparkline has to, and what does not move is left as written.
+ * `sweep`: for the formula of a rule (conditional format, validation), which is written for one cell and read by
+ * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
+ * sweep), and follows only when all of those are in the block.
  */
-export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home): string {
+export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep): string {
   return rewrite(text, (t) => {
     if (t.t !== 'ref') return undefined
     const a = t.ref
     const sheet = a.sheet ?? was
-    const inside = sameSheet(sheet, op.from) && (a.kind === 'cell' || a.kind === 'area') && a.r0 >= op.r0 && a.r1 <= op.r1 && a.c0 >= op.c0 && a.c1 <= op.c1
+    const s = sweep ?? NO_SWEEP
+    // the first and last row (column) read, by any of the cells the formula is read for
+    const inside =
+      sameSheet(sheet, op.from) && (a.kind === 'cell' || a.kind === 'area') &&
+      Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)) >= op.r0 && Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1)) <= op.r1 &&
+      Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)) >= op.c0 && Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1)) <= op.c1
     const target = inside ? op.to : sheet
-    const local = sameSheet(target, home)
+    const local = sameSheet(target, home) && !(keep && a.sheet !== undefined)
     // as written: nothing of it moved, and it names its sheet as it has to
     if (!inside && (a.sheet === undefined) === local) return undefined
     const b: RefAddr = inside ? { ...a, r0: a.r0 + op.dr, r1: a.r1 + op.dr, c0: a.c0 + op.dc, c1: a.c1 + op.dc } : { ...a }

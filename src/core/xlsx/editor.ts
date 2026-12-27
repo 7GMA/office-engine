@@ -3,7 +3,7 @@
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
 import { officeHex } from '../color'
-import { relOfType, type OpcPackage } from '../opc'
+import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
 import { writeXlsxComments } from './comments'
 import {
@@ -17,8 +17,8 @@ import { numberSyntax, readTyped, type TypedNumber } from '../number-input'
 import { readDateTime } from './typed-date'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult } from './types'
-import { LIST_REFUSED, listFormula, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
+import type { BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
+import { LIST_REFUSED, listFormula, followValidations, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
@@ -28,7 +28,7 @@ import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { Value } from './formula'
 import { dataTableXml, isXml, xtraOf } from './cellxtra'
-import { followNodes, followParts, followSheetTail, renameInCharts, sheetTail, type ForeignShift, type PartEdit } from './follow'
+import { declared, followChange, followParts, followRest, followTail, partPatch, patchPart, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache,
@@ -36,6 +36,7 @@ import {
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { TABLE_FILTER } from './types'
+import { relocationBack } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -85,6 +86,10 @@ export interface Change {
   parts?: PartEdit[]
   /** the defined names and the tables as the formulas see them, before and after (they follow the rows / columns too) */
   book?: { before: BookState; after: BookState }
+  /** what what follows the rows of the sheets is written by, from this change on (see `RefChange`) */
+  ref?: RefChange
+  /** the block a cut and paste moved (see `XlsxEditResult.relocated`) */
+  moved?: Relocation
   /**
    * The rows of `range` put in another order (a sort): row `i` of the range took the cells of row `order[i]`. The
    * cells are moved, not kept here; the formulas among them, as their text was before and is after (it follows the
@@ -95,7 +100,7 @@ export interface Change {
    * the data validations of sheets before and after. `range`: the cells they were set on (without it they followed
    * rows / columns); a validation is never changed in place, the list is
    */
-  rules?: { sheet: number; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
+  rules?: { sheet: number; range?: Range; byRule?: boolean; before: DataValidation[]; after: DataValidation[] }[]
   /** the format (style index) of cells before and after, by cell key; -1: no cell (the change made one to hold a format) */
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
   /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
@@ -116,7 +121,11 @@ export interface XRec {
   sheetwide?: boolean
   cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean; prevA?: Range; nextA?: Range }[]
   lay?: LayoutDelta
-  rules?: { sheet: string; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
+  rules?: { sheet: string; range?: Range; byRule?: boolean; before: DataValidation[]; after: DataValidation[] }[]
+  /** what changed in parts besides the sheets, and after their rows (a range moved, a sort) */
+  parts?: PartPatch[]
+  tails?: SectionEdit[]
+  moved?: Relocation
   others?: { sheet: string; key: number; prev: string; next: string }[]
   restyle?: { keys: number[]; before: number[]; after: number[] }
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
@@ -1591,9 +1600,16 @@ export class XlsxEditor {
       // A change of the rules of some cells puts back the rules of those cells only: a list somebody set on other cells
       // since (a change of theirs commuted with this one, see `footprint`) is not undone with it. The list as the
       // change left it (nothing set since): put back whole, as it was.
-      setValidations(vd, !v.range || vd.validations === left ? to : [...withoutRange(vd.validations, v.range), ...withinRange(to, v.range)])
+      if (v.byRule) setValidations(vd, restoreRules(vd.validations, left, to))
+      else setValidations(vd, !v.range || vd.validations === left ? to : [...withoutRange(vd.validations, v.range), ...withinRange(to, v.range)])
     }
-    for (const p of ch.parts ?? []) this.wb.pkg.setPart(p.path, which === 'prev' ? p.prev : p.next)
+    // (an empty text is a part that was not there: the relationships a link brought to a sheet without any)
+    for (const p of ch.parts ?? []) this.wb.pkg.setPart(p.path, (which === 'prev' ? p.prev : p.next) || null)
+    if (ch.parts?.length) this.bookChanged = true
+    if (ch.ref) {
+      if (which === 'prev') this.unfollow(ch.ref)
+      else this.follow(ch.ref)
+    }
     if (ch.book) {
       const b = which === 'prev' ? ch.book.before : ch.book.after
       this.wb.names = b.names
@@ -1615,15 +1631,17 @@ export class XlsxEditor {
     if (ch.restyle) this.restyle(d, ch.restyle, which)
     this.apply(d, ch.cells, which)
     if (ch.lay) applyDelta(d, ch.lay, which)
-    const recalc = ch.full || ch.others?.length || ch.sort ? this.recalcAll() : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
-    return { sheet: ch.sheet, range: ch.range, ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    const recalc = ch.full || ch.others?.length || ch.sort || ch.book ? this.recalcAll() : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
+    const moved: Relocation | undefined =
+      ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta } : undefined)
+    return { sheet: ch.sheet, range: ch.range, ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   undo(): XlsxEditResult | null {
     const ch = this.undoStack.pop()
     if (!ch) return null
     this.redoStack.push(ch)
-    return this.step(ch, 'prev')
+    return { ...this.step(ch, 'prev'), undone: true }
   }
 
   redo(): XlsxEditResult | null {
@@ -1697,6 +1715,7 @@ export class XlsxEditor {
       rules: ch.rules?.map((v) => {
         const now = this.wb.sheetsData.get(v.sheet)?.validations ?? []
         const [left, to] = which === 'prev' ? [v.after, v.before] : [v.before, v.after]
+        if (v.byRule) return { ...v, before: now, after: restoreRules(now, left, to) }
         if (v.range && now !== left && rulesKey(now, v.range) !== rulesKey(left, v.range)) return { ...v, before: now, after: now }
         return { ...v, before: now, after: now === left || !v.range ? to : [...withoutRange(now, v.range), ...withinRange(to, v.range)] }
       }),
@@ -1711,6 +1730,11 @@ export class XlsxEditor {
         after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
       },
       filtered: ch.filtered,
+      parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
+      book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
+      moved: ch.moved && (which === 'prev' ? relocationBack(ch.moved) : ch.moved),
+      // (what follows the rows of the sheets: the entries that still read as the change left them are turned back)
+      ref: ch.ref?.kind === 'sections' ? { kind: 'sections', edits: turned(ch.ref.edits, which) } : undefined,
       // (the rows as they are now, put back in the order they had)
       sort: ch.sort && (which === 'prev' ? { order: inverse(ch.sort.order), before: ch.sort.after, after: ch.sort.before } : ch.sort),
       cm: cm?.length ? { before: cm.map(([id]) => [id, this.wb.comments.get(id) ?? null]), after: cm } : undefined,
@@ -1753,7 +1777,7 @@ export class XlsxEditor {
    * rules and comments (rows or columns that moved: nothing takes those back this way).
    */
   async portable(ch: Change): Promise<XRec | undefined> {
-    if (ch.full || ch.parts || ch.book) return undefined
+    if (ch.full) return undefined
     const path = (i: number) => this.wb.sheets[i]?.path
     const sheet = path(ch.sheet)
     if (sheet === undefined) return undefined
@@ -1795,7 +1819,10 @@ export class XlsxEditor {
       ch.restyle.after.forEach(st)
       out.restyle = { keys: packRuns(ch.restyle.keys), before: packRuns(ch.restyle.before), after: packRuns(ch.restyle.after) }
     }
+    if (ch.parts) out.parts = ch.parts.map(partPatch).filter((p) => p.edits.length)
+    if (ch.ref?.kind === 'sections') out.tails = ch.ref.edits
     if (ch.sort) out.sort = ch.sort
+    if (ch.moved) out.moved = ch.moved
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
     if (ch.sheetwide) out.sheetwide = true
@@ -1808,7 +1835,7 @@ export class XlsxEditor {
    * is not a change this workbook can take (a sheet that is gone, cells outside the sheet, something that is no
    * change at all). `styles`: the formats added to the table for it.
    */
-  async adopted(x: XRec): Promise<{ ch: Change; styles?: XlsxEditResult['styles'] } | undefined> {
+  async adopted(x: XRec, which: 'prev' | 'next'): Promise<{ ch: Change; styles?: XlsxEditResult['styles'] } | undefined> {
     if (!x || typeof x !== 'object' || !Array.isArray(x.cells) || !x.styles || typeof x.styles !== 'object') return undefined
     await this.ready()
     const index = (p: unknown) => (typeof p === 'string' ? this.wb.sheets.findIndex((s) => s.path === p) : -1)
@@ -1913,7 +1940,7 @@ export class XlsxEditor {
         }
         const [before, after] = [rules(v.before), rules(v.after)]
         if (!before || !after) return undefined
-        ch.rules.push({ sheet: i, ...(v.range ? { range: v.range } : {}), before, after })
+        ch.rules.push({ sheet: i, ...(v.range ? { range: v.range } : {}), ...(v.byRule ? { byRule: true } : {}), before, after })
       }
     }
     if (x.others) {
@@ -1938,6 +1965,30 @@ export class XlsxEditor {
       const pairs = (v: unknown): v is [number, string][] => Array.isArray(v) && v.every((p) => Array.isArray(p) && int(p[0], CELLS) && typeof p[1] === 'string')
       if (!Array.isArray(x.sort.order) || x.sort.order.length !== n || !x.sort.order.every((i) => int(i, n)) || new Set(x.sort.order).size !== n || !pairs(x.sort.before) || !pairs(x.sort.after)) return undefined
       ch.sort = { order: [...x.sort.order], before: x.sort.before, after: x.sort.after }
+    }
+    if (x.moved?.kind === 'move') {
+      const m = x.moved
+      if (![m.from, m.to].every((v) => typeof v === 'string') || ![m.dr, m.dc, m.range?.r0, m.range?.c0, m.range?.r1, m.range?.c1].every(Number.isInteger)) return undefined
+      ch.moved = m
+    }
+    if (x.tails) {
+      const entry = (c: unknown) => Array.isArray(c) && Number.isInteger(c[0]) && typeof c[1] === 'string' && Array.isArray(c[2]) && c[2].every((n) => typeof n === 'string' && n.startsWith('<'))
+      const known = (e: SectionEdit) => !!e && index(e.path) >= 0 && typeof e.name === 'string' && typeof e.prefix === 'string' && Array.isArray(e.changes) && e.changes.every(entry)
+      if (!Array.isArray(x.tails) || !x.tails.every(known)) return undefined
+      ch.ref = { kind: 'sections', edits: x.tails.map((e) => ({ path: e.path, name: e.name, prefix: e.prefix, changes: e.changes })) }
+    }
+    if (x.parts) {
+      const parts: PartEdit[] = []
+      for (const p of x.parts) {
+        if (!p || typeof p.path !== 'string' || !this.wb.pkg.has(p.path) || !Array.isArray(p.edits) || !p.edits.every((e) => Array.isArray(e) && e.length === 5 && typeof e[0] === 'string' && typeof e[1] === 'string' && typeof e[2] === 'string')) return undefined
+        const now = await this.wb.pkg.text(p.path)
+        const to = patchPart(now, p, which)
+        if (to !== now) parts.push(which === 'prev' ? { path: p.path, prev: to, next: now } : { path: p.path, prev: now, next: to })
+      }
+      if (parts.length) {
+        ch.parts = parts
+        ch.book = await this.bookAfter(parts, which)
+      }
     }
     if (x.cm) {
       const list = (v: unknown): [string, DocComment | null][] | undefined => {
@@ -2074,8 +2125,11 @@ export class XlsxEditor {
         const before = snapshot(d)
         const delta = op.op.startsWith('insert') ? op.n : -op.n
         const edits = shiftSheet(d, name, axis, op.at, delta, others)
+        const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at: op.at, delta } }
+        const ref: RefChange = { kind: 'shift', path: this.wb.sheets[sheet].path, sheet: name, shift: shift.shift }
+        this.follow(ref)
         // what else points at the cells follows them: names, tables, pictures, charts (the sheet's own filters, links… when it is written)
-        const followed = await followParts(this.wb.pkg, this.wb.mainPath, this.wb.sheets[sheet].path, name, { axis, at: op.at, delta })
+        const followed = await followParts(this.wb.pkg, shift, [{ path: this.wb.sheets[sheet].path, name }], this.wb.mainPath)
         for (const h of followed.headers) setEntry(d, h.r, h.c, [T_STR, h.text, getEntry(d, h.r, h.c)?.[2] ?? 0])
         if (followed.parts.length) this.bookChanged = true
         // (the names and tables the formulas know are those of the parts as they are now)
@@ -2084,7 +2138,7 @@ export class XlsxEditor {
         const cm = this.shiftComments(this.wb.sheets[sheet].path, axis, op.at, delta)
         this.formulaTouched = true
         const recalc = this.recalcAll()
-        const ch: Change = { sheet, cells: [], range: all, sheetwide: true, full: { before, after: snapshot(d) }, cm }
+        const ch: Change = { sheet, cells: [], range: all, sheetwide: true, full: { before, after: snapshot(d) }, cm, ref }
         // the lists of the other sheets that name cells of this one
         for (const o of others) {
           if (o.d === d || !o.d.validations.length) continue
@@ -2094,7 +2148,7 @@ export class XlsxEditor {
           setValidations(o.d, moved)
         }
         // what the other sheets keep after their rows (conditional formats, links…) may name the cells that moved: they are written again,
-        // with the rows / columns of this one counted (`RowPatcher.foreignShifts`)
+        // with the rows / columns of this one counted (`followTail`)
         for (const o of others) if (o.d !== d) await this.markIfNames(o.d, name)
         if (edits.length) ch.others = edits.map((e) => ({ sheet: this.indexOf(e.d), key: e.key, prev: e.prev, next: e.next }))
         if (followed.parts.length) {
@@ -2102,7 +2156,7 @@ export class XlsxEditor {
           ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
         }
         this.newStep(ch)
-        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc }
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc, relocated: { kind: 'shift', sheet: this.wb.sheets[sheet].path, axis, at: op.at, n: delta } }
       }
       case 'merge':
       case 'unmerge': {
@@ -2478,8 +2532,8 @@ export class XlsxEditor {
     if (r0 + h > MAX_ROWS || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
     if (h * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to paste at once (${(h * w).toLocaleString()})`)
     await this.wb.ensure(d, r0, r0 + h - 1)
-    const dr = r0 - op.from.r0
-    const dc = c0 - op.from.c0
+    const dr = op.kept ? 0 : r0 - op.from.r0
+    const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name
     const src = this.wb.sheets.find((x) => x.path === op.from.sheet)
     const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, r0: op.from.r0, c0: op.from.c0, r1: op.from.r0 + h - 1, c1: op.from.c0 + w - 1, dr, dc } : undefined
@@ -2531,13 +2585,20 @@ export class XlsxEditor {
       }
       for (const o of others) setFormula(this.wb.sheetsData.get(o.sheet)!, o.key, o.next)
     }
+    // names, formats, validations, links, comments, charts: what else says where the cells cut are
+    const followed: Change = { sheet, cells: [], range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 } }
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) await this.followMove(move, src!.path, this.wb.sheets[sheet].path, followed)
     this.apply(d, changes, 'next')
     const res = this.record(sheet, changes, { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 })
     if (ed && [...adopted.values()].some((k) => k >= styles)) res.styles = this.restyled(ed, styles)
-    if (others.length) {
-      this.undoStack[this.undoStack.length - 1].others = others
-      res.recalc = this.recalcAll()
+    const ch = this.undoStack[this.undoStack.length - 1]
+    const { rules, parts, book, ref, cm } = followed
+    Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }) })
+    if (move && h && w && (move.dr || move.dc || move.from !== move.to)) {
+      res.relocated = ch.moved = { kind: 'move', from: src!.path, to: this.wb.sheets[sheet].path, range: { r0: move.r0, c0: move.c0, r1: move.r1, c1: move.c1 }, dr: move.dr, dc: move.dc }
     }
+    if (others.length) ch.others = others
+    if (others.length || book) res.recalc = this.recalcAll()
     return res
   }
 
@@ -2736,7 +2797,7 @@ export class XlsxEditor {
    * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
    * with them, comments with their cells. The rows the sheet's filter hides stay where they are.
    */
-  private sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): XlsxEditResult {
+  private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
     expandShared(d)
     // (Excel refuses too: "all the merged cells need to be the same size")
     if (d.merges.some((m) => m.r1 >= range.r0 && m.r0 <= range.r1 && m.c1 >= range.c0 && m.c0 <= range.c1)) {
@@ -2799,12 +2860,16 @@ export class XlsxEditor {
       }
     }
     const cm = this.sortComments(this.wb.sheets[sheet].path, range, at)
+    // (the links of the rows go with them)
+    const info = this.wb.sheets[sheet]
+    const edits = await followChange([this.tailEntry(info, await this.tailOf(info.path))], { kind: 'sort', sheet: info.name, range, to: at }, async () => undefined)
     this.moveRows(d, range, order, before, after)
     const lay = this.sortHidden(d, range, order)
-    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay }
+    const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay, ...(edits.length ? { ref: { kind: 'sections', edits } as RefChange } : {}) }
+    if (ch.ref) this.follow(ch.ref)
     this.newStep(ch)
     if (before.length) this.formulaTouched = true
-    return { sheet, range, recalc: this.recalcAll(), ...(lay ? { layout: this.layout(sheet) } : {}), ...sorted }
+    return { sheet, range, relocated: { kind: 'sort', sheet: this.wb.sheets[sheet].path, range }, recalc: this.recalcAll(), ...(lay ? { layout: this.layout(sheet) } : {}), ...sorted }
   }
 
   /**
@@ -2957,11 +3022,17 @@ export class XlsxEditor {
       }
     }
     let recalc: number[] | undefined
+    let relocated: Relocation | undefined
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
         const path = pkg.freeName('xl/worksheets', 'sheet', 'xml')
         this.newSheets.set(path, xml)
+        // (its XML is as the workbook is now: it follows what changes from here on)
+        this.wb.followSince.set(path, this.wb.followLog.length)
+        // (a deleted sheet may have had its name: nothing read of that one is of this one)
+        this.tailMemos.delete(path)
+        this.roots.delete(path)
         pkg.setPart(path, xml)
         await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
         const rid = await pkg.addRel(this.wb.mainPath, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet', path)
@@ -2999,6 +3070,11 @@ export class XlsxEditor {
         const xml = duplicateXml(source, src.name, name)
         const path = pkg.freeName('xl/worksheets', 'sheet', 'xml')
         this.newSheets.set(path, xml)
+        // (its XML is as the workbook is now: it follows what changes from here on)
+        this.wb.followSince.set(path, this.wb.followLog.length)
+        // (a deleted sheet may have had its name: nothing read of that one is of this one)
+        this.tailMemos.delete(path)
+        this.roots.delete(path)
         pkg.setPart(path, xml)
         await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
         const rid = await pkg.addRel(this.wb.mainPath, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet', path)
@@ -3022,15 +3098,15 @@ export class XlsxEditor {
         setAttr(node, 'name', name)
         // what reads the sheet names it as it is called now: the formulas, and the defined names (print areas, named ranges)
         eachFormula((f) => renameSheetInFormula(f, old.name, name))
-        await renameInCharts(pkg, old.name, name)
+        await followParts(pkg, { kind: 'rename', from: old.name, to: name }, sheets)
         // validations and conditional formats naming it: the sheets that hold some are written again, with its name of now
         for (const s of sheets) {
           const d = this.wb.sheetsData.get(s.index)
           if (!d) continue
-          d.renames.push([old.name, name])
           d.validations = mapValidations(d.validations, (f) => renameSheetInFormula(f, old.name, name))
-          if (!this.newSheets.has(s.path) && !needsWrite(d) && (await sheetTail(pkg, s.path).catch(() => '')).toLowerCase().includes(old.name.toLowerCase())) d.formulaChanged = true
+          await this.markIfNames(d, old.name)
         }
+        this.follow({ kind: 'rename', path: old.path, from: old.name, to: name })
         old.name = name
         break
       }
@@ -3058,6 +3134,12 @@ export class XlsxEditor {
           const left = mapValidations(d.validations, (f) => dropSheetInFormula(f, s.name))
           if (left.some((v, i) => v !== d.validations[i])) setValidations(d, left)
         }
+        relocated = { kind: 'drop', sheet: s.path }
+        // and so do the charts, conditional formats, sparklines, controls; a link to a place on it goes
+        const gone: Transform = { kind: 'drop', sheet: s.name }
+        await followParts(pkg, gone, sheets)
+        const edits = await followChange(await this.tailsOf(), gone, async () => undefined)
+        if (edits.length) this.follow({ kind: 'sections', edits })
         // the calculation chain lists its cells: it goes at the next save
         this.formulaTouched = true
         this.wb.calc.invalidate()
@@ -3087,20 +3169,163 @@ export class XlsxEditor {
     this.wb.calc.invalidate()
     // (so are the names local to a sheet, and the tables: each is of a sheet)
     await this.wb.loadNames().catch(() => {})
-    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}) }
+    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
   }
 
-  /** what follows the rows of each sheet of the file (lowercased), read once: the file does not change */
+  /** what follows the rows of each sheet of the file, read once: the file does not change */
   private tails = new Map<string, Promise<string>>()
+  private tailOf(path: string): Promise<string> {
+    const made = this.newSheets.get(path)
+    if (made !== undefined) return Promise.resolve(tailOfXml(made))
+    let tail = this.tails.get(path)
+    if (!tail) this.tails.set(path, (tail = sheetTail(this.wb.pkg, path).catch(() => '')))
+    return tail
+  }
+
+  private tailEntry(s: { path: string; name: string }, tail: string): TailOf {
+    let memo = this.tailMemos.get(s.path)
+    if (!memo) this.tailMemos.set(s.path, (memo = {}))
+    return { path: s.path, name: s.name, tail, memo, log: this.wb.followLog.slice(this.wb.followSince.get(s.path) ?? 0) }
+  }
+
+  private tailMemos = new Map<string, object>()
+  private roots = new Map<string, Promise<Namespaces>>()
+
+  /** the namespaces the root of the sheet at `path` declares (read from its first bytes, once) */
+  private rootOf(path: string): Promise<Namespaces> {
+    let root = this.roots.get(path)
+    if (!root)
+      this.roots.set(
+        path,
+        (root = (async () => {
+          const made = this.newSheets.get(path)
+          let head = made ?? ''
+          if (made === undefined) {
+            const reader = (await this.wb.pkg.stream(path)).getReader()
+            const dec = new TextDecoder()
+            while (!/<(?:[\w.-]+:)?worksheet\b[^>]*>/.test(head)) {
+              const { done, value } = await reader.read()
+              if (done) break
+              head += dec.decode(value, { stream: true })
+            }
+            await reader.cancel()
+          }
+          return declared(/<(?:[\w.-]+:)?worksheet\b([^>]*)>/.exec(head)?.[1] ?? '')
+        })().catch(() => new Map())),
+      )
+    return root
+  }
+
+  /** every sheet with what follows its rows and the changes it follows */
+  private async tailsOf(): Promise<TailOf[]> {
+    return Promise.all(this.wb.sheets.map(async (s) => this.tailEntry(s, await this.tailOf(s.path))))
+  }
+
+  /** what follows the rows is written by `change` from now on; the sheets whose sections it changes are written again */
+  private follow(change: RefChange) {
+    this.wb.followLog.push(change)
+    this.wb.followRev++
+    if (change.kind !== 'sections') return
+    for (const [i, d] of this.wb.sheetsData) if (change.edits.some((e) => e.path === this.wb.sheets[i]?.path)) d.formulaChanged = true
+  }
+
+  private unfollow(change: RefChange) {
+    const at = this.wb.followLog.lastIndexOf(change)
+    if (at < 0) return
+    this.wb.followLog.splice(at, 1)
+    this.wb.followRev++
+  }
+
+  /** the names and tables as they are, and as the parts read with `parts` made (`which`), which are taken back after */
+  private async bookAfter(parts: PartEdit[], which: 'prev' | 'next'): Promise<NonNullable<Change['book']>> {
+    const state = (): BookState => ({ names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots })
+    const now = state()
+    for (const p of parts) this.wb.pkg.setPart(p.path, (which === 'prev' ? p.prev : p.next) || null)
+    await this.wb.loadNames()
+    const then = state()
+    for (const p of parts) this.wb.pkg.setPart(p.path, (which === 'prev' ? p.next : p.prev) || null)
+    Object.assign(this.wb, now)
+    this.wb.calc.namesChanged()
+    return which === 'prev' ? { before: then, after: now } : { before: now, after: then }
+  }
+
+  /**
+   * Cells were cut and pasted: everything that says where they are, besides the formulas of cells (the caller's), says
+   * where they are now, and what was on the cells pasted over is gone with them. What it records is put on `ch`.
+   */
+  private async followMove(move: MoveOp, fromPath: string, toPath: string, ch: Change): Promise<void> {
+    const t: Transform = { kind: 'move', move }
+    const book: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
+    const { parts } = await followParts(this.wb.pkg, t, [{ path: fromPath, name: move.from }], this.wb.mainPath)
+    const links: PartEdit[] = []
+    const edits = await followChange(await this.tailsOf(), t, async (from, to, id) => {
+      const rel = (await this.wb.pkg.rels(from).catch(() => undefined))?.get(id)
+      if (!rel) return undefined
+      const rp = relsPathFor(to)
+      const prev = this.wb.pkg.has(rp) ? await this.wb.pkg.text(rp) : ''
+      const next = await this.wb.pkg.addRel(to, rel.type, rel.target, !!rel.external)
+      const now = await this.wb.pkg.text(rp)
+      const had = links.find((p) => p.path === rp)
+      if (had) had.next = now
+      else if (now !== prev) links.push({ path: rp, prev, next: now })
+      return next
+    }, (path) => this.rootOf(path))
+    parts.push(...links)
+    if (parts.length) {
+      this.bookChanged = true
+      await this.wb.loadNames()
+      ch.parts = parts
+      ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
+    }
+    if (edits.length) {
+      ch.ref = { kind: 'sections', edits }
+      this.follow(ch.ref)
+    }
+    const lists = new Map<string, DataValidation[]>()
+    for (const [i, d] of this.wb.sheetsData) if (this.wb.sheets[i]) lists.set(this.wb.sheets[i].name, d.validations)
+    const moved = followValidations(lists, rewriteFor(t))
+    for (const [i, d] of this.wb.sheetsData) {
+      const after = this.wb.sheets[i] && moved.get(this.wb.sheets[i].name)
+      if (!after || after === d.validations) continue
+      ;(ch.rules ??= []).push({ sheet: i, byRule: true, before: d.validations, after })
+      setValidations(d, after)
+    }
+    const cm = this.moveComments(fromPath, toPath, move)
+    if (cm) ch.cm = cm
+  }
+
+  /** the comments of the cells cut go with them; those of the cells pasted over are gone */
+  private moveComments(fromPath: string, toPath: string, m: MoveOp): Change['cm'] {
+    const store = this.wb.comments
+    const before: [string, DocComment | null][] = []
+    const after: [string, DocComment | null][] = []
+    const set = (id: string, c: DocComment | null) => {
+      before.push([id, store.get(id) ?? null])
+      after.push([id, c])
+      store.set(id, c)
+    }
+    const inside = (r: number, c: number, dr: number, dc: number) => r >= m.r0 + dr && r <= m.r1 + dr && c >= m.c0 + dc && c <= m.c1 + dc
+    const moving: DocComment[] = []
+    const gone: DocComment[] = []
+    for (const t of store.threads()) {
+      const a = t.root.at
+      if (!a || !('sheet' in a)) continue
+      if (a.sheet === fromPath && inside(a.r, a.c, 0, 0)) moving.push({ ...t.root, at: { sheet: toPath, r: a.r + m.dr, c: a.c + m.dc } })
+      else if (a.sheet === toPath && inside(a.r, a.c, m.dr, m.dc)) gone.push(...t.replies, t.root)
+    }
+    // (those that go first: their cells are free for those that come)
+    for (const c of gone) set(c.id, null)
+    for (const c of moving) set(c.id, c)
+    return before.length ? { before, after } : undefined
+  }
 
   /** the sheet `d` is written again when what follows its rows names sheet `name` (the conditional formats and links there follow it) */
   private async markIfNames(d: SheetData, name: string): Promise<void> {
     const path = this.wb.sheets[this.indexOf(d)]?.path
-    if (!path || needsWrite(d) || this.newSheets.has(path)) return
-    let tail = this.tails.get(path)
-    if (!tail) this.tails.set(path, (tail = sheetTail(this.wb.pkg, path).then((t) => t.toLowerCase(), () => '')))
-    const text = await tail
-    if (text.includes(name.toLowerCase()) || text.includes(escText(name).toLowerCase())) d.formulaChanged = true
+    if (!path || needsWrite(d)) return
+    // (a sheet made here follows what was changed since it was made: its XML is written again with that)
+    const text = (await this.tailOf(path)).toLowerCase()
+    if (text.includes(name.toLowerCase()) || text.includes(escText(name).toLowerCase()) || this.tailEntry({ path, name }, '').log.some((c) => c.kind === 'sections')) d.formulaChanged = true
   }
 
   /** XML of sheets created in this session (no original to stream from) */
@@ -3508,6 +3733,20 @@ function needsWrite(d: SheetData): boolean {
   return d.edited.size > 0 || d.structural || d.dirtyCols || d.dirtyMerges || d.dirtyView || d.dirtyRows.size > 0 || d.dirtyFilter || d.formulaChanged || d.revalued.size > 0 || d.rewrite.size > 0 || d.dirtyValidations
 }
 
+const ruleKey = (v: DataValidation) => JSON.stringify([v.a, v.f1, v.f2, v.ranges.map((g) => [g.r0, g.c0, g.r1, g.c1])])
+
+/**
+ * The rules after a change that moved some (`left`: as it left them) is taken back or made again (`to`), where the
+ * rules are `now`: as they were when nobody changed them since, else the rules the change made go and those it took
+ * away come back, beside what others have set.
+ */
+function restoreRules(now: DataValidation[], left: DataValidation[], to: DataValidation[]): DataValidation[] {
+  const [is, was, will] = [now, left, to].map((list) => list.map(ruleKey))
+  if (now === left || (is.length === was.length && is.every((k, i) => k === was[i]))) return to
+  const [made, kept] = [new Set(was), new Set(will)]
+  return [...now.filter((_, i) => !made.has(is[i]) || kept.has(is[i])), ...to.filter((_, i) => !made.has(will[i]))]
+}
+
 /** the rules of the cells of `range` as a string, whatever their order (to tell whether somebody changed them) */
 function rulesKey(list: DataValidation[], range: Range): string {
   return withinRange(list, range)
@@ -3805,14 +4044,10 @@ class RowPatcher {
     return `<${P}cols>${runs.map((c) => `<${P}col min="${c.min + 1}" max="${c.max + 1}"${c.body}/>`).join('')}</${P}cols>`
   }
 
-  /** the rows / columns that moved in the other sheets: what this sheet's formulas read of them follows */
-  private foreignShifts(): ForeignShift[] {
-    const out: ForeignShift[] = []
-    for (const s of this.wb.sheets) {
-      const x = this.wb.sheetsData.get(s.index)
-      if (x && x !== this.d) for (const shift of x.shifts) out.push({ sheet: s.name, shift })
-    }
-    return out
+  /** the changes what follows the rows of this sheet is written by (see `RefChange`), and the sheet's part */
+  private followed(): [RefChange[], string, string] {
+    const path = this.wb.sheets.find((s) => s.name === this.sheetName)?.path ?? ''
+    return [this.wb.followLog.slice(this.wb.followSince.get(path) ?? 0), path, this.sheetName]
   }
 
   private headFix(head: string): string {
@@ -3873,7 +4108,7 @@ class RowPatcher {
     const d = this.d
     // filters, links, validations, conditional formats: with the rows / columns that moved, the sheets that were renamed
     const source = tail
-    tail = followSheetTail(tail, d.shifts, d.renames, this.sheetName, this.foreignShifts())
+    tail = followTail(tail, ...this.followed())
     if (d.dirtyFilter) tail = this.filterFix(tail)
     if (d.dirtyValidations) tail = this.validationsFix(tail, source)
     if (!d.dirtyMerges && !d.structural) return tail
@@ -3945,7 +4180,7 @@ class RowPatcher {
     }
     const was = find(source).text
     const now = find(tail)
-    const xml = validationsXml(this.d.validations, this.P, was ? rootEl(parseRaw(was)) : undefined, (n) => followNodes(n, this.d.shifts, this.d.renames, this.sheetName, this.foreignShifts()))
+    const xml = validationsXml(this.d.validations, this.P, was ? rootEl(parseRaw(was)) : undefined, (n) => followRest(n, ...this.followed()))
     return tail.slice(0, now.at) + xml + tail.slice(now.at + now.text.length)
   }
 

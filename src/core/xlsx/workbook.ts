@@ -1,5 +1,6 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import { readXlsxComments, XlsxComments } from './comments'
+import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra } from './cellxtra'
 import { escText } from '../raw'
@@ -211,8 +212,6 @@ export class SheetData implements MarkHolder {
   sharedExpanded = false
   /** rows / columns inserted and deleted since the sheet was read, in order: what points at its cells in its XML follows when it is written */
   shifts: Shift[] = []
-  /** sheets renamed since ([old, new]): its validations and conditional formats may name them */
-  renames: [string, string][] = []
   /** formula cells stored without a cached value (to compute after load) */
   uncached: number[] = []
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
@@ -229,8 +228,8 @@ export class SheetData implements MarkHolder {
   formulas = new Map<number, string>()
   merges: Merge[] = []
   /**
-   * The links the file gives its cells (`<hyperlink>`), as read: where each is now is where `shifts` moved its `ref`,
-   * as the sheet's XML is when it is saved (see `linksAt`).
+   * The links the file gives its cells (`<hyperlink>`), as read: where each is now is where the changes made since
+   * (`followLog`: rows and columns, moves, sorts, deleted sheets) put it, as in the XML when it is saved (`linksAfter`).
    */
   links: FileLink[] = []
   /** the data validations of the sheet (the rules for what may be typed in its cells), on the cells they are on now */
@@ -885,6 +884,14 @@ async function readDynamicCm(pkg: OpcPackage, rels: Rels): Promise<Set<number>> 
 
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
+  /**
+   * The changes made that what follows the rows of the sheets is written by (see `RefChange`), in order, and how many
+   * times the list changed (an undone change leaves it). `followSince`: for a sheet whose XML was made here, from which
+   * of them on it is to follow (those before are in the XML).
+   */
+  followLog: RefChange[] = []
+  followRev = 0
+  readonly followSince = new Map<string, number>()
   /** the comments (read in `open`) */
   comments = new XlsxComments()
   readonly calc = new Calc(this)

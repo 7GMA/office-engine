@@ -750,3 +750,184 @@ describe('collab xlsx: a new session on the same workbook', () => {
     other.close()
   })
 })
+
+describe('collab xlsx: cells cut and pasted take what says where they are, on every copy', () => {
+  const CF = (sqref: string) => `<conditionalFormatting sqref="${sqref}"><cfRule type="expression" priority="1"><formula>${sqref.split(':')[0]}&gt;0</formula></cfRule></conditionalFormatting>`
+  const workbook = () =>
+    book({
+      sheets: [
+        {
+          name: 'Data',
+          rows: rows([[1, 30, 'b'], [2, 20, 'a'], [{ f: 'SUM(Vals)', v: 3 }, 10, 'c']]),
+          tail:
+            CF('A1:A2') +
+            '<dataValidations count="1"><dataValidation type="list" sqref="A1:A2"><formula1>"1,2"</formula1></dataValidation></dataValidations>' +
+            '<hyperlinks><hyperlink ref="A1" location="Data!B1"/><hyperlink ref="C1" location="Data!C1"/><hyperlink ref="C3" location="Data!A1"/></hyperlinks>',
+        },
+        { name: 'Other', rows: rows([[1]]), tail: CF('A1') },
+      ],
+      names: '<definedName name="Vals">Data!$A$1:$A$2</definedName>',
+    })
+
+  const join = async (hub: CollabHub, name: string, latency: number) => {
+    const client = await DocumentClient.open(await workbook(), { worker: false })
+    await client.call('xlsx.load', 0)
+    await client.call('xlsx.load', 1)
+    await sleep(30)
+    const transport = new MemoryTransport(hub, () => latency)
+    return { client, transport, collab: startCollab(client, { transport, room: 'moved', user: { name } }) }
+  }
+  type Copy = Awaited<ReturnType<typeof join>>
+  /** what the saved file says of the things that say where cells are */
+  const saved = async (client: DocumentClient) => {
+    const zip = await ZipArchive.open(await openSource(await client.call('save')))
+    const text = async (p: string) => new TextDecoder().decode(await zip.bytes(p))
+    const sheets = await Promise.all(client.info.xlsx!.sheets.map((s) => text(s.path)))
+    const names = /<definedNames>.*<\/definedNames>/.exec(await text('xl/workbook.xml'))?.[0] ?? ''
+    return { names, sheets: sheets.map((x) => x.slice(x.indexOf('</sheetData>'))), cells: sheets.map((x) => x.slice(x.indexOf('<sheetData'), x.indexOf('</sheetData>'))) }
+  }
+  const cut = async (x: Copy, from: Range, to: { r: number; c: number }) => {
+    const clip = await x.client.call('xlsx.copy', 0, from)
+    await x.client.call('xlsx.sheetOp', 0, { op: 'clear', range: from })
+    await x.client.call('xlsx.sheetOp', 0, {
+      op: 'paste', range: { r0: to.r, c0: to.c, r1: to.r + from.r1 - from.r0, c1: to.c + from.c1 - from.c0 }, cells: clip.cells, from: { sheet: clip.sheet, r0: from.r0, c0: from.c0 }, moved: true,
+    })
+  }
+  const note = (x: Copy, r: number, c: number) => {
+    const id = '{33333333-3333-3333-3333-333333333333}'
+    return x.client.call('comments.set', id, { id, author: { name: 'Ann' }, time: '', text: 'note', at: { sheet: x.client.info.xlsx!.sheets[0].path, r, c } })
+  }
+  const others: Record<string, (b: Copy) => Promise<unknown>> = {
+    'a sort of other cells with links': (b) => b.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 0, c0: 1, r1: 2, c1: 2 }, col: 1 }),
+    'a validation put on other cells': (b) => b.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 5, c0: 0, r1: 6, c1: 0 }, rule: { values: ['x'] } }),
+    'a comment on a cell cut': (b) => note(b, 0, 0),
+    'a formula typed that reads a cell cut': (b) => b.client.call('xlsx.set', 1, [{ r: 3, c: 0, input: '=Data!A2*10' }]),
+    'rows inserted above': (b) => b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 1 }),
+    'the sheet renamed': (b) => b.client.call('xlsx.bookOp', { op: 'rename', index: 0, name: 'Numbers' }),
+    'a sheet deleted': (b) => b.client.call('xlsx.bookOp', { op: 'delete', index: 1 }),
+  }
+
+  for (const [what, other] of Object.entries({
+    'rows inserted among the cells cut': (b: Copy) => b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 }),
+    'the cells cut sorted': (b: Copy) => b.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 0, c0: 0, r1: 1, c1: 2 }, col: 1 }),
+  }))
+    test(`${what} before the cut arrives: it is a paste and no move, on every copy`, async () => {
+      const hub = new CollabHub()
+      const a = await join(hub, 'Ann', 0)
+      const b = await join(hub, 'Bob', 0)
+      await settle([a.collab, b.collab])
+      a.transport.drop()
+      await cut(a, { r0: 0, c0: 0, r1: 1, c1: 0 }, { r: 0, c: 4 })
+      await other(b)
+      await settle([b.collab])
+      a.transport.connect()
+      await settle([a.collab, b.collab])
+      const state = await saved(a.client)
+      expect(await saved(b.client)).toEqual(state)
+      // the name did not go to where the cells were pasted
+      expect(state.names).not.toContain('$E$')
+    })
+
+  // Ann cuts A1:A2 (A2 reads A1, among the cells cut, and B1, outside) while Bob puts a row in: the paste comes after it
+  for (const [what, at, sheet, expected] of [
+    ['among the cells cut: the cells go in as cut', 1, 0, ['E1*2+B1', '']],
+    ['above them: the move goes on', 0, 0, ['', 'E2*2+B2']],
+    ['among the cells cut, pasted on another sheet', 1, 1, ['E1*2+Data!B1', '']],
+    ['above them, pasted on another sheet', 0, 1, ['E1*2+Data!B2', '']],
+  ] as const)
+    test(`#244: rows inserted ${what}`, async () => {
+      const hub = new CollabHub()
+      const a = await join(hub, 'Ann', 0)
+      const b = await join(hub, 'Bob', 0)
+      await settle([a.collab, b.collab])
+      await a.client.call('xlsx.set', 0, [{ r: 1, c: 0, input: '=A1*2+B1' }])
+      await settle([a.collab, b.collab])
+      a.transport.drop()
+      const from = { r0: 0, c0: 0, r1: 1, c1: 0 }
+      const clip = await a.client.call('xlsx.copy', 0, from)
+      await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: from })
+      await a.client.call('xlsx.sheetOp', sheet, { op: 'paste', range: { r0: 0, c0: 4, r1: 1, c1: 4 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true })
+      const waiting = b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at, n: 1 })
+      await waiting
+      await settle([b.collab])
+      a.transport.connect()
+      await settle([a.collab, b.collab])
+      expect(await saved(b.client)).toEqual(await saved(a.client))
+      for (const x of [a, b]) {
+        // (the formulas of E2 and E3)
+        const f = async (r: number) => ((await x.client.call('xlsx.cell', sheet, r, 4))?.formula ?? '').replace(/^=/, '')
+        expect([await f(1), await f(2)]).toEqual([...expected])
+      }
+      for (const x of [a, b]) {
+        x.collab.close()
+        x.client.destroy()
+      }
+    })
+
+  for (const [what, other] of Object.entries(others))
+    for (const cutFirst of [true, false])
+      test(`${what}, ${cutFirst ? 'after' : 'before'} the cut in the room's order: the copies save the same`, async () => {
+        const hub = new CollabHub()
+        const a = await join(hub, 'Ann', 0)
+        const b = await join(hub, 'Bob', 0)
+        await settle([a.collab, b.collab])
+        const [late, early] = cutFirst ? [b, a] : [a, b]
+        const act = (x: Copy) => (x === a ? cut(a, { r0: 0, c0: 0, r1: 1, c1: 0 }, { r: 0, c: 4 }) : other(b))
+        late.transport.drop()
+        // (rows, columns and sheets wait for the hub: asked for while away, done once back)
+        const waiting = act(late)
+        if (!(late === b && /rows|renamed|deleted/.test(what))) await waiting
+        await act(early)
+        await settle([early.collab])
+        late.transport.connect()
+        await waiting
+        await settle([a.collab, b.collab])
+        const state = await saved(a.client)
+        expect(await saved(b.client)).toEqual(state)
+        // the move is in it, whatever came between
+        expect(state.names).toMatch(/\$E\$[12]:\$E\$[23]/)
+        if (what !== 'a sheet deleted') expect(state.sheets[0]).toMatch(/<conditionalFormatting sqref="E[12]:E[23]">/)
+        await a.client.call('xlsx.undo')
+        await settle([a.collab, b.collab])
+        expect(await saved(b.client)).toEqual(await saved(a.client))
+        for (const x of [a, b]) {
+          x.collab.close()
+          x.client.destroy()
+        }
+      }, 30_000)
+
+  test('a copy that opened the saved file takes a cut, a sort and their undo as the copy that made them', async () => {
+    const a = await DocumentClient.open(await workbook(), { worker: false })
+    await a.call('xlsx.load', 0)
+    await a.call('xlsx.load', 1)
+    await sleep(30)
+    const [one, two] = a.info.xlsx!.sheets.map((s) => s.path)
+    const apply = async (x: DocumentClient, op: object, kind: 'local' | 'remote') => x.direct('collab.xlsx.apply', op as never, kind)
+    const clip = await a.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 1, c1: 0 })
+    await apply(a, { t: 'sheet', id: '1:1', sheet: one, op: { op: 'clear', range: clip.range } }, 'local')
+    // to the other sheet
+    await apply(a, { t: 'sheet', id: '1:2', sheet: two, op: { op: 'paste', range: { r0: 2, c0: 2, r1: 3, c1: 2 }, cells: clip.cells, from: { sheet: one, r0: 0, c0: 0 }, moved: true, styles: {} } }, 'local')
+    await apply(a, { t: 'sheet', id: '1:3', sheet: one, op: { op: 'sort', range: { r0: 0, c0: 1, r1: 2, c1: 2 }, col: 1, order: [2, 1, 0] } }, 'local')
+    const b = await DocumentClient.open(await a.call('save'), { worker: false })
+    await b.call('xlsx.load', 0)
+    await b.call('xlsx.load', 1)
+    await sleep(30)
+    expect(await saved(b)).toEqual(await saved(a))
+    for (const [id, target, which] of [['1:4', '1:3', 'prev'], ['1:5', '1:2', 'prev'], ['1:6', '1:2', 'next'], ['1:7', '1:2', 'prev']] as const) {
+      const op = { t: 'revert', id, target, which } as { t: 'revert'; rec?: unknown }
+      // (what goes to the room: the operation with what it takes back said in it)
+      await apply(a, op, 'local').then((r) => (op.rec = (r as { carried?: { rec?: unknown } }).carried?.rec))
+      expect(op.rec).toBeDefined()
+      await apply(b, JSON.parse(JSON.stringify(op)), 'remote')
+      expect(await saved(b)).toEqual(await saved(a))
+    }
+    const end = await saved(a)
+    expect(end.names).toContain('Data!$A$1:$A$2')
+    expect(end.sheets[0]).toContain('<conditionalFormatting sqref="A1:A2">')
+    expect(end.sheets[0]).toContain('<hyperlink ref="A1" location="Data!B1"/>')
+    expect(end.sheets[0]).toContain('<hyperlink ref="C3" location="Data!A1"/>')
+    expect(end.sheets[1]).not.toContain('sqref="C3:C4"')
+    a.destroy()
+    b.destroy()
+  }, 30_000)
+})

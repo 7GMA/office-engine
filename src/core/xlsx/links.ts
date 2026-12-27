@@ -3,26 +3,33 @@
  * workbook), the HYPERLINK function its formula calls, or the web and mail addresses written in its text.
  */
 import { findLinks } from '../url'
-import { parseFormula, renameSheetInFormula, shiftFormula, type Ast } from './formula'
-import { shiftSqref } from './follow'
+import { parseFormula, type Ast } from './formula'
+import { linksAfter, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
 import { parseRange, type SheetData, type XlsxWorkbook } from './workbook'
 
-/** where the links of the file are now, by sheet: worked out again when rows / columns moved since (`shifts`) */
-const placed = new WeakMap<SheetData, { key: string; at: (Merge | null)[] }>()
+/** a link of the file as it is now: its element's attributes, on the cells it is on */
+type Placed = { link: SheetData['links'][number]; range: Merge | null }
 
-/** the cells each link of the file is on now (null: they were deleted) */
-function linkRanges(d: SheetData): (Merge | null)[] {
-  const key = JSON.stringify(d.shifts)
+/** where the links of the file are now, by sheet: worked out again when cells moved since (`followRev`) */
+const placed = new WeakMap<SheetData, { key: string; at: Placed[]; log: RefChange[]; count: number; links: SheetData['links'] }>()
+
+/** the links of the file, on the cells each is on now (null: they were deleted), naming the places as they are now */
+function linksNow(wb: XlsxWorkbook, sheet: number, d: SheetData): Placed[] {
+  const key = `${wb.followRev}\n${wb.sheets[sheet].name}\n${d.links.length}`
   const had = placed.get(d)
-  if (had && had.key === key && had.at.length === d.links.length) return had.at
-  const at = d.links.map((l) => {
-    const ref = d.shifts.length ? shiftSqref(l.ref, d.shifts) : l.ref
+  if (had && had.key === key) return had.at
+  const info = wb.sheets[sheet]
+  const log = wb.followLog.slice(wb.followSince.get(info.path) ?? 0)
+  // (from where the changes made before left them, while those are still made: not all over again for each)
+  const on = had && had.count === d.links.length && had.log.every((c, i) => log[i] === c) ? had : undefined
+  const links = linksAfter(on ? on.links : d.links, on ? log.slice(on.log.length) : log, info.path, info.name)
+  const at = links.map((link) => {
     // (a link is on one range: the first, of a list a file wrote)
-    const rg = ref ? parseRange(ref.trim().split(/\s+/)[0]) : undefined
-    return rg && rg.r0 >= 0 && rg.c0 >= 0 && rg.r1 >= rg.r0 && rg.c1 >= rg.c0 ? rg : null
+    const rg = parseRange(link.ref.trim().split(/\s+/)[0])
+    return { link, range: rg && rg.r0 >= 0 && rg.c0 >= 0 && rg.r1 >= rg.r0 && rg.c1 >= rg.c0 ? rg : null }
   })
-  placed.set(d, { key, at })
+  placed.set(d, { key, at, log, count: d.links.length, links })
   return at
 }
 
@@ -46,28 +53,20 @@ function placeOf(wb: XlsxWorkbook, text: string, sheet: number, depth = 0): Cell
   return at < 0 ? undefined : { sheet: at, r: ref.r0, c: ref.c0 }
 }
 
-/** the place a link names, as it is named now: after the sheets renamed and the rows / columns of its own sheet moved */
-function locationNow(d: SheetData, sheetName: string, text: string): string {
-  for (const [from, to] of d.renames) text = renameSheetInFormula(text, from, to)
-  for (const s of d.shifts) text = shiftFormula(text, { sheet: sheetName, formulaSheet: sheetName, ...s })
-  return text
-}
-
 /** the link the file gives cell (r, c) of a sheet, if any */
 async function fileLink(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number, c: number): Promise<CellLink | undefined> {
-  if (!d.links.length) return undefined
-  const ranges = linkRanges(d)
+  const links = linksNow(wb, sheet, d)
   // (the last one of the file wins, as in Excel, where two are on a cell)
-  let i = ranges.length - 1
+  let i = links.length - 1
   for (; i >= 0; i--) {
-    const g = ranges[i]
+    const g = links[i].range
     if (g && r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1) break
   }
-  return i < 0 ? undefined : resolve(wb, sheet, d, d.links[i])
+  return i < 0 ? undefined : resolve(wb, sheet, links[i].link)
 }
 
 /** where a `<hyperlink>` of a sheet leads; none: undefined */
-async function resolve(wb: XlsxWorkbook, sheet: number, d: SheetData, l: SheetData['links'][number]): Promise<CellLink | undefined> {
+async function resolve(wb: XlsxWorkbook, sheet: number, l: SheetData['links'][number]): Promise<CellLink | undefined> {
   const info = wb.sheets[sheet]
   const out: CellLink = { from: 'file' }
   if (l.rid) {
@@ -76,7 +75,7 @@ async function resolve(wb: XlsxWorkbook, sheet: number, d: SheetData, l: SheetDa
     if (rel?.external && rel.target) out.href = l.location ? `${rel.target}#${l.location}` : rel.target
   }
   if (!out.href && l.location) {
-    out.location = locationNow(d, info.name, l.location)
+    out.location = l.location
     out.goto = placeOf(wb, out.location, sheet)
   }
   if (l.tooltip) out.tooltip = l.tooltip
@@ -86,9 +85,9 @@ async function resolve(wb: XlsxWorkbook, sheet: number, d: SheetData, l: SheetDa
 /** the links the file gives a sheet's cells with the cells each is on now, in the file's order */
 export async function fileLinks(wb: XlsxWorkbook, sheet: number, d: SheetData): Promise<{ range: Merge; link: CellLink }[]> {
   const out: { range: Merge; link: CellLink }[] = []
-  if (!d.links.length) return out
-  for (const [i, range] of linkRanges(d).entries()) {
-    const link = range && (await resolve(wb, sheet, d, d.links[i]))
+  // (a move of another sheet may have brought links to one that had none)
+  for (const { link: l, range } of linksNow(wb, sheet, d)) {
+    const link = range && (await resolve(wb, sheet, l))
     if (range && link) out.push({ range: { ...range }, link })
   }
   return out

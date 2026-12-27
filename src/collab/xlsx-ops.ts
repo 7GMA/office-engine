@@ -1,6 +1,7 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
 import { renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
-import type { CellInput, ClipCell, FindOptions, Range, SetOptions, SheetOp } from '../core/xlsx/types'
+import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp } from '../core/xlsx/types'
+import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
@@ -237,6 +238,50 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
 
 const refilters = (o: SheetOp) => o.op === 'filter' || o.op === 'filterBy' || o.op === 'sort'
 
+/** how an operation changes where cells are (undefined: it moves none) */
+function relocationOf(o: XOp): Relocation | undefined {
+  if (o.t === 'book') return o.op.op === 'delete' ? { kind: 'drop', sheet: o.op.path } : undefined
+  if (o.t !== 'sheet') return undefined
+  const op = o.op
+  if (STRUCTURAL.has(op.op)) {
+    const p = op as { op: string; at: number; n: number }
+    return { kind: 'shift', sheet: o.sheet, axis: p.op.endsWith('Rows') ? 'row' : 'col', at: p.at, n: p.op.startsWith('insert') ? p.n : -p.n }
+  }
+  if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
+  const cut = cutRange(o)
+  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc } : undefined
+}
+
+/**
+ * A cut and paste after `prior` moved cells by `change`: its block and formulas carried along as those of a cut
+ * waiting to be pasted are (`carryCut`); where that ends the move, the cells go in as they were cut.
+ */
+function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op: 'paste' }>, prior: XOp, change: Relocation): XOp | null {
+  const cut = cutRange(o)
+  if (!cut) return o
+  let range = op.range
+  if (change.kind === 'shift' && change.sheet === o.sheet) {
+    const moved = shiftSheetOp(op, change.axis, change.at, change.n)
+    if (!moved) return null
+    range = (moved as typeof op).range
+  }
+  // (an op that does not say its sheet's name: a stand-in, which only references without a sheet go by)
+  const said = prior.t === 'sheet' ? prior.name : undefined
+  const name = op.from.name ?? (prior.t === 'sheet' && prior.sheet === cut.sheet ? said : undefined) ?? '?'
+  const nameOf = (path: string) => (prior.t === 'sheet' && path === prior.sheet ? said : undefined)
+  const at = carryCut(pendingCut(op.cells, cut.sheet, name, op.from.r0, op.from.c0), change, nameOf)
+  if (at.at) {
+    const cells = pasteCut(at, at.at, at.name)
+    const { sheet, r0, c0 } = at.at
+    // (the same op where nothing of it changed: nothing to apply again then)
+    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3]))) return o
+    return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}) } } }
+  }
+  const { moved: _, ...plain } = op
+  // (a name no sheet has stands for the sheet pasted on, where that is not the one cut from)
+  return { ...o, op: { ...plain, range, cells: pasteCut(at, range, o.sheet === cut.sheet ? at.name : '?'), kept: true } }
+}
+
 /** `op` adjusted to apply after `prior` (deterministic) */
 export function transformX(op: XOp, prior: XOp): XOp | null {
   if (op.t === 'comment') return transformComment(op, prior)
@@ -249,11 +294,16 @@ export function transformX(op: XOp, prior: XOp): XOp | null {
     const { hidden: _h, ...rest } = op.op
     op = { ...op, op: rest }
   }
+  // the block a cut is to move is where `prior` put it (the same rule as for a cut waiting to be pasted: `carryCut`)
+  const change = relocationOf(prior)
+  if (change && op.t === 'sheet' && op.op.op === 'paste' && op.op.moved && !(change.kind === 'drop' && change.sheet === op.sheet)) return followCutOf(op, op.op, prior, change)
   if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order)
   if (prior.t === 'book') {
     if (prior.op.op === 'delete' && 'sheet' in op && op.sheet === prior.op.path) return null
     if (prior.op.op === 'rename' && prior.op.was !== undefined) {
       const { was, name } = prior.op
+      // (a cut says the name of the sheet it is from)
+      if (op.t === 'sheet' && op.op.op === 'paste' && op.op.from.name === was) op = { ...op, op: { ...op.op, from: { ...op.op.from, name } } }
       return mapFormulas(op, (f) => renameSheetInFormula(f, was, name))
     }
     return op
@@ -295,11 +345,36 @@ export function transformX(op: XOp, prior: XOp): XOp | null {
   return op
 }
 
+/** the cells a cut and paste took, and where it put their top left one */
+function cutRange(o: Extract<XOp, { t: 'sheet' }>): { sheet: string; range: Range; dr: number; dc: number } | undefined {
+  const op = o.op
+  if (op.op !== 'paste' || !op.moved || !op.from) return undefined
+  const h = op.cells.length
+  const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
+  if (!h || !w) return undefined
+  const { r0, c0 } = op.from
+  return { sheet: op.from.sheet, range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }, dr: op.range.r0 - r0, dc: op.range.c0 - c0 }
+}
+
+/** where cell `at` went with the cells of the cut and paste `o` (undefined: it was not among them) */
+function movedTo(o: Extract<XOp, { t: 'sheet' }>, at: { sheet: string; r: number; c: number }) {
+  const cut = cutRange(o)
+  if (!cut || cut.sheet !== at.sheet) return undefined
+  const g = cut.range
+  if (at.r < g.r0 || at.r > g.r1 || at.c < g.c0 || at.c > g.c1) return undefined
+  return { ...at, sheet: o.sheet, r: at.r + cut.dr, c: at.c + cut.dc }
+}
+
 /** a comment op after `prior`: its cell moved by inserted / deleted rows and columns; dropped with its cell or sheet */
 function transformComment(op: Extract<XOp, { t: 'comment' }>, prior: XOp): XOp | null {
   const at = op.c?.at
   if (!at || !('sheet' in at)) return op
   if (prior.t === 'book') return prior.op.op === 'delete' && prior.op.path === at.sheet ? null : op
+  // cells cut and pasted take their threads with them: a comment set meanwhile was meant for the thread
+  if (prior.t === 'sheet' && prior.op.op === 'paste' && prior.op.moved) {
+    const to = movedTo(prior, at)
+    return to ? { ...op, c: { ...op.c!, at: to } } : op
+  }
   // a sort moves the threads of its cells with their rows (the editor does): a comment set meanwhile was meant for the thread
   if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && prior.sheet === at.sheet) {
     const { range, order } = prior.op
@@ -417,12 +492,15 @@ const cut = (o: XOp) => o.t === 'sheet' && o.op.op === 'paste' && !!o.op.moved
  */
 const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort'))
 
-/** a comment set on a cell that a sort of the pending / remote ops moves */
+/** a comment set on a cell that a sort or a cut and paste of the pending / remote ops moves */
 const commentMoved = (o: XOp, p: XOp) => {
-  if (o.t !== 'comment' || p.t !== 'sheet' || p.op.op !== 'sort') return false
+  if (o.t !== 'comment' || p.t !== 'sheet') return false
   const at = o.c?.at
+  if (!at || !('sheet' in at)) return false
+  if (p.op.op === 'paste') return !!movedTo(p, at)
+  if (p.op.op !== 'sort') return false
   const g = p.op.range
-  return !!at && 'sheet' in at && at.sheet === p.sheet && at.r >= g.r0 && at.r <= g.r1 && at.c >= g.c0 && at.c <= g.c1
+  return at.sheet === p.sheet && at.r >= g.r0 && at.r <= g.r1 && at.c >= g.c0 && at.c <= g.c1
 }
 
 const overlap = (a: Range, b: Range) => a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
@@ -442,9 +520,10 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // twice: a cell holds one thread, and a thread set on a cell that has one answers it (`XlsxComments.place`), so which
   // of two threads set on one cell is the thread and which the answer is the order they are applied in.
   if (pending.some((o) => o.t === 'comment') && remote.some((o) => o.t === 'comment')) return true
-  // A sort moves the threads of its rows, and is taken back with them: a comment set or deleted on the other side
-  // (which may be one of those threads: a deletion does not say where it was) is applied in the hub's order too.
-  const sorts = (o: XOp) => o.t === 'sheet' && o.op.op === 'sort'
+  // A sort moves the threads of its rows (a cut and paste those of its cells), and is taken back with them: a comment
+  // set or deleted on the other side (which may be one of those threads: a deletion does not say where it was) is applied
+  // in the hub's order too.
+  const sorts = (o: XOp) => (o.t === 'sheet' && o.op.op === 'sort') || cut(o)
   if ((pending.some(sorts) && remote.some((o) => o.t === 'comment')) || (remote.some(sorts) && pending.some((o) => o.t === 'comment'))) return true
   if (pending.some((o) => o.t === 'revert' || isStructural(o))) return true
   // derived styles are appended to one table: keep its order identical everywhere (a paint format that carries its
@@ -458,8 +537,10 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // pieces). The one the hub sequenced first is applied first everywhere.
   const rules = new Set(pending.flatMap((o) => (o.t === 'sheet' && o.op.op === 'validate' ? [o.sheet] : [])))
   if (rules.size && remote.some((o) => o.t === 'sheet' && o.op.op === 'validate' && rules.has(o.sheet))) return true
-  // a cut and paste rewrites formulas outside its cells: whatever writes formulas on the other side meets it
-  if ((pending.some(cut) && remote.some((o) => cut(o) || formulas(o))) || (remote.some(cut) && pending.some((o) => cut(o) || formulas(o)))) return true
+  // a cut and paste rewrites formulas outside its cells, and moves the rules of cells (data validations): whatever
+  // writes formulas or rules on the other side meets it
+  const meetsCut = (o: XOp) => cut(o) || formulas(o) || (o.t === 'sheet' && o.op.op === 'validate')
+  if ((pending.some(cut) && remote.some(meetsCut)) || (remote.some(cut) && pending.some(meetsCut))) return true
   // a sort moves the threads of comments with their rows: a comment set on one of them is placed where the sort found it
   if (pending.some((p) => remote.some((r) => commentMoved(r, p)))) return true
   const fp = remote.flatMap(footprints)
