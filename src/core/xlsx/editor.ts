@@ -19,6 +19,7 @@ import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, XfSpec, XlsxClip, XlsxEditResult } from './types'
 import { LIST_REFUSED, listFormula, mapValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
+import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { dropSheetInFormula, FormulaSyntaxError, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
@@ -52,6 +53,9 @@ interface CellChange {
    */
   prevD?: boolean
   nextD?: boolean
+  /** the cells an array formula entered over a range filled from this cell, before / after: an array goes with its formula, and comes back with it */
+  prevA?: Range
+  nextA?: Range
 }
 /** what the formulas know of the workbook besides its cells: the defined names and the tables */
 interface BookState {
@@ -110,7 +114,7 @@ export interface XRec {
   sheet: string
   range: Range
   sheetwide?: boolean
-  cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean }[]
+  cells: { key: number; prev: XEntry | null; next: XEntry | null; prevF?: string; nextF?: string; prevD?: boolean; nextD?: boolean; prevA?: Range; nextA?: Range }[]
   lay?: LayoutDelta
   rules?: { sheet: string; range?: Range; before: DataValidation[]; after: DataValidation[] }[]
   others?: { sheet: string; key: number; prev: string; next: string }[]
@@ -933,6 +937,69 @@ export class XlsxEditor {
     }
   }
 
+  /**
+   * Collaboration: the operation at hand was let through where it was made (one from the room, one replayed): it is
+   * applied as it was there, whatever this copy holds by now, so that no copy refuses what another applied.
+   */
+  unchecked = false
+  /** inputs of `setCells` whose edit was asked about as a whole (a clear, a merge) */
+  private asked = new WeakSet<CellInput[]>()
+
+  /** an edit that would cut through an array formula, a table or a pivot table is refused (see `whole.ts`) */
+  private denyCut(sheet: number, d: SheetData, edit: CellEdit) {
+    const why = !this.unchecked && cutBy(d, this.wb.sheets[sheet].name, edit, this.wb.tables, this.wb.pivots)
+    if (why) throw new Error(why)
+  }
+
+  /** `denyCut`, for each operation on a sheet */
+  private denyCutOp(sheet: number, d: SheetData, op: SheetOp) {
+    switch (op.op) {
+      case 'insertRows':
+      case 'deleteRows':
+      case 'insertCols':
+      case 'deleteCols':
+        return this.denyCut(sheet, d, { kind: 'shift', axis: op.op.endsWith('Rows') ? 'row' : 'col', at: op.at, n: op.op.startsWith('insert') ? op.n : -op.n })
+      case 'merge': {
+        const R = op.range
+        // (merging each row of one column, or each column of one row, joins no cells)
+        const joins = op.mode === 'across' ? R.c1 > R.c0 : op.mode === 'down' ? R.r1 > R.r0 : R.c1 > R.c0 || R.r1 > R.r0
+        return joins ? this.denyCut(sheet, d, { kind: 'merge', range: R }) : undefined
+      }
+      case 'sort':
+        return this.denyCut(sheet, d, { kind: 'sort', range: op.range })
+      case 'clear':
+        return this.denyCut(sheet, d, { kind: 'write', range: op.range, ...(op.hidden || !d.filter ? {} : { kept: (r: number) => filteredOut(d, r) }) })
+      case 'fill': {
+        const range = fillWritten(fillRange(op.range), op.dir, op.mode, op.src)
+        return range && this.denyCut(sheet, d, { kind: 'write', range })
+      }
+      case 'paste': {
+        const h = op.cells.length
+        const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
+        if (!h || !w) return
+        const { r0, c0 } = op.range
+        this.denyCut(sheet, d, { kind: 'write', range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 } })
+        // cells cut leave their place, which may be on another sheet
+        const from = op.moved ? this.wb.sheets.findIndex((x) => x.path === op.from.sheet) : -1
+        const source = this.wb.sheetsData.get(from)
+        if (source) this.denyCut(from, source, { kind: 'write', range: { r0: op.from.r0, c0: op.from.c0, r1: op.from.r0 + h - 1, c1: op.from.c0 + w - 1 } })
+      }
+    }
+  }
+
+  /**
+   * Throws what `sheetOp` would refuse of the first of `ops` it would refuse, and changes nothing: asked where one
+   * edit is several operations, or where an operation is shared before it is applied.
+   */
+  async vet(sheet: number, ops: SheetOp[]): Promise<void> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    for (const op of ops) {
+      this.guardOp(d, op)
+      this.denyCutOp(sheet, d, op)
+    }
+  }
+
   private sheet(i: number): SheetData {
     const d = this.wb.sheetsData.get(i)
     if (!d || !d.done) throw new Error('Sheet is still loading')
@@ -969,11 +1036,22 @@ export class XlsxEditor {
       for (const ch of cells) if (ch.prev && !ch.prevF && ch.prev[0] !== T_EMPTY && this.wb.calc.spilledAt(sheet, ch.key)) ch.prev = ch.prev[2] ? [T_EMPTY, '', ch.prev[2]] : null
     }
     if (which === 'next') for (const ch of cells) if (ch.prevD === undefined && ch.prevF !== undefined) ch.prevD = d.dynamic.has(ch.key)
+    if (which === 'next') this.dropWritten(d, cells)
+    // what a formula that is going, or an array that is put back or taken away, has of the cells is given back first:
+    // a spill taken back after the cells were written would empty what was just written there
+    const released = new Set<number>()
+    for (const ch of cells) {
+      if (ch.prevA || ch.nextA || (ch.prevF !== ch.nextF && d.dynamic.has(ch.key))) {
+        this.wb.calc.release(sheet, ch.key)
+        released.add(ch.key)
+      }
+    }
     this.applyRaw(d, cells, which)
     for (const ch of cells) {
       const f0 = which === 'prev' ? ch.nextF : ch.prevF
       const f1 = which === 'prev' ? ch.prevF : ch.nextF
-      if (f0 !== f1) {
+      // (released: the same text is another formula now, one of a single cell where it was an array's, or one to spill again)
+      if (f0 !== f1 || released.has(ch.key)) {
         this.wb.calc.formulaChanged(sheet, ch.key, which === 'prev' ? ch.prevD : ch.nextD)
         if (which === 'next' && ch.nextD === undefined && f1 !== undefined) ch.nextD = d.dynamic.has(ch.key)
       }
@@ -990,6 +1068,33 @@ export class XlsxEditor {
     this.lastGrown = d.maxRow > reach[0] || d.maxCol > reach[1] ? { rows: d.maxRow + 1, cols: d.maxCol + 1 } : undefined
   }
 
+  /** whether two cells hold the same: a formula by its text, anything else by its kind and value */
+  private sameContent(a: Entry | null, aF: string | undefined, b: Entry | null, bF: string | undefined): boolean {
+    if (aF !== undefined || bF !== undefined) return aF === bF
+    // (a shared string is its text: a change said by another copy may hold the text where this one holds its number)
+    const kind = (e: Entry | null) => (e?.[0] === T_SST ? T_STR : (e?.[0] ?? T_EMPTY))
+    const value = (e: Entry | null) => (e?.[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : (e?.[1] ?? ''))
+    return kind(a) === kind(b) && value(a) === value(b)
+  }
+
+  /**
+   * An array formula entered over a range is what its cells hold: written over with anything else (all of it, which is
+   * all that is let through) it is gone, and each cell is one like any. Noted on the change of its formula's cell, so
+   * that undo brings it back.
+   */
+  private dropWritten(d: SheetData, cells: CellChange[]) {
+    if (!d.arrays.size) return
+    const by = new Map(cells.map((ch) => [ch.key, ch]))
+    const changed = cells.filter((ch) => !this.sameContent(ch.prev, ch.prevF, ch.next, ch.nextF)).map((ch) => ch.key)
+    for (const [key, rg] of writtenOver(d, changed, (key) => by.get(key)?.nextF !== undefined)) {
+      let ch = by.get(key)
+      // (the formula's cell is written as it was: it is a change all the same, of what its formula fills)
+      // (not typed: from now on an ordinary formula of its cell, which shows one value)
+      if (!ch) cells.push((ch = { key, prev: getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL), prevF: d.formulas.get(key), next: getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL), nextF: d.formulas.get(key), prevD: false, nextD: false }))
+      ch.prevA ??= rg
+    }
+  }
+
   private applyRaw(d: SheetData, cells: CellChange[], which: 'prev' | 'next') {
     for (const ch of cells) {
       const r = Math.floor(ch.key / MAX_COL)
@@ -998,6 +1103,11 @@ export class XlsxEditor {
       const f = which === 'prev' ? ch.prevF : ch.nextF
       if (f) d.formulas.set(ch.key, f)
       else d.formulas.delete(ch.key)
+      if (ch.prevA || ch.nextA) {
+        const rg = which === 'prev' ? ch.prevA : ch.nextA
+        if (rg) d.arrays.set(ch.key, rg)
+        else d.arrays.delete(ch.key)
+      }
       d.edited.add(ch.key)
       if (ch.prevF || ch.nextF) this.formulaTouched = true
     }
@@ -1169,6 +1279,7 @@ export class XlsxEditor {
     await this.ready()
     const d = this.sheet(sheet)
     if (d.protection) for (const { r, c } of inputs) this.denyLocked(d, { r0: r, c0: c, r1: r, c1: c })
+    if (!this.asked.has(inputs)) this.denyCut(sheet, d, { kind: 'cells', cells: inputs })
     await this.prepare(sheet, d, inputs)
     const changes: CellChange[] = []
     const range = { r0: Infinity, c0: Infinity, r1: -1, c1: -1 }
@@ -1556,19 +1667,19 @@ export class XlsxEditor {
     // a change of one's own does not take away what others typed after it).
     const cells: CellChange[] = []
     for (const c of ch.cells) {
-      const cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
+      let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
+      // (what a dynamic formula spilled there is nobody's typing: the change's own, undone, or one that fills anew)
+      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] ? [T_EMPTY, '', cur[2]] : null
       const [left, leftF] = which === 'prev' ? [c.next, c.nextF] : [c.prev, c.prevF]
-      // (a shared string is its text: a change said by another copy may hold the text where this one holds its number)
-      const kind = (e: Entry | null) => (e?.[0] === T_SST ? T_STR : (e?.[0] ?? T_EMPTY))
-      const value = (e: Entry | null) => (e?.[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : (e?.[1] ?? ''))
-      const same = curF !== undefined || leftF !== undefined ? curF === leftF : kind(cur) === kind(left) && value(cur) === value(left)
+      const same = this.sameContent(cur, curF, left, leftF)
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
       // (a format given to the cell since stays)
       const next: Entry | null = to && cur && left && cur[2] !== left[2] ? [to[0], to[1], cur[2]] : !to && cur && left && cur[2] !== left[2] ? [T_EMPTY, '', cur[2]] : to
-      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF: which === 'prev' ? c.prevF : c.nextF, nextD: which === 'prev' ? c.prevD : c.nextD })
+      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF: which === 'prev' ? c.prevF : c.nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
     }
+    wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
     // the cell the change had vacated) keeps that thread, and the one that moved stays where it is (a cell holds one
     // thread: two on one would be one thread and its answer in the file, and not what the copies hold).
@@ -1737,9 +1848,13 @@ export class XlsxEditor {
       return [e[0], e[0] === T_EMPTY ? '' : e[1], st(e[2])]
     }
     const text = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
+    const area = (g: Range): Range => {
+      if (![g.r0, g.r1].every((n) => int(n, MAX_ROWS)) || ![g.c0, g.c1].every((n) => int(n, MAX_COL))) ok = false
+      return { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }
+    }
     const cells: CellChange[] = x.cells.map((c) => {
       if (!c || !int(c.key, CELLS)) ok = false
-      return { key: c?.key, prev: entry(c?.prev), next: entry(c?.next), prevF: text(c?.prevF), nextF: text(c?.nextF), ...(c?.prevD !== undefined ? { prevD: !!c.prevD } : {}), ...(c?.nextD !== undefined ? { nextD: !!c.nextD } : {}) }
+      return { key: c?.key, prev: entry(c?.prev), next: entry(c?.next), prevF: text(c?.prevF), nextF: text(c?.nextF), ...(c?.prevD !== undefined ? { prevD: !!c.prevD } : {}), ...(c?.nextD !== undefined ? { nextD: !!c.nextD } : {}), ...(c?.prevA ? { prevA: area(c.prevA) } : {}), ...(c?.nextA ? { nextA: area(c.nextA) } : {}) }
     })
     const ch: Change = { sheet, cells, range: { r0: R.r0, c0: R.c0, r1: R.r1, c1: R.c1 } }
     if (x.lay) {
@@ -1931,6 +2046,7 @@ export class XlsxEditor {
     await this.ready()
     const d = this.sheet(sheet)
     this.guardOp(d, op)
+    this.denyCutOp(sheet, d, op)
     const name = this.wb.sheets[sheet].name
     const all: Range = { r0: 0, c0: 0, r1: Math.max(0, d.maxRow + 50), c1: Math.max(0, d.maxCol + 10) }
     const lay = (fn: () => void, range = all): XlsxEditResult => {
@@ -2008,6 +2124,7 @@ export class XlsxEditor {
             for (let r = b.r0; r <= b.r1; r++)
               for (let c = b.c0; c <= b.c1; c++) if ((r !== b.r0 || c !== b.c0) && getEntry(d, r, c) && getEntry(d, r, c)?.[1] !== '') clear.push({ r, c, input: '' })
           if (clear.length) {
+            this.asked.add(clear)
             await this.setCells(sheet, clear)
             const last = this.undoStack.pop()!
             this.undoStack[this.undoStack.length - 1].cells = last.cells
@@ -2299,6 +2416,7 @@ export class XlsxEditor {
       }
     } else for (let r = R.r0; r <= R.r1 && inputs.length <= MAX_CELLS_AT_ONCE; r++) scan(r, d.rows[r])
     if (inputs.length > MAX_CELLS_AT_ONCE) throw new Error(`Too many cells to clear at once (over ${MAX_CELLS_AT_ONCE.toLocaleString()}): clear fewer rows or columns at a time, or delete them`)
+    this.asked.add(inputs)
     return inputs.length ? this.setCells(sheet, inputs) : { sheet, range }
   }
 
@@ -2447,8 +2565,16 @@ export class XlsxEditor {
       inputs.push({ r, c, input: next })
       if (held?.quoted) asText.add(r * MAX_COL + c)
     }
+    // The results of an array formula and the cells of a pivot table are not typed in: they are passed over, as the
+    // cells of formulas are, and so is what would make the formula of an array into anything but a formula. A formula
+    // of an array replaced in is its formula still, over the same cells.
+    const results = resultsAmong(d, this.wb.sheets[sheet].name, inputs, this.wb.pivots)
+    const arrays = new Set([...arraysOf(d)].map(([key]) => key))
+    const typed = inputs.filter(({ r, c, input }) => !results.has(r * MAX_COL + c) && (!arrays.has(r * MAX_COL + c) || (input.length > 1 && input.startsWith('='))))
+    // (none of them cuts a structure: the passed over were the ones that would)
+    this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
-    return inputs.length ? this.enter(sheet, inputs, { year: 0 }, asText) : null
+    return typed.length ? this.enter(sheet, typed, { year: 0 }, asText) : null
   }
 
   private fill(sheet: number, d: SheetData, range: Range, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {

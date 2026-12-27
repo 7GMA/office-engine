@@ -9,7 +9,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { readOptions, setOptions, STRUCTURAL, type XOp } from './xlsx-ops'
+import { isStructural, readOptions, setOptions, STRUCTURAL, type XOp } from './xlsx-ops'
 import type { ApplyKind } from './session'
 
 interface Rec {
@@ -89,6 +89,11 @@ export class XlsxCollabWorker {
     }
   }
 
+  /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
+  async vet(op: XOp): Promise<void> {
+    if (op.t === 'sheet') await this.ed.vet(await this.sheet(op.sheet), [op.op])
+  }
+
   private forget(id: number, r: Rec) {
     // (no longer to be taken back: what it marked stays)
     if (r.marks) this.ed.markKeep(r.marks)
@@ -109,13 +114,13 @@ export class XlsxCollabWorker {
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
     try {
-      return await this.applyMarked(op, styles, marks, inputs)
+      return await this.applyMarked(op, styles, marks, kind, inputs)
     } finally {
       this.ed.markEnd()
     }
   }
 
-  private async applyMarked(op: XOp, styles: Record<string, number>, marks: MarkOwner | null, inputs?: CellInput[]): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
+  private async applyMarked(op: XOp, styles: Record<string, number>, marks: MarkOwner | null, kind: ApplyKind, inputs?: CellInput[]): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
     // an op without a record is never taken back: what it marked stays
     const keep = () => marks && this.ed.markKeep(marks)
     // (a style index means this workbook's table: what goes to the others is the format as content)
@@ -149,12 +154,19 @@ export class XlsxCollabWorker {
     // that changes nothing records nothing): reverting it would undo those instead.
     this.ed.takeRecord()
     let res: XlsxEditResult | null
+    // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
+    // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
+    // columns inserted or deleted, which are asked about before they are sent (`vet`) and applied here when the hub has
+    // ordered them, after what others did meanwhile.
+    this.ed.unchecked = kind !== 'local' || isStructural(op)
     try {
       res = await this.run(run)
     } catch (e) {
       keep()
       if (e instanceof SkipOp) return { res: null, rec: null }
       throw e
+    } finally {
+      this.ed.unchecked = false
     }
     // a filter goes to the others with the range it was put on here: their sheets may reach further or less far now
     if (op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact) {

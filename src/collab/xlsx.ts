@@ -208,7 +208,14 @@ export class XlsxCollab implements Adapter<XOp> {
     if (e.kind === 'op') return this.submit!({ t: 'revert', id: this.id(), target: e.id, which })
     const id = this.id()
     e.ids.push(id)
-    return this.submit!({ t: 'sheet', id, sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo })
+    return this.submit!({ t: 'sheet', id, sheet: e.sheet, op: which === 'prev' ? e.undo : e.redo }).catch((err) => {
+      // refused (the rows would now cut through a structure of the sheet): the step is where it was
+      const [back, on] = which === 'prev' ? [this.undoStack, this.redoStack] : [this.redoStack, this.undoStack]
+      const i = on.indexOf(e)
+      if (i >= 0) back.push(...on.splice(i, 1))
+      this.publishHistory()
+      throw err
+    })
   }
 
   // ---------------------------------------------------------------- adapter
@@ -223,6 +230,10 @@ export class XlsxCollab implements Adapter<XOp> {
 
   pessimistic(op: XOp): boolean {
     return isStructural(op)
+  }
+
+  async vet(op: XOp): Promise<void> {
+    await this.client.direct('collab.xlsx.vet', op)
   }
 
   async apply(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {

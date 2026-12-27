@@ -20,7 +20,8 @@
  *   cut or joined went, and an edit names the section breaks it replaces
  * - 3: a cell edit says what each of its cells was read as where it was typed (a number and its format, a boolean, an
  *   error, text, a formula), with the forms Excel reads (times, dates, a leading apostrophe), and nothing of it is read
- *   again
+ *   again; an array formula written over whole is gone, so a formula typed later in its first cell fills that cell
+ *   only, and an edit that would cut through an array, a table or a PivotTable is refused where it is made
  */
 export const OPS_REV = 3
 

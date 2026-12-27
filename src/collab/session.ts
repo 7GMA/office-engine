@@ -57,6 +57,11 @@ export interface Adapter<Op> {
   sequenced?(undo: unknown[]): Promise<void> | void
   /** op must be sequenced by the hub before it is applied */
   pessimistic?(op: Op): boolean
+  /**
+   * Refuses (throws) a pessimistic op before it is shared: it is applied only once the hub has ordered it, when the
+   * others have it too, so it cannot be refused then.
+   */
+  vet?(op: Op): Promise<void>
   /** whether remote ops interact with pending local ones (default: true → rebase) */
   conflicts?(pending: Op[], remote: Op[]): boolean
   /**
@@ -265,6 +270,11 @@ export class CollabSession<Op = unknown> {
         if (this.status === 'error') return reject(new Error(this.error ?? 'Collaboration stopped'))
         if (this.closed) return reject(new Error('Collaboration closed'))
         if (this.adapter.pessimistic?.(op)) {
+          try {
+            await this.adapter.vet?.(op)
+          } catch (e) {
+            return reject(e)
+          }
           this.buffer.push({ op, applied: false, done: resolve, fail: reject })
         } else {
           let res: ApplyResult
