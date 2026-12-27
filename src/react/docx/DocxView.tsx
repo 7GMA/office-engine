@@ -701,6 +701,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
   } as CSSProperties
 
+  // a document built here from a plain file or a message has no language of its own: the one written into it is ours
+  const lang = client.info?.imported || client.info?.from ? undefined : meta?.lang
+
   // ---- File → Download as / Print: the pages as laid out on screen ----
   useFileOps({
     printable: async () => {
@@ -712,6 +715,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       return {
         size: `${page.w}pt ${page.h}pt`,
         margin: '0',
+        lang,
         node: pages.map((p, i) => {
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
           // browser cuts it into sheets: nothing is clipped at the sheet's edge
@@ -719,7 +723,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           const tall = h > pageH
           return (
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${page.w}pt`, height: tall ? `${h}px` : `${page.h}pt` }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} page={page} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} lines={st.lines} avail={availPx} />
+              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} page={page} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} avail={availPx} />
             </div>
           )
         }),
@@ -730,9 +734,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       if (format === 'txt') return docxToText(st.blocks)
       const images = await pictureData(st.blocks, (t) => client.call('part', t) as Promise<Blob>)
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
-      const kept = base === undefined || (format !== 'html' && format !== 'md') ? null : mergeSource(base, format === 'html' ? 'html' : 'markdown', st.blocks, (bs) => (format === 'html' ? docxBodyHtml(bs, images) : docxToMarkdown(bs, images)))
+      const kept = base === undefined || (format !== 'html' && format !== 'md') ? null : mergeSource(base, format === 'html' ? 'html' : 'markdown', st.blocks, (bs) => (format === 'html' ? docxBodyHtml(bs, images, 'file') : docxToMarkdown(bs, images, { saved: true })))
       if (kept !== null) return kept
-      return format === 'html' ? docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images }) : docxToMarkdown(st.blocks, images)
+      return format === 'html' ? docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined }) : docxToMarkdown(st.blocks, images, { file: client.info?.imported === 'markdown', saved: base !== undefined })
     },
     stats: () => {
       let chars = 0
@@ -1367,6 +1371,8 @@ interface PageViewProps {
   client: DocumentClient
   docStyle: CSSProperties
   editing: boolean
+  /** for paper and the web page (see RenderCtx.web) */
+  web?: boolean
   colResize?: RenderCtx['colResize']
   /** editing: a double click on the header / footer area edits it */
   onHF?: (k: HFKind) => void
@@ -1375,13 +1381,14 @@ interface PageViewProps {
   avail: number
 }
 
-function PageView({ index, count, slice, blocks, meta, page, top, left, height, zoom, client, docStyle, editing, colResize, onHF, lines, avail }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, page, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, avail }: PageViewProps) {
   const str = useStrings()
   const ctx = useMemo<RenderCtx>(
-    () => ({ client, page: index, pages: count, measuring: false, editable: editing, colResize: editing ? colResize : undefined, t: str }),
-    [client, index, count, editing, colResize, str],
+    () => ({ client, page: index, pages: count, measuring: false, editable: editing, web, colResize: editing ? colResize : undefined, t: str }),
+    [client, index, count, editing, web, colResize, str],
   )
-  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false }), [ctx])
+  // (headers and footers are on every page: no headings and no ids of theirs)
+  const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
   // the first page's, the even pages' (when the file has different odd and even ones) or the default
   const { header, footer, hk, fk } = pageHF(meta ?? undefined, index)
   // each column's blocks; a block split across pages (or columns) shows the lines / rows it has here

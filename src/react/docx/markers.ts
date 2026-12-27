@@ -1,4 +1,11 @@
-import type { Block, EditResult, Paragraph } from '../../core/docx/types'
+import type { Block, EditResult, ListMarker, Paragraph } from '../../core/docx/types'
+
+/** the marker a paragraph holds, of what an edit answered for it (which says the kind of list too) */
+export function markerIn(m: EditResult['markers'][number] | undefined): ListMarker | undefined {
+  if (!m) return undefined
+  const { lst: _, ...marker } = m
+  return marker
+}
 
 /**
  * A block with the list markers its paragraphs have now, by their ids: those of the tables and text boxes in it too. The
@@ -27,7 +34,7 @@ export function withMarkers(b: Block, markers: Map<number, EditResult['markers']
     if (x.t !== 'p') return x
     let now = x
     const m = part || x.pid === undefined ? undefined : markers.get(x.pid)
-    const marker = m ? { text: m.text, s: m.s, tab: m.tab } : undefined
+    const marker = markerIn(m)
     if (m !== undefined && JSON.stringify([marker, m?.lst]) !== JSON.stringify([x.marker, x.lst])) now = { ...x, marker, lst: m?.lst }
     if (x.runs.some((r) => r.t === 'box')) {
       const runs = x.runs.map((r) => {

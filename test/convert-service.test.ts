@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { BusyError, convert, ConvertError, Converter, createHandler, findFonts, pageRanges, TimeoutError, withGenerics } from '../packages/convert/src/index'
 import { encryptAgile, encryptStandard } from './encrypt'
+import { bareDocx, para } from './docx-builder'
 import { testFont } from './font-builder'
 import { book, rows } from './xlsx-builder'
 import { printBook, row } from './xlsx-print-builder'
@@ -52,6 +53,12 @@ describe('convert', () => {
     expect(html.type).toStartWith('text/html')
     expect(text(html.data)).toContain('<title>notes</title>')
     expect(text((await convert(S('sample.pptx'), { name: 'deck.pptx', to: 'txt' })).data)).toStartWith('Slide 1\n')
+  })
+
+  test('a web page says the language of a document, and none for one built from a plain file', async () => {
+    const doc = new Uint8Array(await (await bareDocx(para('Xin chào'), { rPrDefault: '<w:lang w:val="vi-VN"/>' })).arrayBuffer())
+    expect(text((await convert(doc, { name: 'a.docx', to: 'html' })).data)).toStartWith('<!doctype html>\n<html lang="vi-VN">')
+    expect(text((await convert(S('sample.md'), { name: 'notes.md', to: 'html' })).data)).toStartWith('<!doctype html>\n<html><head>')
   })
 
   test('a workbook as CSV: formulas the file has no value for are computed', async () => {

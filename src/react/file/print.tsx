@@ -15,6 +15,8 @@ export interface Printable {
   margin: string
   /** shown to the user (e.g. output was truncated) */
   notice?: string
+  /** the language of the text, when the document says it */
+  lang?: string
 }
 
 const PRINT_CSS = `
@@ -25,6 +27,8 @@ html, body { margin: 0; padding: 0; background: #fff; }
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
+/* a heading is a heading element for what reads the structure, and looks as its paragraph does */
+.de-print :where(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: inherit; font-weight: inherit; }
 .de-print *, .de-print *::before, .de-print *::after { box-sizing: border-box; }
 .de-print img { max-width: none; }
 .de-print-page { position: relative; overflow: hidden; background: #fff; break-after: page; }
@@ -178,6 +182,7 @@ async function mount(p: Printable, title: string, strings: Strings): Promise<Mou
   doc.write('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>')
   doc.close()
   doc.title = title
+  if (p.lang) doc.documentElement.lang = p.lang
   const style = doc.createElement('style')
   style.textContent = cssFor(p)
   doc.head.appendChild(style)
@@ -266,7 +271,7 @@ export async function exportHtml(p: Printable, title: string, strings: Strings):
       }
     }
     const html =
-      `<!doctype html>\n<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<!doctype html>\n<html${p.lang ? ` lang="${esc(p.lang).replace(/"/g, '&quot;')}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
       `<title>${esc(title)}</title><style>${cssFor(p)}</style></head><body>${body}</body></html>\n`
     return new Blob([html], { type: 'text/html;charset=utf-8' })
   } finally {

@@ -56,7 +56,8 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   }
   void cells
   const tplRow = t.rows[ri]
-  const row: TableRow = { ...tplRow, cells: newCells }
+  // (a new row is not the deleted one it stands beside)
+  const row: TableRow = { ...tplRow, cells: newCells, del: undefined }
   rows.splice(target, 0, row)
   return { ...t, rows }
 }
