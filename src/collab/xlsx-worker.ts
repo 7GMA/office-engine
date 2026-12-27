@@ -94,6 +94,13 @@ export class XlsxCollabWorker {
     if (op.t === 'sheet') await this.ed.vet(await this.sheet(op.sheet), [op.op])
   }
 
+  /** whether the rows / columns `op` deletes hold something put in them (see `XlsxEditor.holds`) */
+  async holds(op: XOp): Promise<boolean> {
+    if (op.t !== 'sheet' || (op.op.op !== 'deleteRows' && op.op.op !== 'deleteCols')) return false
+    const sheet = this.wb.sheets.some((s) => s.path === op.sheet) ? await this.sheet(op.sheet) : -1
+    return sheet >= 0 && this.ed.holds(sheet, op.op.op === 'deleteRows' ? 'row' : 'col', op.op.at, op.op.n)
+  }
+
   private forget(id: number, r: Rec) {
     // (no longer to be taken back: what it marked stays)
     if (r.marks) this.ed.markKeep(r.marks)

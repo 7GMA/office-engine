@@ -449,6 +449,7 @@ export const de: Strings = {
     arrayMerge: 'Diese Zellen enthalten eine Matrixformel: Sie können nicht verbunden werden.',
     tableMerge: 'Diese Zellen gehören zu einer Tabelle: Zellen einer Tabelle können nicht verbunden werden.',
     pivotPart: 'Diese Zellen gehören zu einer PivotTable, die aus ihren Quelldaten erzeugt wird: Sie kann hier weder überschrieben, verbunden, sortiert, geteilt noch entfernt werden.',
+    insertKept: 'Die eingefügten Zeilen oder Spalten enthalten inzwischen eingegebene Daten und bleiben deshalb. Löschen, falls sie nicht gebraucht werden.',
     pivotWhole: 'Die Auswahl enthält eine PivotTable, die hier weder geändert noch entfernt werden kann.',
     filterDelete: 'Die gefilterten Zeilen liegen in zu vielen getrennten Blöcken, um sie auf einmal zu löschen: weniger Zeilen auswählen',
     filterColumn: (col: string) => `Spalte ${col} filtern`,

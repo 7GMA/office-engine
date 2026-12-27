@@ -466,6 +466,7 @@ export const en = {
     arrayMerge: 'These cells hold an array formula: they cannot be merged.',
     tableMerge: 'These cells are part of a table: cells of a table cannot be merged.',
     pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
+    insertKept: 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.',
     pivotWhole: 'The selection holds a PivotTable, which cannot be changed or removed here.',
     filterDelete: 'The filtered rows are in too many separate blocks to delete at once: select fewer rows',
     filterColumn: (col: string) => `Filter column ${col}`,

@@ -35,6 +35,8 @@ export type XOp =
        * hub's order. It is of the same rows, wherever that one puts them, and nothing moves it until then.
        */
       after?: string
+      /** Never sent: this op takes back an insert, and only if nothing was entered in its rows / columns since. */
+      ifEmpty?: true
     }
   | { t: 'replace'; id: string; sheet: string; query: string; by: string; opts?: FindOptions; at?: { r: number; c: number } }
   | { t: 'book'; id: string; op: PBookOp }

@@ -1009,6 +1009,31 @@ export class XlsxEditor {
     }
   }
 
+  /**
+   * Whether the `n` rows / columns at `at` hold something someone put there: a value, a formula, a comment. Formats are
+   * not that, nor is what an insert or a formula elsewhere puts in them (the name a new column of a table gets in its
+   * header row, a spilled value).
+   */
+  async holds(sheet: number, axis: 'row' | 'col', at: number, n: number): Promise<boolean> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const byRow = axis === 'row'
+    const within = (r: number, c: number) => (byRow ? r >= at && r < at + n : c >= at && c < at + n)
+    for (const key of d.formulas.keys()) if (within(Math.floor(key / MAX_COL), key % MAX_COL)) return true
+    const { name, path } = this.wb.sheets[sheet]
+    const heads = byRow ? [] : this.wb.tables.filter((t) => t.sheet === name && t.headers > 0)
+    const named = (r: number, c: number, v: unknown) => /^Column\d+$/.test(String(v)) && heads.some((t) => t.r0 === r && c > t.c0 && c <= t.c1)
+    for (let r = byRow ? at : 0, end = byRow ? Math.min(at + n, d.rows.length) : d.rows.length; r < end; r++) {
+      const row = d.rows[r]
+      if (!row) continue
+      for (let k = 0; k < row.length; k += 4) {
+        const c = row[k] as number
+        if (row[k + 1] !== T_EMPTY && within(r, c) && !named(r, c, row[k + 2]) && !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return true
+      }
+    }
+    return this.wb.comments.threads().some(({ root: { at: a } }) => !!a && 'sheet' in a && a.sheet === path && within(a.r, a.c))
+  }
+
   private sheet(i: number): SheetData {
     const d = this.wb.sheetsData.get(i)
     if (!d || !d.done) throw new Error('Sheet is still loading')
