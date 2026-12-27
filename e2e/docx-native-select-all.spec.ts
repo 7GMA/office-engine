@@ -17,7 +17,10 @@ async function open(lines = LINES) {
     await v.page.keyboard.insertText(line)
   }
   await v.page.waitForTimeout(400)
-  await v.page.locator('.de-pages [data-pa]').first().scrollIntoViewIfNeeded()
+  // back to the start: only the pages near the place shown are drawn, and that is the last line now
+  await v.page.evaluate(() => void (document.querySelector('.de-scroll')!.scrollTop = 0))
+  await v.page.locator('.de-pages [data-pa]', { hasText: lines[0] }).first().waitFor()
+  await v.page.waitForTimeout(400)
   await v.page.locator('.de-pages [data-pa]').first().click({ position: { x: 20, y: 8 } })
   await v.page.waitForTimeout(200)
   return v
@@ -78,7 +81,7 @@ test('composing replaces the document, on the page and in the file', async () =>
 
 test('a document longer than the pages drawn is taken whole', async () => {
   const v = await open(Array.from({ length: 400 }, (_, k) => `Line ${k}`))
-  expect(await v.page.locator('[data-pa]', { hasText: 'Line 399' }).count()).toBe(0)
+  expect(await v.page.locator('[data-pa]', { hasText: 'Line 200' }).count()).toBe(0)
   await selectAll(v)
   await v.page.keyboard.type('X')
   await v.page.waitForTimeout(400)
