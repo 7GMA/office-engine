@@ -9,7 +9,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { STRUCTURAL, type XOp } from './xlsx-ops'
+import { readOptions, setOptions, STRUCTURAL, type XOp } from './xlsx-ops'
 import type { ApplyKind } from './session'
 
 interface Rec {
@@ -50,8 +50,8 @@ export interface Carried {
   styles?: Record<number, XfSpec>
   /** the range a filter was put on, cut to the cells the sheet had here (null: taken off; see `SheetOp` filter `exact`) */
   filter?: Range | null
-  /** the formats the formulas of a set op take from the cells they read, as resolved here, by input (see `CellInput.fmt`) */
-  fmts?: (string | undefined)[]
+  /** the cells of a set op with what each was read as here (see `CellInput.read`) */
+  cells?: CellInput[]
   /** what the operation a revert takes back had changed, as content (see `XOp` revert) */
   rec?: XRec
 }
@@ -104,7 +104,8 @@ export class XlsxCollabWorker {
   async apply(op: XOp, kind: ApplyKind = 'local'): Promise<{ res: XlsxEditResult | null; rec: number | null; carried?: Carried }> {
     const styles = await this.ed.styleMark()
     // (before the op is marked: resolving reads, it marks nothing)
-    const inputs = op.t === 'set' && op.cells.some((c) => c.fmt === undefined) ? await this.ed.resolveInputs(await this.sheet(op.sheet), op.cells, op.locale ? { locale: op.locale } : {}) : undefined
+    // (read once, on the machine it was typed on: the others and a replay take what it says)
+    const inputs = op.t === 'set' && kind === 'local' && op.cells.some((c) => c.read === undefined) ? await this.ed.readInputs(await this.sheet(op.sheet), op.cells, readOptions(op)) : undefined
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
     try {
@@ -123,8 +124,8 @@ export class XlsxCollabWorker {
         ? { style: await this.ed.xfSpec(op.patch.xf) }
         : op.t === 'sheet' && op.op.op === 'paste' && !op.op.styles
           ? { styles: await this.pasteStyles(op.op.cells) }
-          : inputs && inputs.some((c, i) => c !== (op as { cells: CellInput[] }).cells[i])
-            ? { fmts: inputs.map((c) => c.fmt) }
+          : inputs
+            ? { cells: inputs }
             : undefined
     // Applied here as the others apply it: with its formats as content, adopted into this table (the local copy too,
     // and a replay: one path everywhere, so a format the table holds twice is the same entry on every replica)
@@ -139,8 +140,8 @@ export class XlsxCollabWorker {
         ? { ...op, patch: { ...op.patch, style: carried.style } }
         : carried?.styles && op.t === 'sheet' && op.op.op === 'paste'
           ? { ...op, op: { ...op.op, styles: carried.styles } }
-          : carried?.fmts && op.t === 'set'
-            ? { ...op, cells: inputs! }
+          : carried?.cells && op.t === 'set'
+            ? { ...op, cells: carried.cells }
             : carried?.rec && op.t === 'revert'
               ? { ...op, rec: carried.rec }
               : op
@@ -202,7 +203,7 @@ export class XlsxCollabWorker {
       case 'comment':
         return null
       case 'set':
-        return ed.setCells(await this.sheet(op.sheet), op.cells, op.locale ? { locale: op.locale } : {})
+        return ed.setCells(await this.sheet(op.sheet), op.cells, setOptions(op))
       case 'fmt':
         return ed.format(await this.sheet(op.sheet), op.range, op.patch)
       case 'sheet':
@@ -425,7 +426,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
     if (!k) {
       const x = wb.styles.xfs[i]
       const g = new Hasher()
-      g.json(x ? { numFmt: x.numFmt, fontPt: x.fontPt, css: x.css, hAlign: x.hAlign, wrap: x.wrap, locked: x.locked } : null)
+      g.json(x ? { numFmt: x.numFmt, fontPt: x.fontPt, css: x.css, hAlign: x.hAlign, wrap: x.wrap, locked: x.locked, ...(x.quote ? { quote: true } : {}) } : null)
       const hex = g.hex()
       styleKey.set(i, (k = [parseInt(hex.slice(0, 8), 16), parseInt(hex.slice(8), 16)]))
     }

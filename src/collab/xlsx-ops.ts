@@ -1,7 +1,7 @@
 /** XLSX collaboration operations (shared by the main-thread adapter and the worker) + their transforms. */
 import { renameSheetInFormula, shiftFormula, translateFormula } from '../core/xlsx/formula'
-import type { CellInput, ClipCell, FindOptions, Range, SheetOp } from '../core/xlsx/types'
-import type { FmtPatchX, XRec } from '../core/xlsx/editor'
+import type { CellInput, ClipCell, FindOptions, Range, SetOptions, SheetOp } from '../core/xlsx/types'
+import type { EnterOptions, FmtPatchX, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
 
@@ -15,8 +15,11 @@ export type PBookOp =
   | { op: 'duplicate'; path: string }
 
 export type XOp =
-  /** `locale`: the tag numbers were typed in, for every replica to read them alike (left out: a decimal point); `validate`: to be checked here before it is shared, never sent */
-  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; validate?: boolean }
+  /**
+   * Each cell says what it was read as where it was typed (`CellInput.read`), and every replica applies that. `locale`
+   * and `year` are what it was typed with: they decide nothing for a cell that carries its reading; a cell without one
+   * is read with `locale` as versions before did. `validate`: to be checked here before it is shared, never sent */
+  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean }
   /** `patch.style`: a paint-format op names its format as content (see `XfSpec`); `patch.xf` is what versions before sent, an index of the sender's table */
   | { t: 'fmt'; id: string; sheet: string; range: Range; patch: FmtPatchX }
   /** `name`: the sheet's name where the operation was made, for rows / columns inserted or deleted (formulas typed meanwhile elsewhere read it by that name) */
@@ -160,7 +163,7 @@ function mapFormulas(op: XOp, fn: (f: string) => string): XOp {
   if (op.t === 'set') {
     let changed = false
     const cells = op.cells.map((c) => {
-      if (c.input.length < 2 || c.input[0] !== '=') return c
+      if (!isFormula(c)) return c
       const f = fn(c.input.slice(1))
       if ('=' + f === c.input) return c
       changed = true
@@ -216,7 +219,7 @@ function overSort(op: XOp, range: Range, order: number[]): XOp {
       const r = row(c.r, c.c)
       if (r === c.r) return c
       changed = true
-      const input = c.input.length > 1 && c.input[0] === '=' ? '=' + translateFormula(c.input.slice(1), r - c.r, 0) : c.input
+      const input = isFormula(c) ? '=' + translateFormula(c.input.slice(1), r - c.r, 0) : c.input
       return { ...c, r, input }
     })
     return changed ? { ...op, cells } : op
@@ -313,6 +316,15 @@ function transformComment(op: Extract<XOp, { t: 'comment' }>, prior: XOp): XOp |
   return { ...op, c: { ...op.c!, at: row ? { ...at, r: x } : { ...at, c: x } } }
 }
 
+/** how a cell edit is read where it was typed (`year`: left out, not typed by a person, see `SetOptions.year`) */
+export const readOptions = (op: Extract<XOp, { t: 'set' }>): SetOptions => ({ ...(op.locale ? { locale: op.locale } : {}), year: op.year ?? 0 })
+
+/** how a shared cell edit is applied: as its cells say they were read; a cell that says nothing, as before */
+export const setOptions = (op: Extract<XOp, { t: 'set' }>): EnterOptions => ({ ...(op.locale ? { locale: op.locale } : {}), given: true })
+
+/** whether an input of a cell edit is a formula: what its reading says, where it has one ("=x" may be text) */
+const isFormula = (c: CellInput) => c.input.length > 1 && c.input[0] === '=' && (c.read === undefined || c.read[0] === 'f')
+
 // ---------------------------------------------------------------- footprint (for conflict detection)
 
 const ALL: Range = { r0: 0, c0: 0, r1: Number.MAX_SAFE_INTEGER, c1: Number.MAX_SAFE_INTEGER }
@@ -326,7 +338,11 @@ const formats = (op: XOp) => {
   // in a locale: its percent sign, and a number grouped by its separator (1.234, 1 234, 12,34,567)
   const s = op.locale ? numberSyntax(op.locale) : undefined
   const local = (input: string) => !!s && (s.percent.some((p) => input.includes(p)) || s.group.some((g) => input.includes(g)))
-  return op.cells.some((c) => /^\s*[=+@-]|[$€£¥₫₩₹₽₱฿%]|^\s*\d{1,3}(,\d{3})+|^\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(c.input) || local(c.input))
+  const pattern = (input: string) => /^\s*[=+@-]|[$€£¥₫₩₹₽₱฿%]|^\s*\d{1,3}(,\d{3})+|^\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(input) || local(input)
+  // what a cell says it was read as tells: a number given a format, the mark of an apostrophe put on or taken off, a
+  // formula given the format of what it reads. (The patterns stay beside it, for the cells that say nothing.)
+  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true
+  return op.cells.some((c) => says(c) || pattern(c.input))
 }
 
 export interface Foot {
@@ -399,7 +415,7 @@ const cut = (o: XOp) => o.t === 'sheet' && o.op.op === 'paste' && !!o.op.moved
  * goes before or after, with another result (the formula typed while the cells were cut reads them where they were
  * or where they went).
  */
-const formulas = (o: XOp) => (o.t === 'set' && o.cells.some((c) => c.input.length > 1 && c.input[0] === '=')) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort'))
+const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort'))
 
 /** a comment set on a cell that a sort of the pending / remote ops moves */
 const commentMoved = (o: XOp, p: XOp) => {

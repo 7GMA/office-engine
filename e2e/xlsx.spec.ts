@@ -1826,6 +1826,49 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     expect(v.errors).toEqual([])
   })
 
+  // (#199, #200) typed, pasted and edited again: the locale's order of day and month, times, an apostrophe
+  for (const [locale, date, text] of [['de-DE', '2.1.2025', '02.01.2025'], ['en-US', '1/2/2025', '1/2/2025']]) {
+    test(`${locale}: a date, a time and a text after an apostrophe, typed; a date pasted`, async () => {
+      const v = await openIn(locale)
+      await v.typeCell('J10', date)
+      await v.typeCell('J11', '13:45')
+      await v.typeCell('J12', "'0123")
+      await v.clickCell('J13')
+      await pasteEvent(v, { 'text/plain': date })
+      // (each cell once the worker has written it)
+      await shownIs(v, 'J13', text)
+      await shownIs(v, 'J10', text)
+      await shownIs(v, 'J11', '13:45')
+      await shownIs(v, 'J12', '0123')
+      expect(await v.formula('J10')).toBe(text)
+      expect(await v.formula('J12')).toBe("'0123")
+      expect(await kinds(v, ['J10', 'J11', 'J12', 'J13'])).toEqual([
+        ['J10', 'number', '45659'],
+        ['J11', 'number', String((13 * 60 + 45) / 1440)],
+        ['J12', 'string', '0123'],
+        ['J13', 'number', '45659'],
+      ])
+      expect(v.errors).toEqual([])
+    })
+  }
+
+  // pasted text is read as typed text is, in the viewer's locale (in de-DE "1.5" is no number)
+  for (const [locale, pasted, want] of [
+    ['de-DE', ['1,5', '1.234', '1.5', '01.02.2025'], [['number', '1.5'], ['number', '1234'], ['string', '1.5'], ['number', '45689']]],
+    ['en-US', ['1/2/2025', '12:30', '(100)', "'0123"], [['number', '45659'], ['number', String(12.5 / 24)], ['number', '-100'], ['string', '0123']]],
+  ] as const) {
+    test(`${locale}: a block of text pasted is read as typed text is`, async () => {
+      const v = await openIn(locale)
+      await v.clickCell('J10')
+      await pasteEvent(v, { 'text/plain': pasted.join('\n') })
+      await v.clickCell('A1')
+      // (the last of them once the worker has written it)
+      await shownIs(v, 'J13', /./)
+      expect(await kinds(v, ['J10', 'J11', 'J12', 'J13'])).toEqual(want.map((w, i) => [`J${10 + i}`, ...w]) as never)
+      expect(v.errors).toEqual([])
+    })
+  }
+
   test('the font size box: 12,5 in de-DE; 12,5 and 12.5 without a locale; what is not a size keeps the size it had', async () => {
     const de = await openIn('de-DE')
     await de.clickCell('J10')
