@@ -24,8 +24,12 @@
  *   only, and an edit that would cut through an array, a table or a PivotTable is refused where it is made; a
  *   presentation notes what is deleted from a slide and its saves leave that out, a copy of a slide does not take it
  *   along, and a new shape does not take a deleted one's id
+ * - 4: cells cut and pasted take along what says where they are (defined names, conditional formats, data validations,
+ *   links, comments, the cells charts draw); a sort takes the links of its rows with them; a deleted sheet is taken
+ *   out of charts, conditional formats, sparklines and links; a conditional format's threshold that names a cell
+ *   follows it whatever its type
  */
-export const OPS_REV = 3
+export const OPS_REV = 4
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

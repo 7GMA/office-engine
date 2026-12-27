@@ -1,6 +1,165 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
-import { translateFormula } from './formula'
-import type { ClipCell } from './types'
+import { dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, translateFormula, type MoveOp } from './formula'
+import type { ClipCell, Range, Relocation, XlsxEditResult } from './types'
+
+/** the block of cells a cut is to move when it is pasted: its sheet (part path), top left cell and size */
+export interface CutSource {
+  sheet: string
+  r0: number
+  c0: number
+  h: number
+  w: number
+}
+
+/**
+ * Where the cells of a cut are after a change made before it is pasted (by anyone: here, by undo or redo, in a room
+ * by another copy). Null: they are not one block any more (rows or columns inserted or deleted among them, sorted,
+ * partly moved or written over by a move, their sheet deleted), so the paste is a plain one of what the clip holds.
+ */
+export function cutAfter(cut: CutSource, change: Relocation): CutSource | null {
+  const { r0, c0, h, w } = cut
+  const g: Range = { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }
+  const meets = (a: Range) => a.r0 <= g.r1 && a.r1 >= g.r0 && a.c0 <= g.c1 && a.c1 >= g.c0
+  switch (change.kind) {
+    case 'drop':
+      return change.sheet === cut.sheet ? null : cut
+    case 'sort':
+      return change.sheet === cut.sheet && meets(change.range) ? null : cut
+    case 'shift': {
+      if (change.sheet !== cut.sheet) return cut
+      const { at, n } = change
+      const [first, last] = change.axis === 'row' ? [g.r0, g.r1] : [g.c0, g.c1]
+      // all of it after what was inserted or deleted goes along; all of it before stays
+      if (n > 0 ? at > first && at <= last : at <= last && at - n > first) return null
+      if (first < at) return cut
+      return change.axis === 'row' ? { ...cut, r0: r0 + n } : { ...cut, c0: c0 + n }
+    }
+    case 'move': {
+      const { range, dr, dc } = change
+      if (change.from === cut.sheet && g.r0 >= range.r0 && g.r1 <= range.r1 && g.c0 >= range.c0 && g.c1 <= range.c1) return { ...cut, sheet: change.to, r0: r0 + dr, c0: c0 + dc }
+      const to = { r0: range.r0 + dr, c0: range.c0 + dc, r1: range.r1 + dr, c1: range.c1 + dc }
+      return (change.from === cut.sheet && meets(range)) || (change.to === cut.sheet && meets(to)) ? null : cut
+    }
+  }
+}
+
+/*
+ * A cut is pending while the cells it emptied are as it left them. A change elsewhere carries it along: where the
+ * block is, and what the formulas cut read. A change in those cells ends the move for good (`at` null): the paste
+ * then puts the cells in as they were cut, the references among them going with the paste, every other one staying.
+ */
+
+/** what references among the cut cells are written on: a name no sheet can have, so no later change takes them */
+const AMONG = '*'
+
+export interface PendingCut {
+  /** where the block is; null: the move has ended */
+  at: CutSource | null
+  /** the block as it was cut */
+  block: Range
+  /** the sheet the formulas are read on: its path and name */
+  sheet: string
+  name: string
+  cells: ClipCell[][]
+  /**
+   * The cut as it was before each of the last changes of this copy that moved cells, oldest first: an Undo of the last
+   * one puts its block and formulas back. (Carried back through the change instead, a formula would not get back what
+   * a delete took out of it: so it is past the ones kept.) A change by someone else in a room empties the list: from
+   * there on every change is carried, an Undo too.
+   */
+  before?: Omit<PendingCut, 'before'>[]
+}
+
+/** how many states of a cut are kept: as many as there can be to undo, fewer of a large block */
+const keptOf = (block: Range) => Math.min(200, Math.max(1, Math.floor(1_000_000 / ((block.r1 - block.r0 + 1) * (block.c1 - block.c0 + 1)))))
+
+/** the cells with their formulas mapped. A row whose formulas stay as they are is the same row: the states kept share it. */
+const mapClip = (cells: ClipCell[][], map: (f: string) => string): ClipCell[][] =>
+  cells.map((row) => {
+    let out = row
+    row.forEach((c, i) => {
+      const f = c?.[3]
+      const to = f === undefined ? f : map(f)
+      if (to === f) return
+      if (out === row) out = row.slice()
+      out[i] = c!.map((x, k) => (k === 3 ? to : x)) as ClipCell
+    })
+    return out
+  })
+
+export function pendingCut(cells: ClipCell[][], sheet: string, name: string, r0: number, c0: number): PendingCut {
+  const h = cells.length
+  const w = cells.reduce((m, row) => Math.max(m, row.length), 0)
+  const block = { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }
+  const among: MoveOp = { from: name, to: AMONG, ...block, dr: 0, dc: 0 }
+  return { at: { sheet, r0, c0, h, w }, block, sheet, name, cells: mapClip(cells, (f) => moveRefsInFormula(f, among, name)) }
+}
+
+/** the formulas of a paste for cells whose top left one is `to`, on the sheet named `here` */
+export function pasteCut(cut: PendingCut, to: { r0: number; c0: number }, here: string): ClipCell[][] {
+  const back: MoveOp = { from: AMONG, to: here, ...cut.block, dr: to.r0 - cut.block.r0, dc: to.c0 - cut.block.c0 }
+  return mapClip(cut.cells, (f) => moveRefsInFormula(f, back, here, cut.name))
+}
+
+/** a change of the sheets' cells or names, as a pending cut is told of it */
+export type CutChange = Relocation | { kind: 'rename'; sheet: string; was: string; name: string }
+
+/** the pending cut after a change elsewhere, or after one that ends the move. `nameOf`: a sheet's name before it. */
+export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: string) => string | undefined): PendingCut {
+  if (change.kind === 'rename') {
+    const cells = mapClip(cut.cells, (f) => renameSheetInFormula(f, change.was, change.name))
+    return { ...cut, cells, name: change.sheet === cut.sheet ? change.name : cut.name }
+  }
+  const next = { ...cut, at: cut.at && cutAfter(cut.at, change) }
+  const name = (path: string) => (path === cut.sheet ? cut.name : nameOf(path))
+  if (change.kind === 'shift') {
+    const on = name(change.sheet)
+    if (on !== undefined) next.cells = mapClip(cut.cells, (f) => shiftFormula(f, { sheet: on, formulaSheet: cut.name, axis: change.axis, at: change.at, delta: change.n }))
+  } else if (change.kind === 'drop') {
+    const gone = name(change.sheet)
+    // (of the sheet deleted, the references name it before it goes: written for another sheet, moving nothing)
+    const named: MoveOp = { from: '?', to: '?', r0: 0, c0: 0, r1: 0, c1: 0, dr: 0, dc: 0 }
+    if (gone !== undefined) next.cells = mapClip(cut.cells, (f) => dropSheetInFormula(change.sheet === cut.sheet ? moveRefsInFormula(f, named, '?', cut.name) : f, gone))
+  } else if (change.kind === 'move') {
+    const [from, to] = [name(change.from), name(change.to)]
+    // (the emptied cells went along to another sheet: what they read is read from there)
+    if (next.at && cut.at && next.at.sheet !== cut.at.sheet) [next.sheet, next.name] = [change.to, to ?? cut.name]
+    const { range, dr, dc } = change
+    if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f) => moveRefsInFormula(f, { from, to, ...range, dr, dc }, next.name, cut.name))
+  }
+  return next
+}
+
+/** the pending cut after an edit of this document, as its result says it (`sheets`: those there were before it) */
+export function cutEdited(cut: PendingCut, res: XlsxEditResult, sheets: { path: string; name: string }[]): PendingCut {
+  const nameOf = (path: string) => sheets.find((s) => s.path === path)?.name
+  let next = res.remote || res.sheets ? { ...cut, before: undefined } : cut
+  // (an Undo takes changes back last first: only the last one is asked for, and it is no change to undo itself.
+  // A move that has ended stays ended)
+  const last = next.before?.at(-1)
+  if (res.relocated && res.undone && last) next = { ...last, at: next.at && last.at, before: next.before!.slice(0, -1) }
+  else if (res.relocated) {
+    const { before = [], ...was } = next
+    next = { ...carryCut(was, res.relocated, nameOf), before: res.remote || res.undone ? undefined : [...before, was].slice(-keptOf(cut.block)) }
+  }
+  for (const s of res.sheets ?? []) {
+    const was = nameOf(s.path)
+    if (was !== undefined && was !== s.name) next = carryCut(next, { kind: 'rename', sheet: s.path, was, name: s.name }, nameOf)
+  }
+  const { at } = next
+  const g = res.range
+  // an edit of cells that meets the emptied ones. (`sheetwide`: its range stands for the sheet, a column's width say)
+  const here = at && !res.relocated && !res.sheets && !res.sheetwide && sheets[res.sheet]?.path === at.sheet
+  return here && g.r0 < at.r0 + at.h && g.r1 >= at.r0 && g.c0 < at.c0 + at.w && g.c1 >= at.c0 ? { ...next, at: null } : next
+}
+
+/** what takes a change of where cells are back (a sort puts rows elsewhere again: among the same cells) */
+export function relocationBack(change: Relocation): Relocation {
+  if (change.kind === 'shift') return { ...change, n: -change.n }
+  if (change.kind !== 'move') return change
+  const { range: g, dr, dc } = change
+  return { kind: 'move', from: change.to, to: change.from, range: { r0: g.r0 + dr, c0: g.c0 + dc, r1: g.r1 + dr, c1: g.c1 + dc }, dr: -dr, dc: -dc }
+}
 
 /**
  * A copied cell repeated `dr` rows and `dc` columns further than the first copy of a block (the worker moves every

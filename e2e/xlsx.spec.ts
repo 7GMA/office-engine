@@ -693,6 +693,88 @@ describe('xlsx arrays over several cells', () => {
     await v.pick('Zellen verbinden', 'Alle verbinden')
     await toast.filter({ hasText: 'können nicht verbunden werden' }).waitFor()
   })
+
+  test('#244: cells a defined name holds, cut and pasted: a total over the name still adds them up', async () => {
+    const blob = await book({ sheets: [{ name: 'S', rows: rows([[1, null, { f: 'SUM(Vals)', v: 3 }], [2]]) }], names: '<definedName name="Vals">S!$A$1:$A$2</definedName>' })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'cut.xlsx', editable: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.selectRange('A1', 'A2')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.waitShown('A1', '')
+    await v.clickCell('E1')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('E2', '2')
+    await v.waitShown('C1', '3')
+    // the name is over the cells where they are now: what is typed into one of them is added up
+    await v.typeCell('E1', '10')
+    await v.waitShown('C1', '12')
+    expect(v.errors).toEqual([])
+  })
+
+  test('#244: a row inserted above cells cut and not yet pasted: the paste takes their link, not that of the cell above', async () => {
+    const tail = '<hyperlinks><hyperlink ref="A2" location="S!B1"/><hyperlink ref="A3" location="S!B2"/></hyperlinks>'
+    const blob = await book({ sheets: [{ name: 'S', rows: rows([['top'], ['keep'], ['cut me']]), tail }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'cut.xlsx', editable: true, onSave: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.clickCell('A3')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.waitShown('A3', '')
+    await v.clickCell('A1')
+    await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
+    await v.waitShown('A2', 'top')
+    await v.clickCell('E1')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('E1', 'cut me')
+    const bytes = (await v.save()).bytes
+    expect(await (await unzip(new Blob([bytes]))).text('xl/worksheets/sheet1.xml')).toContain('<hyperlink ref="A3" location="S!B2"/><hyperlink ref="E1" location="S!B3"/>')
+    expect(v.errors).toEqual([])
+  })
+
+  // B1:B2 cut (B2 reads B1, among the cells cut, and A1 and C3:C4, outside; A3 reads B2), something done, then pasted on F1
+  for (const [what, meanwhile, expected] of [
+    ['a row inserted above: the move goes on, the formulas moved with the row', async (v: Viewer) => {
+      await v.clickCell('A1')
+      await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
+      await v.waitShown('A2', '1')
+    }, { F2: '$F$1+A2+SUM(C4:C5)', A4: 'F2*2', link: 'F1' }],
+    ['the cut undone: a paste, and the link stays', async (v: Viewer) => {
+      await v.page.keyboard.press('ControlOrMeta+z')
+      await v.waitShown('B1', '10')
+    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
+    ['a value typed into the emptied cells: a paste, and it stays there', async (v: Viewer) => {
+      await v.typeCell('B1', '7')
+      await v.waitShown('B1', '7')
+    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
+    ['a row deleted and the delete undone: still a move, with the formulas as they were', async (v: Viewer) => {
+      await v.clickCell('A4')
+      await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+      await v.waitShown('A4', '')
+      await v.page.keyboard.press('ControlOrMeta+z')
+      await v.waitShown('A4', '4')
+    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
+  ] as const)
+    test(`#244: cells cut and not yet pasted, ${what}`, async () => {
+      const blob = await book({ sheets: [{ name: 'S', rows: rows([[1, 10], [2, { f: '$B$1+A1+SUM(C3:C4)', v: 11 }], [{ f: 'B2*2', v: 22 }], [4]]), tail: '<hyperlinks><hyperlink ref="B1" location="S!A1"/></hyperlinks>' }] })
+      const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+      const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'cut.xlsx', editable: true, onSave: true })
+      await v.page.locator('.de-ebar').waitFor()
+      await v.selectRange('B1', 'B2')
+      await v.page.keyboard.press('ControlOrMeta+x')
+      await v.waitShown('B1', '')
+      await meanwhile(v)
+      // (cells cut go to one place, whatever is selected: also where the move has ended)
+      await v.selectRange('F1', 'F4')
+      await v.page.keyboard.press('ControlOrMeta+v')
+      await v.waitShown('F1', '10')
+      await v.waitShown('F3', '')
+      const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+      const { link, ...formulas } = expected
+      for (const [ref, f] of Object.entries(formulas)) expect(new RegExp(`<c r="${ref}"[^>]*><f>([^<]*)</f>`).exec(xml)?.[1]).toBe(f)
+      expect(xml).toContain(`<hyperlink ref="${link}"`)
+      expect(v.errors).toEqual([])
+    })
 })
 
 describe('xlsx select all', () => {

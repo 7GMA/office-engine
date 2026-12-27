@@ -140,8 +140,10 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.sheetOp': {
         const o = a[1] as SheetOp
         // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
-        const name = STRUCTURAL.has(o.op) ? this.meta.sheets[a[0]]?.name : undefined
-        return this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op: o, ...(name !== undefined ? { name } : {}) })
+        const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
+        // (a cut says the name of its sheet: what it reads there, should others change the block meanwhile)
+        const op = o.op === 'paste' && o.moved ? { ...o, from: { ...o.from, name: this.meta.sheets.find((x) => x.path === o.from.sheet)?.name } } : o
+        return this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op, ...(name !== undefined ? { name } : {}) })
       }
       case 'xlsx.replace':
         return this.local({ t: 'replace', id: this.id(), sheet: this.path(a[0]), query: a[1], by: a[2], opts: a[3], at: a[4] })
@@ -290,7 +292,7 @@ export class XlsxCollab implements Adapter<XOp> {
       this.redoStack = this.redoStack.filter(keep)
       this.publishHistory()
     }
-    if (kind !== 'local' && seen) this.client.notify('collab:xlsx', seen)
+    if (kind !== 'local' && seen) this.client.notify('collab:xlsx', kind === 'replay' ? { ...seen, rebased: true } : { ...seen, remote: true })
     return { result: res, undo: rec }
   }
 
@@ -309,7 +311,7 @@ export class XlsxCollab implements Adapter<XOp> {
     if (cm) return cm
     if (typeof undo !== 'number') return
     const res = await this.client.direct('collab.xlsx.revert', undo)
-    if (res) this.client.notify('collab:xlsx', res)
+    if (res) this.client.notify('collab:xlsx', { ...res, rebased: true })
   }
 }
 
