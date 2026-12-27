@@ -122,15 +122,18 @@ function parseItem(doc: DocxDocument, item: number): RChild[] {
   const xml = doc.items[item] ?? ''
   const nodes = parseRaw(xml)
   const body = bodyScope(doc)
-  const rec = (list: RChild[], s: Scope) => {
-    for (const n of list) {
-      if (!isNode(n)) continue
-      if (s !== body) scopes.set(n, s)
-      rec(n.c, inside(s, n.a))
-    }
-  }
-  if (xml.includes('xmlns')) rec(nodes, body)
+  if (xml.includes('xmlns')) scoped(doc, nodes, body)
   return nodes
+}
+
+/** notes the scope each element of `list`, which stands in `s`, stands in */
+function scoped(doc: DocxDocument, list: RChild[], s: Scope) {
+  for (const n of list) {
+    if (!isNode(n)) continue
+    if (s !== bodyScope(doc)) scopes.set(n, s)
+    else scopes.delete(n)
+    scoped(doc, n.c, inside(s, n.a))
+  }
 }
 
 /** `n`, taken out of `from`: with the namespaces it uses that are declared there */
@@ -760,12 +763,19 @@ const trackKey = (tc: TrackMark, ids: TrackIds): string =>
   JSON.stringify([tc.k, tc.author, tc.date, !!tc.mv, ownTrackId(tc, ids), tc.ins ? [tc.ins.k, tc.ins.author, tc.ins.date, !!tc.ins.mv, ownTrackId(tc.ins, ids)] : null])
 
 /**
+ * A pattern for the tags of XML as written: `tag` (one capture group and on) is not met in a comment, a CDATA section or
+ * a processing instruction, and as it begins with `<`, not in a text or an attribute either. What a save numbers or takes
+ * out is found by its element, never by how it is spelled, which a text of the file may spell too.
+ */
+const inTags = (tag: string) => new RegExp(`<!--[^]*?-->|<!\\[CDATA\\[[^]*?\\]\\]>|<\\?[^]*?\\?>|${tag}`, 'g')
+
+/**
  * The tracked changes written with a placeholder id numbered in the order they stand in `xml`, from `base` (above the
  * file's own ids): the same document is numbered the same, however its paragraphs came to be written.
  */
 export function numberChanges(xml: string, base: number): string {
   let n = base
-  return xml.replace(new RegExp(`(\\s(?:\\w+:)?id=")${TRACK_SLOT}\\d+"`, 'g'), (_, head: string) => `${head}${n++}"`)
+  return xml.replace(inTags(`(<(?:[\\w.-]+:)?(?:ins|del|moveFrom|moveTo)(?:\\s+[\\w.:-]+="[^"]*")*?\\s+(?:[\\w.-]+:)?id=")${TRACK_SLOT}\\d+(?=")`), (all: string, head?: string) => (head ? `${head}${n++}` : all))
 }
 
 /** the tracked-change ids written in one paragraph; `keep`: the paragraph is the file's own (a copy gets fresh ids) */
@@ -1641,10 +1651,13 @@ function numberDrawings(xml: string, base: number): string {
   if (!xml.includes(`"${DRAWING_SLOT}`) && !xml.includes(` ${DRAWING_SLOT}`)) return xml
   const given = new Map<string, number>()
   let n = base
-  return xml.replace(new RegExp(`${DRAWING_SLOT}(\\d+\\.\\d+)`, 'g'), (_, key: string) => {
-    let id = given.get(key)
-    if (id === undefined) given.set(key, (id = n++))
-    return String(id)
+  // (the elements `imageRunXml` writes, their name ending in the same placeholder or in none: the alt text stays)
+  return xml.replace(inTags(`(<(?:wp:docPr|pic:cNvPr) id=")${DRAWING_SLOT}(\\d+\\.\\d+)(" name="[^"]*)(?=")`), (all: string, head?: string, key?: string, name?: string) => {
+    if (!head) return all
+    let id = given.get(key!)
+    if (id === undefined) given.set(key!, (id = n++))
+    const tail = ` ${DRAWING_SLOT}${key}`
+    return head + id + (name!.endsWith(tail) ? `${name!.slice(0, -tail.length)} ${id}` : name)
   })
 }
 
@@ -1711,7 +1724,11 @@ export function borderXml(W: string, side: string, css: string): string {
   return `<${W}${side} ${W}val="${CSS_TO_LINE[m[2]] ?? 'single'}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
 
-const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark']
+const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark', 'headers', 'cellIns', 'cellDel', 'cellMerge', 'tcPrChange']
+/** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */
+const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
+const ROW_CHANGES = new Set(['ins', 'del', 'trPrChange', 'tblPrExChange'])
+const PARA_CHANGES = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange'])
 
 function rawRows(tbl: RNode): RNode[] {
   const out: RNode[] = []
@@ -1743,12 +1760,13 @@ function rawCells(tr: RNode): RNode[] {
 const BLOCK_WRAPS = new Set(['sdt', 'sdtContent', 'customXml', 'ins', 'smartTag'])
 const NO_BLOCKS = new Set(['sdtPr', 'sdtEndPr', 'customXmlPr', 'smartTagPr', 'proofErr', ...START_MARKS, ...END_MARKS])
 
-/** the element each element around the blocks of `nodes`, and each of the blocks, is in */
-function parentsOf(nodes: RChild[], parent?: RNode, into = new Map<RNode, RNode>()): Map<RNode, RNode> {
+/** the element each element around `units` (rows, cells or blocks among `nodes`), and each unit, is in: not looked for inside them */
+function parentsOf(nodes: RChild[], units: { has(n: RNode): boolean }, parent?: RNode, into = new Map<RNode, RNode>()): Map<RNode, RNode> {
   for (const n of nodes) {
     if (!isNode(n)) continue
     if (parent) into.set(n, parent)
-    if (!['p', 'tbl'].includes(local(n.q))) parentsOf(n.c, n, into)
+    const l = local(n.q)
+    if (l !== 'p' && l !== 'tbl' && !units.has(n)) parentsOf(n.c, units, n, into)
   }
   return into
 }
@@ -1757,45 +1775,198 @@ function parentsOf(nodes: RChild[], parent?: RNode, into = new Map<RNode, RNode>
 const hasBlock = (c: RChild): boolean =>
   isNode(c) ? !NO_BLOCKS.has(local(c.q)) && (!BLOCK_WRAPS.has(local(c.q)) || c.c.some(hasBlock)) : !!c.trim() && !/^<(?:!--|\?)/.test(c)
 
-/** a table of the file as it is, with the content controls that hold it alone, taken out of the elements around them */
-function withControls(table: RNode, parents: Map<RNode, RNode>): RNode {
-  let n = table
-  let p = parents.get(n)
-  for (; p && BLOCK_WRAPS.has(local(p.q)) && p.c.every((c) => c === n || !hasBlock(c)); p = parents.get(p)) n = p
-  for (; p; p = parents.get(p)) takenOut(n, p)
-  return n
-}
-
 /** the bookmarks and other marks between the blocks of an element, taken out of it */
 const marksOf = (n: RNode): RNode[] =>
   kidsOf(n)
     .flatMap((c) => (BLOCK_WRAPS.has(local(c.q)) ? marksOf(c) : START_MARKS.has(local(c.q)) || END_MARKS.has(local(c.q)) ? [c] : []))
     .map((c) => takenOut(c, n))
 
+/** what a table, a row, a cell or a body item holds has, one after another: rows, cells, or paragraphs and tables */
+interface Unit {
+  /** the one of the source it is; none: new */
+  of?: RNode
+  xml: RChild
+  /** a new row made like one that is an item of a repeating section: that item's control, for it to be an item too */
+  item?: RNode
+}
+
+/** whether `n` is a content control of the kind `kind`, as its properties say */
+const isControl = (n: RNode | undefined, kind: string): boolean => !!n && local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), kind)
+
+/** the id a content control the editor made is written with until the save numbers it (see `numberNewControls`) */
+const CONTROL_SLOT = 'sdt:new'
+
+/** `xml` in a control of its own like `item`, one of a repeating section: with an id of its own, none of its content */
+function itemLike(item: RNode, xml: RChild): string {
+  const c = item.c.flatMap((k): RChild[] => {
+    if (!isNode(k)) return []
+    if (local(k.q) === 'sdtContent') return [{ ...k, c: [xml], self: false }]
+    const pr = clone(k)
+    removeKids(pr, 'showingPlcHdr')
+    for (const n of kidsOf(pr, 'rPr')) removeKids(n, 'rPrChange')
+    for (const id of kidsOf(pr, 'id')) setAttr(id, prefixOf(id.q) + 'val', CONTROL_SLOT)
+    return [pr]
+  })
+  return serialize({ ...item, c, self: false })
+}
+
+/** the ids the content controls of `xml` have */
+const controlIds = (xml: string): number[] => [...xml.matchAll(/<(?:[\w.-]+:)?id\s+(?:[\w.-]+:)?val\s*=\s*["'](-?\d+)["']/g)].map((m) => Number(m[1]))
+
+/** the new content controls numbered in the order they stand in `xml`, with ids no control of the body or of another part (`others`) has */
+async function numberNewControls(xml: string, others: () => Promise<string[]>): Promise<string> {
+  if (!xml.includes(`"${CONTROL_SLOT}"`)) return xml
+  const used = new Set([xml, ...(await others())].flatMap(controlIds))
+  let n = 0
+  for (const id of used) if (id > n && id < 0x7fffffff - used.size) n = id
+  return xml.replace(inTags(`(<(?:[\\w.-]+:)?id\\s+(?:[\\w.-]+:)?val=")${CONTROL_SLOT}(?=")`), (all: string, head?: string) => {
+    if (!head) return all
+    do n++
+    while (used.has(n))
+    return `${head}${n}`
+  })
+}
+
+/**
+ * `nodes` with its `units` now being `next`, in that order: all that is around and between them stays (content controls,
+ * bookmarks and other marks, whatever the editor does not show). A unit of `next` stands where it did. One that is not
+ * there any more leaves `left`, and a control (or the like) left with no block in it goes too: the marks in it stay,
+ * without it. A new one goes beside its neighbour: `within` what that one is in, as a paragraph typed after another
+ * does, or else outside what only that neighbour is in, as a new row or cell is no part of the control of the next one.
+ */
+function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNode) => RChild[], within = false): RChild[] {
+  const index = new Map(units.map((n, i) => [n, i]))
+  const known = [...new Map(next.flatMap((x) => (x.of && index.has(x.of) ? [[x.of, x]] : []))).values()]
+  // (no unit moves; one that would is written anew where it stands now)
+  const stay = rising(known.map((x) => index.get(x.of!)!))
+  const kept = new Set(known.filter((_, i) => stay.has(i)))
+  const parents = parentsOf(nodes, index)
+  const now = new Map<RNode, RChild>()
+  const before = new Map<RNode, RChild[]>()
+  const after = new Map<RNode, RChild[]>()
+  const put = (map: Map<RNode, RChild[]>, at: RNode, list: RChild[]) => {
+    const had = map.get(at)
+    if (had) for (const x of list) had.push(x)
+    else map.set(at, list)
+  }
+  const outermost = (n: RNode) => {
+    for (let p = parents.get(n); p; p = parents.get(p)) n = p
+    return n
+  }
+  const end: RChild[] = []
+  let prev: RNode | undefined
+  let news: Unit[] = []
+  /** the child of `content` that `n` is, or is in */
+  const childOf = (n: RNode | undefined, content: RNode) => {
+    while (n && parents.get(n) !== content) n = parents.get(n)
+    return n
+  }
+  /**
+   * The new ones of `news` that are items of a repeating section and stand beside one of its items go into it, each in a
+   * control of its own: those after `prev` while the section has that, those before `following` likewise. (Between two
+   * rows of one item they are part of that one.)
+   */
+  const asItems = (following?: RNode) => {
+    const beside = (x: Unit, neighbour: RNode | undefined, other: RNode | undefined) => {
+      const content = x.item && parents.get(x.item)
+      const at = content && childOf(neighbour, content)
+      return at && at !== childOf(other, content) ? at : undefined
+    }
+    let from = 0
+    for (let at: RNode | undefined; from < news.length && (at = beside(news[from], prev, following)); from++) put(after, at, [itemLike(news[from].item!, news[from].xml)])
+    let to = news.length
+    const ahead: [RNode, string][] = []
+    for (let at: RNode | undefined; to > from && (at = beside(news[to - 1], following, prev)); to--) ahead.push([at, itemLike(news[to - 1].item!, news[to - 1].xml)])
+    for (const [at, xml] of ahead.reverse()) put(before, at, [xml])
+    news = news.slice(from, to)
+  }
+  const place = (following?: RNode) => {
+    if (!within) asItems(following)
+    const run = news.map((x) => x.xml)
+    news = []
+    if (!run.length) return
+    if (within) {
+      if (prev) put(after, prev, run)
+      else if (following ?? units[0]) put(before, (following ?? units[0])!, run)
+      else for (const x of run) end.push(x)
+    } else if (prev) {
+      let at = prev
+      if (following) {
+        const around = new Set<RNode>()
+        for (let p = parents.get(following); p; p = parents.get(p)) around.add(p)
+        for (let p = parents.get(at); p && !around.has(p); p = parents.get(p)) at = p
+      } else at = outermost(at)
+      put(after, at, run)
+    } else if (following) put(before, outermost(following), run)
+    else for (const x of run) end.push(x)
+  }
+  for (const x of next) {
+    if (!kept.has(x)) {
+      news.push(x)
+      continue
+    }
+    place(x.of)
+    now.set(x.of!, x.xml)
+    prev = x.of
+  }
+  place()
+  const around = new Set<RNode>()
+  for (const u of units) for (let n = parents.get(u); n && !around.has(n); n = parents.get(n)) around.add(n)
+  const isAround = (c: RChild): c is RNode => isNode(c) && around.has(c)
+  const isMark = (c: RChild, set: Set<string>) => isNode(c) && set.has(local(c.q))
+  // from the inside out, each once
+  const build = (list: RChild[]): RChild[] => {
+    const out: RChild[] = []
+    let due: RChild[] | undefined
+    const flush = () => {
+      if (due) for (const x of due) out.push(x)
+      due = undefined
+    }
+    for (const c of list) {
+      // (what ends right after a neighbour ends before what is new, and what begins right before one begins after it)
+      if (!within && isMark(c, END_MARKS)) {
+        out.push(c)
+        continue
+      }
+      flush()
+      if (!isNode(c)) {
+        out.push(c)
+        continue
+      }
+      const pre = before.get(c)
+      if (pre) {
+        let at = out.length
+        while (!within && at && isMark(out[at - 1], START_MARKS)) at--
+        for (const x of out.splice(at)) pre.push(x)
+        for (const x of pre) out.push(x)
+      }
+      if (index.has(c)) {
+        const x = now.get(c)
+        if (x !== undefined) out.push(x)
+        else for (const y of left(c)) out.push(y)
+      } else if (around.has(c)) {
+        c.c = build(c.c)
+        // (an mc:AlternateContent whose branch read here is empty goes whole: its others are the same content, for other readers)
+        if (local(c.q) === 'AlternateContent' ? c.c.some(isAround) : c.c.some(hasBlock)) out.push(c)
+        else for (const y of marksOf(c)) out.push(y)
+      } else out.push(c)
+      due = after.get(c)
+    }
+    flush()
+    return out
+  }
+  const out = build(nodes)
+  for (const x of end) out.push(x)
+  return out
+}
+
 /**
  * The content of a body item (`nodes`) with the tables that the editor regenerated or deleted in their places: `xml`
- * has what each is written as ('': deleted; undefined: as the file has it). What else the item holds stays, the
- * content controls around them too. A control (or the like) that a deleted table leaves with no block in it goes with
- * the table: the bookmarks and other marks in it stay, without it.
+ * has what each is written as ('': deleted; undefined: as the file has it).
  */
 function putTables(nodes: RChild[], tables: ParaLoc[], xml: (string | undefined)[]): RChild[] {
-  const parents = xml.includes('') ? parentsOf(nodes) : new Map<RNode, RNode>()
-  /** the elements around the deleted tables */
-  const around = new Set<RNode>()
-  tables.forEach((t, nth) => {
-    t.list[t.index] = xml[nth] ?? t.node
-    if (xml[nth] === '') for (let n = parents.get(t.node); n && !around.has(n); n = parents.get(n)) around.add(n)
-  })
-  const isAround = (c: RChild): c is RNode => isNode(c) && around.has(c)
-  // from the inside out, each once
-  const pruned = (list: RChild[]): RChild[] =>
-    list.flatMap((c): RChild[] => {
-      if (!isAround(c)) return [c]
-      c.c = pruned(c.c)
-      // (an mc:AlternateContent whose branch read here is empty goes whole: its others are the same content, for other readers)
-      return (local(c.q) === 'AlternateContent' ? c.c.some(isAround) : c.c.some(hasBlock)) ? [c] : marksOf(c)
-    })
-  return around.size ? pruned(nodes) : nodes
+  const next = tables.flatMap((t, nth) => (xml[nth] === '' ? [] : [{ of: t.node, xml: xml[nth] ?? t.node }]))
+  return rewrite(nodes, tables.map((t) => t.node), next, () => [])
 }
 
 /** the tables among blocks (not those inside them), in the order the reader gives them */
@@ -1902,95 +2073,411 @@ function markBoxes(doc: DocxDocument, blocks: Block[], boxes: BoxPara[]) {
 /** a paragraph of a regenerated table, as `paraXml` gives it; `inBoxes`: those in its text boxes */
 type CellPara = { spec: ParaSpec; xml: string; map: GenRun[]; file: boolean; inBoxes: BoxPara[] }
 
-/** gives the ids of the paragraphs of a table in a cell of a table of the file, `orig`, copied as the file has it */
-function idsWithin(doc: DocxDocument, at: number | undefined, orig: () => RNode | undefined): (table: RNode | undefined) => number[] {
-  let ords: Map<RNode, number> | undefined
-  return (table) => {
-    const root = orig()
-    if (at === undefined || !root || !table) return []
-    const { item, nth } = placeOfTable(at)
-    const from = doc.tables.get(item)?.[nth]?.from
-    ords ??= new Map(collectParasRaw([root]).map((x, i) => [x.node, from! + i]))
-    return collectParasRaw([table]).flatMap((x) => doc.ordPid.get(`${item}:${ords!.get(x.node)}`) ?? [])
-  }
+/** a cell of a table of the file: its place in the grid, as the reader has it (see `Converter.table`) */
+interface SourceCell {
+  row: number
+  g: number
+  span: number
+  /** the rows it covers, itself the first */
+  rows: number
+  /** the cell it goes on from, merged down */
+  under?: RNode
+}
+
+/** the cells of the rows of a table of the file */
+function sourceCells(rows: RNode[], W: string): Map<RNode, SourceCell> {
+  const out = new Map<RNode, SourceCell>()
+  /** the cells that may go on in the row, by the column they start at */
+  let open = new Map<number, RNode>()
+  rows.forEach((tr, row) => {
+    const next = new Map<number, RNode>()
+    const before = kidOf(kidOf(tr, 'trPr'), 'gridBefore')
+    let g = before ? Math.max(0, count(getAttr(before, W + 'val', true))) : 0
+    for (const tc of rawCells(tr)) {
+      const tcPr = kidOf(tc, 'tcPr')
+      const gs = kidOf(tcPr, 'gridSpan')
+      const vm = kidOf(tcPr, 'vMerge')
+      const span = Math.max(1, gs ? count(getAttr(gs, W + 'val', true)) : 1)
+      const under = vm && getAttr(vm, W + 'val', true) !== 'restart' ? open.get(g) : undefined
+      out.set(tc, { row, g, span, rows: 1, ...(under ? { under } : {}) })
+      if (under) out.get(under)!.rows++
+      if (vm) next.set(g, under ?? tc)
+      g += span
+    }
+    open = next
+  })
+  return out
+}
+
+/** `pr` (a cell's or a row's properties) without the tracked changes of what it was copied from */
+function unchanged(pr: RNode, changes: Set<string>): RNode {
+  removeKids(pr, (l) => changes.has(l))
+  return pr
+}
+
+/** a paragraph new to a table, made from another one, without that one's tracked changes: two would have one id */
+function freshPara(xml: string): string {
+  if (!xml.includes('pPr')) return xml
+  const nodes = parseRaw(xml)
+  const pPr = kidOf(rootEl(nodes), 'pPr')
+  if (!pPr) return xml
+  unchanged(pPr, PARA_CHANGES)
+  const rPr = kidOf(pPr, 'rPr')
+  if (rPr) unchanged(rPr, PARA_CHANGES)
+  return serialize(nodes)
 }
 
 /**
- * Regenerates a whole table from the editor model, reusing original row/cell properties. Each paragraph of its cells
- * has its place in it (`slot`): the XML it is written as is put there at the save. `paras` receives them, in document
- * order, and `all` their ids with those of the paragraphs in the tables and text boxes among them, as they stand.
+ * The width of a cell whose columns are `now` twips wide, and were `was` in what its properties `pr` were copied from
+ * (undefined: not known). The same: as they have it. Else of the kind it was: a percentage grows or shrinks with the
+ * columns, a width left to Word stays left to it.
+ */
+function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
+  if (was === now) return
+  const old = kidOf(pr, 'tcW')
+  const type = old && getAttr(old, W + 'type')
+  if (type === 'auto' || type === 'nil') return
+  let w = String(now)
+  if (type === 'pct' && was) {
+    const m = /^\s*(\d+(?:\.\d+)?)(%?)\s*$/.exec(getAttr(old!, W + 'w') ?? '')
+    if (m) w = m[2] ? `${+((Number(m[1]) * now) / was).toFixed(2)}%` : String(Math.round((Number(m[1]) * now) / was))
+  }
+  setOrdered(pr, el(W + 'tcW', { [W + 'w']: w, [W + 'type']: type === 'pct' && was ? 'pct' : 'dxa' }), 'tcW', TCPR_ORDER)
+}
+
+/**
+ * Writes a table the editor changed as a whole, from its model, keeping the source of every row and cell that is still
+ * there (see `rewrite`): a row none of the change reached comes out as the file has it, what is new is made from what it
+ * was made beside. Each paragraph of its cells has its place in it (`slot`): the XML it is written as is put there at the
+ * save. `paras` receives them, in document order, and `all` their ids with those of the other paragraphs in the table and
+ * its text boxes, as they stand.
  */
 async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<string> {
   let orig: RNode | undefined
-  const idsIn = idsWithin(doc, spec.item, () => orig)
   if (spec.item !== undefined) {
     const { item, nth } = placeOfTable(spec.item)
     orig = rawTables(parseItem(doc, item))[nth]?.node
   }
   // (a row, or what is in a cell, can come from another one, or from a control or cell that declares what it uses: see `moved`)
   const inTable = orig ? inside(scopeOf(doc, orig), orig.a) : bodyScope(doc)
-  let inRow = inTable
   const W = orig ? prefixOf(orig.q) || 'w:' : 'w:'
   const val = W + 'val'
   const rows = orig ? rawRows(orig) : []
-  let tblPr = orig ? kidOf(orig, 'tblPr') : undefined
+  /**
+   * A row or cell of the file where the table's prefix means something else (it, or a control around it, declares that)
+   * declares it as the table does: what is written in it means what it says.
+   */
+  const rebase = (n: RNode) => {
+    const name = `xmlns:${W.slice(0, -1)}`
+    const at = scopeOf(doc, n)
+    const has = inTable.get(name)
+    if (!has || uriOf(inside(at, n.a).get(name)) === uriOf(has)) return
+    const r = reopened(n, W + local(n.q), W, at, inTable)
+    n.q = r.q
+    n.a = ` ${has}${r.a}`
+    n.c = r.c
+    scoped(doc, n.c, inside(at, n.a))
+  }
+  for (const tr of rows) {
+    rebase(tr)
+    for (const tc of rawCells(tr)) rebase(tc)
+  }
+  /** the paragraphs of the table of the file by their ids, and the other way round (read before the table is changed) */
+  const pidAt = new Map<RNode, number>()
+  const paraAt = new Map<number, RNode>()
+  if (orig && spec.item !== undefined) {
+    const { item, nth } = placeOfTable(spec.item)
+    const from = doc.tables.get(item)?.[nth]?.from
+    if (from !== undefined)
+      collectParasRaw([orig]).forEach((x, i) => {
+        const pid = doc.ordPid.get(`${item}:${from + i}`)
+        if (pid === undefined) return
+        pidAt.set(x.node, pid)
+        paraAt.set(pid, x.node)
+      })
+  }
+  const idsIn = (n: RNode | undefined) => (n ? collectParasRaw([n]).flatMap((x) => pidAt.get(x.node) ?? []) : [])
+  const cellsOf = rows.map(rawCells)
+  const source = sourceCells(rows, W)
+  /** the rows of the file that the table still has */
+  const stay = new Set(spec.rows.flatMap((r) => (!r.made && r.src !== undefined && rows[r.src] ? [rows[r.src]] : [])))
+  const firstTcPr = kidOf(cellsOf[0]?.[0], 'tcPr')
+  const tbl = orig ?? el(W + 'tbl')
+  let tblPr = kidOf(tbl, 'tblPr')
   if (!tblPr) {
     const style = doc.styles.has('TableGrid') ? `<${W}tblStyle ${val}="TableGrid"/>` : ''
     const borders = style
       ? ''
       : `<${W}tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<${W}${b} ${val}="single" ${W}sz="4" ${W}space="0" ${W}color="auto"/>`).join('')}</${W}tblBorders>`
     tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
+    tbl.c.unshift(tblPr)
   }
-  /** the cells of the file that hold tables, each read once */
-  const read = new Map<string, { tables: ParaLoc[]; parents: Map<RNode, RNode>; scope: Scope }>()
-  const grid = `<${W}tblGrid>${spec.cols.map((w) => `<${W}gridCol ${W}w="${Math.round(w * 20)}"/>`).join('')}</${W}tblGrid>`
-  const firstTcPr = rows.length ? kidOf(rawCells(rows[0])[0], 'tcPr') : undefined
-  // the merged cells by the column they start at, `end` the row after their last one
-  const cont = new Map<number, { end: number; span: number; cell: CellSpec }>()
-  let out = `<${W}tbl${orig?.a ?? ''}>${serialize(tblPr)}${grid}`
-  const tcPrFor = (src: [number, number] | undefined, g: number, span: number, vm?: 'restart' | 'continue', shd?: string, cell?: CellSpec) => {
-    const tpl = src ? kidOf(rawCells(rows[src[0]] ?? ({ c: [] } as unknown as RNode))[src[1]], 'tcPr') : undefined
-    const from = tpl ?? firstTcPr
-    const pr = from ? reopened(clone(from), W + 'tcPr', W, scopeOf(doc, from), inRow) : el(W + 'tcPr')
-    removeKids(pr, (l) => l === 'gridSpan' || l === 'vMerge' || l === 'hMerge')
-    const w = spec.cols.slice(g, g + span).reduce((a, b) => a + b, 0)
+  const oldGrid = kidOf(tbl, 'tblGrid')
+  const oldCols = kidsOf(oldGrid, 'gridCol').map((c) => Number(getAttr(c, W + 'w')) || 0)
+  const cols = spec.cols.map((w) => Math.round(w * 20))
+  if (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i]))) {
+    const change = kidOf(oldGrid, 'tblGridChange')
+    const grid = `<${W}tblGrid>${cols.map((w) => `<${W}gridCol ${W}w="${w}"/>`).join('')}${change ? serialize(change) : ''}</${W}tblGrid>`
+    if (oldGrid) tbl.c[tbl.c.indexOf(oldGrid)] = grid
+    else tbl.c.splice(tbl.c.indexOf(tblPr) + 1, 0, grid)
+  }
+  /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
+  const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
+  const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
+
+  // the items of repeating sections the rows are in
+  const around = parentsOf(tbl.c, new Set(rows))
+  const items = new Map<RNode, { item: RNode; section: RNode }>()
+  for (const tr of rows)
+    for (let n = around.get(tr); n; n = around.get(n)) {
+      const content = around.get(n)
+      const section = content && around.get(content)
+      if (isControl(n, 'repeatingSectionItem') && isControl(section, 'repeatingSection')) {
+        items.set(tr, { item: n, section: section! })
+        break
+      }
+    }
+  // A section bound to data takes its rows from there when the file is opened: one that gets or loses a row here would
+  // have it undone. Its controls go, its rows stay
+  const bound = new Set<RNode>()
+  const changed = [...rows.filter((tr) => !stay.has(tr)), ...spec.rows.flatMap((r) => (r.made && r.src !== undefined ? (rows[r.src] ?? []) : []))]
+  for (const tr of changed) {
+    const section = items.get(tr)?.section
+    if (section && kidOf(kidOf(section, 'sdtPr'), 'dataBinding')) bound.add(section)
+  }
+  for (const section of bound) {
+    const list = around.get(section)?.c ?? tbl.c
+    const unwrapped = (control: RNode): RChild[] => {
+      const content = kidOf(control, 'sdtContent')
+      return (content?.c ?? []).flatMap((c): RChild[] => {
+        if (!isNode(c)) return [c]
+        const out = takenOut(takenOut(c, content!), control)
+        return isControl(out, 'repeatingSectionItem') ? unwrapped(out) : [out]
+      })
+    }
+    list.splice(list.indexOf(section), 1, ...unwrapped(section))
+    for (const [tr, x] of items) if (x.section === section) items.delete(tr)
+  }
+
+  // the cells of the file that stay, each written once, and where each of the file's blocks is
+  const own = new Map<CellSpec, RNode>()
+  /** the cells of the file whose content is written, in one cell of the table or another */
+  const claimed = new Set<RNode>()
+  for (const row of spec.rows)
+    for (const c of row.cells) {
+      const tc = c.made ? undefined : sourceAt(c.src)
+      if (!tc || claimed.has(tc)) continue
+      own.set(c, tc)
+      claimed.add(tc)
+    }
+  /** what a cell of the file holds beside its properties: paragraphs and tables (not those inside them) */
+  const held = new Map<RNode, { blocks: RNode[]; tables: ParaLoc[] }>()
+  const inCell = (tc: RNode) => {
+    let h = held.get(tc)
+    if (h) return h
+    const blocks: RNode[] = []
+    walkOoxml(tc, (n) => {
+      const l = local(n.q)
+      if (l === 'tbl' || (l === 'p' && pidAt.has(n))) blocks.push(n)
+      return l === 'p' || l === 'tbl' || l === 'tcPr'
+    }, DOCX_UNDERSTOOD)
+    held.set(tc, (h = { blocks, tables: blocks.some((n) => local(n.q) === 'tbl') ? rawTables(tc.c) : [] }))
+    return h
+  }
+  const cellOfPara = new Map<RNode, RNode>()
+  for (const tcs of cellsOf) for (const tc of tcs) for (const n of inCell(tc).blocks) cellOfPara.set(n, tc)
+  /** the merged cell each cell of the table gave its content to */
+  const gaveTo = new Map<RNode, CellSpec>()
+  /** whether a cell of the file stands at another column than it did: columns were put in or taken out */
+  let shifted = cols.length !== oldCols.length
+
+  /**
+   * The properties of a cell at column `g`, `span` wide: copied from `from`, a cell of the file, which is it (`same`) or
+   * what it is made like. Only what differs is written over them.
+   */
+  const cellPr = (from: RNode | undefined, same: boolean, inRow: Scope, g: number, span: number, vm: 'restart' | 'continue' | undefined, cell: CellSpec): RNode => {
+    const at = from && source.get(from)
+    const src = kidOf(from, 'tcPr') ?? (same ? undefined : firstTcPr)
+    const pr = src ? reopened(clone(src), W + 'tcPr', W, scopeOf(doc, src), inRow) : el(W + 'tcPr')
+    if (!same) unchanged(pr, CELL_CHANGES)
+    // (what the cell says, not what the reader made of it: a mark that nothing above or below answers is not a merge the
+    // editor shows, and kept it would join what is written beside it, hiding what that holds. No cell is shown merged by
+    // w:hMerge at all)
+    const old = kidOf(pr, 'vMerge')
+    const said = old && (getAttr(old, val, true) === 'restart' ? 'restart' : 'continue')
+    removeKids(pr, 'hMerge')
+    if (!same || !at || at.span !== span || (said !== vm && !(said === 'restart' && !vm && at.rows === 1))) {
+      removeKids(pr, (l) => l === 'gridSpan' || l === 'vMerge')
+      if (span > 1) setOrdered(pr, el(W + 'gridSpan', { [val]: String(span) }), 'gridSpan', TCPR_ORDER)
+      if (vm) setOrdered(pr, el(W + 'vMerge', vm === 'restart' ? { [val]: 'restart' } : {}), 'vMerge', TCPR_ORDER)
+    }
     // (a cell past the last column of the grid keeps the width it has)
-    if (g < spec.cols.length) setOrdered(pr, el(W + 'tcW', { [W + 'w']: String(Math.round(w * 20)), [W + 'type']: 'dxa' }), 'tcW', TCPR_ORDER)
-    if (span > 1) setOrdered(pr, el(W + 'gridSpan', { [val]: String(span) }), 'gridSpan', TCPR_ORDER)
-    if (vm) setOrdered(pr, el(W + 'vMerge', vm === 'restart' ? { [val]: 'restart' } : {}), 'vMerge', TCPR_ORDER)
+    // (a new cell says its width, though what it is made like says none)
+    if (g < cols.length) cellWidth(pr, W, at && (same || kidOf(pr, 'tcW')) ? widthOf(oldCols, at.g, at.span) : undefined, widthOf(cols, g, span))
+    const { shd } = cell
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
-    if (cell?.borders) {
+    if (cell.borders) {
       const lines = (['t', 'l', 'b', 'r'] as const).map((k) => [{ t: 'top', l: 'left', b: 'bottom', r: 'right' }[k], cell.borders![k]] as const)
       const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('')
       setOrdered(pr, xml ? (parseRaw(`<${W}tcBorders>${xml}</${W}tcBorders>`)[0] as RNode) : undefined, 'tcBorders', TCPR_ORDER)
     }
-    const mark = cell?.made || !src ? kidOf(pr, 'src') : undefined
+    const mark = cell.made || !cell.src ? kidOf(pr, 'src') : undefined
     if (mark?.q === 'oeo:src') setAttr(mark, 'oeo:made', '1')
-    if (cell?.vAlign) setOrdered(pr, el(W + 'vAlign', { [val]: cell.vAlign === 'middle' ? 'center' : cell.vAlign }), 'vAlign', TCPR_ORDER)
-    return serialize(pr)
+    if (cell.vAlign) setOrdered(pr, el(W + 'vAlign', { [val]: cell.vAlign === 'middle' ? 'center' : cell.vAlign }), 'vAlign', TCPR_ORDER)
+    return pr
   }
+  /** the tracked changes of the cell of the file that another one now stands in the place of: what is written there keeps them */
+  const keepChanges = (pr: RNode, of: RNode | undefined) => {
+    for (const x of kidsOf(kidOf(of, 'tcPr'))) if (CELL_CHANGES.has(local(x.q)) && !kidOf(pr, local(x.q))) setOrdered(pr, clone(x), local(x.q), TCPR_ORDER)
+  }
+  /** a cell of the file with the properties `pr` */
+  const withPr = (tc: RNode, pr: RNode | undefined, rest?: RChild[]): RNode => {
+    const at = tc.c.findIndex((c) => isNode(c) && local(c.q) === 'tcPr')
+    const none = !pr || (at < 0 && !pr.c.length)
+    return { ...tc, c: [...tc.c.slice(0, Math.max(0, at)), ...(none ? [] : [pr]), ...(rest ?? tc.c.slice(at + 1))] }
+  }
+
+  /** what a cell holds: its paragraphs and the tables of the file, in the source of the cells of the file they are from */
+  const contentOf = async (cell: CellSpec, inRow: Scope, mine: RNode | undefined): Promise<RChild[]> => {
+    const fresh = cell.made || !cell.src
+    const next: (Unit & { from?: RNode })[] = []
+    const tableAt = (src: [number, number, number]) => {
+      const tc = sourceAt([src[0], src[1]])
+      return tc ? { tc, node: inCell(tc).tables[src[2]]?.node } : undefined
+    }
+    const kept = (at: number, last = false) => {
+      for (const t of cell.tables ?? []) {
+        if (last ? t.at < at : t.at !== at) continue
+        const found = tableAt(t.src)
+        if (!found?.node) continue
+        all.push(...idsIn(found.node))
+        next.push({ of: found.node, xml: found.node, from: found.tc })
+      }
+    }
+    for (const [k, p] of cell.paras.entries()) {
+      const x = await paraXml(doc, p)
+      if (fresh && p.pid !== p.from) x.xml = freshPara(x.xml)
+      const inBoxes = boxParas(doc, p, x.file)
+      // (saved as the file's paragraph, it counts what that holds: the editor may have a box twice that is there once)
+      const counted = x.read && !x.file ? boxParas(doc, p, true) : inBoxes
+      if (counted !== inBoxes) for (const { id, of } of inBoxes) if (id !== of) doc.info.delete(id!)
+      paras.push({ spec: p, ...x, inBoxes })
+      keepPara(doc, p.pid, x)
+      kept(k)
+      const of = paraAt.get(p.pid)
+      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of) })
+      all.push(p.pid)
+      for (const { id, of } of counted) {
+        const inf = doc.info.get(of!)
+        if (id === undefined || !inf) continue
+        all.push(id)
+        // (each is counted for itself, as the paragraph of the file it is)
+        if (id !== of) doc.info.set(id, { ...inf, marker: doc.info.get(id)?.marker, lst: doc.info.get(id)?.lst })
+      }
+    }
+    kept(cell.paras.length, true)
+    // the cell's own source, and that of the cells whose content went into it
+    const sources = mine ? [mine] : []
+    for (const { from } of next) {
+      if (!from || claimed.has(from)) continue
+      claimed.add(from)
+      gaveTo.set(from, cell)
+      sources.push(from)
+    }
+    const units: RNode[] = []
+    const nodes: RChild[] = []
+    /** an element of another cell as it stands here: with the namespaces it uses */
+    const as = new Map<RNode, RNode>()
+    for (const tc of sources) {
+      const scope = inside(scopeOf(doc, tc), tc.a)
+      const at = tc.c.findIndex((c) => isNode(c) && local(c.q) === 'tcPr')
+      for (const c of tc.c.slice(at + 1)) {
+        const here = isNode(c) ? moved(c, scope, inRow) : c
+        if (here !== c) as.set(c as RNode, here as RNode)
+        nodes.push(here)
+      }
+      for (const n of inCell(tc).blocks) units.push(as.get(n) ?? n)
+    }
+    for (const x of next) {
+      if (!x.of) continue
+      const here = as.get(x.of)
+      if (!here) {
+        // (a table of the file that is not among these is copied here: with the namespaces it uses)
+        if (x.xml === x.of) x.xml = moved(x.of, inside(scopeOf(doc, x.from!), x.from!.a), inRow)
+        continue
+      }
+      if (x.xml === x.of) x.xml = here
+      x.of = here
+    }
+    const out = rewrite(nodes, units, next, () => [], true)
+    // (a cell ends with a paragraph: Word does not open a file where one ends with a table)
+    const last = next[next.length - 1]
+    if (!last || typeof last.xml !== 'string') out.push(`<${W}p/>`)
+    return out
+  }
+
+  /** the rows of the file that are written as themselves */
+  const usedRows = new Set<RNode>()
+  const trs: Unit[] = []
+  // the merged cells by the column they start at, `end` the row after their last one
+  const cont = new Map<number, { end: number; span: number; cell: CellSpec; tc?: RNode }>()
   for (const [ri, row] of spec.rows.entries()) {
-    const trSrc = row.src !== undefined ? rows[row.src] : undefined
-    let trPr = kidOf(trSrc, 'trPr')
-    let tcs = ''
+    const like = row.src !== undefined ? rows[row.src] : undefined
+    const kept = like && !row.made && !usedRows.has(like) ? like : undefined
+    let tr: RNode
+    if (kept) {
+      usedRows.add(kept)
+      tr = kept
+    } else if (like) {
+      // a new row: the properties of the one it was made beside, none of its ids, marks or changes
+      const prs = kidsOf(like).filter((c) => local(c.q) === 'trPr' || local(c.q) === 'tblPrEx')
+      tr = reopened({ ...like, c: prs.map((p) => unchanged(clone(p), ROW_CHANGES)), self: false }, W + 'tr', W, scopeOf(doc, like), inTable)
+      tr.a = tr.a.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
+    } else tr = { q: W + 'tr', a: '', c: [], self: false }
+    const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
+    const trPr = kidOf(tr, 'trPr')
+    const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
     // the columns the row of the file leaves out before its first cell, unless a cell was merged down into them since
     const before = kidOf(trPr, 'gridBefore')
     let g = before ? Math.max(0, count(getAttr(before, val, true))) : 0
     if (trPr && [...cont.keys()].some((at) => at < g)) {
-      removeKids((trPr = clone(trPr)), (l) => l === 'gridBefore' || l === 'wBefore')
+      removeKids(trPr, (l) => l === 'gridBefore' || l === 'wBefore')
       g = 0
     }
-    const tr = trSrc && reopened({ ...trSrc, c: trPr ? [trPr] : [] }, W + 'tr', W, scopeOf(doc, trSrc), inTable)
-    const attrs = tr?.a ?? ''
-    inRow = inside(inTable, attrs)
+    /** the cells of this row of the file that go on from one above, by that one */
+    const below = new Map<RNode, RNode>()
+    /** those whose content went into a merged cell, by that one */
+    const gave = new Map<CellSpec, RNode>()
+    for (const tc of kept ? cellsOf[row.src!] : []) {
+      const under = source.get(tc)?.under
+      if (under) below.set(under, tc)
+      const to = gaveTo.get(tc)
+      if (to && !gave.has(to)) gave.set(to, tc)
+    }
+    const taken = new Set<RNode>()
+    const take = (tc: RNode | undefined) => (tc && !taken.has(tc) && (taken.add(tc), true) ? tc : undefined)
+    /** an empty cell like the merged one `c`, or one that goes on from it: where the row of the file has a cell for that */
+    const filler = (c: { span: number; cell: CellSpec; tc?: RNode }, at: number, span: number, vm?: 'continue') => {
+      const down = take(vm && c.tc ? below.get(c.tc) : undefined)
+      // (the cell of the file that went on from it is that still: with its own properties and what it holds)
+      if (down && !claimed.has(down)) {
+        all.push(...idsIn(down))
+        tcs.push({ of: down, xml: serialize(withPr(down, cellPr(down, true, inRow, at, span, vm, c.cell))) })
+        return
+      }
+      const of = down ?? take(vm ? gave.get(c.cell) : undefined)
+      // (the merged cell's properties: Word draws its sides and bottom from the continuation cells)
+      const pr = cellPr(sourceAt(c.cell.src), false, inRow, at, span, vm, c.cell)
+      keepChanges(pr, of)
+      tcs.push({ of, xml: `<${W}tc>${serialize(pr)}<${W}p/></${W}tc>` })
+    }
     // every cell of the row is written, also past the grid's last column (a file's grid may have fewer than its rows)
     for (;;) {
       const c = cont.get(g)
       if (c && ri < c.end) {
-        // the merged cell's properties (Word draws its sides and bottom from the continuation cells)
-        tcs += `<${W}tc>${tcPrFor(c.cell.src, g, c.span, 'continue', c.cell.shd, c.cell)}<${W}p/></${W}tc>`
+        filler(c, g, c.span, 'continue')
         g += c.span
         continue
       }
@@ -2003,57 +2490,58 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
         const next = cont.get(to)
         if (!next) break
         // (one cell however wide the hole is: a file may say it is of any width)
-        tcs += `<${W}tc>${tcPrFor(next.cell.src, g, to - g, undefined, next.cell.shd, next.cell)}<${W}p/></${W}tc>`
+        filler(next, g, to - g)
         g = to
         continue
       }
       const span = Math.max(1, count(cell.colSpan))
-      let content = ''
-      // the tables of the file the cell holds, copied where they stand between its paragraphs
-      const kept = (at: number, last = false) => {
-        let xml = ''
-        for (const t of cell.tables ?? []) {
-          if (last ? t.at < at : t.at !== at) continue
-          const key = `${t.src[0]}:${t.src[1]}`
-          let held = read.get(key)
-          if (!held) {
-            const tc = rawCells(rows[t.src[0]] ?? ({ c: [] } as unknown as RNode))[t.src[1]]
-            read.set(key, (held = { tables: rawTables(tc?.c ?? []), parents: parentsOf(tc ? [tc] : []), scope: tc ? scopeOf(doc, tc) : inRow }))
-          }
-          all.push(...idsIn(held.tables[t.src[2]]?.node))
-          const node = held.tables[t.src[2]]?.node
-          if (node) xml += serialize(moved(withControls(node, held.parents), held.scope, inRow))
-        }
-        return xml
-      }
-      for (const [k, p] of cell.paras.entries()) {
-        const x = await paraXml(doc, p)
-        const inBoxes = boxParas(doc, p, x.file)
-        // (saved as the file's paragraph, it counts what that holds: the editor may have a box twice that is there once)
-        const counted = x.read && !x.file ? boxParas(doc, p, true) : inBoxes
-        if (counted !== inBoxes) for (const { id, of } of inBoxes) if (id !== of) doc.info.delete(id!)
-        paras.push({ spec: p, ...x, inBoxes })
-        keepPara(doc, p.pid, x)
-        content += kept(k) + slot(p.pid)
-        all.push(p.pid)
-        for (const { id, of } of counted) {
-          const inf = doc.info.get(of!)
-          if (id === undefined || !inf) continue
-          all.push(id)
-          // (each is counted for itself, as the paragraph of the file it is)
-          if (id !== of) doc.info.set(id, { ...inf, marker: doc.info.get(id)?.marker, lst: doc.info.get(id)?.lst })
+      const mine = own.get(cell)
+      if (mine && source.get(mine)!.g !== g) shifted = true
+      const vm = cell.rowSpan > 1 ? 'restart' : undefined
+      // (the element of a cell that stays: what it declares, its content need not)
+      const element = mine && moved(mine, scopeOf(doc, mine), inRow)
+      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine)
+      const home = mine && rows[source.get(mine)!.row]
+      // (else a merged cell that moved down a row, or a new one: in the place of the one that went on from it)
+      const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))
+      const pr = cellPr(mine ?? sourceAt(cell.src), !!mine, inRow, g, span, vm, cell)
+      keepChanges(pr, down)
+      const tc = element ? withPr(element, pr, content) : el(W + 'tc', {}, [pr, ...content])
+      let xml = serialize(tc)
+      // A cell that moved keeps the controls that held it alone, and goes into none of the one it replaces (its text
+      // would be under that one's binding): that one, which held nothing shown, goes with them
+      let inPlace = home && home === kept ? take(mine) : down
+      if (mine && down && parentsOf(kept!.c, new Set(cellsOf[row.src!])).get(down)) inPlace = undefined
+      // (the marks of the cell written over stay; those of one that is taken out stay by that, see `rewrite`)
+      if (down && inPlace === down && !claimed.has(down)) xml += serialize(marksOf(down))
+      if (mine && home && home !== kept && !stay.has(home)) {
+        const parents = parentsOf(home.c, new Set(cellsOf[source.get(mine)!.row]))
+        let top = mine
+        for (let p = parents.get(top); p && BLOCK_WRAPS.has(local(p.q)) && p.c.every((c) => c === top || !hasBlock(c)); p = parents.get(top)) top = p
+        if (top !== mine) {
+          const list = parents.get(mine)!.c
+          list[list.indexOf(mine)] = xml
+          xml = serialize(moved(top, scopeOf(doc, top), inRow))
+          // (gone from the row that is deleted, with the marks in it)
+          const from = parents.get(top)?.c ?? home.c
+          from.splice(from.indexOf(top), 1)
         }
       }
-      const after = kept(cell.paras.length, true)
-      // (a cell ends with a paragraph: Word does not open a file where one ends with a table)
-      if (after) content += `${after}<${W}p/>`
-      tcs += `<${W}tc>${tcPrFor(cell.src, g, span, cell.rowSpan > 1 ? 'restart' : undefined, cell.shd, cell)}${content || `<${W}p/>`}</${W}tc>`
-      if (cell.rowSpan > 1) cont.set(g, { end: ri + cell.rowSpan, span, cell })
+      tcs.push({ of: inPlace, xml })
+      if (cell.rowSpan > 1) cont.set(g, { end: ri + cell.rowSpan, span, cell, tc: mine ?? sourceAt(cell.src) })
       g += span
     }
-    out += `<${W}tr${attrs}>${tr ? serialize(tr.c) : ''}${tcs}</${W}tr>`
+    tr.c = rewrite(tr.c, kept ? cellsOf[row.src!] : [], tcs, (tc) => (claimed.has(tc) ? [] : marksOf(tc)))
+    tr.self = false
+    trs.push(kept ? { of: kept, xml: kept } : { xml: serialize(tr), item: like && items.get(like)?.item })
   }
-  return out + `</${W}tbl>`
+  if (spec.item !== undefined) {
+    let at = colsShifted.get(doc)
+    if (!at) colsShifted.set(doc, (at = new Set()))
+    if (shifted) at.add(spec.item)
+    else at.delete(spec.item)
+  }
+  return `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`
 }
 
 /**
@@ -2067,6 +2555,8 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   const paras: CellPara[] = []
   const pids: number[] = []
   const xml = op.spec ? await genTable(doc, op.spec, paras, pids) : ''
+  // (nothing is left from before: what a copy saves does not depend on what was done on it)
+  if (!op.spec && op.item !== undefined) colsShifted.get(doc)?.delete(op.item)
   const boxes = new Map(paras.map((p) => [p.spec.pid, p.inBoxes]))
   const within = pids.filter((pid) => !boxes.has(pid))
   for (const pid of within) doc.within.add(pid)
@@ -2352,6 +2842,77 @@ function applyHF(sect: RNode, doc: DocxDocument) {
   if (doc.titlePgSet !== undefined) setOrdered(sect, doc.titlePgSet ? el(W + 'titlePg') : undefined, 'titlePg', SECT_ORDER)
 }
 
+/** per document: the tables of the file (`Table.item`) whose columns moved when they were last written */
+const colsShifted = new WeakMap<DocxDocument, Set<number>>()
+
+/** the ends of the ranges a file marks; comment ranges are written by their threads (see `fixCommentMarks`) */
+const RANGE_END = inTags(`<((?:[\\w.-]+:)?(bookmark|perm|moveFromRange|moveToRange)(Start|End))(?![\\w.-])((?:"[^"]*"|'[^']*'|[^"'>])*?)(?:\\/>|>\\s*<\\/\\1\\s*>)`)
+
+/** the ranges marked in `xml`, by kind and id: where each first begins and ends, and whether more than one has the id */
+function rangesIn(xml: string): Map<string, { start?: number; end?: number; many?: boolean }> {
+  const out = new Map<string, { start?: number; end?: number; many?: boolean }>()
+  for (const m of xml.matchAll(RANGE_END)) {
+    const id = m[2] && /\s(?:[\w.-]+:)?id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(m[4])
+    if (!id) continue
+    const key = `${m[2]} ${id[1] ?? id[2]}`
+    let r = out.get(key)
+    if (!r) out.set(key, (r = {}))
+    const side = m[3] === 'Start' ? 'start' : 'end'
+    if (r[side] === undefined) r[side] = m.index
+    else r.many = true
+  }
+  return out
+}
+
+/**
+ * The ranges of the tables the editor wrote again, or deleted, as the body `xml` can have them. Of a range the file has
+ * whole, no end stands alone: one that went with what was deleted (in a paragraph, between cells) takes the other, wherever
+ * that is. One whose end came to stand before its start (paragraphs moved into a merged cell) keeps its name, empty, where
+ * it starts. An id the file marks more than one range with (some programs write that) does not say which end goes with
+ * which start: those are left as they are. And a bookmark of some columns of a table (w:colFirst, w:colLast) covers its rows whole once columns moved: the
+ * numbers would name others.
+ */
+function fixRanges(doc: DocxDocument, xml: string): string {
+  if (!doc.itemXml.size) return xml
+  const items = new Set<number>()
+  const shifted = new Set<string>()
+  for (const id of doc.itemXml.keys()) {
+    const { item } = placeOfTable(id)
+    items.add(item)
+    if (colsShifted.get(doc)?.has(id)) for (const key of rangesIn(doc.items[item]).keys()) shifted.add(key)
+  }
+  const ours = new Set([...items].flatMap((i) => [...rangesIn(doc.items[i]).keys()]))
+  if (!ours.size) return xml
+  const file = rangesIn(doc.items.join(''))
+  for (const [key, r] of file)
+    if (r.many) {
+      ours.delete(key)
+      shifted.delete(key)
+    }
+  const now = rangesIn(xml)
+  const whole = (r: { start?: number; end?: number } | undefined) => r?.start !== undefined && r.end !== undefined && r.start < r.end
+  const broken = new Set([...ours].filter((k) => whole(file.get(k)) && now.has(k) && !whole(now.get(k))))
+  if (!broken.size && !shifted.size) return xml
+  /** the ends of the broken ranges that have both, to be put right after their starts */
+  const turned = new Map<string, string>()
+  for (const key of broken) {
+    const r = now.get(key)!
+    if (r.start === undefined || r.end === undefined) continue
+    RANGE_END.lastIndex = r.end
+    turned.set(key, RANGE_END.exec(xml)![0])
+  }
+  RANGE_END.lastIndex = 0
+  return xml.replace(RANGE_END, (all: string, _q, kind?: string, end?: string, attrs?: string) => {
+    const id = kind && /\s(?:[\w.-]+:)?id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(attrs!)
+    if (!id) return all
+    const key = `${kind} ${id[1] ?? id[2]}`
+    const after = turned.get(key)
+    if (broken.has(key) && (after === undefined || end === 'End')) return ''
+    const start = end === 'Start' && shifted.has(key) ? all.replace(/\s+(?:[\w.-]+:)?col(?:First|Last)\s*=\s*(?:"[^"]*"|'[^']*')/g, '') : all
+    return after === undefined ? start : start + after
+  })
+}
+
 /**
  * The main part's XML with the body as the editor left it (undefined: it changed nothing). Every paragraph is written
  * as the document holds it now (see `paraXml`, `remarked`): the same document is written the same, whatever edits
@@ -2461,7 +3022,8 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
     out.push(/\s*$/.exec(doc.items[i])?.[0] ?? '')
   }
   out.push(doc.suffix)
-  return numberDrawings(numberChanges(out.join(''), doc.nextTrackId), drawingBase(doc))
+  const others = () => Promise.all([...doc.rels.values()].filter((r) => !r.external && /\/(header|footer|footnotes|endnotes|comments)$/.test(r.type) && doc.pkg.has(r.target)).map((r) => doc.pkg.text(r.target)))
+  return numberNewControls(numberDrawings(numberChanges(fixRanges(doc, out.join('')), doc.nextTrackId), drawingBase(doc)), others)
 }
 
 /**

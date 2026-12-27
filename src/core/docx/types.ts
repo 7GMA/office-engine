@@ -385,7 +385,8 @@ export interface TableSpec {
   tid: number
   item?: number
   cols: number[]
-  rows: { src?: number; cells: CellSpec[] }[]
+  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it) */
+  rows: { src?: number; made?: boolean; cells: CellSpec[] }[]
 }
 
 /**
@@ -534,6 +535,8 @@ export interface TableRow {
   cells: TableCell[]
   /** original row index */
   src?: number
+  /** made in the editor, like the row `src` */
+  made?: boolean
   h?: number
   exact?: boolean
   header?: boolean

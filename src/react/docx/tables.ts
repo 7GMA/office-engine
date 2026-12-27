@@ -56,7 +56,7 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   }
   void cells
   const tplRow = t.rows[ri]
-  const row: TableRow = { ...tplRow, cells: newCells }
+  const row: TableRow = { ...tplRow, cells: newCells, made: true }
   rows.splice(target, 0, row)
   return { ...t, rows }
 }
