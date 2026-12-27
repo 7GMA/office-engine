@@ -1,4 +1,5 @@
 /** Excel number-format subset: General, fixed/grouped/percent/scientific/fraction, dates & times, sections & colors. */
+import { INDEXED } from '../color'
 import { dict } from '../dict'
 
 /** Round a nonnegative value's 15 significant decimal digits without returning to binary. */
@@ -49,6 +50,9 @@ export const BUILTIN_FORMATS: Record<number, string> = {
   54: 'm"月"d"日"', 55: 'h"时"mm"分"', 56: 'h"时"mm"分"ss"秒"', 57: 'yyyy"年"m"月"', 58: 'm"月"d"日"',
 }
 
+/** a literal of spaces only: a fraction may have them around its `/` */
+const isSpace = (t: Tok | undefined) => t?.k === 'lit' && !t.v.trim()
+
 type Tok =
   | { k: 'lit'; v: string }
   | { k: 'digit'; v: '0' | '#' | '?' }
@@ -59,6 +63,8 @@ type Tok =
   | { k: 'slash' }
   | { k: 'date'; v: string }
   | { k: 'text' }
+  /** the word `General` inside a longer section: the number in the General format, at that place */
+  | { k: 'general' }
   | { k: 'elapsed'; v: 'h' | 'm' | 's'; n: number }
 
 interface Section {
@@ -68,8 +74,6 @@ interface Section {
   cond?: { op: string; v: number }
   /** language of `[$-LCID]` */
   lcid?: number
-  /** the section is `General` */
-  general: boolean
   hasDigits: boolean
 }
 
@@ -77,6 +81,16 @@ const COLORS: Record<string, string> = dict({
   black: '#000000', red: '#ff0000', green: '#00a000', blue: '#0000ff', yellow: '#c0c000', magenta: '#ff00ff',
   cyan: '#00c0c0', white: '#ffffff',
 })
+
+/** `[Color1]` to `[Color8]` are these names, in this order; 9 to 56 go on in the legacy palette (`[Color10]`: dark green). */
+const NUMBERED = ['black', 'white', 'red', 'green', 'blue', 'yellow', 'magenta', 'cyan']
+const numberedColor = (n: number): string | undefined => (n >= 1 && n <= 8 ? COLORS[NUMBERED[n - 1]] : n >= 9 && n <= 56 ? INDEXED[n + 7] : undefined)
+
+const JAPANESE = 0x11
+/** the eras of the `g` code by their first day (year, month from 0, day), the newest first */
+const ERAS: [string, number, number, number][] = [['R', 2019, 4, 1], ['H', 1989, 0, 8], ['S', 1926, 11, 25], ['T', 1912, 6, 30], ['M', 1868, 0, 1]]
+const eraOf = (Y: number, M: number, D: number) => ERAS.find(([, y, m, d]) => Y > y || (Y === y && (M > m || (M === m && D >= d))))!
+const WEEKDAYS_JA = ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日']
 
 interface Names {
   months: string[]
@@ -161,6 +175,9 @@ function parseSection(src: string): Section {
     else toks.push({ k: 'lit', v })
   }
   const lower = src.toLowerCase()
+  const japanese = () => lcid !== undefined && (lcid & 0x3ff) === JAPANESE
+  /** Japanese codes taken for date fields, with what each stands for in a section that turns out to hold a number */
+  const japaneseAt: { at: number; v: string }[] = []
   while (i < src.length) {
     const c = src[i]
     const lc = lower[i]
@@ -181,7 +198,7 @@ function parseSection(src: string): Section {
       const body = src.slice(i + 1, e < 0 ? undefined : e)
       const bl = body.toLowerCase()
       if (COLORS[bl]) color = COLORS[bl]
-      else if (/^color\s*\d+$/.test(bl)) color = undefined
+      else if (/^color\s*\d+$/.test(bl)) color = numberedColor(Number(bl.slice(5)))
       else if (/^(h+|m+|s+)$/.test(bl)) {
         toks.push({ k: 'elapsed', v: bl[0] as 'h' | 'm' | 's', n: bl.length })
         isDate = true
@@ -226,15 +243,27 @@ function parseSection(src: string): Section {
     } else if (c === '@') {
       toks.push({ k: 'text' })
       i++
+    } else if (lower.startsWith('general', i)) {
+      toks.push({ k: 'general' })
+      i += 7
     } else if (lower.startsWith('am/pm', i)) {
-      // the marker keeps the code's case: "am/pm" shows "pm"
-      toks.push({ k: 'date', v: src[i] === 'a' ? 'am/pm' : 'AM/PM' })
+      // Excel writes AM and PM however the code is typed. What another locale named by the section writes is not
+      // known here: there "am/pm" still shows "pm" (a converted Numbers file asks for it that way).
+      toks.push({ k: 'date', v: src[i] === 'a' && lcid !== undefined && lcid !== 0x409 ? 'am/pm' : 'AM/PM' })
       isDate = true
       i += 5
     } else if (lower.startsWith('a/p', i)) {
       toks.push({ k: 'date', v: src[i] === 'a' ? 'a/p' : 'A/P' })
       isDate = true
       i += 3
+    } else if (japanese() && !toks.length && /^ge(?![a-z0-9+-])/.test(lower.slice(i, i + 3))) {
+      // only where the section starts: further on a `g` or an `e` may be part of something else
+      japaneseAt.push({ at: toks.push({ k: 'date', v: 'g' }) - 1, v: '' })
+      japaneseAt.push({ at: toks.push({ k: 'date', v: 'e' }) - 1, v: src[i + 1] })
+      i += 2
+    } else if (japanese() && /^aaaa(?!a)/.test(lower.slice(i, i + 5)) && lower[i - 1] !== 'a') {
+      japaneseAt.push({ at: toks.push({ k: 'date', v: 'aaaa' }) - 1, v: src.slice(i, i + 4) })
+      i += 4
     } else if ('ymdhs'.includes(lc) || (lc === 'g' && lower.startsWith('ge', i)) || lc === 'b') {
       let j = i
       while (lower[j] === lc) j++
@@ -249,7 +278,20 @@ function parseSection(src: string): Section {
       i++
     }
   }
-  return { toks, color, isDate, cond, lcid, general: /^\s*general\s*$/i.test(src), hasDigits: toks.some((t) => t.k === 'digit') }
+  // a `/` makes a fraction only between a numerator and a denominator; elsewhere (`0 / month`) it is a character
+  toks.forEach((t, at) => {
+    if (t.k !== 'slash') return
+    let a = at - 1
+    while (isSpace(toks[a])) a--
+    let b = at + 1
+    while (isSpace(toks[b])) b++
+    const den = toks[b]
+    if (toks[a]?.k !== 'digit' || !(den?.k === 'digit' || (den?.k === 'lit' && /^\s*[1-9]/.test(den.v)))) toks[at] = { k: 'lit', v: '/' }
+  })
+  const hasDigits = toks.some((t) => t.k === 'digit')
+  if (hasDigits) for (const j of japaneseAt) toks[j.at] = { k: 'lit', v: j.v }
+  else if (japaneseAt.length) isDate = true
+  return { toks, color, isDate, cond, lcid, hasDigits }
 }
 
 const cache = new Map<string, Section[]>()
@@ -257,7 +299,10 @@ const cache = new Map<string, Section[]>()
 function compile(fmt: string): Section[] {
   let s = cache.get(fmt)
   if (!s) {
-    s = splitSections(fmt).map(parseSection)
+    // `e` (the year) and `b` (the Buddhist year) are read only as the whole format, which is all that is known of
+    // them: elsewhere the letter may be something else (`B2` before a date names the Hijri calendar, `[$-404]e` a
+    // year of another count), and stays as it was
+    s = fmt === 'e' || fmt === 'b' ? [{ toks: [{ k: 'date', v: fmt }], isDate: true, hasDigits: false }] : splitSections(fmt).map(parseSection)
     if (cache.size > 2000) cache.clear()
     cache.set(fmt, s)
   }
@@ -450,29 +495,58 @@ function formatNumber(v: number, sec: Section): string {
   return out
 }
 
+/**
+ * The fraction Excel shows for x (finite, not negative) with a denominator of at most `maxDen`: the last convergent
+ * of its continued fraction that fits, which is not always the nearest fraction there is (.456 as ??/?? is 26/57,
+ * though 31/68 is nearer). Computed in doubles, as the SheetJS SSF project does to match what it recorded from
+ * Excel: a term the doubles hold a hair under a whole number counts as the number below. So 0.3 gives 2/7 (its third
+ * term comes out as 2.9999999999999996) and the .3 of 12.3, a hair over 0.3, gives 1/3.
+ */
+function convergent(x: number, maxDen: number): [number, number] {
+  // under 1/maxDen the only convergent is 0, and no recorded value says Excel shows that: the nearer of 0 and
+  // 1/maxDen, as before
+  if (x * maxDen < 1) return 1 / maxDen - x < x - 1e-12 ? [1, maxDen] : [0, 1]
+  let rest = x
+  let [p0, q0, p, q] = [0, 1, 1, 0]
+  for (;;) {
+    const a = Math.floor(rest)
+    const [np, nq] = [a * p + p0, a * q + q0]
+    if (nq > maxDen) return [p, q]
+    ;[p0, q0, p, q] = [p, q, np, nq]
+    if (rest - a < 5e-8) return [p, q]
+    rest = 1 / (rest - a)
+  }
+}
+
 /** Formats |val| as a fraction (`# ?/?`, `?/8`, `# ??/??`); the sign is added by formatValue. */
 function formatFraction(val: number, sec: Section): string {
   const toks = sec.toks
   const slash = toks.findIndex((t) => t.k === 'slash')
   type Place = Extract<Tok, { k: 'digit' }>
   const isDigit = (t: Tok): t is Place => t.k === 'digit'
-  // numerator: the placeholders right before the slash; whole part: those before them
-  let ns = slash
+  // numerator: the placeholders before the slash (`ns` to `ne`); whole part: those before them
+  let ne = slash
+  while (isSpace(toks[ne - 1])) ne--
+  let ns = ne
   while (ns > 0 && toks[ns - 1].k === 'digit') ns--
-  const numPh = toks.slice(ns, slash).filter(isDigit)
+  const numPh = toks.slice(ns, ne).filter(isDigit)
   const wholePh = toks.slice(0, ns).filter(isDigit)
   const hasWhole = wholePh.length > 0
   // denominator: a number written in the format (?/8, ?/16, ?/10), else placeholders
-  const after = toks.slice(slash + 1)
+  let ds = slash + 1
+  while (isSpace(toks[ds])) ds++
+  const after = toks.slice(ds)
   const first = after[0]
   let fixedDen: number | undefined
   let fixedRest = ''
   let denTaken = 0
   let denPh: Place[] = []
-  if (first?.k === 'lit' && /^[1-9]/.test(first.v)) {
-    const m = /^\d+/.exec(first.v)!
-    let digits = m[0]
-    fixedRest = first.v.slice(digits.length)
+  let lead = ''
+  if (first?.k === 'lit' && /^\s*[1-9]/.test(first.v)) {
+    const m = /^(\s*)(\d+)/.exec(first.v)!
+    lead = m[1]
+    let digits = m[2]
+    fixedRest = first.v.slice(m[0].length)
     denTaken = 1
     // a 0 after it is a placeholder token of the number (?/10)
     while (!fixedRest && after[denTaken]?.k === 'digit' && (after[denTaken] as Place).v === '0') {
@@ -484,7 +558,8 @@ function formatFraction(val: number, sec: Section): string {
     while (after[denPh.length]?.k === 'digit') denPh.push(after[denPh.length] as Place)
     denTaken = denPh.length
   }
-  const maxDen = fixedDen ?? Math.pow(10, denPh.length || 1) - 1
+  // (15 places are as far as a number's digits go; many more would be no number at all)
+  const maxDen = Math.pow(10, Math.min(denPh.length || 1, 15)) - 1
   let whole = hasWhole ? Math.floor(val) : 0
   const frac = val - whole
   let n = 0
@@ -492,18 +567,7 @@ function formatFraction(val: number, sec: Section): string {
   if (fixedDen) {
     d = fixedDen
     n = Math.round(frac * d)
-  } else {
-    let err = Infinity
-    for (let k = 1; k <= maxDen && err > 1e-15; k++) {
-      const m = Math.round(frac * k)
-      const e = Math.abs(frac - m / k)
-      if (e < err - 1e-12) {
-        err = e
-        n = m
-        d = k
-      }
-    }
-  }
+  } else [n, d] = convergent(frac, maxDen)
   if (n === d && hasWhole) {
     whole++
     n = 0
@@ -522,13 +586,14 @@ function formatFraction(val: number, sec: Section): string {
     const t = toks[i]
     if (i < ns && t.k === 'digit') {
       if (i === toks.findIndex(isDigit)) out += wholeText
-    } else if (i === ns) {
+    } else if (i === ns && ns < ne) {
       out += blank ? ' '.repeat(numText.length) : numText
-      i = slash - 1
+      i = ne - 1
     } else if (i === slash) {
       out += blank ? ' ' : '/'
-      out += blank ? ' '.repeat(fixedDen ? String(fixedDen).length : denText.length) : denText
-      i += denTaken
+      for (const x of toks.slice(slash + 1, ds)) if (x.k === 'lit') out += x.v
+      out += lead + (blank ? ' '.repeat(fixedDen ? String(fixedDen).length : denText.length) : denText)
+      i = ds + denTaken - 1
       if (fixedRest) out += fixedRest
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
@@ -601,6 +666,7 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
   }
   toks.forEach((t, idx) => {
     if (t.k === 'lit') return (out += t.v)
+    if (t.k === 'general') return (out += formatGeneral(v))
     if (t.k === 'elapsed') {
       const secs = t.v === 'h' ? 3600 : t.v === 'm' ? 60 : 1
       out += pad(Math.floor(totalTicks / (secs * unit)), t.n)
@@ -615,7 +681,21 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
       return
     }
     const tv = t.v
-    switch (tv[0] === 'a' ? 'A' : tv[0]) {
+    switch (tv === 'aaaa' ? tv : tv[0] === 'a' ? 'A' : tv[0]) {
+      case 'aaaa':
+        out += WEEKDAYS_JA[dow]
+        break
+      case 'g':
+        out += eraOf(Y, M, D)[0]
+        break
+      case 'e':
+        // after `g` the year of its era, by itself the year
+        out += toks[idx - 1]?.k === 'date' && (toks[idx - 1] as { v: string }).v === 'g' ? Y - eraOf(Y, M, D)[1] + 1 : Y
+        break
+      case 'b':
+        // the Buddhist year, its last two digits
+        out += pad((Y + 543) % 100)
+        break
       case 'y':
         out += tv.length <= 2 ? pad(Y % 100) : String(Y)
         break
@@ -680,33 +760,52 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
       return op === '<' ? v < c : op === '<=' ? v <= c : op === '>' ? v > c : op === '>=' ? v >= c : op === '=' ? v === c : v !== c
     }
     sec = secs.find(test) ?? secs.find((s) => !s.cond) ?? secs[0]
-    if (secs.length > 1 && !sec.toks.length && !sec.general) return { text: '' }
+    if (secs.length > 1 && !sec.toks.length) return { text: '' }
   } else {
-    const idx = pickSection(v, secs.length, (i) => !secs[i].toks.length && !secs[i].general)
+    const idx = pickSection(v, secs.length, (i) => !secs[i].toks.length)
     if (idx === null) return { text: '' }
     sec = secs[idx]
     if (idx === 1) val = -v
   }
+  // Infinity and NaN (a file's 1e999, or a number that its % takes past the largest) have no digits to compute with.
+  // Said here for all that follows: no date is made of them, and no fraction or exponent; a plain number section
+  // writes their name among its literals.
+  const scaled = val * 100 ** sec.toks.filter((t) => t.k === 'pct').length
+  const finite = Number.isFinite(scaled)
+  if (!finite && sec.toks.some((t) => t.k === 'slash' || t.k === 'exp')) return { text: String(scaled), color: sec.color }
   if (sec.isDate) {
-    if (v < 0 || v > 2958465) return { text: '#'.repeat(8), invalid: true }
+    if (!finite || v < 0 || v > 2958465) return { text: '#'.repeat(8), invalid: true }
     return { text: formatDate(v, sec, date1904), color: sec.color }
+  }
+  const neg = val < 0
+  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(text)) ? '-' + text : text, color: sec.color })
+  if (sec.toks.some((t) => t.k === 'general')) {
+    // the number stands where the word does; the sign goes before the whole, as with digit placeholders
+    const n = formatGeneral(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
+    return signed(sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {
     // pure literal / text section ("-" for zero etc.)
-    const lit = sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' ? formatGeneral(val) : '')).join('')
+    // (a section of nothing but `@`s shows a number once: `@@`)
+    const once = sec.toks.every((t) => t.k === 'text')
+    const lit = sec.toks.map((t, i) => (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? formatGeneral(val) : '')).join('')
     if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: formatGeneral(v), color: sec.color }
   }
-  const neg = val < 0
-  let text = formatNumber(val, sec)
-  if (neg && (!forText || /[1-9]/.test(text))) text = '-' + text
-  return { text, color: sec.color }
+  return signed(formatNumber(val, sec))
 }
 
+/**
+ * A text as a cell with the format `fmt` shows it. A fourth section is the one for text: empty, it hides it (`;;;`),
+ * and a literal in it takes its place. With fewer sections, only one holding `@` says anything about text.
+ */
 export function formatText(s: string, fmt: string | undefined): string {
-  if (!fmt || !fmt.includes('@')) return s
+  if (!fmt) return s
   const secs = compile(fmt)
   const sec = secs.length >= 4 ? secs[3] : secs.find((x) => x.toks.some((t) => t.k === 'text'))
   if (!sec) return s
-  return sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'text' ? s : '')).join('')
+  const stands = (t: Tok) => t.k === 'text' || t.k === 'general'
+  // digits or date codes and no place for the text: not a text section Excel would take, so the text is left as it is
+  if (!sec.toks.some(stands) && (sec.hasDigits || sec.isDate)) return s
+  return sec.toks.map((t) => (t.k === 'lit' ? t.v : stands(t) ? s : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join('')
 }

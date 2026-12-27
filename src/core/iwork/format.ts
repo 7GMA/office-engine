@@ -170,7 +170,10 @@ function formatCode(f: Msg, kind: CellKind, lower: boolean, whole: boolean): str
       return '# ?/?'
     case FMT.DATE: {
       const icu = f.str(14)
-      return icu ? excelDate(icu, lower) : 'yyyy-mm-dd'
+      if (!icu) return 'yyyy-mm-dd'
+      const code = excelDate(icu, lower)
+      // "am/pm" alone shows PM, as in Excel: the locale named (en-GB) is what keeps "pm"
+      return code.includes('am/pm') ? '[$-809]' + code : code
     }
     default:
       return kind === 'date' ? 'yyyy-mm-dd' : undefined

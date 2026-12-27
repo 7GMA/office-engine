@@ -49,6 +49,30 @@ describe('xlsx data validation', () => {
     expect(await list(o, 'G2')).toEqual({ values: [], inputs: [] })
   })
 
+  test('a list held by cells whose format hides their text still offers it', async () => {
+    const styles =
+      `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode=";;;"/></numFmts>` +
+      `<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>`
+    const tail = `<dataValidations count="1"><dataValidation type="list" showErrorMessage="1" sqref="B1"><formula1>$A$1:$A$2</formula1></dataValidation></dataValidations>`
+    const hidden = (v: string) => ({ v, s: 1 })
+    const o = await openBook(await book({ sheets: [{ name: 'Data', rows: rows([[hidden('Red')], [hidden('Blue')]]), tail }], styles }))
+    expect(await list(o, 'B1')).toEqual({ values: ['Red', 'Blue'], inputs: ['Red', 'Blue'] })
+    expect(await failure(type(o, 'B1', 'Blue'))).toBeNull()
+  })
+
+  test('a format changes what a list offers only where it places the text', async () => {
+    const styles =
+      `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="0;0;0;&quot;-&quot;"/><numFmt numFmtId="165" formatCode="&quot;item &quot;@"/></numFmts>` +
+      `<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="165" applyNumberFormat="1"/></cellXfs></styleSheet>`
+    const tail = `<dataValidations count="2"><dataValidation type="list" sqref="C1"><formula1>$A$1:$A$3</formula1></dataValidation><dataValidation type="list" sqref="D1"><formula1>$B$1:$B$2</formula1></dataValidation></dataValidations>`
+    const as = (s: number) => (v: string) => ({ v, s })
+    const grid = [[as(1)(''), as(2)('Red')], [as(1)('Red'), as(2)('Blue')], [as(1)('a'), null]]
+    const o = await openBook(await book({ sheets: [{ name: 'Data', rows: rows(grid), tail }], styles }))
+    // replaced by a literal (one that holds the text "a" or not): the text itself, and no entry for the empty one
+    expect(await list(o, 'C1')).toEqual({ values: ['Red', 'a'], inputs: ['Red', 'a'] })
+    expect(await list(o, 'D1')).toEqual({ values: ['item Red', 'item Blue'], inputs: ['Red', 'Blue'] })
+  })
+
   test('a list on another sheet, a defined name, a range written for the first cell (the others read it moved)', async () => {
     const tail =
       `<dataValidations count="3">` +
