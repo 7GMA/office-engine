@@ -47,9 +47,11 @@ With `highlight: true`, a code block in a known language has its tokens wrapped 
 
 ## What is read
 
-- CommonMark blocks: ATX and setext headings, paragraphs, block quotes (nested, lazy lines), bullet and numbered lists (nested, tight / loose, `start`), fenced and indented code, thematic breaks (quotes and lists inside one another to 100 levels; what is deeper stays as text)
-- Inline: emphasis, strong, code spans, links and pictures (inline and reference), autolinks, backslash escapes, hard line breaks
-- GitHub: tables (column alignment), task lists, strikethrough, bare `https://` / `www.` links
+- CommonMark 0.31.2. Blocks: ATX and setext headings, paragraphs, block quotes (nested, lazy lines), bullet and numbered lists (nested, tight / loose, `start`), fenced and indented code, thematic breaks, link reference definitions (quotes and lists inside one another to 100 levels; what is deeper stays as text). Tabs stay as they are; where they make a block they go to the next multiple of 4 columns
+- Inline: emphasis, strong, code spans, links and pictures (inline and reference), autolinks, backslash escapes, hard line breaks, character references: every named one of HTML that ends in `;` (`&copy;`, `&nbsp;`, `&HilbertSpace;`…), `&#169;` and `&#xA9;`, outside code
+- A reference definition starts a block: a line `[a]: /url` directly under a paragraph is text of that paragraph
+- Addresses are percent-encoded as the spec's examples are (`/my file` → `/my%20file`, `%20` already there kept)
+- GitHub: tables (column alignment), task lists, strikethrough (`~~a~~` or `~a~`), bare `https://` / `http://` / `www.` links and e-mail addresses (a bare address becomes a `mailto:` link; its last name ends in a letter, so `react@18.2.0` stays text). Footnotes are not read
 - Code blocks get `class="language-…"` (and, with `highlight`, colored tokens); diagrams `<figure class="md-diagram md-<lang>">`; a diagram that cannot be drawn shows why and its code (`<div class="md-diagram-error">`)
 - TeX math, read as pandoc reads it: `$…$` inline (a non-space after the opening `$`, a non-space before the closing one and no digit after it, so `$5 and $10` stays text), `$$…$$` display (over several lines too). `\$` is a dollar sign; nothing in code is math. Each formula becomes `<math>` (`display="block"` for `$$`) with the drawing in MathML and the TeX in `<annotation encoding="application/x-tex">`, which the browser draws by itself (no script, no font to load). What is read: Greek letters and symbols, operators, relations, arrows, scripts and primes, big operators with their limits, fractions, binomials, roots, `\left … \right`, accents, `\text`, the font commands (`\mathbb`, `\mathbf`, `\mathcal`…), spaces, `\color`, `\operatorname`, the named functions, and the `matrix` / `pmatrix` / `bmatrix` / `cases` / `aligned` / `gathered` / `array` environments. A command it does not know is shown as written in an `<merror>`, the rest drawn; a formula it cannot read (an unclosed brace…) is its source in an `<merror>`
 
@@ -62,9 +64,24 @@ mtable[columnspacing="0em 2em"] > mtr > mtd { padding-left: 0; padding-right: 0 
 mtable[columnspacing="0em 2em"] > mtr > mtd[columnalign=right]:not(:first-child) { padding-left: 2em }
 ```
 
+## Where it reads otherwise than the spec and GitHub
+
+Two places, both for text people write every day:
+
+- **Chinese, Japanese, Korean.** No space goes around a marked word there, so a CJK character or CJK punctuation lets `**`, `*` and `~~` open and close: `**中文。**中` and `中文**「重要」**中文` are bold, where the spec has asterisks.
+- **A single `~`** strikes through only where `_` could mark emphasis, not inside a word or a number: `~one~` is struck, `10~20 and 30~40` and `H~2~O` stay text.
+
+Two marked words that touch are read as in the spec in every language: `**甲****乙**` is not two bold words.
+
+In other scripts, emphasis marks next to punctuation inside a Latin word follow the spec: `**Wort:**Text` stays as written, as on GitHub.
+
 ## Safety
 
-The HTML can go straight into `innerHTML`: all text is escaped and **HTML written in the Markdown is shown as text**, links keep web, mail, phone and relative targets (`javascript:` and the like become plain text), and pictures load web, relative or `data:image/…` sources only. TeX is text too: the MathML has only MathML elements, with no link and no style, and a `\color` is kept only when it is a color name or `#rgb` value.
+The HTML can go straight into `innerHTML`: all text is escaped and **HTML written in the Markdown is shown as text** (a tag or a comment is one piece: nothing in it is read as Markdown, and blocks of HTML are not told from paragraphs), what reference links write (addresses and titles as written, all uses together) is capped at ten times the text's length or 1,000,000 characters, whichever is more, past which a reference stays text, links keep web, mail, phone and relative targets (`javascript:` and the like become plain text), and pictures load web, relative or `data:image/…` sources only. TeX is text too: the MathML has only MathML elements, with no link and no style, and a `\color` is kept only when it is a color name or `#rgb` value.
+
+## The spec
+
+The repository runs the 652 examples of CommonMark 0.31.2 and the extension examples of cmark-gfm. Those that give other HTML than the spec do so on purpose: the two places above; HTML is shown as text; only web, mail, phone and relative addresses are links (`<irc://…>`, `<localhost:5001/x>` stay text); bare web and mail addresses are links, as on GitHub.
 
 ## License
 
