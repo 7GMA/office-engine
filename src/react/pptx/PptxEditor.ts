@@ -1,10 +1,16 @@
 import { cssFont } from '../../core/fonts'
+import { listCounter } from '../../core/pptx/numbering'
 import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { collapsed, formatRange, normalize, plen, runAt, type RRun, type Sel } from '../edit/rich'
 
 type RunStyle = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href'>
+/**
+ * A run with how its characters were read back (`view.read`), the style and the settings it had then (`of`, `set`) and
+ * the level its paragraph was read at: for drawing, and for the size the toolbar says.
+ */
+type ERun = RRun & { view?: { of: RunStyle; set: RRun['d']; read: RunStyle; lvl: number } }
 
 export interface EPara {
   runs: RRun[]
@@ -13,6 +19,11 @@ export interface EPara {
   algnSet?: boolean
   /** paragraph changes made here (written back) */
   pp?: { lvl?: number; bullet?: 'none' | 'bullet' | 'number'; lnPct?: number }
+  /**
+   * The paragraph as the slide was read after it was written, and the `pp` that was written. Only the drawing reads it
+   * (`toTPara`): what the keys do and what is written go by `base`, `pp` and the runs' `s`, as before any write.
+   */
+  look?: { para: TPara; pp?: EPara['pp'] }
   k?: number
   caret?: RRun
 }
@@ -54,23 +65,98 @@ function toEdit(p: TPara): EPara {
 const bulletOf = (p: EPara) => p.pp?.bullet ?? p.base.buKind ?? 'none'
 const lvlOf = (p: EPara) => p.pp?.lvl ?? p.base.lvl ?? 0
 
-export function toTPara(p: EPara, num = 0): TPara {
-  const kind = bulletOf(p)
+/** whether what was read back at level `lvl` still says how paragraph `p` looks: a level gives sizes and margins */
+const holds = (p: EPara, lvl: number) => lvlOf(p) === lvl
+
+/** what a paragraph is drawn from */
+function drawn(p: EPara): { base: TPara; seen: EPara['pp'] } {
+  // (a level or a kind of list changed since the slide was read is drawn from the paragraph as the edit began, as one
+  // never written is: what was read in between says nothing of the new one)
+  const { look } = p
+  return look && holds(p, look.para.lvl ?? 0) && p.pp?.bullet === look.pp?.bullet ? { base: look.para, seen: look.pp } : { base: p.base, seen: undefined }
+}
+
+/** the style a run of paragraph `p` is drawn in: the one read back, under what was set on the run since */
+function drawnStyle(p: EPara, r: ERun): RunStyle {
+  const own = (r.s ?? {}) as RunStyle
+  if (!r.view || !holds(p, r.view.lvl)) return own
+  const { of, set, read } = r.view
+  // (a setting counts also when it is what the run's style already said: 32 pt set on text that is drawn at 18)
+  const d = r.d as Record<string, unknown> | undefined
+  const since = (Object.keys({ ...of, ...own, ...d }) as (keyof RunStyle)[]).filter((k) => own[k] !== of[k] || d?.[k] !== (set as typeof d)?.[k])
+  return { ...read, ...Object.fromEntries(since.map((k) => [k, own[k]])) } as RunStyle
+}
+
+/** (a line break is no text: no number and no bullet for it) */
+const hasText = (p: EPara) => p.runs.some((r) => r.t === 'fld' || !!r.text?.replace(/\n/g, ''))
+
+/** the list numbering a paragraph is drawn with: that of the slide, unless the list is being turned into another kind */
+function autoOf(p: EPara): TPara['auto'] {
+  const { base, seen } = drawn(p)
+  if (p.pp?.bullet === seen?.bullet) return base.auto
+  // (what `applyPPr` writes for a numbered list)
+  return p.pp?.bullet === 'number' ? { type: 'arabicPeriod', startAt: 1 } : undefined
+}
+
+/** `num`: the number of an auto-numbered paragraph, counted among the paragraphs as they are now */
+export function toTPara(p: EPara, num?: string): TPara {
+  const { base, seen } = drawn(p)
   const lvl = lvlOf(p)
-  const sz = (p.runs.find((r) => r.t === 'text')?.s as RunStyle | undefined)?.sz ?? p.base.endSz
-  // approximate the look of edited bullets / levels until the slide is re-rendered
-  const bullet = !p.pp?.bullet ? p.base.bullet : kind === 'none' ? undefined : { text: kind === 'bullet' ? '•' : `${num}.`, sz, color: p.base.bullet?.color }
-  const shift = (lvl - (p.base.lvl ?? 0)) * 48
-  const hang = p.pp?.bullet && kind !== 'none' && !p.base.bullet ? 27 : 0
+  const first = p.runs.find((r) => r.t === 'text')
+  const sz = (first && drawnStyle(p, first).sz) ?? base.endSz
+  // approximate the look of edited bullets / levels until the slide is read again (see `adopt`)
+  const relisted = p.pp?.bullet !== seen?.bullet
+  const look = base.bullet ?? (hasText(p) ? base.emptyBullet : undefined)
+  let bullet = !relisted ? look : p.pp?.bullet === 'none' ? undefined : { text: '•', sz, color: look?.color }
+  if (num !== undefined && bullet) bullet = { ...bullet, text: num }
+  const shift = (lvl - (base.lvl ?? 0)) * 48
+  const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   return {
-    ...p.base,
+    ...base,
     bullet,
-    marL: Math.max(0, p.base.marL + shift + hang),
-    indent: hang ? -hang : p.base.indent,
-    lnPct: p.pp?.lnPct ?? p.base.lnPct,
-    algn: p.algn,
-    runs: p.runs.map((r) => (r.t === 'fld' ? { ...(r.s as RunStyle), text: r.text ?? '', fld: true } : { ...(r.s as RunStyle), text: r.text ?? '' })) as TRun[],
+    marL: Math.max(0, base.marL + shift + hang),
+    indent: hang ? -hang : base.indent,
+    lnPct: p.pp?.lnPct !== seen?.lnPct ? p.pp?.lnPct : base.lnPct,
+    algn: p.algnSet ? p.algn : base.algn,
+    runs: p.runs.map((r) => (r.t === 'fld' ? { ...drawnStyle(p, r), text: r.text ?? '', fld: true } : { ...drawnStyle(p, r), text: r.text ?? '' })) as TRun[],
   }
+}
+
+/** the text body of shape `sid` (of its table cell `cell`) in a slide as read */
+function textOf(model: SlideModel, sid: number, cell?: [number, number]): TextBody | undefined {
+  for (const e of model.els) {
+    if (cell && e.t === 'table' && e.sid === sid) return e.rows[cell[0]]?.cells[cell[1]]?.text
+    if (!cell && e.t === 'shape' && e.sid === sid) return e.text
+  }
+  return undefined
+}
+
+/**
+ * The runs of an edited paragraph, each told how its characters look in the paragraph read back (`read`): the size a
+ * level gives, say. Its own style is left as it is. All as they were when the two do not hold the same number of
+ * characters.
+ */
+function viewed(runs: RRun[], read: TRun[], lvl: number): RRun[] {
+  const len = (r: TRun) => (r.fld || r.br ? 1 : r.text.length)
+  if (plen(runs) !== read.reduce((n, r) => n + len(r), 0)) return runs
+  let o = 0
+  return runs.map((r): ERun => {
+    const from = o
+    o += plen([r])
+    const of = (r.s ?? {}) as RunStyle
+    let at = 0
+    let br: TRun | undefined
+    for (const x of read) {
+      const end = at + len(x)
+      if (end > from && at < o) {
+        // (a line break has a size and nothing else)
+        if (!x.br) return { ...r, view: { of, set: r.d, read: styleOf(x), lvl } }
+        br ??= x
+      }
+      at = end
+    }
+    return br ? { ...r, view: { of, set: r.d, read: { ...of, sz: br.sz }, lvl } } : r
+  })
 }
 
 /** Text editing of one shape on one slide. */
@@ -92,7 +178,7 @@ export class PptxEditor implements RichHost<EPara> {
   private pend: { s: Partial<RunStyle>; d: PRunSet; at: { pa: string; o: number } } | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private changedSinceCommit = false
-  private commits: { slide: number; sid: number; cell?: [number, number]; specs: PParaSpec[]; failed?: number; step: boolean }[] = []
+  private commits: { slide: number; sid: number; cell?: [number, number]; paras: EPara[]; specs: PParaSpec[]; failed?: number; step: boolean }[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
   private committing?: Promise<void>
@@ -158,13 +244,11 @@ export class PptxEditor implements RichHost<EPara> {
 
   text(): TextBody | undefined {
     if (!this.body) return undefined
-    const counters: number[] = []
+    const count = listCounter()
     const paras = this.paras.map((p) => {
-      const lvl = lvlOf(p)
-      if (bulletOf(p) === 'number') counters[lvl] = (counters[lvl] ?? 0) + 1
-      else counters[lvl] = 0
-      counters.length = lvl + 1
-      return toTPara(p, counters[lvl])
+      const { base, seen } = drawn(p)
+      const plain = (p.pp?.bullet !== seen?.bullet ? p.pp?.bullet : (base.buKind ?? 'none')) === 'none'
+      return toTPara(p, count({ lvl: lvlOf(p), auto: autoOf(p), plain, text: hasText(p) }))
     })
     return { ...this.body, empty: false, paras }
   }
@@ -284,7 +368,7 @@ export class PptxEditor implements RichHost<EPara> {
           r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
         ),
       }))
-      this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, specs, step: this.step })
+      this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, paras: this.paras, specs, step: this.step })
       this.step = false
     }
     if (!this.committing) {
@@ -310,7 +394,25 @@ export class PptxEditor implements RichHost<EPara> {
       }
       this.commits.shift()
       this.onCommitted?.(c.slide, model)
+      this.adopt(c.paras, c.sid, c.cell, model)
     }
+  }
+
+  /**
+   * The paragraphs are drawn as the slide read after they were written shows them: bullets, numbers, sizes and margins
+   * are the parser's to say. Nothing else changes but the size the toolbar says, which is the one drawn: what a key does
+   * and what is written are as if nothing was read.
+   * Only while they are still the ones written (an edit since is read back in its turn), and not while an input method
+   * is composing in them: its end is an edit, and so read back too.
+   */
+  private adopt(sent: EPara[], sid: number, cell: [number, number] | undefined, model: SlideModel) {
+    if (this.sid < 0 || this.paras !== sent || this.input.isComposing) return
+    const read = textOf(model, sid, cell)?.paras
+    if (read?.length !== sent.length) return
+    this.paras = sent.map((p, i) => ({ ...p, look: { para: read[i], pp: p.pp }, runs: viewed(p.runs, read[i].runs, read[i].lvl ?? 0) }))
+    this.onChange?.()
+    // (the toolbar's size is the one drawn)
+    this.emitState(this.state())
   }
 
   // ---------------------------------------------------------------- formatting
@@ -425,13 +527,17 @@ export class PptxEditor implements RichHost<EPara> {
     const p = this.para(a.pa)
     if (!p) return null
     const run = runAt(p.runs, collapsed(sel) ? a.o : a.o + 1)
-    const s = { ...((run?.s ?? {}) as RunStyle), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
+    const set = collapsed(sel) ? this.pend?.s : undefined
+    const s = { ...((run?.s ?? {}) as RunStyle), ...set }
+    // The size is the one on screen, which the steps and a typed number start from. Not in a text read shrunk to fit its
+    // box: what was read is the shrunk size there, not the one the file gives the run.
+    const sz = run && set?.sz === undefined && !this.body?.fontScale ? drawnStyle(p, run).sz : s.sz
     return {
       b: !!s.b,
       i: !!s.i,
       u: !!s.u,
       strike: !!s.strike,
-      sz: s.sz,
+      sz,
       color: s.color,
       font: s.font,
       algn: p.algn,

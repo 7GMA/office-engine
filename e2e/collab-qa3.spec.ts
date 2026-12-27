@@ -1,6 +1,7 @@
 /** QA round 3, collaboration in the browser: text being typed in a slide while a collaborator changes the slide list */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { book } from '../test/xlsx-builder'
 import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 
@@ -35,6 +36,44 @@ const count = (v: Viewer, n: number) => v.page.waitForFunction((k) => new RegExp
 const slideText = (v: Viewer, n: number) => v.page.evaluate((k) => document.querySelector(`.de-slide-frame[data-slide="${k}"]`)?.textContent ?? '', n)
 
 describe('QA 3: a presentation shared in a room', () => {
+  test('taking the look of a text from the slide as read writes nothing: a collaborator\'s later text in that box stays', async () => {
+    // a box with a numbered list on the first slide
+    const item = (t: string) => `<a:p><a:pPr marL="342900" indent="-342900"><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>${t}</a:t></a:r></a:p>`
+    const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
+    const box = `<p:sp><p:nvSpPr><p:cNvPr id="900" name="List"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="381000" y="2857500"/><a:ext cx="5715000" cy="2857500"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/>${item('Alpha')}${item('Beta')}</p:txBody></p:sp>`
+    z['ppt/slides/slide1.xml'] = strToU8(strFromU8(z['ppt/slides/slide1.xml']).replace('</p:spTree>', box + '</p:spTree>'))
+    const id = 'qa3-' + Math.random().toString(36).slice(2, 8)
+    await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: Buffer.from(zipSync(z)), headers: { 'X-File-Name': 'list.pptx' } })
+    const a = await join(id, 'Ann')
+    const b = await join(id, 'Bob')
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    const edit = async (v: Viewer, word: string) => {
+      await v.page.locator('.de-slide-frame[data-slide="1"]').getByText(word).click()
+      await v.page.locator('.de-txt-edit').waitFor()
+    }
+    const shows = (v: Viewer, text: string) => v.page.waitForFunction((t) => document.querySelector('.de-thumb')?.textContent?.includes(t), text, { timeout: 20_000 })
+    await edit(a, 'Beta')
+    await a.page.keyboard.press('ControlOrMeta+a')
+    await a.page.keyboard.type('One')
+    await a.page.keyboard.press('Enter')
+    await a.page.keyboard.type('Two')
+    // written, and read back into the text she is in: the second item is numbered
+    await shows(b, 'Two')
+    await a.page.waitForFunction(() => [...document.querySelectorAll('.de-txt-edit .de-bul')].map((x) => x.textContent).join() === '1.,2.')
+    await edit(b, 'Two')
+    await b.page.keyboard.press('ControlOrMeta+a')
+    await b.page.keyboard.type('Bob was here')
+    await shows(a, 'Bob was here')
+    // Ann leaves the box without typing: nothing of her older text is written over his
+    await a.page.keyboard.press('Escape')
+    await a.page.waitForFunction(() => !document.querySelector('.de-txt-edit'))
+    await b.page.keyboard.type('!')
+    await shows(a, 'Bob was here!')
+    expect(await slideText(a, 1)).toContain('Bob was here!')
+    expect(a.errors).toEqual([])
+    expect(b.errors).toEqual([])
+  })
+
   test('a slide added by a collaborator does not end the text being typed: it goes on in its slide, at its new place', async () => {
     const id = await room('sample.pptx')
     const a = await join(id, 'Ann')

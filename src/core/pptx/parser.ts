@@ -3,6 +3,7 @@ import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
+import { listCounter } from './numbering'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
@@ -243,29 +244,6 @@ function indexPlaceholders(spTree: XEl | undefined) {
   }
   visit(spTree)
   return { byIdx, byType }
-}
-
-function romanize(n: number): string {
-  // a start number comes straight from the file (up to 2^31): past what Roman numerals spell, the number itself
-  if (!(n > 0 && n <= 3999)) return String(n)
-  const map: [number, string][] = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
-  let s = ''
-  for (const [v, r] of map) while (n >= v) (s += r), (n -= v)
-  return s
-}
-
-function autoNum(type: string, n: number): string {
-  const alpha = (k: number) => (k > 0 && k <= 2600 ? String.fromCharCode(97 + ((k - 1) % 26)).repeat(Math.floor((k - 1) / 26) + 1) : String(k))
-  let core = String(n)
-  if (type.startsWith('alphaLc')) core = alpha(n)
-  else if (type.startsWith('alphaUc')) core = alpha(n).toUpperCase()
-  else if (type.startsWith('romanLc')) core = romanize(n)
-  else if (type.startsWith('romanUc')) core = romanize(n).toUpperCase()
-  if (type.endsWith('ParenBoth')) return `(${core})`
-  if (type.endsWith('ParenR')) return `${core})`
-  if (type.endsWith('Period')) return `${core}.`
-  if (type.endsWith('Minus')) return `- ${core} -`
-  return core
 }
 
 /** what a part was (null: absent) before and after an edit: the text of an XML part, the bytes of any other (a picture, an embedded workbook) */
@@ -1332,7 +1310,7 @@ class SlideRenderer {
       emuToPx(num(bodyAttrs.rIns, 91440)),
       emuToPx(num(bodyAttrs.bIns, 45720)),
     ]
-    const counters: number[] = []
+    const count = listCounter()
     const rels = part?.rels ?? this.slide.rels
     const out: TPara[] = paras.map((p, pi) => {
       const pPr = kid(p, 'pPr')
@@ -1369,18 +1347,13 @@ class SlideRenderer {
       const endR = this.readRun(kid(p, 'endParaRPr'), { ...L.r })
       const firstSz = runs[0]?.sz ?? (endR.sz ?? 18) * fontScale
       const hasText = runs.some((r) => r.text)
-      let bullet: TPara['bullet']
-      if (L.bu && L.bu.kind !== 'none' && hasText) {
+      const auto = L.bu?.kind === 'auto' ? { type: L.bu.autoType ?? 'arabicPeriod', startAt: L.bu.startAt ?? 1 } : undefined
+      const numbered = count({ lvl, auto, plain: !L.bu || L.bu.kind === 'none', text: hasText })
+      let marker: TPara['bullet']
+      if (L.bu && L.bu.kind !== 'none') {
         const sz = firstSz * (L.buSzPct ?? 1)
         const color = L.buClr ?? runs[0]?.color ?? L.r.color
-        if (L.bu.kind === 'char') bullet = { text: L.bu.char ?? '•', sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
-        else {
-          counters[lvl] = (counters[lvl] ?? (L.bu.startAt ?? 1) - 1) + 1
-          for (let d = lvl + 1; d < 9; d++) counters[d] = undefined as unknown as number
-          bullet = { text: autoNum(L.bu.autoType ?? 'arabicPeriod', counters[lvl]), sz, color }
-        }
-      } else if (!L.bu || L.bu.kind === 'none') {
-        for (let d = lvl; d < 9; d++) counters[d] = undefined as unknown as number
+        marker = numbered !== undefined ? { text: numbered, sz, color } : { text: L.bu.char ?? '•', sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
@@ -1391,7 +1364,9 @@ class SlideRenderer {
         lnPx: L.lnPts !== undefined ? (L.lnPts * 4) / 3 : undefined,
         spcBef: spc(L.bef),
         spcAft: spc(L.aft),
-        bullet,
+        // (a paragraph with no text shows none; the editor shows it as soon as text is typed)
+        ...(hasText ? { bullet: marker } : { bullet: undefined, ...(marker ? { emptyBullet: marker } : {}) }),
+        ...(auto ? { auto } : {}),
         lvl: lvl || undefined,
         buKind: L.bu?.kind === 'char' ? 'bullet' : L.bu?.kind === 'auto' ? 'number' : undefined,
         runs,
@@ -1405,6 +1380,7 @@ class SlideRenderer {
       anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined,
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
+      ...(fontScale !== 1 ? { fontScale } : {}),
     }
   }
 
