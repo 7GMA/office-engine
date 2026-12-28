@@ -1597,6 +1597,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return pane.el
   }
 
+  function fittedNumber(raw: string, width: number, css: Record<string, string | number>) {
+    return fitNumber(raw, width - 6, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
+  }
+
   function cellLayers(rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number, painted: Map<number, number[]>): ReactNode[] {
     // (the pane's side of each freeze line, once the other side is scrolled: the one place that says it)
     const rowSide = paneSide(frozen.rows, scrollY, rr1 < frozen.rows)
@@ -1630,7 +1634,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (the room an icon takes from the text)
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       let text = raw
-      if (kind === 1 && raw) text = fitNumber(raw, cw - 6 - taken, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
+      if (kind === 1 && raw) text = fittedNumber(raw, cw - taken, css)
       text = shownText(text, css)
       const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
@@ -4110,6 +4114,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           css={activeCss}
           base={meta.baseFont as { fontFamily?: string; fontSize?: string | number }}
           format={meta.formats[styleOf(act.r, act.c)] ?? 'General'}
+          shownNumber={() => {
+            const cell = store.row(sheet, act.r)?.find((x) => x[0] === act.c)
+            if (cell?.[3] !== 1) return ''
+            const w = actM ? colAxis.pos(actM.c1 + 1) - colAxis.pos(actM.c0) : colAxis.size(act.c)
+            const look = store.look(sheet, act.r, act.c)
+            const css = (lookCss(styles[cell[2]], look) ?? {}) as Record<string, string | number>
+            const taken = look?.icon && !look.hide ? ICON_ROOM : 0
+            return fittedNumber(look?.text ?? cell[1], w - taken, css)
+          }}
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}
           gridlines={s.gridLines}
