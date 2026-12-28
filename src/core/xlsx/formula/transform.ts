@@ -201,10 +201,37 @@ function namesSheet(q: string, name: string): boolean {
   return at > 0 && (sameSheet(q.slice(0, at), name) || sameSheet(q.slice(at + 1), name))
 }
 
-/** References to a sheet that is no more (deleted): each becomes #REF!, as the names and errors qualified by it. */
-export function dropSheetInFormula(text: string, name: string): string {
+/**
+ * The sheets of a 3-D reference `First:Last` once `name`, one of its ends, is deleted: that end is the sheet next to
+ * it towards the other one, in the order of the tabs (`order`, with the deleted one still in it). Undefined: no sheet
+ * is left, or one of the ends is not a tab.
+ */
+function withoutEnd(q: string, name: string, order: readonly string[]): string | undefined {
+  const at = q.indexOf(':')
+  if (at < 0) return undefined
+  const ends = [q.slice(0, at), q.slice(at + 1)]
+  const gone = sameSheet(ends[0], name) ? 0 : 1
+  const other = ends[1 - gone]
+  const [i, j] = [name, other].map((x) => order.findIndex((s) => sameSheet(s, x)))
+  if (i < 0 || j < 0 || i === j) return undefined
+  const next = order[i + Math.sign(j - i)]
+  if (sameSheet(next, other)) return other
+  ends[gone] = next
+  return ends.join(':')
+}
+
+/**
+ * References to a sheet that is no more (deleted): each becomes #REF!, as the names and errors qualified by it. A 3-D
+ * reference that ends on it goes on over the sheets that are left of it (`order`: the sheets' names in the order of
+ * the tabs, before the deletion; without it such a reference is #REF! too).
+ */
+export function dropSheetInFormula(text: string, name: string, order: readonly string[] = []): string {
   return rewrite(text, (t) => {
-    if ((t.t === 'ref' && t.ref.sheet !== undefined && namesSheet(t.ref.sheet, name)) || ((t.t === 'err' || t.t === 'name') && t.sheet !== undefined && sameSheet(t.sheet, name))) return '#REF!'
+    if (t.t === 'ref' && t.ref.sheet !== undefined && namesSheet(t.ref.sheet, name)) {
+      const left = withoutEnd(t.ref.sheet, name, order)
+      return left === undefined ? '#REF!' : fmtRef({ ...t.ref, sheet: left })
+    }
+    if ((t.t === 'err' || t.t === 'name') && t.sheet !== undefined && sameSheet(t.sheet, name)) return '#REF!'
     return undefined
   })
 }

@@ -6,7 +6,7 @@
  *
  * A thread points at a point of its slide, in slide pixels (96 per inch, as the slide model).
  */
-import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment } from '../comments'
+import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, isDateTime } from '../comments'
 import { relsOfType, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import { EMU_PER_PX } from '../units'
@@ -72,9 +72,12 @@ export class PptxComments extends CommentStore<PptxOrig> {
     return { x: on(x, this.size.w), y: on(y, this.size.h) }
   }
 
+  /** the time of a comment that says none (see `NO_TIME`) */
+  undated = ''
+
   protected override canon(c: DocComment): DocComment {
     const text = fileText(c.text)
-    const out: DocComment = { id: c.id, author: userOf(c.author), time: readTime(writeTime(fileText(c.time))), text }
+    const out: DocComment = { id: c.id, author: userOf(c.author), time: readTime(writeTime(fileText(c.time))) || this.undated, text }
     if (c.parent) out.parent = c.parent
     else if (c.at && 'slide' in c.at) {
       const p = this.point(c.at.x, c.at.y)
@@ -126,8 +129,26 @@ const bodyText = (tx: XEl | undefined) =>
     .map((p) => p.c.map((r) => (r.n === 'r' || r.n === 'fld' ? textOf(kid(r, 't')) : r.n === 'br' ? '\n' : '')).join(''))
     .join('\n')
 
-const readTime = (v: string | undefined) => (v ? (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v.replace(/(\.\d+)?$/, 'Z')) : '')
-const writeTime = (v: string) => (v ? v.replace(/(\.\d+)?Z$/, '.000') : '')
+const readTime = (v: string | undefined) => {
+  const t = v ? asDateTime(v) : ''
+  return !t || /[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : t.replace(/(\.\d+)?$/, 'Z')
+}
+const writeTime = (v: string) => asDateTime(v).replace(/(\.\d+)?Z$/, '.000')
+/**
+ * A modern comment has to say when it was made (`created` is required). One that does not is read as of when the
+ * presentation was last saved (`PptxComments.undated`, the same for every copy of it); where the file does not say
+ * that either, this stands for "not known" in the file, and is read as no time.
+ */
+const NO_TIME = '1970-01-01T00:00:00.000'
+const createdOf = (c: DocComment) => writeTime(c.time) || NO_TIME
+const timeOf = (v: string | undefined, undated: string) => (v !== NO_TIME && readTime(v)) || undated
+
+/** when the presentation was last saved, as `docProps/core.xml` says it ('' where it does not) */
+async function savedTime(pkg: OpcPackage): Promise<string> {
+  if (!pkg.has('docProps/core.xml')) return ''
+  const v = /<(?:[\w.-]+:)?modified\b[^>]*>\s*([^<]*?)\s*</.exec(await pkg.text('docProps/core.xml'))?.[1] ?? ''
+  return isDateTime(v) ? readTime(writeTime(readTime(v))) : ''
+}
 
 /** a GUID for a legacy comment: the same every time the file is read */
 function legacyId(slide: string, key: string): string {
@@ -155,6 +176,7 @@ function shapeOrigin(slideXml: string, anchor: string): { x: number; y: number }
 export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: { path: string }[], size: { w: number; h: number }): Promise<PptxComments> {
   const store = new PptxComments()
   store.size = { w: size.w, h: size.h }
+  store.undated = await savedTime(pkg)
   const ar = relsOfType(presRels, 'authors').find((r) => r.type === REL_AUTHORS && !r.external && pkg.has(r.target))
   if (ar) {
     store.authorsPath = ar.target
@@ -190,13 +212,13 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         if (anchor && !/sldMkLst/.test(anchor.slice(0, 20))) slideXml ??= await pkg.text(s.path)
         const o: PptxOrig = { slide: s.path, anchor, pos: posRaw, rel }
         const { x, y } = anchor ? anchored(store, o, slideXml ?? '')! : store.point(rel.x, rel.y)
-        const root: DocComment = { id, author: author(cm.a.authorId), time: readTime(cm.a.created), text: bodyText(kid(cm, 'txBody')), at: { slide: s.path, x, y } }
+        const root: DocComment = { id, author: author(cm.a.authorId), time: timeOf(cm.a.created, store.undated), text: bodyText(kid(cm, 'txBody')), at: { slide: s.path, x, y } }
         if (cm.a.status === 'resolved' || cm.a.status === 'closed') root.done = true
         store.map.set(id, root)
         store.orig.set(id, { ...o, x, y, people: named(cm.a.authorId, root.author) })
         for (const rp of kids(kid(cm, 'replyLst'), 'reply')) {
           if (!rp.a.id || store.map.has(rp.a.id)) continue
-          const reply: DocComment = { id: rp.a.id, parent: id, author: author(rp.a.authorId), time: readTime(rp.a.created), text: bodyText(kid(rp, 'txBody')) }
+          const reply: DocComment = { id: rp.a.id, parent: id, author: author(rp.a.authorId), time: timeOf(rp.a.created, store.undated), text: bodyText(kid(rp, 'txBody')) }
           store.map.set(rp.a.id, reply)
           store.orig.set(rp.a.id, { slide: s.path, people: named(rp.a.authorId, reply.author) })
         }
@@ -212,7 +234,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
         if (a?.initials) u.initials = a.initials
         // legacy positions are in master units (576 per inch)
         const { x, y } = store.point((num(pos?.a.x, 0)! * 96) / 576, (num(pos?.a.y, 0)! * 96) / 576)
-        store.map.set(id, { id, author: u, time: readTime(cm.a.dt), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
+        store.map.set(id, { id, author: u, time: timeOf(cm.a.dt, store.undated), text: textOf(kid(cm, 'text')), at: { slide: s.path, x, y } })
         store.orig.set(id, { slide: s.path })
       }
     }
@@ -326,10 +348,10 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
         ? o!.anchor! + (o!.pos ?? '')
         : `<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`
       const replies = t.replies.length
-        ? `<p188:replyLst>${t.replies.map((r) => `<p188:reply id="${r.id}" authorId="${authorOf(r, r.author)}" created="${escAttr(writeTime(r.time))}">${txBody(r.text)}</p188:reply>`).join('')}</p188:replyLst>`
+        ? `<p188:replyLst>${t.replies.map((r) => `<p188:reply id="${r.id}" authorId="${authorOf(r, r.author)}" created="${escAttr(createdOf(r))}">${txBody(r.text)}</p188:reply>`).join('')}</p188:replyLst>`
         : ''
       for (const c of [root, ...t.replies]) for (const u of c.mentions ?? []) mentioned.push(u)
-      body += `<p188:cm id="${root.id}" authorId="${authorOf(root, root.author)}"${root.done ? ' status="resolved"' : ''} created="${escAttr(writeTime(root.time))}">${anchor}${replies}${txBody(root.text)}</p188:cm>`
+      body += `<p188:cm id="${root.id}" authorId="${authorOf(root, root.author)}"${root.done ? ' status="resolved"' : ''} created="${escAttr(createdOf(root))}">${anchor}${replies}${txBody(root.text)}</p188:cm>`
     }
     const xml = `${XML_HEAD}<p188:cmLst xmlns:a="${A}" xmlns:r="${R}" xmlns:p188="${P188}">${body}</p188:cmLst>`
     let path = modern[0]?.target

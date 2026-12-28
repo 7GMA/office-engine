@@ -91,8 +91,8 @@ export type Transform =
   /** rows / columns of `sheet`: what is on them when it is the one walked, and what names them wherever it is */
   | { kind: 'shift'; sheet: string; shift: Shift }
   | { kind: 'rename'; from: string; to: string }
-  /** the sheet is deleted */
-  | { kind: 'drop'; sheet: string }
+  /** the sheet is deleted; `order`: the sheets' names in the order of the tabs, the deleted one among them */
+  | { kind: 'drop'; sheet: string; order?: readonly string[] }
   /** a range cut and pasted */
   | { kind: 'move'; move: MoveOp }
   /** the rows of `range` of `sheet` sorted: row `i` of the range goes to row `to[i]` of it */
@@ -280,7 +280,7 @@ export function rewriteFor(t: Transform): Rewrite {
       return same
     }
     case 'drop': {
-      same.formula = (text) => dropSheetInFormula(text, t.sheet)
+      same.formula = (text) => dropSheetInFormula(text, t.sheet, t.order)
       // a link to a place on the sheet that is gone leads nowhere: it goes (the text of its cell stays)
       same.location = (text, _home, out) => (out || same.formula(text, '') === text ? text : null)
       return same
@@ -505,6 +505,18 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
       if (held && (name === 'ext' || name === 'extLst') && !n.c.some(isNode)) return
       // a group of sparklines without one
       if (name === 'sparklineGroup' && !kidOf(n, 'sparklines')) return
+    }
+    // where a form control or an embedded object stands on the sheet (`<anchor>` of its `<controlPr>` / `<objectPr>`)
+    if (name === 'anchor') {
+      for (const corner of [kidOf(n, 'from'), kidOf(n, 'to')]) {
+        for (const axis of ['row', 'col'] as const) {
+          const at = kidOf(corner, axis)
+          if (!at) continue
+          const was = textContent(at)
+          const next = String(rw.brk(Number(was), axis, home))
+          if (next !== was.trim()) at.c = [escText(next)]
+        }
+      }
     }
     if (name === 'rowBreaks' || name === 'colBreaks') {
       // a page break is above a row / left of a column (`id`, 0-based): it goes with it, or to the one that takes its place
@@ -1141,6 +1153,8 @@ const isChart = (path: string) => /^xl\/charts\/[^/]+\.xml$/i.test(path)
 const isPivotCache = (path: string) => /^xl\/pivotCache\/pivotCacheDefinition[^/]*\.xml$/i.test(path)
 const isCtrlProp = (path: string) => /^xl\/ctrlProps\/[^/]+\.xml$/i.test(path)
 const isDrawing = (path: string) => /^xl\/drawings\/[^/]+\.xml$/i.test(path)
+/** the older drawing of a sheet: the shapes of its notes, form controls and embedded objects */
+const isVml = (path: string) => /^xl\/drawings\/[^/]+\.vml$/i.test(path)
 
 /** the attributes of a form control (`<formControlPr>`) that name the cells it is linked to */
 const CONTROL_LINKS = ['fmlaLink', 'fmlaRange', 'fmlaGroup', 'fmlaTxbx']
@@ -1157,9 +1171,17 @@ function mapAttrs(xml: string, tag: string, attrs: string[], fn: (value: string)
   )
 }
 
+/** the elements of a shape of a VML drawing (`<x:ClientData>`) that name the cells it is linked to */
+const VML_LINKS = /(<((?:[\w.-]+:)?Fmla(?:Link|Range|Group|Txbx|Pict))>)([^<]*)(<\/\2>)/g
+
 /** the cells a form control or a shape of a drawing is linked to, by `fn` */
 const links = (fn: (f: string) => string) => (xml: string, path: string) =>
-  isCtrlProp(path) ? mapAttrs(xml, 'formControlPr', CONTROL_LINKS, fn) : mapAttrs(xml, '(?:sp|graphicFrame|cxnSp)', ['textlink'], fn)
+  isVml(path) ? xml.replace(VML_LINKS, (all, open: string, _name: string, text: string, close: string) => {
+    const was = textContent(text)
+    const next = fn(was)
+    return next === was ? all : `${open}${escText(next)}${close}`
+  })
+  : isCtrlProp(path) ? mapAttrs(xml, 'formControlPr', CONTROL_LINKS, fn) : mapAttrs(xml, '(?:sp|graphicFrame|cxnSp)', ['textlink'], fn)
 
 /** A pivot cache whose data is cells of a sheet: `<worksheetSource ref sheet>`, moved as `rw` moves them. */
 function cacheSources(xml: string, rw: Rewrite): string {
@@ -1311,12 +1333,15 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   // the pivot caches that read the cells (what they read)
   parts.push(...(await editParts(pkg, pkg.paths().filter(isPivotCache), (xml) => cacheSources(xml, rw))))
   // the cells form controls and shapes are linked to
-  if (everywhere) parts.push(...(await editParts(pkg, pkg.paths().filter((p) => isCtrlProp(p) || isDrawing(p)), links(formula))))
+  if (everywhere) parts.push(...(await editParts(pkg, pkg.paths().filter((p) => isCtrlProp(p) || isDrawing(p) || isVml(p)), links(formula))))
   else
     for (const s of rels) {
       const mine = (f: string) => rw.formula(f, s.name)
       const at = (type: string) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target)
-      parts.push(...(await editParts(pkg, [...at('ctrlProp'), ...at('drawing')], links(mine))))
+      const linked = links(mine)
+      // (the VML drawing, one part, takes its links and its places in one edit)
+      const vml = (xml: string, path: string) => linked(t.kind === 'shift' ? followVml(xml, t.shift) : xml, path)
+      parts.push(...(await editParts(pkg, [...at('ctrlProp'), ...at('drawing')], linked)), ...(await editParts(pkg, at('vmlDrawing'), vml)))
     }
   return found
 }
@@ -1503,6 +1528,29 @@ function followDrawing(xml: string, s: Shift): string {
     const y = Math.min(max, shiftIndex(x, s) ?? s.at)
     return y === x ? all : `${open}${y}${close}`
   })
+}
+
+/**
+ * A VML drawing after the shift: the shapes of form controls and embedded objects moved (`<x:Anchor>`: column, offset,
+ * row, offset of one corner, then of the other). The shapes of notes stay: they are written again from the notes.
+ */
+function followVml(xml: string, s: Shift): string {
+  const corners = s.axis === 'row' ? [2, 6] : [0, 4]
+  const max = (s.axis === 'row' ? MAX_ROWS : MAX_COL) - 1
+  return xml.replace(/<((?:[\w.-]+:)?)ClientData\b[^>]*>[\s\S]*?<\/\1ClientData>/g, (data) =>
+    /ObjectType\s*=\s*["']Note["']/.test(data)
+      ? data
+      : data.replace(/(<((?:[\w.-]+:)?Anchor)>)([^<]*)(<\/\2>)/g, (all, open: string, _name: string, text: string, close: string) => {
+          const parts = text.split(',')
+          if (parts.length !== 8) return all
+          for (const i of corners) {
+            const x = Number(parts[i])
+            const y = Math.min(max, shiftIndex(x, s) ?? s.at)
+            if (y !== x) parts[i] = parts[i].replace(/\d+/, String(y))
+          }
+          return `${open}${parts.join(',')}${close}`
+        }),
+  )
 }
 
 /** `sheetTail` of a sheet part held as text */

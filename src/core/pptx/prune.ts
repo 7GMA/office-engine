@@ -38,7 +38,7 @@ export function restoreSlideNote(deleted: Deleted, note: string, there: boolean)
 
 /** the prefixes `xml` declares for the relationships' namespace */
 export const relPrefixes = (xml: string) =>
-  new Set([...xml.matchAll(/xmlns:([\w.-]+)\s*=\s*["']http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships["']/g)].map((m) => m[1]))
+  new Set([...xml.matchAll(/xmlns:([\w.-]+)\s*=\s*["']http:\/\/(?:schemas\.openxmlformats\.org\/officeDocument\/2006|purl\.oclc\.org\/ooxml\/officeDocument)\/relationships["']/g)].map((m) => m[1]))
 
 /** the relationship ids `n` and what is below it name (attributes in the relationships' namespace) */
 export function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>()): Set<string> {

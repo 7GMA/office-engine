@@ -349,8 +349,8 @@ export type Relocation =
   | { kind: 'sort'; sheet: string; range: Range }
   /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to` */
   | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number }
-  /** a sheet deleted */
-  | { kind: 'drop'; sheet: string }
+  /** a sheet deleted; `order`: the names the sheets had, in the order of the tabs (3-D references of a pending cut follow them) */
+  | { kind: 'drop'; sheet: string; order?: string[] }
 
 /** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }

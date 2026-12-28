@@ -29,8 +29,10 @@ import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { dataTableXml, isXml, xtraOf } from './cellxtra'
+import { copySheetRels } from './sheet-copy'
 import { declared, dropTableParts, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
+  parseRange,
   colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
 } from './workbook'
@@ -3480,6 +3482,7 @@ export class XlsxEditor {
     }
     let recalc: number[] | undefined
     let relocated: Relocation | undefined
+    let copied: { original: RNode; node: RNode; from: string; to: string } | undefined
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
@@ -3487,9 +3490,6 @@ export class XlsxEditor {
         this.newSheets.set(path, xml)
         // (its XML is as the workbook is now: it follows what changes from here on)
         this.wb.followSince.set(path, this.wb.followLog.length)
-        // (a deleted sheet may have had its name: nothing read of that one is of this one)
-        this.tailMemos.delete(path)
-        this.roots.delete(path)
         pkg.setPart(path, xml)
         await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
         const rid = await pkg.addRel(this.wb.mainPath, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet', path)
@@ -3524,26 +3524,25 @@ export class XlsxEditor {
         const taken = new Set(listed.map((e) => (getAttr(e, 'name') ?? '').toLowerCase()))
         let name = ''
         for (let n = 2; !name || taken.has(name.toLowerCase()); n++) name = `${src.name.slice(0, 31 - ` (${n})`.length)} (${n})`
-        const xml = duplicateXml(source, src.name, name)
         const path = pkg.freeName('xl/worksheets', 'sheet', 'xml')
+        const xml = await copySheetRels(pkg, src.path, path, duplicateXml(source, src.name, name))
         this.newSheets.set(path, xml)
         // (its XML is as the workbook is now: it follows what changes from here on)
         this.wb.followSince.set(path, this.wb.followLog.length)
-        // (a deleted sheet may have had its name: nothing read of that one is of this one)
-        this.tailMemos.delete(path)
-        this.roots.delete(path)
         pkg.setPart(path, xml)
         await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml')
         const rid = await pkg.addRel(this.wb.mainPath, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet', path)
         const ids = listed.map((e) => Number(getAttr(e, 'sheetId') ?? 0))
         const node = el(P + 'sheet', { name, sheetId: String(Math.max(0, ...ids) + 1), ...relIdAttrs(root, 'id', rid) })
-        const at = sheetsEl.c.indexOf(entry(op.index)) + 1
+        const original = entry(op.index)
+        const at = sheetsEl.c.indexOf(original) + 1
         sheetsEl.c.splice(at, 0, node)
         sheetsEl.self = false
         const order = sheets.map((_, i) => i)
         sheets.push({ name, index: sheets.length, path, hidden: false })
         order.splice(op.index + 1, 0, sheets.length - 1)
         remap(order)
+        copied = { original, node, from: src.name, to: name }
         break
       }
       case 'rename': {
@@ -3572,6 +3571,7 @@ export class XlsxEditor {
         const s = sheets[op.index]
         if (s && !s.hidden && !sheets.some((x, i) => i !== op.index && !x.hidden)) throw new Error('A workbook needs at least one sheet that is not hidden')
         const node = entry(op.index)
+        const order = sheets.map((x) => x.name)
         // its comments go with it
         for (const t of this.wb.comments.threads()) {
           const a = t.root.at
@@ -3589,14 +3589,15 @@ export class XlsxEditor {
         remap(sheets.map((_, i) => i).filter((i) => i !== op.index))
         // what read the sheet reads #REF! from now on, as Excel has it: a reference to a sheet the workbook does not have is not a formula it opens
         const lost = columnRenamer(tables)
-        eachFormula((f) => lost(dropSheetInFormula(f, s.name)))
+        const drop = (f: string) => lost(dropSheetInFormula(f, s.name, order))
+        eachFormula(drop)
         for (const d of this.wb.sheetsData.values()) {
-          const left = mapValidations(d.validations, (f) => lost(dropSheetInFormula(f, s.name)))
+          const left = mapValidations(d.validations, drop)
           if (left.some((v, i) => v !== d.validations[i])) setValidations(d, left)
         }
-        relocated = { kind: 'drop', sheet: s.path }
+        relocated = { kind: 'drop', sheet: s.path, order }
         // and so do the charts, conditional formats, sparklines, controls; a link to a place on it goes
-        const gone: Transform = { kind: 'drop', sheet: s.name }
+        const gone: Transform = { kind: 'drop', sheet: s.name, order }
         await followParts(pkg, gone, sheets)
         if (tables.length) await followParts(pkg, { kind: 'columns', renames: tables }, sheets)
         const edits = await followChange(await this.tailsOf(), gone, async () => undefined)
@@ -3607,8 +3608,7 @@ export class XlsxEditor {
         }
         // the calculation chain lists its cells: it goes at the next save
         this.formulaTouched = true
-        this.wb.calc.invalidate()
-        recalc = this.recalcAll()
+        this.forgetSheet(s.path)
         break
       }
       case 'move': {
@@ -3626,6 +3626,7 @@ export class XlsxEditor {
       }
     }
     relist(root, listed)
+    if (copied) copyLocalNames(root, copied.original, copied.node, (f) => renameSheetInFormula(f, copied.from, copied.to))
     pkg.setPart(this.wb.mainPath, serialize(nodes))
     this.bookChanged = true
     this.undoStack = []
@@ -3634,7 +3635,22 @@ export class XlsxEditor {
     this.wb.calc.invalidate()
     // (so are the names local to a sheet, and the tables: each is of a sheet)
     await this.wb.loadNames().catch(() => {})
+    // (last: a formula reads a name as the deletion left it)
+    if (op.op === 'delete') recalc = this.recalcAll()
     return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
+  }
+
+  /**
+   * Drops everything held by the file name of a sheet that was deleted. The next sheet added is given the name again:
+   * the first one the package has free, so that every copy of a room names it alike, one that joined since too.
+   */
+  private forgetSheet(path: string) {
+    this.newSheets.delete(path)
+    this.tails.delete(path)
+    this.tailMemos.delete(path)
+    this.roots.delete(path)
+    this.wb.loaders.delete(path)
+    this.wb.comments.parts.delete(path)
   }
 
   /** what follows the rows of each sheet of the file, read once: the file does not change */
@@ -3832,14 +3848,16 @@ export class XlsxEditor {
       const info = this.wb.sheets[index]
       pkg.setPart(info.path, () => this.rewrite(info.path, d))
     }
-    if (any) {
+    if (any || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
       const wbNodes = parseRaw(await pkg.text(this.wb.mainPath))
       const root = rootEl(wbNodes)!
       const P = prefixOf(root.q)
-      const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
-      setAttr(calc, 'fullCalcOnLoad', '1')
-      setOrdered(root, calc, 'calcPr', WB_ORDER)
+      if (any) {
+        const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
+        setAttr(calc, 'fullCalcOnLoad', '1')
+        setOrdered(root, calc, 'calcPr', WB_ORDER)
+      }
       this.filterNames(root, P)
       pkg.setPart(this.wb.mainPath, serialize(wbNodes))
     }
@@ -3858,24 +3876,28 @@ export class XlsxEditor {
 
   /**
    * The hidden name a workbook keeps for the filter of a sheet (`_xlnm._FilterDatabase`, local to the sheet) says the
-   * filter's cells, as Excel writes it: set with a filter put on or moved here, taken away with one taken off.
+   * filter's cells, as Excel writes it: set with a filter put on or moved here, taken away with one taken off. A
+   * sheet made here (added, duplicated) has it exactly when it has a filter.
    */
   private filterNames(root: RNode, P: string) {
     // (`localSheetId` counts the sheets the workbook lists, chart sheets too)
     const listed = kidsOf(kidOf(root, 'sheets'), 'sheet').map((s) => (getAttr(s, 'name') ?? '').toLowerCase())
-    for (const [index, d] of this.wb.sheetsData) {
-      if (!d.dirtyFilter) continue
-      const local = String(listed.indexOf(this.wb.sheets[index].name.toLowerCase()))
+    for (const [index, sheet] of this.wb.sheets.entries()) {
+      const d = this.wb.sheetsData.get(index)
+      const made = this.newSheets.get(sheet.path)
+      if (!d?.dirtyFilter && made === undefined) continue
+      const local = String(listed.indexOf(sheet.name.toLowerCase()))
       let dn = kidOf(root, 'definedNames')
       const own = kidsOf(dn, 'definedName').find((n) => getAttr(n, 'name') === '_xlnm._FilterDatabase' && getAttr(n, 'localSheetId') === local)
-      const f = d.filter
+      // (a sheet made here whose rows are not read: its filter is what its XML says)
+      const f = d && ((d.done && !d.error) || d.dirtyFilter) ? d.filter : filterOfXml(made!)
       if (!f) {
         if (!dn || !own) continue
         dn.c.splice(dn.c.indexOf(own), 1)
         if (!kidsOf(dn).length) root.c.splice(root.c.indexOf(dn), 1)
         continue
       }
-      const text = escText(`${quoteSheet(this.wb.sheets[index].name)}!$${colName(f.c0)}$${f.r0 + 1}:$${colName(f.c1)}$${f.r1 + 1}`)
+      const text = escText(`${quoteSheet(sheet.name)}!$${colName(f.c0)}$${f.r0 + 1}:$${colName(f.c1)}$${f.r1 + 1}`)
       if (own) {
         own.c = [text]
         own.self = false
@@ -4027,21 +4049,38 @@ function sheetName(raw: string): string {
 }
 
 /**
- * The XML of a copy of a sheet: it keeps the cells, formats, widths and merges, and formulas that name the sheet
- * itself name the copy. What a relationship of the original leads to (drawings, comments, tables, links) is left out:
- * the copy has no relationships of its own, and a reference to one that is not there makes the file unreadable.
+ * The XML of a copy of a sheet as far as it is its own: formulas that name the sheet itself name the copy. (What a
+ * relationship of the original leads to: `copySheetRels`.)
  */
 function duplicateXml(xml: string, from: string, to: string): string {
   const unesc = (s: string) => (s.indexOf('&') < 0 ? s : decodeEntities(s))
   return xml
-    .replace(/<((?:\w+:)?)(drawing|legacyDrawing|legacyDrawingHF|picture|oleObjects|controls|tableParts)\b(?:[^>]*\/>|[\s\S]*?<\/\1\2>)/g, '')
-    .replace(/<(?:\w+:)?hyperlink\b[^>]*\br:id="[^"]*"[^>]*\/>/g, '')
     .replace(/(<(?:\w+:)?sheetView\b[^>]*?)\s+tabSelected="[^"]*"/, '$1')
     .replace(/(<(?:\w+:)?(?:worksheet|sheetPr)\b[^>]*?)\s+(?:codeName|xr:uid)="[^"]*"/g, '$1')
     .replace(/(<(?:\w+:)?f\b[^>]*>)([^<]+)(<\/(?:\w+:)?f>)/g, (m, a: string, f: string, b: string) => {
       const g = renameSheetInFormula(unesc(f), from, to)
       return g === unesc(f) ? m : a + escText(g) + b
     })
+}
+
+/** the cells of the filter of a sheet of its own (not of a custom view's) */
+function filterOfXml(xml: string) {
+  const own = xml.replace(/<((?:[\w.-]+:)?)(sheetData|customSheetViews)\b[^>]*?(?<!\/)>[\s\S]*<\/\1\2>/g, '')
+  const ref = /<(?:[\w.-]+:)?autoFilter\b[^>]*?\sref\s*=\s*["']([^"']*)["']/.exec(own)?.[1]
+  return ref ? parseRange(ref.replace(/\$/g, '')) : undefined
+}
+
+/** the names local to a sheet (its print area and print titles among them), for the copy of it too */
+function copyLocalNames(root: RNode, original: RNode, copy: RNode, renamed: (f: string) => string) {
+  const list = kidsOf(kidOf(root, 'sheets'), 'sheet')
+  const dn = kidOf(root, 'definedNames')
+  // (not the filter's: that one says what the sheet's own filter is, and save writes it from there, see `filterNames`)
+  const local = kidsOf(dn, 'definedName').filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
+  for (const n of local) {
+    const made: RNode = { ...n, c: [escText(renamed(textContent(n)))] }
+    setAttr(made, 'localSheetId', String(list.indexOf(copy)))
+    dn!.c.push(made)
+  }
 }
 
 /**
@@ -4542,7 +4581,7 @@ class RowPatcher {
     let h = head
     if (d.dirtyCols || d.structural) {
       const re = new RegExp(`<${P}cols\\b[\\s\\S]*?<\\/${P}cols>|<${P}cols\\s*\\/>`)
-      h = re.test(h) ? h.replace(re, this.colsXml()) : h + this.colsXml()
+      h = re.test(h) ? h.replace(re, () => this.colsXml()) : h + this.colsXml()
     }
     if (d.dirtyView || d.structural) {
       const { rows, cols } = d.frozen
@@ -4576,7 +4615,7 @@ class RowPatcher {
           // written, as they are not for a sheet that never had any: the sheet is what it shows, whichever file it
           // was read from
           const now = serialize(nodes)
-          h = h.replace(m[0], now === `<${P}sheetViews><${P}sheetView workbookViewId="0"/></${P}sheetViews>` ? '' : now)
+          h = h.replace(m[0], () => (now === `<${P}sheetViews><${P}sheetView workbookViewId="0"/></${P}sheetViews>` ? '' : now))
         }
       } else if (pane || !d.gridLines) {
         const block = `<${P}sheetViews><${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0">${pane}</${P}sheetView></${P}sheetViews>`

@@ -187,8 +187,8 @@ function decodeEntities(v: string, record = false): string {
 function plainLabel(v: string, id: string, graph = ''): string {
   return decodeEntities(v)
     .replace(/\\[nlr]/g, '\n')
-    .replace(/\\N/g, id)
-    .replace(/\\G/g, graph)
+    .replace(/\\N/g, () => id)
+    .replace(/\\G/g, () => graph)
     .replace(/\\(.)/g, '$1')
     .replace(/\n$/, '')
 }
