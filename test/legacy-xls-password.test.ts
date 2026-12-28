@@ -26,11 +26,11 @@ function encrypted(password: string, opts?: CryptoApiOptions) {
 const file = (password: string, opts?: CryptoApiOptions) => writeCfb({ Workbook: encrypted(password, opts) })
 
 /** with XOR obfuscation; `biff5`: the record as Excel 5.0/95 writes it; `last`: another 16th byte */
-function xorFile(password: string, { biff5 = false, last }: { biff5?: boolean; last?: number } = {}) {
+function xorFile(password: string, { biff5 = false, last, given = book }: { biff5?: boolean; last?: number; given?: BookSpec } = {}) {
   const { key, verifier, bytes } = xorKeys(password)
   if (last !== undefined) bytes[15] = last
   const record = biff5 ? rec(0x002f, u16(key), u16(verifier)) : rec(0x002f, u16(0), u16(key), u16(verifier))
-  return writeCfb({ Workbook: xorXls(workbookStream({ ...book, head: [record] }), bytes) })
+  return writeCfb({ Workbook: xorXls(workbookStream({ ...given, head: [record] }), bytes) })
 }
 
 async function parts(xlsx: Blob) {
@@ -74,6 +74,15 @@ describe('xls: password', () => {
     await expect(convertCfb(xorFile('secret'))).rejects.toMatchObject({ code: 'password-required' })
     for (const other of ['Secret', '']) await expect(convertCfb(xorFile('secret'), other)).rejects.toMatchObject({ code: 'wrong-password' })
     expect((await convertCfb(xorFile('VelvetSweatshop'))).encrypted).toBeUndefined()
+  })
+
+  test('XOR obfuscation of a workbook with a white picture, about as many bytes of it as there are zeros, or far more', async () => {
+    for (const size of [1000, 2000, 4000, 8000]) {
+      const white = Array.from({ length: size / 1000 }, () => rec(0x007f, new Uint8Array(size).fill(0xff)))
+      const given = { ...book, sheets: book.sheets.map((s) => ({ ...s, records: [...s.records!, ...white] })) }
+      // (as the specification has the 16th byte, and another)
+      for (const last of [undefined, 0xa2]) expect(await parts((await convertCfb(xorFile('secret 1', { last, given }), 'secret 1')).file)).toEqual(await plain())
+    }
   })
 
   test('without the password, or with another, the error says so', async () => {

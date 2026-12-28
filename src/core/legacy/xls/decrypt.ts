@@ -86,15 +86,20 @@ function eachEncrypted(stream: Uint8Array, pos: number, f: (from: number, to: nu
 
 /** XOR obfuscation, in place: which of the 16 bytes is used goes by the place in the stream and the record's length */
 function decryptXor(stream: Uint8Array, start: number, bytes: Uint8Array) {
-  // Some files have another 16th byte than [MS-OFFCRYPTO] gives. A 0, by far the most frequent byte of a
-  // workbook, is encrypted as the byte itself: so where another one clearly stands out there, it is that one.
-  const count = new Uint32Array(256)
-  let total = 0
+  // Some files have another 16th byte than [MS-OFFCRYPTO] gives. The bytes at its place are much like those at the
+  // other 15 (many a 0, or the white of a picture): it is the one that makes them so, where the given one clearly does not.
+  const others = new Uint32Array(256)
+  const last = new Uint32Array(256)
   eachEncrypted(stream, start, (from, to, length) => {
-    for (let i = from + ((15 - from - length) & 15); i < to; i += 16, total++) count[stream[i]]++
+    for (let i = from; i < to; i++) {
+      const place = (i + length) & 15
+      if (place < 15) others[stream[i] ^ bytes[place]]++
+      else last[stream[i]]++
+    }
   })
-  const most = count.indexOf(Math.max(...count))
-  if (count[most] >= 16 && count[most] * 4 >= total && count[bytes[15]] * 4 < count[most]) bytes[15] = most
+  const likeness = Array.from({ length: 256 }, (_, key) => last.reduce((sum, n, byte) => sum + n * others[byte ^ key], 0))
+  const best = likeness.indexOf(Math.max(...likeness))
+  if (likeness[best] > 2 * likeness[bytes[15]]) bytes[15] = best
 
   eachEncrypted(stream, start, (from, to, length) => {
     for (let i = from; i < to; i++) {
