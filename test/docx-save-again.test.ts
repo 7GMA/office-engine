@@ -14,7 +14,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { opInsertRuns } from '../src/react/edit/input'
+import { opBackspace, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import { runsText, type RRun } from '../src/react/edit/rich'
 import { wordDocx } from './comments-builder'
 import { bareDocx, para } from './docx-builder'
@@ -271,5 +271,60 @@ describe('DOCX parts other than comments: a save leaves nothing for the next one
     await x.settle()
     await x.save()
     expect(await x.client.call('dirty')).toBe(true)
+  })
+})
+
+describe('DOCX text typed at the edge of a link (#220)', () => {
+  const hl = '<w:hyperlink r:id="rId50"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>here</w:t></w:r></w:hyperlink>'
+  const src = (body: string) =>
+    bareDocx(body, {
+      styles: '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>',
+      rels: '<Relationship Id="rId50" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/" TargetMode="External"/>',
+    })
+  const docOf = async (body: string, ...steps: Step[]) => (await sameFile(await src(body), steps)).parts['word/document.xml']
+  const put = (pa: number, o: number, to: number, text: string): Step => (x) => {
+    x.select(pa, o, to)
+    x.ed.insertText(text)
+  }
+  const see = `<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r>${hl}</w:p>`
+
+  test('after it: outside, without its style; the link as it was', async () => {
+    const xml = await docOf(see, put(0, 8, 8, ' n'), put(0, 10, 10, 'ow'))
+    expect(xml).toContain('>here</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>')
+  })
+  test('inside it, and over a part of it: in the link', async () => {
+    expect(await docOf(see, put(0, 6, 6, 'XX'))).toMatch(/>heXXre<\/w:t><\/w:r><\/w:hyperlink><\/w:p>/)
+    expect(await docOf(see, put(0, 6, 8, 'llo'))).toMatch(/>hello<\/w:t><\/w:r><\/w:hyperlink><\/w:p>/)
+    // letter by letter, as it is typed; and the last letters deleted and typed again
+    expect(await docOf(see, put(0, 6, 8, 'l'), put(0, 7, 7, 'l'), put(0, 8, 8, 'o'))).toMatch(/>hello<\/w:t><\/w:r><\/w:hyperlink><\/w:p>/)
+    const back = (o: number): Step => (x) => opBackspace(x.ed, x.select(0, o, o))
+    expect(await docOf(see, back(8), back(7), put(0, 6, 6, 'r'), put(0, 7, 7, 'e'))).toMatch(/>here<\/w:t><\/w:r><\/w:hyperlink><\/w:p>/)
+  })
+  test('its first letters corrected: in the link, also where it starts the paragraph', async () => {
+    const first = `<w:p>${hl}<w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>`
+    const back = (o: number): Step => (x) => opBackspace(x.ed, x.select(0, o, o))
+    for (const steps of [[put(0, 0, 1, 'H')], [back(1), put(0, 0, 0, 'H')]]) expect(await docOf(first, ...steps)).toMatch(/<w:hyperlink [^>]*>(?:(?!<\/w:hyperlink>).)*Here<\/w:t>/)
+    expect(await docOf(see, put(0, 4, 5, 'H'))).toMatch(/<w:hyperlink [^>]*>(?:(?!<\/w:hyperlink>).)*Here<\/w:t>/)
+    // (nothing of it replaced: before it)
+    expect(await docOf(first, put(0, 0, 0, 'go '))).toMatch(/>go <\/w:t><\/w:r><w:hyperlink/)
+  })
+  test('suggesting: what is typed over its end is in it to the last letter', async () => {
+    // (typed where the letter before left the caret, as the page has it)
+    const next = (text: string): Step => (x) => {
+      const { a } = x.ed.pendingSel!
+      x.select(0, a.o, a.o)
+      x.ed.insertText(text)
+    }
+    const xml = await docOf(see, (x) => void (x.ed.tracking = true), put(0, 6, 8, 'l'), next('l'), next('o'))
+    const link = /<w:hyperlink .*<\/w:hyperlink>/.exec(xml)![0]
+    expect(link.replace(/<w:del .*?<\/w:del>/g, '').replace(/<[^>]+>/g, '')).toBe('hello')
+    expect(xml.slice(xml.indexOf('</w:hyperlink>')).split('</w:p>')[0]).toBe('</w:hyperlink>')
+  })
+  test('in the paragraph made by Enter after it, and lines pasted there: no link', async () => {
+    const enter: Step = (x) => opEnter(x.ed, x.select(0, 8, 8))
+    expect(await docOf(see, enter, put(1, 0, 0, 'next'))).toMatch(/<\/w:hyperlink><\/w:p><w:p[^>]*><w:r><w:t[^>]*>next<\/w:t><\/w:r><\/w:p>/)
+    const xml = await docOf(see, (x) => opInsert(x.ed, x.select(0, 8, 8), ' one\ntwo'))
+    expect(count(xml, 'hyperlink')).toBe(1)
+    expect(xml).toMatch(/<\/w:hyperlink><w:r><w:t[^>]*> one<\/w:t>/)
   })
 })

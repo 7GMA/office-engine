@@ -739,3 +739,25 @@ async function settle(cs: Collab[]) {
   }
   throw new Error('did not settle')
 }
+
+describe('#220: text typed at the edge of a link on a slide', () => {
+  const typed = async (o: number, text: string) => {
+    const d = await open(deck([[2, shape(2, para(run('see '), run('here', ' b="1"', link('rId5'))))]]))
+    const e = await editing(d, 2)
+    e.type(0, o, text)
+    await e.editor.flush()
+    return parasOf((await d.texts())[SLIDE], 2)[0]
+  }
+  test('after it: outside, with its other properties; inside it: in the link', async () => {
+    expect(await typed(8, ' now')).toBe(para(run('see '), run('here', ' b="1"', link('rId5')), run(' now', ' b="1"')))
+    expect(await typed(6, 'XX')).toBe(para(run('see '), run('heXXre', ' b="1"', link('rId5'))))
+    // bold set in the paragraph Enter makes after it, before its first letter
+    const d = await open(deck([[2, shape(2, para(run('here', '', link('rId5'))))]]))
+    const e = await editing(d, 2)
+    e.enter(0, 4)
+    e.editor.toggle('b')
+    e.type(1, 0, 'n')
+    await e.editor.flush()
+    expect(parasOf((await d.texts())[SLIDE], 2)[1]).toBe(para(run('n', ' b="1"')))
+  })
+})

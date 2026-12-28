@@ -274,6 +274,8 @@ export interface PRunSet {
   hl?: string | null
   /** percent of the font size (+30 superscript, -25 subscript), null = normal */
   baseline?: number | null
+  /** null: the link of the run it was made from is taken off */
+  link?: null
 }
 
 export interface PRunSpec {

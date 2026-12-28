@@ -582,7 +582,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return moved
   }
 
-  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean; want?: boolean } = {}): void {
+  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}): Sel | void {
     const before = pas.map((pa) => this.para(pa)!)
     if (before.some((b) => !b)) return
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
@@ -648,6 +648,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.changed()
     // the caret may not move (formatting): refresh the toolbar from the new runs
     this.emitState(sel)
+    return sel
   }
 
   /**

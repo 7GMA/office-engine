@@ -60,10 +60,16 @@ export interface PptxFormat {
 
 const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: r.math, hl: r.hl })
 
+/** what the link of a run is to the editor (`lk`): text typed after it is not in it. The run of the file keeps the link itself */
+const linkOf = (r: TRun): { lk?: string } => {
+  const to = r.show ?? r.jump ?? r.href
+  return to === undefined ? {} : { lk: `${r.show ? 'show' : r.jump !== undefined ? 'slide' : 'url'}:${to}` }
+}
+
 function toEdit(p: TPara): EPara {
   // (`rp`: runs that differ in the file, in anything, are not joined: a joined run is written as its first)
   const runs: RRun[] = p.runs.map((r) =>
-    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src, ...(r.rp ? { rp: r.rp } : {}) },
+    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src, ...(r.rp ? { rp: r.rp } : {}), ...linkOf(r) },
   )
   return { runs: normalize(runs), base: p, algn: p.algn, k: p.k }
 }
