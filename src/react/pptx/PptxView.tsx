@@ -168,6 +168,9 @@ function Selection({ box, scale, onHandle }: { box: Box; scale: number; onHandle
   )
 }
 
+/** Ctrl+M: a new slide. (⌘M minimizes the window on a Mac: there it is on Ctrl+M too, as in PowerPoint) */
+const newSlideKey = (e: KeyboardEvent | React.KeyboardEvent) => (isApple() ? e.metaKey || e.ctrlKey : cmd(e)) && !e.altKey && !e.shiftKey && keyOf(e) === 'm'
+
 export interface PptxViewProps {
   client: DocumentClient
   onStatus?: (s: string) => void
@@ -339,6 +342,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     editor.shortcut = (e) => {
       if (cmd(e) && keyOf(e) === 's') {
         void viewer.save()
+        return true
+      }
+      if (newSlideKey(e)) {
+        // after the slide of the text, which is written first: Undo takes the slide back, then the text
+        const path = meta.slides[editor.slide]?.path
+        stopEditing()
+        void editor
+          .flush()
+          .catch(() => undefined)
+          .then(() => slideCmd('add', Math.max(0, indexOf(path))))
         return true
       }
       if (e.key === 'Escape') {
@@ -631,9 +644,16 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     viewer.setDirty(true)
     // the slide list changes go through the same undo as shape edits
     syncHist()
+    goNext.current = goTo
     setSlidesVer((v) => v + 1)
-    if (goTo !== undefined) requestAnimationFrame(() => go(goTo))
   }
+  // (once the new list is drawn: before, the view cannot be scrolled to a slide added at the end)
+  const goNext = useRef<number>(undefined)
+  useLayoutEffect(() => {
+    const to = goNext.current
+    goNext.current = undefined
+    if (to !== undefined) go(to)
+  }, [slidesVer]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const undoShapes = async (redo: boolean) => {
     // text typed a moment ago is written first: it is the newest edit
@@ -990,14 +1010,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       void viewer.save()
       return
     }
-    const mod = e.metaKey || e.ctrlKey
     if (viewer.editable && command && (k === 'z' || k === 'y')) {
       e.preventDefault()
       void undoShapes(k === 'y' || e.shiftKey)
       return
     }
-    // (⌘M minimizes the window on a Mac: there a new slide is on Ctrl+M too, as in PowerPoint)
-    if (viewer.editable && (isApple() ? mod : command) && !e.altKey && k === 'm') {
+    if (viewer.editable && newSlideKey(e)) {
       e.preventDefault()
       slideCmd('add')
       return
