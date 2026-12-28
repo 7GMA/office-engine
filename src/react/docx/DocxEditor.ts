@@ -1814,9 +1814,19 @@ export class DocxEditor implements RichHost<Paragraph> {
   enterAtEmpty(pa: string, p: Paragraph): boolean {
     if (!listOf(p)) return false
     const at = { a: { pa, o: 0 }, f: { pa, o: 0 } }
-    if (levelOf(p) > 0) this.indent(-1, at)
+    const end = { pa, o: plen(p.runs as RRun[]) }
+    // (a task item with nothing but its box keeps it on the way out, and loses it with the list)
+    if (levelOf(p) > 0) this.indent(-1, { a: end, f: end })
+    else if (p.runs.length) this.replace([pa], [{ ...this.withRuns(p, []), pd: { ...p.pd, list: 'none' }, caret: p.runs[0] }], at, { label: 'para', want: true })
     else this.setPara({ list: 'none' }, {}, at)
     return true
+  }
+
+  taskBox(p: Paragraph): RRun[] {
+    if (this.client.info?.imported !== 'markdown' || !listOf(p) || p.code !== undefined) return []
+    // (as `saveMarkdown` knows it)
+    const n = /^[☐☑]( |$)/.exec(runsText(p.runs as RRun[]))?.[0].length ?? 0
+    return splitRuns(p.runs as RRun[], n)[0].map(({ tc: _tc, cm: _cm, ...r }) => ({ ...r, text: r.text!.replace('☑', '☐') }) as RRun)
   }
 
   /** a code block is one paragraph: its lines are line breaks */

@@ -59,6 +59,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   moved?(sel: Sel | null): void
   /** Enter in an empty paragraph (e.g. leave a list); true when handled */
   enterAtEmpty?(pa: string, p: P): boolean
+  /** the box a task item begins with, not ticked: the item after it begins with one too (Markdown, where it is text); [] when it has none */
+  taskBox?(p: P): RRun[]
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
   keepsLines?(p: P): boolean
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
@@ -310,8 +312,10 @@ export function opEnter(host: RichHost, sel: Sel) {
   const plan = planAt(host, sel)
   if (!plan) return
   const p = plan.paras[0]
+  const box = host.taskBox?.(p) ?? []
+  const boxed = plen(box)
   // Enter in an empty paragraph of a list ends the list (Word, Docs)
-  if (collapsed(sel) && !plen(p.runs) && host.enterAtEmpty?.(sel.a.pa, p)) return
+  if (collapsed(sel) && plen(p.runs) <= boxed && host.enterAtEmpty?.(sel.a.pa, p)) return
   if (host.keepsLines?.(p)) {
     // a code block: a new line, indented as the one before; on an empty last line, out of the block
     const text = runsText(p.runs)
@@ -320,6 +324,14 @@ export function opEnter(host: RichHost, sel: Sel) {
     const start = text.lastIndexOf('\n', o - 1) + 1
     const indent = collapsed(sel) ? /^[ \t]*/.exec(text.slice(start, o))![0] : ''
     opInsert(host, sel, '\n' + indent, { label: 'linebreak' })
+    return
+  }
+  if (boxed) {
+    // (before the text of the item: an empty one comes above it, and it keeps its own box, ticked or not)
+    const o = plan.at.o > boxed ? plan.at.o : 0
+    const [l, r] = splitRuns(p.runs, o)
+    const [a, b] = host.split(p, o ? l : box, o ? normalize([...box, ...r]) : r, o >= plen(p.runs))
+    host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: boxed }), { label: 'enter', keep: [o, plen(r)] })
     return
   }
   const [l, r] = splitRuns(p.runs, plan.at.o)
