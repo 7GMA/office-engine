@@ -457,6 +457,21 @@ describe('lines on the page', () => {
     expect(c.x).toBeCloseTo(96 + 48, 1)
   })
 
+  test("a decimal tab aligns on the document's decimal symbol, not on a grouping character (#318)", async () => {
+    const stop = '<w:tabs><w:tab w:val="decimal" w:pos="2880"/></w:tabs>'
+    // (the digits before the symbol, from the stop at 2880 twips = 192 px back: a character is 16 px wide)
+    const starts = async (texts: string[], settings?: string) => {
+      const [page] = await layout(texts.map((t) => para('\t' + t, stop)).join(''), settings === undefined ? {} : { settings })
+      return lines(page).map((l) => 96 + 192 - l.x)
+    }
+    expect(await starts(['1,234.50', '7.5', '100'], '<w:decimalSymbol w:val="."/>')).toEqual([5 * 16, 16, 3 * 16])
+    expect(await starts(['1.234,5', '7,5', '1.234'], '<w:decimalSymbol w:val=","/>')).toEqual([5 * 16, 16, 5 * 16])
+    expect(await starts(['1,234.50', '1.234,50', '3,5', '1,234'])).toEqual([5 * 16, 5 * 16, 16, 5 * 16])
+    // a number in two runs, its symbol at the end of the first
+    const [page] = await layout(`<w:p><w:pPr>${stop}</w:pPr><w:r><w:tab/><w:t>1,234.</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>50</w:t></w:r></w:p>`)
+    expect(lines(page)[0].x).toBe(96 + 192 - 5 * 16)
+  })
+
   test('a hanging indent is a tab stop: the text after a list marker starts where the next lines do', async () => {
     const [page] = await layout(para('1.\tItem text that is long enough to go on', '<w:ind w:left="1440" w:hanging="720"/>'), { sectPr: sect(6480, 15840, 1440) })
     const ls = lines(page)
@@ -726,6 +741,17 @@ describe('tables', () => {
     expect(b.x).toBeCloseTo(96 + 192 + 7.2)
     const strokes = page.items.filter((i) => i.t === 'path' && i.stroke)
     expect(strokes.length).toBeGreaterThanOrEqual(8)
+  })
+
+  test('a table whose grid holds placeholders is as wide as it says, in the text or in a cell (#317)', async () => {
+    const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="pct"/></w:tcPr>${text}</w:tc>`
+    const t = (a: string, b: string) => `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell(a, 3750)}${cell(b, 1250)}</w:tr></w:tbl>`
+    const page = (await layout(t(t(para('in'), para('out')) + para(''), para('last'))))[0]
+    // the text is 624 px wide, a cell's margin 7.2 px: the table inside is as wide as the first cell less its margins
+    const x = (s: string) => texts(page.items).find((c) => c.text === s)!.x
+    expect(x('in')).toBeCloseTo(96 + 14.4, 1)
+    expect(x('out')).toBeCloseTo(96 + 7.2 + (468 - 14.4) * 0.75 + 7.2, 1)
+    expect(x('last')).toBeCloseTo(96 + 468 + 7.2, 1)
   })
 
   test('a table is split between rows, its header rows repeated on the next page', async () => {
