@@ -226,11 +226,16 @@ interface FlowCtx {
  */
 const ID_PART = String.raw`(?:[\p{L}\p{M}\p{N}_$!#'*+,.?\\/&\x60]|:(?!::)|%(?!%)|-(?=[^>.-]))`
 const ID = new RegExp(`^${ID_PART}+`, 'u')
+/** `click a.js "https://…"`: a node is named; an arrow or a list (`click & b --> c`) after the word, and the word is the id of one */
+const CLICK = new RegExp(String.raw`^(?:click|callback|link)\s+(?!&\s)${ID_PART}`, 'u')
 /** the text of a link and the arrow after it, once begun: `text -->`; what follows is a node */
 const linkText = (begin: string, end: string) => new RegExp(String.raw`^\s*([<ox]?)${begin}("[^"]*"|.+?)\s*(${end})([>ox]?)(?=[\s"]|${ID_PART}|$)`, 'u')
 const LINK_TEXTS = [
-  // -- text -->, == text ==>, -. text .-> (a quoted text may hold -- or |)
-  linkText(String.raw`(?:--|==|-\.)\s+`, String.raw`-{2,}|={2,}|\.+-`),
+  // -- text -->, == text ==>, -. text .->: ended by an arrow of its own kind, so `-- a == b -->` is one link
+  // (a quoted text may hold any of them, and |)
+  linkText(String.raw`--\s+`, '-{2,}'),
+  linkText(String.raw`==\s+`, '={2,}'),
+  linkText(String.raw`-\.\s+`, String.raw`\.+-`),
   // --text-->, ==text==>, -.text.->: ended by an arrow of its kind that is one for certain, as `A--B--C` are two links.
   // (--x and --o begin an arrow, not a text)
   linkText('--(?![->xo])', '-{3,}|--(?=[>xo])'),
@@ -419,7 +424,7 @@ function flowchart(head: string, body0: string[], nums0: number[], title?: strin
       continue
     }
     // (statements that are not drawn: by their keyword and what follows it, a node that is called `link` is a node)
-    if (/^(?:accTitle\s*:|accDescr\b\s*[:{]|(?:click|callback|link)\s+[\w"'])/.test(st)) continue
+    if (/^(?:accTitle\s*:|accDescr\b\s*[:{]|(?:click|callback|link)\s+["'])/.test(st) || CLICK.test(st)) continue
     // chain: nodes (& nodes) (edge nodes)*
     let i = 0
     let prev: string[] = []

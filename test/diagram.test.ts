@@ -161,6 +161,20 @@ describe('Mermaid', () => {
     expect(read('A--x B--o C')).toBe('A B C | A cross B, B circle C')
   })
 
+  test('a text with spaces ends at an arrow of its own kind (#279)', () => {
+    expect(read("A -- state=='done' --> B")).toBe(`A B | A arrow "state=='done'" B`)
+    expect(read("A -. k=='v' .-> B")).toBe(`A B | A dashed arrow "k=='v'" B`)
+    expect(read('A -- see a.-, b --> B')).toBe('A B | A arrow "see a.-, b" B')
+    expect(read('A == a -- b ==> B')).toBe('A B | A thick arrow "a -- b" B')
+    expect(read('A == a .-b ==> B -. c --d .-> C')).toBe('A B C | A thick arrow "a .-b" B, B dashed arrow "c --d" C')
+    expect(read('A -- x == y --- B == p ==> C')).toBe('A B C | A none "x == y" B, B thick arrow "p" C')
+  })
+
+  test('click names any node, a node called click stays one (#279)', () => {
+    expect(read('.env --> /src\nclick .env "https://example.org"\nclick /src call open()')).toBe('.env /src | .env arrow /src')
+    expect(read('click --> B\nlink ==> C\nclick & B --> D')).toBe('click B link C D | click arrow B, link thick arrow C, click arrow D, B arrow D')
+  })
+
   test('file and package names as node ids (#279)', () => {
     expect(read('main.py --> utils.py')).toBe('main.py utils.py | main.py arrow utils.py')
     expect(read('A-->com.example.Foo-.->./src/a-b.ts')).toBe('A com.example.Foo ./src/a-b.ts | A arrow com.example.Foo, com.example.Foo dashed arrow ./src/a-b.ts')
