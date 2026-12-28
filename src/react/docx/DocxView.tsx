@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph } from '../../core/docx/types'
+import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { isSectionPages, numFormat, pageNumber } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
@@ -32,7 +32,7 @@ import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } fro
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
-import { lineStarts, paraLines, tableLines } from './measure'
+import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, useStrings } from '../strings'
@@ -100,6 +100,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const str = useStrings()
   // (`measuredIn`: the section setup each block was measured in)
   const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
   const [pageDlg, setPageDlg] = useState(false)
@@ -511,6 +512,15 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // (a paragraph a page cuts has where its lines start read again with it, so the cut does not wait for a second pass)
   for (let i = Math.max(0, againFrom); i < againEnd; i++) if (!st.dirty.has(st.blocks[i])) enqueue(st.blocks[i], i, st.lines.get(st.blocks[i])?.at !== undefined)
   const fontsReady = !queue.length || !meta || fonts.ready(docxFonts(queue.map((q) => q.b), docxPageFonts(meta)))
+  // An edited table is measured in the rows the edit changed: it is one block, and a long one (a price list) cost a
+  // whole measure for a letter typed in a cell, or for one typed beside it
+  const parts = queue.map(({ b, at }) => {
+    const l = b.t === 'tbl' && st.dirty.has(b) ? st.lines.get(b) : undefined
+    const was = l && tables.get(l)
+    if (!was || was.width !== at.width || was.fonts !== fonts.gen) return undefined
+    const rows = changedRows(was.table, b as Table)
+    return rows && { rows, lines: l!, height: was.height }
+  })
   const renderStart = performance.now()
   const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false }), [client])
 
@@ -528,6 +538,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const res = queue.map((q, k) => {
       const c = el.children[k]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
+      const part = parts[k]
+      if (part) {
+        const [a, b] = part.rows
+        if (a === b) return { h: part.height, l: part.lines }
+        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1))
+        if (rows) return joinRows(part.lines, part.height, { lines: rows, height: c!.getBoundingClientRect().height }, a, b)
+      }
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b)
       else if (c && q.b.t === 'p') {
         l = paraLines(c)
@@ -548,6 +565,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         st.measuredIn.set(q.b, q.at)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
+        if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
         st.dirty.delete(q.b)
       })
       if (tailEnd > st.frontier) st.frontier = tailEnd
@@ -1342,12 +1360,23 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       >
         {meta && queue.length > 0 && fontsReady && (
           <div ref={measureRef} className="de-measure de-doc" style={docStyle}>
-            {queue.map(({ b, i, at }) => (
-              // each in the width of its section
-              <div key={i} style={{ width: `${at.width}pt` }}>
-                <BlockView block={b} ctx={measureCtx} sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])} />
-              </div>
-            ))}
+            {queue.map(({ b, i, at }, k) => {
+              const rows = parts[k]?.rows
+              return (
+                // each in the width of its section (of a table, the rows to measure and one on each side of them)
+                <div key={i} style={{ width: `${at.width}pt` }}>
+                  {!(rows && rows[0] === rows[1]) && (
+                    <BlockView
+                      block={b}
+                      ctx={measureCtx}
+                      sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
+                      from={rows && Math.max(0, rows[0] - 1)}
+                      to={rows && rows[1] + 1}
+                    />
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
         <div

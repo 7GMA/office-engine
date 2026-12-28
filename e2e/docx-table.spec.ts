@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Paragraph, Table } from '../src/core/docx/types'
 import { gridOf } from '../src/react/docx/tables'
+import { wordDocx } from '../test/comments-builder'
 import { docxBlocks, paraText, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -148,6 +149,79 @@ describe('docx table formatting', () => {
     p = await itemPara()
     expect(p.lst).toBeUndefined()
     expect(p.marker).toBeUndefined()
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('typing in a long table (#458)', () => {
+  const ROWS = 200
+  const p = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+  const cell = (t: string, merge = '') => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${merge}</w:tcPr>${p(t)}</w:tc>`
+  const rows = Array.from({ length: ROWS }, (_, i) => {
+    // a header row, and a cell merged over rows 20 to 22
+    const merge = i === 20 ? '<w:vMerge w:val="restart"/>' : i === 21 || i === 22 ? '<w:vMerge/>' : ''
+    return `<w:tr>${i ? '' : '<w:trPr><w:tblHeader/></w:trPr>'}${cell(i === 21 || i === 22 ? '' : `a${i}.`, merge)}${cell(`b${i}.`)}</w:tr>`
+  }).join('')
+  const table = `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblBorders><w:insideH w:val="single" w:sz="8"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${rows}</w:tbl>`
+
+  const load = async (v: Viewer, bytes: Buffer) => {
+    const n = (await v.events('load')).length
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'long.docx' }), bytes.toString('base64'))
+    await v.waitEvent('load', n + 1)
+    await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('a0.') && !document.querySelector('.de-page-skeleton'))
+    await v.page.waitForTimeout(300)
+  }
+  /** the height of each page in view, and the rows on it */
+  const pages = (v: Viewer) =>
+    v.page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>('.de-pages .de-page')].map((pg) => [pg.dataset.page, Math.round(parseFloat(pg.style.height)), [...pg.querySelectorAll('tr')].map((tr) => tr.textContent)]),
+    )
+
+  test('a key measures the rows it changes, and the pages are cut as on opening the saved file', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true, onSave: true })
+    await load(v, Buffer.from(await (await wordDocx({ body: () => p('before') + table })).arrayBuffer()))
+    await v.page.evaluate(() => {
+      const w = window as unknown as { __rows: number }
+      w.__rows = 0
+      new MutationObserver((list) => {
+        for (const m of list)
+          for (const n of m.addedNodes) {
+            if (!(n instanceof HTMLElement) || !(n.closest('.de-measure') || n.matches('.de-measure'))) continue
+            w.__rows += n.querySelectorAll('tr').length + (n.matches('tr') ? 1 : 0)
+          }
+      }).observe(document.querySelector('.de-pages')!.parentElement!, { childList: true, subtree: true })
+    })
+    const measured = () => v.page.evaluate(() => (window as unknown as { __rows: number }).__rows)
+    const shows = (text: string) => v.page.waitForFunction((t) => document.querySelector('.de-pages')!.textContent!.includes(t), text)
+
+    // a letter in a cell: its row and one on each side
+    await v.selectText('b5.', 'end')
+    await v.page.keyboard.type('x')
+    await shows('b5.x')
+    expect(await measured()).toBeGreaterThan(0)
+    expect(await measured()).toBeLessThanOrEqual(3)
+
+    // a letter beside the table: no row
+    await v.page.evaluate(() => ((window as unknown as { __rows: number }).__rows = 0))
+    await v.selectText('before', 'end')
+    await v.page.keyboard.type('y')
+    await shows('beforey')
+    await v.page.waitForTimeout(200)
+    expect(await measured()).toBe(0)
+
+    // rows that grow, one of them joined by a merged cell: the pages move as they would
+    await v.selectText('b3.', 'end')
+    for (let i = 0; i < 3; i++) await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type('more')
+    await v.selectText('a20.', 'end')
+    for (let i = 0; i < 9; i++) await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type('tall')
+    await shows('tall')
+    await v.page.waitForTimeout(500)
+    expect(await measured()).toBeLessThan(ROWS)
+    const edited = await pages(v)
+    await load(v, (await v.save()).bytes)
+    expect(edited).toEqual(await pages(v))
     expect(v.errors).toEqual([])
   })
 })

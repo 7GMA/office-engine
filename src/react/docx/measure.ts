@@ -6,12 +6,13 @@ import type { Table } from '../../core/docx/types'
 import type { Lines } from './paginate'
 
 /**
- * The rows of a top-level table (`el`: its rendered block): their tops and the bottom of the last, the leading header
- * rows, and the row boundaries a merged cell spans when what it holds would not fit above them.
+ * The rows [from, to) of a top-level table, rendered alone in `el` (its block): their tops and the bottom of the last,
+ * the leading header rows, and the row boundaries a merged cell spans when what it holds would not fit above them.
+ * `keep` counts rows from the first of the table.
  */
-export function tableLines(el: HTMLElement, t: Table): Lines | undefined {
+export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.length): Lines | undefined {
   const trs = Array.from(el.querySelector('table')?.tBodies[0]?.rows ?? [])
-  if (!trs.length || trs.length !== t.rows.length) return undefined
+  if (!trs.length || trs.length !== to - from) return undefined
   const top = el.getBoundingClientRect().top
   const ys = trs.map((tr) => tr.getBoundingClientRect().top - top)
   ys.push(trs[trs.length - 1].getBoundingClientRect().bottom - top)
@@ -26,10 +27,70 @@ export function tableLines(el: HTMLElement, t: Table): Lines | undefined {
       const cs = getComputedStyle(td)
       let need = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
       if (kids.length) need += kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top
-      for (let b = r + 1; b < Math.min(r + td.rowSpan, trs.length); b++) if (ys[b] - ys[r] < need - 0.5) keep.add(b)
+      for (let b = r + 1; b < Math.min(r + td.rowSpan, trs.length); b++) if (ys[b] - ys[r] < need - 0.5) keep.add(from + b)
     }
   })
   return { ys, head: head < t.rows.length ? head : 0, keep: keep.size ? [...keep] : undefined }
+}
+
+/** what a top-level table's rows were last measured from, and in (`lines` carries over to the edited table) */
+export interface MeasuredTable {
+  table: Table
+  width: number
+  /** which fonts had arrived */
+  fonts: number
+  height: number
+}
+
+/**
+ * The rows of `now` that have to be measured again after it was `was`, as [a, b): those that are not the same objects,
+ * with the rows a merged cell joins them to. a === b: none. Undefined: all of it — other columns, other rows, so many
+ * of them changed that measuring them alone saves nothing, or columns whose widths the first row gives.
+ */
+export function changedRows(was: Table, now: Table): [number, number] | undefined {
+  const n = now.rows.length
+  if (was === now) return [0, 0]
+  if (was.rows.length !== n || was.align !== now.align || was.indL !== now.indL || was.cols.length !== now.cols.length || was.cols.some((w, i) => w !== now.cols[i])) return undefined
+  let a = 0
+  while (a < n && was.rows[a] === now.rows[a]) a++
+  if (a === n) return [0, 0]
+  let b = n
+  while (was.rows[b - 1] === now.rows[b - 1]) b--
+  // (a fixed layout takes a column without a width from the cells of the first row, which is not the first measured)
+  if (now.cols.some((w) => !w) || now.rows.some((r) => r.cells.reduce((s, c) => s + c.colSpan, 0) > now.cols.length)) return undefined
+  // (a cell of a row above that reaches into them, or of one of them that reaches below: as it is, or as it was)
+  for (const t of [was, now]) {
+    let end = 0
+    let start = 0
+    for (let r = 0; r < n; r++) {
+      if (r >= end) start = r
+      for (const c of t.rows[r].cells) end = Math.max(end, r + c.rowSpan)
+      if (r + 1 < end) continue
+      // rows [start, r] are joined
+      if (start < a && r >= a) a = start
+      if (start < b && r >= b - 1) b = r + 1
+    }
+  }
+  return b - a > Math.max(20, n / 2) ? undefined : [a, b]
+}
+
+/**
+ * The lines of a table of which the rows [a, b) were measured again, `part`, with a row before and after them when
+ * there is one (borders are shared between rows), and its height. The other rows keep their heights.
+ */
+export function joinRows(old: Lines, height: number, part: { lines: Lines; height: number }, a: number, b: number): { l: Lines; h: number } {
+  const n = old.ys.length - 1
+  const from = Math.max(0, a - 1)
+  const at = (k: number) => part.lines.ys[k - from]
+  const top = a ? old.ys[a] - at(a) : 0
+  const ys = old.ys.slice(0, a)
+  for (let k = a; k <= b; k++) ys.push(at(k) + top)
+  const delta = ys[b] - old.ys[b]
+  for (let k = b + 1; k <= n; k++) ys.push(old.ys[k] + delta)
+  // (under the last row, its border: measured with it, or as it was)
+  const h = ys[n] + (b === n ? part.height - at(n) : height - old.ys[n])
+  const keep = [...(old.keep ?? []).filter((k) => k <= a || k >= b), ...(part.lines.keep ?? []).filter((k) => k > a && k < b)]
+  return { l: { ys, head: part.lines.head, keep: keep.length ? keep : undefined }, h }
 }
 
 /**
