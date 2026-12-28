@@ -11,6 +11,8 @@ import { R } from './biff'
 const BLOCK = 1024
 /** records written as they are: BOF, FILEPASS, UsrExcl, FileLock, InterfaceHdr, RRDInfo, RRDHead */
 const PLAIN = new Set<number>([R.BOF, R.FILEPASS, 0x0194, 0x0195, 0x00e1, 0x0196, 0x0138])
+/** records that hold pictures: MSODRAWINGGROUP, IMDATA, BKHIM, and CONTINUE, which most often goes on with one */
+const PICTURES = new Set<number>([0x00eb, 0x007f, 0x00e9, R.CONTINUE])
 
 const damaged = () => new Error('The file is damaged: the description of its encryption cannot be read')
 
@@ -72,14 +74,14 @@ export function decryptXls(stream: Uint8Array, password: string | undefined): { 
   return { stream: out, encrypted: rc4.byPassword }
 }
 
-/** calls `f` with the start and end of the encrypted data of each record from `pos` on, and the record's length */
-function eachEncrypted(stream: Uint8Array, pos: number, f: (from: number, to: number, length: number) => void) {
+/** calls `f` with the start and end of the encrypted data of each record from `pos` on, the record's length and its type */
+function eachEncrypted(stream: Uint8Array, pos: number, f: (from: number, to: number, length: number, type: number) => void) {
   const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
   while (pos + 4 <= stream.length) {
     const type = dv.getUint16(pos, true)
     const length = dv.getUint16(pos + 2, true)
     // a sheet's place in the stream (the first 4 bytes of BOUNDSHEET) is not encrypted
-    if (!PLAIN.has(type)) f(pos + (type === R.BOUNDSHEET ? 8 : 4), Math.min(pos + 4 + length, stream.length), length)
+    if (!PLAIN.has(type)) f(pos + (type === R.BOUNDSHEET ? 8 : 4), Math.min(pos + 4 + length, stream.length), length, type)
     pos += 4 + length
   }
 }
@@ -87,10 +89,12 @@ function eachEncrypted(stream: Uint8Array, pos: number, f: (from: number, to: nu
 /** XOR obfuscation, in place: which of the 16 bytes is used goes by the place in the stream and the record's length */
 function decryptXor(stream: Uint8Array, start: number, bytes: Uint8Array) {
   // Some files have another 16th byte than [MS-OFFCRYPTO] gives. The bytes at its place are much like those at the
-  // other 15 (many a 0, or the white of a picture): it is the one that makes them so, where the given one clearly does not.
+  // other 15 (many a 0): it is the one that makes them so, where the given one clearly does not. Pictures are left out:
+  // compressed, their bytes are all alike frequent, and of one with 4 bytes a pixel that place sees one color only.
   const others = new Uint32Array(256)
   const last = new Uint32Array(256)
-  eachEncrypted(stream, start, (from, to, length) => {
+  eachEncrypted(stream, start, (from, to, length, type) => {
+    if (PICTURES.has(type)) return
     for (let i = from; i < to; i++) {
       const place = (i + length) & 15
       if (place < 15) others[stream[i] ^ bytes[place]]++
