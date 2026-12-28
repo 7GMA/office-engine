@@ -2,6 +2,7 @@
  * Pure run-level text operations shared by the DOCX and PPTX editors.
  * A run is either text ({ t: 'text', text }) or an atomic object counting as one character.
  */
+import { isLinkLook, type RunSet } from '../../core/docx/types'
 import { sameRecord } from '../../core/same'
 
 export interface RRun {
@@ -12,6 +13,8 @@ export interface RRun {
   src?: unknown
   href?: string
   lk?: string
+  /** a document read from Markdown: see `Run.mk` of core/markdown/held */
+  mk?: string
   /** comment threads covering the run (DOCX) */
   cm?: string[]
   /** tracked change the run belongs to (DOCX) */
@@ -43,7 +46,7 @@ export function runsText(runs: RRun[]): string {
 export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
 
 const sameText = (a: RRun, b: RRun) =>
-  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp
+  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && a.mk === b.mk
 
 /**
  * Comment threads text inserted at `o` joins: those covering both the character before and the one after (typing at
@@ -190,6 +193,35 @@ export function linkSpan(runs: RRun[], o: number): [number, number] | null {
   while (i > 0 && at[i - 1].href === href) i--
   while (j < at.length - 1 && at[j + 1].href === href) j++
   return [at[i].a, at[j].b]
+}
+
+/**
+ * A run made from a link's, outside the link: without its address and its part of the file (`lk`, which the DOCX writer
+ * goes by) and, there, without the look that came with the link. `link: null` tells the writer to take that off the
+ * run of the file (see `RunSet`). Colour and underline of the author's own stay, those a link replaced do not come
+ * back: the saved file no longer has them, and copies of one document must not act differently. The look left in `s`
+ * is a guess until the paragraph is converted again.
+ */
+export function unlinked<R extends RRun>(run: R): R {
+  const out = { ...run }
+  delete out.href
+  if (!out.lk) return out
+  delete out.lk
+  const d = { ...((out.d ?? {}) as RunSet), link: null }
+  const s = { ...((out.s ?? {}) as { color?: string; u?: string }) }
+  // a link made here: its look is written over whatever the run of the file has, so both go from the file, as they
+  // would in a copy that reads the saved file (where the run's own colour and underline are the link's)
+  if (isLinkLook(d)) {
+    ;(d as RunSet).color = null
+    ;(d as RunSet).u = null
+  }
+  if (isLinkLook(s)) {
+    delete s.color
+    delete s.u
+  }
+  out.d = d as R['d']
+  out.s = s as R['s']
+  return out
 }
 
 export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>): R[] {

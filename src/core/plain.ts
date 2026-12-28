@@ -5,7 +5,8 @@
  * .csv.gz) is unpacked first.
  * Used by the engine (a source that is not an Office package) and by File → Open.
  */
-import { detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
+import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
@@ -15,7 +16,8 @@ import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME } from './syntax'
 import { nextMatch, removeEnclosed } from './scan'
-import { importParas } from './htmlimport'
+import { dataPicture, importParas } from './htmlimport'
+import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
 
@@ -340,66 +342,62 @@ function append<T>(target: T[], values: T[]) {
   for (const value of values) target.push(value)
 }
 
-/** a Markdown code fence: its indentation, its mark (three ` or ~ or more) and the first word of its info string */
-export interface Fence {
-  indent: number
-  mark: string
-  lang: string
-}
-
-/** the code fence a Markdown line opens, or null */
-export function fenceOf(line: string): Fence | null {
-  const m = /^([ \t]*)(`{3,}|~{3,})[ \t]*([^\s`]*)/.exec(line)
-  return m ? { indent: m[1].length, mark: m[2], lang: m[3] } : null
-}
-
-/** whether `line` closes the block `f` opened: its fence character, as many times or more, and nothing else */
-export function closesFence(line: string, f: Fence): boolean {
-  const t = line.trim()
-  if (t.length < f.mark.length) return false
-  for (let k = 0; k < t.length; k++) if (t[k] !== f.mark[0]) return false
-  return true
-}
-
-/** a code block: one paragraph of its exact lines (less the fence's indentation), its language kept for colors and saving */
-function codePara(f: Fence, body: string[]): ImportPara {
-  const text = body
-    .map((l) => {
-      let k = 0
-      while (k < f.indent && l[k] === ' ') k++
-      return l.slice(k)
-    })
-    .join('\n')
-  const runs: ImportRun[] = text ? [{ text }] : []
-  return { runs, code: f.lang }
-}
-
-/** Markdown: the text; code blocks as code paragraphs, those in a diagram language (```mermaid, ```plantuml, ```dot) as drawings */
-export function markdownParas(md: string, dom = true): ImportPara[] {
-  const lines = md.replace(/^﻿/, '').split(/\r\n|\r|\n/)
-  const out: ImportPara[] = []
-  let text: string[] = []
-  const flush = () => {
-    if (text.length) append(out, fromHtml(markdownToHtml(text.join('\n')), dom))
-    text = []
-  }
-  for (let i = 0; i < lines.length; i++) {
-    const fence = fenceOf(lines[i])
-    if (!fence) {
-      text.push(lines[i])
-      continue
+/** the runs of a unit of a Markdown file as the document's */
+function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean): ImportRun[] {
+  return runs.map((r): ImportRun => {
+    const set = {
+      ...(r.m & BOLD || head ? { b: true } : {}),
+      ...(r.m & ITALIC ? { i: true } : {}),
+      ...(r.m & STRIKE ? { strike: true } : {}),
+      ...(r.m & CODE ? { font: 'Courier New' } : {}),
     }
-    // the block ends at its closing fence, or with the file
-    let j = i + 1
-    while (j < lines.length && !closesFence(lines[j], fence)) j++
-    const lang = FENCE_LANG[fence.lang.toLowerCase()]
-    flush()
-    if (lang) append(out, diagramParas(lang, lines.slice(i + 1, j).join('\n')))
-    else out.push(codePara(fence, lines.slice(i + 1, j)))
-    i = j
-  }
-  flush()
-  return out
+    const link = { ...(r.href ? { href: r.href } : {}), ...(r.mk ? { mk: r.mk } : {}) }
+    if (r.href) Object.assign(set, { u: 'single', color: '#0563c1' })
+    if (r.math) return { text: '', math: r.math, ...link }
+    if (r.pic !== undefined) {
+      const found = pictures?.find((p) => p.pic === r.pic)
+      // (two of one address may have two alt texts: the run has its own)
+      const picture = found && dataPicture(found.src, 0, 0, r.alt)
+      if (picture) return { text: '', picture, ...link }
+      // (not in the document: its words, which the editor shows as a box)
+      if (found) {
+        const [at, alt] = [cleanAddress(found.src), cleanAlt(r.alt ?? '')]
+        const away = { at, ...(alt ? { alt } : {}), ...(r.href ? { linked: true } : {}) }
+        const to = r.href ?? webAddress(at)
+        return { text: awayWords({ alt, away: at }), away, set: { ...set, ...(to ? { u: 'single', color: '#0563c1' } : {}) }, ...link, ...(to ? { href: to } : {}) }
+      }
+    }
+    return { text: r.t, set, ...link }
+  })
+}
+
+/** the paragraphs of the document a Markdown file opens as, one for each unit of it */
+function markdownDocument({ units }: SourceUnits): ImportPara[] {
+  const begun = new Set<object>()
+  return units.map((u): ImportPara => {
+    if (u.k === 'table') {
+      const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y), ...(u.align[x] ? { align: u.align[x] as 'left' } : {}) }] })))
+      return { runs: [], table: { borders: true, rows } }
+    }
+    const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth && !(u.k === 'text' && u.list) ? { indent: u.depth } : {}) }
+    if (u.k === 'rule') return { runs: [], rule: true, ...place }
+    if (u.k === 'code') return { runs: u.text ? [{ text: u.text }] : [], code: u.lang, ...place }
+    if (u.image) return { runs: [], align: 'center', image: { ...u.image, alt: u.runs[0].alt }, ...place }
+    const first = u.listId && !begun.has(u.listId)
+    if (u.listId) begun.add(u.listId)
+    return {
+      runs: importRuns(u.runs, u.pictures, false),
+      ...(u.h ? { heading: u.h } : {}),
+      ...(u.list ? { list: u.list === 2 ? ('number' as const) : ('bullet' as const), level: u.depth - 1, listId: u.listId } : {}),
+      ...(first && u.list === 2 && u.start !== 1 ? { start: u.start } : {}),
+      ...place,
+    }
+  })
+}
+
+/** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
+export function markdownParas(md: string): ImportPara[] {
+  return markdownDocument(unitsOfSource(md))
 }
 
 /** diagram blocks of web pages: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */

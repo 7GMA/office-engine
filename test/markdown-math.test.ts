@@ -3,11 +3,12 @@
  * delimiters with them), saved back as written, in the Word file, the text / web page exports and the clipboard.
  */
 import { describe, expect, test } from 'bun:test'
-import { markdownToHtml } from '../src/core/convert'
 import { paraSpec } from '../src/core/docx/spec'
 import type { Block, EditResult, Inline, Paragraph } from '../src/core/docx/types'
 import { htmlToParas } from '../src/core/html'
 import { displayEnd, findMath, mathSource } from '../src/core/math/scan'
+import { saveMarkdown } from '../src/core/markdown/save'
+import { markdownParas } from '../src/core/plain'
 import { mergeSource } from '../src/core/plainmerge'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
@@ -72,29 +73,43 @@ describe('which dollars are math', () => {
   })
 })
 
-describe('Markdown → HTML of the document', () => {
-  const ann = (tex: string, display = false) => `<math${display ? ' display="block"' : ''}><annotation encoding="application/x-tex">${tex}</annotation></math>`
+describe('Markdown → the paragraphs of the document', () => {
+  /** each paragraph: what it is, and its text with each formula as ⟨its TeX⟩ */
+  const read = (md: string) =>
+    markdownParas(md).map((p) => {
+      const of = (runs: typeof p.runs) => runs.map((r) => (r.math ? `⟨${r.math.delim}${r.math.tex}⟩` : r.set?.font ? `\`${r.text}\`` : r.text)).join('')
+      if (p.table) return p.table.rows.map((row) => row.map((c) => of(c.paras[0].runs)).join('|')).join('/')
+      const kind = p.heading ? `h${p.heading}` : (p.list ?? (p.code !== undefined ? 'code' : p.quote ? 'quote' : 'p'))
+      return `${kind}: ${of(p.runs)}`
+    })
 
   test('paragraphs, headings, list items, table cells, quotes', () => {
-    expect(markdownToHtml('A $x^2$ b.')).toBe(`<p>A ${ann('x^2')} b.</p>`)
-    expect(markdownToHtml('# Title $a<b$')).toBe(`<h1>Title ${ann('a&lt;b')}</h1>`)
-    expect(markdownToHtml('- item $x$')).toBe(`<ul>\n<li>item ${ann('x')}</li>\n</ul>`)
-    expect(markdownToHtml('| a | b |\n| --- | --- |\n| $x$ | 2 |')).toContain(`<td>${ann('x')}</td>`)
-    expect(markdownToHtml('> quote $q$')).toBe(`<blockquote><i>quote ${ann('q')}</i></blockquote>`)
+    expect(read('A $x^2$ b.')).toEqual(['p: A ⟨$x^2⟩ b.'])
+    expect(read('# Title $a<b$')).toEqual(['h1: Title ⟨$a<b⟩'])
+    expect(read('- item $x$')).toEqual(['bullet: item ⟨$x⟩'])
+    expect(read('| a | b |\n| --- | --- |\n| $x$ | 2 |')).toEqual(['a|b/⟨$x⟩|2'])
+    expect(read('> quote $q$')).toEqual(['quote: quote ⟨$q⟩'])
     // the rest of the Markdown around it still is Markdown
-    expect(markdownToHtml('**bold** $a*b*c$ *it*')).toBe(`<p><b>bold</b> ${ann('a*b*c')} <i>it</i></p>`)
+    expect(markdownParas('**bold** $a*b*c$ *it*')[0].runs.map((r) => [r.math?.tex ?? r.text, !!r.set?.b, !!r.set?.i])).toEqual([
+      ['bold', true, false],
+      [' ', false, false],
+      ['a*b*c', false, false],
+      [' ', false, false],
+      ['it', false, true],
+    ])
   })
 
   test('a $$ block keeps its lines, whatever they start with', () => {
-    expect(markdownToHtml('$$\n  a\n- b\n# c\n$$')).toBe(`<p>${ann('\n  a\n- b\n# c\n', true)}</p>`)
-    expect(markdownToHtml('Text before\n$$\nx\n$$\nafter')).toBe(`<p>Text before ${ann('\nx\n', true)} after</p>`)
+    expect(read('$$\n  a\n- b\n# c\n$$')).toEqual(['p: ⟨$$\na\n- b\n# c\n⟩'])
+    expect(read('Text before\n$$\nx\n$$\nafter')).toEqual(['p: Text before ⟨$$\nx\n⟩ after'])
   })
 
   test('code blocks and indented code have no math; escaped dollars are dollars', () => {
-    expect(markdownToHtml('```\n$x$\n```')).toBe('<pre><code>$x$</code></pre>')
-    expect(markdownToHtml('    $x$ indented')).toBe('<p>$x$ indented</p>')
-    expect(markdownToHtml('`$x$` and \\$5')).toBe('<p><code>$x$</code> and $5</p>')
-    expect(markdownToHtml('It costs $5 and $10.')).toBe('<p>It costs $5 and $10.</p>')
+    expect(read('```\n$x$\n```')).toEqual(['code: $x$'])
+    // (four spaces before a line are a code block: CommonMark)
+    expect(read('    $x$ indented')).toEqual(['code: $x$ indented'])
+    expect(read('`$x$` and \\$5')).toEqual(['p: `$x$` and $5'])
+    expect(read('It costs $5 and $10.')).toEqual(['p: It costs $5 and $10.'])
   })
 
   test('MathML with a TeX annotation is a formula (the clipboard, KaTeX, Wikipedia), other MathML is its text', () => {
@@ -123,7 +138,7 @@ async function open(text: string | Blob, name = 'notes.md') {
 
 const paras = (bs: Block[]) => bs.filter((b): b is Paragraph => b.t === 'p')
 const maths = (bs: Block[]) => paras(bs).flatMap((p) => p.runs.flatMap((r) => (r.t === 'ref' && r.math ? [r.math] : [])))
-const saveMd = (src: string, blocks: Block[]) => mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs)) ?? docxToMarkdown(blocks)
+const saveMd = (src: string, blocks: Block[]) => saveMarkdown(src, blocks).text
 
 async function partText(blob: Blob, path: string) {
   return (await ZipArchive.open(new BlobSource(blob))).text(path)
@@ -155,7 +170,8 @@ describe('a Markdown file with math opened as a document', () => {
     expect(maths(blocks)).toEqual([
       { tex: 'e^{i\\pi} + 1 = 0', delim: '$' },
       { tex: '\n\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n', delim: '$$' },
-      { tex: '\n  \\begin{aligned}\n    a &= b \\\\\n    c &= d\n  \\end{aligned}\n', delim: '$$' },
+      // (the lines of a paragraph start without their white space, to CommonMark as to TeX)
+      { tex: '\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n', delim: '$$' },
       { tex: '\\frac{a}{', delim: '$' },
       { tex: '\\foo x', delim: '$' },
     ])
@@ -180,7 +196,7 @@ describe('a Markdown file with math opened as a document', () => {
     const whole = docxToMarkdown(blocks)
     expect(whole).toContain('$e^{i\\pi} + 1 = 0$!')
     expect(whole).toContain('$$\n\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$')
-    expect(whole).toContain('$$\n  \\begin{aligned}\n    a &= b \\\\\n    c &= d\n  \\end{aligned}\n$$')
+    expect(whole).toContain('$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$')
     expect(whole).toContain('Broken: $\\frac{a}{$ and $\\foo x$.')
   })
 
@@ -221,7 +237,7 @@ describe('a Markdown file with math opened as a document', () => {
     // opened again as a Word file: the same formulas, saved as Markdown as written
     const again = await open(docx, 'notes.docx')
     expect(maths(again.blocks)).toEqual(maths((await open(MD)).blocks))
-    expect(docxToMarkdown(again.blocks)).toContain('$$\n  \\begin{aligned}\n    a &= b \\\\\n    c &= d\n  \\end{aligned}\n$$')
+    expect(docxToMarkdown(again.blocks)).toContain('$$\n\\begin{aligned}\na &= b \\\\\nc &= d\n\\end{aligned}\n$$')
   })
 
   test('Windows line breaks: the formula keeps them when its neighbour is edited', async () => {
@@ -274,7 +290,7 @@ describe('a Markdown file with math opened as a document', () => {
     const page = '<p>Area: <math><semantics><mi>A</mi><annotation encoding="application/x-tex">\\pi r^2</annotation></semantics></math>.</p>\n'
     const { blocks } = await open(page, 'page.html')
     expect(maths(blocks)).toEqual([{ tex: '\\pi r^2', delim: '$' }])
-    expect(mergeSource(page, 'html', blocks, (bs) => docxBodyHtml(bs))).toBe(page)
+    expect(mergeSource(page, blocks, (bs) => docxBodyHtml(bs))).toBe(page)
   })
 })
 

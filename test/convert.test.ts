@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { blankPptx, detectSeparator, markdownToHtml, parasToDocx, parseCsv, rowsToXlsx, textToParas } from '../src/core/convert'
+import { blankPptx, detectSeparator, parasToDocx, parseCsv, rowsToXlsx, textToParas } from '../src/core/convert'
 import type { Block, Paragraph } from '../src/core/docx/types'
+import { markdownParas } from '../src/core/plain'
 import { Engine } from '../src/core/worker/engine'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -13,6 +14,8 @@ async function openDocx(src: Blob) {
   const blocks: Block[] = events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data)
   return { engine, info, paras: blocks.filter((b): b is Paragraph => b.t === 'p') }
 }
+/** the address of each link of a Markdown text's document, with its text */
+const links = (md: string) => markdownParas(md).flatMap((p) => p.runs.flatMap((r) => (r.href ? [[r.text, r.href]] : [])))
 const textOf = (p: Paragraph) => p.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')
 
 describe('csv', () => {
@@ -25,11 +28,11 @@ describe('csv', () => {
   })
 
   test('a link whose address has parentheses in pairs', () => {
-    expect(markdownToHtml('see [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) here')).toContain('<a href="https://en.wikipedia.org/wiki/Foo_(bar)">Foo</a> here')
-    expect(markdownToHtml('[a](https://x.y/p "t") and [b](https://x.y/(q))')).toContain('<a href="https://x.y/p">a</a> and <a href="https://x.y/(q)">b</a>')
+    expect(links('see [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) here')).toEqual([['Foo', 'https://en.wikipedia.org/wiki/Foo_(bar)']])
+    expect(links('[a](https://x.y/p "t") and [b](https://x.y/(q))')).toEqual([['a', 'https://x.y/p'], ['b', 'https://x.y/(q)']])
     // (a text of unclosed ones is read once)
     const t = performance.now()
-    markdownToHtml('[a](x('.repeat(50_000))
+    markdownParas('[a](x('.repeat(50_000))
     expect(performance.now() - t).toBeLessThan(3000)
   })
 
@@ -116,22 +119,29 @@ describe('docx from text', () => {
 
 describe('markdown', () => {
   test('block structure', () => {
-    const html = markdownToHtml('# Title\n\nSome **bold** and *it* `code` [a](https://x.y)\nnext line\n\n- a\n- b\n\n1. one\n2. two\n\n> quote\n\n```\nx < y\n```\n\n| h1 | h2 |\n|---|---|\n| 1 | 2 |')
-    expect(html).toContain('<h1>Title</h1>')
-    expect(html).toContain('<p>Some <b>bold</b> and <i>it</i> <code>code</code> <a href="https://x.y">a</a> next line</p>')
-    expect(html).toContain('<ul>\n<li>a</li>\n<li>b</li>\n</ul>')
-    expect(html).toContain('<ol>\n<li>one</li>\n<li>two</li>\n</ol>')
-    expect(html).toContain('<blockquote><i>quote</i></blockquote>')
-    expect(html).toContain('<pre><code>x &lt; y</code></pre>')
-    expect(html).toContain('<td>1</td><td>2</td>')
+    const paras = markdownParas('# Title\n\nSome **bold** and *it* `code` [a](https://x.y)\nnext line\n\n- a\n- b\n\n1. one\n2. two\n\n> quote\n\n```\nx < y\n```\n\n| h1 | h2 |\n|---|---|\n| 1 | 2 |')
+    const text = (p: (typeof paras)[number]) => p.runs.map((r) => r.text).join('')
+    expect(paras.map((p) => [p.heading ?? p.list ?? (p.code !== undefined ? 'code' : p.table ? 'table' : p.quote ? 'quote' : 'p'), text(p)])).toEqual([
+      [1, 'Title'],
+      ['p', 'Some bold and it code a next line'],
+      ['bullet', 'a'],
+      ['bullet', 'b'],
+      ['number', 'one'],
+      ['number', 'two'],
+      ['quote', 'quote'],
+      ['code', 'x < y'],
+      ['table', ''],
+    ])
+    expect(paras[1].runs.filter((r) => r.set?.b || r.set?.i || r.set?.font || r.href).map((r) => r.text)).toEqual(['bold', 'it', 'code', 'a'])
+    expect(paras.at(-1)!.table!.rows[1].map((c) => text(c.paras[0]))).toEqual(['1', '2'])
   })
 
   test('no script links, escaped html', () => {
-    const html = markdownToHtml('[x](javascript:alert(1)) <b>raw</b>')
-    expect(html).not.toContain('javascript:')
-    expect(html).toContain('&lt;b&gt;raw&lt;/b&gt;')
+    const [p] = markdownParas('[x](javascript:alert(1)) <b>raw</b>')
+    expect(p.runs.some((r) => r.href)).toBe(false)
+    expect(p.runs.map((r) => r.text).join('')).toBe('x <b>raw</b>')
     // a scheme hidden by escaped punctuation
-    expect(markdownToHtml(String.raw`[x](javascript\:alert(1)) [y](JaVaScRiPt\:alert(1))`)).not.toMatch(/href=/i)
+    expect(links(String.raw`[x](javascript\:alert(1)) [y](JaVaScRiPt\:alert(1))`)).toEqual([])
   })
 })
 

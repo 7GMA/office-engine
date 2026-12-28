@@ -3,7 +3,7 @@ import type { Block, DocxMeta, Paragraph, RunStyle } from '../src/core/docx/type
 import { htmlToParas } from '../src/core/html'
 import { Engine } from '../src/core/worker/engine'
 import { markdownParas } from '../src/core/plain'
-import { mergeSource } from '../src/core/plainmerge'
+import { saveMarkdown } from '../src/core/markdown/save'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../src/react/file/text'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
 
@@ -198,20 +198,16 @@ describe('what a download of a document holds', () => {
 })
 
 describe('the Markdown a saved file is written with', () => {
-  test('a save keeps the numbers of a list edited in its text, numbers a rewritten chunk `1.`, and a download numbers it all', async () => {
-    for (const src of ['1. a\n1. b\n1. c\n', '1. a\n2. b\n3. c\n']) {
+  test('a save keeps the numbers of a list edited in its text, and a download numbers it all', async () => {
+    // (with a table right under it too: only the edited line is written again)
+    for (const src of ['1. a\n1. b\n1. c\n', '1. a\n2. b\n3. c\n', '1. a\n2. b\n3. c\n| x |\n| --- |\n']) {
       const { blocks } = await blocksOf(src, 'a.md')
       const b = blocks[1] as Paragraph
       ;(b.runs[0] as { text: string }).text += 'X'
       // only the edited line is written again, with the marker it had
-      expect(mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))).toBe(src.replace('b', 'bX'))
-      expect(docxToMarkdown(blocks)).toBe('1. a\n2. bX\n3. c\n')
+      expect(saveMarkdown(src, blocks).text).toBe(src.replace('b', 'bX'))
+      if (!src.includes('|')) expect(docxToMarkdown(blocks)).toBe('1. a\n2. bX\n3. c\n')
     }
-    // a chunk that is more than a list (a table stands in it) is written as a save writes a list: every item `1.`
-    const src = '1. a\n2. b\n3. c\n| x |\n| --- |\n'
-    const { blocks } = await blocksOf(src, 'a.md')
-    ;((blocks[1] as Paragraph).runs[0] as { text: string }).text += 'X'
-    expect(mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs, undefined, { saved: true }))).toStartWith('1. a\n1. bX\n1. c\n')
   })
 
   test('keeps the lines after a break in their item, and a backtick inside its code', () => {
@@ -268,7 +264,7 @@ describe('the Markdown of a document reads back as the document (#403)', () => {
   const p = (...runs: ReturnType<typeof run>[]): Paragraph => ({ t: 'p', ps: {}, runs })
   /** each paragraph read: its heading and list, then its text with the look of each stretch */
   const read = (md: string) =>
-    markdownParas(md, false).map((q) => {
+    markdownParas(md).map((q) => {
       // (runs alike are one, however many the reader made)
       const out: [string, string][] = []
       for (const r of q.runs) {
@@ -308,25 +304,30 @@ describe('the Markdown of a document reads back as the document (#403)', () => {
     expect(read(docxToMarkdown([item]))).toEqual(['bullet:[--]'])
     const t = { t: 'tbl', rows: [{ cells: [{ blocks: [p(run('a|b', { font: 'Courier New' }))], colSpan: 1, rowSpan: 1 }] }] } as unknown as Block
     expect(docxToMarkdown([t])).toContain('| `a\\|b` |')
-    expect(read(docxToMarkdown([t]))).toEqual([':bc[a|b]'])
+    // (a table of one row, its header, as GFM reads it)
+    const [cell] = markdownParas(docxToMarkdown([t]))[0].table!.rows[0]
+    expect(cell.paras[0].runs.map((r) => [r.text, !!r.set?.font])).toEqual([['a|b', true]])
   })
 
-  test('a run struck inside a word, next to punctuation, takes no tag: the reader takes none for formatting in a heading', () => {
-    const h: Paragraph = { ...p(run('a'), run('(b)', { strike: true }), run('c')), ps: { outline: 0 } }
-    const md = docxToMarkdown([h])
-    expect(md).toBe('# a~~(b)~~c\n')
-    expect(markdownParas(md, false).map((q) => `${q.heading}:${q.runs.map((r) => (r.set?.strike ? `~${r.text}~` : r.text)).join('')}`)).toEqual(['1:a~(b)~c'])
-    // (in a paragraph the same run has the tag, which is read there)
-    expect(docxToMarkdown([p(run('a'), run('(b)', { strike: true }), run('c'))])).toBe('a<del>(b)</del>c\n')
-    // and a tag typed in a heading of a file is text
-    expect(markdownParas('# a <del>d</del> <strong>s</strong> b\n', false).map((q) => q.runs.map((r) => r.text).join(''))).toEqual(['a <del>d</del> <strong>s</strong> b'])
+  test('a run struck inside a word, next to punctuation, takes a tag: `~~` is not strikethrough there', () => {
+    const struck = (md: string) => markdownParas(md).map((q) => `${q.heading ?? ''}:${q.runs.map((r) => (r.set?.strike ? `~${r.text}~` : r.text)).join('')}`)
+    const runs = [run('a'), run('(b)', { strike: true }), run('c')]
+    for (const outline of [0, undefined]) {
+      const md = docxToMarkdown([{ ...p(...runs), ps: outline === undefined ? {} : { outline } }])
+      expect(md).toBe(`${outline === 0 ? '# ' : ''}a<del>(b)</del>c\n`)
+      expect(struck(md)).toEqual([`${outline === 0 ? 1 : ''}:a~(b)~c`])
+    }
+    // tags of a file are formatting, in a heading as anywhere (CommonMark's raw HTML); one without its end is text
+    expect(struck('# a <del>d</del> <strong>s</strong> b <del>\n')).toEqual(['1:a ~d~ s b <del>'])
+    expect(struck('\\<del>d\\</del> <del a="1">e</del>\n')).toEqual([':<del>d</del> <del a="1">e</del>'])
   })
 })
 
 describe('a code span over a line that ends in a hard break', () => {
-  test('is one code span, the line end a space', () => {
-    const read = (md: string) => markdownParas(md, false).map((q) => q.runs.map((r) => [r.text, r.set?.font ? 'code' : '']))
-    expect(read('code `a  \nb` end')).toEqual(read('code `a\nb` end'))
+  test('is one code span, the line end a space after the spaces before it', () => {
+    const read = (md: string) => markdownParas(md).map((q) => q.runs.map((r) => [r.text, r.set?.font ? 'code' : '']))
+    // (CommonMark keeps the two spaces a hard break is written with: in code they are spaces of code)
+    expect(read('code `a  \nb` end').flat()).toContainEqual(['a   b', 'code'])
     expect(read('code `a\\\nb` end').flat()).toContainEqual(['a\\ b', 'code'])
     expect(read('- `a  \n  b` end').flat().map((r) => r[0]).join('')).not.toContain('\n')
   })

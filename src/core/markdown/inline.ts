@@ -6,9 +6,9 @@
  *
  * Every part of it reads the text a bounded number of times, whatever it holds.
  */
-import { findMath } from '../../../src/core/math/scan'
+import { findMath } from '../math/scan'
 import { namedReference } from './entities'
-import type { Inline } from './tree'
+import type { Construct, Inline } from './tree'
 
 export interface Reference {
   href: string
@@ -392,7 +392,7 @@ function tree(items: Item[]): Inline[] {
   const push = (n: Inline) => {
     const list = stack[stack.length - 1]
     const last = list[list.length - 1]
-    if (n.t === 'text' && last?.t === 'text') last.text += n.text
+    if (n.t === 'text' && last?.t === 'text' && !n.tag && !last.tag && !n.made && !last.made) last.text += n.text
     else if (n.t !== 'text' || n.text) list.push(n)
   }
   for (const item of items) {
@@ -414,13 +414,22 @@ function tree(items: Item[]): Inline[] {
 /** a text with nothing in it to read */
 const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 
-/** the inline nodes of a block's text */
-export function parseInline(s: string, refs: References, math: boolean): Inline[] {
+/** the raw HTML the viewer reads as formatting, where each has its other end */
+const TAG = /^<\/?(strong|em|del)>$/
+
+/** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
+export function parseInline(s: string, refs: References, math: boolean, tags = false, made?: Construct[]): Inline[] {
+  const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
+    if (!made) return undefined
+    const c: Construct = { kind, lit: s.slice(from, to), shown, target }
+    made.push(c)
+    return c
+  }
   if (!MARKS.test(s)) return s ? [{ t: 'text', text: s }] : []
   const n = s.length
   const items: Item[] = []
-  const text = (t: string) => {
-    items.push({ t: 'text', text: t })
+  const text = (t: string, c?: Construct) => {
+    items.push({ t: 'text', text: t, ...(c ? { made: c } : {}) })
   }
 
   const found = find(s, math)
@@ -541,7 +550,8 @@ export function parseInline(s: string, refs: References, math: boolean): Inline[
     const children = tree(items.splice(open.item + 1))
     items.pop()
     const { href, title, def } = target
-    items.push(open.image ? { t: 'image', src: href, title, def, children } : { t: 'link', href, title, def, children })
+    const c = note(open.image ? 'picture' : def ? 'reference' : 'link', open.from - (open.image ? 2 : 1), target.end, s.slice(open.from, i) || href, href)
+    items.push(open.image ? { t: 'image', src: href, title, def, children, ...(c ? { made: c } : {}) } : { t: 'link', href, title, def, children, ...(c ? { made: c } : {}) })
     if (!open.image) inactive = brackets.length
     return target.end
   }
@@ -559,6 +569,7 @@ export function parseInline(s: string, refs: References, math: boolean): Inline[
       if (late) continue
       if (x.kind === 'math') {
         items.push({ t: 'math', tex: x.tex, display: x.display })
+        note('math', x.start, x.end, x.tex, x.tex)
         i = x.end
         continue
       }
@@ -568,7 +579,9 @@ export function parseInline(s: string, refs: References, math: boolean): Inline[
       const shown = unescapeText(s.slice(i, end))
       const low = shown.slice(0, 7).toLowerCase()
       const href = x.kind === 'mail' ? (low === 'mailto:' ? shown : 'mailto:' + shown) : low.startsWith('www.') ? 'http://' + shown : shown
-      items.push({ t: 'link', href, children: [{ t: 'text', text: shown }] })
+      const c = note('link', i, end, shown, href)
+      if (c) c.bare = true
+      items.push({ t: 'link', href, children: [{ t: 'text', text: shown }], ...(c ? { made: c } : {}) })
       i = end
     }
     if (i >= n) break
@@ -620,18 +633,24 @@ export function parseInline(s: string, refs: References, math: boolean): Inline[
       i = j
     } else if (c === '&') {
       const r = reference(s, i)
-      text(r ? r.text : '&')
+      const c = r ? note('charref', i, r.end, r.text) : undefined
+      text(r ? r.text : '&', c)
       i = r ? r.end : i + 1
     } else if (c === '<') {
       URI.lastIndex = EMAIL.lastIndex = i
       const uri = URI.exec(s)
       const m = uri ?? EMAIL.exec(s)
       if (m) {
-        items.push({ t: 'link', href: uri ? m[1] : 'mailto:' + m[1], children: [{ t: 'text', text: m[1] }], angle: true })
+        const c = note('link', i, i + m[0].length, m[1], uri ? m[1] : 'mailto:' + m[1])
+        items.push({ t: 'link', href: uri ? m[1] : 'mailto:' + m[1], children: [{ t: 'text', text: m[1] }], angle: true, ...(c ? { made: c } : {}) })
         i += m[0].length
       } else {
         const end = html(i)
-        text(end < 0 ? '<' : s.slice(i, end))
+        // (one with no end here may still begin a block of HTML to another reader, at the start of a line)
+        const c = end > 0 ? note(TAG.test(s.slice(i, end)) ? 'tag' : 'html', i, end) : undefined
+        if (end < 0 && /[a-zA-Z!?/]/.test(s[i + 1] ?? '')) note('html', i, Math.min(n, i + 12))
+        if (tags && end > 0 && TAG.test(s.slice(i, end))) items.push({ t: 'text', text: s.slice(i, end), tag: true })
+        else text(end < 0 ? '<' : s.slice(i, end), TAG.test(s.slice(i, end)) ? undefined : c)
         i = end < 0 ? i + 1 : end
       }
     } else if (c === '!') {
@@ -644,6 +663,20 @@ export function parseInline(s: string, refs: References, math: boolean): Inline[
         i++
       }
     } else if (c === '[') {
+      if (made && s[i + 1] === '^') {
+        const mark = /\[\^[^\]\s]{1,200}\]/y
+        mark.lastIndex = i
+        if (mark.test(s)) {
+          const end = mark.lastIndex
+          const c = note('footnote', i, end)!
+          // (nothing makes a link of it: it is one piece of the text)
+          if (s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+            text(s.slice(i, end), c)
+            i = end
+            continue
+          }
+        }
+      }
       openBracket(false, i + 1)
       text('[')
       i++

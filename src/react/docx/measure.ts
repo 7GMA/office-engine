@@ -40,7 +40,7 @@ let shared: Range | null = null
 const theRange = () => (shared ??= document.createRange())
 
 /** inline boxes measured as a whole (pictures, text boxes, list markers), not by the text inside them */
-const ATOMIC = 'img, .de-tbox, .de-ph, .de-img-missing, .de-marker'
+const ATOMIC = 'img, .de-tbox, .de-ph, .de-img-missing, .de-away, .de-marker'
 
 /**
  * The lines of a rendered paragraph (`el`: its box): the top of the first, the boundary between each two, the bottom

@@ -124,6 +124,8 @@ export interface SessionOptions {
   logWindow?: number
   /** sequence number the opened file already contains: a snapshot (default 0, the original upload) */
   base?: number
+  /** the lowest revision of stored operations that apply to the document opened (see `MARKDOWN_REV`; 0: any) */
+  needs?: number
   /**
    * What the session that had this document before handed over (see `handoff`): the batches it applied and its
    * changes not yet sequenced. The session goes on from there: started from `base`, it had the room's whole history
@@ -214,8 +216,8 @@ export class CollabSession<Op = unknown> {
         this.link++
         transport.send(
           this.joined
-            ? { t: 'hello', room: opts.room, user: opts.user, have: this.rev, last: this.last(), site: this.site, key: this.key, rev: OPS_REV }
-            : { t: 'hello', room: opts.room, user: opts.user, base: opts.base || undefined, init: true, rev: OPS_REV },
+            ? { t: 'hello', room: opts.room, user: opts.user, have: this.rev, last: this.last(), site: this.site, key: this.key, rev: OPS_REV, ...this.needs() }
+            : { t: 'hello', room: opts.room, user: opts.user, base: opts.base || undefined, init: true, rev: OPS_REV, ...this.needs() },
         )
       } else if (s === 'closed') {
         this.online = false
@@ -225,6 +227,10 @@ export class CollabSession<Op = unknown> {
       }
     }
     if (!resume) transport.connect()
+  }
+
+  private needs(): { needs?: number } {
+    return this.opts.needs ? { needs: this.opts.needs } : {}
   }
 
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */

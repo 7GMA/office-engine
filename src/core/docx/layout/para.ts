@@ -12,6 +12,7 @@ import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { openHref } from '../../url'
+import { awayLabel } from '../away'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
 import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
@@ -73,13 +74,51 @@ export interface TextSeg {
   lvl?: number
 }
 
+const AWAY_INK = '#6a737d'
+
+/**
+ * The box of a picture that is not in the document, as the view draws it: its label on one line, cut with an ellipsis
+ * where the line has no room for it. `size`: of the label, px.
+ */
+function awayBox(size: number, label: TextSeg[], dots: TextSeg[]): ObjSeg {
+  const pad = size * 0.4
+  const h = size * 1.35
+  const width = (segs: TextSeg[]) => segs.reduce((n, s) => n + s.adv.reduce((a, b) => a + b, 0), 0)
+  return {
+    k: 'obj',
+    w: width(label) + 2 * pad,
+    // (its label stands on the line's baseline: the box reaches below it, where the text beside it has its descenders)
+    asc: h * 0.75,
+    draw: (x0, baseline, out, room = Infinity) => {
+      const full = width(label) + 2 * pad
+      const w = Math.min(full, room)
+      const box = rectPath(x0, baseline - h * 0.75, w, h)
+      out.push({ t: 'path', d: box, fill: { t: 'color', color: { r: 246, g: 247, b: 249, a: 1 } }, stroke: { paint: { t: 'color', color: { r: 184, g: 190, b: 198, a: 1 } }, width: 1 } })
+      const none = { tabs: new Map() } as Line
+      let x = x0 + pad
+      const cut = w < full
+      let left = cut ? w - 2 * pad - width(dots) : Infinity
+      label.forEach((s, si) => {
+        let b = 0
+        while (b < s.text.length && left >= s.adv[b]) left -= s.adv[b++]
+        // (a cluster is drawn whole or not at all)
+        while (b > 0 && b < s.text.length && !s.starts[b]) b--
+        if (b < s.text.length) left = 0
+        if (b) x = emit(out, s, 0, b, x, baseline, () => 0, none, si)
+      })
+      if (cut) for (const s of dots) x = emit(out, s, 0, s.text.length, x, baseline, () => 0, none, 0)
+    },
+  }
+}
+
 /** a picture, a chart, a text box in the line: drawn by itself */
 export interface ObjSeg {
   k: 'obj'
   w: number
   /** above the baseline (its height: it stands on the baseline) */
   asc: number
-  draw(x: number, baseline: number, out: DrawItem[]): void
+  /** `room`: the width of the line it stands on */
+  draw(x: number, baseline: number, out: DrawItem[], room?: number): void
   href?: string
   /** its embedding level where the paragraph's directions were resolved (as a text's `lvl`): it stands with the text around it */
   lvl?: number
@@ -706,6 +745,14 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
       case 'img':
       case 'box':
       case 'shape': {
+        if (x.t === 'img' && x.away !== undefined) {
+          // (as the view's box: by the document's size, not that of the text beside it, a heading's too)
+          const sz = env.size * 0.85
+          const measure = (t: string) => measureText(env, t, { sz, color: AWAY_INK }, { tc: x.tc })
+          const href = linkOf(x.href)
+          segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
+          break
+        }
         const obj = await env.object(x, f)
         if (!obj) break
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
@@ -1104,9 +1151,10 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   }
   for (const [s, a, b, si] of parts) {
     if (s.k === 'obj') {
-      s.draw(x, baseline, out)
-      if (s.href) out.push({ t: 'link', x, y: baseline - s.asc, w: s.w, h: s.asc, url: s.href })
-      x += s.w
+      s.draw(x, baseline, out, ln.w)
+      const w = Math.min(s.w, ln.w)
+      if (s.href) out.push({ t: 'link', x, y: baseline - s.asc, w, h: s.asc, url: s.href })
+      x += w
       continue
     }
     x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si)

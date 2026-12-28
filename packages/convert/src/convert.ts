@@ -309,7 +309,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       } else if (to === 'txt') out = docxToText(blocks)
       else {
         const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>)
-        out = to === 'md' ? docxToMarkdown(blocks, images, { file: info.imported === 'markdown' }) : docxToHtml(blocks, { title: baseName(name), images, lang: info.imported || info.from ? undefined : lang })
+        out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: baseName(name), images, lang: info.imported || info.from ? undefined : lang })
       }
     } else if (info.kind === 'xlsx') {
       if (to === 'xlsx') out = (await call('save')) as Blob

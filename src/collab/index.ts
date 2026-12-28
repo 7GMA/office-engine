@@ -12,7 +12,7 @@ import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { DocxCollab, type DocxPresence } from './docx'
 import { setPeers, type PeerView } from './hosts'
-import type { PeerInfo, UserInfo } from './protocol'
+import { needsRev, type PeerInfo, type UserInfo } from './protocol'
 import { CollabSession, type Adapter, type CollabStatus, type SessionEvents, type SessionState } from './session'
 import { WebSocketTransport, type Transport } from './transport'
 import { XlsxCollab } from './xlsx'
@@ -76,7 +76,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
   const resume = handed.get(client)
   handed.delete(client)
-  const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, resume, digestDelay: opts.digestDelay })
+  const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay })
   adapter.submit = (op) => session.submit(op)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
@@ -128,5 +128,5 @@ export { RoomStore, MemoryBlobStore, type BlobStore, type RoomHead, type RoomSto
 export { CollabSession, type Adapter, type CollabStatus } from './session'
 export { MemoryTransport, WebSocketTransport, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { OPS_REV } from './protocol'
+export { MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

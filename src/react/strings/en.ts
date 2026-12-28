@@ -253,6 +253,9 @@ export const en = {
   },
 
   docx: {
+    markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
+    markdownLoss: { link: 'how a link was written', picture: 'a picture', html: 'HTML', footnote: 'a footnote', math: 'a formula', charref: 'a character reference', container: 'a quote or list around it', format: 'formatting', indent: 'an indent', break: 'a line break', cells: 'merged cells', content: 'part of the content' },
+    markdownLossAt: (what: string, at: string) => (at ? `${what} in “${at}”` : what),
     status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages} · ${words.toLocaleString(locale)} ${words === 1 ? 'word' : 'words'}`,
     statusLoading: (page: number, pages: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages}+ · loading…`,
     pages: 'Pages',

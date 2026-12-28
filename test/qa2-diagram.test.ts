@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { markdownToHtml } from '../src/core/convert'
 import { DiagramError, renderDiagrams } from '../src/core/diagram'
 import { parseDot } from '../src/core/diagram/dot'
 import type { Graph } from '../src/core/diagram/graph'
 import { parseMermaid } from '../src/core/diagram/mermaid'
 import type { Model } from '../src/core/diagram/model'
 import { parsePlantUml } from '../src/core/diagram/plantuml'
+import { markdownParas } from '../src/core/plain'
 
 const graphOf = (m: Model): Graph => {
   if (m.t !== 'graph') throw new Error(`expected a graph, got ${m.t}`)
@@ -214,8 +214,8 @@ describe('N3-008 syntax errors are reported', () => {
 describe('P3-019 Markdown emphasis is linear', () => {
   const time = (md: string) => {
     const t = performance.now()
-    const html = markdownToHtml(md)
-    return [performance.now() - t, html] as const
+    const paras = markdownParas(md)
+    return [performance.now() - t, paras] as const
   }
   for (const unit of ['*a **a ', '_a __a ', '~~a *a _a ', '[a](b ', '[a ', '**a ']) {
     test(`pattern ${JSON.stringify(unit)}`, () => {
@@ -229,15 +229,30 @@ describe('P3-019 Markdown emphasis is linear', () => {
   test('a long run of spaces in a heading', () => {
     expect(time('# a' + ' '.repeat(100000) + 'b')[0]).toBeLessThan(3000)
   })
-  test('output of matched emphasis is unchanged', () => {
-    expect(markdownToHtml('a **b** *c* _d_ ~~e~~ __f__ `g` [h](http://x) ![i](http://y)')).toBe(
-      '<p>a <b>b</b> <i>c</i> <i>d</i> <s>e</s> <b>f</b> <code>g</code> <a href="http://x">h</a> i</p>',
-    )
-    expect(markdownToHtml('**a __b** c__ and *x **y** z* snake_case_name 2*3*4')).toBe('<p><b>a <b>b</b> c</b> and <i>x <b>y</b> z</i> snake_case_name 2*3*4</p>')
+  test('what matched emphasis reads as', () => {
+    /** each paragraph: its heading level, its text with each stretch in the tags of its look */
+    const read = (md: string) =>
+      markdownParas(md).map((p) => {
+        const runs = p.runs.map((r) => {
+          let t = r.text
+          if (r.set?.font) t = `<code>${t}</code>`
+          if (r.set?.strike) t = `<s>${t}</s>`
+          if (r.set?.i) t = `<i>${t}</i>`
+          if (r.set?.b) t = `<b>${t}</b>`
+          return r.href ? `<a href="${r.href}">${t}</a>` : t
+        })
+        return `${p.heading ?? ''}:${runs.join('')}`
+      })
+    // (a space between two stretches of one look has it too; a picture of the web is its alt text as a link to it: nothing is fetched)
+    expect(read('a **b** *c* _d_ ~~e~~ __f__ `g` [h](http://x) ![i](http://y)')).toEqual([
+      ':a <b>b</b> <i>c d</i> <s>e</s> <b>f</b> <code>g</code> <a href="http://x">h</a> <a href="http://y">i</a>',
+    ])
+    expect(read('**a __b** c__ and *x **y** z* snake_case_name 2*3*4')).toEqual([':<b>a __b</b> c__ and <i>x </i><b><i>y</i></b><i> z</i> snake_case_name 2<i>3</i>4'])
     // underscores inside a word are text, at its edges they mark (also over a line break)
-    expect(markdownToHtml('snake__case__name __x__ a__b__ __b__c')).toBe('<p>snake__case__name <b>x</b> a__b__ __b__c</p>')
-    expect(markdownToHtml('__a\nb__ x__y__z')).toBe('<p><b>a b</b> x__y__z</p>')
-    expect(markdownToHtml('## T ##  \n\n# #')).toBe('<h2>T</h2>\n<h1></h1>')
+    expect(read('snake__case__name __x__ a__b__ __b__c')).toEqual([':snake__case__name <b>x</b> a__b__ __b__c'])
+    expect(read('__a\nb__ x__y__z')).toEqual([':<b>a b</b> x__y__z'])
+    // (an empty heading is a heading of nothing)
+    expect(read('## T ##  \n\n# #')).toEqual(['2:T', '1:'])
   })
 })
 

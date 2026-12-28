@@ -12,6 +12,7 @@
  *  - `call`   other document-level worker calls (adding a built-in style, giving a style another look), run in hub order
  *  - `comment` a comment set / deleted (its range is marked in the text, shared with the text)
  */
+import { cleanAddress, cleanAlt } from '../core/docx/away'
 import { isBlockId } from '../core/docx/spec'
 import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
 import type { DocumentClient } from '../core/worker/client'
@@ -678,6 +679,9 @@ export class DocxCollab implements Adapter<DocxOp> {
       const ck = (out as { ck?: string }).ck
       const r = ck ? this.res.get(ck) : undefined
       if (r && typeof r === 'object') out = { ...out, rid: r.rid, target: r.path }
+      // (a peer's address and alt, as what a picture may hold; a client of ours sends them so already. Its scheme is
+      // checked where the file is written: an address the file itself names is every client's to move)
+      if (out.t === 'img' && out.away !== undefined) out = { ...out, away: cleanAddress(String(out.away)), ...(out.alt !== undefined ? { alt: cleanAlt(String(out.alt)) } : {}) }
     }
     return this.remapLink(out) as T
   }

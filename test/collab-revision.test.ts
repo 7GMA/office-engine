@@ -5,11 +5,13 @@
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
-import { OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
+import { MARKDOWN_REV, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import { MemoryTransport } from '../src/collab/transport'
+import { docxHost } from '../src/collab/docx-host'
 import { DocumentClient } from '../src/core/worker/client'
 import { baseOf, prepareOf } from './collab-fuzz-lib'
+import { opInsert } from '../src/react/edit/input'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const NEWER = 'This shared document needs a newer version of the editor'
@@ -148,5 +150,72 @@ describe('the revision of a room', () => {
     expect(kinds((await client(again, { name: 'old', base: snap.seq })).got)).toEqual([NEWER])
     for (const x of [c, server, next]) x.destroy()
     collab.close()
+  })
+})
+
+describe('a Markdown room stored before the file was read as CommonMark', () => {
+  const EARLIER = 'This shared document holds changes made with an older version of the editor, which cannot be applied to this Markdown file as it is read now: save it with the older version and share the saved file'
+  const MD = new TextEncoder().encode('- a\n  - b\n\nText\n')
+  /** what the old editor left: a batch of revision 1 (that of v0.23.1) */
+  const old = [{ t: 'del', pid: 2 }]
+  const stored = async () => {
+    const hub = new CollabHub()
+    const a = await client(hub, { name: 'before', rev: 1 })
+    a.conn.receive({ t: 'ops', id: 'x1', base: 0, ops: old })
+    await sleep(5)
+    return { hub, a }
+  }
+
+  test('a copy of the Markdown file is refused, the room stays as it was, and those of before go on', async () => {
+    const { hub, a } = await stored()
+    const doc = await DocumentClient.open(new File([MD], 'a.md'), { worker: false })
+    await docxHost(doc)
+    const collab = startCollab(doc, { transport: new MemoryTransport(hub), room: 'r', user: { name: 'new' } })
+    for (let i = 0; i < 200 && collab.status !== 'error'; i++) await sleep(5)
+    expect([collab.status, collab.session.error]).toEqual(['error', EARLIER])
+    const r = hub.rooms.get('r')!
+    expect([r.rev, r.seq, r.peers.size]).toEqual([1, 1, 1])
+    expect(kinds(a.got)).toEqual(['welcome', 'batch'])
+    collab.close()
+    doc.destroy()
+  })
+
+  test('a document that is no Markdown file joins it: its paragraphs are read as before', async () => {
+    const { hub } = await stored()
+    const b = await client(hub, { name: 'new', rev: OPS_REV })
+    // (joined, and those of before are told to load the editor again, as after any new revision)
+    expect(kinds(b.got)).toEqual(['welcome', 'leave'])
+  })
+
+  test('a snapshot of before is refused too, and `compact` does not apply the history of before', async () => {
+    const { hub } = await stored()
+    const doc = await DocumentClient.open(new File([MD], 'a.md'), { worker: false })
+    await expect(compact(doc, { batches: hub.rooms.get('r')!.log })).rejects.toThrow('made with an older version of the editor')
+    await expect(compact(doc, { from: { seq: 1, ctx: [], rev: 1, init: [] }, batches: [] })).rejects.toThrow('made with an older version of the editor')
+    hub.rooms.get('r')!.log.length = 0
+    expect(hub.snapshot('r', { seq: 1, ctx: [], rev: 1 })).toBe(true)
+    const b = await client(hub, { name: 'new', rev: OPS_REV, needs: MARKDOWN_REV, base: 1, init: true })
+    expect(kinds(b.got)).toEqual([EARLIER])
+    doc.destroy()
+  })
+
+  test('a room just stored, with no history, is joined, and `compact` makes and checks a snapshot of a new one', async () => {
+    const store = new RoomStore(new MemoryBlobStore(), { flushMs: 0 })
+    await store.create('r', MD, { name: 'a.md', type: '' })
+    const hub = new CollabHub({ onBatch: (room, b) => store.append(room, b), loadLog: (room) => store.load(room) })
+    const open = () => DocumentClient.open(new File([MD], 'a.md'), { worker: false })
+    const doc = await open()
+    const host = await docxHost(doc)
+    const collab = startCollab(doc, { transport: new MemoryTransport(hub), room: 'r', user: { name: 'new' } })
+    for (let i = 0; i < 200 && collab.status !== 'error' && collab.status !== 'live'; i++) await sleep(5)
+    expect([collab.status, collab.session.error]).toEqual(['live', undefined])
+    opInsert(host.editor, { a: { pa: '2', o: 0 }, f: { pa: '2', o: 0 } }, 'new ')
+    for (let i = 0; i < 200 && (collab.pending || !hub.rooms.get('r')!.log.length); i++) await sleep(5)
+    const server = await open()
+    const snap = await compact(server, { batches: hub.rooms.get('r')!.log, fresh: open })
+    expect([snap.seq, snap.rev]).toEqual([1, OPS_REV])
+    collab.close()
+    doc.destroy()
+    server.destroy()
   })
 })

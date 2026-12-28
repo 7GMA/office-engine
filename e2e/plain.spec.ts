@@ -16,7 +16,7 @@ describe('large plain imports in Chromium', () => {
         const count = 150_000
         const ps = kind === 'html'
           ? htmlParas('<h1>First</h1>' + '<p>paragraph</p>'.repeat(count) + '<h1>Last</h1>', false)
-          : markdownParas(kind === 'code' ? '```text\n' + 'line\n'.repeat(count) + '```\n\nLast\n' : '# First\n\n' + 'paragraph\n\n'.repeat(count) + '# Last\n', false)
+          : markdownParas(kind === 'code' ? '```text\n' + 'line\n'.repeat(count) + '```\n\nLast\n' : '# First\n\n' + 'paragraph\n\n'.repeat(count) + '# Last\n')
         const text = (i: number) => ps[i].runs.map((r) => r.text).join('')
         return { count: ps.length, first: kind === 'code' ? text(0).split('line').length - 1 : text(0), last: text(ps.length - 1) }
       }, kind)
@@ -122,8 +122,36 @@ test('Enter in the middle of a quote line: no half and no later line is lost', a
   const { v, saved } = await markdown('> alpha beta\n> gamma\n')
   await v.selectText('beta', 'start')
   await v.page.keyboard.press('Enter')
-  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages .de-p')].some((p) => p.textContent === 'beta'))
+  // (the two lines are one paragraph, as CommonMark reads them: what follows the caret is the rest of it)
+  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-pages .de-p')].some((p) => p.textContent === 'beta gamma'))
   const text = await saved()
   for (const word of ['alpha', 'beta', 'gamma']) expect(text).toContain(word)
+  expect(v.errors).toEqual([])
+})
+
+test('a row of badges: each is a box in the line with its alt text, nothing is fetched, and it is one thing to delete', async () => {
+  const badge = (n: string) => `[![${n}](https://img.example/${n}.svg)](https://ci.example/${n})`
+  const long = 'a very long description of a screenshot that goes on and on '.repeat(4).trim()
+  const src = `# Project\n\n${badge('build')} ${badge('coverage')} ${badge('license')}\n\n![${long}](docs/shot.png)\n\nText.\n`
+  const { v, saved } = await markdown(src)
+  const asked: string[] = []
+  v.page.on('request', (r) => /img\.example|shot\.png/.test(r.url()) && asked.push(r.url()))
+  const boxes = v.page.locator('.de-page .de-away')
+  await boxes.first().waitFor()
+  expect(await boxes.allTextContents()).toEqual(['build', 'coverage', 'license', long])
+  expect(await v.page.getByRole('img', { name: 'coverage' }).count()).toBe(1)
+  const [a, b, c, d] = await boxes.evaluateAll((els) => els.map((e) => ({ ...e.getBoundingClientRect().toJSON(), cut: e.scrollWidth > e.clientWidth, para: e.closest('[data-pa]')!.getBoundingClientRect().toJSON() })))
+  // in one line, as high as the line, not as wide as the page
+  expect([b.top, c.top]).toEqual([a.top, a.top])
+  expect(a.height).toBeLessThan(30)
+  expect(c.right).toBeLessThan(a.para.right - 100)
+  // the long one is cut at the width of the text
+  expect([d.cut, d.right <= d.para.right + 1, d.height < 30]).toEqual([true, true, true])
+  await boxes.nth(1).click()
+  await v.page.keyboard.press('Backspace')
+  await v.page.waitForFunction(() => document.querySelectorAll('.de-page .de-away').length === 3)
+  expect(await saved()).toBe(src.replace(` ${badge('coverage')}`, ' '))
+  expect(await v.page.locator('.de-img-sel').count()).toBe(0)
+  expect(asked).toEqual([])
   expect(v.errors).toEqual([])
 })

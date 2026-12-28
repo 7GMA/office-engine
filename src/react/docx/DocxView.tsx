@@ -25,6 +25,7 @@ import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
+import { saveMarkdown } from '../../core/markdown/save'
 import { mergeSource } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
@@ -846,9 +847,19 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       if (format === 'txt') return docxToText(st.blocks)
       const images = await pictureData(st.blocks, (t) => client.call('part', t) as Promise<Blob>)
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
-      const kept = base === undefined || (format !== 'html' && format !== 'md') ? null : mergeSource(base, format === 'html' ? 'html' : 'markdown', st.blocks, (bs) => (format === 'html' ? docxBodyHtml(bs, images, 'file') : docxToMarkdown(bs, images, { saved: true })))
+      // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
+      if (format === 'md' && base !== undefined) {
+        const { text, lost } = saveMarkdown(base, st.blocks, images)
+        if (lost.length) {
+          // (the first few by name, so the toast stays readable)
+          const said = lost.slice(0, 3).map((l) => str.docx.markdownLossAt(str.docx.markdownLoss[l.what], l.at))
+          setToast(str.docx.markdownLost(said.join('; ') + (lost.length > 3 ? '; +' + (lost.length - 3) : '')))
+        }
+        return text
+      }
+      const kept = base === undefined || format !== 'html' ? null : mergeSource(base, st.blocks, (bs) => docxBodyHtml(bs, images, 'file'))
       if (kept !== null) return kept
-      return format === 'html' ? docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined }) : docxToMarkdown(st.blocks, images, { file: client.info?.imported === 'markdown', saved: base !== undefined })
+      return format === 'html' ? docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined }) : docxToMarkdown(st.blocks, images, { saved: base !== undefined })
     },
     stats: () => {
       let chars = 0
@@ -1324,7 +1335,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             // a copy of a table's header rows on a following page shows them, the rows themselves are edited on the first
             if (t.closest('.de-head-copy')) return void e.preventDefault()
             // clicking a picture selects it (resize handles, image tools)
-            const obj = t.tagName === 'IMG' ? t.closest<HTMLElement>('[data-obj]') : null
+            const obj = t.tagName === 'IMG' || t.classList.contains('de-away') ? t.closest<HTMLElement>('[data-obj]') : null
             const pos = obj && pagesRef.current ? posFromDom(pagesRef.current, obj, 0) : null
             if (pos) {
               e.preventDefault()

@@ -332,7 +332,7 @@ describe('large plain documents', () => {
   const importedText = (p: { runs: { text: string }[] }) => p.runs.map((r) => r.text).join('')
 
   test('Markdown keeps every paragraph beyond the browser function-argument limit', () => {
-    const ps = markdownParas('# First\n\n' + 'paragraph\n\n'.repeat(count) + '# Last\n', false)
+    const ps = markdownParas('# First\n\n' + 'paragraph\n\n'.repeat(count) + '# Last\n')
     expect(ps).toHaveLength(count + 2)
     expect(ps[0].heading).toBe(1)
     expect(importedText(ps[0])).toBe('First')
@@ -350,7 +350,7 @@ describe('large plain documents', () => {
   })
 
   test('Markdown keeps a fenced code block with more lines than the function-argument limit', () => {
-    const ps = markdownParas('```text\n' + 'line\n'.repeat(count) + '```\n\nAfter\n', false)
+    const ps = markdownParas('```text\n' + 'line\n'.repeat(count) + '```\n\nAfter\n')
     expect(ps).toHaveLength(2)
     expect(importedText(ps[0]).split('line')).toHaveLength(count + 1)
     expect(importedText(ps[1])).toBe('After')

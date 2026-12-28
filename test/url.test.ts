@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { markdownToHtml } from '../src/core/convert'
 import { htmlToParas } from '../src/core/html'
+import { markdownParas } from '../src/core/plain'
 import { anchorName, openHref, safeHref } from '../src/core/url'
 import { cleanName } from '../src/core/names'
 import type { Block } from '../src/core/docx/types'
@@ -104,9 +104,7 @@ describe('imported links use the same rule', () => {
       undefined,
       undefined,
     ])
-    const md = markdownToHtml('[a](https://ok.example) [b](data:text/html,x) [c](javascript:x)')
-    expect(md).toContain('<a href="https://ok.example">a</a>')
-    expect(md).not.toContain('data:')
-    expect(md).not.toContain('javascript:')
+    const md = markdownParas('[a](https://ok.example) [b](data:text/html,x) [c](javascript:x)')
+    expect(md.flatMap((p) => p.runs.flatMap((r) => (r.href ? [[r.text, r.href]] : [])))).toEqual([['a', 'https://ok.example']])
   })
 })

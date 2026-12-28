@@ -6,9 +6,9 @@
  *
  * Added to CommonMark: GitHub's tables and task lists, and `$$` formulas over several lines.
  */
-import { displayEnd } from '../../../src/core/math/scan'
+import { displayEnd } from '../math/scan'
 import { destination, labelEnd, linkTitle, normalizeLabel, parseInline, unescapeText, type References } from './inline'
-import type { Align, Block, ListItem } from './tree'
+import type { Align, Block, Construct, Inline, ListItem } from './tree'
 
 /**
  * Quotes and list items inside one another, at most: every line is matched against each of them, and what writes the
@@ -38,6 +38,8 @@ type Leaf = Span &
     | { t: 'rule' }
     | { t: 'fence'; mark: string; indent: number; lang: string; lines: string[] }
     | { t: 'indented'; lines: string[] }
+    /** a block of HTML, known only where its lines are asked for (see `htmlBlockLines`); `end`: what ends it (none: a blank line) */
+    | { t: 'html'; until?: RegExp }
     | { t: 'table'; align: Align[]; head: string[]; rows: string[][] }
   )
 
@@ -56,6 +58,20 @@ const SETEXT = /^(=+|-+)[ \t]*$/
 const MARKER = /^(?:[-*+]|(\d{1,9})[.)])(?=[ \t]|$)/
 const DELIMITER_ROW = /^\|?[ \t]*:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)*[ \t]*(?:\|[ \t]*)?$/
 const TASK = /^\[([ xX])\][ \t]+/
+
+/**
+ * CommonMark's seven start conditions of a block of HTML, each with what ends the block (none: a blank line). The
+ * last may not interrupt a paragraph. Where GitHub and the spec differ (`source`, `search`), both count.
+ */
+const HTML_BLOCKS: [start: RegExp, until?: RegExp][] = [
+  [/^<(?:script|pre|style|textarea)(?=[ \t>]|$)/i, /<\/(?:script|pre|style|textarea)>/i],
+  [/^<!--/, /-->/],
+  [/^<\?/, /\?>/],
+  [/^<![A-Za-z]/, />/],
+  [/^<!\[CDATA\[/, /\]\]>/],
+  [/^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t]|\/?>|$)/i],
+  [/^(?:<(?!(?:script|pre|style|textarea)(?![A-Za-z0-9-]))[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][\w.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>|<\/[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$/i],
+]
 
 const isSpaceOrTab = (c: string | undefined) => c === ' ' || c === '\t'
 
@@ -161,6 +177,20 @@ class Parser {
   private refs: References = { defs: new Map(), left: 0 }
   private ln = 0
   private filled = 0
+  /** where the nodes of the tree stand, when that is asked for (see `parseSource`) */
+  at: Map<object, [first: number, last: number]> | null = null
+  /** for each line: where the text of its block begins, past the quote marks and indents (-1: no block's text) */
+  cut: Int32Array | null = null
+  /** when asked for: the lines that are a block of HTML, which this reader otherwise reads as Markdown */
+  html: Set<number> | null = null
+  /** see parseInline */
+  tags = false
+  /** what each text holds besides text, when that is asked for */
+  constructs: Map<Inline[], Construct[]> | null = null
+
+  private mark(column: number) {
+    if (this.cut) this.cut[this.ln] = column
+  }
 
   constructor(
     private lines: string[],
@@ -232,7 +262,18 @@ class Parser {
       if (indent <= 3 && j - at >= leaf.mark.length && /^[ \t]*$/.test(c.line.slice(j))) this.closeLeaf()
       else {
         c.columns(Math.min(leaf.indent, indent))
+        this.mark(c.pos)
         leaf.lines.push(c.rest())
+      }
+      return
+    }
+    if (all && leaf?.t === 'html') {
+      const { at, blank } = c.next()
+      if (!leaf.until && blank) this.closeLeaf()
+      else {
+        this.touch()
+        this.html!.add(this.ln)
+        if (leaf.until?.test(c.line.slice(at))) this.closeLeaf()
       }
       return
     }
@@ -241,6 +282,7 @@ class Parser {
       if (indent >= 4 || blank) {
         if (!blank) this.touch()
         c.columns(4)
+        this.mark(c.pos)
         leaf.lines.push(c.rest())
         return
       }
@@ -273,9 +315,11 @@ class Parser {
         if (blank || this.leaf?.t === 'paragraph') break
         interrupt()
         c.columns(4)
+        this.mark(c.pos)
         this.add({ t: 'indented', lines: [c.rest()], start: this.ln, end: this.ln })
         return
       }
+      this.mark(at)
       const s = c.line.slice(at)
       const first = s[0]
       if (first === '>' && this.depth < MAX_NESTING) {
@@ -299,6 +343,17 @@ class Parser {
         const lang = unescapeText(m[2]).split(/\s/).find(Boolean) ?? ''
         this.add({ t: 'fence', mark: m[1], indent, lang: lang.toLowerCase(), lines: [], start: this.ln, end: this.ln })
         return
+      }
+      if (first === '<' && this.html) {
+        const kind = HTML_BLOCKS.findIndex(([start]) => start.test(s))
+        if (kind >= 0 && !(kind === HTML_BLOCKS.length - 1 && this.leaf?.t === 'paragraph')) {
+          interrupt()
+          const until = HTML_BLOCKS[kind][1]
+          this.add({ t: 'html', until, start: this.ln, end: this.ln })
+          this.html.add(this.ln)
+          if (until?.test(s)) this.closeLeaf()
+          return
+        }
       }
       // the line under the text of a paragraph: it may make a table or a heading of it
       if (!opened && all && this.leaf?.t === 'paragraph') {
@@ -357,6 +412,7 @@ class Parser {
   private text(c: Cursor): void {
     const { indent } = c.next()
     c.skip()
+    this.mark(c.pos)
     const s = c.rest()
     let p = this.leaf
     if (p?.t === 'paragraph') {
@@ -515,8 +571,14 @@ class Parser {
   /** the blocks as the tree has them, their text read */
   private blocks(nodes: Node[]): Block[] {
     const out: Block[] = []
-    const inline = (s: string) => parseInline(s, this.refs, this.math)
+    const inline = (s: string) => {
+      const made: Construct[] | undefined = this.constructs ? [] : undefined
+      const nodes = parseInline(s, this.refs, this.math, this.tags, made)
+      if (made?.length) this.constructs!.set(nodes, made)
+      return nodes
+    }
     for (const n of nodes) {
+      const had = out.length
       if (n.t === 'paragraph') {
         // (nothing is left of one that was definitions)
         if (n.lines[0]) out.push({ t: 'paragraph', children: inline(n.lines[0]) })
@@ -536,6 +598,7 @@ class Parser {
         out.push({ t: 'table', align: n.align, head, rows })
       } else if (n.t === 'quote') out.push({ t: 'quote', children: this.blocks(n.children) })
       else if (n.t === 'list') out.push(this.list(n))
+      if (this.at && out.length > had) this.at.set(out[had], [n.start, n.end])
     }
     return out
   }
@@ -546,16 +609,69 @@ class Parser {
     const tight = !apart(list.children) && !list.children.some((item) => apart((item as Container).children))
     const items = list.children.map((n): ListItem => {
       const item = n as Container & { t: 'item' }
-      return { checked: item.checked, children: this.blocks(item.children) }
+      const made: ListItem = { checked: item.checked, children: this.blocks(item.children) }
+      this.at?.set(made, [item.start, item.end])
+      return made
     })
     return { t: 'list', ordered: list.ordered, start: list.from, tight, items }
   }
 }
 
-/** the blocks of a Markdown text */
-export function parseMarkdown(md: string, math: boolean): Block[] {
+/** the lines as the parser reads them: no byte order mark, one kind of line end, no NUL */
+function linesOf(md: string): string[] {
   const lines = md.replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').replace(/\u0000/g, '\ufffd').split('\n')
   // (the line break at the end of the text is no line of its own)
   if (lines.length > 1 && !lines[lines.length - 1]) lines.pop()
-  return new Parser(lines, math, Math.max(10 * md.length, MIN_REFERENCE_BUDGET)).parse()
+  return lines
+}
+
+const budget = (md: string) => Math.max(10 * md.length, MIN_REFERENCE_BUDGET)
+
+/** the blocks of a Markdown text */
+export function parseMarkdown(md: string, math: boolean): Block[] {
+  return new Parser(linesOf(md), math, budget(md)).parse()
+}
+
+/** the lines of a Markdown text that CommonMark takes as a block of HTML, counted from 0 */
+export function htmlBlockLines(md: string, math: boolean): Set<number> {
+  const lines = linesOf(md)
+  const front = frontLines(lines)
+  const parser = new Parser(front ? lines.map((l, k) => (k < front ? '' : l)) : lines, math, budget(md))
+  parser.html = new Set()
+  // (no line of HTML without a "<" somewhere)
+  if (md.includes('<')) parser.parse()
+  return parser.html
+}
+
+/** front matter: a `---` line first, and another (or `...`) that closes it; how many lines it takes (0: none) */
+function frontLines(lines: string[]): number {
+  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return 0
+  for (let k = 1; k < lines.length; k++) if (/^(---|\.\.\.)[ \t]*$/.test(lines[k])) return k + 1
+  return 0
+}
+
+/** the tree of a text and where its nodes stand in it: lines counted from 0, as the file has them */
+export interface Source {
+  blocks: Block[]
+  /** the first and last line of each block and list item */
+  at: Map<object, [first: number, last: number]>
+  /** for each line: the column (in characters) its block's text begins at; -1: none */
+  cut: Int32Array
+  /** what each text (a paragraph's, a heading's, a cell's) holds besides text */
+  constructs: Map<Inline[], Construct[]>
+  lines: string[]
+  /** lines of front matter at the start, which are no part of the tree */
+  front: number
+}
+
+/** `parseMarkdown` with the places; front matter is left out of the tree */
+export function parseSource(md: string, math: boolean): Source {
+  const lines = linesOf(md)
+  const front = frontLines(lines)
+  const parser = new Parser(front ? lines.map((l, k) => (k < front ? '' : l)) : lines, math, budget(md))
+  parser.at = new Map()
+  parser.tags = true
+  parser.constructs = new Map()
+  parser.cut = new Int32Array(lines.length).fill(-1)
+  return { blocks: parser.parse(), at: parser.at, cut: parser.cut, constructs: parser.constructs, lines, front }
 }

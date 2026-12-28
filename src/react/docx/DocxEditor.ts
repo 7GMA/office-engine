@@ -2,11 +2,13 @@
  * Main-thread DOCX editing host: owns undo history and paragraph mutations,
  * mirrors every change to the worker (which regenerates the XML).
  */
+import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableOp,
 } from '../../core/docx/types'
+import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import type { DocumentClient } from '../../core/worker/client'
 import { opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -17,7 +19,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from '
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -303,6 +305,12 @@ const levelOf = (p: Paragraph): number => p.pd?.ilvl ?? p.ilvl ?? 0
  * (`pageBreak: false`, as the second half of a split has it) was said of the style it had.
  */
 const restyled = (p: Paragraph, style: string): ParaDirty => ({ ...p.pd, style, ...(p.pd?.pageBreak === false && style !== p.sid ? { pageBreak: null } : {}) })
+
+/** the direct formatting of text a link is put on: one taken off it before is not to be taken off this one */
+function withLink(d: object | undefined, look: RunSet): RunSet {
+  const { link: _off, ...rest } = (d ?? {}) as RunSet
+  return { ...rest, ...look }
+}
 
 /** the top-level block of a paragraph's address */
 const blockOf = (pa: string) => Number(pa.split('.')[0])
@@ -1829,11 +1837,23 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       return { ...p, runs: sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])) }
     })
-    if (parts.some((p) => p.runs.some((r) => r.t !== 'text' && !(r.t === 'ref' && r.math)))) return false
+    if (parts.some((p) => p.runs.some((r) => r.t !== 'text' && !(r.t === 'ref' && r.math) && !(r.t === 'img' && r.away !== undefined)))) return false
     data.setData('text/html', docxBodyHtml(parts, undefined, 'clipboard'))
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true
+  }
+
+  /**
+   * A drag of text read from Markdown goes as a copy of it from the model does: the browser's own copy of the page has
+   * not what the text stands for in the file (see `Run.mk` of markdown/held). Any other drag is the browser's.
+   */
+  drag(sel: Sel, data: DataTransfer) {
+    const [s, e] = ordered(this, sel)
+    const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)
+    if (collapsed(sel) || !pas) return
+    const marked = pas.some((pa, i) => sliceRunsOf(this.para(pa)!, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(this.para(pa)!.runs as RRun[])).some((r) => (r.t === 'text' && r.mk) || (r.t === 'img' && r.away !== undefined)))
+    if (marked) this.copy(sel, data, false)
   }
 
   // ---------------------------------------------------------------- blocks (tables)
@@ -2183,19 +2203,21 @@ export class DocxEditor implements RichHost<Paragraph> {
     const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
     if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
     if (!url) {
-      this.patchRuns(sel, (r) => ({ ...r, href: undefined, lk: undefined }), caret, {})
+      this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
     const href = /^[a-z][\w+.-]*:/i.test(url.trim()) || url.startsWith('#') ? url.trim() : 'https://' + url.trim()
     // (refused by the worker when following it could run code: javascript:, data:…)
     const lk = await this.client.call('docx.link', href)
-    const style = { color: '#0563c1', u: 'single' }
+    const style: RunSet = { ...LINK_LOOK }
     if (collapsed(sel) && !inLink) {
-      opInsertRuns(this, sel, [[{ t: 'text', text: url, href, lk, s: { ...(runAt(this.para(sel.a.pa)?.runs as RRun[] ?? [], sel.a.o)?.s ?? {}), ...style }, d: style } as RRun]], { label: 'link' })
+      const near = runAt((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o)
+      const s = (near && unlinked(near).s) ?? {}
+      opInsertRuns(this, sel, [[{ t: 'text', text: url, href, lk, s: { ...s, ...LINK_LOOK }, d: style } as RRun]], { label: 'link', want: true } as ReplaceOpts)
       return
     }
     // (an object in the link that was goes with the new one; its look is not set)
-    this.patchRuns(sel, (r) => (r.t === 'text' ? { ...r, href, lk, s: { ...(r.s ?? {}), ...style }, d: { ...(r.d ?? {}), ...style } } : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
+    this.patchRuns(sel, (r) => (r.t === 'text' ? { ...r, href, lk, s: { ...(r.s ?? {}), ...LINK_LOOK }, d: withLink(r.d, style) } : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
   }
 
   /** applies `fn` to the text runs inside the selection; `caret`: the selection afterwards; `link`: the link put there, if any */
@@ -2213,7 +2235,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       return this.withRuns(p, [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right])
     })
     if (link) ({ pas, next } = this.linkBreaks(r, next, link.lk))
-    this.replace(pas, next, caret, { label: 'format' })
+    // (converted again: how the text looks under a link, or without one, is what the file written says)
+    this.replace(pas, next, caret, { label: 'format', want: true })
   }
 
   /**
@@ -2296,7 +2319,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel) return
     const [s] = ordered(this, sel)
     this.patchObjects(sel, (x) => {
-      if (x.t !== 'img') return x
+      // (a picture that is not in the document is as large as its words)
+      if (x.t !== 'img' || x.away !== undefined) return x
       const k = f === 'fit' ? this.widthAt(blockOf(s.pa)) / x.w : f
       return { ...x, w: +(x.w * k).toFixed(1), h: +(x.h * k).toFixed(1), resized: true }
     })
@@ -2324,7 +2348,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!html) return false
     // tables are made at top level only: in a cell a pasted table is lines of text
     const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
-    const items = htmlToParas(html, true, { tables: !inCell })
+    const items = htmlToParas(html, true, { tables: !inCell, paste: true })
     if (!items.length) return false
     void this.pasteItems(sel, items).catch((e: Error) => console.error('[office-engine] paste failed', e))
     return true
@@ -2340,7 +2364,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         p.table?.forEach((row) => row.forEach((c) => collect(c.paras)))
       })
     collect(items)
+    // (a copy of text read from Markdown gets marks of its own: beside the one it was copied from, it is a second one)
+    const paste = Math.random().toString(36).slice(2, 8)
+    const again = (mk: string) => mk.split(' ').map((id) => `${id.split('~', 1)[0]}~${paste}`).join(' ')
     for (const p of all) {
+      for (const r of p.runs) if (r.t === 'text' && r.mk) r.mk = again(r.mk)
       const runs: Inline[] = []
       for (const r of p.runs) {
         if (r.t === 'text' && r.href) {
@@ -2348,6 +2376,16 @@ export class DocxEditor implements RichHost<Paragraph> {
           // a link the document does not take is pasted as its text
           const lk = links.get(r.href)
           runs.push(lk ? { ...r, lk } : { ...r, href: undefined })
+        } else if (r.t === 'img' && r.away !== undefined) {
+          const to = r.href ?? webAddress(r.away)
+          const lk = to ? (links.get(to) ?? (await this.client.call('docx.link', to).catch(() => undefined))) : undefined
+          if (to) links.set(to, lk)
+          // (only a Markdown file can name a picture by its address: elsewhere it is its words)
+          if (this.client.info?.imported !== 'markdown') runs.push({ t: 'text', text: awayWords({ alt: r.alt, away: r.away }), s: lk ? { ...LINK_LOOK } : {}, ...(lk ? { href: to, lk } : {}) })
+          else {
+            const { href, mk, ...rest } = r
+            runs.push({ ...rest, ...(mk ? { mk: again(mk) } : {}), ...(lk ? { lk, ...(href ? { href } : {}) } : {}) })
+          }
         } else if (r.t === 'img') {
           const blob = dataBlob(r.target)
           if (!blob) continue
@@ -3067,7 +3105,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (s.pa === e.pa && e.o === s.o + 1) {
       const [, right] = splitRuns(p.runs as RRun[], s.o)
       const x = right[0] as Inline | undefined
-      if (x?.t === 'img') img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o }
+      // (the picture tools are for a picture the document holds)
+      if (x?.t === 'img' && x.away === undefined) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o }
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),

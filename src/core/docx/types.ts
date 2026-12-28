@@ -105,7 +105,16 @@ export interface RunSet {
   font?: string | null
   hl?: string | null
   va?: 'sup' | 'sub' | null
+  /**
+   * null: the link was taken off this text, and what came with it goes from the run's own properties as the file has
+   * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
+   */
+  link?: null
 }
+
+/** the direct formatting "Insert link" (and a Markdown file's import) gives a link: both together are the link's look */
+export const LINK_LOOK = { color: '#0563c1', u: 'single' } as const
+export const isLinkLook = (x: { color?: string | null; u?: string | null } | undefined): boolean => x?.color?.toLowerCase() === LINK_LOOK.color && x.u === LINK_LOOK.u
 
 /** where a page break of the file stands: the run it is in, and what that run is part of */
 export interface PageBreak {
@@ -150,9 +159,18 @@ export type Inline =
       fld?: string
       /** which field it is the result of (its number in the document) */
       fn?: number
+      /** a document read from Markdown: which constructs of the file show as this text (see `Run.mk` of markdown/held) */
+      mk?: string
     }
   | {
       t: 'img'
+      /**
+       * The address of a picture that is not in the document (`target` is then ""): as a Markdown file names it. The view
+       * shows a box with its alt text; see docx/away.ts.
+       */
+      away?: string
+      /** as a text run's `mk` */
+      mk?: string
       /** the w:hyperlink of the file it is part of, as a text run's (kept by every kind of object) */
       lk?: string
       cm?: string[]
@@ -357,10 +375,12 @@ export interface ParaDirty {
 }
 
 export type SpecRun =
-  | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark }
+  | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark; mk?: string }
   | ((
       | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string }
       | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string }
+      /** a picture that is not in the document: written as its words (see docx/away.ts) */
+      | { obj: 'away'; at: string; alt?: string; linked?: boolean; mk?: string }
       /** `src`: the field of the file it is, written back from it */
       | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; src?: SrcRef; set?: RunSet; other?: TrackMark; result?: string }
       /** a TeX formula with no source run (pasted): written as a new equation */

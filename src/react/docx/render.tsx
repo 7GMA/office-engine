@@ -1,3 +1,4 @@
+import { awayLabel } from '../../core/docx/away'
 import { createElement, memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactElement, type ReactNode } from 'react'
 import { cssColor } from '../../core/color'
 import type { Block, Inline, Paragraph, ParaStyle, PTab, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
@@ -332,7 +333,15 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
         </span>
       )
     case 'img': {
-      const img = <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} />
+      const img =
+        x.away !== undefined ? (
+          // (not in the document: a box with its alt text, the same wherever the page is drawn; nothing is fetched)
+          <span className="de-away" role="img" aria-label={awayLabel({ alt: x.alt, away: x.away })} title={x.away.length > 200 ? `${x.away.slice(0, 200)}…` : x.away}>
+            {awayLabel({ alt: x.alt, away: x.away })}
+          </span>
+        ) : (
+          <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} />
+        )
       return (
         <span {...obj} data-cm={x.cm?.join(' ')}>
           {linked(ctx, x.href, img)}
