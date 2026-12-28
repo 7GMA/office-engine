@@ -14,7 +14,7 @@ import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
 import { readText } from './textfile'
 import { describeBinary, unreadText } from './filetype'
-import { CODE_EXT, CODE_MIME } from './syntax'
+import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { nextMatch, removeEnclosed } from './scan'
 import { dataPicture, importParas } from './htmlimport'
 import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
@@ -207,13 +207,23 @@ export function mhtmlToHtml(text: string): string {
   return text
 }
 
-/** a file with neither a known extension nor a MIME type: SVG, HTML, delimited rows, or text */
-function sniff(text: string, whole: boolean): PlainFormat {
+/** extensions that do not tell what a text is, and those of web pages that are not in PLAIN_EXT: the content decides */
+const UNTOLD_EXT = new Set(['dat', 'data', 'prn', 'tmp', 'shtml', 'xht', 'mht', 'mhtml'])
+
+/** a name with an extension that says its text is something else than a page or a table (not `Report 12.2026`, `v1.2`) */
+const saysOther = (name?: string) => /\.[a-z][\w+-]{0,15}$/i.test(name ?? '') && !UNTOLD_EXT.has(extOf(name))
+
+/**
+ * A file with neither a known extension nor a MIME type: SVG, HTML, delimited rows, or text. `other`: its extension says
+ * it is no page and no table, so it is code (`x = f(a, b)` on each line is not two columns).
+ */
+function sniff(text: string, whole: boolean, other = false): PlainFormat {
   // trimStart also drops a byte order mark
   const t = text.trimStart()
   const diagram = sniffDiagram(t)
   if (diagram) return diagram
   if (isSvg(t)) return 'svg'
+  if (other) return 'code'
   const lead = t.replace(/^(?:<!--[\s\S]*?-->\s*)+/, '')
   if (
     /^<(!doctype\s+html|html|head|body|table|meta|style|link)[\s>]/i.test(lead) ||
@@ -253,8 +263,10 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   // a gzip-compressed plain file (.svgz, .csv.gz): the name inside says the format, also once the server has unpacked it
   const inner = unpackedName(name)
   const byExt = language ? 'code' : PLAIN_EXT[ext] ?? (inner ? PLAIN_EXT[extOf(inner)] : undefined)
+  const code = !!(MORE_CODE_EXT[inner ? extOf(inner) : ext] ?? languageOfName(inner ?? name))
   if (isGzip(head)) {
     if (byExt) return byExt
+    if (code && inner) return 'code'
     throw new Error(`${name ? `“${name}”` : 'The file'} is a gzip file: only gzip-compressed CSV / text / Markdown / HTML / SVG and diagram files open (.svgz, .csv.gz…)`)
   }
   if (!isText(head)) {
@@ -265,12 +277,13 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     return null
   }
   if (byExt) return byExt
-  if (!head.length) return null
   const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
+  if (code && (!mime || mime === 'text') && !isExcelMime(type)) return 'code'
+  if (!head.length) return null
   // a diagram or an SVG served as plain text
   if (mime === 'text') {
     const text = new TextDecoder().decode(head)
-    return sniffDiagram(text) ?? (isSvg(text) ? 'svg' : mime)
+    return sniffDiagram(text) ?? (isSvg(text) ? 'svg' : saysOther(inner ?? name) ? 'code' : mime)
   }
   if (!mime && isExcelMime(type)) {
     const text = decodeText(head, type)
@@ -278,7 +291,7 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (unread) throw new Error(unread)
     return isMhtml(text) ? 'html' : sniff(text, whole)
   }
-  return mime ?? sniff(new TextDecoder().decode(head), whole)
+  return mime ?? sniff(new TextDecoder().decode(head), whole, saysOther(inner ?? name))
 }
 
 // (no levels, tables or pictures: a file is saved again as what the document shows, see plainmerge)

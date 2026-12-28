@@ -39,7 +39,7 @@ export function CodeView(props: CodeViewProps) {
       let n = 1
       for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++
       return [
-        [strings.source.language, id === 'text' ? strings.imported.text : (id && LANGUAGE_NAME[id]) || language || strings.imported.text],
+        [strings.source.language, id === 'text' ? strings.imported.text : LANGUAGE_NAME[id ?? language] || language || strings.imported.text],
         [strings.source.lineCount, formatCount(strings, n)],
         [strings.source.characterCount, formatCount(strings, text.length)],
       ]

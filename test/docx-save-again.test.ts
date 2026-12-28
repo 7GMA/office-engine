@@ -2,7 +2,7 @@
  * A save is of the document as it is, whatever was saved before (#131): each case runs in two copies of a document,
  * one that is also saved after every step, and their last files must be the same, part by part.
  */
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { startCollab, type Collab } from '../src/collab'
 import { registerHost } from '../src/collab/hosts'
@@ -21,6 +21,7 @@ import { bareDocx, para } from './docx-builder'
 
 const clients: DocumentClient[] = []
 afterEach(() => {
+  setSystemTime()
   for (const client of clients.splice(0)) client.destroy()
 })
 
@@ -58,6 +59,8 @@ async function partsOf(file: Blob): Promise<Record<string, string>> {
 
 /** runs `steps` in a copy saved after each one and in a copy saved once, at the end: one file. Returns it. */
 async function sameFile(src: Blob, steps: Step[]) {
+  // (a tracked change has its time in the file: both copies are edited in the same second)
+  setSystemTime(new Date(2026, 0, 15, 12))
   const [often, once] = [await open(src), await open(src)]
   for (const step of steps) {
     for (const x of [often, once]) {
