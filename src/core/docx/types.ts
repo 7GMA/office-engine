@@ -209,8 +209,11 @@ export type Inline =
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
    */
-  /** `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; fld?: string; sym?: SymChar; lk?: string }
+  /**
+   * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
+   * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has
+   */
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file

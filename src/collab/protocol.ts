@@ -56,8 +56,10 @@
  * - 16: a row or a column inserted takes the formats and the height or width of the one above it or to its left
  * - 17: a link of a document to a place in it (`#name`) is written as `w:anchor`, not as an address outside; a relative
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
+ * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
+ *   converts the upload itself)
  */
-export const OPS_REV = 17
+export const OPS_REV = 18
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

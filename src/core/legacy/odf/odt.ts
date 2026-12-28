@@ -792,7 +792,7 @@ export class OdtConverter implements DrawHost, TableHost {
       this.part = savedPart
       this.bmOpen = savedOpen
     }
-    const mark = `<w:r>${rPrXml({ va: 'superscript' }, styleOf(conf['text:citation-style-name']))}<w:${cls}Ref/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>`
+    const mark = `<w:r>${rPrXml({ va: 'superscript' }, styleOf(conf['text:citation-style-name']))}${label ? `<w:t>${escText(label)}</w:t>` : `<w:${cls}Ref/>`}</w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>`
     list.push(`<w:${cls} w:id="${id}">${endWithParagraph(prependRuns(xml || '<w:p/>', mark))}</w:${cls}>`)
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(
