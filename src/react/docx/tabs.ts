@@ -96,7 +96,11 @@ function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | unde
   const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
   walker.currentNode = from
   let out = ''
-  for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) if (n.nodeType === 3 && !from.contains(n)) out += n.nodeValue
+  for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) {
+    if (n.nodeType === 3 && !from.contains(n)) out += n.nodeValue
+    // (a slide's line break)
+    else if (n.nodeName === 'BR') break
+  }
   return out.split('\n', 1)[0]
 }
 
