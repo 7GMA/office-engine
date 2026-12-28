@@ -2827,6 +2827,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return best ? Math.min(600, Math.ceil(best) + 12) : colAxis.def
   }
 
+  /** rows read and measured at a time by fitRows */
+  const FIT_ROWS_CHUNK = 1000
   /**
    * Row heights from what the rows hold: those of wrapped text, wide as its column. `shrink`: rows may get lower
    * (double click on an edge); else they only grow (Wrap text was turned on: a height set by hand is not undone).
@@ -2834,26 +2836,30 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fitRows = async (range: Range, shrink: boolean) => {
     const live = s
     const sizes: [number, number][] = []
-    const last = Math.min(range.r1, range.r0 + 999)
-    const held = await rowsOf(range.r0, last)
-    for (let r = range.r0; r <= last; r++) {
-      const cells = held.get(r) ?? []
-      if (live.rowAxis.size(r) === 0) continue
-      let h = shrink ? live.rowAxis.def : 0
-      // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
-      let now = live.rowBase.get(r) ?? live.rowAxis.def
-      const unfitted = now === live.rowAxis.def
-      for (const [c, text, si, kind] of cells) {
-        if (!text) continue
-        const css = (styles[si] ?? {}) as Record<string, string | number>
-        if (css.textRotate) {
-          const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
-          h = Math.max(h, turned)
-          if (unfitted && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
-        } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.size(c) - 6, kind !== 1))
-        else if (shrink) h = Math.max(h, Math.ceil(fontPx(css.fontSize, basePx) * 1.2) + 3)
+    // to the last used row, in blocks of rows: a long column is fitted down to its end, not to a fixed count
+    const end = Math.min(range.r1, live.rows - 1)
+    for (let from = range.r0; from <= end; from += FIT_ROWS_CHUNK) {
+      const last = Math.min(end, from + FIT_ROWS_CHUNK - 1)
+      const held = await rowsOf(from, last)
+      for (let r = from; r <= last; r++) {
+        const cells = held.get(r) ?? []
+        if (live.rowAxis.size(r) === 0) continue
+        let h = shrink ? live.rowAxis.def : 0
+        // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
+        let now = live.rowBase.get(r) ?? live.rowAxis.def
+        const unfitted = now === live.rowAxis.def
+        for (const [c, text, si, kind] of cells) {
+          if (!text) continue
+          const css = (styles[si] ?? {}) as Record<string, string | number>
+          if (css.textRotate) {
+            const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
+            h = Math.max(h, turned)
+            if (unfitted && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
+          } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.size(c) - 6, kind !== 1))
+          else if (shrink) h = Math.max(h, Math.ceil(fontPx(css.fontSize, basePx) * 1.2) + 3)
+        }
+        if (h && (shrink ? h !== now : h > now)) sizes.push([r, h])
       }
-      if (h && (shrink ? h !== now : h > now)) sizes.push([r, h])
     }
     for (let i = 0; i < sizes.length; ) {
       let j = i

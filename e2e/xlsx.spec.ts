@@ -1487,6 +1487,26 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('Wrap text grows every row of a long column', async () => {
+    const long = 'Taxi from the airport to the customer office and back again'
+    // 1,500 rows, each with a height the file gives: Wrap text on the column must grow all of them, not the first 1,000
+    const v = await wrapped(Array.from({ length: 1500 }, (_, i) => text(i + 1, `${i + 1} ${long}`, 1, ' ht="15"')).join(''))
+    await v.page.locator('.de-head-c[data-col="0"]').click()
+    await v.btn('Wrap text').click()
+    /** the height of each row that the saved file gives */
+    const heights = async () => {
+      const xml = await (await unzip(new Blob([(await v.save()).bytes]))).text('xl/worksheets/sheet1.xml')
+      return new Map([...xml.matchAll(/<row r="(\d+)"[^>]*?\sht="([\d.]+)"/g)].map((m) => [Number(m[1]), Number(m[2])]))
+    }
+    let h = await heights()
+    for (let i = 0; i < 100 && !(h.get(1500)! > 15); i++) {
+      await v.page.waitForTimeout(100)
+      h = await heights()
+    }
+    for (const r of [1, 2, 1000, 1001, 1500]) expect(h.get(r)).toBeGreaterThan(15)
+    expect(v.errors).toEqual([])
+  })
+
   test('rows fitted above the view do not move it, and a cell gone to far away stays in view (#178)', async () => {
     const long = 'Taxi from the airport to the customer office and back again'
     const v = await wrapped(Array.from({ length: 300 }, (_, i) => text(i + 1, `${i + 1} ${long}`)).join(''))
