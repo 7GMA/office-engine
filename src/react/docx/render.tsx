@@ -460,6 +460,13 @@ const gridRowsOf = (t: Table) => {
   return r
 }
 
+const gapRows = new WeakMap<Table, Gap[][]>()
+const gapsCached = (t: Table) => {
+  let g = gapRows.get(t)
+  if (!g) gapRows.set(t, (g = gapsOf(t)))
+  return g
+}
+
 /**
  * A table, or the rows [from, to) of one split across pages. A part after the first starts with copies of the header
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
@@ -503,7 +510,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         ))}
     </td>
   )
-  const gaps = gapsOf(t)
+  const gaps = gapsCached(t)
   /** the columns a row leaves out before its first cell: a place without borders */
   const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
   /** row `ri`, its merged cells cut at row `limit` */

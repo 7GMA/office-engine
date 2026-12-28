@@ -396,6 +396,110 @@ describe('a row that starts after the first column keeps its cells in their colu
     expect([...xml.matchAll(/<w:wBefore w:w="(\d+)"/g)].map((m) => m[1])).toEqual(['1500', '6000'])
   })
 
+  // (the row the new one was made like is written before it, without its w:gridBefore by then)
+  test('a new row, and a merge that covers the columns left out, in one save', async () => {
+    const d = await open(await file(tbl(cell('a') + cell('b') + cell('c'), left(2) + cell('f'))))
+    op(d, [1, 2], 'rowBelow')
+    merge(d, [0, 1], [1, 2])
+    await settle(d)
+    const want = ['0,0 a', '0,1 bcf 2x2', '2,2 ']
+    expect(grid(tableOf(d))).toEqual(want)
+    expect(await before(d)).toEqual([0, 0, 2])
+    // (the first column of the second row, left out beside the merged cell, is an empty cell in the file)
+    expect(grid(await reopened(d))).toEqual([...want.slice(0, 2), '1,0 ', '2,2 '])
+
+    // the other order
+    const four = `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="3000"/>'.repeat(4)}</w:tblGrid><w:tr>${'abcd'.split('').map(cell).join('')}</w:tr><w:tr>${left(2)}${cell('f')}${cell('g')}</w:tr></w:tbl>`
+    const x = await open(await file(four))
+    merge(x, [0, 1], [1, 2])
+    op(x, [1, 3], 'rowBelow')
+    await settle(x)
+    expect(grid(tableOf(x))).toEqual(['0,0 a', '0,1 bcf 2x2', '0,3 d', '1,3 g', '2,1  2x1', '2,3 '])
+    expect(await before(x)).toEqual([0, 0, 1])
+    expect(grid(await reopened(x))).toEqual(['0,0 a', '0,1 bcf 2x2', '0,3 d', '1,0 ', '1,3 g', '2,1  2x1', '2,3 '])
+  })
+
+  test('a new row with no cell of its own (a merged one goes on in it) leaves the same columns out', async () => {
+    const d = await open(await file(tbl(left(2) + cell('c'), left(2) + cell('f'), cell('g') + cell('h') + cell('i'))))
+    merge(d, [0, 2], [1, 2])
+    op(d, [0, 2], 'rowBelow')
+    op(d, [0, 2], 'colRight')
+    await settle(d)
+    const want = ['0,2 cf 1x3', '0,3 ', '1,3 ', '2,3 ', '3,0 g', '3,1 h', '3,2 i', '3,3 ']
+    expect(grid(tableOf(d))).toEqual(want)
+    expect(grid(await reopened(d))).toEqual(want)
+  })
+
+  test('random commands in one save: the file has the table of the editor', async () => {
+    const FROM = Number(process.env.FUZZ_FROM ?? 1)
+    for (let seed = FROM; seed < FROM + Number(process.env.FUZZ_SEEDS ?? 60); seed++) {
+      let s = seed * 2654435761
+      const int = (n: number) => {
+        s = (s + 0x6d2b79f5) | 0
+        let x = Math.imul(s ^ (s >>> 15), 1 | s)
+        x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+        return ((x ^ (x >>> 14)) >>> 0) % n
+      }
+      let n = 0
+      const cols = 2 + int(4)
+      const rows = Array.from({ length: 2 + int(3) }, () => {
+        const from = int(3) ? int(cols) : 0
+        return `<w:tr>${from ? left(from) : ''}${Array.from({ length: cols - from }, () => cell(String.fromCharCode(97 + n++))).join('')}</w:tr>`
+      })
+      const d = await open(await file(`<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="3000"/>'.repeat(cols)}</w:tblGrid>${rows.join('')}</w:tbl>`))
+      const log: string[] = []
+      for (let step = 1 + int(6); step > 0; step--) {
+        const { cells, nCols } = gridOf(tableOf(d))
+        const at = () => {
+          const c = cells[int(cells.length)]
+          return [c.ri, c.g] as [number, number]
+        }
+        const a = at()
+        const what = (['merge', 'merge', 'merge', 'unmerge', 'undo', 'redo', 'colLeft', 'colRight', 'rowAbove', 'rowBelow', 'rowAbove', 'rowBelow', 'delRow', 'delCol'] as const)[int(14)]
+        if ((what === 'delRow' && tableOf(d).rows.length < 2) || (what === 'delCol' && nCols < 2)) continue
+        const b = what === 'merge' ? at() : a
+        log.push(`${what} ${a} ${b}`)
+        select(d, a, b)
+        if (what === 'merge') d.ed.mergeCells()
+        else if (what === 'unmerge') d.ed.unmergeCell()
+        else if (what === 'undo' || what === 'redo') d.ed[what]()
+        else d.ed.tableOp(what)
+        if (!d.st.blocks.some((x) => x.t === 'tbl')) break
+        for (const c of gridOf(tableOf(d)).cells) if (!cellText(c.cell)) opInsert(d.ed, select(d, [c.ri, c.g]), `<${++n}>`)
+      }
+      if (!d.st.blocks.some((x) => x.t === 'tbl')) continue
+      await settle(d)
+      const now = tableOf(d)
+      const gaps = gapsOf(now)
+      const again = tableOf(await open(await d.client.call('save')))
+      // (an empty cell of the file may stand in a place left out: a merged cell covers the rest of it)
+      const filler = ({ ri, g, cell }: ReturnType<typeof gridOf>['cells'][number]) => !cellText(cell) && gaps[ri].some(([from, k]) => from <= g && g < from + k)
+      const said = `seed ${seed}: ${log.join('; ')}`
+      expect({ said, grid: grid(again).filter((_, i) => !filler(gridOf(again).cells[i])) }).toEqual({ said, grid: grid(now) })
+      for (const client of clients.splice(0)) client.destroy()
+    }
+  }, 600_000)
+
+  test('a damaged number of columns: whole, or none', async () => {
+    for (const [v, at] of [['2.7', 2], ['0.5', 0], ['-1', 0], ['x', 0], ['3', 0], ['1000000000', 0]] as const) {
+      const d = await open(await file(tbl(cell('a') + cell('b') + cell('c'), `<w:trPr><w:gridBefore w:val="${v}"/></w:trPr>${cell('f')}`)))
+      expect([v, grid(tableOf(d))[3]]).toEqual([v, `1,${at} f`])
+      // (written with one column more, it still says what is on screen)
+      op(d, [0, 2], 'colRight')
+      await settle(d)
+      expect([v, grid(await reopened(d))]).toEqual([v, grid(tableOf(d))])
+    }
+  })
+
+  test('the empty places of thousands of rows are found in one pass', () => {
+    const c = (): TableCell => ({ blocks: [], colSpan: 1, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })
+    const t: Table = { t: 'tbl', cols: [10, 10, 10], rows: Array.from({ length: 20_000 }, () => ({ before: 1, cells: [c(), c()] })) }
+    const from = performance.now()
+    expect(gapsOf(t)[19_999]).toEqual([[0, 1]])
+    // (a few ms; 8 s when each row looks through the cells of all)
+    expect(performance.now() - from).toBeLessThan(1000)
+  })
+
   test('as text and as a web page: under their columns', async () => {
     const { st } = await open(await steps())
     expect(docxToText(st.blocks)).toContain('a\tb\tc\n\te\tf\n\t\ti\n')

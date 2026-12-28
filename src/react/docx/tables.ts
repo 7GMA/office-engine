@@ -49,9 +49,27 @@ const overRow = (cells: GridCell[], ri: number) => cells.filter((c) => c.ri < ri
 
 /** for each row, the empty places before its first cell (`before`, less what merged cells from above cover) */
 export function gapsOf(t: Table): Gap[][] {
-  if (!t.rows.some((r) => r.before)) return t.rows.map(() => [])
-  const { cells } = gridOf(t)
-  return t.rows.map(({ before }, ri) => (before ? openColumns(0, before, overRow(cells, ri)) : []))
+  const most = t.rows.reduce((n, r) => Math.max(n, r.before ?? 0), 0)
+  if (!most) return t.rows.map(() => [])
+  // (one pass: per column, the row after the last that a merged cell covers. A table of thousands of rows is drawn with this)
+  const until = new Array<number>(most).fill(0)
+  return t.rows.map(({ before = 0, cells }, ri) => {
+    const gaps: Gap[] = []
+    for (let g = 0; g < before; g++) {
+      if (until[g] > ri) continue
+      const last = gaps[gaps.length - 1]
+      if (last && last[0] + last[1] === g) last[1]++
+      else gaps.push([g, 1])
+    }
+    let g = before
+    for (const c of cells) {
+      while (until[g] > ri) g++
+      if (g >= most) break
+      if (c.rowSpan > 1) for (let k = g; k < Math.min(most, g + c.colSpan); k++) until[k] = ri + c.rowSpan
+      g += Math.max(1, c.colSpan)
+    }
+    return gaps
+  })
 }
 
 export type NewPara = (template: TableCell) => Paragraph
@@ -83,13 +101,13 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
       g++
       continue
     }
+    if (!newCells.length && holes.length) before = g
     const spansInto = above.ri < target && above.ri + above.cell.rowSpan > target
     if (spansInto) {
       const r = rows[above.ri]
       r.cells[above.ci] = { ...r.cells[above.ci], rowSpan: r.cells[above.ci].rowSpan + 1 }
     } else {
-      if (!newCells.length) before = holes.length ? g : 0
-      else for (const [, n] of holes) newCells.push(blankCell(above.cell, mk, n))
+      if (newCells.length) for (const [, n] of holes) newCells.push(blankCell(above.cell, mk, n))
       holes = []
       newCells.push(blankCell(above.cell, mk, above.cell.colSpan))
     }

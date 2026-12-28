@@ -1494,6 +1494,16 @@ describe('what a layout holds is bounded', () => {
     expect(big.rows[1].cells[0].g).toBe(1000)
   })
 
+  test('a row that starts after the first column, and a damaged number of those left out (#213)', async () => {
+    const at = async (v: string) => {
+      const cells = (t: string) => t.split('').map((x) => `<w:tc>${para(x)}</w:tc>`).join('')
+      const [page] = await layout(`<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid><w:tr>${cells('abc')}</w:tr><w:tr><w:trPr><w:gridBefore w:val="${v}"/></w:trPr>${cells('f')}</w:tr></w:tbl>${para('')}`)
+      const x = (t: string) => texts(page.items).find((i) => i.text === t)!.x
+      return 'abc'.split('').find((t) => x(t) === x('f'))
+    }
+    for (const [v, under] of [['1', 'b'], ['2.7', 'c'], ['0.5', 'a'], ['-1', 'a'], ['1000', 'a']]) expect([v, await at(v)]).toEqual([v, under])
+  })
+
   test('a long chain of keep-with-next paragraphs is laid out once, not once for each paragraph of it', async () => {
     const tiny = (i: number) => `<w:p><w:pPr><w:keepNext/><w:spacing w:before="0" w:after="0" w:line="1" w:lineRule="exact"/></w:pPr><w:r><w:t>k${i}</w:t></w:r></w:p>`
     // 3,000 chained lines of 1/20 pt (about 210 px) after a line: the chain fits the page, and so does the rest

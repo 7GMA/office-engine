@@ -104,6 +104,15 @@ export const tableId = (item: number, nth: number): number => item + nth * 2 ** 
 /** the body item a table of the file is in, and which of its tables it is */
 export const placeOfTable = (id: number): { item: number; nth: number } => ({ item: id % 2 ** 32, nth: Math.floor(id / 2 ** 32) })
 
+/**
+ * The columns a row leaves out before its first cell, as the file says it (w:gridBefore), in a grid of `cols` columns.
+ * Damaged (not a number, or past the grid; Word has 63 columns at most when there is no grid to go by): none.
+ */
+export function columnsBefore(v: string | undefined, cols: number): number {
+  const n = Math.trunc(Number(v))
+  return n > 0 && n < (cols || 63) ? n : 0
+}
+
 /** Write-back spec for a table regenerated from the editor model (`t.tid` set). */
 export function tableSpec(t: Table): TableSpec {
   return {

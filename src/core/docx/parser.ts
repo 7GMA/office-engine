@@ -19,7 +19,7 @@ import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
-import { fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
+import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -1226,8 +1226,7 @@ export class Converter {
       if (kid(trPr, 'tblHeader')) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
-      // (Word's tables have 63 columns at most)
-      let col = Math.min(1000, Math.max(0, num(kid(trPr, 'gridBefore')?.a.val, 0)!))
+      let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
       if (col) row.before = col
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
