@@ -661,7 +661,7 @@ await doc.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 99,
 await doc.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['Red', ''] })               // column B shows the rows of "Red" and of blank cells; `shown: null` clears it
 const list = await doc.call('xlsx.filterValues', 0, 1) // { values, shown, capped?, other? }: what column B shows in the rows the other columns let through, and what is checked
 // the filter of a sheet comes with `xlsx:progress` once it is read, and with `layout` of every edit result: `filter: { range, cols } | null`
-await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet after sheet 0 with the rows of a CSV / TSV, streamed in when loaded
+await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet after sheet 0 with the rows of a CSV / TSV, streamed in when loaded. `name`: the sheet's, as given; without one, the file's without its extension
 await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), the values as shown
 // open(src, { residentCells: 12_000_000 }): cells of a CSV / TSV kept in memory; the other rows are read from the file as they are shown
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the

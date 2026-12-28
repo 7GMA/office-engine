@@ -7,6 +7,7 @@ import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
+import { sheetName } from './names'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
@@ -126,7 +127,7 @@ export interface ImportSheet {
 }
 
 function uniqueSheetName(raw: string, used: Set<string>, fallback: string): string {
-  const base = raw.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || fallback
+  const base = sheetName(raw) || fallback
   let name = base
   for (let k = 2; used.has(name.toLowerCase()); k++) {
     const suffix = ` (${k})`
@@ -194,8 +195,8 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
  * Builds a one-sheet workbook from rows of text.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
  */
-export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma = false): Promise<Blob> {
-  return sheetsToXlsx([{ name: sheetName, rows }], decimalComma)
+export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false): Promise<Blob> {
+  return sheetsToXlsx([{ name, rows }], decimalComma)
 }
 
 // ---------------------------------------------------------------- text / Markdown → DOCX

@@ -12,6 +12,7 @@ import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
+import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
@@ -124,13 +125,7 @@ export const PLAIN_KIND: Record<PlainFormat, 'xlsx' | 'docx'> = {
   code: 'docx',
 }
 
-export const extOf = (name?: string) => /\.([^./\\]+)$/.exec(name ?? '')?.[1].toLowerCase() ?? ''
-
-/** the name of the file inside a gzip-compressed one: x.svgz → x.svg, x.csv.gz → x.csv; null for other names */
-export function unpackedName(name = ''): string | null {
-  const ext = extOf(name)
-  return ext === 'svgz' ? name.slice(0, -1) : ext === 'gz' ? name.slice(0, -3) : null
-}
+export { extOf, unpackedName }
 
 /** gzip's magic bytes */
 export const isGzip = (b: Uint8Array) => b[0] === 0x1f && b[1] === 0x8b
@@ -468,7 +463,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
     case 'csv':
     case 'tsv': {
       const sep = format === 'tsv' ? '\t' : detectSeparator(text)
-      return rowsToXlsx(parseCsv(text, sep), (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1', sep === ';')
+      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';')
     }
     case 'text':
       return parasToDocx(textToParas(text))
@@ -478,7 +473,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)
         if (sheets.length === 1 && !sheets[0].name) {
-          sheets[0] = { ...sheets[0], name: (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1' }
+          sheets[0] = { ...sheets[0], name: fileBase(name) || 'Sheet1' }
         }
         return sheetsToXlsx(sheets)
       }

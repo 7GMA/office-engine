@@ -4,6 +4,7 @@
  */
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
+import { fileBase, sheetName } from '../names'
 import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
 import { writeXlsxComments } from './comments'
@@ -4344,10 +4345,11 @@ export class XlsxEditor {
 
   /**
    * Adds a sheet after `after` holding the rows of a delimited text file (CSV / TSV): they stream into the sheet
-   * when it is loaded, like a sheet's XML does. `name` defaults to the file's name.
+   * when it is loaded, like a sheet's XML does. `name`: the sheet's, as it is given; the file's without its extension
+   * when none is.
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
-    const base = sheetName((name ?? imp.source.name ?? '').replace(/\.[^./\\]+$/, '')) || 'Imported'
+    const base = sheetName(name ?? fileBase(imp.source.name)) || 'Imported'
     return this.bookOp({ op: 'add', name: base, after }, (d, report) => loadDelimited(d, imp, report))
   }
 
@@ -4566,14 +4568,6 @@ export class XlsxEditor {
       },
     })
   }
-}
-
-/**
- * A name a sheet can have: at most 31 characters, none of \ / ? * [ ] :, and no apostrophe at either end (Excel
- * refuses those; a name ending with one cannot be quoted in a formula, and other programs drop the sheet).
- */
-function sheetName(raw: string): string {
-  return raw.trim().slice(0, 31).replace(/[\\/?*[\]:]/g, '_').replace(/^'|'$/g, '_').trim()
 }
 
 /**
