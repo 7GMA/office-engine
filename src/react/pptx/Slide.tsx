@@ -495,10 +495,15 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   // (one for this copy of the picture: several viewers, and thumbnails, are on one page)
   const id = `fx${useId().replace(/:/g, '')}`
   const { box } = el
-  const outline = pictureOutline(el, box.w, box.h)
+  let outline = pictureOutline(el, box.w, box.h)
+  // Use the same SVG stroke as a cut picture: a CSS outline cannot express the dash lengths.
+  if (!outline && el.stroke?.dash) {
+    const rect = `M0 0H${box.w}V${box.h}H0Z`
+    outline = { areas: [rect], line: rect }
+  }
   const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
-  // a rectangle's line is a CSS outline; a shape's runs along it
+  // a plain rectangle needs only a CSS outline
   const line = el.stroke && cssColor(el.stroke.c)
   if (el.stroke && !outline) style.outline = el.stroke.cmpd ? strokeCss(el.stroke) : `${el.stroke.w}px solid ${line ?? 'transparent'}`
   let img: CSSProperties = { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }
@@ -567,7 +572,17 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
 }
 
 // (a CSS `double` border needs three pixels to show as two lines)
-const strokeCss = (s: Stroke | undefined) => (s ? `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${s.cmpd ? 'double' : 'solid'} ${cssColor(s.c) ?? 'transparent'}` : undefined)
+function strokeCss(s: Stroke | undefined) {
+  if (!s) return undefined
+  let style = 'solid'
+  if (s.cmpd) style = 'double'
+  else if (s.dash) {
+    // Only dot and sysDot have a single dash as long as the gap.
+    const pattern = s.dash.split(' ')
+    style = pattern.length === 2 && pattern[0] === pattern[1] ? 'dotted' : 'dashed'
+  }
+  return `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${style} ${cssColor(s.c) ?? 'transparent'}`
+}
 
 function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; client: DocumentClient; live: boolean; h: number; sid?: number; at: [number, number]; editing?: SlideEditing }) {
   const fill = useFillCss(client, cell.fill, live)

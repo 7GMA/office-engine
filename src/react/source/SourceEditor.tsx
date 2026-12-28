@@ -1,6 +1,6 @@
-import { memo, useMemo, useRef, type KeyboardEvent } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { indentUnit, nextIndent, shiftLines, wholeLines } from '../../core/indent'
-import { HIGHLIGHT_MAX, highlightLines, LANGUAGE_NAME, languageOf, type Token } from '../../core/syntax'
+import { HIGHLIGHT_MAX, LANGUAGE_NAME, languageOf, lineHighlighter, type Token } from '../../core/syntax'
 import { Icon } from '../edit/Toolbar'
 import { useStrings } from '../strings'
 
@@ -30,9 +30,48 @@ const Line = memo(function Line({ toks }: { toks: Token[] }) {
   )
 })
 
+/** lines are drawn in blocks of this many; the blocks in view, with two more above and below, in colors */
+const BLOCK = 20
+
+const textOf = (toks: Token[]) => toks.map(([, s]) => s).join('')
+
+/**
+ * A block of lines. Out of view it is its text in one piece: no element per token, and as wide and as high as the
+ * textarea has those lines. One whose lines did not change is not drawn again. (It is given its own lines, not the
+ * file's: a development build of React looks through what a component is given each time it is drawn.)
+ */
+const Block = memo(
+  function Block({ lines, colored }: { lines: Token[][]; colored: boolean }) {
+    // (lines with nothing to color are one piece in view too: a long one is not drawn anew as it is scrolled past)
+    if (colored && lines.some((toks) => toks.some(([c]) => c)))
+      return (
+        <div>
+          {lines.map((toks, k) => (
+            <Line key={k} toks={toks} />
+          ))}
+        </div>
+      )
+    return <div>{lines.map(textOf).join('\n') + '\n'}</div>
+  },
+  (a, b) => a.colored === b.colored && a.lines.length === b.lines.length && a.lines.every((toks, k) => toks === b.lines[k]),
+)
+
+/** the first of `n` for which `is` holds; it holds for all after that one */
+function firstThat(n: number, is: (i: number) => boolean): number {
+  let lo = 0
+  while (lo < n) {
+    const mid = (lo + n) >> 1
+    if (is(mid)) n = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
 /**
  * The text of a Markdown / HTML / SVG / diagram / source file, editable, with line numbers and syntax colors: a
  * transparent textarea over the colored text, both sized by their content in one grid cell (they scroll together).
+ * The whole text is drawn, so the page itself knows how wide and how high it is; the colors are drawn for the lines in
+ * view alone, and a key draws again only the block of lines it changed.
  * The colors are only drawn: the text is the textarea's, as typed.
  */
 export function SourceEditor({ text, language, label, onChange, readOnly, notice, onCopy, onDownload, full }: SourceEditorProps) {
@@ -41,13 +80,33 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   const name = label ?? (id !== 'text' ? LANGUAGE_NAME[id ?? language] : undefined) ?? t.source.source
   // past the limit, or in no known language: the text as it is, in one piece
   const colored = !!id && id !== 'text' && text.length <= HIGHLIGHT_MAX
-  const lines = useMemo(() => (colored ? highlightLines(id, text) : null), [colored, id, text])
-  const count = useMemo(() => {
-    let n = 1
-    for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++
-    return n
-  }, [text])
+  const highlight = useMemo(() => lineHighlighter(colored ? id : undefined), [colored, id])
+  const lines = useMemo(() => highlight(text).toks, [highlight, text])
+  const count = lines.length
   const gutter = useMemo(() => Array.from({ length: count }, (_, k) => k + 1).join('\n'), [count])
+  const scroll = useRef<HTMLDivElement>(null)
+  const code = useRef<HTMLPreElement>(null)
+  /** the blocks of lines the pane shows */
+  const [view, setView] = useState({ from: 0, to: 4 })
+  const look = () => {
+    const el = scroll.current
+    const blocks = code.current?.children
+    // (a pane not shown has nothing in view: it is looked at again when it is)
+    if (!el || !blocks || !el.clientHeight) return
+    const pane = el.getBoundingClientRect()
+    const from = firstThat(blocks.length, (i) => blocks[i].getBoundingClientRect().bottom > pane.top)
+    const to = firstThat(blocks.length, (i) => blocks[i].getBoundingClientRect().top >= pane.bottom)
+    setView((v) => (v.from === from && v.to === to ? v : { from, to }))
+  }
+  useLayoutEffect(() => {
+    // (a pane resized or shown, or a text of another size: a font arrived, the page zoomed)
+    const seen = new ResizeObserver(look)
+    seen.observe(scroll.current!)
+    seen.observe(code.current!)
+    return () => seen.disconnect()
+  }, [])
+  // (other lines: what is at the place scrolled to may be others)
+  useLayoutEffect(look, [lines])
   // Escape, then Tab or Shift+Tab: leave the editor (alone they indent)
   const leaving = useRef(false)
   const insert = (el: HTMLTextAreaElement, s: string) => {
@@ -128,13 +187,15 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
         )}
       </div>
       {notice && <div className="de-src-notice">{notice}</div>}
-      <div className="de-src-scroll">
+      <div className="de-src-scroll" ref={scroll} onScroll={look}>
         <pre className="de-src-gutter" aria-hidden="true">
           {gutter}
         </pre>
         <div className="de-src-code">
-          <pre className="de-src-hl" aria-hidden="true">
-            {lines ? lines.map((toks, k) => <Line key={k} toks={toks} />) : text + '\n'}
+          <pre className="de-src-hl" aria-hidden="true" ref={code}>
+            {Array.from({ length: Math.ceil(count / BLOCK) }, (_, i) => (
+              <Block key={i} lines={lines.slice(i * BLOCK, (i + 1) * BLOCK)} colored={i >= view.from - 2 && i < view.to + 2} />
+            ))}
           </pre>
           <textarea
             className="de-src-input"
