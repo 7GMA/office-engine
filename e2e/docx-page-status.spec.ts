@@ -65,6 +65,64 @@ test('a page gone to is the current one, though the end of the document keeps it
   expect(v.errors).toEqual([])
 })
 
+test('a page gone to is forgotten once the view leaves it: back at the end, it is the last page (#291)', async () => {
+  const v = await viewer({ src: 'samples/sample.docx', controller: true })
+  await zoom(v, 0.25)
+  const go = async (n: number) => {
+    await v.page.evaluate((x) => window.__ctl.gotoPage(x), n)
+    await v.page.waitForTimeout(120)
+    return page(v)
+  }
+  // (pages this small: a third down the view is on the second one already)
+  const top = await at(v, 0)
+  expect(await at(v, Infinity)).toBe(7)
+  // away and back by script
+  expect(await go(6)).toBe(6)
+  expect(await at(v, 0)).toBe(top)
+  expect(await at(v, Infinity)).toBe(7)
+  // with the wheel
+  expect(await go(6)).toBe(6)
+  await v.page.mouse.move(600, 500)
+  const wheel = async (d: number) => {
+    await v.page.mouse.wheel(0, d)
+    await v.page.waitForTimeout(400)
+    return page(v)
+  }
+  expect(await wheel(-3000)).toBe(top)
+  expect(await wheel(5000)).toBe(7)
+  // a page gone to from far away is not lost on the way there
+  expect(await at(v, 0)).toBe(top)
+  expect(await go(6)).toBe(6)
+  // another size of the view, another zoom, and back
+  const size = v.page.viewportSize()!
+  await v.page.setViewportSize({ width: size.width, height: size.height - 60 })
+  await v.page.waitForTimeout(200)
+  await v.page.setViewportSize(size)
+  await v.page.waitForTimeout(200)
+  expect(await at(v, Infinity)).toBe(7)
+  expect(await go(6)).toBe(6)
+  await zoom(v, 0.5)
+  await zoom(v, 0.25)
+  expect(await at(v, Infinity)).toBe(7)
+  expect(v.errors).toEqual([])
+})
+
+test('a page gone to stays the current one while the text is typed in (#291)', async () => {
+  const v = await viewer({ src: 'samples/sample.docx', controller: true, editable: true, onSave: true })
+  await zoom(v, 0.5)
+  await v.page.evaluate(() => window.__ctl.gotoPage(6))
+  await v.page.waitForTimeout(150)
+  expect(await page(v)).toBe(6)
+  const y = () => v.page.evaluate(() => document.querySelector<HTMLElement>('.de-scroll')!.scrollTop)
+  const before = await y()
+  await v.page.locator('.de-page[data-page="6"] [data-pa] [data-o]').nth(3).click()
+  await v.page.keyboard.type('x')
+  await v.page.waitForTimeout(300)
+  expect(await y()).toBe(before)
+  expect(await page(v)).toBe(6)
+  expect(v.errors).toEqual([])
+})
+
 test('a document hardly longer than the view, and short pages between long ones (#291)', async () => {
   const br = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
   const two = await serve(para('one') + br + para('two'))

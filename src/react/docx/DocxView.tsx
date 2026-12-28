@@ -581,9 +581,15 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const way = Math.min(maxLogicalY - 1, below)
   const seen = way > 0 ? third + below * Math.max(0, 1 - Math.max(0, maxLogicalY - 1 - scrollY) / way) : third
   // a page a host went to is the current one where that left the view, though the end of the document kept it from the
-  // top (its button for the page before would go nowhere)
-  const [wentTo, setWentTo] = useState<{ n: number; top: number; y: number } | null>(null)
-  const went = wentTo && tops[wentTo.n - 1] === wentTo.top && Math.abs(scrollY - wentTo.y) <= 1
+  // top (its button for the page before would go nowhere). It is until the view moves, its size or the pages change
+  const [wentTo, setWentTo] = useState<{ n: number; top: number; y: number; h: number; z: number } | null>(null)
+  const went = wentTo && tops[wentTo.n - 1] === wentTo.top && wentTo.h === size.h && wentTo.z === z && Math.abs(scrollY - wentTo.y) <= 1
+  const wentThere = useRef(wentTo)
+  useIsoLayoutEffect(() => {
+    // (the pages drawn follow the scroll position a frame late: not there yet is not gone away)
+    if (went) wentThere.current = wentTo
+    else if (wentTo && (wentThere.current === wentTo || Math.abs(scroll.now() - wentTo.y) > 1 || tops[wentTo.n - 1] !== wentTo.top || wentTo.h !== size.h || wentTo.z !== z)) setWentTo(null)
+  })
   const cur = !tops.length ? 0 : went ? wentTo.n : lowerIndex(tops, seen) + 1
   // word count (debounced, off the typing path)
   const [words, setWords] = useState(0)
@@ -1282,7 +1288,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const top = tops[at - 1]
       if (top === undefined) return
       scrollToY(top - 16)
-      setWentTo({ n: at, top, y: scroll.now() })
+      setWentTo({ n: at, top, y: scroll.now(), h: size.h, z })
     },
     undo: () => {
       if (isEditing) editor.undo()
