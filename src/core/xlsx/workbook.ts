@@ -829,7 +829,7 @@ function ordered(cells: unknown[]): unknown[] {
 }
 
 /** a formula calling a function whose value is of the moment (what the file holds for it is of the day it was saved) */
-const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
+export const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
 
 class SstHandler implements SaxHandler {
   strings: string[] = []
@@ -1006,6 +1006,8 @@ export class XlsxWorkbook {
   active?: number
   /** `<workbookProtection lockStructure>`: sheets cannot be added, renamed, deleted or moved */
   lockStructure = false
+  /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
+  iterate?: { count: number; delta: number }
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1052,10 +1054,16 @@ export class XlsxWorkbook {
     const styles = parseSheetStyles(stylesPath ? await pkg.xml(stylesPath) : undefined, theme)
     const pr = kid(root, 'workbookPr')
     const date1904 = pr?.a.date1904 === '1' || pr?.a.date1904 === 'true'
-    const full = kid(root, 'calcPr')?.a.fullCalcOnLoad
+    const calcPr = kid(root, 'calcPr')?.a ?? {}
+    const full = calcPr.fullCalcOnLoad
     const wb = new XlsxWorkbook(pkg, mainPath, rels, sheets, styles, date1904, theme, full === '1' || full === 'true')
     const lock = kid(root, 'workbookProtection')?.a.lockStructure
     wb.lockStructure = lock === '1' || lock === 'true'
+    if (calcPr.iterate === '1' || calcPr.iterate === 'true') {
+      const count = Math.floor(Number(calcPr.iterateCount ?? 100))
+      const delta = Number(calcPr.iterateDelta ?? 0.001)
+      wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
+    }
     wb.active = active
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
@@ -1330,7 +1338,7 @@ export class XlsxWorkbook {
       this.calc.invalidate()
       const sheets = this.calc.computeMissing(cells, clock)
       // what computing them built (a parsed formula per cell) is not kept for a document that may only be read
-      this.calc.invalidate()
+      this.calc.invalidate(true)
       // the sheets shown meanwhile show the values as they are now
       for (const i of sheets) {
         const d = this.sheetsData.get(i)

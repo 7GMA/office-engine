@@ -2,6 +2,7 @@
  * XLSX editing: cell values/formats live in the worker's SheetData; on save each
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
+import type { CircleCell } from './calc'
 import { officeHex } from '../color'
 import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
@@ -25,7 +26,7 @@ import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit 
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
-import { loadDelimited, type DelimitedImport } from './import'
+import { loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
@@ -125,6 +126,8 @@ export interface Change {
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
   /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
   filtered?: boolean
+  /** what the circles this change computed held before, given back when it is rolled back (not at Undo); kept only while it can be */
+  circles?: CircleCell[]
 }
 
 export type { HeaderRename }
@@ -1199,6 +1202,7 @@ export class XlsxEditor {
     }
     await wb.settled()
     for (const d of wb.sheetsData.values()) expandShared(d)
+    wb.calc.forgetCircles()
   }
 
   private apply(d: SheetData, cells: CellChange[], which: 'prev' | 'next') {
@@ -1232,6 +1236,7 @@ export class XlsxEditor {
         if (which === 'next' && ch.nextD === undefined && f1 !== undefined) ch.nextD = d.dynamic.has(ch.key)
       }
       if (f1) formulaKeys.push({ sheet, key: ch.key })
+      if (f1 && f0 !== f1) this.wb.calc.entered.add(`${sheet}:${ch.key}`)
     }
     // only value changes matter for dependents (formatting doesn't)
     const changed = cells.filter((c) => {
@@ -1299,9 +1304,20 @@ export class XlsxEditor {
     }
   }
 
+  /** says on an action's result what circular references it left without a value (see `XlsxEditResult.circular`) */
+  tellCircles(res: XlsxEditResult | null) {
+    const found = this.wb.calc.takeCircles()
+    if (!res) return
+    for (const [name, cells] of Object.entries(found) as ['circular' | 'uncomputed', { sheet: number; key: number }[] | undefined][]) {
+      if (cells) res[name] = cells.map(({ sheet, key }) => ({ sheet, r: Math.floor(key / MAX_COL), c: key % MAX_COL }))
+    }
+  }
+
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
   private newStep(ch: Change) {
     ch.step = ++this.steps
+    // (the list goes on filling while the action computes; only a room rolls a change back)
+    if (this.wb.calc.shared) ch.circles = this.wb.calc.computed
     this.undoStack.push(ch)
     if (this.undoStack.length > 200) this.undoStack.shift()
     this.redoStack = []
@@ -2358,6 +2374,7 @@ export class XlsxEditor {
   }
 
   private step(ch: Change, which: 'prev' | 'next'): XlsxEditResult {
+    this.wb.calc.forgetCircles()
     const d = this.sheet(ch.sheet)
     this.lastRecalc = []
     this.lastGrown = undefined
@@ -2424,7 +2441,15 @@ export class XlsxEditor {
    */
   revertRecord(ch: Change | undefined, owner?: MarkOwner): XlsxEditResult | null {
     let res: XlsxEditResult | null = null
-    const undo = () => void (res = ch ? this.step(ch, 'prev') : null)
+    const undo = () => {
+      if (!ch) return
+      this.wb.calc.givenBack = ch.circles
+      try {
+        res = this.step(ch, 'prev')
+      } finally {
+        this.wb.calc.givenBack = undefined
+      }
+    }
     if (owner && this.tracker) this.tracker.release(owner, true, undo)
     else undo()
     return res
@@ -3867,7 +3892,8 @@ export class XlsxEditor {
 
   // ---------------------------------------------------------------- workbook (sheet list)
 
-  async bookOp(op: BookOp): Promise<XlsxEditResult> {
+  /** `rows`: what gives the rows of a sheet added, which come in after it (see `importText`) */
+  async bookOp(op: BookOp, rows?: SheetLoader): Promise<XlsxEditResult> {
     if (this.wb.lockStructure) throw new Error('The structure of this workbook is locked (protected): sheets cannot be added, renamed, deleted or moved. Unprotect the workbook (in Excel) to change it.')
     await this.ready()
     const pkg = this.wb.pkg
@@ -3923,6 +3949,7 @@ export class XlsxEditor {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
         const path = pkg.freeName('xl/worksheets', 'sheet', 'xml')
         this.newSheets.set(path, xml)
+        if (rows) this.wb.loaders.set(path, rows)
         // (its XML is as the workbook is now: it follows what changes from here on)
         this.wb.followSince.set(path, this.wb.followLog.length)
         pkg.setPart(path, xml)
@@ -4072,12 +4099,15 @@ export class XlsxEditor {
     await this.wb.loadNames().catch(() => {})
     // (last: a formula reads a name as the deletion left it)
     if (op.op === 'delete') recalc = this.recalcAll()
-    // (a text that named the sheet by its old name, INDIRECT's, names none now: the formulas computed at every change)
-    if (op.op === 'rename') {
-      this.wb.calc.invalidate()
-      recalc = [...this.wb.calc.recalc([], [], true, true)]
+    else {
+      // what reads sheets by their order reads others now; a copy of a sheet is read first, to be among them
+      // (not the rows of a file being imported: they come in on their own, those of a long one over many seconds)
+      if (!rows) await this.ready()
+      // (a text that named the sheet by its old name, INDIRECT's, names none now)
+      if (op.op === 'rename') this.wb.calc.invalidate()
+      recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]
     }
-    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
+    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
   }
 
   /**
@@ -4258,9 +4288,7 @@ export class XlsxEditor {
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
     const base = sheetName((name ?? imp.source.name ?? '').replace(/\.[^./\\]+$/, '')) || 'Imported'
-    const res = await this.bookOp({ op: 'add', name: base, after })
-    this.wb.loaders.set(this.wb.sheets[after + 1].path, (d, report) => loadDelimited(d, imp, report))
-    return res
+    return this.bookOp({ op: 'add', name: base, after }, (d, report) => loadDelimited(d, imp, report))
   }
 
   // ---------------------------------------------------------------- save

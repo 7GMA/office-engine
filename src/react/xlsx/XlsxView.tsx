@@ -451,9 +451,14 @@ class XlsxStore {
     }
   }
 
+  /** told of the circular references an action of this user left without a value */
+  onCircles?: (res: XlsxEditResult) => void
+
   /** applies an edit result: new styles, layout, sheet list + refetch of touched rows */
   applied(res: XlsxEditResult | null, meta: WorkbookMeta) {
     if (!res) return
+    // (circular references: said to the one whose action it was, not for what others did or for an edit made again)
+    if ((res.circular || res.uncomputed) && !res.remote && !res.rebased) this.onCircles?.(res)
     // a cut not pasted yet goes through what changed: here, by undo or redo, or in a room by someone else
     const from = this.clip?.from
     if (from?.pending && !res.rebased) from.pending = cutEdited(from.pending, res, meta.sheets)
@@ -706,6 +711,16 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const [renaming, setRenaming] = useState<string | null>(null)
   /** a message about a sheet action (a name refused or changed) */
   const [note, setNote] = useState<string | null>(null)
+  /** circular references the last action left without a value */
+  const [circles, setCircles] = useState<string | null>(null)
+  useEffect(() => {
+    store.onCircles = (res) => {
+      const sheets = res.sheets ?? meta.sheets
+      const list = (cells: NonNullable<XlsxEditResult['circular']>) => cells.map((x) => `${x.sheet === res.sheet ? '' : `${sheets[x.sheet]?.name}!`}${colName(x.c)}${x.r + 1}`).join(', ')
+      setCircles([res.circular && str.xlsx.circular(list(res.circular)), res.uncomputed && str.xlsx.circularShared(list(res.uncomputed))].filter(Boolean).join(' '))
+    }
+    return () => void (store.onCircles = undefined)
+  }, [store, meta, str])
   const [tabMenu, setTabMenu] = useState<{ id: string; x: number; y: number } | null>(null)
   /** the sheet about to be deleted: asked first, a deleted sheet does not come back with Undo */
   const [deleting, setDeleting] = useState<string | null>(null)
@@ -992,6 +1007,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         />
       )}
       {note && <Toast text={note} onDone={() => setNote(null)} />}
+      {circles && <Toast text={circles} ms={9000} onDone={() => setCircles(null)} />}
     </div>
   )
 }
