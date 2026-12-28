@@ -1089,6 +1089,8 @@ interface EditState {
   bar: boolean
   /** 'enter': started by typing (arrows point / commit), 'edit': F2, double click, formula bar */
   mode: 'enter' | 'edit'
+  /** opened by Backspace: whether the cell held something (one that was empty and is left so is not written: no step of Undo) */
+  held?: Promise<boolean>
   /** what the cell's list did not take, put back to be put right: entered again as it is, it is let go */
   refused?: string
   caret: number
@@ -2268,13 +2270,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (w && (w.sheet !== at.sheet || w.r !== at.r || w.c !== at.c)) opening.current = null
     return opening.current
   }
-  const startEdit = async (initial?: string, bar = false) => {
+  const startEdit = async (initial?: string, bar = false, held?: EditState['held']) => {
     // (a sheet still being read cannot be typed in yet: said, where the keys would otherwise go nowhere without a word)
     if (editable && !s.done && !edit) setToast(str.xlsx.sheetLoading)
     if (!editable || !s.done || edit) return
     const { r: ar, c: ac } = act
     const begin = (value: string, initialText: string, mode: EditState['mode']) =>
-      setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
+      setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, held, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
     // typing replaces the content: no need to know the current value
     if (initial !== undefined) {
       opening.current = null
@@ -2300,6 +2302,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
   const write = async (e: EditState, cells: CellInput[], range: Range) => {
+    if (e.held && cells.length === 1 && !cells[0].input && !(await e.held)) return
     if (await runWide(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }), range, e.sheet)) return
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
@@ -3117,10 +3120,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } else if (e.key === 'Delete') {
       e.preventDefault()
       clearRange()
-    } else if (e.key === 'Backspace' && !e.nativeEvent.isComposing) {
+    } else if (e.key === 'Backspace' && !ctrl && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing) {
       // the active cell alone is emptied, and open to type in: what it held is gone once that is entered
       e.preventDefault()
-      void startEdit('')
+      // (asked now, before anything typed after it is written; not known: it is written)
+      const held = client.call('xlsx.cell', place(), act.r, act.c).then((d) => shown(d, act.r, act.c) !== '', () => true)
+      void startEdit('', false, held)
     }
     // (a key that types is not handled here: its text lands in the hidden field of the grid, which starts the edit, so that
     // what an IME or a virtual keyboard composes there is not cut in two)
@@ -3384,9 +3389,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     let from = (down ? rect.r0 : rect.c0) - 1
     while (down && from >= 0 && filtered(from)) from--
     if (from < 0) return undefined
-    // (a merged cell as wide as the selection holds what it shows in its first row)
-    const m = down ? mergeAt(from, rect.c0) : mergeAt(rect.r0, from)
-    if (m && (down ? m.c0 === rect.c0 && m.c1 === rect.c1 : m.r0 === rect.r0 && m.r1 === rect.r1)) from = down ? m.r0 : m.c0
+    // A merged cell as wide as the selection holds what it shows in its first row. One that goes out of the selection, or
+    // begins further up, has empty cells there that nobody sees: nothing is filled from them.
+    const over = s.merges.filter((m) => (down ? m.r0 <= from && from <= m.r1 && m.c0 <= rect.c1 && m.c1 >= rect.c0 : m.c0 <= from && from <= m.c1 && m.r0 <= rect.r1 && m.r1 >= rect.r0))
+    if (over.length === 1 && (down ? over[0].c0 === rect.c0 && over[0].c1 === rect.c1 : over[0].r0 === rect.r0 && over[0].r1 === rect.r1)) from = down ? over[0].r0 : over[0].c0
+    else if (over.some((m) => (down ? m.c0 < rect.c0 || m.c1 > rect.c1 || m.r0 < from : m.r0 < rect.r0 || m.r1 > rect.r1 || m.c0 < from))) return undefined
     if (!down) return { op: 'fill', range: { ...rect, c0: from }, dir, src: { ...rect, c0: from, c1: from } }
     return { op: 'fill', range: { ...rect, r0: from }, dir, src: { ...rect, r0: from, r1: from }, ...(from < rect.r0 - 1 ? { skip: [[from + 1, rect.r0 - 1]] } : {}) }
   }

@@ -148,7 +148,49 @@ test('Backspace empties the active cell alone and opens it; Delete empties the s
   expect(v.errors).toEqual([])
 })
 
+test('Backspace on an empty cell left empty is no step: Redo stays; with a modifier it does nothing (#203)', async () => {
+  const v = await serve([sheet([['x'], [null, 'a']])])
+  await v.clickCell('A2')
+  await keys(v, 'q', 'Enter', 'ControlOrMeta+z')
+  await v.waitShown('A2', '')
+  await v.clickCell('C5')
+  await keys(v, 'Backspace', 'Enter')
+  await active(v, 'C6')
+  await keys(v, 'ControlOrMeta+y')
+  await v.waitShown('A2', 'q')
+  // one filled a moment ago is emptied, however fast the keys come
+  await v.clickCell('C5')
+  await keys(v, 'n', 'Enter', 'Shift+Enter', 'Backspace', 'Enter')
+  expect(await grid(v, ['A2', 'C5'])).toBe('q|')
+  await keys(v, 'ControlOrMeta+z')
+  await v.waitShown('C5', 'n')
+  await v.clickCell('B2')
+  await keys(v, 'ControlOrMeta+Backspace', 'Shift+Backspace')
+  expect(await v.page.locator('textarea.de-cell-edit').count()).toBe(0)
+  await keys(v, 'Enter')
+  expect(await grid(v, ['B2'])).toBe('a')
+  expect(v.errors).toEqual([])
+})
+
 describe('Ctrl/⌘+D and Ctrl/⌘+R on one row or column (#203)', () => {
+  test('nothing is filled from the covered part of a merged cell', async () => {
+    const v = await serve([sheet([['t', null, 'c'], ['k', 'l', 'm'], ['n', 'o', 'p'], [null, 'r', 's']], '<mergeCells count="2"><mergeCell ref="A1:B1"/><mergeCell ref="A3:A4"/></mergeCells>')])
+    for (const cell of ['A2', 'B2']) {
+      await v.clickCell(cell)
+      await keys(v, 'ControlOrMeta+d')
+    }
+    await v.selectRange('B2', 'C2')
+    await keys(v, 'ControlOrMeta+d')
+    await v.clickCell('B4')
+    await keys(v, 'ControlOrMeta+r')
+    expect(await grid(v, ['A1', 'A2', 'B2', 'C2', 'B4'])).toBe('t|k|l|m|r')
+    // as wide as the selection: what the merged cell shows
+    await v.selectRange('A2', 'B2')
+    await keys(v, 'ControlOrMeta+d')
+    await v.waitShown('A2', 't')
+    expect(v.errors).toEqual([])
+  })
+
   test('the row above, the column to the left; one Undo, back to the cells filled', async () => {
     const v = await serve([sheet([[1, 10], [2, { f: 'A2*2', v: 4 }], [3, 30]])])
     await v.clickCell('A4')
