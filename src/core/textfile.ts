@@ -5,6 +5,7 @@
  * encodes a text file that is saved. (CSV is read by xlsx/import.ts, which does not come through here yet.)
  */
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING } from './encoding'
+import { decodeWhole } from './limits'
 
 export interface TextForm {
   /** the encoding the bytes were read in, as `TextDecoder` names it */
@@ -170,9 +171,9 @@ function decode(b: Uint8Array, encoding: string): string {
       swapped[k] = b[k + 1] ?? 0
       swapped[k + 1] = b[k]
     }
-    return new TextDecoder('utf-16le', { ignoreBOM: true }).decode(swapped)
+    return decodeWhole(new TextDecoder('utf-16le', { ignoreBOM: true }), swapped, 'The file', 'of text')
   }
-  const text = new TextDecoder(encoding, { ignoreBOM: true }).decode(b)
+  const text = decodeWhole(new TextDecoder(encoding, { ignoreBOM: true }), b, 'The file', 'of text')
   return composes(encoding) ? text.normalize('NFC') : text
 }
 
