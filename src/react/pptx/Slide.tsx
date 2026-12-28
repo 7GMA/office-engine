@@ -13,7 +13,7 @@ import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
-import { LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
+import { fitDiagram, LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { getSel } from '../edit/input'
 
@@ -192,8 +192,9 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean; edit?: TextEdit }) {
+export const TextView = memo(function TextView({ text, flow, edit, bare }: { text: TextBody; flow?: boolean; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean }) {
   const str = useStrings()
+  const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
   const [l, t, r, b] = text.ins
   const style: CSSProperties = {
@@ -216,14 +217,15 @@ export const TextView = memo(function TextView({ text, flow, edit }: { text: Tex
   const colsStyle: CSSProperties | undefined = anchored
     ? { ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%' } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
-  if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={str.pptx.placeholder} />
+  // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
+  if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
       ref={edit?.root}
       className={anchored ? undefined : box + (edit ? ' de-txt-edit' : '')}
       style={anchored ? colsStyle : style}
-      data-placeholder={str.pptx.placeholder}
+      data-placeholder={prompt}
       contentEditable={edit ? true : undefined}
       suppressContentEditableWarning
       spellCheck={edit ? false : undefined}
@@ -471,7 +473,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
           )}
         </>
       )}
-      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} /> : el.text && <TextView text={el.text} />}
+      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} /> : el.text && <TextView text={el.text} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
     </div>
   )
 }
@@ -604,6 +606,37 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
   )
 }
 
+/**
+ * A diagram's drawing: one object, at its frame. What it holds is placed in the space it was laid out for, and has no
+ * `data-top` of its own, so a click on any of it is a click on the frame.
+ */
+export function DiagramView({ el, client, live }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean }) {
+  const at = fitDiagram(el)
+  return (
+    <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: el.w, height: el.h, transformOrigin: '0 0', transform: at.k === 1 ? undefined : `translate(${at.x}px, ${at.y}px) scale(${at.k})` }}>
+        <Els els={el.els} client={client} live={live} />
+      </div>
+    </div>
+  )
+}
+
+/** elements one over the other, each with what a click on it does in a slide show */
+function Els({ els, client, live, editing }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+  return els.map((el, i) => {
+    const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
+    const data = el.action && actionData(el.action)
+    // (a box of no size of its own: the element is placed in the slide as before)
+    return data ? (
+      <div key={i} style={{ display: 'contents' }} {...data}>
+        {view}
+      </div>
+    ) : (
+      view
+    )
+  })
+}
+
 function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   switch (el.t) {
     case 'shape':
@@ -614,6 +647,8 @@ function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentCl
       return <TableView el={el} client={client} live={live} editing={editing} />
     case 'chart':
       return <ChartView el={el} />
+    case 'diagram':
+      return <DiagramView el={el} client={client} live={live} />
     case 'placeholder':
       return (
         <div className="de-el de-ph" style={{ ...boxStyle(el.box), display: 'flex' }} data-top={el.top}>
@@ -640,18 +675,7 @@ export const SlideView = memo(function SlideView({ model, client, scale, live = 
   return (
     <div ref={tabs} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
       <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
-        {model.els.map((el, i) => {
-          const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
-          const data = el.action && actionData(el.action)
-          // (a box of no size of its own: the element is placed in the slide as before)
-          return data ? (
-            <div key={i} style={{ display: 'contents' }} {...data}>
-              {view}
-            </div>
-          ) : (
-            view
-          )
-        })}
+        <Els els={model.els} client={client} live={live} editing={editing} />
         {overlay}
       </div>
     </div>

@@ -62,11 +62,11 @@ describe('QA 3: undo in a presentation', () => {
 
 const emu = (px: number) => Math.round(px * 9525)
 /** the sample with one text box of its own on its first slide */
-function deck(body: string, ph = ''): Buffer {
+function deck(body: string, ph = '', fill = '<a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>'): Buffer {
   const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
   const shape =
     `<p:sp><p:nvSpPr><p:cNvPr id="900" name="Look"/><p:cNvSpPr/><p:nvPr>${ph}</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(40)}" y="${emu(300)}"/><a:ext cx="${emu(600)}" cy="${emu(300)}"/></a:xfrm>` +
-    `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`
+    `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${fill}</p:spPr><p:txBody><a:bodyPr/>${body}</p:txBody></p:sp>`
   z['ppt/slides/slide1.xml'] = strToU8(strFromU8(z['ppt/slides/slide1.xml']).replace('</p:spTree>', shape + '</p:spTree>'))
   return Buffer.from(zipSync(z))
 }
@@ -259,6 +259,45 @@ describe('text being typed on a slide looks as the slide shows it', () => {
     await box('18')
     await v.page.keyboard.press('Shift+Tab')
     await box('32')
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('what an empty shape says while editing (#224)', () => {
+  /** the prompt of each empty box of the slide, and whether it is framed */
+  const prompts = (v: Viewer) =>
+    v.page.evaluate(() =>
+      [...document.querySelectorAll('.de-slide-frame .de-el > .de-txt:empty')].map((e) => {
+        const said = getComputedStyle(e, '::after').content
+        return `${said === 'none' ? '' : said.replaceAll('"', '')}|${getComputedStyle(e).outlineStyle}`
+      }),
+    )
+
+  test('a placeholder says what it is for; a shape drawn by hand says nothing', async () => {
+    const empty = '<a:p><a:endParaRPr lang="en-US"/></a:p>'
+    for (const [ph, want, fill = ''] of [
+      ['<p:ph type="title"/>', 'Click to add title|dashed'],
+      ['<p:ph type="ctrTitle"/>', 'Click to add title|dashed'],
+      ['<p:ph type="subTitle" idx="1"/>', 'Click to add subtitle|dashed'],
+      ['<p:ph type="body" idx="1"/>', 'Click to add text|dashed'],
+      // (no fill and no line: only its frame shows where it is)
+      ['', '|dashed'],
+      ['', '|dashed', '<a:noFill/><a:ln><a:noFill/></a:ln>'],
+    ] as const) {
+      const v = await openDeck(deck(empty, ph, fill))
+      expect(await prompts(v)).toContain(want)
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('a filled shape has neither prompt nor frame, and is typed in all the same', async () => {
+    const v = await openDeck(deck('<a:p><a:endParaRPr lang="en-US"/></a:p>', '', '<a:solidFill><a:srgbClr val="4472C4"/></a:solidFill>'))
+    expect(await prompts(v)).toContain('|none')
+    await v.page.locator('.de-slide-frame [data-top="900"]').dblclick()
+    await v.page.locator('.de-txt-edit').waitFor()
+    await v.page.keyboard.type('Step 1')
+    await v.page.keyboard.press('Escape')
+    expect(await savedText(v)).toContain('Step 1')
     expect(v.errors).toEqual([])
   })
 })

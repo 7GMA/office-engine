@@ -6,7 +6,8 @@ import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, namedPdf } from '../filetype'
-import { decodeText, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
@@ -28,7 +29,7 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { ApplyKind } from '../../collab/session'
 import { PptxCollabWorker, pptxDigest } from '../../collab/pptx-worker'
 import type { POp } from '../../collab/pptx-ops'
-import type { Events, FileKind, MeasuredText, Methods, OpenParams, OpenResult, PdfExport } from './protocol'
+import type { Events, FileKind, MeasuredText, Methods, OpenParams, OpenResult, PdfExport, TextFile } from './protocol'
 import type { FontSource } from '../fonts'
 import { FontBook, type TextSpec } from '../font/book'
 import type { Shaper } from '../font/text'
@@ -68,6 +69,8 @@ export class Engine {
   private plainText: string | null = null
   private markdown = false
   private original: Blob | null = null
+  /** a plain file saved in its own format: its bytes and how they are written (see textfile.ts) */
+  private textFile: TextFile | null = null
   /** a PDF file: read as the view asks (pdf.js draws it on the main thread) */
   private pdfFile?: ByteSource
   private mail: OpenedMail | null = null
@@ -134,16 +137,26 @@ export class Engine {
     // CSV / TSV: an empty workbook whose sheet streams the rows in when it is loaded (the text is never read whole)
     const tabular = imported === 'csv' || imported === 'tsv'
     const bytes = imported && !tabular ? await source.read(0, source.size) : null
-    let text = bytes ? decodeText(bytes, source.type, params.encoding, (w) => this.warn(w)) : null
+    const hint = params.language?.trim()
+    // (also one shown as its code because the host says so)
+    const page = imported === 'html' || (imported === 'code' && !!hint && (languageOf(hint) === 'html' || PLAIN_EXT[extOf(unpackedName(name) ?? name)] === 'html'))
+    const read = bytes ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), page && !isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))) : null
+    let text = read?.text ?? null
+    // a text saved as such: its bytes and their form, which writing it needs
+    let file = read && { bytes: new Blob([bytes as BlobPart], { type: source.type }), form: read.form }
     // a web page saved as one file (MHTML, often named .doc): its HTML
-    if (imported === 'html' && text && isMhtml(text)) text = mhtmlToHtml(text)
+    // (the HTML taken out of it is no longer in the file's bytes: it is written as UTF-8, and says so)
+    if (imported === 'html' && text && isMhtml(text)) {
+      text = redeclare(mhtmlToHtml(text), 'utf-8', true)
+      file = { bytes: new Blob([new TextEncoder().encode(text)], { type: 'text/html' }), form: { encoding: 'utf-8', bom: false, html: true } }
+    }
     // kept for the source view: formats whose text is worth reading next to the document
     this.plainText = imported && HAS_SOURCE.has(imported) && !(imported === 'html' && isExcelHtml(name, source.type)) ? text : null
     this.markdown = imported === 'markdown'
+    this.textFile = this.plainText === null ? null : file
     // (a Markdown file is saved over itself: its byte order mark, which decoding took off, stays)
     if (imported === 'markdown' && this.plainText !== null && bytes && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf && !this.plainText.startsWith('\uFEFF')) this.plainText = '\uFEFF' + this.plainText
     // a source file: its language (the host's hint, else its name, else its type) and its bytes, saved as they are when not edited
-    const hint = params.language?.trim()
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let zip = mail
@@ -220,6 +233,8 @@ export class Engine {
         return this.plainText
       case 'plain.original':
         return this.original
+      case 'plain.file':
+        return this.textFile
       case 'pdf.read': {
         const pdf = this.need(this.pdfFile)
         const [a, b] = args as [number, number]
@@ -630,7 +645,7 @@ export class Engine {
   /** the document opened, gone: what is read, edited, shared live, saved */
   private forget() {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
-    this.plainText = this.original = this.mail = null
+    this.plainText = this.original = this.textFile = this.mail = null
     this.markdown = false
     this.fileName = this.odt = this.notice = undefined
     this.warned.clear()

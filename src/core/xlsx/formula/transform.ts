@@ -1,6 +1,6 @@
 /** Formula text rewriting (fill/copy, row/col insert/delete, sheet rename) and dependency extraction. */
 import { tokenize, type Token } from './lexer'
-import { parseFormula, type Ast } from './parser'
+import { parseFormula, type Ast, type WrittenOut } from './parser'
 import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type CellRef, type RangeRef } from './types'
 
@@ -463,88 +463,63 @@ const FUTURE = new Set(
     'PERCENTRANK.EXC PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC QUERYSTRING RANDARRAY RANK.AVG RANK.EQ REDUCE RRI SCAN SEC SECH SEQUENCE ' +
     'SHEET SHEETS SINGLE SKEW.P SORTBY STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TOCOL TOROW ' +
     'UNICHAR UNICODE UNIQUE VALUETOTEXT VAR.P VAR.S VSTACK WEBSERVICE WEIBULL.DIST WRAPCOLS WRAPROWS XLOOKUP XMATCH XOR Z.TEST ' +
-    'ANCHORARRAY GROUPBY PIVOTBY PERCENTOF TRIMRANGE REGEXTEST REGEXEXTRACT REGEXREPLACE TRANSLATE DETECTLANGUAGE STOCKHISTORY'
+    'ANCHORARRAY GROUPBY PIVOTBY PERCENTOF TRIMRANGE REGEXTEST REGEXEXTRACT REGEXREPLACE TRANSLATE DETECTLANGUAGE STOCKHISTORY ENCODEURL ' +
+    'IMPORTCSV IMPORTTEXT'
   ).split(' '),
 )
 /** these are of the worksheet namespace as well */
 const FUTURE_WS = new Set(['FILTER', 'SORT'])
 
+/** for each `(` the place of the `)` that closes it, and the other way round (-1: none) */
+function brackets(toks: Token[]): Int32Array {
+  const match = new Int32Array(toks.length).fill(-1)
+  const open: number[] = []
+  toks.forEach((t, i) => {
+    if (t.t !== 'punc') return
+    if (t.v === '(') open.push(i)
+    else if (t.v === ')' && open.length) {
+      const k = open.pop()!
+      match[k] = i
+      match[i] = k
+    }
+  })
+  return match
+}
+
 /**
- * `@x` as a file writes it: `SINGLE(x)`. What `@` applies to is the reference, name or call after it (with what
- * `:` joins to it).
+ * `@x` and `x#` as a file writes them: `SINGLE(x)`, `ANCHORARRAY(x)`, of what the formula is read to apply them to. One
+ * that cannot be read stays as it is.
  */
 function withoutAt(text: string): string {
   if (!text.includes('@') && !text.includes('#')) return text
-  const lead = text.startsWith('=') ? '=' : ''
-  const src = text.slice(lead.length)
-  let toks: Token[]
+  const lead = text.startsWith('=') ? 1 : 0
+  const written: WrittenOut[] = []
   try {
-    toks = tokenize(src)
+    // (an @ or # inside the brackets of a structured reference is part of its name, not an operator: not worth reading for)
+    if (!tokenize(text.slice(lead)).some((t) => t.t === 'op' && (t.v === '@' || t.v === '#'))) return text
+    parseFormula(text, written)
   } catch {
     return text
   }
-  const sig = toks.filter((t) => t.t !== 'ws')
-  /** the index after the operand that starts at `i` */
-  const operand = (i: number): number => {
-    const close = (k: number): number => {
-      let depth = 0
-      for (; k < sig.length; k++) {
-        const t = sig[k]
-        if (t.t !== 'punc') continue
-        if (t.v === '(') depth++
-        else if (t.v === ')' && --depth === 0) return k + 1
-      }
-      return sig.length
+  // (an operator is read after those inside what it applies to: at one place, the outer one opens first and closes last)
+  const opens = new Map<number, string>()
+  const closes = new Map<number, string>()
+  const ops = new Map<number, string>()
+  for (const { op, at, from, to } of written) {
+    if (op === '@') {
+      ops.set(at, '_xlfn.SINGLE(')
+      closes.set(to, (closes.get(to) ?? '') + ')')
+    } else {
+      opens.set(from, '_xlfn.ANCHORARRAY(' + (opens.get(from) ?? ''))
+      ops.set(at, ')')
     }
-    const t = sig[i]
-    if (!t) return i
-    let end = i + 1
-    if (t.t === 'op' && t.v === '@') end = operand(i + 1)
-    else if (t.t === 'func' || (t.t === 'punc' && t.v === '(')) end = close(i)
-    const next = sig[end]
-    return next && next.t === 'op' && next.v === ':' ? operand(end + 1) : end
   }
-  const open = new Set<Token>()
-  const shut = new Map<Token, number>()
-  /** x#: the tokens that start an operand of `#` (ANCHORARRAY( goes before), and the `#` themselves (a `)` in their place) */
-  const anchored = new Map<Token, number>()
-  const hash = new Set<Token>()
-  for (let i = 0; i < sig.length; i++) {
-    const t = sig[i]
-    if (t.t === 'op' && t.v === '#') {
-      // what it applies to: the reference or name before it, or the parenthesized expression / call that ends there
-      let k = i - 1
-      if (sig[k]?.t === 'punc' && (sig[k] as { v: string }).v === ')') {
-        let depth = 0
-        for (; k >= 0; k--) {
-          const u = sig[k]
-          if (u.t !== 'punc') continue
-          if (u.v === ')') depth++
-          else if (u.v === '(' && --depth === 0) break
-        }
-        if (k > 0 && sig[k - 1].t === 'func') k--
-      }
-      if (k < 0) return text
-      anchored.set(sig[k], (anchored.get(sig[k]) ?? 0) + 1)
-      hash.add(t)
-      continue
-    }
-    if (t.t !== 'op' || t.v !== '@') continue
-    // (an @ inside the brackets of a structured reference is part of its name token, not an operator)
-    const last = sig[operand(i + 1) - 1]
-    if (!last || last === t) return text
-    open.add(t)
-    shut.set(last, (shut.get(last) ?? 0) + 1)
-  }
-  if (!open.size && !hash.size) return text
-  let out = lead
+  let out = text.slice(0, lead)
   let pos = 0
-  for (const t of sig) {
-    out += src.slice(pos, t.s)
-    out += '_xlfn.ANCHORARRAY('.repeat(anchored.get(t) ?? 0)
-    out += open.has(t) ? '_xlfn.SINGLE(' : hash.has(t) ? ')' : src.slice(t.s, t.e)
-    out += ')'.repeat(shut.get(t) ?? 0)
-    pos = t.e
+  const src = text.slice(lead)
+  for (const p of [...new Set([...opens.keys(), ...ops.keys(), ...closes.keys()])].sort((x, y) => x - y)) {
+    out += src.slice(pos, p) + (closes.get(p) ?? '') + (opens.get(p) ?? '') + (ops.get(p) ?? '')
+    pos = ops.has(p) ? p + 1 : p
   }
   return out + src.slice(pos)
 }
@@ -633,13 +608,28 @@ function withThisRow(text: string, table: string | undefined): string {
   })
 }
 
+/** whether a file gives the function a prefix */
+const isNew = (name: string): boolean => FUTURE.has(name.toUpperCase()) || FUTURE_WS.has(name.toUpperCase())
+
+/** whether the text may call a function that has a prefix in a file, by the words before its brackets */
+function callsNew(text: string): boolean {
+  if (!text.includes('(')) return false
+  // (a word that ends at no bracket is taken whole too: not looked at again from each of its letters)
+  for (const [word] of text.matchAll(/[A-Za-z][\w.]*\(?/g)) {
+    if (word.endsWith('(') && isNew(word.slice(0, -1))) return true
+  }
+  return false
+}
+
 /**
  * The formula as a file holds it: the functions newer than the format given their prefix (one typed has none), the
  * operators and shorthands a file has no word for written out. `table`: the table the formula's cell is in.
+ * A sheet holds its formulas so too (`SheetData.formulas`), whether they were typed or read: copies that share a
+ * workbook compare them as text. What a person reads is `stripFunctionPrefixes` of it.
  */
 export function withFunctionPrefixes(text: string, table?: string): string {
   text = withParameterPrefixes(withoutAt(withThisRow(text, table)))
-  if (!/[A-Za-z]\(/.test(text)) return text
+  if (!callsNew(text)) return text
   return rewrite(text, (t) => {
     if (t.t !== 'func') return undefined
     const src = text.slice(text.startsWith('=') ? t.s + 1 : t.s, text.startsWith('=') ? t.e + 1 : t.e)
@@ -652,7 +642,8 @@ export function withFunctionPrefixes(text: string, table?: string): string {
 
 /**
  * The operators a file writes as functions, as they are typed: `SINGLE(A1:A3)` is `@A1:A3`, `ANCHORARRAY(A1)` is
- * `A1#`. Only where the argument is one reference, name or call: `@` and `#` apply to no more.
+ * `A1#`. Only where the argument is one reference, name or call, and where all of them are read the same again
+ * (`SINGLE(A1):B9` is not `@A1:B9`): else they stay words.
  */
 function withOperators(text: string): string {
   if (!/(?:SINGLE|ANCHORARRAY)\(/i.test(text)) return text
@@ -663,38 +654,48 @@ function withOperators(text: string): string {
   } catch {
     return text
   }
-  /** the index of the `)` that closes the call whose name is at `i` */
-  const close = (list: Token[], i: number): number => {
-    let depth = 0
-    for (let k = i + 1; k < list.length; k++) {
-      const u = list[k]
-      if (u.t !== 'punc') continue
-      if (u.v === '(') depth++
-      else if (u.v === ')' && --depth === 0) return k
-    }
-    return -1
-  }
+  const match = brackets(toks)
   const edits = new Map<number, string>()
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i]
     if (t.t !== 'func' || (t.v !== 'SINGLE' && t.v !== 'ANCHORARRAY')) continue
-    const end = close(toks, i)
+    const end = match[i + 1] ?? -1
     if (end < 0) continue
-    const inner = toks.slice(i + 2, end)
-    const one = inner.length === 1 && (inner[0].t === 'ref' || inner[0].t === 'name')
-    const call = inner.length > 2 && inner[0].t === 'func' && close(inner, 0) === inner.length - 1
+    const inner = toks[i + 2]
+    const one = end === i + 3 && (inner.t === 'ref' || inner.t === 'name')
+    const call = inner.t === 'func' && match[i + 3] === end - 1
     if (t.v === 'ANCHORARRAY' ? !one : !one && !call) continue
     edits.set(t.s, t.v === 'SINGLE' ? '@' : '')
     edits.set(toks[i + 1].s, '')
     edits.set(toks[end].s, t.v === 'SINGLE' ? '' : '#')
   }
-  return edits.size ? rewrite(text, (t) => edits.get(t.s)) : text
+  if (!edits.size) return text
+  const typed = rewrite(text, (t) => edits.get(t.s))
+  return stripPrefixes(withoutAt(typed)) === text ? typed : text
 }
 
-/** The formula as it is typed: without the prefixes a file gives the newer functions, its operators as operators. */
+/**
+ * The formula as it is typed: without the prefixes a file gives the newer functions, its operators and shorthands as
+ * such. A function not known here keeps its prefix (as in Excel): typed without, it would be saved without.
+ */
 export function stripFunctionPrefixes(text: string): string {
+  if (text.includes('[')) text = withAt(text)
   if (!text.includes('_xl') && !text.includes('_XL')) return text
   return withOperators(stripPrefixes(text))
+}
+
+/** `Table[[#This Row],[Qty]]` as it is typed: `Table[@Qty]` (see `withThisRow`), a name of more than letters, digits, `_` and `.` in brackets of its own */
+function withAt(text: string): string {
+  if (!/\[\s*#This Row\s*\]/i.test(text)) return text
+  return rewrite(text, (t) => {
+    if (t.t !== 'name') return undefined
+    const src = text.startsWith('=') ? text.slice(t.s + 1, t.e + 1) : text.slice(t.s, t.e)
+    if (/^[^[]*\[\s*#This Row\s*\]$/i.test(src)) return `${src.slice(0, src.indexOf('['))}[@]`
+    const m = /^([^[]*)\[\s*\[\s*#This Row\s*\]\s*,\s*(\[(?:'.|[^'[\]])*\](?:\s*:\s*\[(?:'.|[^'[\]])*\])?)\s*\]$/i.exec(src)
+    if (!m) return undefined
+    const bare = /^\[([\p{L}\p{N}_.]+)\]$/u.exec(m[2])
+    return `${m[1]}[@${bare ? bare[1] : m[2]}]`
+  })
 }
 
 function stripPrefixes(text: string): string {
@@ -703,8 +704,9 @@ function stripPrefixes(text: string): string {
     // (the names of LET and the parameters of LAMBDA have a prefix of their own)
     if (t.t === 'name' && t.sheet === undefined && /_xlpm\./i.test(src)) return src.replace(/^(\[?)_xlpm\./i, '$1')
     if (t.t !== 'func') return undefined
-    const bare = src.replace(/^(?:_xlfn\.|_xlws\.|_xludf\.|_xlpm\.)+/i, '')
-    return bare === src ? undefined : bare
+    if (/^_xlpm\./i.test(src)) return src.slice(6)
+    const bare = src.replace(/^_xlfn\.(?:_xlws\.)?/i, '')
+    return bare !== src && isNew(bare) ? bare : undefined
   })
 }
 

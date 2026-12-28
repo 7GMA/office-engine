@@ -618,6 +618,7 @@ export const en = {
   },
 
   source: {
+    savedUtf8: (encoding: string) => `The file was saved as UTF-8: ${encoding} cannot hold some of its characters.`,
     source: 'Source',
     language: 'Language',
     lineCount: 'Lines',
@@ -669,8 +670,10 @@ export const en = {
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',
     slideSize: 'Slide size',
-    /** shown in an empty text box while editing */
+    /** shown in an empty placeholder of a slide while editing: for text, a title, a subtitle */
     placeholder: 'Click to add text',
+    placeholderTitle: 'Click to add title',
+    placeholderSubtitle: 'Click to add subtitle',
     imageOf: (ext: string) => `${ext} image`,
     media: 'media',
     present: 'Present',

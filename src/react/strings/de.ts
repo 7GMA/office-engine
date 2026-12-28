@@ -597,6 +597,7 @@ export const de: Strings = {
   },
 
   source: {
+    savedUtf8: (encoding: string) => `Die Datei wurde als UTF-8 gespeichert: ${encoding} kann einige ihrer Zeichen nicht darstellen.`,
     source: 'Quelltext',
     language: 'Sprache',
     lineCount: 'Zeilen',
@@ -647,6 +648,8 @@ export const de: Strings = {
     slides: 'Folien',
     slideSize: 'Foliengröße',
     placeholder: 'Text durch Klicken hinzufügen',
+    placeholderTitle: 'Titel durch Klicken hinzufügen',
+    placeholderSubtitle: 'Untertitel durch Klicken hinzufügen',
     imageOf: (ext: string) => `${ext}-Bild`,
     media: 'Medien',
     present: 'Bildschirmpräsentation',

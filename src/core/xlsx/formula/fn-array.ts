@@ -1,7 +1,7 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
 import { A, INF, L, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, compare, LambdaV, num, RangeV, UnionV, valueEq, type Val } from './values'
+import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, valueEq, type Val } from './values'
 
 /** cells an array made from nothing may have (SEQUENCE, MAKEARRAY, EXPAND…): past it #NUM!, not a tab out of memory */
 const MAX_CELLS = 10_000_000
@@ -287,6 +287,7 @@ function trimRange(a: Val[], ev: Ev): Val {
 /** the value a function value gives for one cell: a single value (an array inside an array is #CALC!) */
 function cellOf(v: Val, ev: Ev): Value {
   if (v instanceof LambdaV || v instanceof UnionV) return ERR.CALC
+  if (v instanceof RefsV) return ERR.VALUE
   if (v instanceof RangeV || v instanceof ArrayV) {
     if (v.h !== 1 || v.w !== 1) return ERR.CALC
     return v instanceof RangeV ? ev.cell(v.sheet, v.r0, v.c0) : v.data[0][0]

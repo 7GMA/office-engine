@@ -15,7 +15,7 @@ import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { filteredRow } from './filtered'
-import { stripFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt } from './links'
 import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
@@ -667,6 +667,8 @@ class SheetHandler implements SaxHandler {
         // (a column read twice: the cell read last is the cell, with what it holds as well)
         if (again) this.d.xtra.delete(key)
         if (this.formula) {
+          // (another program may have left the prefixes of newer functions out)
+          this.formula = withFunctionPrefixes(this.formula)
           this.d.formulas.set(key, this.formula)
           if (!this.d.clock && CLOCK.test(this.formula)) this.d.clock = true
         }
@@ -1618,7 +1620,7 @@ export class XlsxWorkbook {
         const v = row[k + 2]
         const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
-        if (f) text = '=' + f
+        if (f) text = '=' + stripFunctionPrefixes(f)
         else if (t === T_NUM) text = formatValue(v as number, (xfs[row[k + 3] as number] ?? xfs[0])?.numFmt, this.date1904).text
         else if (t === T_SST) text = this.sst[v as number] ?? ''
         else if (t === T_BOOL) text = v ? 'TRUE' : 'FALSE'
