@@ -380,7 +380,12 @@ class XlsBook {
       const charts: string[] = []
       const anchors: Anchor[] = []
       for (const c of model.charts) {
-        const xml = chartXml(chartEnv, this.data, c.pos, k)
+        let xml: string | undefined
+        try {
+          xml = chartXml(chartEnv, this.data, c.pos, k)
+        } catch {
+          // a chart is an optional part: the workbook converts without it
+        }
         if (!xml) continue
         charts.push(xml)
         anchors.push(c.anchor)

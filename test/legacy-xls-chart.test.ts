@@ -136,6 +136,12 @@ describe('xls: charts', () => {
     expect(xml).toContain('<c:autoTitleDeleted val="1"/>')
   })
 
+  test('an axis whose line is none keeps its labels', async () => {
+    const none = cat(rec(0x1021, u16(0)), line('000000', 5, 4))
+    const xml = await chartOf(chart([series(EAST), axes(0, catAxis(), valAxis(undefined, undefined, none), group(bar()))]))
+    expect(xml).toMatch(/<c:valAx>.*<c:delete val="0"\/>.*<c:tickLblPos val="nextTo"\/><c:spPr><a:ln><a:noFill\/><\/a:ln><\/c:spPr>.*<\/c:valAx>/)
+  })
+
   test('the legend is at the edge it is nearest to, or where an older file says', async () => {
     const pos = async (...at: [number, number, number, number, number?]) => {
       const xml = await chartOf(chart([series(EAST), axes(0, catAxis(), valAxis(), group(bar(), legend(...at)))]))
@@ -178,6 +184,84 @@ describe('xls: charts', () => {
       const s = d.model!.groups[0].series[0]
       expect(s.name).toBe('Fixed')
       expect(s.values).toEqual([7, 8, 9])
+    }
+  })
+
+  test('the saved values go with the references, so a series on a defined name is drawn', async () => {
+    const cache = [rec(0x1065, u16(1)), ...[7, 8, 9].map((v, i) => rec(0x0203, u16(i), u16(0), u16(0), f64(v))), rec(0x1065, u16(3))]
+    const xml = await chartOf(cat(chart([series(EAST), axes(0, catAxis(), valAxis(), group(bar()))], cache)))
+    expect(xml).toMatch(/<c:val><c:numRef><c:f>[^<]+<\/c:f><c:numCache><c:formatCode>General<\/c:formatCode><c:ptCount val="3"\/><c:pt idx="0"><c:v>7<\/c:v>/)
+  })
+
+  test('a series on a defined name shows the values saved with the chart', async () => {
+    const nameRec = (name: string, rgce: Bytes) => rec(0x0018, u16(0), u8(0), u8(name.length), u16(rgce.length), u16(0), u16(0), u32(0), chars(name), rgce)
+    const cache = [rec(0x1065, u16(1)), ...[7, 8, 9].map((v, i) => rec(0x0203, u16(i), u16(0), u16(0), f64(v))), rec(0x1065, u16(3))]
+    const body = chart([series({ text: 'Fixed', val: ptg.nameX(0, 1), cat: EAST.cat }), axes(0, catAxis(), valAxis(), group(bar()))], cache)
+    const [d] = await drawings(book([placed(body, AT)], { extra: [...LINKS, nameRec('Vals', abs(1, 3, 1))] }))
+    expect(d.model!.groups[0].series[0].values).toEqual([7, 8, 9])
+    const x = await parts(book([placed(body, AT)], { extra: [...LINKS, nameRec('Vals', abs(1, 3, 1))] }))
+    expect(await x.text('xl/charts/chart1.xml')).toContain('<c:f>[0]!Vals</c:f>')
+  })
+
+  test('series go by their plot order (yi), automatic colors by their format number (iss)', async () => {
+    const format = (order: number, iss: number) => nest(rec(0x1006, u16(0xffff), u16(order), u16(iss), u16(0)))
+    const xml = await chartOf(
+      chart([series({ ...EAST, formats: [format(1, 0)] }), series({ ...WEST, formats: [format(0, 1)] }), axes(0, catAxis(), valAxis(), group(bar()))]),
+    )
+    expect([...xml.matchAll(/<c:idx val="(\d)"\/><c:order val="(\d)"\/>/g)].map((m) => m[1] + m[2])).toEqual(['10', '01'])
+    // West (written first) has format 1, East format 0
+    expect([...xml.matchAll(/<c:spPr><a:solidFill><a:srgbClr val="(9999FF|993366)"/g)].map((m) => m[1])).toEqual(['993366', '9999FF'])
+  })
+
+  test('a text axis of dates does not become a date axis', async () => {
+    const auto = async (flags: number) => {
+      const ext = rec(0x1062, new Array(8).fill(u16(0)).flat(), u16(flags))
+      const xml = await chartOf(chart([series(EAST), axes(0, catAxis(1, ext), valAxis(), group(bar()))]))
+      return /<c:auto val="(\d)"/.exec(xml)![1]
+    }
+    expect(await auto(0x6f)).toBe('0')
+    expect(await auto(0xef)).toBe('1')
+  })
+
+  test('an automatic title stays, a deleted one does not come back', async () => {
+    const title = (flags: number, s = '') =>
+      nest(rec(0x1025, new Array(24).fill(0), u16(flags), new Array(6).fill(0)), brai(0), ...(s ? [seriesText(s)] : []), rec(0x1027, u16(1), u16(0), u16(0)))
+    const auto = await chartOf(simple(title(0x10)))
+    expect(auto).toContain('<c:autoTitleDeleted val="0"/>')
+    const gone = await chartOf(simple(title(0x40, 'Old')))
+    expect(gone).not.toContain('<c:title>')
+  })
+
+  test("a text's own color and rotation", async () => {
+    // fAutoColor (bit 0) off; 90 degrees to the left
+    const title = nest(rec(0x1025, [0, 0, 0, 0], rgb('FF0000'), u8(0), new Array(16).fill(0), u16(0), u16(0), u16(0), u16(90)), brai(0), seriesText('Red'), rec(0x1027, u16(2), u16(0), u16(0)))
+    const tick = rec(0x101e, u8(2), u8(0), u8(3), u8(1), rgb('00FF00'), u8(0), new Array(16).fill(0), u16(0), u16(0), u16(135))
+    const xml = await chartOf(chart([series(EAST), axes(0, catAxis(1, tick), valAxis(), title, group(bar()))]))
+    expect(xml).toContain('<c:rich><a:bodyPr rot="-5400000" vert="horz"/>')
+    expect(xml).toContain('<a:srgbClr val="FF0000"/>')
+    expect(xml).toMatch(/<c:catAx>.*<c:txPr><a:bodyPr rot="2700000" vert="horz"\/>.*<a:srgbClr val="00FF00"\/>.*<\/c:catAx>/)
+    const flat = rec(0x101e, u8(2), u8(0), u8(3), u8(1), new Array(20).fill(0), u16(0x23), u16(0), u16(0))
+    expect(await chartOf(chart([series(EAST), axes(0, catAxis(1, flat), valAxis(), group(bar()))]))).toContain('<a:bodyPr rot="0" vert="horz"/>')
+  })
+
+  test('trend lines are not series; hidden cells, blanks, varied colors and label place are read', async () => {
+    const trend = nest(rec(0x1003, u16(3), u16(1), u16(3), u16(3), u16(1), u16(0)), brai(1), rec(0x104a, u16(1)), rec(0x1045, u16(0)))
+    const varied = nest(rec(0x1014, new Array(16).fill(0), u16(1), u16(0)), bar())
+    const tick = rec(0x101e, u8(2), u8(0), u8(1), u8(1), new Array(4).fill(0), new Array(16).fill(0), u16(0x21), u16(0), u16(0))
+    const xml = await chartOf(chart([series(EAST), trend, axes(0, catAxis(1, tick), valAxis(), varied), rec(0x1044, u16(0), u8(1), u8(0))]))
+    expect(xml.split('<c:ser>')).toHaveLength(2)
+    expect(xml).toContain('<c:plotVisOnly val="0"/><c:dispBlanksAs val="zero"/>')
+    expect(xml).toContain('<c:varyColors val="1"/>')
+    expect(xml).not.toContain('<c:spPr><a:solidFill><a:srgbClr val="9999FF"/>')
+    expect(xml).toContain('<c:tickLblPos val="low"/>')
+  })
+
+  test('a chart after a text box, its shape in a CONTINUE record', async () => {
+    const txo = (cch: number) => rec(0x01b6, u16(0), u16(0), new Array(6).fill(0), u16(cch), u16(cch ? 16 : 0), u32(0))
+    const body = [rec(0x003c, u8(0), chars('hi')), rec(0x003c, new Array(16).fill(0))]
+    for (const textbox of [cat(txo(2), ...body), txo(0)]) {
+      const x = await parts(book([textbox, placed(simple(), AT, 1, 0, 0x003c)]))
+      expect(x.names).toContain('xl/charts/chart1.xml')
     }
   })
 

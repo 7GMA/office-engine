@@ -611,7 +611,19 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
         break
       }
       case R.TXO: {
-        const more = continues()
+        // only the CONTINUE records its text (cchText) and runs (cbRuns) fill are its own: the next shape may be in one
+        let chars = n >= 14 ? dv.getUint16(o + 10, true) : 0
+        let runs = chars ? dv.getUint16(o + 12, true) : 0
+        const more: Uint8Array[] = []
+        while ((chars > 0 || runs > 0) && pos + 5 <= end && dv.getUint16(pos, true) === R.CONTINUE) {
+          const len = dv.getUint16(pos + 2, true)
+          const part = data.subarray(pos + 4, Math.min(end, pos + 4 + len))
+          // a text record starts with a byte saying whether its characters take two
+          if (chars > 0) chars -= part[0] & 1 ? (len - 1) >> 1 : len - 1
+          else runs -= len
+          more.push(part)
+          pos += 4 + len
+        }
         if (lastObj >= 0 && n >= 14) {
           const cch = dv.getUint16(o + 10, true)
           texts.set(lastObj, cch ? new Parts([new Uint8Array(0), ...more]).chars(cch, false) : '')

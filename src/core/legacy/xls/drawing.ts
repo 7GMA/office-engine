@@ -47,9 +47,12 @@ export function readAnchor(b: Uint8Array): Anchor | undefined {
 
 /** the drawing part placing charts; chart k is relationship rId(k + 1) */
 export function drawingXml(m: SheetModel, anchors: Anchor[]): string {
+  // by column once: a file can hold very many COLINFO records (a sheet has 256 columns)
+  const byCol: (SheetModel['cols'][number] | undefined)[] = []
+  for (const x of m.cols) for (let c = x.first; c <= Math.min(x.last, 255); c++) byCol[c] ??= x
   /** a column's width as the XLSX reader takes it, px */
   const colPx = (c: number) => {
-    const info = m.cols.find((x) => c >= x.first && c <= x.last)
+    const info = byCol[c]
     if (info) return info.hidden ? 0 : Math.round(info.width * 7)
     return m.stdWidth ? Math.round(m.stdWidth * 7) : (m.defColWidth ?? 8) * 7 + 8
   }

@@ -38,6 +38,7 @@ const C = {
   SerParent: 0x104a,
   IFmt: 0x104e,
   BRAI: 0x1051,
+  AxcExt: 0x1062,
   SIIndex: 0x1065,
   GelFrame: 0x1066,
 } as const
@@ -158,14 +159,32 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
   const groups = parents.flatMap((p, set) => kids(p, C.ChartFormat).map((g) => ({ g, set, bar: kid(g, C.Bar)! })))
   if (!groups.length || groups.length > MAX_GROUPS || groups.some(({ g, bar }) => !bar || kid(g, C.Chart3d) || g.kids.some((k) => k !== bar && KINDS.includes(k.type)))) return undefined
 
+  /** the record with a text's own color and rotation: a Text itself, or an axis' Tick */
+  const ownOf = (n: Node | undefined) => (n?.type === C.Text ? n.b : kid(n, C.Tick)?.b)
+  /** the color where it is not automatic (the font's counts then) */
+  const ownColor = (n: Node | undefined) => {
+    const b = ownOf(n)
+    return b && b.length > 25 && !(u16(b, 24) & 1) ? rgbAt(b, 4) : undefined
+  }
+  /** <a:bodyPr> with the text's rotation: 1 to 90 degrees turn left, 91 to 180 turn right, 255 stacks the letters */
+  const bodyPr = (n: Node | undefined) => {
+    const b = ownOf(n)
+    const at = n?.type === C.Text ? 30 : 28
+    if (!b || b.length < at + 2) return '<a:bodyPr/>'
+    // (Excel goes by the angle whether or not fAutoRotate is set; 0 is written so that it does not turn the text itself)
+    const turn = u16(b, at)
+    if (turn === 255) return '<a:bodyPr vert="wordArtVert"/>'
+    return turn <= 180 ? `<a:bodyPr rot="${(turn > 90 ? turn - 90 : -turn) * 60000 || 0}" vert="horz"/>` : '<a:bodyPr/>'
+  }
   /** the attributes and color of a font, as run properties `tag` */
   const runXml = (tag: string, n: Node | undefined) => {
-    const f = env.font(u16(kid(n, C.FontX)?.b ?? new Uint8Array(0), 0))
-    if (!f || !kid(n, C.FontX)) return `<a:${tag}/>`
-    const rgb = env.palette.rgb(f.color)
-    return `<a:${tag} sz="${Math.min(400000, Math.max(100, f.height * 5))}" b="${f.weight >= 600 ? 1 : 0}" i="${f.italic ? 1 : 0}">${rgb ? solid(rgb) : ''}</a:${tag}>`
+    const f = kid(n, C.FontX) ? env.font(u16(kid(n, C.FontX)!.b, 0)) : undefined
+    const rgb = ownColor(n) ?? (f && env.palette.rgb(f.color))
+    const attrs = f ? ` sz="${Math.min(400000, Math.max(100, f.height * 5))}" b="${f.weight >= 600 ? 1 : 0}" i="${f.italic ? 1 : 0}"` : ''
+    return `<a:${tag}${attrs}>${rgb ? solid(rgb) : ''}</a:${tag}>`
   }
-  const textLook = (n: Node | undefined) => (kid(n, C.FontX) ? `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>${runXml('defRPr', n)}</a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` : '')
+  const textLook = (n: Node | undefined) =>
+    kid(n, C.FontX) || ownColor(n) || bodyPr(n) !== '<a:bodyPr/>' ? `<c:txPr>${bodyPr(n)}<a:lstStyle/><a:p><a:pPr>${runXml('defRPr', n)}</a:pPr><a:endParaRPr lang="en-US"/></a:p></c:txPr>` : ''
 
   const textOf = (n: Node | undefined) => {
     const b = kid(n, C.SeriesText)?.b
@@ -174,10 +193,13 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
   /** the title linked to `target`: 1 the chart, 2 the value axis, 3 the category axis */
   const titleXml = (at: Node | undefined, target: number) => {
     const n = kids(at, C.Text).find((t) => u16(kid(t, C.ObjectLink)?.b ?? new Uint8Array(0), 0) === target)
+    // fDeleted: the user took the title away, its text may still be there
+    if (!n || u16(n.b, 24) & 0x40) return ''
     const text = textOf(n)
-    if (!text) return ''
+    // a chart title without text is the one Excel makes itself (the only series' name): the XLSX side does the same
+    if (!text) return target === 1 ? `<c:title><c:overlay val="0"/>${textLook(n)}</c:title>` : ''
     const paras = text.split(/\r\n|\r|\n/).map((line) => `<a:p><a:r>${runXml('rPr', n)}<a:t>${plain(line)}</a:t></a:r></a:p>`)
-    return `<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>${paras.join('')}</c:rich></c:tx><c:overlay val="0"/></c:title>`
+    return `<c:title><c:tx><c:rich>${bodyPr(n)}<a:lstStyle/>${paras.join('')}</c:rich></c:tx><c:overlay val="0"/></c:title>`
   }
 
   /** the cells a series part comes from: 0 its name, 1 values, 2 categories */
@@ -186,7 +208,9 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
     if (!b || b[1] !== 2 || !u16(b, 6)) return undefined
     try {
       const ref = formulaText(env.formulas, b.subarray(8, 8 + u16(b, 6)), undefined, 0, 0, false, sheet)
-      return ref.includes('#REF!') ? undefined : ref
+      if (ref.includes('#REF!')) return undefined
+      // Excel drops a reference to a name of the workbook without this prefix
+      return ref.includes('!') ? ref : `[0]!${ref}`
     } catch {
       // another workbook's cells: the values saved with the chart
       return undefined
@@ -196,29 +220,43 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
   const dataXml = (ser: Node, index: number, part: 1 | 2): string => {
     const tag = part === 1 ? 'val' : 'cat'
     const ref = refOf(ser, part)
-    // the kind of the categories: 1 numbers, 3 text
-    if (ref) {
-      const kind = part === 1 || u16(ser.b, 0) === 1 ? 'numRef' : 'strRef'
-      return `<c:${tag}><c:${kind}><c:f>${escText(ref)}</c:f></c:${kind}></c:${tag}>`
-    }
-    const points = cache.get(`${part}|${index}`)
-    if (!points?.length) return ''
+    const points = cache.get(`${part}|${index}`) ?? []
     const numbers = points.every(([, v]) => typeof v === 'number' && Number.isFinite(v))
-    if (part === 1 && !numbers) return ''
-    const lit = numbers ? 'numLit' : 'strLit'
     const count = points.reduce((n, [i]) => Math.max(n, i + 1), 0)
-    return `<c:${tag}><c:${lit}>${val('ptCount', count)}${points.map(([i, v]) => `<c:pt idx="${i}"><c:v>${plain(String(v))}</c:v></c:pt>`).join('')}</c:${lit}></c:${tag}>`
+    const body = val('ptCount', count) + points.map(([i, v]) => `<c:pt idx="${i}"><c:v>${plain(String(v))}</c:v></c:pt>`).join('')
+    const code = '<c:formatCode>General</c:formatCode>'
+    if (ref) {
+      // the kind of the categories: 1 numbers, 3 text
+      const kind = part === 1 || u16(ser.b, 0) === 1 ? 'num' : 'str'
+      // the saved values go with the reference: they are drawn where the cells cannot be read (a defined name)
+      const saved = points.length && (kind === 'str' || numbers) ? `<c:${kind}Cache>${kind === 'num' ? code : ''}${body}</c:${kind}Cache>` : ''
+      return `<c:${tag}><c:${kind}Ref><c:f>${escText(ref)}</c:f>${saved}</c:${kind}Ref></c:${tag}>`
+    }
+    if (!points.length || (part === 1 && !numbers)) return ''
+    const lit = numbers ? 'numLit' : 'strLit'
+    return `<c:${tag}><c:${lit}>${body}</c:${lit}></c:${tag}>`
   }
 
-  const seriesXml = (ser: Node, index: number): string => {
+  const wholeOf = (ser: Node) => kids(ser, C.DataFormat).find((f) => u16(f.b, 0) === 0xffff)
+  // yi is the plot order; iss, which Excel permutes on its own, only picks the automatic format (POI's external_name.xls)
+  const orderOf = (ser: Node, index: number) => {
+    const whole = wholeOf(ser)
+    return whole ? u16(whole.b, 2) : index
+  }
+
+  const seriesXml = (ser: Node, index: number, varied: boolean): string => {
     const formats = kids(ser, C.DataFormat)
-    const whole = formats.find((f) => u16(f.b, 0) === 0xffff)
-    const order = whole ? u16(whole.b, 4) : index
-    // automatic series colors are the palette's chart fills (24 to 31), outlined in black
-    const look = (f: Node | undefined) => shapeXml(f, solid(env.palette.colors[24 + (order % 8)]), `<a:ln w="9525">${solid('000000')}</a:ln>`)
+    const whole = wholeOf(ser)
+    const order = orderOf(ser, index)
+    // automatic series colors go through the palette from its chart fills: 24 to 63, then 8 to 23; outlined in black.
+    // With colors varied by point none is written, or the series would be drawn in one color
+    const at = (whole ? u16(whole.b, 4) : index) % 56
+    const auto = varied ? '' : solid(env.palette.colors[at < 40 ? 24 + at : at - 32])
+    const look = (f: Node | undefined) => shapeXml(f, auto, `<a:ln w="9525">${solid('000000')}</a:ln>`)
     const name = refOf(ser, 0)
     const text = textOf(ser)
-    const tx = name ? `<c:strRef><c:f>${escText(name)}</c:f></c:strRef>` : text ? `<c:v>${plain(text)}</c:v>` : ''
+    const saved = text ? `<c:strCache>${val('ptCount', 1)}<c:pt idx="0"><c:v>${plain(text)}</c:v></c:pt></c:strCache>` : ''
+    const tx = name ? `<c:strRef><c:f>${escText(name)}</c:f>${saved}</c:strRef>` : text ? `<c:v>${plain(text)}</c:v>` : ''
     const points = formats
       .filter((f) => f !== whole && kid(f, C.AreaFormat))
       .map((f) => `<c:dPt>${val('idx', u16(f.b, 0))}${flag('invertIfNegative', false)}${val('bubble3D', 0)}${look(f)}</c:dPt>`)
@@ -240,10 +278,14 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
     if (!mine.length) return ''
     used.add(set)
     const f = u16(bar.b, 4)
+    const varied = !!(u16(g.b, 16) & 1)
+    // the XLSX side draws series in the order of the elements
+    mine.sort((a, b) => orderOf(a.ser, a.index) - orderOf(b.ser, b.index))
     return (
-      `<c:barChart>${val('barDir', f & 1 ? 'bar' : 'col')}${val('grouping', f & 4 ? 'percentStacked' : f & 2 ? 'stacked' : 'clustered')}${flag('varyColors', !!(u16(g.b, 16) & 1))}` +
-      `${mine.map((s) => seriesXml(s.ser, s.index)).join('')}${val('gapWidth', Math.min(500, u16(bar.b, 2)))}` +
-      // (the overlap has the opposite sign of DrawingML's)
+      `<c:barChart>${val('barDir', f & 1 ? 'bar' : 'col')}${val('grouping', f & 4 ? 'percentStacked' : f & 2 ? 'stacked' : 'clustered')}${flag('varyColors', varied)}` +
+      `${mine.map((s) => seriesXml(s.ser, s.index, varied)).join('')}${val('gapWidth', Math.min(500, u16(bar.b, 2)))}` +
+      // (the overlap has the opposite sign of DrawingML's: stacked charts Excel saved have -100 here, as in Apache POI's
+      // external_name.xls and 50939.xls, though the table in [MS-XLS] 2.4.15 reads the other way)
       `${val('overlap', Math.max(-100, Math.min(100, -i16(bar.b, 0))) || 0)}${val('axId', axId(set, false))}${val('axId', axId(set, true))}</c:barChart>`
     )
   })
@@ -259,11 +301,13 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
     const cats = kid(find(0), C.CatSerRange)?.b
     const rf = range ? u16(range, 40) : 0x1f
     const cf = cats ? u16(cats, 6) : 1
+    const ext = kid(find(0), C.AxcExt)?.b
     const log = !!(rf & 0x20)
-    // a logarithmic axis has its bounds as exponents
+    // a logarithmic axis has its bounds as exponents (not checked on a file Excel made: none was found with one)
     const num = (tag: string, i: number) => {
       const v = log ? 10 ** f64(range!, i * 8) : f64(range!, i * 8)
-      return Number.isFinite(v) ? val(tag, v) : ''
+      // a unit must be above 0
+      return Number.isFinite(v) && !(tag.endsWith('Unit') && v <= 0) ? val(tag, v) : ''
     }
     // the lines of the axis: 0 its own, 1 major gridlines, each before its format
     const line = (id: number) => {
@@ -271,6 +315,7 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
       return at < 0 ? undefined : ax!.kids[at + 1]?.type === C.LineFormat ? ax!.kids[at + 1] : undefined
     }
     const own = line(0)
+    // fAxisOn off means no axis at all: an axis whose line is "None" but still has labels keeps the bit on (POI's external_name.xls)
     const deleted = !ax || (!!own && !(u16(own.b, 8) & 4))
     const grid = line(1)
     const tick = kid(ax, C.Tick)?.b
@@ -296,12 +341,15 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
       lineShape + textLook(ax) + val('crossAx', axId(set, !value)) + crosses +
       (value
         ? val('crossBetween', cf & 1 ? 'between' : 'midCat') + (rf & 4 ? '' : num('majorUnit', 2)) + (rf & 8 ? '' : num('minorUnit', 3))
-        : val('auto', 1) + val('lblAlgn', 'ctr') + val('lblOffset', 100) + (cats ? skip('tickLblSkip', u16(cats, 2)) + skip('tickMarkSkip', u16(cats, 4)) : '') + val('noMultiLvlLbl', 0)) +
+        : // without fAutoDate Excel must not turn a text axis of dates into a date axis (bars one day wide)
+          flag('auto', !ext || !!(u16(ext, 16) & 0x80)) + val('lblAlgn', 'ctr') + val('lblOffset', 100) + (cats ? skip('tickLblSkip', u16(cats, 2)) + skip('tickMarkSkip', u16(cats, 4)) : '') + val('noMultiLvlLbl', 0)) +
       `</c:${value ? 'valAx' : 'catAx'}>`
     )
   }
 
   const legend = groups.map(({ g }) => kid(g, C.Legend)).find(Boolean)
+  // [MS-XLS] 2.4.152 says to ignore byte 16 and the place (for Pos and CrtLayout12), but Excel writes them (POI's
+  // 34775.xls, SimpleChart.xls), and in florida_data.ashx.xls CrtLayout12 says right for a legend at the top
   const legendXml = (l: Node) => {
     let pos = ['b', 'tr', 't', 'r', 'l'][l.b[16]]
     if (!pos) {
