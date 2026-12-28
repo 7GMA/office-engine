@@ -114,6 +114,10 @@ function inParagraph(c: RNode): boolean {
 }
 
 function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
+  if (set.link === null) {
+    removeKids(rPr, (l) => l === 'hlinkClick' || l === 'hlinkMouseOver')
+    rPr.self = rPr.c.length === 0
+  }
   if (set.sz !== undefined) setAttr(rPr, 'sz', String(Math.round(set.sz * 100)))
   if (set.b !== undefined) setAttr(rPr, 'b', set.b ? '1' : '0')
   if (set.i !== undefined) setAttr(rPr, 'i', set.i ? '1' : '0')

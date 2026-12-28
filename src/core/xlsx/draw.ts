@@ -527,12 +527,12 @@ export class SheetDrawer {
     for (const [c0, c1, look] of row.cf!) {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
-        const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs] = had ?? []
+        const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
         const key = `${si}|${JSON.stringify(look.css ?? {})}`
         let style = this.lookStyles.get(key)
         if (style === undefined) this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
         const shown = look.hide ? '' : (look.text ?? text)
-        cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, had?.[6]])
+        cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, held, look.text === undefined ? fill : look.fill])
         if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
       }
     }
@@ -1108,7 +1108,7 @@ export class SheetDrawer {
       if (w <= 0 || h <= 0) continue
       fills.push(...this.fill(css, x, y, w, h))
       const inset = await this.decorate(texts, key(m.r0, m.c0), css, x, y, w, h)
-      if (cell && cell[1] !== '') texts.push(...(await this.cellText(cell, css, x + inset, y, w - inset, h, null)).items)
+      if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, x + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
       const sideOf = (r: number, c: number, side: Side) => {
@@ -1371,12 +1371,13 @@ export class SheetDrawer {
    */
   private async cellText(cell: CellOut, css: CellCss, x: number, y: number, w: number, h: number, run: { x0: number; x1: number } | null, covers?: () => [number, number][], span?: number): Promise<{ items: DrawItem[]; reach?: [number, number] }> {
     const [, raw, , kind, color] = cell
-    if (!raw) return { items: [] }
+    // (a format of nothing but a fill, `**`, has no text and still shows)
+    if (!raw && !cell[7]?.[1].trim()) return { items: [] }
     const style = this.runStyle(css, color)
     const padL = css.paddingLeft !== undefined ? fontPx(css.paddingLeft, PAD_X) : PAD_X
     const padR = css.paddingRight !== undefined ? fontPx(css.paddingRight, PAD_X) : PAD_X
     const inner = this.innerWidth(css, w)
-    const text = kind === 1 ? await this.fitNumber(raw, w - 2 * PAD_X, style) : raw
+    const text = kind === 1 && raw ? await this.fitNumber(raw, w - 2 * PAD_X, style) : raw
     const align = (css.textAlign as string | undefined) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
     const valign = css.alignItems === 'flex-start' ? 'top' : css.alignItems === 'center' ? 'center' : 'bottom'
     const wrap = css.whiteSpace === 'pre-wrap'
@@ -1424,6 +1425,23 @@ export class SheetDrawer {
       }
       clip.push(...rectPath(from, y, x + w + 4000 - from, h))
       return { items: [{ t: 'group', clip, items: [turned] }] }
+    }
+    const fill = cell[7]
+    const line = fill && text === raw ? await this.width(raw, style) : Infinity
+    if (fill && line <= inner + 0.5) {
+      // the number format fills the width between two parts of the text: one at each edge (a currency sign, its number)
+      const part = async (t: string, at: number): Promise<DrawItem> => {
+        const p = await layoutParagraphs(this.opts.fonts, this.paragraphs(cell, css, t, 1, 'left', false), 1e6, { wrap: false, onMissing })
+        return { t: 'group', transform: translate(x + padL + at, y + top(p.height)), items: p.items }
+      }
+      const [at, ch] = fill
+      const one = ch.trim() ? await this.width(ch, style) : 0
+      const n = one > 0 ? Math.min(1000, Math.floor(Math.max(0, inner - line) / one + 1e-6)) : 0
+      const start = raw.slice(0, at) + ch.repeat(n)
+      const end = raw.slice(at)
+      const items = start ? [await part(start, 0)] : []
+      if (end) items.push(await part(end, inner - (await this.width(end, style))))
+      return { items: [clipped(items, x, x + w)] }
     }
     if (wrap) {
       const laid = await layoutParagraphs(this.opts.fonts, paras(1, lineAlign), inner, { wrap: true, onMissing })
