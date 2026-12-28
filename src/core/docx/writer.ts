@@ -3318,6 +3318,12 @@ function withBodySect(xml: string): string {
   return xml.slice(0, end.index) + `<${W}sectPr/>` + xml.slice(end.index)
 }
 
+/** whether a section is landscape and `page` portrait, or the other way (a square page is neither) */
+function turned(sect: RNode, page: PageSetup): boolean {
+  const own = pageSetup(parseXml(serialize(sect), undefined, DOCX_UNDERSTOOD))
+  return (own.w - own.h) * (page.w - page.h) < 0
+}
+
 function applyPageSet(sect: RNode, set: PageSet, page: PageSetup) {
   const W = prefixOf(sect.q)
   const tw = (v: number) => String(Math.round(v * 20))
@@ -3480,9 +3486,11 @@ function applyHF(sect: RNode, doc: DocxDocument) {
 function sectChanges(doc: DocxDocument): (sect: RNode) => void {
   const set = doc.pageSet
   const page: PageSetup = { ...doc.page, ...set }
+  // another paper the same way round as the setup shown (the last section's): each section stays portrait or landscape
+  const kept = page.w > page.h === doc.page.w > doc.page.h
   return (sect) => {
     applyHF(sect, doc)
-    if (set) applyPageSet(sect, set, page)
+    if (set) applyPageSet(sect, set, kept && turned(sect, page) ? { ...page, w: page.h, h: page.w } : page)
   }
 }
 
