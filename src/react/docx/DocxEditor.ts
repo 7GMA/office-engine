@@ -243,6 +243,21 @@ function moveSel(sel: Sel, from: string, to: string): Sel {
   return { a: mv(sel.a), f: mv(sel.f) }
 }
 
+/** paragraph in the cells of these tables → what it holds: its text, and its pictures and other objects */
+const heldIn = (blocks: Block[]): Map<number, { text: string; objects: string }> => {
+  const out = new Map<number, { text: string; objects: string }>()
+  const add = (b: Block, cell: boolean) => {
+    if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) for (const x of c.blocks) add(x, true)
+    else if (cell && b.t === 'p' && b.pid !== undefined) {
+      // (a page break cuts a paragraph into parts of one id)
+      const had = out.get(b.pid)
+      out.set(b.pid, { text: (had?.text ?? '') + runsText(b.runs as RRun[]), objects: (had?.objects ?? '') + JSON.stringify(b.runs.filter((r) => r.t !== 'text')) })
+    }
+  }
+  for (const b of blocks) add(b, false)
+  return out
+}
+
 /** the text of paragraphs, or of the parts of one a page break cuts, one after the other */
 const linesOf = (ps: Block[]) => ps.map((p) => (p.t === 'p' ? runsText(p.runs as RRun[]) : '')).join('\n')
 
@@ -1558,7 +1573,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (e.style) this.restyle(e.style.id, e.style.undo)
     if (e.page) this.repage(e.page.undo)
     if (e.hf) this.rehf(e.hf.undo)
-    if (e.blocks) this.readyBlocks(e, 'before')
+    if (e.blocks && !this.readyBlocks(e, 'before')) return
     if (e.blocks) {
       const at = this.placeOf(e.blocks.after, e.blocks.bi)
       // the blocks were removed by a collaborator: nothing left to undo
@@ -1601,7 +1616,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (e.style) this.restyle(e.style.id, e.style.redo)
     if (e.page) this.repage(e.page.redo)
     if (e.hf) this.rehf(e.hf.redo)
-    if (e.blocks) this.readyBlocks(e, 'after')
+    if (e.blocks && !this.readyBlocks(e, 'after')) return
     if (e.blocks) {
       const at = this.placeOf(e.blocks.before, e.blocks.bi)
       if (!at) return
@@ -2010,9 +2025,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * About to undo (`side` before) or redo an entry of blocks. What the cells of its tables hold is not of the entry: the
    * paragraphs in them stay as they are now, edited since maybe. The other side of the entry has the tables as they are
-   * now, to go back to.
+   * now, to go back to. False: a cell that would go (of a row added, say) holds what someone else wrote there since, and
+   * the step is left out.
    */
-  private readyBlocks(e: Entry, side: 'before' | 'after') {
+  private readyBlocks(e: Entry, side: 'before' | 'after'): boolean {
     const other = side === 'before' ? 'after' : 'before'
     const { [side]: list, [other]: from } = e.blocks!
     this.moving = e.moved && (side === 'after' ? e.moved : { ...e.moved, from: e.moved.to, to: e.moved.from })
@@ -2022,7 +2038,15 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [was, cur] = [from.find(same(b)), now.find(same(b))]
       return b.t === 'tbl' && was && cur ? keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), undefined, mergedInto(was, b)) : b
     })
+    if (this.remoteLast > (e.made ?? 0)) {
+      const [stays, had, last] = [new Set(put.flatMap(pidsIn)), heldIn(from), e.at ?? e.made ?? 0]
+      for (const [pid, { text, objects }] of heldIn(now)) {
+        const was = had.get(pid)
+        if (!stays.has(pid) && (was?.text !== text || (was.objects !== objects && (this.remoteAt.get(pid) ?? 0) > last))) return false
+      }
+    }
     e.blocks = { bi: e.blocks!.bi, before: put, after: put, [other]: now }
+    return true
   }
 
   /** Replaces top-level blocks (table insert/delete/restructure) with history + write-back. */
