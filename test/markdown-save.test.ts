@@ -491,8 +491,8 @@ describe('an address written bare', () => {
     opBackspace(e.ed, at('0', 1))
     expect((await save(twice, e)).text).not.toContain('https://a.com](')
     e.client.destroy()
-    // (a link with words of its own takes what is typed at its end, as before)
-    expect((await typed('[words](https://a.com/p)\n', 'words')).text).toBe('[words!](https://a.com/p)\n')
+    // (nor does a link with words of its own take what is typed after it)
+    expect((await typed('[words](https://a.com/p)\n', 'words')).text).toBe('[words](https://a.com/p)!\n')
   })
 })
 
@@ -548,8 +548,8 @@ describe('a link that was its own address follows its text', () => {
   })
 
   test('a link given words of its own keeps its address, also when they are edited into one', async () => {
-    const out = await edit('see [docs](http://a.com/x) now\n', 'docs', ' http://b.com', false)
-    expect(out).toEqual({ text: 'see [docs http://b.com](http://a.com/x) now\n', lost: [] })
+    const out = await edit('see [docs](http://a.com/x) now\n', 'doc', ' http://b.com/', false)
+    expect(out).toEqual({ text: 'see [doc http://b.com/s](http://a.com/x) now\n', lost: [] })
   })
 })
 
