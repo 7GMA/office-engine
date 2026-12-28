@@ -66,6 +66,7 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
     })
     return {
       runs,
+      ...(p.blank && Object.keys(p.blank).length ? { mark: p.blank } : {}),
       heading: p.heading,
       list: p.list,
       ...(keep.levels && p.level ? { level: p.level } : {}),

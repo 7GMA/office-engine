@@ -25,6 +25,8 @@ export interface PastedPara {
   table?: PastedCell[][]
   /** the table has lines between its cells (a `border` attribute or style) */
   border?: boolean
+  /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has */
+  blank?: RunSet
 }
 
 /** a cell of a pasted table, with the paragraphs it holds */
@@ -442,14 +444,24 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const markers = new Map<PastedPara, string>()
   walk(root, base, undefined, 0, false)
   // trim whitespace-only edges
+  const trimEnd = (p: PastedPara) => {
+    p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
+    const last = p.runs[p.runs.length - 1]
+    if (last?.t === 'text' && !(last.text = last.text.replace(/ +$/, ''))) p.runs.pop()
+  }
   for (const p of out) {
     const first = p.runs[0]
     if (first?.t === 'text') first.text = first.text.replace(/^ +/, '')
+    trimEnd(p)
+    // A line break that ends a block ends its last line, and no line comes after it (in a document one does): `a<br>` is
+    // one line, `<p><br></p>` an empty one.
     const last = p.runs[p.runs.length - 1]
-    if (last?.t === 'text') last.text = last.text.replace(/ +$/, '')
-    p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
+    if (last?.t !== 'text' || !last.text.endsWith('\n')) continue
+    last.text = last.text.slice(0, -1)
+    trimEnd(p)
+    if (!p.runs.length) p.blank = last.d ?? {}
   }
-  const empty = (p: PastedPara) => !p.runs.length && !p.table
+  const empty = (p: PastedPara) => !p.runs.length && !p.table && !p.blank
   // an item left out here (all it holds is a list, or a heading) is still counted: its list goes on from the next one.
   // (Counted in one pass, and the rest looked through once: a mail can hold any number of such lists)
   const counted = new Map<object, number>()
