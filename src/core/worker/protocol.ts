@@ -11,7 +11,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
@@ -219,7 +219,7 @@ export interface Methods {
   /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
   'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
-  'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
+  'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean): XlsxClip

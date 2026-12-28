@@ -20,8 +20,9 @@ import { readDateTime } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
+import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
+import { ColumnLook, textKind } from './header'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
@@ -210,6 +211,9 @@ const FILTER_VALUES_MAX = 10_000
 /** the runs of hidden rows a filter operation says at most (`XlsxEditResult.filtered`): past it, they are not said */
 const FILTER_RUNS_MAX = 20_000
 
+/** the rows under the first one of a list that are looked at to tell whether that is its header */
+const HEADER_LOOK = 1000
+
 /** rows shown past a pasted block whose hidden neighbours it still names (see `leavingOut`) */
 const PASTE_SPARE = 1000
 
@@ -266,6 +270,39 @@ export function getEntry(d: SheetData, r: number, c: number): Entry | null {
   if (!row) return null
   for (let k = 0; k < row.length; k += 4) if (row[k] === c) return [row[k + 1] as number, row[k + 2], row[k + 3] as number]
   return null
+}
+
+/** the cells of row `r` in the columns of `R`, by their place there */
+function entriesOf(d: SheetData, r: number, R: Range): (Entry | undefined)[] {
+  const out: (Entry | undefined)[] = []
+  const row = d.rows[r]
+  if (row)
+    for (let k = 0; k < row.length; k += 4) {
+      const c = row[k] as number
+      if (c >= R.c0 && c <= R.c1) out[c - R.c0] = [row[k + 1] as number, row[k + 2], row[k + 3] as number]
+    }
+  return out
+}
+
+/** grows `R` on every side while the row / column next to it (corners included) holds something; not past its first or last row where `stay` says so */
+function growBlock(d: SheetData, R: Range, stay: { top?: boolean; bottom?: boolean } = {}) {
+  const last = Math.max(d.maxRow, d.rows.length - 1)
+  const filled = (r: number, c0: number, c1: number) => {
+    const row = d.rows[r]
+    if (row) for (let k = 0; k < row.length; k += 4) if ((row[k] as number) >= c0 && (row[k] as number) <= c1 && row[k + 1] !== T_EMPTY && row[k + 2] !== '') return true
+    return false
+  }
+  const colFilled = (c: number, r0: number, r1: number) => {
+    for (let r = Math.max(0, r0); r <= Math.min(last, r1); r++) if (filled(r, c, c)) return true
+    return false
+  }
+  for (let grew = true; grew; ) {
+    grew = false
+    while (!stay.top && R.r0 > 0 && filled(R.r0 - 1, R.c0 - 1, R.c1 + 1)) [R.r0, grew] = [R.r0 - 1, true]
+    while (!stay.bottom && R.r1 < last && filled(R.r1 + 1, R.c0 - 1, R.c1 + 1)) [R.r1, grew] = [R.r1 + 1, true]
+    while (R.c0 > 0 && colFilled(R.c0 - 1, R.r0 - 1, R.r1 + 1)) [R.c0, grew] = [R.c0 - 1, true]
+    while (R.c1 < d.maxCol && colFilled(R.c1 + 1, R.r0 - 1, R.r1 + 1)) [R.c1, grew] = [R.c1 + 1, true]
+  }
 }
 
 function setEntry(d: SheetData, r: number, c: number, e: Entry | null) {
@@ -3250,11 +3287,13 @@ export class XlsxEditor {
 
   /**
    * The block of filled cells `range` is part of: grown on every side while the row / column next to it (corners
-   * included) holds something, as Excel takes "the data around the selection". And whether its first row reads as
-   * a header: text over values that are not, or bold over rows that are not. What sorting a selection sorts: whole
-   * rows of the table (not the selected cells alone, which would part them from their rows), less its header.
+   * included) holds something, as Excel takes "the data around the selection". In a list with a filter the filter says
+   * the first row and the last (see `filterList`), and the filled cells the columns. And whether its first row reads as a header: that of a filter; text over values that are not, or over texts
+   * that are all dates, numbers or addresses (`header.ts`); bold over rows that are not. Where all of it is words
+   * there is no telling: `unsure` has what the first row shows. What sorting a selection sorts: whole rows of the
+   * table (not the selected cells alone, which would part them from their rows), less its header.
    */
-  async region(sheet: number, range: Range): Promise<{ range: Range; header: boolean; headerRows?: number[] }> {
+  async region(sheet: number, range: Range): Promise<Region> {
     const d = this.sheet(sheet)
     // inside a table (in its columns, over its rows) it is the table, less its total row, which stays where it is
     const on = this.wb.sheets[sheet]?.name
@@ -3264,58 +3303,99 @@ export class XlsxEditor {
     const R: Range = { r0: Math.min(range.r0, Math.max(0, last)), c0: Math.min(range.c0, Math.max(0, d.maxCol)), r1: Math.min(range.r1, Math.max(0, last)), c1: Math.min(range.c1, Math.max(0, d.maxCol)) }
     R.r1 = Math.max(R.r0, R.r1)
     R.c1 = Math.max(R.c0, R.c1)
-    // a sheet read from its file by pages has no rows at hand to look around in
     // (the header rows of tables among its columns: a sort leaves out those it starts with)
-    const headerRows = () => {
+    const headerRows = (R: Range) => {
       const rows = this.headed(sheet).filter((t) => t.c0 <= R.c1 && t.c1 >= R.c0).map((t) => t.r0)
       return rows.length ? { headerRows: rows } : {}
     }
-    if (d.pages) return { range: R, header: false, ...headerRows() }
-    const filled = (r: number, c0: number, c1: number) => {
-      const row = d.rows[r]
-      if (row) for (let k = 0; k < row.length; k += 4) if ((row[k] as number) >= c0 && (row[k] as number) <= c1 && row[k + 1] !== T_EMPTY && row[k + 2] !== '') return true
-      return false
+    const list = await this.filterList(d)
+    if (list && R.c0 >= list.c0 && R.c1 <= list.c1 && R.r0 <= list.r1 && R.r1 >= list.r0) return { range: list, header: true, ...headerRows(list) }
+    // a sheet read from its file by pages has no rows at hand to look around in
+    if (!d.pages) growBlock(d, R)
+    return { range: R, ...(await this.headerOf(d, R)), ...headerRows(R) }
+  }
+
+  /**
+   * The list the sheet's filter is on. Its first row is the filter's, and so is its last one, when the filter has rows
+   * under the first (else it goes down as far as cells are filled). Its columns are the filter's and those of the filled
+   * cells next to them: a column written beside the filter is part of the rows, and is sorted with them.
+   */
+  private async filterList(d: SheetData): Promise<Range | null> {
+    const f = d.filter
+    if (!f) return null
+    const one = f.r1 <= f.r0
+    if (d.pages) {
+      if (one) return null
+      // (the rows at hand say which columns are filled)
+      await this.wb.ensure(d, f.r0, Math.min(f.r1, f.r0 + HEADER_LOOK))
     }
-    const colFilled = (c: number, r0: number, r1: number) => {
-      for (let r = Math.max(0, r0); r <= Math.min(last, r1); r++) if (filled(r, c, c)) return true
-      return false
-    }
-    for (let grew = true; grew; ) {
-      grew = false
-      while (R.r0 > 0 && filled(R.r0 - 1, R.c0 - 1, R.c1 + 1)) [R.r0, grew] = [R.r0 - 1, true]
-      while (R.r1 < last && filled(R.r1 + 1, R.c0 - 1, R.c1 + 1)) [R.r1, grew] = [R.r1 + 1, true]
-      while (R.c0 > 0 && colFilled(R.c0 - 1, R.r0 - 1, R.r1 + 1)) [R.c0, grew] = [R.c0 - 1, true]
-      while (R.c1 < d.maxCol && colFilled(R.c1 + 1, R.r0 - 1, R.r1 + 1)) [R.c1, grew] = [R.c1 + 1, true]
-    }
-    let header = false
-    if (R.r1 > R.r0) {
-      const xfs = this.wb.styles.xfs
-      const text = (e: Entry | null) => !!e && (e[0] === T_STR || e[0] === T_SST)
-      const bold = (e: Entry | null) => Number((xfs[e?.[2] ?? 0]?.css as { fontWeight?: number | string } | undefined)?.fontWeight ?? 400) >= 600
-      let labels = 0
-      let overValues = false
-      let allBold = true
-      let belowBold = false
-      for (let c = R.c0; c <= R.c1; c++) {
-        const top = getEntry(d, R.r0, c)
-        const below = getEntry(d, R.r0 + 1, c)
-        const topFilled = !!top && top[0] !== T_EMPTY && top[1] !== ''
-        if (topFilled) {
-          if (!text(top) || d.formulas.has(R.r0 * MAX_COL + c)) {
-            labels = -Infinity
-            break
-          }
-          labels++
-          if (!bold(top)) allBold = false
-        }
-        if (below && below[0] !== T_EMPTY && below[1] !== '') {
-          if (!text(below) || d.formulas.has((R.r0 + 1) * MAX_COL + c)) overValues = true
-          if (bold(below)) belowBold = true
+    const R = { ...f, r1: Math.max(f.r0, Math.min(f.r1, Math.max(d.maxRow, d.rows.length - 1))) }
+    growBlock(d, R, { top: true, bottom: !one })
+    return R
+  }
+
+  /** what a cell holds, as text (a number as one digit: which it is does not matter here) */
+  private textIn(e: Entry): string {
+    return e[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : e[0] === T_NUM ? '0' : String(e[1])
+  }
+
+  /** whether the first row of the block `R` is its header (see `region`) */
+  private async headerOf(d: SheetData, R: Range): Promise<Pick<Region, 'header' | 'unsure'>> {
+    // (the filter's first row, with cells beside the filter)
+    if (d.filter?.r0 === R.r0 && d.filter.c0 <= R.c1 && d.filter.c1 >= R.c0) return { header: true }
+    if (R.r1 <= R.r0) return { header: false }
+    const end = Math.min(R.r1, R.r0 + HEADER_LOOK)
+    await this.wb.ensure(d, R.r0, end)
+    const xfs = this.wb.styles.xfs
+    const text = (e: Entry | null) => !!e && (e[0] === T_STR || e[0] === T_SST)
+    const filled = (e: Entry | null) => !!e && e[0] !== T_EMPTY && e[1] !== ''
+    const bold = (e: Entry | null) => Number((xfs[e?.[2] ?? 0]?.css as { fontWeight?: number | string } | undefined)?.fontWeight ?? 400) >= 600
+    const labels: string[] = []
+    // the columns the first row may name, by their place in the block
+    const looks: (ColumnLook | undefined)[] = []
+    let looked = 0
+    let overValues = false
+    let values = false
+    let allBold = true
+    let belowBold = false
+    const first = entriesOf(d, R.r0, R)
+    const second = entriesOf(d, R.r0 + 1, R)
+    for (let i = 0; i <= R.c1 - R.c0; i++) {
+      const top = first[i] ?? null
+      const below = second[i] ?? null
+      if (filled(top)) {
+        if (!text(top) || d.formulas.has(R.r0 * MAX_COL + R.c0 + i)) return { header: false }
+        const label = this.textIn(top!)
+        labels.push(label)
+        if (textKind(label)) values = true
+        if (!bold(top)) allBold = false
+        if (ColumnLook.names(label)) {
+          looks[i] = new ColumnLook()
+          looked++
         }
       }
-      header = labels > 0 && (overValues || (allBold && !belowBold))
+      if (filled(below)) {
+        if (!text(below) || d.formulas.has((R.r0 + 1) * MAX_COL + R.c0 + i)) overValues = true
+        if (bold(below)) belowBold = true
+      }
     }
-    return { range: R, header, ...headerRows() }
+    // (a row at a time, each gone through once: a cell is looked up from the start of its row)
+    for (let r = R.r0 + 1; r <= end && looked; r++) {
+      const row = d.rows[r]
+      if (row)
+        for (let k = 0; k < row.length; k += 4) {
+          const i = (row[k] as number) - R.c0
+          if (looks[i] && !looks[i]!.add(this.textIn([row[k + 1] as number, row[k + 2], 0]))) {
+            looks[i] = undefined
+            looked--
+          }
+        }
+    }
+    const named = looks.some((look) => look?.named)
+    if (!labels.length) return { header: false }
+    if (overValues || named || (allBold && !belowBold)) return { header: true }
+    // (a date or a number among them: a row like the others)
+    return values ? { header: false } : { header: false, unsure: labels }
   }
 
   /**
