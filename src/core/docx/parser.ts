@@ -20,7 +20,7 @@ import {
   autoColor,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
+  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
@@ -155,8 +155,8 @@ export interface ConvHooks {
   seen?(id: string): void
   /** the comment threads of a paragraph of the body, read (see `ParaCm`) */
   paraCm?(pid: number, cm: ParaCm): void
-  /** the number a footnote / endnote reference shows (its place among the document's notes) */
-  note?(kind: 'foot' | 'end', id: string | undefined): string | undefined
+  /** the number a footnote / endnote reference shows (its place among the document's notes); `own`: the mark it has instead */
+  note?(kind: 'foot' | 'end', id: string | undefined, own?: string): string | undefined
   /** the chart read from the chart part at `target`, where it could be */
   chart?(target: string): ChartModel | undefined
   /** the shapes of the diagram whose data is `data`, in the colors of the part `colors`, where it may be drawn */
@@ -499,7 +499,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -920,7 +920,7 @@ export class Converter {
     const tc = this.tc
     const made = this.made
     // several objects in one run, or text next to one: each object is told which it is, or saving would write the whole run once per object
-    const objs = src && src.length === 2 && !this.cur?.forced ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
+    const objs = src && src.length === 2 ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
     const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n)))
     const objSrc = (c: XEl): SrcRef | undefined => (shared && src ? [src[0], src[1], objs.indexOf(c)] : src)
     // what the run holds that is not read into text or an object is not lost: the run stays as an object that is written back as it is
@@ -1064,10 +1064,7 @@ export class Converter {
           break
         case 'footnoteReference':
         case 'endnoteReference':
-          sink.push({
-            t: 'ref', text: this.hooks.note?.(c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id) ?? c.a.id ?? '*', s: { ...s, va: 'sup' }, src: objSrc(c),
-            ...(c.a.id !== undefined ? { note: [c.n === 'footnoteReference' ? 'foot' : 'end', c.a.id] as ['foot' | 'end', string] } : {}),
-          })
+          sink.push({ t: 'ref', ...this.noteRef(c, r), s: { ...s, va: 'sup' }, src: objSrc(c) })
           break
         case 'footnoteRef':
         case 'endnoteRef': {
@@ -1081,6 +1078,23 @@ export class Converter {
     // the runs of a field the converter does not model as one (DATE, MERGEFIELD, TOC…), and runs made of markup it does not read
     // (and the text of a field nested in an instruction, which is not shown)
     if (r.c.some((c) => !RUN_KNOWN.has(c.n) || ((c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText' || c.n === 't' || c.n === 'delText' || c.n === 'tab' || c.n === 'ptab') && !this.inField.has(r))) || r.a['#mc']) keep()
+  }
+
+  /**
+   * What a note reference of the run `r` shows, and the note it calls: its number, or nothing where the note has a mark of
+   * its own (w:customMarkFollows: `*`, `†`), which is the text after it.
+   */
+  private noteRef(c: XEl, r: XEl): { text: string; note?: NoteRef; own?: string } {
+    const kind = c.n === 'footnoteReference' ? 'foot' : 'end'
+    let own: string | undefined
+    if (/^(1|true|on)$/.test(c.a.customMarkFollows ?? '')) {
+      own = ''
+      for (let i = r.c.indexOf(c) + 1; r.c[i]?.n === 't'; i++) own += r.c[i].t
+      // (text that goes on in its run is not part of it)
+      own = /^\S*/.exec(own)![0]
+    }
+    const shown = this.hooks.note?.(kind, c.a.id, own)
+    return { text: own === undefined ? (shown ?? c.a.id ?? '*') : '', ...(c.a.id !== undefined ? { note: [kind, c.a.id] } : {}), ...(own === undefined ? {} : { own }) }
   }
 
   private target(id: string | undefined): string | undefined {
@@ -1661,14 +1675,23 @@ export class DocxDocument {
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
-  private noteSeq = { foot: new Map<string, number>(), end: new Map<string, number>() }
+  /** the notes in the order of their references: the number of each, or the mark of its own it has instead */
+  private noteSeq = { foot: new Map<string, number | string>(), end: new Map<string, number | string>() }
+  private noteCount = { foot: 0, end: 0 }
 
-  /** what a footnote / endnote reference shows: its place among the notes of the document, in the format of its kind */
-  noteText = (kind: 'foot' | 'end', id: string | undefined): string | undefined => {
+  /**
+   * what a footnote / endnote reference shows: its place among the numbered notes of the document, in the format of its
+   * kind. `own`: the note has this mark in place of a number, and none is counted for it.
+   */
+  noteText = (kind: 'foot' | 'end', id: string | undefined, own?: string): string | undefined => {
     if (id === undefined) return undefined
     const seq = this.noteSeq[kind]
     let n = seq.get(id)
-    if (n === undefined) seq.set(id, (n = seq.size + this.noteStart[kind]))
+    if (own !== undefined) {
+      if (n === undefined) seq.set(id, (n = own))
+      return own
+    }
+    if (typeof n !== 'number') seq.set(id, (n = this.noteStart[kind] + this.noteCount[kind]++))
     return formatNumber(n, this.noteFmt[kind])
   }
   /** headers / footers created by the editor: referenced from the sections on save */
@@ -1786,7 +1809,8 @@ export class DocxDocument {
         const id = n.a.id
         // (the separators are drawn by the layout; a note no reference shows is not drawn)
         if (id === undefined || (n.a.type && n.a.type !== 'normal') || !this.noteSeq[kind].has(id)) continue
-        mark = this.noteText(kind, id)
+        const own = this.noteSeq[kind].get(id)
+        mark = typeof own === 'string' ? own : this.noteText(kind, id)
         const blocks: Block[] = []
         for (const c of n.c) conv.blocks(c, blocks)
         out.set(id, blocks)

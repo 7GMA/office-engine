@@ -100,10 +100,10 @@ describe('a run that holds more than text', () => {
     `<w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="952500" cy="952500"/><wp:docPr id="${id}" name="Chart ${id}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId9${id}"/></a:graphicData></a:graphic></wp:inline></w:drawing>`
   const count = (xml: string, re: RegExp) => xml.match(re)?.length ?? 0
   const texts = (xml: string) => [...xml.matchAll(/<w:t\b[^>]*>([^<]*)</g)].map((m) => m[1])
-  /** every paragraph written again (as an edit does), `runs` deciding what is left of each; the saved document.xml */
+  /** every paragraph written again (as an edit does: centred, so that it is not the file's), `runs` deciding what is left of each; the saved document.xml */
   async function rewritten(body: string, runs: (p: Paragraph) => Paragraph['runs'] = (p) => p.runs) {
     const { engine, paras } = await open(await bareDocx(body))
-    for (const p of paras) await engine.call('docx.edit', [{ anchor: p.pid, list: [paraSpec([{ ...p, runs: runs(p), edited: true }])] }])
+    for (const p of paras) await engine.call('docx.edit', [{ anchor: p.pid, list: [paraSpec([{ ...p, runs: runs(p), pd: { align: 'center' }, edited: true }])] }])
     const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
     return zip.text('word/document.xml')
   }
@@ -114,6 +114,13 @@ describe('a run that holds more than text', () => {
     // each in a run of its own, with the properties of the run they came from
     expect(count(xml, /<w:r><w:rPr><w:noProof\/><\/w:rPr><w:drawing>/g)).toBe(2)
     expect(texts(xml)).toEqual(['A', 'Z'])
+  })
+
+  test('a paragraph written again as it was is the file’s', async () => {
+    const { engine, paras } = await open(await bareDocx(`<w:p><w:r><w:t>before</w:t>${drawing(1)}<w:t>after</w:t></w:r></w:p>`))
+    await engine.call('docx.edit', [{ anchor: paras[0].pid, list: [paraSpec([{ ...paras[0], edited: true }])] }])
+    const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(await zip.text('word/document.xml')).toContain(`<w:p><w:r><w:t>before</w:t>${drawing(1)}<w:t>after</w:t></w:r></w:p>`)
   })
 
   test('text next to an object in one run is not written twice', async () => {
