@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { getLocalHistory, subscribeLocalHistory } from '../src/collab/hosts'
 import { DocumentClient } from '../src/core/worker/client'
 import { CollabHub } from '../src/collab/hub'
-import { startCollab, type Collab } from '../src/collab'
+import { compact, startCollab, type Collab } from '../src/collab'
+import { decode, encode } from '../src/collab/codec'
+import type { Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { conflictsX, transformX, type XOp } from '../src/collab/xlsx-ops'
 import { INSERT_KEPT, type Range, type SheetOp } from '../src/core/xlsx/types'
@@ -1423,4 +1425,140 @@ test('collab xlsx: a sort and a validation set at the same moment leave every co
     for (const x of [a, b]) x.collab.close()
     for (const x of [a, b]) x.client.destroy()
   }
+})
+
+describe('collab xlsx: a sort where a formula fills cells', () => {
+  const join = async (hub: CollabHub, name: string, src: Blob, latency = () => 1, base = 0) => {
+    const client = await DocumentClient.open(src, { worker: false })
+    await client.call('xlsx.load', 0)
+    await client.call('xlsx.load', 1)
+    const collab = startCollab(client, { transport: new MemoryTransport(hub, latency), room: 'x', user: { name }, base })
+    for (let i = 0; i < 300 && collab.status !== 'live'; i++) await sleep(5)
+    return { client, collab }
+  }
+  type Copy = Awaited<ReturnType<typeof join>>
+  const see = async (c: Copy) => {
+    const out: string[] = []
+    for (let r = 0; r < 4; r++) {
+      const row: unknown[] = []
+      for (let k = 0; k < 6; k++) {
+        const x = await c.client.call('xlsx.cell', 0, r, k)
+        row.push(x?.formula ? `${x.formula}:${x.value}` : (x?.value ?? ''))
+      }
+      out.push(row.join(';'))
+    }
+    return out
+  }
+  const saved = async (c: Copy) => {
+    const zip = await ZipArchive.open(await openSource(await c.client.call('save')))
+    return Promise.all(['xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml'].map(async (p) => new TextDecoder().decode(await zip.bytes(p))))
+  }
+  const same = async (copies: Copy[]) => {
+    await settle(copies.map((c) => c.collab))
+    await sleep(30)
+    const [first, ...rest] = await Promise.all(copies.map(async (c) => [await c.client.direct('collab.digest'), await see(c), await saved(c)] as const))
+    for (const other of rest) expect(other).toEqual(first)
+  }
+  const source = () => book({ sheets: [{ name: 'S', rows: rows([['k', 3, 10], ['a', 1, 20], ['b', 2, 30]]) }, { name: 'T', rows: rows([[1, 1]]) }] })
+
+  test('the copy that takes it made it, whatever the formula fills there by then', async () => {
+    const all: Range = { r0: 0, c0: 0, r1: 2, c1: 3 }
+    for (const [formula, range, col] of [
+      // in the range, one value where the sort is made and two where it arrives
+      ['=OFFSET($A$1,0,0,1,T!$A$1)', all, 1],
+      // outside the range, growing into it (#556)
+      ['=OFFSET($A$1,0,0,2*T!$A$1-1,1)', { r0: 1, c0: 3, r1: 2, c1: 4 }, 4],
+    ] as const) {
+      const hub = new CollabHub()
+      const src = await source()
+      const [a, b] = [await join(hub, 'A', src), await join(hub, 'B', src)]
+      await a.client.call('xlsx.set', 0, [{ r: 0, c: 3, input: formula }])
+      await a.client.call('xlsx.set', 0, [{ r: 1, c: 4, input: '2' }, { r: 2, c: 4, input: '1' }])
+      await settle([a.collab, b.collab])
+      // the server takes B's edit first
+      const typed = b.client.call('xlsx.set', 1, [{ r: 0, c: 0, input: '2' }])
+      const sorted = a.client.call('xlsx.sheetOp', 0, { op: 'sort', range, col })
+      await Promise.all([typed, sorted])
+      await same([a, b])
+      const c = await join(hub, 'C', src)
+      await same([a, b, c])
+      // and takes it back, over the cells the formula fills now
+      await a.client.call('xlsx.undo')
+      await same([a, b, c])
+      await a.client.call('xlsx.redo')
+      await same([a, b, c])
+      for (const x of [a, b, c]) x.collab.close()
+    }
+  }, 60_000)
+
+  test('of two formulas that would fill one cell the same one does in every copy, also one that joined from a snapshot', async () => {
+    const clear = async (c: Copy) => void (await c.client.call('xlsx.set', 0, [{ r: 3, c: 1, input: '' }]))
+    const wait = async (cs: Copy[]) => settle(cs.map((c) => c.collab))
+    const undo = (c: Copy) => c.client.call('xlsx.undo')
+    const sort = (c: Copy) => c.client.call('xlsx.sheetOp', 0, { op: 'sort', range: { r0: 2, c0: 1, r1: 4, c1: 2 }, col: 2 })
+    for (const [before, after, size] of [
+      [sort, undo],
+      [async (c: Copy) => [await sort(c), await undo(c)], (c: Copy) => c.client.call('xlsx.redo')],
+      // (a cell in the way of both, cleared)
+      [(c: Copy) => c.client.call('xlsx.set', 0, [{ r: 3, c: 1, input: 'x' }]), clear],
+      // (both grow at once, over what they read)
+      [async () => {}, (c: Copy) => c.client.call('xlsx.set', 1, [{ r: 0, c: 0, input: '2' }]), 'T!$A$1'],
+    ] as [(c: Copy) => Promise<unknown>, (c: Copy) => Promise<unknown>, string?][])
+      for (const lowerFirst of [true, false]) {
+        const hub = new CollabHub()
+        const src = await book({ sheets: [{ name: 'S', rows: rows([[null], [null], [null, null, 3], [null, null, 1], [null, null, 2]]) }, { name: 'T', rows: rows([[1]]) }] })
+        const [a, b] = [await join(hub, 'A', src), await join(hub, 'B', src)]
+        await before(a)
+        await wait([a, b])
+        // (they cross in B4)
+        const typed = [{ r: 3, c: 0, input: `=SEQUENCE(1,${size ?? 2})` }, { r: 1, c: 1, input: `=SEQUENCE(${size ? `1+${size}` : 3})` }]
+        for (const cell of lowerFirst ? typed : typed.reverse()) await b.client.call('xlsx.set', 0, [cell])
+        await wait([a, b])
+        const server = await DocumentClient.open(src, { worker: false })
+        const snap = decode<Snapshot>(encode(await compact(server, { batches: hub.rooms.get('x')!.log })))
+        const held = await server.call('save')
+        expect(hub.snapshot('x', snap)).toBe(true)
+        const c = await join(hub, 'C', held, () => 1, snap.seq)
+        await after(a)
+        await same([a, b, c])
+        // one of them fills the cell
+        expect([(await a.client.call('xlsx.cell', 0, 1, 1))?.value, (await a.client.call('xlsx.cell', 0, 3, 0))?.value].filter((v) => v === '#SPILL!')).toHaveLength(1)
+        for (const x of [a, b, c]) x.collab.close()
+        server.destroy()
+      }
+  }, 60_000)
+
+  test('random sorts against edits of what formulas read: they grow, shrink and are blocked, and the copies stay alike', async () => {
+    let sorts = 0
+    let filled = 0
+    for (let seed = 1; seed <= 12; seed++) {
+      const random = lcg(seed)
+      const pick = (n: number) => Math.floor(random() * n)
+      const hub = new CollabHub()
+      const src = await source()
+      const [a, b] = [await join(hub, 'A', src, () => 1 + pick(4)), await join(hub, 'B', src, () => 1 + pick(4))]
+      // one formula beside the columns sorted or among them, one below them
+      await a.client.call('xlsx.set', 0, [{ r: 0, c: 2 + pick(3), input: '=SEQUENCE(T!$A$1,T!$B$1)' }])
+      await a.client.call('xlsx.set', 0, [{ r: 4, c: 0, input: '=OFFSET($A$1,0,0,1,T!$B$1)' }])
+      await settle([a.collab, b.collab])
+      for (let step = 0; step < 8; step++) {
+        const c0 = pick(3)
+        const range = { r0: pick(2), c0, r1: 2 + pick(2), c1: c0 + 1 + pick(3) }
+        const edit = random() < 0.7
+          ? b.client.call('xlsx.set', 1, [{ r: 0, c: pick(2), input: String(1 + pick(3)) }])
+          : b.client.call('xlsx.set', 0, [{ r: pick(4), c: pick(6), input: random() < 0.5 ? '' : String(pick(9)) }])
+        const act = random() < 0.2
+          ? a.client.call('xlsx.undo')
+          : a.client.call('xlsx.sheetOp', 0, { op: 'sort', range, col: range.c0 + pick(2), desc: random() < 0.5 }).then(() => sorts++)
+        // (refused where it is made, when a formula fills cells of the range there)
+        await Promise.all([edit, act.catch((e: Error) => (/dynamic array/.test(e.message) ? filled++ : Promise.reject(e)))])
+        await same([a, b])
+      }
+      const c = await join(hub, 'C', src)
+      await same([a, b, c])
+      for (const x of [a, b, c]) x.collab.close()
+    }
+    expect(sorts).toBeGreaterThan(20)
+    expect(filled).toBeGreaterThan(5)
+  }, 180_000)
 })
