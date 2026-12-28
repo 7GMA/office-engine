@@ -224,11 +224,53 @@ export function unlinked<R extends RRun>(run: R): R {
   return out
 }
 
-export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>): R[] {
+/** the link a run is in, if any */
+export const linkOf = (r: RRun | undefined) => r?.lk ?? r?.href
+
+/** `run` as text outside its link: the look a link has is not told from the author's own, so `beside`, text outside the link, says what is likely */
+export function outOfLink<R extends RRun>(run: R, beside?: RRun): R {
+  if (linkOf(run) === undefined) return run
+  const out = unlinked(run)
+  const { color, u } = (beside?.s ?? {}) as { color?: string; u?: unknown }
+  const d = (out.d ?? {}) as { color?: unknown; u?: unknown }
+  return { ...out, s: { ...out.s, ...(d.color == null ? { color } : {}), ...(d.u == null ? { u } : {}) } }
+}
+
+/**
+ * The run whose look text put in at `o` takes: the one there, without its link at the edge of one (text typed after a
+ * link is not part of it, as in Word). `within`: the link the text goes on in, though it is at its edge: what it
+ * replaces was part of it.
+ */
+export function lookAt<R extends RRun>(runs: R[], o: number, within?: string): R | undefined {
+  const [l, r] = splitRuns(runs, o)
+  const sides = [l[l.length - 1], r[0]]
+  // (its words rather than a line break in it: on a slide the break itself has no link in the file)
+  const inLink = (link: string) => {
+    const of = (x: R | undefined) => x?.t === 'text' && linkOf(x) === link
+    const words = (x: R | undefined) => of(x) && /[^\n]/.test(x!.text!)
+    return sides.find(words) ?? [...l].reverse().find(words) ?? r.find(words) ?? sides.find(of)
+  }
+  if (within !== undefined && sides.some((x) => x?.t === 'text' && linkOf(x) === within)) return inLink(within)
+  const near = runAt(runs, o)
+  const link = linkOf(near)
+  if (!near || link === undefined) return near
+  if (sides.every((x) => linkOf(x) === link)) return near.text === '\n' ? inLink(link) : near
+  return outOfLink(near, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+}
+
+/** the link that what `[from, to)` holds is a part of: it starts in the link, and some of that stays beside it (`to` none: to the end) */
+export function linkOver(runs: RRun[], from: number, to?: number): string | undefined {
+  const [l, r] = splitRuns(runs, from)
+  const link = linkOf(r[0])
+  if (link === undefined) return undefined
+  return linkOf(l[l.length - 1]) === link || (to !== undefined && linkOf(splitRuns(runs, to)[1][0]) === link) ? link : undefined
+}
+
+export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>, within?: string): R[] {
   if (!text) return runs
   const [l, r] = splitRuns(runs, o)
-  const base = runAt(runs, o)
-  let run = { t: 'text', ...(base ?? fallback ?? {}), ...(style ?? {}), text } as R
+  const base = lookAt(runs, o, within) ?? fallback
+  let run = { t: 'text', ...(base ?? {}), ...(style ?? {}), text } as R
   // the look of the neighbouring run, not its tracked change: tracking marks new text itself
   if (!style?.tc) delete run.tc
   if (style?.s && base?.s) run.s = { ...base.s, ...style.s }

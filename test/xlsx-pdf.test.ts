@@ -1084,3 +1084,30 @@ describe('limits: what a crafted file cannot make the engine hold or spend', () 
     expect(new MergeIndex([]).over(0, 10)).toEqual([])
   })
 })
+
+describe('a number format that fills the width of its cell (#182)', () => {
+  const page = async (code: string, v: number, style: number = S.money) => {
+    const { wb } = await open([{ name: 'A', rows: `<row r="1"><c r="A1" s="${style}"><v>${v}</v></c></row>`, head: '<cols><col min="1" max="1" width="20" customWidth="1"/></cols>' }])
+    const { xfs } = (wb as unknown as { styles: { xfs: { numFmt: string }[] } }).styles
+    xfs[style] = { ...xfs[style], numFmt: code }
+    return texts((await workbookPages(wb, [0], opts())).pages[0])
+  }
+  const LEFT = 0.7 * 96 + 3
+  test('the currency sign at the left edge of the cell, the number at the right', async () => {
+    const accounting = await page('"$"* #,##0.00', 1234.5)
+    expect(accounting.map((t) => t.text)).toEqual(['$', '1,234.50'])
+    expect(accounting[0].x).toBeCloseTo(LEFT, 1)
+    const plain = await page('#,##0.00', 1234.5)
+    expect(accounting[1].x).toBeCloseTo(plain[0].x, 1)
+    // (whatever the cell's alignment, as in Excel)
+    expect((await page('"$"* #,##0.00', 1234.5, S.center)).map((t) => t.x)).toEqual(accounting.map((t) => t.x))
+  })
+  test('another character is repeated between them, whole', async () => {
+    const [stars, n] = await page('**0', 7)
+    expect(stars.text).toMatch(/^\*+$/)
+    expect(LEFT + stars.text.length * stars.size).toBeLessThanOrEqual(n.x + 0.1)
+    expect(LEFT + (stars.text.length + 1) * stars.size).toBeGreaterThan(n.x)
+    const only = await page('**', 7)
+    expect(only.map((t) => t.text)).toEqual([expect.stringMatching(/^\*{5,}$/)])
+  })
+})
