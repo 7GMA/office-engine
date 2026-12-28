@@ -1322,6 +1322,22 @@ interface Written {
   typed?: string
 }
 
+/** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
+function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, W: string) {
+  let rPr = kidOf(pPr, 'rPr')
+  const had = !!rPr && kidsOf(rPr).some((c) => CHANGES.has(local(c.q)))
+  if (had) removeKids(rPr!, (l) => CHANGES.has(l))
+  if (!end) {
+    if (had && !rPr!.c.length) pPr.c.splice(pPr.c.indexOf(rPr!), 1)
+    return
+  }
+  if (!rPr) setOrdered(pPr, (rPr = el(W + 'rPr')), 'rPr', PPR_ORDER)
+  // (first in it; a deletion of a mark someone inserted says both)
+  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date }))
+  rPr.c.unshift(...marks)
+  rPr.self = false
+}
+
 /**
  * A paragraph as XML that stands where the one it is made from (`spec.from`) does in the file: what comes from another
  * one has the namespaces it uses that are not declared there (see `moved`).
@@ -1332,7 +1348,6 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   const W = prefixOf(pq) || 'w:'
   const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
   if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
-  const markRPr = kidOf(pPr, 'rPr')
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)
@@ -1342,6 +1357,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if ((CHANGES.has(l) || /^(rPr|pPr|sectPr)Change$/.test(l)) && ID_ATTR.test(c.a)) putChangeId(c, changeId(undefined, ids), W)
       return false
     }, DOCX_UNDERSTOOD)
+  writeMarkChange(pPr, spec.end, ids, W)
+  const markRPr = kidOf(pPr, 'rPr')
   const points = pointMarks(doc, spec)
   const here = tpl ? inside(scopeOf(doc, tpl), tpl.a) : bodyScope(doc)
   const from = sectFrom(doc, spec)
@@ -2839,7 +2856,7 @@ function freshPara(xml: string): string {
   if (!pPr) return xml
   unchanged(pPr, PARA_CHANGES)
   const rPr = kidOf(pPr, 'rPr')
-  if (rPr) unchanged(rPr, PARA_CHANGES)
+  if (rPr) unchanged(rPr, new Set(['rPrChange']))
   return serialize(nodes)
 }
 

@@ -343,6 +343,11 @@ export interface Paragraph {
    * so it takes no line (`markOnly`; set in the body only, and not where the file asks for a line: w:splitPgBreakAndParaMark)
    */
   mark?: boolean
+  /**
+   * The paragraph mark at its end is a tracked change: inserted (Enter), or deleted (joined to the paragraph after it,
+   * once accepted). Of a paragraph a page break cuts, the last part has it
+   */
+  end?: TrackMark
   /** paragraph id (editable paragraphs only); split parts share it */
   pid?: number
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */
@@ -423,6 +428,8 @@ export interface ParaSpec {
   parts: SpecRun[][]
   /** the page break before each part after the first, where it is one of the file */
   breaks?: (PageBreak | null)[]
+  /** the tracked change of its paragraph mark (see `Paragraph.end`); not said: the mark is none */
+  end?: TrackMark
   pristine?: boolean
   /** the section break it ends with: that of a paragraph of the file (`SectionBreak.from`), or none; not said: its own, when it is the file's */
   keepSect?: number | boolean

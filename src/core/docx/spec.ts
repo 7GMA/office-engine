@@ -69,6 +69,7 @@ export function paraSpec(parts: Paragraph[]): ParaSpec {
     pristine: !parts.some((p) => p.edited) && (p0.from === undefined || p0.from === p0.pid),
     parts: parts.map((p) => p.runs.map(inlineSpec)),
     ...(parts.some((p, i) => i && p.br) ? { breaks: parts.slice(1).map((p) => p.br ?? null) } : {}),
+    ...(parts[parts.length - 1].end ? { end: parts[parts.length - 1].end } : {}),
   }
 }
 

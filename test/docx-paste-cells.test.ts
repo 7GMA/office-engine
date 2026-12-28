@@ -1,7 +1,9 @@
 /** cells pasted into a table fill its cells (#340) */
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, Table, TableCell } from '../src/core/docx/types'
+import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { fillCells, gridOf, mergeCells, newTable, tableOfCells, type CellSeed } from '../src/react/docx/tables'
 import { bareDocx, para as docxPara, table } from './docx-builder'
@@ -260,4 +262,58 @@ describe('a paste into a table of a document', () => {
     expect(said(await saved(d))).toBe('A|in/[tbl]/out;|')
     d.client.destroy()
   })
+})
+
+describe('cells pasted with changes tracked, accepted and rejected', () => {
+  const cell = (...ps: string[]) => `<w:tc><w:tcPr/>${ps.join('')}</w:tc>`
+  const body = () =>
+    docxPara('top') +
+    `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(docxPara('same'), docxPara('two', '<w:jc w:val="center"/>'))}${cell(docxPara('', '<w:jc w:val="right"/>'))}</w:tr><w:tr>${cell(docxPara('old', '<w:jc w:val="right"/>'))}${cell(docxPara('kept'))}</w:tr></w:tbl>` +
+    docxPara('end')
+  /** the file's tables and paragraphs: the text and alignment of each */
+  const read = async (d: Doc) =>
+    (await (await ZipArchive.open(new BlobSource(await d.client.call('save')))).text('word/document.xml'))
+      .split(/<\/w:p>/)
+      .slice(0, -1)
+      .map((x) => (x.includes('<w:tc>') ? '# ' : '') + (/<w:jc w:val="(\w+)"/.exec(x)?.[1] ?? '') + ':' + [...x.matchAll(/<w:(?:t|delText)(?: [^>]*)?>([^<]*)</g)].map((m) => m[1]).join(''))
+
+  // the same text as a cell held, more lines than it had, fewer, and an empty cell
+  const pastes = ['<table><tr><td>same</td><td>new</td></tr></table>', '<table><tr><td><p>a</p><p>b</p><p>c</p></td><td>x</td></tr><tr><td></td><td>y</td></tr></table>', '<table><tr><td>one</td></tr><tr><td><p>p</p><p>q</p></td></tr></table>']
+
+  for (const [n, html] of pastes.entries()) {
+    test(`paste ${n + 1}: all at once and one at a time`, async () => {
+      const off = await load(await bareDocx(body()))
+      const original = await read(off)
+      await paste(off, '1.0.0.0', html)
+      await idle(off)
+      const pasted = await read(off)
+      const on = await load(await bareDocx(body()))
+      on.ed.tracking = true
+      await paste(on, '1.0.0.0', html)
+      await idle(on)
+      const file = await on.client.call('save')
+      for (const accept of [true, false]) {
+        for (const all of [true, false]) {
+          const d = await load(file)
+          if (all) d.ed.review(accept, true)
+          else {
+            for (let i = 0; i < 40 && d.ed.changeCount(); i++) {
+              const top = { pa: '0', o: 0 }
+              d.ed.input.lastSel = { a: top, f: top }
+              d.ed.gotoChange(1)
+              d.ed.input.lastSel = d.ed.pendingSel ?? d.ed.input.lastSel
+              d.ed.review(accept)
+              await idle(d)
+            }
+          }
+          await idle(d)
+          expect(d.ed.changeCount()).toBe(0)
+          expect([accept, all, await read(d)]).toEqual([accept, all, accept ? pasted : original])
+          d.client.destroy()
+        }
+      }
+      off.client.destroy()
+      on.client.destroy()
+    })
+  }
 })
