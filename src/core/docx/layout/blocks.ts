@@ -340,7 +340,7 @@ function cssBorder(v: string | undefined): Border | undefined {
 /** Lays a table out in a column `width` px wide. */
 export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1): Promise<TBox> {
   let nCols = t.cols.length
-  for (const r of t.rows) nCols = Math.max(nCols, r.cells.reduce((a, c) => a + Math.max(1, c.colSpan), 0))
+  for (const r of t.rows) nCols = Math.max(nCols, r.cells.reduce((a, c) => a + Math.max(1, c.colSpan), r.before ?? 0))
   // (a crafted span does not make the grid larger than Word's 63 columns allow by much)
   nCols = Math.min(nCols, Math.max(t.cols.length, 1000))
   let cols = t.cols.map((w) => w * PX)
@@ -361,7 +361,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   const rows: RowBox[] = []
   for (let ri = 0; ri < t.rows.length; ri++) {
     const row = t.rows[ri]
-    let g = 0
+    let g = Math.min(row.before ?? 0, nCols)
     const cells: CellBox[] = []
     for (const cell of row.cells) {
       while (g < nCols && covered[g] > ri) g++

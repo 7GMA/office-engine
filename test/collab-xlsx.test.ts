@@ -1427,6 +1427,34 @@ test('collab xlsx: a sort and a validation set at the same moment leave every co
   }
 })
 
+test('columns widened for what was just written are no undo step of their own in a room, and reach the others (#361)', async () => {
+  const hub = new CollabHub()
+  const a = await open(hub, 'Ann', () => 0)
+  const b = await open(hub, 'Bo', () => 0)
+  const both = [a.collab, b.collab]
+  await settle(both)
+  const typed = await a.client.call('xlsx.set', 0, [{ r: 11, c: 9, input: '$1,000.50' }])
+  const widen = (px: number) => a.client.call('xlsx.sheetOp', 0, { op: 'widen', cols: [{ c: 9, px }, { c: 10, px }, { c: 12, px: px + 20 }], joins: typed!.step })
+  // (an edit made in between is a step of its own, undone and redone without them)
+  await a.client.call('xlsx.set', 0, [{ r: 11, c: 9, input: '$2,000.50' }])
+  await a.client.call('xlsx.undo')
+  const wide = await widen(150)
+  await settle(both)
+  expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 1 })
+  const colInfo = wide!.layout!.colInfo!
+  expect([9, 10, 11, 12].map((c) => colInfo.find((i) => i.min <= c && c <= i.max)?.w)).toEqual([150, 150, undefined, 170])
+  expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  await a.client.call('xlsx.undo')
+  await settle(both)
+  for (const c of [a, b]) expect((await c.client.call('xlsx.cell', 0, 11, 9))?.value ?? '').toBe('')
+  expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 2 })
+  // (sent once it was undone: nothing to widen for, and it can still be redone)
+  expect(await widen(300)).toBeNull()
+  expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 2 })
+  expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  for (const c of [a, b]) (c.collab.close(), c.client.destroy())
+})
+
 describe('collab xlsx: a sort where a formula fills cells', () => {
   const join = async (hub: CollabHub, name: string, src: Blob, latency = () => 1, base = 0) => {
     const client = await DocumentClient.open(src, { worker: false })
