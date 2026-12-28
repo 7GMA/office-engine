@@ -399,7 +399,7 @@ export class PptxCollabWorker {
         // as they are by every copy, this one too.
         const made = op.xml ? undefined : await pres.textXml(i, op.sid, op.paras ?? [], op.cell)
         if (made) carried = { xml: made.xml }
-        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map)
+        await pres.setTextXml(i, op.sid, op.xml ?? made!.xml, op.cell, made?.map, false, op.size)
       } catch {
         // shape deleted by a collaborator (or paragraphs that are none): skipped everywhere alike
         return { res: {}, rec: null }
