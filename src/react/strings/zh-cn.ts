@@ -663,8 +663,10 @@ export const zhCn: Strings = {
     status: (slide: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? slide.toLocaleString(locale) : slide} 张，共 ${locale ? count.toLocaleString(locale) : count} 张`,
     slides: '幻灯片',
     slideSize: '幻灯片大小',
-    /** shown in an empty text box while editing */
+    /** shown in an empty placeholder of a slide while editing: for text, a title, a subtitle */
     placeholder: '单击此处添加文本',
+    placeholderTitle: '单击此处添加标题',
+    placeholderSubtitle: '单击此处添加副标题',
     imageOf: (ext: string) => `${ext} 图片`,
     media: '媒体',
     present: '放映',

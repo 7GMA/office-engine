@@ -47,8 +47,9 @@
  *   written without an empty date; an operation on a deleted sheet does nothing to the one that took its name
  * - 12: a shared undo of a spreadsheet or a presentation follows the rows, columns and sheets or slides changed since
  *   (`revert` says `follows`)
+ * - 13: the first resize of a diagram notes on its frame the size its saved drawing was laid out for
  */
-export const OPS_REV = 12
+export const OPS_REV = 13
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -11,6 +11,7 @@ import {
 import { EMU_PER_PX } from '../units'
 import { slideHidden, type PartPatch, type PptxPresentation } from './parser'
 import { isCommentRel, unlinkedSlide } from './comments'
+import { keepDrawnSize } from './diagram'
 import { deletedIds, dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
 import type { Box, PresentationMeta, ShapeOp, SlideModel, SlideOp } from './types'
 import { dict } from '../dict'
@@ -392,7 +393,11 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
       switch (op.op) {
         case 'xfrm':
           // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
-          for (const b of branches(node)) if (b === node || /^(sp|cxnSp|pic|grpSp|graphicFrame)$/.test(local(b.q))) setXfrm(b, op.box, A, P)
+          for (const b of branches(node)) {
+            if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame)$/.test(local(b.q))) continue
+            if (local(b.q) === 'graphicFrame') await keepDrawnSize(pres.pkg, path, b, emu(Math.max(1, op.box.w)), emu(Math.max(1, op.box.h)))
+            setXfrm(b, op.box, A, P)
+          }
           break
         case 'delete': {
           let noted = pres.deleted.get(path)

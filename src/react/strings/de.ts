@@ -647,6 +647,8 @@ export const de: Strings = {
     slides: 'Folien',
     slideSize: 'Foliengröße',
     placeholder: 'Text durch Klicken hinzufügen',
+    placeholderTitle: 'Titel durch Klicken hinzufügen',
+    placeholderSubtitle: 'Untertitel durch Klicken hinzufügen',
     imageOf: (ext: string) => `${ext}-Bild`,
     media: 'Medien',
     present: 'Bildschirmpräsentation',

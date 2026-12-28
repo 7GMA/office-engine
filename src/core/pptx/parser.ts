@@ -1,4 +1,4 @@
-import { COLOR_TAGS, colorOf, drawingColor, officeHex, type ColorCtx } from '../color'
+import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
 import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
@@ -12,6 +12,7 @@ import { ommlMathml } from '../math/omml-mathml'
 import { isSymbolFont, symbolShown } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
+import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
 import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
@@ -211,6 +212,8 @@ interface Part {
   spTree?: XEl
   byIdx: Map<string, XEl>
   byType: Map<string, XEl>
+  /** a diagram's saved drawing and its colors: its shapes may say where their text stands, and of what color it is */
+  diagram?: { drawing: DiagramDrawing; colors: DiagramColors | undefined }
 }
 
 interface Master extends Part {
@@ -537,6 +540,7 @@ export class PptxPresentation {
     let others = 0
     for (const n of this.shownPoints.values()) others += n
     const room = { left: MAX_READ_POINTS - others }
+    await this.drawDiagrams(r, els)
     r.charts.forEach((c, k) => {
       const i = els.indexOf(c.el)
       const model = models[k]
@@ -557,6 +561,49 @@ export class PptxPresentation {
       title: r.title ?? (titleOf(slide.spTree, now) || undefined),
       notes: await this.notesOf(slide.rels, now),
     }
+  }
+
+  /**
+   * Diagrams take the place of their frames' placeholders where their saved drawings can be read, while those of the
+   * slide are within their budget (many frames may show one large drawing).
+   */
+  private async drawDiagrams(r: SlideRenderer, els: SlideEl[]): Promise<void> {
+    if (!r.diagrams.length) return
+    const parts = new DiagramParts(this.pkg)
+    const sized = new Map<Part, Promise<Map<number, RNode>>>()
+    const budget = diagramBudget(5000, 16 << 20)
+    for (const d of r.diagrams) {
+      const i = els.indexOf(d.el)
+      if (i < 0) continue
+      const shown = await parts.place(budget, d.part.rels, d.data, d.colors)
+      if (!shown) continue
+      const found = shown.drawing
+      let frames = sized.get(d.part)
+      if (!frames) sized.set(d.part, (frames = this.sizedFrames(d.part.path)))
+      const frame = d.id !== undefined ? (await frames).get(d.id) : undefined
+      const at = frame && drawnSize(frame, found)
+      const inner = r.diagram(found, shown.colors)
+      if (!inner.length) continue
+      const { box, top, action } = d.el
+      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}) }
+    }
+  }
+
+  /** the graphic frames of a part by their ids, when any of them notes what size its diagram was drawn for */
+  private async sizedFrames(part: string): Promise<Map<number, RNode>> {
+    const out = new Map<number, RNode>()
+    const xml = await this.pkg.text(part)
+    if (!xml.includes(DRAWN_NS)) return out
+    for (const n of parseRaw(xml)) {
+      if (!isNode(n)) continue
+      walkOoxml(n, (c) => {
+        if (local(c.q) !== 'graphicFrame') return
+        const id = getAttr(kidOf(kidOf(c, 'nvGraphicFramePr'), 'cNvPr') ?? c, 'id')
+        if (id !== undefined && !out.has(Number(id))) out.set(Number(id), c)
+        return true
+      })
+    }
+    return out
   }
 
   private chart(target: string, theme: Theme): Promise<ChartModel | null> {
@@ -1123,17 +1170,39 @@ function lineOf(chain: XEl[]): XEl | undefined {
   return out
 }
 
+/** the color `t` of the way from `a` to `b` */
+function between([a, b, t]: [XEl, XEl, number], cc: ColorCtx): string | undefined {
+  const from = drawingColor(a, cc)
+  const to = t ? drawingColor(b, cc) : undefined
+  if (!from || !to || from.length !== 7 || to.length !== 7) return from
+  const x = hexToRgb(from)
+  return rgbToHex(hexToRgb(to).map((c, i) => x[i] + (c - x[i]) * t) as [number, number, number])
+}
+
+/** what the reading of shapes asks of the presentation they are in: a document's diagrams have none */
+type Deck = Pick<PptxPresentation, 'meta' | 'genMap' | 'defaults'>
+
+/** a diagram's drawing as elements of a document: with its theme's colors and fonts */
+export function diagramElements(drawing: DiagramDrawing, theme: Theme, colors?: DiagramColors): SlideEl[] {
+  const deck: Deck = { meta: { w: 0, h: 0, count: 0, firstNumber: 1, slides: [] }, genMap: () => undefined, defaults: undefined }
+  const clrMap = { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' }
+  const none: Part = { path: '', root: { n: 'x', a: {}, c: [], t: '' }, rels: new Map(), spTree: undefined, byIdx: new Map(), byType: new Map() }
+  return new SlideRenderer(deck, none, undefined, undefined, theme, clrMap, 0, new Map(), new Date()).diagram(drawing, colors)
+}
+
 class SlideRenderer {
   /** the text of the slide's title placeholder, once walked */
   title: string | undefined
   /** chart frames walked: their placeholders and their chart parts, read after the walk */
   readonly charts: { el: SlideEl & { t: 'placeholder' }; target: string }[] = []
+  /** SmartArt frames, as `charts`: their data parts, the part each is on, and its own size (px) */
+  readonly diagrams: { el: SlideEl & { t: 'placeholder' }; data: string; colors?: string; part: Part; id?: number; w: number; h: number }[] = []
   /** the frames of the slide's own groups, by id (see `SlideModel.groups`) */
   readonly groups: Record<number, Box> = {}
   /** the ids of the slide's own graphic frames */
   readonly frames: number[] = []
   constructor(
-    private pres: PptxPresentation,
+    private pres: Deck,
     private slide: Part,
     readonly layout: Layout | undefined,
     readonly master: Master | undefined,
@@ -1604,6 +1673,7 @@ class SlideRenderer {
     const rot = (num(bodyAttrs.rot, 0)! / 60000) % 360
     return {
       anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined,
+      ...(empty && ph ? { ph: ph.type === 'title' || ph.type === 'ctrTitle' ? 'title' as const : ph.type === 'subTitle' ? 'subtitle' as const : 'text' as const } : {}),
       ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
       ...(rot ? { rot } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
@@ -1713,7 +1783,10 @@ class SlideRenderer {
     const sid = part === this.slide && el.n === 'sp' && idAttr ? Number(idAttr) : undefined
     const fontRef = kid(style, 'fontRef')
     const face = fontRef?.a.idx === 'major' ? this.theme.major : fontRef?.a.idx === 'minor' ? this.theme.minor : undefined
-    const look: RunProps | undefined = fontRef && { ...some('color', colorOf(fontRef, this.cc())), ...some('font', this.font(face)) }
+    // a diagram's colors part says the color of its text over what the quick style's reference does
+    const tinted = part.diagram && labelColor(part.diagram.drawing, part.diagram.colors, el.a.modelId)
+    const color = tinted ? between(tinted, this.cc()) : colorOf(fontRef, this.cc())
+    const look: RunProps | undefined = fontRef || tinted ? { ...some('color', color), ...some('font', this.font(face)) } : undefined
     const text = el.n === 'sp' ? this.textBody(kid(el, 'txBody'), chain, ph, look, part, sid) : undefined
     // the slide's own title placeholder names the slide (outline, slide list)
     if (text && part === this.slide && this.title === undefined && (ph?.type === 'title' || ph?.type === 'ctrTitle')) {
@@ -1724,7 +1797,12 @@ class SlideRenderer {
     const unseen = (!fill || fill.t === 'none') && !stroke && !text
     if (unseen && !clicked) return
     const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
-    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(unseen ? { unseen } : {}) })
+    // a shape of a diagram's drawing says where its text stands (`txXfrm`, turned as it is): a box of its own for it
+    const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
+    // (the angle of `txXfrm` is from the shape's own: a shape a quarter turn round has its text upright by one back)
+    const turn = at && ((at.rot ?? 0) + (readXfrm(path(el, 'spPr', 'xfrm'))?.rot ?? 0)) % 360
+    out.push({ t: 'shape', box, geom, adj, fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(unseen ? { unseen } : {}) })
+    if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
   }
 
   private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: Fill) {
@@ -1840,6 +1918,18 @@ class SlideRenderer {
     out.push(ph)
     const chart = uri.includes('chart') ? part.rels.get(kid(gd, 'chart')?.a['r:id'] ?? '') : undefined
     if (chart && !chart.external) this.charts.push({ el: ph, target: chart.target })
+    const data = uri.includes('diagram') ? part.rels.get(kid(gd, 'relIds')?.a['r:dm'] ?? '') : undefined
+    const colors = data && part.rels.get(kid(gd, 'relIds')?.a['r:cs'] ?? '')
+    const id = path(el, 'nvGraphicFramePr', 'cNvPr')?.a.id
+    if (data && !data.external) this.diagrams.push({ el: ph, data: data.target, ...(colors && !colors.external ? { colors: colors.target } : {}), part, ...(id ? { id: Number(id) } : {}), w: raw.w, h: raw.h })
+  }
+
+  /** the shapes of a diagram's saved drawing, where the drawing has them: none of them is edited */
+  diagram(drawing: DiagramDrawing, colors?: DiagramColors): SlideEl[] {
+    const out: SlideEl[] = []
+    const part: Part = { path: drawing.path, root: drawing.tree, rels: drawing.rels, spTree: drawing.tree, byIdx: new Map(), byType: new Map(), diagram: { drawing, colors } }
+    this.walk(part, drawing.tree, identity, out, false)
+    return out
   }
 
   private table(tbl: XEl, box: Box, part: Part, sid?: number): SlideEl {

@@ -14,7 +14,7 @@ import { openHref } from '../url'
 import { symbolShown } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts, subpaths } from './geometry'
 import { compoundLines, isCompound } from './lines'
-import { LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
+import { fitDiagram, LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
 import { pictureShadow, png, type PictureShadow } from './shadow'
 import { underlineOf } from './underline'
 import type { Box, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
@@ -60,6 +60,9 @@ export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Prom
   return { w: slide.w, h: slide.h, items: [{ t: 'group', clip: all, items }], ...(slide.title ? { title: slide.title } : {}) }
 }
 
+/** one element of a slide's model, or of a document's diagram, as drawing commands */
+export const elementItems = (el: SlideEl, opts: SlideDrawOptions): Promise<DrawItem[]> => new SlideDrawer(opts).element(el)
+
 class SlideDrawer {
   /** (a part that cannot be read leaves its picture out, not the slide) */
   private image = imageLoader(
@@ -97,6 +100,12 @@ class SlideDrawer {
           this.warn(`A chart could not be drawn: ${(e as Error).message}`)
           return []
         }
+      }
+      case 'diagram': {
+        const items: DrawItem[] = []
+        for (const e of el.els) if (!(e.t === 'shape' && e.unseen)) for (const item of await this.element(e)) items.push(item)
+        const at = fitDiagram(el)
+        return [{ t: 'group', transform: boxMatrix(el.box), items: [{ t: 'group', transform: multiply(scale(at.k), translate(at.x, at.y)), items }] }]
       }
       case 'placeholder':
         this.warn(`${el.label} is not drawn in a PDF`)

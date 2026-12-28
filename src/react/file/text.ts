@@ -7,7 +7,7 @@ import type { Block, Inline, Paragraph, RunStyle, Table, TableCell } from '../..
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
-import type { SlideModel, TextBody } from '../../core/pptx/types'
+import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
 
@@ -857,20 +857,25 @@ const bodyText = (t: TextBody | undefined) =>
         .join('\n')
     : ''
 
-/** Text of each slide (shapes, tables, speaker notes). */
+/** the text of a slide's elements: shapes, tables, a diagram's shapes */
+function elementsText(els: SlideEl[], out: string[]) {
+  for (const el of els) {
+    if (el.t === 'shape') {
+      const t = bodyText(el.text)
+      if (t) out.push(t, '')
+    } else if (el.t === 'table') {
+      for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ')).join('\t'))
+      out.push('')
+    } else if (el.t === 'diagram') elementsText(el.els, out)
+  }
+}
+
+/** Text of each slide (shapes, tables, diagrams, speaker notes). */
 export function slidesToText(slides: SlideModel[]): string {
   const out: string[] = []
   for (const s of slides) {
     out.push(`Slide ${s.number ?? s.index + 1}`, '')
-    for (const el of s.els) {
-      if (el.t === 'shape') {
-        const t = bodyText(el.text)
-        if (t) out.push(t, '')
-      } else if (el.t === 'table') {
-        for (const row of el.rows) out.push(row.cells.filter((c) => !c.hidden).map((c) => bodyText(c.text).replace(/\s+/g, ' ')).join('\t'))
-        out.push('')
-      }
-    }
+    elementsText(s.els, out)
     if (s.notes?.trim()) out.push('Notes:', s.notes.trim(), '')
     out.push('')
   }

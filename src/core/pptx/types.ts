@@ -169,6 +169,8 @@ export interface TextBody {
   paras: TPara[]
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean
+  /** a placeholder of the slide's layout, and what it asks for while it is empty; absent on a shape drawn by hand */
+  ph?: 'title' | 'subtitle' | 'text'
   /** text columns: how many, and the gap between them (px) */
   cols?: { n: number; spc: number }
   /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
@@ -193,6 +195,11 @@ export type SlideEl = (
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }
+  /**
+   * SmartArt, drawn from the drawing saved with it: one object, its frame's. `els` are placed in a space of `w` × `h`
+   * px, the size the drawing was laid out for (see `fitDiagram`); none of them is selected or edited by itself.
+   */
+  | { t: 'diagram'; box: Box; w: number; h: number; els: SlideEl[] }
 ) & { top?: number; action?: ClickAction }
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */

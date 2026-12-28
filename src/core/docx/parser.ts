@@ -1,4 +1,7 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
+import { diagramElements } from '../pptx/parser'
+import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
@@ -154,6 +157,8 @@ export interface ConvHooks {
   note?(kind: 'foot' | 'end', id: string | undefined): string | undefined
   /** the chart read from the chart part at `target`, where it could be */
   chart?(target: string): ChartModel | undefined
+  /** the shapes of the diagram whose data is `data`, in the colors of the part `colors`, where it may be drawn */
+  diagram?(data: string, colors: string): SlideEl[] | undefined
   /** a section ends in the paragraph being read: its properties */
   section?(sectPr: XEl, pid?: number): void
   /** a note's own mark (w:footnoteRef / w:endnoteRef), when notes are read for the PDF layout */
@@ -198,6 +203,9 @@ function unfield(blocks: Block[], open: ReadonlySet<number>): void {
     } else if (b.t === 'tbl') for (const row of b.rows) for (const cell of row.cells) unfield(cell.blocks, open)
   }
 }
+
+/** what the places of diagrams in one reading of a part may show: shapes, and bytes of drawings */
+const documentBudget = () => diagramBudget(20000, 32 << 20)
 
 export function fieldKind(instr: string): 'PAGE' | 'NUMPAGES' | undefined {
   const m = /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.exec(instr)
@@ -1125,7 +1133,14 @@ export class Converter {
       const model = this.hooks.chart?.(this.target(chart.a['r:id']) ?? '')
       sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src, ...(fl ? { fl } : {}) })
     }
-    else if (desc(gd, 'relIds')) sink.push({ t: 'shape', w, h, label: 'Diagram', src })
+    else if (desc(gd, 'relIds')) {
+      const els = w && h ? this.hooks.diagram?.(this.target(desc(gd, 'relIds')!.a['r:dm']) ?? '', this.target(desc(gd, 'relIds')!.a['r:cs']) ?? '') : undefined
+      // (drawn: it floats as its frame says; its label stays in the line, as it did)
+      if (els) {
+        const size = { w: (w * 4) / 3, h: (h * 4) / 3 }
+        sink.push({ t: 'shape', w, h, label: 'Diagram', diagram: { t: 'diagram', box: { x: 0, y: 0, ...size }, ...size, els }, src, ...(fl ? { fl } : {}) })
+      } else sink.push({ t: 'shape', w, h, label: 'Diagram', src })
+    }
     else {
       // a shape of no text: its outline, for the PDF layout (the view shows nothing of it)
       const geo = this.shapeGeo(gd)
@@ -1539,6 +1554,49 @@ export class DocxDocument {
     }
   }
 
+  /** the parts of the document's diagrams, each read once */
+  private diagramParts?: DiagramParts
+  /** by the path of a part of the document (its `rels` are read anew after an edit): what its places of diagrams may show */
+  private readonly placed = new Map<string, Map<string, ShownDiagram>>()
+  /** the shapes of a drawing in the colors of a part (none where it draws nothing: the label shows) */
+  private readonly diagrams = new Map<string, SlideEl[]>()
+
+  /** reads what the diagrams of `part` (with `rels`) show: as far as the budget of its places goes */
+  private async readDiagrams(part: string, rels: Rels) {
+    // (most documents have none: their text is not read twice)
+    if (![...rels.values()].some((r) => r.type.endsWith('/diagramData'))) return
+    const at = (id: string | undefined) => {
+      const rel = id ? rels.get(id) : undefined
+      return rel && !rel.external ? rel.target : undefined
+    }
+    const parts = (this.diagramParts ??= new DiagramParts(this.pkg))
+    const budget = documentBudget()
+    const shown = new Map<string, ShownDiagram>()
+    for (const frame of diagramFrames(await this.pkg.text(part))) {
+      const data = at(frame.dm)
+      const colors = at(frame.cs)
+      const got = data ? await parts.place(budget, rels, data, colors) : undefined
+      if (got) shown.set(`${data}\n${colors ?? ''}`, got)
+    }
+    this.placed.set(part, shown)
+  }
+
+  /**
+   * The hook that draws diagrams in one reading of the text of `part`. Its places share a budget: many may
+   * show one drawing, and each is drawn for itself.
+   */
+  private drawDiagrams(part: string): NonNullable<ConvHooks['diagram']> {
+    const budget = documentBudget()
+    return (data, colors) => {
+      const got = this.placed.get(part)?.get(`${data}\n${colors}`)
+      if (!got || !budget.pay(got.drawing)) return undefined
+      const key = `${got.drawing.path}\n${data}\n${colors}`
+      let els = this.diagrams.get(key)
+      if (!els) this.diagrams.set(key, (els = diagramElements(got.drawing, this.theme, got.colors)))
+      return els.length ? els : undefined
+    }
+  }
+
   static async open(pkg: OpcPackage, mainPath: string): Promise<DocxDocument> {
     const rels = await pkg.rels(mainPath)
     const themeRel = relOfType(rels, 'theme')
@@ -1553,6 +1611,7 @@ export class DocxDocument {
     })
     const doc = new DocxDocument(pkg, mainPath, rels, styles, numbering, theme, comments)
     await doc.readCharts()
+    await doc.readDiagrams(mainPath, rels)
     const setRel = relOfType(rels, 'settings')
     const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
@@ -1680,8 +1739,9 @@ export class DocxDocument {
     const root = await this.pkg.xml(rel.target)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
+    await this.readDiagrams(rel.target, rels)
     const read = (fieldsCut: boolean) => {
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, fieldsCut ? { fieldsCut } : {})
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       const out: Block[] = []
       for (const c of root.c) conv.blocks(c, out)
       conv.unfield(out)
@@ -1711,10 +1771,11 @@ export class DocxDocument {
     const root = await this.pkg.xml(rel.target)
     if (!root) return new Map()
     const rels = await this.pkg.rels(rel.target)
+    await this.readDiagrams(rel.target, rels)
     const read = (fieldsCut: boolean) => {
       const out = new Map<string, Block[]>()
       let mark: string | undefined
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => mark, chart: (target) => this.charts.get(target), ...(fieldsCut ? { fieldsCut } : {}) })
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => mark, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       for (const n of root.c) {
         if (n.n !== 'footnote' && n.n !== 'endnote') continue
         const id = n.a.id
@@ -1810,6 +1871,7 @@ export class DocxDocument {
         const model = this.charts.get(target)
         return model && showable(shown, model) ? model : undefined
       },
+      diagram: this.drawDiagrams(this.mainPath),
     }
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
@@ -1920,7 +1982,7 @@ export class DocxDocument {
   reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = []): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker }
-    const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target) }
+    const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])
       // (the first is the paragraph itself; a box in a box is read twice: an id is given once)
