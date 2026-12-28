@@ -15,6 +15,7 @@ import { comparable, findAll } from '../find'
 import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat } from './numfmt'
 import { numberSyntax, percentText, readTyped, type TypedNumber } from '../number-input'
+import { monthSeries, nameIndex, textSeries } from './series'
 import { readDateTime } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
@@ -3090,7 +3091,7 @@ export class XlsxEditor {
       case 'fill': {
         const range = fillRange(op.range)
         await this.wb.ensure(d, range.r0, range.r1)
-        return skipping(this.fill(sheet, d, range, op.skip ?? [], op.dir, op.mode, op.src), op.skip)
+        return skipping(this.fill(sheet, d, range, op.skip ?? [], op.dir, op.mode, op.src, op.names), op.skip)
       }
       case 'sort':
         await this.wb.ensure(d, op.range.r0, op.range.r1)
@@ -3573,8 +3574,8 @@ export class XlsxEditor {
     return typed.length ? skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip) : null
   }
 
-  private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
-    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, src, mode === 'auto')
+  private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): XlsxEditResult {
+    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, { src, names }, mode === 'auto')
     expandShared(d)
     const changes: CellChange[] = []
     const left = rowsLeft(range, skip)
@@ -3605,24 +3606,33 @@ export class XlsxEditor {
   /**
    * Excel's "Fill Series": extrapolate the values of `src` into the rest of `range` (which holds src) instead of
    * repeating them. Numbers (and dates, serial or `t="d"`) continue the least-squares line through the source values
-   * (their difference when there are two, a step of 1 for one); text that ends in a whole number counts up; anything
-   * else repeats the source block. Formulas keep relative references.
+   * (their difference when there are two, a step of 1 for one), dates whole months apart by those months; names of
+   * days and months (English ones and those of `names`), quarters and ordinals go on, and text that ends in a whole
+   * number counts up; anything else repeats the source block. Formulas keep relative references.
    * `auto` is the drag of the fill handle: every column (row) is decided on its own, as Excel does. Two or more
    * numbers continue, one number is copied, one date or one text with a number counts up; the rest is repeated.
    * The result says `filled`: `series` when at least one column continued.
    * The rows of `skip` are not there for it: the series runs over the others, as if they were next to each other.
    */
-  private seriesFill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', given: Range, auto = false): XlsxEditResult {
+  private seriesFill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', given: { src: Range; names?: string[][] }, auto = false): XlsxEditResult {
     // (the source comes from a peer or a host: it is checked before anything is read or changed)
-    const src = seriesSource(range, dir, given)
+    const src = seriesSource(range, dir, given.src)
     expandShared(d)
     const changes: CellChange[] = []
     const xfs = this.wb.styles.xfs
     const date1904 = this.wb.date1904
-    const iso = (serial: number): string => {
+    /** `fn` with the workbook's date system set */
+    const dated = <T>(fn: () => T): T => {
       const prev = getDate1904()
       setDate1904(date1904)
       try {
+        return fn()
+      } finally {
+        setDate1904(prev)
+      }
+    }
+    const iso = (serial: number): string =>
+      dated(() => {
         const p = serialToYmd(serial)
         const secs = serialSeconds(serial)
         const day = `${p.y.toString().padStart(4, '0')}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
@@ -3631,10 +3641,8 @@ export class XlsxEditor {
         const m = Math.floor((secs % 3600) / 60)
         const s = Math.round(secs % 60)
         return `${day}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-      } finally {
-        setDate1904(prev)
-      }
-    }
+      })
+    const names = nameIndex(given.names)
     const numeric = (e: Entry | null): { n: number; date: boolean } | null => {
       if (!e) return null
       if (e[0] === T_NUM && Number.isFinite(e[1] as number)) return { n: e[1] as number, date: isDateFormat(xfs[e[2]]?.numFmt ?? '') }
@@ -3655,19 +3663,24 @@ export class XlsxEditor {
     for (const a of len ? lanes : []) {
       const at = (i: number): [number, number] => dir === 'down' ? [along[i], a] : [a, along[i]]
       const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; t: RegExpExecArray | null }[] = []
+      const texts: string[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
         const e = getEntry(d, r, c)
         const f = d.formulas.get(r * MAX_COL + c)
         const v = f ? null : numeric(e)
         const t = f ? null : text(e)
+        if (t !== null) texts.push(t)
         // (text that ends in a whole number: what comes before it, and the digits; more than 15 of them are no number)
         samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t) })
       }
       const last = samples[len - 1]
       const isNum = samples.every((s) => s.n !== null)
+      // names of days and months, quarters, ordinals; dates whole months apart
+      const listed = texts.length === len ? textSeries(texts, names) : null
+      const months = isNum && samples.every((s) => s.date) ? dated(() => monthSeries(samples.map((s) => s.n!))) : null
       const stem = samples[0].t?.[1] ?? ''
-      const isText = !isNum && samples.every((s) => s.t && (s.t[1] ?? '') === stem)
+      const isText = !isNum && !listed && samples.every((s) => s.t && (s.t[1] ?? '') === stem)
       // a lone number is copied by the drag, counted up by Fill Series; a lone date or text with a number goes on in both
       const series = isNum ? len >= 2 || !auto || last.date : isText
       // the values the line through the source takes at x = len - 1 + k: the last value plus k steps, for one value
@@ -3689,7 +3702,8 @@ export class XlsxEditor {
         mean = my
         at0 = mx
       }
-      const lane = series && slope !== 0
+      const named = listed === 'repeat' ? null : listed
+      const lane = (series && slope !== 0) || !!months || !!named
       if (lane) continued = true
       const digits = last.t?.[2] ?? ''
       // ("week 09": the zero padding is kept)
@@ -3711,8 +3725,9 @@ export class XlsxEditor {
           dynamicFrom = sr * MAX_COL + sc
           if (pick.e) next = [...pick.e] as Entry
         } else if (lane && last.e) {
-          const v = mean + slope * (len - 1 + k - at0)
-          if (isNum) {
+          const v = months ? (dated(() => months(k)) ?? NaN) : mean + slope * (len - 1 + k - at0)
+          if (named) next = [T_STR, named(k), last.e[2]]
+          else if (isNum) {
             // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
             // has no more than 11 of them, which this leaves as they are)
             const n = Number(v.toPrecision(15))
