@@ -1580,7 +1580,7 @@ export function tailOfXml(xml: string): string {
  * `</sheetData>`), read without holding the rows.
  */
 export async function sheetTail(pkg: OpcPackage, path: string): Promise<string> {
-  const reader = (await pkg.stream(path)).getReader()
+  const reader = (await pkg.plainStream(path)).getReader()
   const dec = new TextDecoder()
   let tail = ''
   let found = false
