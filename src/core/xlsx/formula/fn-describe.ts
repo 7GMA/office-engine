@@ -1,5 +1,5 @@
 /** Descriptive statistics and regression. */
-import { A, flat, grid, lift, nums, sum, variance, visit, type Ev, type FnDef, INF } from './fn'
+import { A, type Ev, type FnDef, INF, below, flat, grid, lift, nums, sortedNums, sum, variance, visit } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, maxOf, minOf, num, type Val } from './values'
 
@@ -91,10 +91,6 @@ function paired(a: Val[], ev: Ev): Moments {
 /** Guard against float noise in positions like k*(n-1) that should be whole. */
 const snap = (x: number) => (Math.abs(x - Math.round(x)) < 1e-9 ? Math.round(x) : x)
 
-function sorted(a: Val, ev: Ev): number[] {
-  return nums([a], ev).sort((x, y) => x - y)
-}
-
 function percentInc(xs: number[], k: number): number {
   if (!xs.length || k < 0 || k > 1) throw ERR.NUM
   const pos = snap(k * (xs.length - 1))
@@ -114,7 +110,7 @@ function percentExc(xs: number[], k: number): number {
 const kArg = (a: Val[], ev: Ev) => num(ev.scalar(a[1]))
 
 function quartile(a: Val[], ev: Ev, exclusive: boolean): number {
-  const xs = sorted(a[0], ev)
+  const xs = sortedNums(a[0], ev)
   const q = Math.trunc(num(ev.scalar(a[1])))
   if (q < 0 || q > 4) throw ERR.NUM
   return exclusive ? percentExc(xs, q / 4) : percentInc(xs, q / 4)
@@ -122,18 +118,17 @@ function quartile(a: Val[], ev: Ev, exclusive: boolean): number {
 
 /** PERCENTRANK: x's position among the sorted data, interpolated between neighbours, truncated to `sig` digits. */
 function percentRank(a: Val[], ev: Ev, exclusive: boolean): number {
-  const xs = sorted(a[0], ev)
+  const xs = sortedNums(a[0], ev)
   const x = num(ev.scalar(a[1]))
   const sig = a.length > 2 && a[2] !== null ? Math.trunc(num(ev.scalar(a[2]))) : 3
   if (!xs.length || sig < 1) throw ERR.NUM
   const n = xs.length
   if (x < xs[0] || x > xs[n - 1]) throw ERR.NA
   let pos: number
-  const first = xs.indexOf(x)
-  if (first >= 0) pos = first
+  const first = below(xs, x)
+  if (xs[first] === x) pos = first
   else {
-    let i = 0
-    while (xs[i + 1] < x) i++
+    const i = first - 1
     pos = i + (x - xs[i]) / (xs[i + 1] - xs[i])
   }
   const r = exclusive ? (pos + 1) / (n + 1) : n === 1 ? 1 : pos / (n - 1)
@@ -143,20 +138,18 @@ function percentRank(a: Val[], ev: Ev, exclusive: boolean): number {
 
 function rankAvg(a: Val[], ev: Ev): number {
   const x = num(ev.scalar(a[0]))
-  const xs = nums([a[1]], ev)
+  const xs = sortedNums(a[1], ev)
   const asc = a.length > 2 && a[2] !== null && num(ev.scalar(a[2])) !== 0
-  let before = 0
-  let ties = 0
-  for (const y of xs) {
-    if (y === x) ties++
-    else if (asc ? y < x : y > x) before++
-  }
+  const lo = below(xs, x)
+  const hi = below(xs, x, true)
+  const ties = hi - lo
+  const before = asc ? lo : xs.length - hi
   if (!ties) throw ERR.NA
   return before + 1 + (ties - 1) / 2
 }
 
 function trimmean(a: Val[], ev: Ev): number {
-  const xs = sorted(a[0], ev)
+  const xs = sortedNums(a[0], ev)
   const p = num(ev.scalar(a[1]))
   if (p < 0 || p > 1 || !xs.length) throw ERR.NUM
   // the number cut is rounded down to an even count: the same from each end
@@ -568,9 +561,9 @@ export const DESCRIBE: Record<string, FnDef> = {
   STDEVPA: A(1, INF, (a, ev) => Math.sqrt(variance(numsA(a, ev), false))),
   VARA: A(1, INF, (a, ev) => variance(numsA(a, ev), true)),
   VARPA: A(1, INF, (a, ev) => variance(numsA(a, ev), false)),
-  PERCENTILE: A(2, 2, lift(second, (a, ev) => percentInc(sorted(a[0], ev), kArg(a, ev)))),
-  'PERCENTILE.INC': A(2, 2, lift(second, (a, ev) => percentInc(sorted(a[0], ev), kArg(a, ev)))),
-  'PERCENTILE.EXC': A(2, 2, lift(second, (a, ev) => percentExc(sorted(a[0], ev), kArg(a, ev)))),
+  PERCENTILE: A(2, 2, lift(second, (a, ev) => percentInc(sortedNums(a[0], ev), kArg(a, ev)))),
+  'PERCENTILE.INC': A(2, 2, lift(second, (a, ev) => percentInc(sortedNums(a[0], ev), kArg(a, ev)))),
+  'PERCENTILE.EXC': A(2, 2, lift(second, (a, ev) => percentExc(sortedNums(a[0], ev), kArg(a, ev)))),
   QUARTILE: A(2, 2, lift(second, (a, ev) => quartile(a, ev, false))),
   'QUARTILE.INC': A(2, 2, lift(second, (a, ev) => quartile(a, ev, false))),
   'QUARTILE.EXC': A(2, 2, lift(second, (a, ev) => quartile(a, ev, true))),

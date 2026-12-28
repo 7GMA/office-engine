@@ -1,4 +1,5 @@
 /** Core value / reference / provider types of the formula engine. */
+import type { Cells } from './kept'
 import type { Ast } from './parser'
 
 export type ErrorCode = '#DIV/0!' | '#VALUE!' | '#REF!' | '#NAME?' | '#N/A' | '#NUM!' | '#NULL!' | '#SPILL!' | '#CALC!'
@@ -47,9 +48,15 @@ export interface CellProvider {
   read?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number, cb: (v: Value, i: number, j: number) => void): void
   /**
    * The cells of a block as rows of values, when the provider keeps them (optional): a table every row of a sheet
-   * looks up is read once, not once per row. What it gives is shared: never changed in place.
+   * looks up is read once, not once per row. What it gives is shared: never changed in place. `whole`: the caller
+   * takes all of it (a table looked up in), which is worth keeping however wide it is.
    */
-  block?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): Value[][] | undefined
+  block?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number, whole?: boolean): Value[][] | undefined
+  /**
+   * The cells of a range that shares its first row and columns with others of other lengths (`SUM(A$1:A7)` filled
+   * down), read and kept once for all of them (optional): at least the rows asked for.
+   */
+  running?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): Cells | undefined
   /** used extent of a sheet, to clip whole-row/column ranges (optional) */
   bounds?(sheet: string | undefined): { rows: number; cols: number }
   /** sheet exists? (unknown sheet -> #REF!) optional */

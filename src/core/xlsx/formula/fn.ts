@@ -1,4 +1,5 @@
 /** Function-definition plumbing: evaluator interface, arity, array lifting, argument visitors. */
+import { type Cells, type Tally } from './kept'
 import type { Ast } from './parser'
 import { ERR, FormulaError, type Value } from './types'
 import type { CellProvider } from './types'
@@ -14,6 +15,18 @@ export interface Ev {
   cell(sheet: string | undefined, r: number, c: number): Value
   /** visit cells of a range (whole-row/col ranges clipped to the provider's bounds) */
   forEach(rg: RangeV, cb: (v: Value, i: number, j: number) => void): void
+  /**
+   * The totals of a range, when they are kept (a range many formulas read, or a running one). Otherwise `each` gets
+   * its cells, as `forEach` gives them, and the answer is undefined.
+   */
+  tally(rg: RangeV, each: (v: Value) => void): Tally | undefined
+  /**
+   * What is kept of the cells of a range that formulas share. Otherwise `each` gets them, as `forEach` gives them (an
+   * error it throws stops the reading there), and the answer is undefined.
+   */
+  shared(rg: RangeV, each: (v: Value) => void): Cells | undefined
+  /** the cells of a running range (`SUM(A$1:A7)` filled down) and how many are of this one; undefined: it is not one */
+  running(rg: RangeV): { cells: Cells; n: number; h: number } | undefined
   /** 2-D values of a range/array/scalar (clipped like forEach); unions -> #VALUE! thrown */
   toArray(v: Val): Value[][]
   /** single value: 1x1 range -> cell, larger range -> implicit intersection, array -> top-left */
@@ -230,8 +243,39 @@ export function variance(xs: number[], sample: boolean): number {
 }
 
 export function median(xs: number[]): number {
-  if (!xs.length) throw ERR.NUM
-  const s = [...xs].sort((a, b) => a - b)
+  return middle([...xs].sort((a, b) => a - b))
+}
+
+/** the median of numbers in order */
+export function middle(s: number[]): number {
+  if (!s.length) throw ERR.NUM
   const h = s.length >> 1
   return s.length & 1 ? s[h] : (s[h - 1] + s[h]) / 2
+}
+
+/** the numbers of an argument, smallest first. Those of a range formulas share are sorted once: read, not changed. */
+export function sortedNums(a: Val, ev: Ev): number[] {
+  if (!(a instanceof RangeV)) return nums([a], ev).sort((x, y) => x - y)
+  const out: number[] = []
+  const add = (v: Value) => {
+    if (typeof v === 'number') out.push(v)
+    else if (v instanceof FormulaError) throw v
+  }
+  const kept = ev.shared(a, add)
+  const sorted = kept?.numbersSorted()
+  if (sorted) return sorted
+  kept?.list.forEach(add)
+  return out.sort((x, y) => x - y)
+}
+
+/** how many of the numbers, in order, are below `x` (`upTo`: below it or it) */
+export function below(s: number[], x: number, upTo = false): number {
+  let lo = 0
+  let hi = s.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (upTo ? s[mid] <= x : s[mid] < x) lo = mid + 1
+    else hi = mid
+  }
+  return lo
 }
