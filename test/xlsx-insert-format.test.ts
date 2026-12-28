@@ -1,12 +1,16 @@
 /** Rows and columns inserted take the format of the row above / the column to their left (#359) */
 import { describe, expect, test } from 'bun:test'
-import { startCollab } from '../src/collab'
+import { compact, startCollab } from '../src/collab'
+import { decode, encode } from '../src/collab/codec'
 import { CollabHub } from '../src/collab/hub'
+import type { Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import type { SheetOp } from '../src/core/xlsx/types'
 import { book, openBook, unzip, type SheetSpec } from './xlsx-builder'
 
+/** A, B … Z, AA … */
+const colName = (i: number): string => (i < 26 ? '' : colName(Math.floor(i / 26) - 1)) + String.fromCharCode(65 + (i % 26))
 const X = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 /** 1: 1,234.50, 2: bold, 3: 10%, 4: a cell typed in on a protected sheet */
 const STYLES =
@@ -99,6 +103,51 @@ describe('inserted rows and columns take the format of their neighbour (#359)', 
     expect((await o.written()).cells).toBe('A1:2 B1:2 C1:2 D1:2 E1:2 A2:1 B2:1 E2:2 A3:1 B3:1 C3:0 A4:3 B4:3')
   })
 
+  test('under a header row the height and the format of the first row of data, not those of the header', async () => {
+    const table = `<table xmlns="${X}" id="1" name="T" displayName="T" ref="A1:A3"><autoFilter ref="A1:A3"/><tableColumns count="1"><tableColumn id="1" name="a"/></tableColumns></table>`
+    const o = await start(
+      {
+        rows: `<row r="1" ht="60" customHeight="1" s="2" customFormat="1"><c r="A1" s="2" t="inlineStr"><is><t>a</t></is></c></row><row r="2" ht="30" customHeight="1" s="1" customFormat="1">${c('A2', 1, 1)}</row><row r="3">${c('A3', 1)}</row>`,
+        tail: '<tableParts count="1"><tablePart xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId1"/></tableParts>',
+      },
+      {
+        parts: { 'xl/tables/table1.xml': table, 'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>' },
+        types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+      },
+    )
+    await o.op({ op: 'insertRows', at: 1, n: 1 })
+    expect((await o.written()).rows).toBe('1 ht="60" customHeight="1" s="2" customFormat="1"; 2 ht="30" customHeight="1" s="1" customFormat="1"; 3 ht="30" customHeight="1" s="1" customFormat="1"')
+  })
+
+  test('a cell without a format in a column or a row that has one: the new cell has none either, also read again', async () => {
+    const o = await start({
+      head: '<cols><col min="2" max="2" width="12" customWidth="1" style="3"/></cols>',
+      rows: `<row r="1">${c('A1', 1)}${c('B1', 5)}</row><row r="4" s="3" customFormat="1">${c('A4', 5)}</row>`,
+    })
+    await o.op({ op: 'insertRows', at: 1, n: 1 })
+    await o.op({ op: 'insertCols', at: 1, n: 1 })
+    expect((await o.written()).cells).toBe('A1:0 C1:0 C2:0 A5:0 B5:0')
+    // (C2 is below what was B1, B5 right of A5)
+    const typed = async (x: typeof o | Awaited<ReturnType<typeof openBook>>) => {
+      await x.set(0, 'C2', '0.5')
+      await x.set(0, 'B5', '0.5')
+      await x.set(0, 'C3', '0.5')
+      await x.set(0, 'C5', '0.5')
+      return [await x.shown(0, 1, 2), await x.shown(0, 4, 1), await x.shown(0, 2, 2), await x.shown(0, 4, 2)]
+    }
+    const again = await openBook((await o.save()).blob)
+    expect(await typed(o)).toEqual(['0.5', '0.5', '50%', '50%'])
+    expect(await typed(again)).toEqual(['0.5', '0.5', '50%', '50%'])
+    // one emptied, taken back and emptied again keeps it as well
+    await o.undo()
+    await o.undo()
+    await o.undo()
+    await o.undo()
+    await o.redo()
+    await o.undo()
+    expect((await o.written()).cells).toBe('A1:0 C1:0 C2:0 A5:0 B5:0')
+  })
+
   test('a merged cell it goes through, a row deleted and inserted again', async () => {
     const o = await start({ rows: `<row r="1">${c('A1', 1, 2)}${c('B1', 2, 1)}</row><row r="2">${c('A2', '', 2)}${c('B2', 3, 1)}</row><row r="3">${c('B3', 4, 3)}</row>`, tail: '<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>' })
     await o.op({ op: 'insertRows', at: 1, n: 1 })
@@ -140,15 +189,60 @@ describe('inserted rows and columns take the format of their neighbour (#359)', 
   }, 60_000)
 })
 
+test('rows past the limit of cells are bare, and have the height and the format of whole rows', async () => {
+  // (600 cells a row: the limit is reached after 833 rows)
+  const wide = Array.from({ length: 600 }, (_, i) => c(colName(i) + '1', '', 2)).join('')
+  const o = await start({ rows: `<row r="1" ht="40" customHeight="1" s="1" customFormat="1">${wide}</row>` })
+  await o.op({ op: 'insertRows', at: 1, n: 1000 })
+  const { rows, cells } = await o.written()
+  expect(cells).toContain(' A834:2 ')
+  expect(cells).not.toContain('A835:')
+  expect(rows).toContain('; 1001 ht="40" customHeight="1" s="1" customFormat="1"')
+}, 60_000)
+
 describe('in a room', () => {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-  const join = async (hub: CollabHub, blob: Blob, name: string, latency: () => number) => {
+  const join = async (hub: CollabHub, blob: Blob, name: string, latency: () => number, base = 0) => {
     const client = await DocumentClient.open(blob, { worker: false })
     await client.call('xlsx.load', 0)
     await sleep(20)
-    const collab = startCollab(client, { transport: new MemoryTransport(hub, latency), room: 'r', user: { name } })
+    const collab = startCollab(client, { transport: new MemoryTransport(hub, latency), room: 'r', user: { name }, base })
     return { client, collab, op: (x: SheetOp) => client.call('xlsx.sheetOp', 0, x) }
   }
+
+  test('an empty cell without a format in a formatted column: one who joins from the saved file later types into the same', async () => {
+    const hub = new CollabHub()
+    const blob = await file({ head: '<cols><col min="2" max="2" width="12" customWidth="1" style="3"/></cols>', rows: `<row r="1">${c('A1', 1)}${c('B1', 5)}</row>` })
+    const a = await join(hub, blob, 'Ann', () => 1)
+    const rest = async (cs: (typeof a)[]) => {
+      for (let i = 0; i < 200; i++) {
+        await sleep(5)
+        await Promise.all(cs.map((x) => x.collab.session.idle()))
+        if (cs.every((x) => x.collab.pending === 0 && x.collab.status === 'live') && new Set(cs.map((x) => x.collab.session.rev)).size === 1) return
+      }
+      throw new Error('did not settle')
+    }
+    await rest([a])
+    await a.op({ op: 'insertRows', at: 1, n: 1 })
+    await a.client.call('xlsx.set', 0, [{ r: 1, c: 1, input: '7' }])
+    await a.client.call('xlsx.undo')
+    await rest([a])
+    // a server's snapshot of the room, and a reader of it
+    const server = await DocumentClient.open(blob, { worker: false })
+    const snap = decode<Snapshot>(encode(await compact(server, { batches: hub.rooms.get('r')!.log })))
+    const saved = await server.call('save')
+    expect(hub.snapshot('r', snap)).toBe(true)
+    const late = await join(hub, saved, 'Joe', () => 1, snap.seq)
+    await rest([a, late])
+    await late.client.call('xlsx.set', 0, [{ r: 1, c: 1, input: '0.5' }])
+    await rest([a, late])
+    const shown = async (x: typeof a) => (await x.client.call('xlsx.block', 0, 1, 2)).rows[0].cells.map((q) => [q[0], q[1]])
+    expect(await shown(late)).toEqual([[1, '0.5']])
+    expect(await shown(a)).toEqual([[1, '0.5']])
+    expect(await late.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+    a.collab.close()
+    late.collab.close()
+  })
 
   test('a format set by one while the other inserts below it: the copies end equal; undo and redo of the insert', async () => {
     const blob = await file({ rows: `<row r="1">${c('A1', 1, 1)}</row><row r="2">${c('A2', 2, 1)}${c('B2', 5)}</row><row r="3">${c('A3', 3, 1)}</row>` })

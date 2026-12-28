@@ -861,7 +861,11 @@ export class XlsxEditor {
   /** style of the cell at (r, c) as the format of a cell with no content: its row's if it has one of its own, else its column's */
   private lockStyleAt(d: SheetData, r: number, c: number): number {
     const e = getEntry(d, r, c)
-    if (e) return e[2]
+    return e ? e[2] : this.defaultAt(d, r, c)
+  }
+
+  /** the format a cell that is not there shows: its row's own, else its column's */
+  private defaultAt(d: SheetData, r: number, c: number): number {
     return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
@@ -2082,17 +2086,19 @@ export class XlsxEditor {
       let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
       // (what a dynamic formula spilled there is nobody's typing: the change's own, undone, or one that fills anew)
-      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] ? [T_EMPTY, '', cur[2]] : null
+      const plain = !this.defaultAt(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
+      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] || !plain ? [T_EMPTY, '', cur[2]] : null
       const [left, leftF] = which === 'prev' ? [c.next, c.nextF] : [c.prev, c.prevF]
       const same = this.sameContent(cur, curF, left, leftF)
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
       const nextF = which === 'prev' ? c.prevF : c.nextF
-      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: the
-      // file keeps neither, so a copy made from it may have none where another has an empty one.)
+      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: a
+      // copy made from the file has none where another has an empty one. Not in a row or column with a format: there the
+      // empty cell says that it has none, and is read again.)
       const format = cur?.[2] ?? 0
       const given: Entry | null = format === (left?.[2] ?? 0) ? to : [to?.[0] ?? T_EMPTY, to?.[1] ?? '', format]
-      const next = given?.[0] === T_EMPTY && !given[2] && nextF === undefined ? null : given
+      const next = given?.[0] === T_EMPTY && !given[2] && plain && nextF === undefined ? null : given
       cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))

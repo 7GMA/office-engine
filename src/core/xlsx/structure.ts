@@ -355,19 +355,19 @@ export function defaultStyle(d: SheetData, r: number, colStyle: string | undefin
 /**
  * Rows / columns just inserted at `at` (`shiftSheet`) take the formats of the row above / the column to their left, and
  * its height / width, as in Excel; hidden they are not. A cell is put in only where its format is another one than its
- * row and column give it: whole rows and columns cost none. Under the header row of a table its columns take the formats
- * of the row below, the first one of its data. `tables`: those of the sheet, where they were before the insert.
+ * row and column give it: whole rows and columns cost none. Under the header row of a table the row takes the height and
+ * the format of the row below, the first one of its data, and so do the cells in the columns of the table. `tables`: those of the sheet, where they were before the insert.
  */
 export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: number, tables: readonly (Range & { headers: number })[]) {
   if (at < 1) return
   const end = Math.min(at + n, axis === 'row' ? MAX_ROWS : MAX_COL)
   const colStyle = (c: number) => d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style
   if (axis === 'row') {
-    const above = d.rowAttrs.get(at - 1)
-    const x = above?.x?.customFormat === '1' || above?.x?.customFormat === 'true' ? { s: above.x.s ?? '0', customFormat: '1' } : undefined
-    // (a height Excel measured for what the row above holds is not that of an empty one)
-    const ht = above?.auto ? undefined : above?.ht
     const heads = tables.filter((t) => t.headers && t.r0 === at - 1 && t.r1 >= at)
+    const like = d.rowAttrs.get(heads.length ? end : at - 1)
+    const x = like?.x?.customFormat === '1' || like?.x?.customFormat === 'true' ? { s: like.x.s ?? '0', customFormat: '1' } : undefined
+    // (a height Excel measured for what that row holds is not that of an empty one)
+    const ht = like?.auto ? undefined : like?.ht
     const cells: unknown[] = []
     const plain = (c: number) => defaultStyle(d, at, colStyle(c))
     if (x || ht !== undefined) d.rowAttrs.set(at, { ...(ht !== undefined && { ht }), ...(x && { x }) })
@@ -386,10 +386,8 @@ export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: 
     const last = Math.min(end, at + Math.max(1, Math.floor(DRESSED_MAX / Math.max(1, cells.length >> 2))))
     // (the rows are one, held as those of a snapshot are: what changes one of them copies it first)
     if (cells.length) (d.held ??= new WeakSet()).add(cells)
-    for (let r = at; r < last; r++) {
-      if (attrs && r > at) d.rowAttrs.set(r, { ...attrs })
-      if (cells.length) d.rows[r] = cells
-    }
+    if (attrs) for (let r = at + 1; r < end; r++) d.rowAttrs.set(r, { ...attrs })
+    if (cells.length) for (let r = at; r < last; r++) d.rows[r] = cells
     if (cells.length) d.maxRow = Math.max(d.maxRow, last - 1)
     return
   }
