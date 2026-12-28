@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { plainFormat } from '../src/core/plain'
 import { languageOfFile } from '../src/core/syntax'
+import { encoderOf, writeText } from '../src/core/textfile'
+import type { TextFile } from '../src/core/worker/protocol'
+import { Engine } from '../src/core/worker/engine'
 import { importFile, OPEN_ACCEPT } from '../src/react/file/importFile'
 
 const enc = (s: string) => new TextEncoder().encode(s)
@@ -74,4 +77,25 @@ describe('text files whose extension is no page and no table (#388)', () => {
     // a binary file is not code, whatever its name
     expect(plainFormat('a.lua', '', new Uint8Array([0x1b, 0x4c, 0, 1]), true)).toBeNull()
   })
+})
+
+test('a PHP page is read in the encoding its <meta> names, and saved in it (#388)', async () => {
+  const text = '<?php $t = 1 ?>\n<html><head><meta charset="shift_jis"><title>日本語</title></head></html>\n'
+  const jis = encoderOf('shift_jis')!(text)!
+  const open = async (bytes: Uint8Array, name: string) => {
+    const engine = new Engine(() => {})
+    await engine.open(new Blob([bytes as BlobPart]), { name })
+    return { text: await engine.call('plain.source', []), file: (await engine.call('plain.file', [])) as TextFile }
+  }
+  // (a page of a kind in no list, too)
+  for (const name of ['index.php', 'index.phtml', 'index.jsp', 'index.php.gz']) {
+    const bytes = name.endsWith('.gz') ? new Uint8Array(await new Response(new Blob([jis as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()) : jis
+    const got = await open(bytes, name)
+    expect([name, got.text]).toEqual([name, text])
+    expect(writeText(jis, got.file.form, text).bytes).toEqual(jis)
+  }
+  // a program that only writes such a tag, one that is UTF-8 whatever it says, one that says nothing
+  expect((await open(new TextEncoder().encode(text), 'index.php')).text).toBe(text)
+  expect((await open(new Uint8Array([...new TextEncoder().encode('<?php echo "caf'), 0xe9, 0x22, 0x3b]), 'a.php')).text).toBe('<?php echo "café";')
+  expect((await open(jis, 'page.rb')).file.form.encoding).toBe('windows-1252')
 })

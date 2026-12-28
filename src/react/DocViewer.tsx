@@ -489,16 +489,17 @@ function Viewer(props: DocViewerProps) {
       cmCtl.onWrite = null
     }
   }, [cmCtl, setDirty])
-  const baseName = cleanName(renamed ?? (client?.name || docName || 'document')).replace(/\.[^.]+$/, '')
+  const codeFile = isCode ? cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '') : ''
+  // (`Dockerfile` has no extension, nor has `.gitignore`: it is all its name, and what is typed for it is too)
+  const bareName = isCode && (/(?:^|[/\\])\.[^./\\]+$/.test(codeFile) || (!extOf(codeFile) && !!languageOfName(codeFile)))
+  const baseName = bareName && renamed === null ? codeFile : cleanName(renamed ?? (client?.name || docName || 'document')).replace(/\.[^.]+$/, '')
   // the Office file as it is saved: a workbook with macros stays an .xlsm, a template an .xltx (named otherwise, Excel refuses it)
   const officeExt = client ? (client.info?.ext ? `.${client.info.ext}` : EXT[client.kind]) : ''
   const fileName = baseName + officeExt
   // what Save writes: the Office file, or a Markdown / HTML / SVG / source file in its own format (a source file keeps its extension)
   const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? codeLang] ?? codeLang
-  const codeFile = isCode ? cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '') : ''
   const codeExt = isCode ? extOf(codeFile) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
-  // (`Dockerfile` has no extension: it is its name)
-  const saveExt = isCode ? !extOf(codeFile) && languageOfName(codeFile) ? '' : `.${codeExt}` : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
+  const saveExt = isCode ? (bareName ? '' : `.${codeExt}`) : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
   const saveName = baseName + saveExt
   /** the text of a file saved in its own format: the source as edited, or built from the edited document */
   const sourceText = useCallback(async (): Promise<string> => {
@@ -853,7 +854,8 @@ function Viewer(props: DocViewerProps) {
 
   const pct = progress && progress.total > 0 ? Math.min(100, (progress.loaded / progress.total) * 100) : 0
   const busy = loading || (!!progress && pct < 100)
-  const title = cleanName(renamed ?? client?.name ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
+  // (a source file is shown as a document: it is not called one)
+  const title = isCode && renamed !== null ? saveName : cleanName(renamed ?? client?.name ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
 
   // ---- controller: the viewer's part of the state, and its commands ----
   const editAllowed = !readOnly && !codeShown
@@ -1064,7 +1066,8 @@ function Viewer(props: DocViewerProps) {
             initial: baseName,
             ok: t.bar.renameOk,
             onOk: (v) => {
-              const next = v.trim().replace(/[\\/:*?"<>|]+/g, ' ').replace(new RegExp(`(\\${officeExt}|\\${saveExt})$`, 'i'), '')
+              const typed = v.trim().replace(/[\\/:*?"<>|]+/g, ' ')
+              const next = bareName ? typed : typed.replace(new RegExp(`(\\${officeExt}|\\${saveExt})$`, 'i'), '')
               if (!next) return
               setRenamed(next + officeExt)
               props.onRename?.(next + saveExt)
