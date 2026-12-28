@@ -67,8 +67,9 @@
  *   converts the upload itself)
  * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
  * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 30: a text of several lines gives its row no height under what the largest font of the row needs
  */
-export const OPS_REV = 29
+export const OPS_REV = 30
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

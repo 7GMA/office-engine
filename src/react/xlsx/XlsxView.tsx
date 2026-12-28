@@ -42,7 +42,7 @@ import { nextCell } from './walk'
 import { lineWidth } from './measure'
 import { useDocFonts } from '../common/fonts'
 import { htmlToTsv } from './html'
-import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
+import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
@@ -1521,14 +1521,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     s.needs = new WeakMap()
     s.needsFor = needsFor
   }
-  /** finds what the turned and wrapped cells of these rows need (`rowfit.ts`), and keeps it in `s.needs` */
+  /** the height the largest font of a row's cells needs */
+  const fontNeed = (cells: CellOut[]) =>
+    cells.reduce((h, x) => {
+      const size = (styles[x[2]] as Record<string, string | number> | undefined)?.fontSize
+      return size === undefined ? h : Math.max(h, fontRowHeight(fontPx(size, basePx), basePx))
+    }, 0)
+  /** finds what the fonts and the turned and wrapped cells of these rows need (`rowfit.ts`), and keeps it in `s.needs` */
   const findNeeds = (rows: { r: number; cells: CellOut[]; setRows?: boolean }[]) => {
     if (!rows.length) return
     const first = rows.reduce((a, x) => Math.min(a, x.r), Infinity)
     const last = rows.reduce((a, x) => Math.max(a, x.r), 0)
     const merges = s.merges.filter((m) => m.r1 >= first && m.r0 <= last)
     const base = meta.baseFont as Record<string, string>
-    const need = rows.map(() => 0)
+    const need = rows.map((x) => fontNeed(x.cells))
     const wrapped: Wrapped[] = []
     const rowOf: number[] = []
     rows.forEach(({ r, cells, setRows }, i) => {
@@ -1611,7 +1617,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const block = s.blocks.get(Math.floor(r / BLOCK))
         if (!block || block.stale || (!block.complete && !block.rows.has(r))) continue
         if (block.fixed.has(r) || (resizing?.axis === 'row' && resizing.i === r)) continue
-        const base = s.rowBase.get(r) ?? rowAxis.def
+        const base = rowAxis.def
         if (base) fit.push({ r, base, cells: block.rows.get(r) ?? NO_CELLS, setRows: block.setRows })
       }
     }
@@ -2943,13 +2949,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return { r, c }
   }
 
-  /** the rows r0..r1 as the worker has them (the cached blocks where they are whole, else read) */
-  const rowsOf = async (r0: number, r1: number): Promise<Map<number, CellOut[]>> => {
+  /** the rows r0..r1 as the worker has them (the cached blocks where they are whole, else read); `fixed` gets those with a height of their own */
+  const rowsOf = async (r0: number, r1: number, fixed?: Set<number>): Promise<Map<number, CellOut[]>> => {
     const out = new Map<number, CellOut[]>()
     for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(r1 / BLOCK); b++) {
       const cached = s.blocks.get(b)
       let rows = cached?.complete ? cached.rows : undefined
-      if (!rows) rows = new Map((await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK)).rows.map((x) => [x.r, x.cells]))
+      if (rows) cached!.fixed.forEach((r) => fixed?.add(r))
+      else {
+        const read = (await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK)).rows
+        rows = new Map(read.map((x) => [x.r, x.cells]))
+        if (fixed) for (const x of read) if (x.fixed) fixed.add(x.r)
+      }
       for (const [r, cells] of rows) if (r >= r0 && r <= r1) out.set(r, cells)
     }
     return out
@@ -3115,25 +3126,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const live = s
     const sizes: [number, number][] = []
     const last = Math.min(range.r1, range.r0 + 999)
-    const held = await rowsOf(range.r0, last)
+    const own = new Set<number>()
+    const held = await rowsOf(range.r0, last, own)
     for (let r = range.r0; r <= last; r++) {
       const cells = held.get(r) ?? []
       if (live.rowAxis.size(r) === 0) continue
       let h = shrink ? live.rowAxis.def : 0
       // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
-      let now = live.rowBase.get(r) ?? live.rowAxis.def
-      const unfitted = now === live.rowAxis.def
+      let now = (own.has(r) ? live.rowBase.get(r) : undefined) ?? live.rowAxis.def
+      // (one without a height of its own is as high as its largest font needs)
+      const font = fontNeed(cells)
+      if (!own.has(r)) now = Math.max(now, font)
       for (const [c, text, si, kind] of cells) {
-        if (!text) continue
         const css = (styles[si] ?? {}) as Record<string, string | number>
+        if (!text) {
+          // (an empty cell asks for its font's height when that is a large one)
+          const px = fontPx(css.fontSize, basePx)
+          if (shrink && fontRowHeight(px, basePx)) h = Math.max(h, Math.ceil(px * 1.2) + 3)
+          continue
+        }
         if (css.textRotate) {
           const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
           h = Math.max(h, turned)
-          if (unfitted && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
+          if (!own.has(r) && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
         } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.size(c) - 6, kind !== 1))
         else if (shrink) h = Math.max(h, Math.ceil(fontPx(css.fontSize, basePx) * 1.2) + 3)
       }
-      if (h && (shrink ? h !== now : h > now)) sizes.push([r, h])
+      if (h && (shrink ? h !== now : h > now)) sizes.push([r, shrink ? h : Math.max(h, font)])
     }
     for (let i = 0; i < sizes.length; ) {
       let j = i
