@@ -6,8 +6,8 @@ import { useBrowser, viewer } from './harness'
 useBrowser()
 
 const items = Array.from({ length: 80 }, (_, i) => [`Item ${i + 1}`, i + 1])
-const open = async (view: string) => {
-  const body = Buffer.from(await (await book({ sheets: [{ name: 'S', head: `<sheetViews>${view}</sheetViews>`, rows: rows(items) }] })).arrayBuffer())
+const open = async (view: string, tail = '', data: (string | number)[][] = items) => {
+  const body = Buffer.from(await (await book({ sheets: [{ name: 'S', head: `<sheetViews>${view}</sheetViews>`, rows: rows(data), tail }] })).arrayBuffer())
   const v = await viewer({ src: 'gen/frozen.xlsx', name: 'frozen.xlsx', editable: true }, { viewport: { width: 1400, height: 600 }, setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body })) })
   await v.page.locator('.de-ebar').first().waitFor()
   return v
@@ -65,5 +65,46 @@ test('printed: the rows out of view as well', async () => {
   await v.page.waitForFunction(() => (window as any).__printed, null, { timeout: 30_000 })
   const printed = await v.page.evaluate(() => (window as any).__printed as string)
   for (const it of ['Item 1<', 'Item 19<', 'Item 20<', 'Item 80<']) expect(printed).toContain(it)
+  expect(v.errors).toEqual([])
+})
+
+const SCROLLED = '<sheetView workbookViewId="0" topLeftCell="A20"><pane ySplit="1" topLeftCell="A21" activePane="bottomLeft" state="frozen"/></sheetView>'
+/** the text a copy puts on the clipboard */
+const copied = async (v: V) => {
+  await v.page.evaluate(() => {
+    ;(window as any).__text = null
+    document.addEventListener('copy', (e) => ((window as any).__text = e.clipboardData!.getData('text/plain')), { once: true })
+  })
+  await v.page.keyboard.press('ControlOrMeta+c')
+  await v.page.waitForFunction(() => (window as any).__text !== null)
+  return v.page.evaluate(() => (window as any).__text as string)
+}
+
+test('rows out of view are not ones a filter hides: copied with their column, filled, totalled as a plain sum', async () => {
+  const v = await open(SCROLLED, '<autoFilter ref="A1:B80"/>')
+  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
+  await v.page.locator('[data-col="1"]').click()
+  expect((await copied(v)).trimEnd().split(/\r?\n/)).toEqual(items.map((x) => String(x[1])))
+  // the sum under a column no row of which is hidden
+  await v.clickCell('B25')
+  await v.page.keyboard.press('ControlOrMeta+End')
+  await v.page.keyboard.press('ArrowDown')
+  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'B81')
+  await v.page.keyboard.press('Alt+=')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('B81', '3240')
+  await v.clickCell('B81')
+  await v.page.waitForFunction(() => /^=SUM\(/.test((document.querySelector('.de-fx-input') as HTMLTextAreaElement).value))
+  expect(v.errors).toEqual([])
+})
+
+test('Sort takes the rows above the first one in view along', async () => {
+  const v = await open(SCROLLED, '', [['Name', 'Qty'], ...items.slice(1)])
+  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
+  await v.clickCell('B25')
+  await v.pick('Sort range', 'Sort range Z → A')
+  // (80 in row 2, so 62 in row 20)
+  await v.waitShown('B20', '62')
+  await v.waitShown('B25', '57')
   expect(v.errors).toEqual([])
 })

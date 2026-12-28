@@ -1551,8 +1551,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (!fit || !cellAsks(fit, merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), !!setRows)) continue
         if (fit === 'turned') need[i] = Math.max(need[i], rotatedHeight(shownText(text, css), css!, base, basePx, Number(css!.textRotate)))
         // (a hidden column shows nothing to make room for)
-        else if (colAxis.size(c)) {
-          const width = colAxis.size(c) - parseFloat(String(css!.paddingLeft ?? 3)) - parseFloat(String(css!.paddingRight ?? 3))
+        else if (!colAxis.hidden(c)) {
+          const width = colAxis.own(c) - parseFloat(String(css!.paddingLeft ?? 3)) - parseFloat(String(css!.paddingRight ?? 3))
           wrapped.push({ text, css: css!, width, parts: runs?.map((x) => ({ t: x.t, css: runCss(x) })) })
           rowOf.push(i)
         }
@@ -2670,7 +2670,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the cells of the filters on the sheet: its own and its tables' */
   const lists = s.filter ? [s.filter.range, ...s.tableFilters] : s.tableFilters
   /** whether a filter hides row `r`: what is typed or pasted into a selection goes past it (`filtered.ts`) */
-  const filtered = (r: number) => filteredRow(lists, r, rowAxis.size(r) === 0)
+  const filtered = (r: number) => filteredRow(lists, r, rowAxis.hidden(r))
   /** the first `n` rows from `from` on that the filter does not hide */
   const shownRows = (from: number, n: number) => {
     const out: number[] = []
@@ -3084,12 +3084,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const [, cells] of rows) {
       for (const [c, text, si, kind] of cells) {
         // (a column widened here for an earlier number grows again for a longer one; a width from the file or the user stays)
-        const size = live.colAxis.size(c)
+        const size = live.colAxis.own(c)
         if (c < range.c0 || c > range.c1 || kind !== 1 || !text || (meta.formats[si] ?? 'General') === 'General' || (size !== live.colAxis.def && live.autoW.get(c) !== size)) continue
         const css = (styles[si] ?? {}) as Record<string, string | number>
         const px = fontPx(css.fontSize, basePx)
         const font = fontOf(css, meta.baseFont as Record<string, string>, basePx)
-        if (fitNumber(text, live.colAxis.size(c) - 6, px, font) === text) continue
+        if (fitNumber(text, live.colAxis.own(c) - 6, px, font) === text) continue
         // as wide as the text, and as wide as the grid needs to show it whole (it decides, by its own measure, between the number and ####)
         let w = Math.ceil(textWidth(text, css, meta.baseFont as Record<string, string>, basePx)) + 12
         while (w < 400 && fitNumber(text, w - 6, px, font) !== text) w += 6
@@ -3101,7 +3101,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (a protected sheet that keeps its widths takes what was written all the same: nothing to say)
     await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null))
     // (one that has another width by now was set by hand meanwhile)
-    for (const { c, px } of cols) if (live.colAxis.size(c) === px) live.autoW.set(c, px)
+    for (const { c, px } of cols) if (live.colAxis.own(c) === px) live.autoW.set(c, px)
   }
 
   /** a column as wide as its longest text (double click on its edge) */
@@ -3129,7 +3129,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const held = await rowsOf(range.r0, last)
     for (let r = range.r0; r <= last; r++) {
       const cells = held.get(r) ?? []
-      if (live.rowAxis.size(r) === 0) continue
+      if (live.rowAxis.hidden(r)) continue
       let h = shrink ? live.rowAxis.def : 0
       // the row's height without the view's fit to wrapped text (turned text had one before): an edit writes what it did
       let now = live.rowBase.get(r) ?? live.rowAxis.def
@@ -3141,7 +3141,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const turned = Math.min(MAX_FIT_ROW, rotatedHeight(text, css, meta.baseFont as Record<string, string>, basePx, Number(css.textRotate)))
           h = Math.max(h, turned)
           if (unfitted && cellAsks('turned', live.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1), false)) now = Math.max(now, turned)
-        } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.size(c) - 6, kind !== 1))
+        } else if (css.whiteSpace === 'pre-wrap') h = Math.max(h, wrapHeight(text, css, meta.baseFont as Record<string, string>, basePx, live.colAxis.own(c) - 6, kind !== 1))
         else if (shrink) h = Math.max(h, Math.ceil(fontPx(css.fontSize, basePx) * 1.2) + 3)
       }
       if (h && (shrink ? h !== now : h > now)) sizes.push([r, h])
@@ -3848,7 +3848,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (r0 === R.r0 && table.header) r0++
     // (nor is a table's header sorted, where the rows were found without it)
     while (table.headerRows?.includes(r0)) r0++
-    r0 = Math.max(r0, s.frozen.rows)
+    // (those of a table that begins above the first row in view are not its header)
+    if (r0 >= rowAxis.skip) r0 = Math.max(r0, s.frozen.rows)
     if (r1 <= r0) return
     void sheetOp({ op: 'sort', range: { r0, c0: R.c0, r1, c1: R.c1 }, col, desc })
   }

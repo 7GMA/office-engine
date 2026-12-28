@@ -144,6 +144,10 @@ test('an axis whose first rows are out of view: they take no room, the others fo
   expect([0, 19, 20, 22].map((i) => axis.pos(i))).toEqual([0, 0, 20, 80])
   expect([-5, 0, 19, 20, 45].map((px) => axis.index(px))).toEqual([19, 19, 19, 20, 21])
   expect(axis.total()).toBe(81 * 20 + 20)
+  // out of view is not hidden: each has the size it has in the sheet
+  axis.set(7, 0)
+  expect([5, 7, 18, 19].map((i) => [axis.own(i), axis.hidden(i)])).toEqual([[50, false], [0, true], [20, false], [20, false]])
+  axis.set(7, 20)
   const all = axis.whole()
   expect([all.size(5), all.pos(19), all.count]).toEqual([50, 19 * 20 + 30, 100])
   axis.skip = 0

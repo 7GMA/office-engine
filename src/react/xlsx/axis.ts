@@ -55,8 +55,19 @@ export class Axis {
     this.before = this.from ? this.start(this.from) : 0
   }
 
+  /** the room it takes in the view: none when it is hidden, or out of view above or before the frozen ones */
   size(i: number): number {
-    return i < this.from ? 0 : this.custom.get(i) ?? this.def
+    return i < this.from ? 0 : this.own(i)
+  }
+
+  /** the size it has in the sheet, in view or not */
+  own(i: number): number {
+    return this.custom.get(i) ?? this.def
+  }
+
+  /** whether it is hidden (one that is only out of view is not) */
+  hidden(i: number): boolean {
+    return this.own(i) === 0
   }
 
   /** Start offset of index i. */
