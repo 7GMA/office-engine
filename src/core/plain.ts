@@ -12,7 +12,7 @@ import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
-import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING } from './encoding'
+import { readText } from './textfile'
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME } from './syntax'
 import { nextMatch, removeEnclosed } from './scan'
@@ -161,8 +161,6 @@ export async function ungzipped(source: ByteSource, limit = Infinity): Promise<B
 /** false for a name that says Office / iWork package: no need to look at its bytes */
 export const mayBePlain = (name?: string) => !PACKAGE_EXT.has(extOf(name))
 
-const charsetOf = (type?: string) => /;\s*charset=["']?([^;"'\s]+)/i.exec(type ?? '')?.[1]
-
 /** no control characters a text file would not have (UTF-16 has a byte order mark) */
 function isText(b: Uint8Array): boolean {
   if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff)) return true
@@ -171,46 +169,8 @@ function isText(b: Uint8Array): boolean {
   return true
 }
 
-/**
- * Text of a file: the encoding asked for (`encoding`, a `TextDecoder` label), else the byte order mark, then the
- * declared charset, then UTF-8, then Windows-1258 (Excel's CSV on Vietnamese Windows) when the bytes read as
- * Vietnamese in it, then Windows-1252 (Excel's CSV on other Windows).
- */
-export function decodeText(b: Uint8Array, type?: string, encoding?: string, onWarning?: (text: string) => void): string {
-  if (encoding) {
-    const label = knownEncoding(encoding)
-    if (!label) throw new Error(`Unknown text encoding “${encoding}”`)
-    const text = new TextDecoder(label, { ignoreBOM: false }).decode(b)
-    return composes(label) ? text.normalize('NFC') : text
-  }
-  if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return new TextDecoder('utf-8').decode(b)
-  if (b[0] === 0xff && b[1] === 0xfe) return new TextDecoder('utf-16le').decode(b)
-  if (b[0] === 0xfe && b[1] === 0xff) {
-    const swapped = new Uint8Array(b.length - 2)
-    for (let k = 2; k + 1 < b.length; k += 2) {
-      swapped[k - 2] = b[k + 1]
-      swapped[k - 1] = b[k]
-    }
-    return new TextDecoder('utf-16le').decode(swapped)
-  }
-  const charset = charsetOf(type)
-  if (charset) {
-    try {
-      return new TextDecoder(charset).decode(b)
-    } catch {
-      // unknown label: guess below
-    }
-  }
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(b)
-  } catch {
-    if (isMostlyUtf8(b)) {
-      onWarning?.(UTF8_REPLACEMENT_WARNING)
-      return new TextDecoder('utf-8').decode(b)
-    }
-    return isWindows1258(b) ? new TextDecoder('windows-1258').decode(b).normalize('NFC') : new TextDecoder('windows-1252').decode(b)
-  }
-}
+/** the text of a file, in the encoding `readText` reads it in */
+export const decodeText = (b: Uint8Array, type?: string, encoding?: string, onWarning?: (text: string) => void): string => readText(b, type, encoding, onWarning).text
 
 /** a web page saved as one file (MHTML: a MIME message whose parts are the HTML and its pictures) */
 export const isMhtml = (text: string) => /^\s*(?:(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n)+/i.test(text) && /^Content-Type:\s*(?:multipart\/related|text\/html)/im.test(text.slice(0, 2048))

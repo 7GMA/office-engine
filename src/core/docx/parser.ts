@@ -17,6 +17,7 @@ import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
   border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
+  autoColor,
 } from './styles'
 import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
@@ -827,6 +828,7 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
+          if (autoColor(kid(r, 'rPr'))) delete s.color
           if (kind) {
             // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
             const prev = this.tc
@@ -909,6 +911,7 @@ export class Converter {
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
     const rPr = kid(r, 'rPr')
     const s = merge<RunStyle>(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), readRPr(rPr, this.theme))
+    if (autoColor(rPr)) delete s.color
     const { src, d, cm } = this.srcOf(r)
     const tc = this.tc
     const made = this.made

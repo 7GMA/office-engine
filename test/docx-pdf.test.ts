@@ -1541,3 +1541,78 @@ describe('what a layout holds is bounded', () => {
     expect(lines(pages[1]).map((l) => l.text).slice(0, 4)).toEqual(['c1', 'c2', 'c3', 'after'])
   })
 })
+
+test('text of the automatic color is white on a dark fill: its own, the paragraph\'s, the cell\'s (#319)', async () => {
+  const shd = (f: string) => `<w:shd w:val="clear" w:color="auto" w:fill="${f}"/>`
+  const run = (t: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r>`
+  const pages = await layout(
+    para('plain') +
+      para('black', shd('000000')) +
+      `<w:p><w:pPr>${shd('000000')}</w:pPr>${run('light', shd('FFF2CC'))}</w:p>` +
+      `<w:p>${run('own', shd('1F3864'))}</w:p><w:p>${run('hidden', '<w:highlight w:val="black"/>')}</w:p>` +
+      table([['head', 'cell']], { tcPr: (_r: number, c: number) => (c === 0 ? shd('1F3864') : '') }) +
+      para('end'),
+  )
+  const inks = Object.fromEntries(texts(pages[0].items).map((t) => [t.text, `${t.fill.r},${t.fill.g},${t.fill.b}`]))
+  expect(inks).toMatchObject({ plain: '0,0,0', black: '255,255,255', light: '0,0,0', own: '255,255,255', hidden: '0,0,0', head: '255,255,255', cell: '0,0,0', end: '0,0,0' })
+})
+
+test('automatic text of a dark paragraph is over its shading: also the number that hangs out of it, and not a box that floats elsewhere (#319)', async () => {
+  const black = '<w:shd w:val="clear" w:color="auto" w:fill="000000"/>'
+  const box = (anchor: boolean) => {
+    const inner = `<wp:extent cx="1270000" cy="635000"/>${anchor ? '<wp:wrapNone/>' : ''}<wp:docPr id="1" name="b"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></wps:spPr><wps:txbx><w:txbxContent>${para(anchor ? 'floats' : 'inline')}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>`
+    const wp = 'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+    return `<w:r><w:drawing>${anchor ? `<wp:anchor ${wp} distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>3810000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>6350000</wp:posOffset></wp:positionV>${inner}</wp:anchor>` : `<wp:inline ${wp}>${inner}</wp:inline>`}</w:drawing></w:r>`
+  }
+  const pages = await layout(para('Term here', `${black}<w:ind w:left="720" w:hanging="720"/>`) + `<w:p><w:pPr>${black}</w:pPr><w:r><w:t>text</w:t></w:r>${box(true)}</w:p>` + `<w:p><w:pPr>${black}</w:pPr>${box(false)}</w:p>`)
+  const all = texts(pages[0].items)
+  const ink = (t: string) => all.find((x) => x.text.startsWith(t))!.fill
+  const white = { r: 255, g: 255, b: 255, a: 1 }
+  expect(ink('Term')).toEqual(white)
+  // the shading starts where the line that hangs out does
+  const shade = pages[0].items.find((x) => x.t === 'path' && x.fill?.t === 'color' && x.fill.color.r === 0) as Extract<DrawItem, { t: 'path' }>
+  expect(Math.min(...shade.d.flatMap((s) => ('x' in s ? [s.x] : [])))).toBeCloseTo(all.find((x) => x.text.startsWith('Term'))!.x, 3)
+  expect(ink('text')).toEqual(white)
+  expect(ink('inline')).toEqual(white)
+  expect(ink('floats')).toEqual({ r: 0, g: 0, b: 0, a: 1 })
+})
+
+test('the paragraphs of one box have one straight edge, where the first line of any of them hangs out to (#319)', async () => {
+  const shd = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>'
+  const side = (s: string) => `<w:${s} w:val="single" w:sz="8" w:space="4" w:color="0000FF"/>`
+  const bdr = `<w:pBdr>${['top', 'left', 'bottom', 'right'].map(side).join('')}</w:pBdr>`
+  const plain = '<w:ind w:left="720" w:right="720"/>'
+  const hung = '<w:ind w:left="720" w:right="720" w:hanging="360"/>'
+  /** the sides (px) of the boxes filled, and of the lines down their left, for paragraphs of these properties */
+  const edges = async (...pPr: string[]) => {
+    const [page] = await layout(pPr.map((x, i) => para(`p${i}`, x)).join(''))
+    const paths = page.items.filter((x) => x.t === 'path') as Extract<DrawItem, { t: 'path' }>[]
+    const xs = (d: (typeof paths)[number]['d']) => d.flatMap((s) => ('x' in s ? [s.x] : []))
+    // (the first is the page)
+    const fills = paths.filter((x) => x.fill).slice(1)
+    const lefts = paths.filter((x) => x.stroke && new Set(xs(x.d)).size === 1).map((x) => xs(x.d)[0])
+    return { left: fills.map((x) => Math.round(Math.min(...xs(x.d)))), right: fills.map((x) => Math.round(Math.max(...xs(x.d)))), lines: [...new Set(lefts.map(Math.round))].length }
+  }
+  const [l, r] = [96 + 48, 816 - 96 - 48]
+  // a callout with a list item in it: before, between and after
+  const box = await edges(bdr + shd + plain, bdr + shd + hung, bdr + shd + plain)
+  expect(new Set(box.left).size).toBe(1)
+  expect(box.left[0]).toBeLessThan(l - 24)
+  expect(new Set(box.right).size).toBe(1)
+  // (one line down each side)
+  expect(box.lines).toBe(2)
+  // shading alone
+  expect(await edges(shd + plain, shd + hung, shd + plain)).toMatchObject({ left: [l - 24, l - 24, l - 24], right: [r, r, r] })
+  // right to left they hang out on the right
+  expect(await edges(shd + '<w:bidi/>' + plain, shd + '<w:bidi/>' + hung)).toMatchObject({ left: [l, l], right: [r + 24, r + 24] })
+  // of another box, or beside none: each its own
+  const other = shd.replace('FFF2CC', 'DDEEFF')
+  expect(await edges(shd + plain, other + hung, shd + plain)).toMatchObject({ left: [l, l - 24, l] })
+})
+
+test('a run that says its color is automatic does not take that of its style (#319)', async () => {
+  const styles = '<w:style w:type="paragraph" w:styleId="Dark"><w:name w:val="Dark"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="000000"/></w:pPr><w:rPr><w:color w:val="000000"/></w:rPr></w:style>'
+  const pages = await layout('<w:p><w:pPr><w:pStyle w:val="Dark"/></w:pPr><w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t>auto</w:t></w:r><w:r><w:t>styled</w:t></w:r></w:p>', { styles })
+  const inks = Object.fromEntries(texts(pages[0].items).map((t) => [t.text, t.fill.r]))
+  expect(inks).toEqual({ auto: 255, styled: 0 })
+})

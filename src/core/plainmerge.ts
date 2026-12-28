@@ -8,6 +8,7 @@
 import type { Block, Inline, Paragraph, TexMath } from './docx/types'
 import type { ImportPara } from './convert'
 import { htmlParas } from './plain'
+import { matchItems } from './textfile'
 
 /** the text of a code block as it reads (tracked deletions and hidden text left out) */
 export const codeText = (runs: Inline[]) => runs.map((r) => (r.t === 'text' && !r.s.vanish && r.tc?.k !== 'del' ? r.text : '')).join('')
@@ -254,8 +255,8 @@ function chunked(src: string): Chunk[] | null {
   return null
 }
 
-/** the longest common subsequence of two lists, as for each of `b` the index in `a` it pairs with (-1: none); null when too big */
-function align(a: string[], b: string[]): Int32Array | null {
+/** what two lists have in common, in order: for each of `b` the index in `a` it pairs with (-1: none). The most there is, but for very long lists */
+function align(a: string[], b: string[]): Int32Array {
   const m = new Int32Array(b.length).fill(-1)
   let lo = 0
   while (lo < a.length && lo < b.length && a[lo] === b[lo]) m[lo] = lo, lo++
@@ -264,7 +265,10 @@ function align(a: string[], b: string[]): Int32Array | null {
   while (ea > lo && eb > lo && a[ea - 1] === b[eb - 1]) ea--, eb--, m[eb] = ea
   const n = ea - lo
   const k = eb - lo
-  if (n * k > 4e6) return null
+  if (n * k > 4e6) {
+    matchItems(a.slice(lo, ea), b.slice(lo, eb)).forEach((i, j) => i >= 0 && (m[lo + j] = lo + i))
+    return m
+  }
   // lengths of the common subsequence of the tails, a[lo + x..] and b[lo + y..]
   const w = k + 1
   const t = new Int32Array((n + 1) * w)
@@ -296,7 +300,6 @@ export function mergeSource(source: string, blocks: Block[], write: (blocks: Blo
   )
   const units = blocks.map((b) => ({ b, sig: blockSig(b) })).filter((u) => u.sig)
   const m = align(a, units.map((u) => u.sig))
-  if (!m) return null
   const matched = new Uint8Array(a.length)
   const at = new Int32Array(a.length).fill(-1)
   m.forEach((i, j) => {

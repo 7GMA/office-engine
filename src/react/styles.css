@@ -71,6 +71,7 @@
   /* find */
   --de-find: #fde293;
   --de-find-on: #ff9632;
+  --de-find-ink: #000;
   --de-find-cell: rgba(251, 188, 4, 0.28);
   --de-find-cell-on: rgba(255, 150, 50, 0.45);
   --de-find-cell-line: #e37400;
@@ -1108,8 +1109,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-find input:focus { border-color: var(--de-accent); }
 .de-find-count { min-width: 56px; text-align: center; color: var(--de-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-::highlight(de-find) { background-color: var(--de-find); }
-::highlight(de-find-cur) { background-color: var(--de-find-on); }
+/* (dark on both: text on a dark fill is white) */
+::highlight(de-find) { background-color: var(--de-find); color: var(--de-find-ink); }
+::highlight(de-find-cur) { background-color: var(--de-find-on); color: var(--de-find-ink); }
 ::highlight(de-cm-draft) { background-color: var(--de-cm-on); }
 .de-range {
   position: absolute;
