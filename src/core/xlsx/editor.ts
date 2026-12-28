@@ -2070,9 +2070,13 @@ export class XlsxEditor {
       const same = this.sameContent(cur, curF, left, leftF)
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
-      // (a format given to the cell since stays)
-      const next: Entry | null = to && cur && left && cur[2] !== left[2] ? [to[0], to[1], cur[2]] : !to && cur && left && cur[2] !== left[2] ? [T_EMPTY, '', cur[2]] : to
-      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF: which === 'prev' ? c.prevF : c.nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
+      const nextF = which === 'prev' ? c.prevF : c.nextF
+      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: the
+      // file keeps neither, so a copy made from it may have none where another has an empty one.)
+      const format = cur?.[2] ?? 0
+      const given: Entry | null = format === (left?.[2] ?? 0) ? to : [to?.[0] ?? T_EMPTY, to?.[1] ?? '', format]
+      const next = given?.[0] === T_EMPTY && !given[2] && nextF === undefined ? null : given
+      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
