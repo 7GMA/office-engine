@@ -6,7 +6,7 @@
  */
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
-import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta } from '../core/xlsx/types'
+import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
@@ -159,13 +159,19 @@ export class XlsxCollab implements Adapter<XOp> {
         return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
       case 'xlsx.sheetOp': {
         const o = a[1] as SheetOp
-        // (columns widened for what was just written: no step of one's own to undo, nor the end of what can be redone.
-        // Undone meanwhile: they stay as they are)
-        if (o.op === 'colWidth' && o.joins) {
-          if (this.redoStack.length) return Promise.resolve(null)
-          const { joins: _, ...op } = o
-          const wide: XOp = { t: 'sheet', id: this.id(), sheet: this.path(a[0]), op }
-          return this.submit(wide).then((r) => (this.idle.delete(wide), r))
+        // (columns widened for what an edit wrote: no step of one's own to undo, nor the end of what can be redone, and
+        // to the others widths like any. That edit undone meanwhile: they stay as they are)
+        if (o.op === 'widen') {
+          if (o.joins !== undefined && !this.undoStack.some((x) => x.kind === 'op' && x.id === o.joins)) return Promise.resolve(null)
+          const sheet = this.path(a[0])
+          const runs: { op: 'colWidth'; c0: number; c1: number; px: number }[] = []
+          for (const { c, px } of [...o.cols].sort((x, y) => x.c - y.c)) {
+            const last = runs[runs.length - 1]
+            if (last && last.c1 === c - 1 && last.px === px) last.c1 = c
+            else runs.push({ op: 'colWidth', c0: c, c1: c, px })
+          }
+          const ops = runs.map((op): XOp => ({ t: 'sheet', id: this.id(), sheet, op }))
+          return Promise.all(ops.map((op) => this.submit!(op).then((r) => (this.idle.delete(op), r)))).then((all) => all[all.length - 1] ?? null)
         }
         // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
         const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
@@ -223,6 +229,8 @@ export class XlsxCollab implements Adapter<XOp> {
     return this.submit!(op).then(
       (r) => {
         if (this.idle.delete(op)) nothing()
+        // (its step here goes by the name of the operation)
+        else if (entry?.kind === 'op' && r && typeof r === 'object') (r as XlsxEditResult).step = op.id
         return r
       },
       (e) => {
