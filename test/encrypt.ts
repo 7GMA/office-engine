@@ -114,10 +114,11 @@ export function encryptStandard(pkg: Bytes, password: string, opts: StandardOpti
 /** the compound file of the two streams (Office's also has a storage saying which transform they went through) */
 export const encryptedFile = (info: Bytes, stream: Bytes) => writeCfb({ EncryptionInfo: info, EncryptedPackage: stream })
 
-// ---------------------------------------------------------------- Office 97-2003 ([MS-OFFCRYPTO] 2.3.5)
+// ---------------------------------------------------------------- Office 97-2003 ([MS-OFFCRYPTO] 2.3.5, 2.3.6)
 
 const u16 = (...n: number[]) => new Uint8Array(Uint16Array.from(n).buffer)
 const sha1 = (...parts: Bytes[]) => new Uint8Array(createHash('sha1').update(cat(...parts)).digest())
+const md5 = (...parts: Bytes[]) => new Uint8Array(createHash('md5').update(cat(...parts)).digest())
 
 /** RC4 of the helper's own: OpenSSL has it no more */
 export function rc4(key: Bytes): (data: Bytes) => Bytes {
@@ -135,6 +136,8 @@ export function rc4(key: Bytes): (data: Bytes) => Bytes {
 }
 
 export interface CryptoApiOptions {
+  /** the 40-bit RC4 of Office 97 instead (the other options are not its) */
+  old?: boolean
   keyBits?: number
   version?: [number, number]
   algId?: number
@@ -144,6 +147,14 @@ export interface CryptoApiOptions {
 function cryptoApi(password: string, opts: CryptoApiOptions) {
   const { keyBits = 128, version = [4, 2], algId = 0x6801 } = opts
   const salt = new Uint8Array(randomBytes(16))
+  if (opts.old) {
+    const part = cat(md5(utf16(password)).subarray(0, 5), salt)
+    const base = md5(...new Array<Bytes>(16).fill(part)).subarray(0, 5)
+    const cipher = (block: number) => rc4(md5(base, u32(block)))
+    const verifier = new Uint8Array(randomBytes(16))
+    const first = cipher(0)
+    return { info: cat(u16(1, 1), salt, first(verifier), first(md5(verifier))), cipher }
+  }
   const h0 = sha1(salt, utf16(password))
   const cipher = (block: number) => {
     const key = sha1(h0, u32(block)).subarray(0, keyBits / 8)

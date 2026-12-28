@@ -47,6 +47,15 @@ describe('xls: password', () => {
     expect(await parts(out.file)).toEqual(await plain())
   })
 
+  test('the 40-bit RC4 of Excel 97', async () => {
+    const out = await convertCfb(file('secret 1', { old: true }), 'secret 1')
+    expect(out.encrypted).toBe(true)
+    expect(await parts(out.file)).toEqual(await plain())
+    await expect(convertCfb(file('secret', { old: true }))).rejects.toMatchObject({ code: 'password-required' })
+    await expect(convertCfb(file('secret', { old: true }), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
+    expect((await convertCfb(file('VelvetSweatshop', { old: true }))).encrypted).toBeUndefined()
+  })
+
   test('without the password, or with another, the error says so', async () => {
     await expect(convertCfb(file('secret'))).rejects.toMatchObject({ code: 'password-required' })
     await expect(convertCfb(file('secret'), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
@@ -75,9 +84,8 @@ describe('xls: password', () => {
   test('an encryption not read is said to be protected, and no password is asked for', async () => {
     const xor = rec(0x002f, u16(0), u16(0x1234), u16(0x5678))
     const biff5 = rec(0x002f, u16(0x1234), u16(0x5678))
-    const old = rec(0x002f, u16(1), u16(1), u16(1), new Array(48).fill(0))
     const other = [{ version: [4, 3] as [number, number] }, { algId: 0x660e }].map((o) => rec(0x002f, cryptoApiXls('a', o).filePass))
-    for (const record of [xor, biff5, old, ...other]) {
+    for (const record of [xor, biff5, ...other]) {
       const e = await convertCfb(writeCfb({ Workbook: workbookStream({ ...book, head: [record] }) }), 'a').catch((x) => x)
       expect(e.message).toBe(PASSWORD_MESSAGE)
       expect(e.code).toBeUndefined()
@@ -88,7 +96,7 @@ describe('xls: password', () => {
     const { filePass } = cryptoApiXls('a')
     const huge = filePass.slice()
     huge.set([0xff, 0xff, 0xff, 0x7f], 10) // headerSize
-    const bad = [rec(0x002f, filePass.subarray(0, 40)), rec(0x002f, huge), rec(0x002f, cryptoApiXls('a', { keyBits: 48 + 4 }).filePass), rec(0x002f, u16(1))]
+    const bad = [rec(0x002f, filePass.subarray(0, 40)), rec(0x002f, cryptoApiXls('a', { old: true }).filePass.subarray(0, 40)), rec(0x002f, huge), rec(0x002f, cryptoApiXls('a', { keyBits: 48 + 4 }).filePass), rec(0x002f, u16(1))]
     for (const record of bad) {
       await expect(convertCfb(writeCfb({ Workbook: workbookStream({ ...book, head: [record] }) }), 'a')).rejects.toThrow('The file is damaged')
     }

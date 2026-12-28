@@ -2,7 +2,7 @@
  * A workbook stream with a password to open ([MS-XLS] 2.2.10): the records after FILEPASS have their data encrypted,
  * not their headers. It is decrypted whole before it is read, so the reader sees a workbook without a password.
  */
-import { openRc4CryptoApi } from '../../crypto/cryptoapi'
+import { openRc4 } from '../../crypto/cryptoapi'
 import { PASSWORD_MESSAGE } from '../../filetype'
 import { R } from './biff'
 
@@ -24,7 +24,7 @@ function filePass(dv: DataView): number {
 
 /**
  * The stream decrypted (a copy), or as it is when it is not encrypted. `encrypted`: it took the password given.
- * Fails as `openRc4CryptoApi` does.
+ * Fails as `openRc4` does.
  */
 export function decryptXls(stream: Uint8Array, password: string | undefined): { stream: Uint8Array; encrypted: boolean } {
   const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
@@ -35,7 +35,7 @@ export function decryptXls(stream: Uint8Array, password: string | undefined): { 
   if (length < 4 || end > stream.length) throw new Error('The file is damaged: the description of its encryption cannot be read')
   // wEncryptionType 1 is RC4; 0 is XOR, as are the 4 bytes of a BIFF5 record, which has no type
   if (length === 4 || dv.getUint16(at + 4, true) !== 1) throw new Error(PASSWORD_MESSAGE)
-  const rc4 = openRc4CryptoApi(stream.subarray(at + 6, end), password)
+  const rc4 = openRc4(stream.subarray(at + 6, end), password)
 
   const out = stream.slice()
   let block = -1

@@ -576,7 +576,7 @@ async function openProtected(file: Blob) {
 ```
 
 - `useDocument(src, { password })` opens the file again when `password` changes; its `error` has the same `code`. Its fourth argument, `(wrong, signal) => Promise<string | null>`, is asked for the password instead (`null`: none is given).
-- A file that is not encrypted ignores `password`. Protection the engine does not read (older .doc / .xls methods, rights management…) is an ordinary error without a `code`: no password would open it, so do not ask for one.
+- A file that is not encrypted ignores `password`. Protection the engine does not read (XOR in .doc / .xls, rights management…) is an ordinary error without a `code`: no password would open it, so do not ask for one.
 - The password is not in any error, event or address, and nothing stores it.
 - Each try opens the file anew: a URL is requested again for each (pass a `Blob` to download it once).
 

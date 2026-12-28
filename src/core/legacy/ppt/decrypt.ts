@@ -3,7 +3,7 @@
  * directory is encrypted by itself, and so is each picture. They are decrypted before the presentation is read, so
  * the reader sees one without a password.
  */
-import { openRc4CryptoApi, type Rc4Encryption } from '../../crypto/cryptoapi'
+import { openRc4, type Rc4Encryption } from '../../crypto/cryptoapi'
 import { PASSWORD_MESSAGE } from '../../filetype'
 import type { Cfb } from '../cfb'
 import { MAX_EDITS, storageOf } from './document'
@@ -14,7 +14,7 @@ const ENCRYPTED_TOKEN = 0xf3d1c4df
 
 /**
  * Puts the streams decrypted in place of the encrypted ones; a presentation that is not encrypted stays as it is.
- * True when it took the password given. Fails as `openRc4CryptoApi` does.
+ * True when it took the password given. Fails as `openRc4` does.
  */
 export function decryptPpt(cfb: Cfb, password: string | undefined): boolean {
   const base = storageOf(cfb)
@@ -55,7 +55,7 @@ export function decryptPpt(cfb: Cfb, password: string | undefined): boolean {
     if (user?.u32(4) === ENCRYPTED_TOKEN || cfb.has('EncryptedSummary')) throw new Error(PASSWORD_MESSAGE)
     return false
   }
-  const rc4 = openRc4CryptoApi(doc.slice(crypt.start, crypt.end), password)
+  const rc4 = openRc4(doc.slice(crypt.start, crypt.end), password)
 
   // one key stream over an object's header and body. Objects do not overlap: one that does is a damaged file's
   let end = 0

@@ -52,6 +52,14 @@ describe('doc: password', () => {
     expect(await parts((await convertCfb(file('\uC554\uD638', { keyBits: 40 }), '\uC554\uD638')).file)).toEqual(await plain())
   })
 
+  test('the 40-bit RC4 of Word 97', async () => {
+    const out = await convertCfb(file('secret 1', { old: true }), 'secret 1')
+    expect(out.encrypted).toBe(true)
+    expect(await parts(out.file)).toEqual(await plain())
+    await expect(convertCfb(file('secret', { old: true }))).rejects.toMatchObject({ code: 'password-required' })
+    await expect(convertCfb(file('secret', { old: true }), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
+  })
+
   test('without the password, or with another, the error says so', async () => {
     await expect(convertCfb(file('secret'))).rejects.toMatchObject({ code: 'password-required' })
     await expect(convertCfb(file('secret'), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
@@ -66,9 +74,8 @@ describe('doc: password', () => {
     const xor = Cfb.open(build(new Uint8Array(0)))
     const wd = xor.stream('WordDocument')!
     wd[0x0b] |= 0x80
-    const old = new Uint8Array(52)
-    old.set([1, 0, 1, 0])
-    for (const bytes of [writeCfb({ WordDocument: wd, '1Table': xor.stream('1Table')! }), build(old)]) {
+    const other = cryptoApiDoc('a', { version: [4, 3] }).info
+    for (const bytes of [writeCfb({ WordDocument: wd, '1Table': xor.stream('1Table')! }), build(other)]) {
       const e = await convertCfb(bytes, 'a').catch((x) => x)
       expect(e.message).toBe(PASSWORD_MESSAGE)
       expect(e.code).toBeUndefined()

@@ -65,7 +65,7 @@ export interface ConvertOptions {
   /** the file is source code in this language ("typescript", "py"…), whatever its name says */
   language?: string
   /**
-   * The password a protected .docx, .xlsx, .pptx, .doc, .xls or .ppt (RC4 CryptoAPI) opens with (another file ignores it). Without the right one the
+   * The password a protected .docx, .xlsx, .pptx, .doc, .xls or .ppt (RC4) opens with (another file ignores it). Without the right one the
    * conversion fails with a `ConvertError` `password-required` or `wrong-password`. What is written has none.
    */
   password?: string
