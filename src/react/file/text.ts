@@ -660,6 +660,22 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
   return out
 }
 
+/**
+ * What is written after the text of a block: a line break that ends it is followed by an empty line in a document, in
+ * HTML only when another one follows.
+ */
+function lastLine(runs: Inline[]): string {
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const r = runs[i]
+    if (r.tc?.k === 'del' || (r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || (r.t === 'text' && (r.s.vanish || !r.text))) continue
+    return r.t === 'text' && r.text.endsWith('\n') ? '<br>' : ''
+  }
+  return ''
+}
+
+/** an empty line: a paragraph with nothing in it but its mark (not one whose text is deleted or hidden, nor one that holds a break or a picture) */
+const blankLine = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' && !r.tc && !r.s.vanish && !r.text.trim())
+
 const HTML_CSS =
   'body{max-width:48em;margin:2em auto;padding:0 1em;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222}' +
   'table{border-collapse:collapse}td{border:1px solid #ccc;padding:4px 8px;vertical-align:top}img{max-width:100%;height:auto}' +
@@ -728,22 +744,33 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
   const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
+  /** the paragraphs that show something, and the empty lines between them */
+  const shown = (all: { p: Paragraph; h: string }[]) => {
+    const has = all.map((x) => !!x.h)
+    const [first, last] = [has.indexOf(true), has.lastIndexOf(true)]
+    return all.filter((x, i) => x.h || (i > first && i < last && blankLine(x.p)))
+  }
   // (a saved file's cell is its paragraphs as lines)
-  if (ctx.as === 'file') return `<td${span}>${paras.map((p) => htmlInline(p.runs, false, ctx.images, true).trim()).filter(Boolean).join('<br>')}</td>`
+  if (ctx.as === 'file') {
+    const all = shown(paras.map((p) => ({ p, h: htmlInline(p.runs, false, ctx.images, true).trim() })))
+    return `<td${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</td>`
+  }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
   if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })).filter((x) => x.h)
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
   const dir = same(dirOf)
-  const inner = texts.map(({ p, h }) => {
+  const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`)
+  const inner = texts.map(({ p, h }, i) => {
     // (its paragraphs stay apart when they are pasted)
-    if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h}</p>`
-    const own = `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`
-    return own ? `<div${own}>${h}</div>` : h
+    if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h || '<br>'}${lastLine(p.runs)}</p>`
+    if (own[i]) return `<div${own[i]}>${h || '<br>'}${lastLine(p.runs)}</div>`
+    // (a line ends by itself at a <div> and at the end of the cell)
+    return h + (i < texts.length - 1 && !own[i + 1] ? '<br>' : h ? lastLine(p.runs) : '<br>')
   })
-  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join(ctx.as === 'clipboard' ? '' : '<br>')}</td>`
+  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join('')}</td>`
 }
 
 /** an open list, an <li> open in it */
@@ -769,12 +796,22 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     pending = ''
     return a
   }
+  // empty lines wait for what comes after them: the last ones are not written (a cell must end in a paragraph, and has an
+  // empty one after a table in it)
+  let blanks = ''
+  const lines = () => {
+    if (blanks) out.push(blanks)
+    blanks = ''
+  }
   for (const i of items) {
     if (i.t !== 'p') {
       closeTo(0)
+      lines()
       if (pending) out.push(take())
       if (i.t === 'code') {
-        const code = i.paras.map((p) => codeText(p.runs)).join('\n')
+        let code = i.paras.map((p) => codeText(p.runs)).join('\n')
+        // (the line break before the end tag is not a line)
+        if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
       } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
@@ -786,7 +823,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim()
+    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
@@ -796,6 +833,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       const depth = list.depth + 1
       // a shallower item, or another kind of list at this depth: the deeper / other list ends
       closeTo(lists[depth - 1]?.key === key ? depth : depth - 1)
+      lines()
       let value = ''
       const open = (first: boolean) => {
         const type = !first || !list.type || list.type === '1' ? '' : ` type="${list.type}"`
@@ -812,19 +850,24 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (list.n !== undefined && next !== undefined && next !== list.n) value = ` value="${list.n}"`
       }
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
-      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner}`)
+      // (an item without text has its line, or it would be left out when read again as the first or the last: on the
+      // clipboard that is right, it is where the selection ends)
+      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
       continue
     }
     closeTo(0)
     const label = level && list?.label ? markerText(list.label, ctx) : ''
     if (!inner && !label) {
       pending += at
+      if (blankLine(b)) blanks += `${blanks && '\n'}<p><br></p>`
       continue
     }
+    lines()
     const tag = level ? `h${level}` : 'p'
     out.push(`<${tag}${dirOf(b, ctx)}${styleAttr(alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
   }
   closeTo(0)
+  if (ctx.as === 'file') lines()
   if (pending) out.push(pending)
   return out.join('\n')
 }
