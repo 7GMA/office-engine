@@ -1052,6 +1052,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
       }
       const cp = t.codePointAt(i)!
       const w = s.adv[i]
+      // (after the spaces a full line ends with, a direction mark is no text that needs a line)
+      if (!w && isHidden(cp)) continue
       if (isSpace(c)) {
         x += w
         any = true
@@ -1135,7 +1137,7 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     else
       for (let i = a; i < b; i++) {
         if (s.text[i] === '\t') lastTab = { s: si, i }
-        if (!isSpace(s.text[i]) && s.text[i] !== '\n') inkEnd = { s: si, i: i + 1 }
+        if (!isSpace(s.text[i]) && s.text[i] !== '\n' && !isHidden(s.text.codePointAt(i)!)) inkEnd = { s: si, i: i + 1 }
       }
   })
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0

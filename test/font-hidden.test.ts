@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
-import { textLine } from '../src/core/draw/text'
+import { layoutParagraphs, textLine } from '../src/core/draw/text'
 import type { DrawItem } from '../src/core/draw/types'
 import { Font, FontBook, layoutText, needsShaping, type Shaper } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
@@ -60,6 +60,39 @@ describe('the glyphs of a text', () => {
     expect(layoutText(font, 'f\u200e\u200c\u200ei fi')).toMatchObject({ glyphs: [LETTER('f'), 1, 1, 1, LETTER('i'), 1, 28], clusters: [0, 1, 2, 3, 4, 5, 6] })
   })
 
+  test('an emoji sequence: a ligature of the font that has the joiner, the selector or the tags among its parts', async () => {
+    // 1 man, 2 woman, 3 heart, 4 black flag, 5 joiner, 6 U+FE0F, 7–8 tags g and b, 9 cancel tag; 10 couple, 11 couple with heart, 12 flag, 13 joiner and heart
+    const EMOJI: FontSpec = {
+      cmap12: true,
+      advances: [600, 1000, 1000, 1000, 1000, 10, 20, 30, 30, 30, 1200, 1300, 1400, 700],
+      chars: [[0x200d, 5], [0x2764, 3], [0xfe0f, 6], [0x1f3f4, 4], [0x1f468, 1], [0x1f469, 2], [0xe0062, 8], [0xe0067, 7], [0xe007f, 9]],
+      gsub: layoutTable(false, [['ccmp', [0]]], [{ type: 4, subtables: [ligatureSubst([[[1, 5, 3, 6, 5, 2], 11], [[1, 5, 2], 10], [[4, 7, 8, 9], 12]])] }]),
+    }
+    const font = await open(EMOJI)
+    const [man, woman, flag] = [ch(0x1f468), ch(0x1f469), ch(0x1f3f4)]
+    const laid = (text: string, opts = {}) => {
+      const r = layoutText(font, text, opts)
+      return [r.glyphs.join(' '), r.width, r.clusters.join(' '), r.missing]
+    }
+    expect(laid(`${man}\u200d${woman}`)).toEqual(['10', 1200, '0', 0])
+    expect(laid(`${man}\u200d${woman}${man}`)).toEqual(['10 1', 2200, '0 5', 0])
+    expect(laid(`${man}\u200d\u2764\ufe0f\u200d${woman}`)).toEqual(['11', 1300, '0', 0])
+    expect(laid(`${flag}${ch(0xe0067)}${ch(0xe0062)}${ch(0xe007f)}`)).toEqual(['12', 1400, '0', 0])
+    // letter spacing turns off the ligatures of letters, not these
+    expect(laid(`${man}\u200d${woman}`, { letterSpacing: 10 })).toEqual(['10', 1210, '0', 0])
+    // one that is not among the parts is gone over, and still in its place
+    expect(layoutText(await open({ ...EMOJI, chars: [[0x20, 13], ...EMOJI.chars] }), `${man}\ufe0f\u200d${woman}`)).toMatchObject({ glyphs: [10, 13], advances: [1200, 0], clusters: [0, 2] })
+    // sequences the font has no ligature for: the parts, nothing for what joins them
+    expect(laid(`${woman}\u200d${man}`)).toEqual(['2 1', 2000, '0 3', 0])
+    expect(laid(`${flag}${ch(0xe0067)}${ch(0xe007f)}`)).toEqual(['4', 1000, '0', 0])
+    expect(laid(`${man}\u200c${woman}`)).toEqual(['1 2', 2000, '0 3', 0])
+    // in a PDF: one glyph, the whole sequence as its text
+    const text = `x${man}\u200d${woman}`
+    const { pages, text: items } = await drawn(text, new FontBook([{ family: 'Body', src: buildFont({ ...TEXT }) }, { family: 'Body', src: buildFont(EMOJI) }]))
+    expect(items.flatMap((t) => t.glyphs)).toEqual([LETTER('x'), 10])
+    expect(await inflated(await writePdf(pages, {}))).toMatch(/<d83ddc68200dd83ddc69>/i)
+  })
+
   test('a letter and its accent compose with a variation selector after them', async () => {
     expect(layoutText(await open(TEXT), 'e\u0301\ufe0f')).toMatchObject({ glyphs: [29, 1], clusters: [0, 2], missing: 0 })
   })
@@ -99,8 +132,8 @@ describe('the font of each character', () => {
 })
 
 /** the text commands of a document's first page */
-async function drawn(body: string, fonts: FontBook, rPr = '<w:rFonts w:ascii="Body" w:hAnsi="Body"/>') {
-  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(`<w:p><w:r><w:t xml:space="preserve">${body}</w:t></w:r></w:p>`, { rPrDefault: `${rPr}<w:sz w:val="20"/>` }))))
+async function drawn(body: string, fonts: FontBook, rPr = '<w:rFonts w:ascii="Body" w:hAnsi="Body"/>', pPr = '') {
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(`<w:p>${pPr}<w:r><w:t xml:space="preserve">${body}</w:t></w:r></w:p>`, { rPrDefault: `${rPr}<w:sz w:val="20"/>` }))))
   const doc = await DocxDocument.open(pkg, (await pkg.mainPart()).path)
   const pages = await docxPages(await readDocx(doc), { fonts, part: async () => null, onWarning: () => {} })
   const text = (items: DrawItem[]): Extract<DrawItem, { t: 'text' }>[] => items.flatMap((i) => (i.t === 'text' ? [i] : i.t === 'group' ? text(i.items) : []))
@@ -143,6 +176,24 @@ describe('PDF files', () => {
       // (the text of slides, sheets and pictures)
       const line = async (text: string) => (await textLine(fonts, text, { font: 'Body', size: 10, color: { r: 0, g: 0, b: 0, a: 1 }, spacing: 3 })).width
       expect(await line('a\u200eb\ufe0fc')).toBeCloseTo(await line('abc'), 5)
+    }
+  })
+
+  test('one after the spaces a full line ends with starts no line of its own', async () => {
+    const color = { r: 0, g: 0, b: 0, a: 1 }
+    // a box as wide as the word and the space, and one as wide as the word: 5 for a letter, 2.5 for a space
+    for (const wide of [22.5, 20]) {
+      const lines = async (text: string) => {
+        const { items } = await layoutParagraphs(book(), [{ runs: [{ text, style: { font: 'Body', size: 10, color } }], align: 'left', marL: 0, indent: 0, before: 0, after: 0, emptySize: 10 }], wide)
+        return new Set(items.flatMap((i) => (i.t === 'text' ? [i.y] : []))).size
+      }
+      expect([wide, await lines('aaaa \u200f'), await lines('aaaa  \u200f\u200e '), await lines('aaaa \u200faaaa')]).toEqual([wide, 1, 1, 2])
+    }
+    // in a document: 468 points between the margins are 93 letters and a space
+    const a = 'a'.repeat(93)
+    for (const jc of ['left', 'both']) {
+      const lines = async (text: string) => new Set((await drawn(text, book(), undefined, `<w:pPr><w:jc w:val="${jc}"/></w:pPr>`)).text.map((t) => t.y)).size
+      expect([jc, await lines(`${a} \u200f`), await lines(`${a}  \u200f `), await lines(`${a} \u200fb`)]).toEqual([jc, 1, 1, 2])
     }
   })
 

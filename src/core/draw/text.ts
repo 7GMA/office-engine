@@ -427,6 +427,8 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
         brk = null
         continue
       }
+      // (after the spaces a full line ends with, a direction mark is no text that needs a line)
+      if (!w && isHidden(cp)) continue
       const space = isSpace(c)
       // a break before an ideograph
       if (!space && isCjk(cp) && width > 0) brk = { pos: { run: k, at: i }, width: inked }

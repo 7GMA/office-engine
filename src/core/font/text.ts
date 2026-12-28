@@ -1,5 +1,5 @@
 import type { Font } from './font'
-import { hasKerning, position, substitute } from './layout'
+import { APART, HIDDEN, hasKerning, position, substitute } from './layout'
 
 /**
  * A run of text in one font as glyphs: which ones, how far the pen moves after each, and whether that is what a
@@ -238,8 +238,6 @@ function refill(to: number[], from: readonly number[]): void {
   for (let i = 0; i < from.length; i++) to[i] = from[i]
 }
 
-/** stands for a zero width non-joiner while the font's rules are applied: no glyph of any font, so no ligature goes over it */
-const APART = 0x10000
 
 interface Segment {
   from: number
@@ -302,7 +300,9 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
   const ligatures = opts.ligatures !== false && !spacing
   for (const seg of segments(text)) {
     const piece = text.slice(seg.from, seg.to)
-    // characters and their glyphs; the hidden ones are taken out, so that what is around them kerns and joins as if they were not there
+    // Characters and their glyphs. The hidden ones are marked, for the font's ligatures: one may have a joiner or a tag
+    // among its parts (emoji sequences), any other goes over them. What no ligature took is then taken out, so that what
+    // is around it kerns as if it were not there
     const ids: number[] = []
     const clusters: number[] = []
     const zero: number[] = []
@@ -310,7 +310,6 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
     // what is set, when some of it is composed: whether it still needs shaping is asked of this
     let set = ''
     let composed = false
-    let apart = false
     for (let i = 0; i < piece.length; ) {
       const cp = piece.codePointAt(i)!
       // a letter and its marks as the font's one glyph for them; its cluster stays where the letter is in `text`
@@ -327,14 +326,11 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
         continue
       }
       if (seg.shaped) set += String.fromCodePoint(cp)
-      if (cp === 0x200c && font.gsub) {
-        ids.push(APART)
-        clusters.push(seg.from + i)
-        apart = true
-      } else if (isHidden(cp)) zero.push(seg.from + i)
+      if (isHidden(cp) && !font.gsub) zero.push(seg.from + i)
       else {
-        const g = font.glyphOf(cp)
-        if (!g) missing++
+        let g = font.glyphOf(cp)
+        if (isHidden(cp)) g |= cp === 0x200c ? APART : HIDDEN
+        else if (!g) missing++
         ids.push(g)
         clusters.push(seg.from + i)
       }
@@ -368,11 +364,10 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
       if (shaped) why.add('shaping')
       const before = [ids.slice(), clusters.slice()]
       let ok = !font.gsub || substitute(font.gsub, seg.tag, ids, clusters, ligatures)
-      if (apart) {
-        const kept = ids.map((g, i) => [g, clusters[i]]).filter(([g, at]) => g !== APART || !zero.push(at))
+      if (ids.some((g) => g > 0xffff)) {
+        const kept = ids.map((g, i) => [g, clusters[i]]).filter(([g, at]) => g <= 0xffff || !zero.push(at))
         refill(ids, kept.map((x) => x[0]))
         refill(clusters, kept.map((x) => x[1]))
-        zero.sort((a, b) => a - b)
       }
       advances = ids.map((g) => font.advanceOf(g))
       dx = ids.map(() => 0)
