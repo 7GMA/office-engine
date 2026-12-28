@@ -234,6 +234,50 @@ const topFirst = (areas: Range[], from?: Range) => {
 /** whether `next` reads nowhere where `was` read somewhere */
 export const lost = (was: string, next: string) => next.split('#REF!').length > was.split('#REF!').length
 
+/**
+ * A rule formula after rows or columns `s` were deleted over the first cells of its range. The formula is written
+ * for `origin` before the change and for `first` (the first cell left) after it; `left` are the cells the rule has
+ * left before the change. If `first` lost a reference that a cell further inside the rule keeps, read the formula
+ * from that cell instead and move it back to `first`: `A2<>A1` stays so when row 2 is deleted, while a rule whose
+ * range starts in row 1 still becomes `#REF!`.
+ */
+export function shiftRuleFormula(text: string, origin: Range, first: Range, left: Range[], s: Shift, sheet: string, formulaSheet: string): string {
+  const shiftedCell = (r: number, c: number) => ({
+    r: s.axis === 'row' ? shiftIndex(r, s) : r,
+    c: s.axis === 'col' ? shiftIndex(c, s) : c,
+  })
+  const shiftedFirst = shiftedCell(first.r0, first.c0)
+  const moved = (r: number, c: number) => shiftFormula(translateFormula(text, r - origin.r0, c - origin.c0), { sheet, formulaSheet, ...s })
+  const fallback = moved(first.r0, first.c0)
+  if (shiftedFirst.r === null || shiftedFirst.c === null) return fallback
+  const tryAt = (r: number, c: number): string | undefined => {
+    const at = shiftedCell(r, c)
+    if (at.r === null || at.c === null) return undefined
+    const translated = translateFormula(text, r - origin.r0, c - origin.c0)
+    const next = shiftFormula(translated, { sheet, formulaSheet, ...s })
+    if (lost(translated, next)) return undefined
+    const final = translateFormula(next, shiftedFirst.r! - at.r, shiftedFirst.c! - at.c)
+    return lost(text, final) ? undefined : final
+  }
+  const firstTry = tryAt(first.r0, first.c0)
+  if (firstTry !== undefined) return firstTry
+  // (the first cells of every range in `left`, row by row and column by column: a relative reference after the
+  // deleted cells is kept by the first such cells, as many as the formula reaches up or left)
+  for (let d = 1; d <= 256; d++) {
+    for (const g of left) {
+      for (const [r, c] of [
+        [first.r0 + d, first.c0],
+        [first.r0, first.c0 + d],
+      ] as const) {
+        if (r < g.r0 || r > g.r1 || c < g.c0 || c > g.c1) continue
+        const found = tryAt(r, c)
+        if (found !== undefined) return found
+      }
+    }
+  }
+  return fallback
+}
+
 /** an id made from `old` and the move, in the form of a GUID: the same on every copy that makes the move */
 function renewed(old: string, seed: string): string {
   const hex = [1, 2, 3, 4].map((k) => {
@@ -268,7 +312,7 @@ export function rewriteFor(t: Transform): Rewrite {
         const left = list && list.flatMap((g) => outside(g, gone!))
         if (!left || !left.length) return [as(home, next, (f) => same.formula(f, home))]
         const [origin, first] = [originOf(list), originOf(left)]
-        return [as(home, next, (f) => same.formula(writtenFor(f, origin, first), home))]
+        return [as(home, next, (f) => shiftRuleFormula(f, origin, first, left, shift, sheet, home))]
       }
       same.brk = (id, axis, home) => (axis === shift.axis && sameName(home, sheet) ? (shiftIndex(id, shift) ?? shift.at) : id)
       same.source = (on, ref) => ({ sheet: on, ref: (sameName(on, sheet) ? shiftSqref(ref, [shift]) : null) ?? ref })
