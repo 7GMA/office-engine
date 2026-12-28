@@ -148,6 +148,24 @@ describe('inserted rows and columns take the format of their neighbour (#359)', 
     expect((await o.written()).cells).toBe('A1:0 C1:0 C2:0 A5:0 B5:0')
   })
 
+  test('a cell of a row whose format was cleared, in a column that has one: sorted into another row it has none, also read again', async () => {
+    const o = await start({
+      head: '<cols><col min="2" max="2" width="12" customWidth="1" style="3"/></cols>',
+      rows: `<row r="1">${c('A1', 2)}</row><row r="2">${c('A2', 1)}</row>`,
+    })
+    await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 16383 }, { clear: true }])
+    const again = await openBook((await o.save()).blob)
+    const sorted = async (x: typeof o | typeof again) => {
+      await x.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 0, c0: 0, r1: 1, c1: 1 }, col: 0 }])
+      await x.set(0, 'B1', '0.5')
+      await x.set(0, 'B2', '0.5')
+      return [await x.shown(0, 0, 1), await x.shown(0, 1, 1)]
+    }
+    // (B1: the row is the plain one still, B2: the cell that was in it)
+    expect(await sorted(o)).toEqual(['0.5', '0.5'])
+    expect(await sorted(again)).toEqual(['0.5', '0.5'])
+  })
+
   test('a merged cell it goes through, a row deleted and inserted again', async () => {
     const o = await start({ rows: `<row r="1">${c('A1', 1, 2)}${c('B1', 2, 1)}</row><row r="2">${c('A2', '', 2)}${c('B2', 3, 1)}</row><row r="3">${c('B3', 4, 3)}</row>`, tail: '<mergeCells count="1"><mergeCell ref="A1:A2"/></mergeCells>' })
     await o.op({ op: 'insertRows', at: 1, n: 1 })
