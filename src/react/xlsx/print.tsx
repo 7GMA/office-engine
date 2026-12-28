@@ -2,6 +2,7 @@ import type { CSSProperties, ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
 import type { Printable } from '../file/print'
+import { edgeBorder, facingBorder, lineOf, type BorderLine, type Side } from '../../core/xlsx/borders'
 import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitNumber, fontPx } from './fit'
@@ -17,6 +18,8 @@ export interface SheetLayout {
   rowAxis: Axis
   colAxis: Axis
   merges: Merge[]
+  /** the columns that have a format of their own: [first, last, style index] */
+  colStyles?: [number, number, number][]
   gridLines: boolean
   done: boolean
 }
@@ -29,19 +32,122 @@ const TABLE_ROWS = 100
 const PORTRAIT_W = 700
 const LANDSCAPE_W = 960
 
-async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<{ data: Map<number, CellOut[]>; looks: Looks }> {
+async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<{ data: Map<number, CellOut[]>; looks: Looks; rowStyles: Map<number, number> }> {
   const out = new Map<number, CellOut[]>()
   const looks: Looks = new Map()
+  const rowStyles = new Map<number, number>()
   for (let r0 = 0; r0 < rows; r0 += CHUNK) {
     const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true)
     for (const row of b.rows) {
       out.set(row.r, row.cells)
       if (row.cf) looks.set(row.r, row.cf)
+      if (row.s) rowStyles.set(row.r, row.s)
     }
   }
-  return { data: out, looks }
+  return { data: out, looks, rowStyles }
 }
 
+
+const MAX_ROW = 1_048_575
+const MAX_COL = 16_383
+const SIDES: Side[] = ['borderTop', 'borderBottom', 'borderLeft', 'borderRight']
+
+/** the lines a place gives its sides, in the order of `SIDES` */
+type Lines = (BorderLine | undefined)[]
+
+/** the shown row or column before and after each of 0 … `last`: found once, however many are hidden */
+function neighbours(axis: Axis, last: number, max: number): { prev: Int32Array; next: Int32Array } {
+  const prev = new Int32Array(last + 1)
+  const next = new Int32Array(last + 1)
+  for (let i = 0, had = -1; i <= last; i++) {
+    prev[i] = had
+    if (axis.size(i) > 0) had = i
+  }
+  let had = last + 1
+  while (had <= max && axis.size(had) === 0) had++
+  for (let i = last; i >= 0; i--) {
+    next[i] = had > max ? -1 : had
+    if (axis.size(i) > 0) had = i
+  }
+  return { prev, next }
+}
+
+/**
+ * Gives each `<td>` the line its edges show by the grid's rule (`borders.ts`), so that the two cells of an edge say the
+ * same: left to collapsed CSS borders, the left or upper of two alike wins, a gridline beats a dotted line, and a
+ * table's line is not told from a cell's. Undefined when nothing on the sheet has a border.
+ */
+function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, CellOut[]>, looks: Looks, rowStyles: Map<number, number>, lastR: number, lastC: number) {
+  const bordered = (css: object | undefined) => !!css && SIDES.some((side) => side in css)
+  if (!meta.styles.some(bordered) && ![...looks.values()].some((runs) => runs.some((run) => bordered(run[2].css)))) return undefined
+  const rows = neighbours(l.rowAxis, lastR, MAX_ROW)
+  const cols = neighbours(l.colAxis, lastC, MAX_COL)
+
+  // what each place says of its sides, found once; places of one format share it
+  const ofStyle: Lines[] = []
+  const styleLines = (si: number) => (ofStyle[si] ??= SIDES.map((side) => lineOf(meta.styles[si], side)))
+  const read: { cells: Map<number, number>; rest: number | undefined; lines: Lines[] }[] = []
+  const own = (r: number, c: number): Lines => {
+    const row = (read[r] ??= { cells: new Map(data.get(r)?.map((x) => [x[0], x[2] ?? 0])), rest: rowStyles.get(r), lines: [] })
+    let out = row.lines[c]
+    if (!out) {
+      out = styleLines(row.cells.get(c) ?? (row.rest || l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] || 0))
+      const said = looks.size ? lookAt(looks.get(r), c)?.css : undefined
+      if (said && bordered(said)) out = SIDES.map((side, i) => (said[side] !== undefined ? lineOf(said, side) : out![i]))
+      row.lines[c] = out
+    }
+    return out
+  }
+  const ownSide = (r: number, c: number, side: Side) => own(r, c)[SIDES.indexOf(side)]
+
+  const merged = new Map<number, Merge>()
+  const endR = Math.max(lastR, rows.next[lastR] ?? 0)
+  const endC = Math.max(lastC, cols.next[lastC] ?? 0)
+  for (const m of l.merges) for (let r = m.r0; r <= Math.min(m.r1, endR); r++) for (let c = m.c0; c <= Math.min(m.c1, endC); c++) merged.set(r * 16384 + c, m)
+  /** what (r, c) says of its side `SIDES[i]`, which it turns to the row or column `next` */
+  const facing = (r: number, c: number, i: number, next: number) => {
+    const m = merged.size ? merged.get(r * 16384 + c) : undefined
+    return m ? facingBorder(r, c, SIDES[i], next, m, ownSide) : own(r, c)[i]
+  }
+  /** the line of the edge at side `SIDES[i]` of (r, c): top, bottom, left, right */
+  const edge = (r: number, c: number, i: number): BorderLine | undefined => {
+    const down = i < 2
+    const before = i === 0 || i === 2
+    const n = down ? (before ? rows.prev[r] : rows.next[r]) : before ? cols.prev[c] : cols.next[c]
+    if (n < 0) return facing(r, c, i, (down ? r : c) + (before ? -1 : 1))
+    const mine = facing(r, c, i, n)
+    const other = down ? facing(n, c, i ^ 1, r) : facing(r, n, i ^ 1, c)
+    return before ? edgeBorder(other, mine) : edgeBorder(mine, other)
+  }
+  const written = new Map<BorderLine, string>()
+  const css = (b: BorderLine | undefined) => {
+    if (!b) return undefined
+    let out = written.get(b)
+    if (out === undefined) written.set(b, (out = `${b.w}px ${b.style} ${b.color}`))
+    return out
+  }
+  const put = (style: Record<string, unknown>, side: Side, line: string | undefined) => {
+    if (line !== undefined) style[side] = line
+    else if (style[side] !== undefined) delete style[side]
+  }
+  return (style: Record<string, unknown>, r: number, c: number, m: Merge | undefined) => {
+    if (style.weakSides !== undefined) delete style.weakSides
+    if (!m) {
+      for (let i = 0; i < 4; i++) put(style, SIDES[i], css(edge(r, c, i)))
+      return
+    }
+    // (the rows and columns the `<td>` of a merged cell covers)
+    const rs = [r]
+    const cs = [c]
+    for (let i = r + 1; i <= Math.min(m.r1, lastR); i++) if (l.rowAxis.size(i) > 0) rs.push(i)
+    for (let i = c + 1; i <= Math.min(m.c1, lastC); i++) if (l.colAxis.size(i) > 0) cs.push(i)
+    SIDES.forEach((side, i) => {
+      const along = i < 2 ? cs.map((c) => css(edge(rs[i ? rs.length - 1 : 0], c, i))) : rs.map((r) => css(edge(r, cs[i === 3 ? cs.length - 1 : 0], i)))
+      // where a merged cell's side has not one line, the cells across say each their part
+      put(style, side, along.some((x) => x !== along[0]) ? 'none' : along[0])
+    })
+  }
+}
 
 /** Shown values of the sheet as CSV / TSV (UTF-8 BOM for CSV so Excel reads accents). */
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
@@ -49,7 +155,7 @@ const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-star
 /** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
 export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
-  const { data, looks } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
+  const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
   let lastR = -1
   let lastC = -1
   for (const [r, cells] of data) {
@@ -86,10 +192,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     return Math.max(1, n)
   }
 
+  const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
   const basePx = fontPx(meta.baseFont.fontSize, 14.67)
   const tables: ReactNode[][] = []
   let trs: ReactNode[] = []
   let inMerge = 0
+  /** by column, whether the `<td>` last written there has a line under it */
+  const under: boolean[] = []
   for (let r = 0; r <= lastR; r++) {
     inMerge += across[r]
     if (!inMerge && trs.length >= TABLE_ROWS) {
@@ -137,6 +246,19 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
       if (color) style.color = cssColor(color)
+      if (settle) {
+        settle(style as Record<string, unknown>, r, c, m)
+        const end = m ? Math.min(m.c1, lastC) : c
+        // two `<table>`s do not collapse the borders between them: the first row of the next does not say again what the
+        // last row above it does (with gridlines they lie over each other there, and the later one's fill over the line)
+        if (tables.length && !trs.length && !l.gridLines) {
+          let said = true
+          for (let i = c; i <= end; i++) said &&= l.colAxis.size(i) === 0 || under[i]
+          if (said) style.borderTop = 'none'
+        }
+        const line = style.borderBottom !== undefined && style.borderBottom !== 'none'
+        for (let i = c; i <= end; i++) under[i] = line
+      }
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
       if (taken) style.paddingLeft = taken + 2

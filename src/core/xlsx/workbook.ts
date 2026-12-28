@@ -27,6 +27,7 @@ import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
+import { addTableLooks } from './table-look'
 import type { TailOf } from './follow'
 import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
@@ -142,6 +143,24 @@ export function wrote(d: SheetData, c?: number) {
   else d.written.set(c, ++d.writes)
 }
 
+/** what the rows of a sheet say of themselves, with a count of the changes: what is found over all of them is kept by it */
+export class RowAttrMap extends Map<number, RowAttrs> {
+  // (declared only: `Map`'s constructor already calls `set`)
+  declare rev?: number
+  override set(r: number, a: RowAttrs): this {
+    this.rev = (this.rev ?? 0) + 1
+    return super.set(r, a)
+  }
+  override delete(r: number): boolean {
+    this.rev = (this.rev ?? 0) + 1
+    return super.delete(r)
+  }
+  override clear() {
+    this.rev = (this.rev ?? 0) + 1
+    super.clear()
+  }
+}
+
 export class SheetData implements MarkHolder {
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
@@ -180,7 +199,7 @@ export class SheetData implements MarkHolder {
   /** what cells of the file hold that the model has no place for (rich value metadata, runs of inline text, data tables…), by cell key: see `CellXtra` */
   xtra = new Map<number, CellXtra>()
   /** row heights in pt / hidden flags (from the file or the editor) */
-  rowAttrs = new Map<number, RowAttrs>()
+  rowAttrs = new RowAttrMap()
   /** rows grown to fit a large font (no explicit height in the file): px */
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
@@ -1044,6 +1063,11 @@ export class XlsxWorkbook {
           if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
           const listed = kid(t, 'autoFilter')?.a.ref
           const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
+          const info = kid(t, 'tableStyleInfo')
+          const on = (v: string | undefined) => v === '1' || v === 'true'
+          const look = info?.a.name
+            ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
+            : undefined
           out.push({
             name,
             sheet: sheet.name,
@@ -1052,6 +1076,7 @@ export class XlsxWorkbook {
             totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
             columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
             ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
+            ...(look ? { look } : {}),
             part: r.target,
           })
         }
@@ -1320,7 +1345,7 @@ export class XlsxWorkbook {
     if (d.pages) await d.pages.ensure(Math.max(0, r0), r1)
   }
 
-  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats make of them (`RowOut.cf`). */
+  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
   async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
@@ -1392,7 +1417,9 @@ export class XlsxWorkbook {
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
     const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole'))
-    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled ? { cond: true } : {}) }
+    // (under the conditional formats, so after them; stripes and edges depend on other rows, as a rule may: `cond`)
+    const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
+    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
   }
 
   /**

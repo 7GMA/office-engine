@@ -32,7 +32,7 @@ import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { fitNumber, fontPx, forgetWidths } from './fit'
-import { givenBorder, parseBorder, type Side } from '../../core/xlsx/borders'
+import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, centersAcross, crossedColumns, firstFrom, mayRunOver, mergedSpans, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
@@ -1046,7 +1046,7 @@ const BOXES = new WeakMap<object, CSSProperties>()
 function boxOf(css: Record<string, string | number>): CSSProperties {
   let box = BOXES.get(css)
   if (!box) {
-    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, ...rest } = css
+    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
     for (const [side, pad] of PADS) {
@@ -1569,17 +1569,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const m of near)
       for (let r = Math.max(m.r0, rows[0]); r <= Math.min(m.r1, rows[rows.length - 1]); r++)
         for (let c = Math.max(m.c0, cols[0]); c <= Math.min(m.c1, cols[cols.length - 1]); c++) merged.set(r * 16384 + c, m)
-    const own = (r: number, c: number, side: Side) => parseBorder(store.look(sheet, r, c)?.css?.[side] ?? styles[styleAt(r, c)]?.[side])
+    const own = (r: number, c: number, side: Side) => {
+      const said = store.look(sheet, r, c)?.css
+      return lineOf(said?.[side] !== undefined ? said : styles[styleAt(r, c)], side)
+    }
     return borderLines(rows, cols, (r) => rowAxis.pos(r), (c) => colAxis.pos(c), (r, c, side, next) => {
       // (nothing across a freeze line that does not show beside this pane: `paneSide`)
       if (r < Math.max(0, rowSide[0]) || r > rowSide[1] || c < Math.max(0, colSide[0]) || c > colSide[1]) return undefined
-      const m = merged.get(r * 16384 + c)
       // (a merged cell's edge rows / columns may be hidden: theirs is the edge all the same)
-      if (m && (side === 'borderBottom' && next > m.r1)) r = m.r1
-      else if (m && (side === 'borderTop' && next < m.r0)) r = m.r0
-      else if (m && (side === 'borderRight' && next > m.c1)) c = m.c1
-      else if (m && (side === 'borderLeft' && next < m.c0)) c = m.c0
-      return givenBorder(r, c, side, m, own)
+      return facingBorder(r, c, side, next, merged.get(r * 16384 + c), own)
     }, ox, oy)
   }
 

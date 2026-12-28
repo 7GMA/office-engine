@@ -164,7 +164,7 @@ export interface RowOut {
   s?: number
   /** the row's height is the file's, or it is hidden: the view does not fit it to its text (`rowfit.ts`) */
   fixed?: boolean
-  /** what the conditional formats make of its places, in column order (a row may have nothing else) */
+  /** what the conditional formats and table styles make of its places, in column order (a row may have nothing else) */
   cf?: CondRun[]
 }
 
@@ -176,7 +176,7 @@ export interface BlockOut {
   complete: boolean
   /** the sheet's default row height was set by hand: its rows are not fitted to wrapped text (`rowfit.ts`) */
   setRows?: boolean
-  /** the sheet has conditional formats: any edit may change the look of any of its cells */
+  /** the sheet has conditional formats or styled tables: any edit may change the look of any of its cells */
   cond?: boolean
 }
 
