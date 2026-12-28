@@ -704,7 +704,8 @@ export class OdtConverter implements DrawHost, TableHost {
 
   link(href: string): { rid?: string; anchor?: string } {
     if (href.startsWith('#')) return { anchor: this.bmName(decodeURIComponentSafe(href.slice(1))) }
-    return { rid: this.part.rel('hyperlink', safeUri(href), true) }
+    // (a relative address counts from inside the package: `../plan.odt` is a file next to the document)
+    return { rid: this.part.rel('hyperlink', safeUri(href.replace(/^\.\.\//, '')), true) }
   }
 
   private bmName(name: string): string {

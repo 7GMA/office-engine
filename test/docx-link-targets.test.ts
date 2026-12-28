@@ -1,0 +1,114 @@
+/** What a link typed in the editor's dialog points to (#407) */
+import { afterEach, describe, expect, test } from 'bun:test'
+import type { Paragraph } from '../src/core/docx/types'
+import { BlobSource } from '../src/core/source'
+import { typedHref } from '../src/core/url'
+import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
+import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
+import { bareDocx, para } from './docx-builder'
+import { odtFile } from './odt-builder'
+
+const clients: DocumentClient[] = []
+afterEach(() => {
+  for (const client of clients.splice(0)) client.destroy()
+})
+
+async function editor(src: Blob, name = 'case.docx') {
+  const client = await DocumentClient.open(src, { worker: false, name, nativeOdf: true })
+  clients.push(client)
+  const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
+  client.on('docx:blocks', (blocks) => st.blocks.push(...blocks))
+  await client.call('docx.start')
+  const ed = new DocxEditor(client, st, () => {})
+  const link = async (pa: number, url: string, a = 0, f = 4) => {
+    await ed.setLink(url, { a: { pa: String(pa), o: a }, f: { pa: String(pa), o: f } })
+    for (let i = 0; ed.busy && i < 1000; i++) await Bun.sleep(1)
+  }
+  const part = async (path: string) => (await ZipArchive.open(new BlobSource(await client.call('save')))).text(path)
+  const hrefs = () => st.blocks.map((b) => (b as Paragraph).runs.map((r) => (r.t === 'text' ? r.href : undefined)).find(Boolean))
+  return { client, ed, st, link, part, hrefs }
+}
+
+describe('typedHref', () => {
+  test('a mail address, a host with a port or a path, a file, a place; what has a scheme stays', () => {
+    const to: Record<string, string> = {
+      'name@example.org': 'mailto:name@example.org',
+      ' name@example.org?subject=Hi ': 'mailto:name@example.org?subject=Hi',
+      'example.org': 'https://example.org',
+      'www.example.org:8080/a': 'https://www.example.org:8080/a',
+      'localhost:3000': 'https://localhost:3000',
+      '192.168.0.1:8080/x?y#z': 'https://192.168.0.1:8080/x?y#z',
+      '[::1]:3000': 'https://[::1]:3000',
+      'me@example.org:8080/a': 'https://me@example.org:8080/a',
+      'www.example.org/plan.pdf': 'https://www.example.org/plan.pdf',
+      'bücher.example/ü': 'https://bücher.example/ü',
+      'docs/plan.docx': 'docs/plan.docx',
+      'my plan.docx': 'my%20plan.docx',
+      'plan.docx#part': 'plan.docx#part',
+      '..\\other\\plan.docx': '../other/plan.docx',
+      '#top': '#top',
+      'tel:+84123': 'tel:+84123',
+      'HTTPS://example.org': 'HTTPS://example.org',
+      'mailto:a@b.c': 'mailto:a@b.c',
+    }
+    for (const [typed, href] of Object.entries(to)) expect(typedHref(typed)).toBe(href)
+  })
+
+  test('a long text is read once', () => {
+    const from = performance.now()
+    for (const s of ['a.', 'a-', 'a@', 'a ']) typedHref(s.repeat(100_000) + '!')
+    expect(performance.now() - from).toBeLessThan(1000)
+  })
+})
+
+describe('a link put in a document', () => {
+  test('the file has a mail link, a web address with its port, a relative file, and w:anchor for a place', async () => {
+    const { client, link, part, hrefs } = await editor(await bareDocx(['mail', 'port', 'file', 'goto'].map((t) => para(t)).join('')))
+    await link(0, 'name@example.org')
+    await link(1, 'localhost:3000')
+    await link(2, 'docs/plan.docx')
+    await link(3, '#top')
+    expect(hrefs()).toEqual(['mailto:name@example.org', 'https://localhost:3000', 'docs/plan.docx', '#top'])
+    const rels = await part('word/_rels/document.xml.rels')
+    for (const t of ['mailto:name@example.org', 'https://localhost:3000', 'docs/plan.docx']) expect(rels).toContain(`Target="${t}" TargetMode="External"`)
+    expect(rels).not.toContain('#top')
+    expect(await part('word/document.xml')).toMatch(/<w:hyperlink w:anchor="top"><w:r>.*goto<\/w:t><\/w:r><\/w:hyperlink>/)
+    const again = await editor(await client.call('save'))
+    expect(again.hrefs()).toEqual(hrefs())
+  })
+
+  test('a web link made one to a place, back again, and undone', async () => {
+    const { ed, link, part, hrefs } = await editor(await bareDocx(para('text')))
+    await link(0, 'example.org')
+    await link(0, '#top')
+    expect(await part('word/document.xml')).toMatch(/<w:hyperlink w:anchor="top">/)
+    await link(0, 'example.org/b')
+    expect(await part('word/document.xml')).not.toContain('w:anchor')
+    ed.undo()
+    expect(hrefs()).toEqual(['#top'])
+    ed.undo()
+    ed.undo()
+    expect(hrefs()).toEqual([undefined])
+    expect(await part('word/document.xml')).not.toContain('w:hyperlink')
+  })
+
+  test('a script, an absolute path and an unknown scheme are refused; nothing changes', async () => {
+    const { ed, link, hrefs } = await editor(await bareDocx(para('text')))
+    for (const url of ['javascript:alert(1)', 'javascript&colon;alert(1)', 'C:\\docs\\plan.docx', '\\\\server\\plan.docx', '//server/plan.docx', 'file:///x', 'foo:bar']) await expect(link(0, url)).rejects.toThrow(/cannot be used/)
+    expect(hrefs()).toEqual([undefined])
+    expect(ed.canUndo).toBe(false)
+  })
+
+  test('an .odt saved as itself: the file counted from inside the package, as LibreOffice writes and reads it', async () => {
+    const { client, link, part, hrefs } = await editor(await odtFile({ body: '<text:p>text</text:p><text:p>old <text:a xlink:type="simple" xlink:href="../a/old.odt">file</text:a></text:p>' }), 'case.odt')
+    expect(client.info?.ext).toBe('odt')
+    expect(hrefs()[1]).toBe('a/old.odt')
+    await link(0, 'docs/plan.docx')
+    const xml = await part('content.xml')
+    expect(xml).toContain('xlink:href="../docs/plan.docx"')
+    expect(xml).toContain('xlink:href="../a/old.odt"')
+    await link(0, '#top')
+    expect(await part('content.xml')).toContain('xlink:href="#top"')
+  })
+})
