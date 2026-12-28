@@ -58,6 +58,11 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 24: the text of a shape that grows to it carries the size it takes (`size`), and the shape gets it
+ * - 25: a table grows by an operation of its own (`sheet` op `table`), made where a cell was typed beside it; taking a
+ *   growth back gives up only what it took, and keeps a column a formula names
+ * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
+ *   dropped), so an operation made against the old reading does not fit the new one
  * - 30: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
  *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
  */

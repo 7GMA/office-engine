@@ -134,6 +134,11 @@ export class DocumentClient {
     return this.direct(method, ...args)
   }
 
+  /**
+   * Set by a collaboration session: whether what has to wait for the others can be made now, and word of it changing
+   */
+  link?: { live(): boolean; watch(fn: (live: boolean) => void): () => void }
+
   /** calls the engine directly, bypassing `interceptor` */
   direct<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
     if (this.destroyed) return Promise.reject(new Error('Document closed'))
