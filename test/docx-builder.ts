@@ -50,6 +50,15 @@ export function table(rows: string[][], opts: { widths?: number[]; header?: numb
   return `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders>${line}</w:tblBorders></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${trs.join('')}</w:tbl>`
 }
 
+/** the parts of a document with one list (w:numId 1): the inside of each <w:lvl> */
+export const listParts = (...levels: string[]): Pick<DocxParts, 'files' | 'rels' | 'types'> => ({
+  files: { 'word/numbering.xml': wordPart('numbering', `<w:abstractNum w:abstractNumId="0">${levels.map((l, i) => `<w:lvl w:ilvl="${i}"><w:start w:val="1"/>${l}</w:lvl>`).join('')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`) },
+  rels: `<Relationship Id="rIdNum" Type="${R}/numbering" Target="numbering.xml"/>`,
+  types: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+})
+/** an item of that list; `pPr`: more of its <w:pPr>, after w:numPr */
+export const item = (text: string, ilvl = 0, pPr = '') => para(text, `<w:numPr><w:ilvl w:val="${ilvl}"/><w:numId w:val="1"/></w:numPr>${pPr}`)
+
 const LETTER = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>'
 
 /** a .docx holding `body` (paragraphs and tables) */

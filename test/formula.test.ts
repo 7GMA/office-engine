@@ -696,6 +696,21 @@ describe('lookup & reference', () => {
       ['XLOOKUP(1,E1:E5,A1:A3)', E('#VALUE!')],
     ]))
 
+  test('an empty lookup value is 0 in VLOOKUP, HLOOKUP and MATCH: it finds no empty cell', () => {
+    const provider = makeProvider({ Sheet1: { A1: 'P1', B1: 10, B2: 999, A3: 'P3', B3: 30, C1: 'x', E1: 'x', C2: 1, D2: 2, E2: 3, G1: 0, G3: 0, H3: 'zero' } })
+    const value = (f: string) => evaluateFormula(f, { provider, r: 9, c: 9 })
+    // (A2, D1 and Z1 are empty)
+    expect(value('VLOOKUP(Z1,A1:B3,2,FALSE)')).toEqual(E('#N/A'))
+    expect(value('IFERROR(VLOOKUP(Z1,A1:B3,2,FALSE),0)')).toBe(0)
+    expect(value('HLOOKUP(Z1,C1:E2,2,FALSE)')).toEqual(E('#N/A'))
+    expect(value('MATCH(Z1,A1:A3,0)')).toEqual(E('#N/A'))
+    expect(value('VLOOKUP(Z1,G2:H3,2,FALSE)')).toBe('zero')
+    expect(value('MATCH(Z1,G2:G3,0)')).toBe(2)
+    // these two do look for an empty cell
+    expect(value('XLOOKUP(Z1,A1:A3,B1:B3)')).toBe(999)
+    expect(value('XMATCH(Z1,A1:A3)')).toBe(2)
+  })
+
   test('INDEX / MATCH / LOOKUP', () =>
     checks([
       ['INDEX(E1:F5,3,2)', 'five'],

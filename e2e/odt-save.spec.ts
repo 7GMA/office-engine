@@ -8,6 +8,8 @@ import { SAMPLES, useBrowser, viewer } from './harness'
 useBrowser()
 
 const ODT = 'application/vnd.oasis.opendocument.text'
+/** waits for a text on the pages */
+const shows = (v: Awaited<ReturnType<typeof viewer>>, text: string) => v.page.waitForFunction((t) => document.querySelector<HTMLElement>('.de-pages')?.innerText.includes(t), text)
 const zipOf = (bytes: Uint8Array) => ZipArchive.open(new BlobSource(new Blob([new Uint8Array(bytes)])))
 
 describe('an OpenDocument text file saved as .odt (nativeOdf)', () => {
@@ -65,9 +67,11 @@ describe('an OpenDocument text file saved as .odt (nativeOdf)', () => {
     await v.page.waitForFunction(() => document.querySelector('.de-bar .de-title')?.textContent === 'buffer.odt' && document.querySelector('.de-pages')?.textContent?.includes('Quarterly Report'))
     await join(v.page)
     await v.page.locator('.de-collab-error').waitFor()
-    expect(await v.pagesText()).toContain('Quarterly Report')
+    // (the file is opened again to join: the status says so a moment before the first page is drawn)
+    await shows(v, 'Quarterly Report')
     await join(v.page, false)
     await v.edit()
+    await shows(v, 'Quarterly Report')
     await v.selectText('Quarterly Report', 'end')
     // (typed and joined at once: the worker does not know of the edit yet)
     await v.page.evaluate(() => {
@@ -76,11 +80,12 @@ describe('an OpenDocument text file saved as .odt (nativeOdf)', () => {
     })
     await v.page.locator('.de-collab-error').waitFor()
     expect(await v.page.locator('.de-collab-status').getAttribute('title')).toContain('nativeOdf')
-    expect(await v.pagesText()).toContain('Quarterly Report!')
+    await shows(v, 'Quarterly Report!')
     const odt = await v.downloadAs('OpenDocument text')
     expect(await (await zipOf(odt.bytes)).text('content.xml')).toContain('Quarterly Report!<')
     // without the room it is edited as before
     await join(v.page, false)
+    await shows(v, 'Quarterly Report!')
     await v.selectText('Quarterly Report!', 'end')
     await v.page.keyboard.type('?')
     expect(await (await zipOf((await v.save()).bytes)).text('content.xml')).toContain('Quarterly Report!?<')

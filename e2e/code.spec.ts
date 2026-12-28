@@ -318,3 +318,170 @@ describe('indenting in the source editor (#389)', () => {
     }
   })
 })
+
+describe('a long source file (#458)', () => {
+  const N = 22_000
+  const text = Array.from({ length: N }, (_, i) => (i === 15_000 ? `w=${'1+'.repeat(400)}1` : `x=${i}+y`)).join('\n')
+  /** how much wider and higher than the textarea its text is */
+  const over = (v: Viewer) => v.page.getByTestId('de-source-input').evaluate((t) => [t.scrollWidth - t.clientWidth, t.scrollHeight - t.clientHeight])
+
+  test('the lines in view alone are colored, a key draws no more in a long file, and the textarea fits all of it', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const { page } = v
+    await openText(v, text, 'long.js')
+    const input = page.getByTestId('de-source-input')
+    await input.waitFor()
+    const colored = () => page.locator('.de-src-hl .de-tk-n').count()
+    expect(await colored()).toBeGreaterThan(20)
+    expect(await colored()).toBeLessThan(200)
+    // as wide and as high as the whole text: the widest line is far out of view
+    expect(await over(v)).toEqual([0, 0])
+    expect(await page.locator('.de-src-lines').innerText()).toContain('22,000')
+
+    // what one key changes of what is drawn
+    await input.evaluate((e: HTMLTextAreaElement) => {
+      e.focus()
+      e.setSelectionRange(0, 0)
+      const seen = ((window as unknown as { __drawn: MutationRecord[] }).__drawn = [] as MutationRecord[])
+      const mo = new MutationObserver((r) => seen.push(...r))
+      for (const s of ['.de-src-hl', '.de-src-gutter']) mo.observe(document.querySelector(s)!, { subtree: true, childList: true, characterData: true, attributes: true })
+    })
+    await page.keyboard.type('a')
+    await page.waitForFunction(() => document.querySelector('.de-src-hl')!.textContent!.startsWith('ax=0'))
+    const changed = await page.evaluate(() => (window as unknown as { __drawn: MutationRecord[] }).__drawn.length)
+    expect(changed).toBeGreaterThan(0)
+    expect(changed).toBeLessThan(20)
+
+    // the end of the text: its lines are colored and numbered, where the textarea has them
+    await page.locator('.de-src-scroll').evaluate((e) => (e.scrollTop = e.scrollHeight))
+    await page.waitForFunction((n) => [...document.querySelectorAll('.de-src-hl .de-tk-n')].some((e) => e.textContent === n), String(N - 1))
+    expect(await colored()).toBeLessThan(200)
+    expect(await over(v)).toEqual([0, 0])
+    const last = await page.evaluate(() => {
+      const spans = document.querySelectorAll('.de-src-hl .de-tk-n')
+      const range = spans[spans.length - 1].getBoundingClientRect()
+      const t = document.querySelector('[data-testid=de-source-input]')!.getBoundingClientRect()
+      // (from the bottom of the text: the last line)
+      return t.bottom - 10 - (range.top + range.bottom) / 2
+    })
+    expect(Math.abs(last - 10)).toBeLessThan(3)
+
+    // a higher window: what comes into view is colored
+    await page.locator('.de-src-scroll').evaluate((e) => (e.scrollTop = 0))
+    await page.setViewportSize({ width: 1600, height: 2400 })
+    await page.waitForFunction(() => {
+      const bottom = document.querySelector('.de-src-scroll')!.getBoundingClientRect().bottom
+      const last = [...document.querySelectorAll('.de-src-hl .de-tk-n')].at(-1)
+      return !!last && last.getBoundingClientRect().bottom > bottom
+    })
+    expect(v.errors).toEqual([])
+  })
+
+  test('a file opened while the viewer is not shown is as wide as its widest line when it is', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const { page } = v
+    await page.evaluate(() => (document.getElementById('root')!.style.display = 'none'))
+    await openText(v, [...Array(400).fill('x = 1'), `// ${'w'.repeat(600)}`, ...Array(400).fill('x = 1')].join('\n'), 'hidden.js')
+    await page.getByTestId('de-source-input').waitFor({ state: 'attached' })
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    await page.evaluate(() => (document.getElementById('root')!.style.display = ''))
+    expect(await page.locator('.de-src-scroll').evaluate((e) => e.scrollWidth)).toBeGreaterThan(4000)
+    expect(await over(v)).toEqual([0, 0])
+    await page.locator('.de-src-hl .de-tk-c, .de-src-hl .de-tk-n').first().waitFor({ state: 'attached' })
+    expect(v.errors).toEqual([])
+  })
+
+  test('the widest line sizes the text, whatever it is written in', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true }, { viewport: { width: 1200, height: 800 } })
+    const { page } = v
+    // (a canvas makes the second line narrower than the page lays it out: nothing is to be told from one)
+    const odd = `// ${'ア⸻\u0e49'.repeat(40)}`
+    await openText(v, ['x', odd, ...Array(300).fill('x'), `// ${'中'.repeat(30)}`].join('\n'), 'wide.js')
+    await page.getByTestId('de-source-input').waitFor()
+    // one more line, far from view, between what a canvas says of that line and what it is
+    const between = await page.evaluate((line) => {
+      const hl = document.querySelector<HTMLElement>('.de-src-hl')!
+      const cs = getComputedStyle(hl)
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.font = `${cs.fontSize} ${cs.fontFamily}`
+      const span = hl.appendChild(document.createElement('span'))
+      span.textContent = line
+      const laid = span.getBoundingClientRect().width
+      span.textContent = 'a'.repeat(100)
+      const each = span.getBoundingClientRect().width / 100
+      span.remove()
+      return { laid, guessed: ctx.measureText(line).width, each }
+    }, odd)
+    const decoy = 'a'.repeat(Math.round((between.laid + Math.min(between.laid, between.guessed)) / 2 / between.each))
+    await openText(v, ['x', odd, ...Array(300).fill('x'), decoy].join('\n'), 'odd.js')
+    await page.waitForFunction((t) => document.querySelector<HTMLTextAreaElement>('[data-testid=de-source-input]')?.value.endsWith(t), decoy)
+    await page.locator('.de-src-scroll').evaluate((e) => (e.scrollTop = 3000))
+    // (the odd line gone from what is colored: nothing but its own text stands for its width)
+    await page.waitForFunction(() => ![...document.querySelectorAll('.de-src-hl span')].some((e) => e.textContent!.includes('ア')))
+    expect(await over(v)).toEqual([0, 0])
+    expect(v.errors).toEqual([])
+  })
+
+  test("a host's word spacing and line height: the drawn text is laid out as the textarea's", async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const { page } = v
+    await page.addStyleTag({ content: '.de-src-gutter, .de-src-hl, .de-src-input { line-height: 28px } .de-src-hl, .de-src-input { word-spacing: 12px }' })
+    await openText(v, `${text}\n${'b '.repeat(300)}`, 'long.js')
+    await page.getByTestId('de-source-input').waitFor()
+    expect(await over(v)).toEqual([0, 0])
+    await page.locator('.de-src-scroll').evaluate((e) => (e.scrollTop = 5000 * 28))
+    await page.waitForFunction(() => [...document.querySelectorAll('.de-src-hl .de-tk-n')].some((e) => e.textContent === '5000'))
+    const off = await page.evaluate(() => {
+      const t = document.querySelector('[data-testid=de-source-input]')!.getBoundingClientRect()
+      const num = [...document.querySelectorAll('.de-src-hl .de-tk-n')].find((e) => e.textContent === '5000')!.getBoundingClientRect()
+      return (num.top + num.bottom) / 2 - (t.top + 10 + 5000.5 * 28)
+    })
+    expect(Math.abs(off)).toBeLessThan(3)
+    expect(v.errors).toEqual([])
+  })
+
+  // a minified file: what a key costs is what the line costs to lay out, and no more
+  test('a key in a very long line has it written out once, measured by nothing else, and keeps no copy of it', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const { page } = v
+    const LONG = 400_000
+    await openText(v, 'var a=1;'.repeat(LONG / 8), 'min.js')
+    const input = page.getByTestId('de-source-input')
+    await input.waitFor()
+    await input.evaluate((e: HTMLTextAreaElement) => (e.focus(), e.setSelectionRange(0, 0)))
+    const type = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        await page.keyboard.type('b')
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)))
+      }
+    }
+    await type(5)
+    await page.evaluate(() => {
+      const w = window as unknown as { __work: { written: number; measured: number; kept: number } }
+      w.__work = { written: 0, measured: 0, kept: 0 }
+      // (a text of the line's length filed in a map stays in memory when the next key has made another)
+      const set = Map.prototype.set
+      Map.prototype.set = function (k, x) {
+        if (typeof k === 'string' && k.length > 100_000) w.__work.kept += k.length
+        return set.call(this, k, x)
+      }
+      new MutationObserver((list) => {
+        for (const m of list)
+          if (m.type === 'characterData') w.__work.written += m.target.textContent!.length
+          else for (const n of m.addedNodes) w.__work.written += n.textContent!.length
+      }).observe(document.querySelector('.de-src-hl')!, { subtree: true, childList: true, characterData: true })
+      const measure = CanvasRenderingContext2D.prototype.measureText
+      CanvasRenderingContext2D.prototype.measureText = function (s: string) {
+        w.__work.measured += s.length
+        return measure.call(this, s)
+      }
+    })
+    await type(20)
+    const work = await page.evaluate(() => (window as unknown as { __work: { written: number; measured: number; kept: number } }).__work)
+    // characters handled for each one of the line: once, where it is drawn
+    expect(work.written / (20 * LONG)).toBeLessThan(1.1)
+    expect(work.measured).toBeLessThan(LONG)
+    expect(work.kept).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+})

@@ -12,6 +12,8 @@ export interface Level {
   rs: RunStyle
   isLgl: boolean
   suff: string
+  /** the number ends at, or is centred on, the number position (w:lvlJc); none: it starts there */
+  jc?: 'right' | 'center'
   restart?: number
   /** the paragraph style whose paragraphs are items of this level (the numbered headings) */
   style?: string
@@ -29,6 +31,8 @@ const BULLETS: Record<string, string> = dict({
   '\uF06E': '■', '\uF071': '□', '\uF072': '❑', '\uF075': '◆', '\uF0E8': '➔', '\uF0F0': '⇨', '\uF0AE': '→',
   '\uF02D': '–', '\u00B7': '•', '\uF0BE': '—', '\uF06F': '○', '\uF09F': '•', '\uF0FE': '☑', o: '◦',
 })
+
+const JC: Record<string, 'right' | 'center'> = dict({ right: 'right', end: 'right', center: 'center' })
 
 // a start value comes straight from the file (up to 2^31): past these the marker is plain decimal, as markers beyond
 // what the format can sensibly spell would be megabytes of text
@@ -228,6 +232,7 @@ export class Numbering {
           rs: readRPr(kid(l, 'rPr'), theme),
           isLgl: !!onOff(kid(l, 'isLgl')),
           suff: kid(l, 'suff')?.a.val ?? 'tab',
+          jc: JC[kid(l, 'lvlJc')?.a.val ?? ''],
           restart: num(kid(l, 'lvlRestart')?.a.val),
           style: kid(l, 'pStyle')?.a.val,
         }

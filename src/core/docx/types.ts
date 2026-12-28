@@ -318,6 +318,8 @@ export interface ListMarker {
   s: RunStyle
   /** marker followed by tab (default) */
   tab: boolean
+  /** it ends at, or is centred on, the place it otherwise starts at (w:lvlJc) */
+  jc?: 'right' | 'center'
   /** the number the marker is of, and its format (w:numFmt): what a download tells a list's numbering by */
   num?: { n: number; fmt: string }
 }
