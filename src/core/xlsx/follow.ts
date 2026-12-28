@@ -164,6 +164,21 @@ export interface Rewrite {
   source(sheet: string, ref: string): { sheet: string; ref: string }
 }
 
+/** the cells a link is split into, at most: as many links as Excel keeps on a sheet */
+export const MAX_SPLIT = 65_530
+
+/**
+ * The cells of `g`, each as a range of its own, row by row; undefined when they are over `MAX_SPLIT`. A link over
+ * several cells that an edit reaches is split into all of them, not into the rectangles left around what was reached:
+ * those would depend on the order of two edits that two copies of a room apply in either order.
+ */
+export function cellsOf(g: Range): Range[] | undefined {
+  if ((g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1) > MAX_SPLIT) return undefined
+  const out: Range[] = []
+  for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) out.push({ r0: r, c0: c, r1: r, c1: c })
+  return out
+}
+
 const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 const meets = (a: Range, b: Range) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0
@@ -319,12 +334,14 @@ export function rewriteFor(t: Transform): Rewrite {
           return { ...as(sheet, after.map(areaText).join(' '), formula), first: after[0] }
         }
         const out: Piece[] = []
-        if (left.length) {
-          const cells = kind === 'rule' ? topFirst(left, safe ? origin : undefined) : left
+        // (a link is on one range, never on a list of them: an element for each, of its cells: see `cellsOf`)
+        const each = (cells: Range[]) => (kind === 'link' ? cells.flatMap((g) => cellsOf(g) ?? [g]).map((g) => [g]) : cells.length ? [cells] : [])
+        for (const part of each(left)) {
+          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
           out.push(piece(cells, home, cells))
         }
-        if (taken.length) {
-          const cells = kind === 'rule' ? topFirst(taken, safe ? origin : undefined) : taken
+        for (const part of each(taken)) {
+          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
           out.push({ ...piece(cells, m.to, cells.map(carried)), ...(left.length ? { renew: (id: string) => renewed(id, seed) } : {}) })
         }
         // (the pieces merged into one element are written for the first cell of the first of them)
@@ -346,14 +363,20 @@ export function rewriteFor(t: Transform): Rewrite {
       const { sheet, range, to } = t
       same.place = (areas, home, kind) => {
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
-        // (what is on one row of the sorted cells goes with that row; over several rows, or beside them, it stays)
-        const next = list?.map((g) => {
-          if (g.r0 !== g.r1 || g.r0 < range.r0 || g.r0 > range.r1 || g.c0 < range.c0 || g.c1 > range.c1) return g
-          const r = range.r0 + to[g.r0 - range.r0]
-          return { ...g, r0: r, r1: r }
+        const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
+        // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,
+        // one of which moves, is split into its cells: see `cellsOf`)
+        let moved = false
+        const next = list?.flatMap((g) => {
+          const sorted = g.c0 <= range.c1 && g.c1 >= range.c0
+          let any = false
+          for (let r = Math.max(g.r0, range.r0); sorted && !any && r <= Math.min(g.r1, range.r1); r++) any = moves(r)
+          const cells = any ? cellsOf(g) : undefined
+          if (!cells) return [g]
+          moved = true
+          return cells.map((x) => (x.c0 >= range.c0 && x.c0 <= range.c1 && moves(x.r0) ? { ...x, r0: range.r0 + to[x.r0 - range.r0], r1: range.r0 + to[x.r0 - range.r0] } : x))
         })
-        const moved = next?.some((g, i) => g !== list![i])
-        return [as(home, moved ? next!.map(areaText).join(' ') : areas, (f) => f)]
+        return moved ? next!.map((g) => as(home, areaText(g), (f) => f)) : [as(home, areas, (f) => f)]
       }
       return same
     }
@@ -454,7 +477,9 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
         const node = worked(p.formula)
         if (node) made.push({ sheet: p.sheet, node, areas: p.areas, first: p.first, renew: p.renew })
       }
-      for (const x of made) {
+      for (const [k, x] of made.entries()) {
+        // (an id of a link split is one element's)
+        if (k && name === 'hyperlink') x.node.a = x.node.a.replace(/\sxr:uid\s*=\s*("[^"]*"|'[^']*')/, '')
         // (two elements of one rule now: they must not be known by one name)
         if (x.renew && made.length > 1) rename(x.node, x.renew)
         if (x.areas !== areas) {

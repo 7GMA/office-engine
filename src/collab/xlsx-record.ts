@@ -133,11 +133,12 @@ const spec = (s: unknown) => obj(s) && str(s.xf) && [s.font, s.fill, s.border, s
  */
 export function readableRecord(x: unknown): x is XRec {
   if (!obj(x) || !str(x.sheet) || !range(x.range) || !obj(x.styles) || !list(Object.values(x.styles), spec)) return false
-  const cell = (c: unknown) => obj(c) && cellKey(c.key) && entry(c.prev) && entry(c.next) && opt(c.prevF, str) && opt(c.nextF, str) && opt(c.prevA, range) && opt(c.nextA, range)
+  const cell = (c: unknown) => obj(c) && cellKey(c.key) && entry(c.prev) && entry(c.next) && opt(c.prevF, str) && opt(c.nextF, str) && opt(c.prevA, range) && opt(c.nextA, range) && opt(c.x, obj)
   const rename = (r: unknown) => obj(r) && str(r.table) && str(r.from) && str(r.to) && str(r.sheet) && range(r.area)
   const spans = (l: unknown, max: number) => list(l, (e) => Array.isArray(e) && int(e[0], max) && int(e[1], max) && e[0] <= e[1])
   return (
     list(x.cells, cell) &&
+    opt(x.links, (l) => list(l, (v) => obj(v) && cellKey(v.key))) &&
     opt(x.lay, layout) &&
     opt(x.rules, (l) => list(l, (v) => obj(v) && str(v.sheet) && opt(v.range, range) && list(v.before, rule) && list(v.after, rule))) &&
     opt(x.parts, Array.isArray) &&
@@ -202,7 +203,7 @@ export function followRecord(x: XRec, c: SheetChange): XRec | null {
 }
 
 /** whether anything of a record is there to be taken back */
-const left = (x: XRec) => !!(x.cells.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm || x.grown)
+const left = (x: XRec) => !!(x.cells.length || x.links?.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm || x.grown)
 
 /** `followRecord`, whether or not anything is left */
 function step(x: XRec, c: SheetChange): XRec | null {
@@ -243,6 +244,13 @@ function step(x: XRec, c: SheetChange): XRec | null {
   }
   if (cut) return null
   out.cells = cells
+  // (the links of cells go where the cells go)
+  if (x.links && here) {
+    out.links = x.links.flatMap((l) => {
+      const key = movedKey(l.key, here)
+      return key === null ? [] : [{ ...l, key }]
+    })
+  }
   if (here) {
     // (gone with the rows / columns: a place where they were, which only says where to look)
     const a = here.axis === 'row' ? 'r' : 'c'
@@ -441,6 +449,7 @@ export function followAll(x: XRec, changes: readonly SheetChange[]): XRec | null
   const rows = x.lay?.rows
   let rest: XRec = { ...x, cells: [] }
   if (x.others) rest.others = []
+  delete rest.links
   if (x.sort) rest.sort = { order: x.sort.order, before: [], after: [] }
   delete rest.restyle
   if (rows) {
@@ -523,6 +532,13 @@ export function followAll(x: XRec, changes: readonly SheetChange[]): XRec | null
       ...areas,
     }
   })
+  if (x.links) {
+    const to = mover(x.links.map((l) => l.key), here, x.sheet)
+    out.links = x.links.flatMap((l) => {
+      const key = to(l.key)
+      return key === null ? [] : [{ ...l, key }]
+    })
+  }
   if (x.others) out.others = others.map((o) => ({ ...o, prev: now[o.prev], next: now[o.next] }))
   if (out.sort && sort) out.sort = { order: out.sort.order, before: sort.before.map(([k, i]) => [k, now[i]]), after: sort.after.map(([k, i]) => [k, now[i]]) }
   // ---- formats of cells and rows, which there may be as many of as cells
@@ -563,7 +579,7 @@ export function lives(x: XRec, changes: readonly SheetChange[]): boolean | undef
   if (x.parts?.length || x.tails?.length || changes.some((c) => c.kind === 'drop' && c.path === x.sheet)) return false
   if (x.sort || x.cells.some((c) => c.prevA || c.nextA)) return undefined
   const first = x.restyle?.keys[0]
-  for (const key of [x.cells[0]?.key, x.cells.at(-1)?.key, first]) {
+  for (const key of [x.cells[0]?.key, x.cells.at(-1)?.key, x.links?.[0]?.key, first]) {
     if (key === undefined) continue
     let at: number | null = key
     for (const c of changes) if (at !== null && c.kind === 'shift' && c.path === x.sheet) at = movedKey(at, c)
