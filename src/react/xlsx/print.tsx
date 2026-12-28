@@ -104,7 +104,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (covered.has(key(r, c))) return
       const cell = cells.get(c)
       const m = anchors.get(key(r, c))
-      const [, value = '', si = 0, kind = 0, format] = cell ?? []
+      const [, value = '', si = 0, kind = 0, format, , , filled] = cell ?? []
       const look = lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
@@ -113,6 +113,18 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const text = look?.hide ? '' : kind === 1 && raw ? fitNumber(raw, w - 6 - taken, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
+      // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
+      // between: as often as there is room for, once the page is laid out (`fitText`)
+      const fill = look?.text === undefined ? filled : look.fill
+      let content: ReactNode = text
+      if (fill && !look?.hide && text === raw && (text || fill[1].trim()))
+        content = (
+          <span className="de-spread">
+            <span>{text.slice(0, fill[0])}</span>
+            <span className="de-spread-gap">{fill[1].trim()}</span>
+            <span>{text.slice(fill[0])}</span>
+          </span>
+        )
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
@@ -137,7 +149,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
           {decor}
-          {decor && text ? <span style={{ position: 'relative' }}>{text}</span> : text}
+          {decor && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
         </td>,
       )
     })

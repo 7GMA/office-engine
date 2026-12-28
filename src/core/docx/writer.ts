@@ -17,7 +17,7 @@ import type { Theme } from '../theme'
 import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
-import { fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
+import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun } from './parser'
 import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
 import type {
@@ -2694,14 +2694,14 @@ interface SourceCell {
 }
 
 /** the cells of the rows of a table of the file */
-function sourceCells(rows: RNode[], W: string): Map<RNode, SourceCell> {
+function sourceCells(rows: RNode[], W: string, nCols: number): Map<RNode, SourceCell> {
   const out = new Map<RNode, SourceCell>()
   /** the cells that may go on in the row, by the column they start at */
   let open = new Map<number, RNode>()
   rows.forEach((tr, row) => {
     const next = new Map<number, RNode>()
     const before = kidOf(kidOf(tr, 'trPr'), 'gridBefore')
-    let g = before ? Math.max(0, count(getAttr(before, W + 'val', true))) : 0
+    let g = before ? columnsBefore(getAttr(before, W + 'val', true), nCols) : 0
     for (const tc of rawCells(tr)) {
       const tcPr = kidOf(tc, 'tcPr')
       const gs = kidOf(tcPr, 'gridSpan')
@@ -2807,7 +2807,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   }
   const idsIn = (n: RNode | undefined) => (n ? collectParasRaw([n]).flatMap((x) => pidAt.get(x.node) ?? []) : [])
   const cellsOf = rows.map(rawCells)
-  const source = sourceCells(rows, W)
+  const source = sourceCells(rows, W, kidsOf(kidOf(orig, 'tblGrid'), 'gridCol').length)
   /** the rows of the file that the table still has */
   const stay = new Set(spec.rows.flatMap((r) => (!r.made && r.src !== undefined && rows[r.src] ? [rows[r.src]] : [])))
   const firstTcPr = kidOf(cellsOf[0]?.[0], 'tcPr')
@@ -3025,6 +3025,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     return out
   }
 
+  /** the properties of each row as the file has them: a new row's are copied from there, the row itself may be written before it, changed */
+  const rowPrs = rows.map((tr) => kidsOf(tr).filter((c) => local(c.q) === 'trPr' || local(c.q) === 'tblPrEx').map(clone))
   /** the rows of the file that are written as themselves */
   const usedRows = new Set<RNode>()
   const trs: Unit[] = []
@@ -3039,8 +3041,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       tr = kept
     } else if (like) {
       // a new row: the properties of the one it was made beside, none of its ids, marks or changes
-      const prs = kidsOf(like).filter((c) => local(c.q) === 'trPr' || local(c.q) === 'tblPrEx')
-      tr = reopened({ ...like, c: prs.map((p) => unchanged(clone(p), ROW_CHANGES)), self: false }, W + 'tr', W, scopeOf(doc, like), inTable)
+      tr = reopened({ ...like, c: rowPrs[row.src!].map((p) => unchanged(clone(p), ROW_CHANGES)), self: false }, W + 'tr', W, scopeOf(doc, like), inTable)
       tr.a = tr.a.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
     } else tr = { q: W + 'tr', a: '', c: [], self: false }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
@@ -3050,8 +3051,25 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
     // the columns the row of the file leaves out before its first cell, unless a cell was merged down into them since
     const before = kidOf(trPr, 'gridBefore')
-    let g = before ? Math.max(0, count(getAttr(before, val, true))) : 0
-    if (trPr && [...cont.keys()].some((at) => at < g)) {
+    let g = before ? columnsBefore(getAttr(before, val, true), oldCols.length) : 0
+    // (a damaged value goes: with another grid it might be one that counts)
+    if (before && !g && count(getAttr(before, val, true))) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
+    const was = widthOf(oldCols, 0, g)
+    if (before && g && row.before !== undefined && row.before !== g) {
+      // (columns put in or taken out among them)
+      g = Math.max(0, count(row.before))
+      setAttr(before, W + 'val', String(g))
+      if (!g) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
+    }
+    // (their width follows the grid's columns, as a cell's does)
+    const wide = g ? kidOf(trPr, 'wBefore') : undefined
+    if (wide && widthOf(cols, 0, g) !== was) {
+      setAttr(wide, W + 'w', String(widthOf(cols, 0, g)))
+      setAttr(wide, W + 'type', 'dxa')
+    }
+    const left = g
+    const intoLeft = [...cont].find(([at]) => at < g)?.[1]
+    if (trPr && intoLeft) {
       removeKids(trPr, (l) => l === 'gridBefore' || l === 'wBefore')
       g = 0
     }
@@ -3088,6 +3106,13 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (c && ri < c.end) {
         filler(c, g, c.span, 'continue')
         g += c.span
+        continue
+      }
+      if (intoLeft && !k && g < left) {
+        // (the merged cell covers some of the columns left out: the others are an empty cell like it)
+        const to = Math.min(left, ...[...cont.keys()].filter((at) => at > g))
+        filler(intoLeft, g, to - g)
+        g = to
         continue
       }
       const cell = row.cells[k++]

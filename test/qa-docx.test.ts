@@ -12,6 +12,11 @@ import { deleteRange, type RRun } from '../src/react/edit/rich'
 import type { Inline, Table, TrackMark } from '../src/core/docx/types'
 import { deleteRow, gridOf, mergeCells, newTable } from '../src/react/docx/tables'
 
+/** for a table where no cell has to be made */
+const noPara = () => {
+  throw new Error('a cell was made')
+}
+
 const WNS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
 const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 
@@ -374,7 +379,7 @@ describe('P3-037 deleting the row a vertical merge starts in', () => {
   test('the next row takes the merge over', () => {
     const t = mergeCells(grid3(), { r0: 0, g0: 1, r1: 2, g1: 1 })!
     expect(t.rows.map((r) => r.cells.length)).toEqual([3, 2, 2])
-    const d = deleteRow(t, 0)!
+    const d = deleteRow(t, 0, noPara)!
     expect(d.rows.map((r) => r.cells.length)).toEqual([3, 2])
     const g = gridOf(d)
     expect(g.nCols).toBe(3)
@@ -384,10 +389,10 @@ describe('P3-037 deleting the row a vertical merge starts in', () => {
     expect(d.rows[0].cells.map((c) => cellText(c).split('|')[0])).toEqual(['1,0', '0,1', '1,2'])
   })
   test('one row of the merge left: a plain cell; deleting a later row of the merge still shrinks it', () => {
-    const d = deleteRow(mergeCells(grid3(), { r0: 0, g0: 1, r1: 1, g1: 1 })!, 0)!
+    const d = deleteRow(mergeCells(grid3(), { r0: 0, g0: 1, r1: 1, g1: 1 })!, 0, noPara)!
     expect(gridOf(d).at(0, 1)!.cell.rowSpan).toBe(1)
     expect(d.rows.map((r) => r.cells.length)).toEqual([3, 3])
-    expect(gridOf(deleteRow(mergeCells(grid3(), { r0: 0, g0: 1, r1: 2, g1: 1 })!, 2)!).at(0, 1)!.cell.rowSpan).toBe(2)
+    expect(gridOf(deleteRow(mergeCells(grid3(), { r0: 0, g0: 1, r1: 2, g1: 1 })!, 2, noPara)!).at(0, 1)!.cell.rowSpan).toBe(2)
   })
   test('written and read back, the table has no hole', async () => {
     const rows = 3
@@ -397,7 +402,7 @@ describe('P3-037 deleting the row a vertical merge starts in', () => {
     const { engine, blocks } = await openDocx(await mkDocx(tbl))
     const t = blocks.find((b): b is Table => b.t === 'tbl')!
     expect(t.rows.length).toBe(rows)
-    const d = { ...deleteRow(t, 0)!, tid: 9_200_001 }
+    const d = { ...deleteRow(t, 0, noPara)!, tid: 9_200_001 }
     const { tableSpec } = await import('../src/core/docx/spec')
     await engine.call('docx.table', [{ tid: d.tid, item: d.item, spec: tableSpec(d) }])
     const re = await openDocx((await engine.call('save', [])) as Blob)

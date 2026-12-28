@@ -53,7 +53,11 @@ export const BUILTIN_FORMATS: Record<number, string> = {
 /** a literal of spaces only: a fraction may have them around its `/` */
 const isSpace = (t: Tok | undefined) => t?.k === 'lit' && !t.v.trim()
 
-type Tok =
+/**
+ * `fill`: a `*` and a character stood before the token: repeated, it fills the width the cell has left. No token of its
+ * own: what looks at the tokens beside it (a comma that scales, the `/` of a fraction) reads the number as without it.
+ */
+type Tok = { fill?: string } & (
   | { k: 'lit'; v: string }
   | { k: 'digit'; v: '0' | '#' | '?' }
   | { k: 'dot' }
@@ -66,6 +70,13 @@ type Tok =
   /** the word `General` inside a longer section: the number in the General format, at that place */
   | { k: 'general' }
   | { k: 'elapsed'; v: 'h' | 'm' | 's'; n: number }
+)
+
+/** before the character of a `fill`, in the text while it is put together (no character of a file: XML does not allow it) */
+const FILL = '\uffff'
+/** the fill before `t`, as it stands in the text */
+const mark = (t: Tok) => (t.fill === undefined ? '' : FILL + t.fill)
+const withoutFills = (text: string) => text.replace(/\uffff./gsu, '')
 
 interface Section {
   toks: Tok[]
@@ -169,9 +180,16 @@ function parseSection(src: string): Section {
   let lcid: number | undefined
   let isDate = false
   let i = 0
+  /** a fill read, and the place of the token it stands before (of several, the first counts) */
+  let fill: { v: string; at: number } | undefined
+  const filled = () => {
+    if (!fill || toks.length <= fill.at) return
+    toks[fill.at].fill = fill.v
+    fill = undefined
+  }
   const lit = (v: string) => {
     const last = toks[toks.length - 1]
-    if (last?.k === 'lit') last.v += v
+    if (last?.k === 'lit' && !fill) last.v += v
     else toks.push({ k: 'lit', v })
   }
   const lower = src.toLowerCase()
@@ -179,6 +197,7 @@ function parseSection(src: string): Section {
   /** Japanese codes taken for date fields, with what each stands for in a section that turns out to hold a number */
   const japaneseAt: { at: number; v: string }[] = []
   while (i < src.length) {
+    filled()
     const c = src[i]
     const lc = lower[i]
     if (c === '"') {
@@ -192,7 +211,11 @@ function parseSection(src: string): Section {
       lit(' ')
       i += 2
     } else if (c === '*') {
-      i += 2
+      // (a `*` with nothing after it fills nothing)
+      const ch = src.codePointAt(i + 1)
+      const v = ch === undefined ? '' : String.fromCodePoint(ch)
+      if (v) fill ??= { v, at: toks.length }
+      i += 1 + v.length
     } else if (c === '[') {
       const e = src.indexOf(']', i)
       const body = src.slice(i + 1, e < 0 ? undefined : e)
@@ -278,6 +301,9 @@ function parseSection(src: string): Section {
       i++
     }
   }
+  // (at the end: before nothing)
+  if (fill && toks.length <= fill.at) toks.push({ k: 'lit', v: '' })
+  filled()
   // a `/` makes a fraction only between a numerator and a denominator; elsewhere (`0 / month`) it is a character
   toks.forEach((t, at) => {
     if (t.k !== 'slash') return
@@ -286,10 +312,10 @@ function parseSection(src: string): Section {
     let b = at + 1
     while (isSpace(toks[b])) b++
     const den = toks[b]
-    if (toks[a]?.k !== 'digit' || !(den?.k === 'digit' || (den?.k === 'lit' && /^\s*[1-9]/.test(den.v)))) toks[at] = { k: 'lit', v: '/' }
+    if (toks[a]?.k !== 'digit' || !(den?.k === 'digit' || (den?.k === 'lit' && /^\s*[1-9]/.test(den.v)))) toks[at] = { k: 'lit', v: '/', fill: t.fill }
   })
   const hasDigits = toks.some((t) => t.k === 'digit')
-  if (hasDigits) for (const j of japaneseAt) toks[j.at] = { k: 'lit', v: j.v }
+  if (hasDigits) for (const j of japaneseAt) toks[j.at] = { k: 'lit', v: j.v, fill: toks[j.at].fill }
   else if (japaneseAt.length) isDate = true
   return { toks, color, isDate, cond, lcid, hasDigits }
 }
@@ -448,6 +474,7 @@ function formatNumber(v: number, sec: Section): string {
     const body = grouping ? group(intPart) : intPart
     for (let i = 0; i < intEnd; i++) {
       const t = toks[i]
+      out += mark(t)
       if (t.k === 'digit') {
         if (!placed) {
           out += body
@@ -475,20 +502,23 @@ function formatNumber(v: number, sec: Section): string {
         }
       } else if (t.k === 'lit') res = t.v + res
       else if (t.k === 'pct') res = '%' + res
+      res = mark(t) + res
     }
     out = res
   }
   if (dotIdx >= 0) {
+    out += mark(toks[dotIdx])
     out += decPart.length || decToks.some((t) => (t as { v: string }).v === '0') ? '.' + decPart : decCount ? '.' : ''
   }
   const tailStart = expIdx >= 0 ? expIdx : dotIdx >= 0 ? dotIdx + 1 : intEnd
   for (let i = tailStart; i < toks.length; i++) {
     const t = toks[i]
+    out += mark(t)
     if (t.k === 'exp') {
       const expDigits = toks.slice(i + 1).filter((x) => x.k === 'digit').length || 1
       out += 'E' + (exp < 0 ? '-' : t.sign ? '+' : '') + String(Math.abs(exp)).padStart(expDigits, '0')
       // skip exponent digit tokens
-      while (i + 1 < toks.length && toks[i + 1].k === 'digit') i++
+      while (i + 1 < toks.length && toks[i + 1].k === 'digit') out += mark(toks[++i])
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
   }
@@ -548,10 +578,12 @@ function formatFraction(val: number, sec: Section): string {
     let digits = m[2]
     fixedRest = first.v.slice(m[0].length)
     denTaken = 1
-    // a 0 after it is a placeholder token of the number (?/10)
-    while (!fixedRest && after[denTaken]?.k === 'digit' && (after[denTaken] as Place).v === '0') {
-      digits += '0'
-      denTaken++
+    // a 0 after it is a placeholder token of the number (?/10); a fill may stand between two digits
+    for (let t = after[denTaken]; !fixedRest && t; t = after[++denTaken]) {
+      const more = t.k === 'digit' && t.v === '0' ? '0' : t.k === 'lit' && t.fill ? /^\d*/.exec(t.v)![0] : ''
+      if (!more) break
+      digits += more
+      if (t.k === 'lit') fixedRest = t.v.slice(more.length)
     }
     fixedDen = Number(digits)
   } else {
@@ -584,14 +616,16 @@ function formatFraction(val: number, sec: Section): string {
   let out = ''
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i]
+    out += mark(t)
     if (i < ns && t.k === 'digit') {
       if (i === toks.findIndex(isDigit)) out += wholeText
     } else if (i === ns && ns < ne) {
       out += blank ? ' '.repeat(numText.length) : numText
-      i = ne - 1
+      while (i < ne - 1) out += mark(toks[++i])
     } else if (i === slash) {
       out += blank ? ' ' : '/'
-      for (const x of toks.slice(slash + 1, ds)) if (x.k === 'lit') out += x.v
+      for (const x of toks.slice(slash + 1, ds)) if (x.k === 'lit') out += mark(x) + x.v
+      for (const x of after.slice(0, denTaken)) out += mark(x)
       out += lead + (blank ? ' '.repeat(fixedDen ? String(fixedDen).length : denText.length) : denText)
       i = ds + denTaken - 1
       if (fixedRest) out += fixedRest
@@ -665,6 +699,7 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
     return false
   }
   toks.forEach((t, idx) => {
+    out += mark(t)
     if (t.k === 'lit') return (out += t.v)
     if (t.k === 'general') return (out += formatGeneral(v))
     if (t.k === 'elapsed') {
@@ -736,9 +771,14 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
   return out
 }
 
+/** [index in the text, character]: what stands before the index is at the left edge of the cell, what follows at the right */
+export type Fill = [number, string]
+
 export interface Formatted {
   text: string
   color?: string
+  /** where in `text` the format fills the width of the cell (`*`), and with which character */
+  fill?: Fill
   /** a date outside the serials Excel has (TEXT() gives #VALUE!; a cell shows ########) */
   invalid?: boolean
 }
@@ -748,6 +788,15 @@ export interface Formatted {
  * on what shows as zero (-0.004 as 0.00), and tells a date out of range.
  */
 export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false): Formatted {
+  const f = formatted(v, fmt, date1904, forText)
+  const at = f.text.indexOf(FILL)
+  if (at < 0) return f
+  // (Excel fills at the first one of a section)
+  return { ...f, text: withoutFills(f.text), fill: [at, String.fromCodePoint(f.text.codePointAt(at + 1)!)] }
+}
+
+/** `formatValue`, the fills still in the text */
+function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean): Formatted {
   if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: formatGeneral(v) }
   const secs = compile(fmt)
   let sec = secs[0]
@@ -778,17 +827,17 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
     return { text: formatDate(v, sec, date1904), color: sec.color }
   }
   const neg = val < 0
-  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(text)) ? '-' + text : text, color: sec.color })
+  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
     const n = formatGeneral(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
-    return signed(sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
+    return signed(sec.toks.map((t) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {
     // pure literal / text section ("-" for zero etc.)
     // (a section of nothing but `@`s shows a number once: `@@`)
-    const once = sec.toks.every((t) => t.k === 'text')
-    const lit = sec.toks.map((t, i) => (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? formatGeneral(val) : '')).join('')
+    const once = sec.toks.every((t) => t.k === 'text' || (t.k === 'lit' && !t.v))
+    const lit = sec.toks.map((t, i) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? formatGeneral(val) : '')).join('')
     if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: formatGeneral(v), color: sec.color }
   }
