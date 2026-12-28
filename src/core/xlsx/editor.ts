@@ -3109,7 +3109,7 @@ export class XlsxEditor {
     const fails = new Uint8Array(pass.length)
     for (const { c, test } of kept) {
       if (!test) continue
-      const lets = criterionTest(test)
+      const lets = criterionTest(test, this.wb.date1904)
       const { text, num } = await this.wb.shownCol(d, c, f.r0 + 1, f.r1)
       for (let i = 0; i < fails.length; i++) if (!fails[i] && !lets(text[i], num[i])) fails[i] = 1
     }

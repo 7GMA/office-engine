@@ -44,8 +44,8 @@ export function limits(name: string, a: Attrs): Criterion | undefined {
   return val === undefined || max === undefined ? undefined : { min: val, max: max - 1e-9 }
 }
 
-/** a test of one cell by what it shows and the number behind it (NaN: it is none) */
-export function criterionTest(c: Criterion): (text: string, num: number) => boolean {
+/** a test of one cell by what it shows and the number behind it (NaN: it is none); `date1904`: the workbook's date system */
+export function criterionTest(c: Criterion, date1904: boolean): (text: string, num: number) => boolean {
   if ('custom' in c) {
     const tests = c.custom.map(({ op, val }) => customTest(op, val))
     return (text, num) => (c.and ? tests.every((t) => t(text, num)) : tests.some((t) => t(text, num)))
@@ -59,12 +59,12 @@ export function criterionTest(c: Criterion): (text: string, num: number) => bool
       if (!(num >= 0)) return false
       // (a time that rounds to midnight is the next day's)
       const sec = serialSeconds(num)
-      const { y, m, d } = serialToYmd(sec === 0 ? Math.round(num) : num)
+      const { y, m, d } = serialToYmd(sec === 0 ? Math.round(num) : num, date1904)
       const parts = [y, m, d, Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
       return lengths.some((n) => keys.has(parts.slice(0, n).join()))
     }
   }
-  if ('months' in c) return (_, num) => num >= 0 && c.months.includes(serialToYmd(num).m)
+  if ('months' in c) return (_, num) => num >= 0 && c.months.includes(serialToYmd(num, date1904).m)
   const { min = -Infinity, max = Infinity, open } = c
   return (_, num) => (open ? num > min && num < max : num >= min && num <= max)
 }

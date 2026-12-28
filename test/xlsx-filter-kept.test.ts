@@ -14,10 +14,10 @@ import { book, openBook, rows, type Opened } from './xlsx-builder'
 type Cells = Parameters<typeof rows>[0]
 const LIST: Cells = [['Qty', 'City', null, { f: 'SUBTOTAL(9,A2:A6)', v: 90 }], [5, 'Rome'], [20, 'Rome'], [7, 'Oslo'], [30, 'Oslo'], [40, 'Rome']]
 /** the list with `criterion` on its first column, `more` on the others; `hidden`: the rows (from 1) the file hides */
-const open = async (criterion: string, hidden: number[], cells = LIST, more = '', ref = 'A1:B6') => {
+const open = async (criterion: string, hidden: number[], cells = LIST, more = '', ref = 'A1:B6', pr?: string) => {
   let xml = rows(cells)
   for (const r of hidden) xml = xml.replace(`<row r="${r}">`, `<row r="${r}" hidden="1">`)
-  return openBook(await book({ sheets: [{ name: 'S', rows: xml, tail: `<autoFilter ref="${ref}"><filterColumn colId="0">${criterion}</filterColumn>${more}</autoFilter>` }] }))
+  return openBook(await book({ pr, sheets: [{ name: 'S', rows: xml, tail: `<autoFilter ref="${ref}"><filterColumn colId="0">${criterion}</filterColumn>${more}</autoFilter>` }] }))
 }
 const op = (o: Opened, x: unknown) => o.engine.call('xlsx.sheetOp', [0, x]) as Promise<any>
 const hidden = (res: any) => (res.layout.rowSizes as [number, number][]).filter(([, px]) => px === 0).map(([r]) => r + 1).sort((a, b) => a - b)
@@ -90,8 +90,40 @@ test('dates by month and a top 10', async () => {
   expect(await cities(o, null)).toEqual([2, 4])
 })
 
+describe('a workbook with the 1904 date system (review of #926)', () => {
+  const ROME = '<filterColumn colId="1"><filters><filter val="Rome"/></filters></filterColumn>'
+  // 1 Jan, 1, 20 and 28 Feb, 2 Mar 2026 as the 1904 system counts them, saved with Rome as well
+  const days = [46023, 46054, 46073, 46081, 46083].map((n) => n - 1462)
+  const cells: Cells = [['Day', 'City'], ...days.map((n, i) => [n, i === 2 || i === 4 ? 'Oslo' : 'Rome'])]
+  const saved = async (criterion: string, hidden = [2, 4, 6]) => open(criterion, hidden, cells, ROME, 'A1:B6', 'date1904="1"')
+  test('dates of a month, of a day, every February, the first quarter: the rows they let through come back', async () => {
+    const group = (a: string) => `<filters><dateGroupItem ${a}/></filters>`
+    expect(await cities(await saved(group('year="2026" month="2" dateTimeGrouping="month"')), null)).toEqual([2, 6])
+    expect(await cities(await saved(group('year="2026" month="2" day="20" dateTimeGrouping="day"')), null)).toEqual([2, 6])
+    expect(await cities(await saved('<dynamicFilter type="M2"/>'), null)).toEqual([2, 6])
+    expect(await cities(await saved('<dynamicFilter type="Q1"/>', [4, 6]), null)).toEqual([])
+    const file = await (await (await saved(group('year="2026" month="2" dateTimeGrouping="month"'))).save()).text('xl/workbook.xml')
+    expect(file).toContain('date1904="1"')
+  })
+})
+
+test('values chosen on the column of the criterion, undone: its rows are known as before (review of #926)', async () => {
+  const o = await open('<colorFilter dxfId="0"/>', [2, 4])
+  for (const v of [['Oslo'], null, ['Rome']]) await cities(o, v)
+  // (row 4 is hidden before as after: only what hides it changes)
+  await cities(o, ['5', '20', '40'], 0)
+  await o.engine.call('xlsx.undo', [])
+  expect(await cities(o, null)).toEqual([2, 4])
+  // and that taken back and made again: the same rows
+  await o.engine.call('xlsx.undo', [])
+  await o.engine.call('xlsx.redo', [])
+  expect(await cities(o, ['Oslo'])).toEqual([2, 3, 4, 6])
+  // the values stand in for it: its rows are back
+  expect(await cities(o, ['5', '20', '7', '30', '40'], 0)).toEqual([2, 3, 6])
+})
+
 describe('what a criterion asks', () => {
-  const custom = (op: string, val: string) => criterionTest({ custom: [{ op, val }], and: false })
+  const custom = (op: string, val: string) => criterionTest({ custom: [{ op, val }], and: false }, false)
   test('comparisons', () => {
     expect([10, 9.99, NaN].map((n) => custom('greaterThanOrEqual', '10')(Number.isNaN(n) ? 'ten' : String(n), n))).toEqual([true, false, false])
     expect(['Apple', 'apricot', 'Banana', ''].map((t) => custom('equal', 'a*')(t, NaN))).toEqual([true, true, false, false])
@@ -99,11 +131,11 @@ describe('what a criterion asks', () => {
     expect([custom('notEqual', ' ')('', NaN), custom('notEqual', ' ')('x', NaN), custom('equal', '')('', NaN)]).toEqual([false, true, true])
     expect([custom('equal', '5')('5', 5), custom('equal', '5')('5.00', 5), custom('equal', '5')('5', NaN), custom('notEqual', '5')('5.00', 5), custom('equal', '5*')('50', 50)]).toEqual([true, true, true, false, false])
     expect([custom('greaterThan', 'M')('north', NaN), custom('greaterThan', 'M')('5', 5), custom('lessThan', 'M')('', NaN)]).toEqual([true, false, false])
-    const both = (and: boolean) => criterionTest({ custom: [{ op: 'greaterThan', val: '5' }, { op: 'lessThan', val: '9' }], and })
+    const both = (and: boolean) => criterionTest({ custom: [{ op: 'greaterThan', val: '5' }, { op: 'lessThan', val: '9' }], and }, false)
     expect([both(true)('10', 10), both(true)('7', 7), both(false)('10', 10)]).toEqual([false, true, true])
   })
   test('dates, averages, tops, months; what cannot be told is said so', () => {
-    const at = (c: Criterion | undefined, n: number, text = 'd') => c && criterionTest(c)(text, n)
+    const at = (c: Criterion | undefined, n: number, text = 'd') => c && criterionTest(c, false)(text, n)
     const day = { dates: [dateGroup({ year: '2026', month: '1', day: '1', dateTimeGrouping: 'day' })!, dateGroup({ year: '2025', dateTimeGrouping: 'year' })!], shown: [''] }
     expect([at(day, 46023), at(day, 46023.99), at(day, 46024), at(day, 45800), at(day, NaN, ''), at(day, NaN, 'x')]).toEqual([true, true, false, true, true, false])
     expect(dateGroup({ year: '2026', dateTimeGrouping: 'month' })).toBeUndefined()
