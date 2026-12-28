@@ -158,7 +158,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
       let cells = ''
       row.forEach((v, c) => {
         cells += cellXml(colName(c) + (r + 1), v, decimalComma)
-        const len = Math.max(...v.split('\n').map((l) => l.length))
+        const len = v.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
         if (len > (widths[c] ?? 0)) widths[c] = len
       })
       if (cells) data += `<row r="${r + 1}">${cells}</row>`
@@ -360,7 +360,17 @@ function headingStyles(): string {
   return x
 }
 
-function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[]): string {
+/** a list of the text: the level of its first item and what that counts from; `more`: the other levels it has items at */
+interface ListNum {
+  kind: 'bullet' | 'number'
+  start?: number
+  level?: number
+  more?: number[]
+  /** it goes on after another list counted there: with a definition of its own, as the lists of one count together */
+  own?: boolean
+}
+
+function numberingXml(nums: ListNum[]): string {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const BULLETS = ['•', '◦', '▪']
   const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman']
@@ -374,10 +384,13 @@ function numberingXml(nums: { kind: 'bullet' | 'number'; start?: number; level?:
   let x = `${XML}<w:numbering xmlns:w="${W}">`
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('bullet')}</w:abstractNum>`
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  let own = 1
+  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  own = 1
   // one instance per list, numbered lists restart at 1
-  nums.forEach(({ kind, start, level }, k) => {
-    x += `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : 1}"/>`
-    if (kind === 'number') x += `<w:lvlOverride w:ilvl="${level ?? 0}"><w:startOverride w:val="${start ?? 1}"/></w:lvlOverride>`
+  nums.forEach(({ kind, start, level = 0, more = [], own: apart }, k) => {
+    x += `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${kind === 'bullet' ? 0 : apart ? ++own : 1}"/>`
+    if (kind === 'number') for (const l of [level, ...more].sort()) x += `<w:lvlOverride w:ilvl="${l}"><w:startOverride w:val="${l === level ? (start ?? 1) : 1}"/></w:lvlOverride>`
     x += '</w:num>'
   })
   return x + '</w:numbering>'
@@ -429,7 +442,11 @@ class BodyWriter {
   readonly links: string[] = []
   /** pictures (diagrams as SVG text, pictures as bytes): their part names and data */
   readonly media: { name: string; data: string | Uint8Array }[] = []
-  readonly nums: { kind: 'bullet' | 'number'; start?: number; level?: number }[] = []
+  readonly nums: ListNum[] = []
+  /** the numbered list that counted last at each level, and when; when each list did */
+  private countedAt: { num: number; turn: number }[] = []
+  private turns = new Map<number, number>()
+  private turn = 0
   /** the number (w:numId) of each list that says which items are its own */
   private readonly listNums = new Map<object, number>()
   /** code paragraph styles by language: their ids */
@@ -455,6 +472,16 @@ class BodyWriter {
 
   /** told of each `<w:p>` written, in order: the paragraph it is of, null for one the layout of a table needs */
   onPara?: (p: ImportPara | null) => void
+
+  /** an item of the numbered list `num` at `level` (see `ListNum`) */
+  private counts(num: number, level: number) {
+    const n = this.nums[num - 1]
+    const last = this.turns.get(num)
+    if (level !== (n.level ?? 0) && !n.more?.includes(level)) (n.more ??= []).push(level)
+    if (last !== undefined && this.countedAt.some((x, l) => l <= level && x.num !== num && x.turn > last)) n.own = true
+    this.turns.set(num, ++this.turn)
+    this.countedAt[level] = { num, turn: this.turn }
+  }
 
   /** paragraphs and tables; `width`: the px they are laid out in (a table cell's) */
   blocks(paras: ImportPara[], width = this.areaW): string {
@@ -492,6 +519,7 @@ class BodyWriter {
           if (own) this.listNums.set(own, num)
         }
         prevNum = num
+        if (list === 'number') this.counts(num, level)
         pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list

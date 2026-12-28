@@ -26,7 +26,7 @@ import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { joinCols } from './layout'
-import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
@@ -47,7 +47,7 @@ export const T_ERR = 4
 export const T_DATE = 5
 export const T_EMPTY = 6
 
-export { MAX_COL, MAX_ROWS } from './limits'
+export { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS } from './limits'
 
 const decodeX = (s: string) => (s.indexOf('_x') >= 0 ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s)
 
@@ -146,6 +146,28 @@ const F = { structural: 1, dirtyCols: 2, dirtyMerges: 4, dirtyView: 8, dirtyFilt
 export function wrote(d: SheetData, c?: number) {
   if (c === undefined) d.reshaped = ++d.writes
   else d.written.set(c, ++d.writes)
+}
+
+/**
+ * A sheet read from its file by pages: a cell that has its column's format has the one the column has now. The cells
+ * of the file are not kept (they are read again) and have no format of their own, so a whole column is formatted by
+ * the column's format alone, whatever its length. `rows`: those to bring from the columns `before` to `after`.
+ */
+export function followColumns(rows: (unknown[] | undefined)[], before: ColInfo[], after: ColInfo[]): void {
+  if (![...before, ...after].some((ci) => ci.x?.style)) return
+  const styles = (cols: ColInfo[]) => {
+    const memo = new Map<number, number>()
+    return (c: number) => {
+      let st = memo.get(c)
+      if (st === undefined) memo.set(c, (st = Number(cols.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0))
+      return st
+    }
+  }
+  const was = styles(before)
+  const is = styles(after)
+  rows.forEach((row) => {
+    if (row) for (let k = 0; k < row.length; k += 4) if (row[k + 3] === was(row[k] as number)) row[k + 3] = is(row[k] as number)
+  })
 }
 
 /** what the rows of a sheet say of themselves, with a count of the changes: what is found over all of them is kept by it */
@@ -279,6 +301,15 @@ export class SheetData implements MarkHolder {
   /** a sheet too large for memory: its rows are read from the file by pages, those in memory being in `rows` */
   pages?: RowPages
   maxRow = -1
+  /** it has had more rows than Excel's (kept: rows deleted may leave it fewer, and Undo brings them back) */
+  longer = false
+  /**
+   * No row of the sheet is at or past this one, for whatever names a row of it: operations, what a revert says and what
+   * others send. Excel's, but for a sheet read from a longer text file.
+   */
+  get rowLimit(): number {
+    return this.longer || this.maxRow >= MAX_ROWS ? MAX_TEXT_ROWS : MAX_ROWS
+  }
   maxCol = -1
   formulas = new Map<number, string>()
   merges: Merge[] = []
@@ -1481,6 +1512,18 @@ export class XlsxWorkbook {
     return p
   }
 
+  /**
+   * Refuses what would write a sheet out while its load has failed: the rows that did not arrive would be gone from
+   * what is written, without a word.
+   */
+  denyPartial(sheet: number): void {
+    const d = this.sheetsData.get(sheet)
+    if (!d?.error) return
+    throw new Error(
+      `Sheet “${this.sheets[sheet]?.name}” did not load completely (${(d.maxRow + 1).toLocaleString()} rows arrived: ${d.error}). Saving or exporting it would leave out the rest: open the file again.`,
+    )
+  }
+
   /** rows [r0, r1] of a sheet in memory (a sheet whose rows are read from its file by pages); throws when they cannot all be */
   async ensure(d: SheetData, r0: number, r1: number): Promise<void> {
     if (d.pages) await d.pages.ensure(Math.max(0, r0), r1)
@@ -1734,6 +1777,7 @@ export class XlsxWorkbook {
   async text(sheet: number, sep: string, limit = Infinity): Promise<Blob> {
     const d = this.sheetsData.get(sheet)
     if (!d?.done) throw new Error('Sheet is still loading')
+    this.denyPartial(sheet)
     // the values the file gives no result for are being computed: the text has them
     await this.settled()
     let lastR = d.maxRow

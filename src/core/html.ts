@@ -747,7 +747,7 @@ export function htmlToSheets(html: string): HtmlSheet[] {
       skipCovered()
       rows.push(row)
     })
-    if (i === tables.length - 1) rows.push(...rest)
+    if (i === tables.length - 1) for (const row of rest) rows.push(row)
     return { ...(name ? { name } : {}), rows, merges }
   })
 }

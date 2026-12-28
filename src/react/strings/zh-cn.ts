@@ -578,6 +578,7 @@ export const zhCn: Strings = {
     freezeSel: '冻结至当前单元格',
     hideGridlines: '隐藏网格线',
     showGridlines: '显示网格线',
+    notAllLoaded: (n: number, locale: string | undefined = undefined) => `工作表未完全加载（已收到 ${n.toLocaleString(locale)} 行）：请重新打开文件，以便打印或导出全部内容`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
     cellGone: '正在编辑的单元格已被其他人删除',

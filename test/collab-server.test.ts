@@ -1,6 +1,7 @@
 /** The reference server end to end: directory storage, snapshots, restart, version history. */
 import { afterAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { connect, createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startCollab, type Collab } from '../src/collab'
@@ -358,5 +359,47 @@ describe('reference collab server', () => {
       x.collab.close()
       x.client.destroy()
     }
+  }, 60_000)
+
+  // what is sent at once is more than a socket holds for a line that takes nothing for a while
+  test('a client on a slow line gets every batch of a large import, and stays connected', async () => {
+    const http = await start(17_000 + Math.floor(Math.random() * 1000))
+    await fetch(`${http}/rooms/slow/file`, { method: 'PUT', body: Bun.file(SAMPLE), headers: { 'X-File-Name': 'sample.xlsx' } })
+    const server: Socket[] = []
+    const line = createServer((client) => {
+      const to = connect(Number(new URL(http).port), 'localhost')
+      server.push(to)
+      client.pipe(to).pipe(client)
+      for (const [x, y] of [[client, to], [to, client]]) x.on('error', () => y.destroy()).on('close', () => y.destroy())
+    })
+    await new Promise<void>((r) => line.listen(0, 'localhost', r))
+    const join = async (name: string, port: string | number) => {
+      const client = await DocumentClient.open(`${http}/rooms/slow/file?base=0`, { worker: false })
+      await client.call('xlsx.load', 0)
+      const collab = startCollab(client, { transport: `ws://localhost:${port}/collab`, room: 'slow', user: { name } })
+      const seen: string[] = []
+      collab.on('status', (s) => void seen.push(s))
+      for (let i = 0; i < 300 && collab.status !== 'live'; i++) await sleep(10)
+      expect(collab.status).toBe('live')
+      return { client, collab, seen }
+    }
+    const a = await join('Ann', new URL(http).port)
+    const b = await join('Bob', (line.address() as AddressInfo).port)
+    b.seen.length = 0
+    for (const s of server) s.pause()
+    await a.client.call('xlsx.import', 0, new Blob([Array.from({ length: 70_000 }, (_, r) => `${r},name ${r},${r * 3},2024-01-05,TRUE,a note about row ${r},x,y`).join('\n')]), { name: 'list' })
+    const behind = a.collab.session.rev - b.collab.session.rev
+    expect(behind).toBeGreaterThan(4)
+    for (const s of server) s.resume()
+    for (let i = 0; i < 1500 && b.collab.session.rev < a.collab.session.rev; i++) await sleep(10)
+    expect(b.collab.session.rev).toBe(a.collab.session.rev)
+    expect(b.seen).toEqual([])
+    await b.collab.session.idle()
+    expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+    line.close()
   }, 60_000)
 })

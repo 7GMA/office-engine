@@ -564,6 +564,7 @@ export const de: Strings = {
     freezeSel: 'Bis zur aktuellen Zelle fixieren',
     hideGridlines: 'Gitternetzlinien ausblenden',
     showGridlines: 'Gitternetzlinien einblenden',
+    notAllLoaded: (n: number, locale: string | undefined = undefined) => `Das Blatt wurde nicht vollständig geladen (${n.toLocaleString(locale)} Zeilen sind angekommen): Öffnen Sie die Datei erneut, um alles zu drucken oder zu exportieren`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',

@@ -266,10 +266,11 @@ export function linkOver(runs: RRun[], from: number, to?: number): string | unde
   return linkOf(l[l.length - 1]) === link || (to !== undefined && linkOf(splitRuns(runs, to)[1][0]) === link) ? link : undefined
 }
 
-export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>, within?: string): R[] {
+/** `look`: the run whose look it takes, when it is not one there (see `lookAt`) */
+export function insertText<R extends RRun>(runs: R[], o: number, text: string, style?: Partial<R>, fallback?: Partial<R>, within?: string, look?: Partial<R>): R[] {
   if (!text) return runs
   const [l, r] = splitRuns(runs, o)
-  const base = lookAt(runs, o, within) ?? fallback
+  const base = look ?? lookAt(runs, o, within) ?? fallback
   let run = { t: 'text', ...(base ?? {}), ...(style ?? {}), text } as R
   // the look of the neighbouring run, not its tracked change: tracking marks new text itself
   if (!style?.tc) delete run.tc

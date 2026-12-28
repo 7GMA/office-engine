@@ -390,6 +390,13 @@ export interface ParaDirty {
   after?: number | null
   /** "page break before"; false: none, also when the style has it */
   pageBreak?: boolean | null
+  /**
+   * the look of the paragraph's mark (of an empty line and what is typed there, of a list's number): that of a run
+   * written from `src` with `set` over it, over what the mark has of its own (what is typed in the line has only the
+   * look of the run). `bare`: text of no run of the file, and the mark, start from the style alone,
+   * not from the mark of the paragraph this one is made from
+   */
+  mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
 }
 
 export type SpecRun =

@@ -318,8 +318,6 @@ export interface CellInput {
 
 /** how the inputs of an `xlsx.set` are read */
 export interface SetOptions {
-  /** Shared CSV import: read each field as in the file, not as keyboard input, before sending it to the room. */
-  csvSeparator?: string
   /**
    * BCP 47 tag the numbers were typed in: its decimal and grouping separators (`1,5` and `1.234,5` in `de-DE`).
    * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
@@ -431,6 +429,8 @@ export interface XlsxEditResult {
   rebased?: boolean
   /** in a room: someone else's edit */
   remote?: boolean
+  /** in a room: a part of a file imported here. It fills a sheet of its own: a pending cut stays, but for cells it writes */
+  imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
@@ -441,6 +441,8 @@ export interface XlsxEditResult {
   layout?: SheetProgress
   /** sheet list changed */
   sheets?: SheetInfo[]
+  /** the path of the sheet added (`bookOp` add, `xlsx.import`) */
+  added?: string
   /** sheets whose formula values changed (cached rows are stale) */
   recalc?: number[]
   /**

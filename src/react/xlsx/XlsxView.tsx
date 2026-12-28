@@ -4,10 +4,7 @@ import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks 
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { copiedCells, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
-import { endOfText } from '../../core/markdown/control'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
-import { detectSeparator, parseCsv } from '../../core/convert'
-import { readText } from '../../core/textfile'
 import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
 import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
@@ -481,7 +478,7 @@ class XlsxStore {
     // a width, rows put in, also by Undo); an edit of cells made here forgets them
     const from = this.clip?.from
     if (from?.pending && !res.rebased) {
-      if (res.remote || res.sheets || res.sheetwide) from.pending = cutEdited(from.pending, res, meta.sheets)
+      if (res.remote || res.imported || res.sheets || res.sheetwide) from.pending = cutEdited(from.pending, res, meta.sheets)
       else if (res !== this.kept) from.pending = null
       if (!from.pending?.at) from.pending = null
     }
@@ -694,6 +691,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   // Layout cleanup removes this listener before a replacement document can receive late dirty state.
   useLayoutEffect(() => store.onEdit(() => viewer.setDirty(true)), [store, viewer.setDirty])
   store.away = (h) => void enterAway(store, client, meta, h, (text) => setNote(str.xlsx.notEntered(text)), setNote, () => setNote(str.xlsx.notUndone))
+  /** a cell is being typed in (set as this renders) */
+  const typingIn = useRef(false)
   /** the shown grid's: writes the cell being typed in and waits for its last edit (set by the grid as it renders) */
   const flushGrid = useRef<(keepTyped?: boolean) => Promise<void>>(() => Promise.resolve())
   useFileOps({
@@ -711,58 +710,33 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     },
     importText: async (file, name) => {
       const sep = /\.(tsv|tab)$/i.test((file as File).name ?? '') ? '\t' : undefined
-      // a shared session: the rows reach the others as cell edits
-      if (client.interceptor) return importRows(file, name, sep)
-      // else the worker streams the file into the new sheet, like a sheet's XML (a million rows is fine)
-      const after = curId
-      const res = await client.call('xlsx.import', cur, file, { name, sep })
-      store.applied(res, meta)
-      historyCleared()
-      viewer.setDirty(true)
-      show(store.indexOf(after) + 1)
+      // the worker streams the file into the new sheet, like a sheet's XML (a million rows is fine); in a shared session
+      // the others are sent its cells, and this answers once they are in
+      // The sheet is shown once, as soon as it is in the list (by its path: the one it was put after may be gone, and so
+      // may it), but not to somebody who is typing in a cell by then: what comes next would go into another sheet.
+      let shown = false
+      const reveal = (res: XlsxEditResult) => {
+        const at = shown || !res.added ? -1 : meta.sheets.findIndex((x) => x.path === res.added)
+        if (at < 0) return
+        shown = true
+        if (!typingIn.current) show(at)
+      }
+      const off = client.on('collab:xlsx', (res) => !res.remote && reveal(res))
+      try {
+        const res = await client.call('xlsx.import', cur, file, { name, sep })
+        store.applied(res, meta)
+        historyCleared()
+        viewer.setDirty(true)
+        reveal(res)
+      } finally {
+        off()
+      }
     },
   })
   // a sheet added, deleted, moved or renamed clears the worker's undo history
   const historyCleared = () => {
     store.history = { undo: 0, redo: 0 }
     viewer.ctl?.update({ canUndo: false, canRedo: false })
-  }
-  /** the rows of a text file as cell edits of a new sheet (parsed here, sent through the session) */
-  const importRows = async (file: Blob, name: string, sep?: string) => {
-    const after = curId
-    const whole = readText(new Uint8Array(await file.arrayBuffer()), file.type).text
-    // (without the Ctrl+Z an old DOS program ends a file with)
-    const text = whole.slice(0, endOfText(whole))
-    const separator = sep ?? detectSeparator(text)
-    const rows = parseCsv(text, separator)
-    const res = await client.call('xlsx.bookOp', { op: 'add', name, after: store.indexOf(after) })
-    store.applied(res, meta)
-    historyCleared()
-    viewer.setDirty(true)
-    const id = store.idOf(store.indexOf(after) + 1)
-    setActive(id)
-    // cells can be written once the new sheet is loaded
-    await new Promise<void>((resolve, reject) => {
-      let off = () => {}
-      const check = () => {
-        const s = store.sheet(store.indexOf(id))
-        if (s.error) reject(new Error(s.error))
-        else if (s.done) resolve()
-        else return
-        off()
-      }
-      off = store.subscribe(check)
-      check()
-    })
-    const cells: CellInput[] = []
-    rows.forEach((row, r) => row.forEach((input, c) => input !== '' && cells.push({ r, c, input })))
-    if (cells.length) {
-      // (a part of the sheet's making: cells cut elsewhere are cut still)
-      store.applied((store.kept = await client.call('xlsx.set', store.indexOf(id), cells, { year: 0, csvSeparator: separator })), meta)
-      // (a save may have come since the sheet was added: it has the sheet without its rows)
-      viewer.setDirty(true)
-    }
-    bump()
   }
   // (the sheet a rename, a menu or a question is about, by id: the list may change while it is open)
   const [renaming, setRenaming] = useState<string | null>(null)
@@ -919,6 +893,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   }, [cm, store, meta])
 
   const [edit, setEdit] = useState<EditState | null>(null)
+  typingIn.current = !!edit
   // The sheet of the cell being typed in was deleted by someone else: its text goes into no other sheet, and is said,
   // not lost without a word.
   useLayoutEffect(() => {
@@ -3964,7 +3939,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     const R = table.range
     let r0 = picked.r0 === picked.r1 ? R.r0 : Math.max(picked.r0, R.r0)
-    const r1 = picked.r0 === picked.r1 ? R.r1 : Math.min(picked.r1, R.r1)
+    // (a whole column goes on past Excel's last row in a large text file)
+    const r1 = picked.r0 === picked.r1 || (picked.r0 === 0 && picked.r1 >= MAX_ROW) ? R.r1 : Math.min(picked.r1, R.r1)
     if (r0 === R.r0 && (table.header || (table.unsure && head === 'keep'))) r0++
     // (nor is a table's header sorted, where the rows were found without it)
     while (table.headerRows?.includes(r0)) r0++

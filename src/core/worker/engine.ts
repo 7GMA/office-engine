@@ -13,7 +13,7 @@ import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
-import { loadDelimited } from '../xlsx/import'
+import { loadDelimited, readFields } from '../xlsx/import'
 import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -384,13 +384,18 @@ export class Engine {
         return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
-        return this.withHistory(this.xed().undo())
+        return this.withHistory(this.xed().recompute(this.xed().undo()))
       case 'xlsx.redo':
-        return this.withHistory(this.xed().redo())
+        return this.withHistory(this.xed().recompute(this.xed().redo()))
       case 'collab.xlsx.apply':
         return this.xc().apply(args[0] as XOp, args[1] as ApplyKind | undefined)
       case 'collab.xlsx.vet':
         return this.xc().vet(args[0] as XOp)
+      case 'collab.xlsx.fields': {
+        const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string }
+        const source = await ungzipped(await openSource(args[0] as DocSource, { signal: this.abort.signal }))
+        return readFields({ source, sep: p.sep, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name)
+      }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.lost':
@@ -646,7 +651,7 @@ export class Engine {
   }
 
   private xed(): XlsxEditor {
-    return (this.xlsxEd ??= new XlsxEditor(this.need(this.xlsx)))
+    return (this.xlsxEd ??= Object.assign(new XlsxEditor(this.need(this.xlsx)), { onWarning: (text: string) => this.emit('warning', { text }) }))
   }
 
   /** an edit's result with the undo / redo steps the workbook holds after it */
