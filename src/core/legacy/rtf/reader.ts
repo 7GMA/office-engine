@@ -145,6 +145,9 @@ export class RtfReader {
   lastRun?: { item: Item; text: string; rPr: string; sup: boolean }
   pict?: Pict
   shapes: Shape[] = []
+  /** text watermarks written, and the parts that have their shape type */
+  watermarks = 0
+  readonly typedParts = new Set<object>()
   sn?: string
   sv?: string
   /** the last \shppict gave a picture: its \nonshppict is skipped */
@@ -248,7 +251,7 @@ export class RtfReader {
     }
     const s: State = {
       dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, story: p.story,
-      link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, shppict: p.shppict, nest: p.nest,
+      link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, picProps: p.picProps, shppict: p.shppict, nest: p.nest,
     }
     this.stack.push(s)
     this.st = s

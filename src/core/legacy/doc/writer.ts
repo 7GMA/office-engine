@@ -685,7 +685,7 @@ export class Writer {
         return
       case 0x01:
         if (chp.spec && !chp.data && chp.pic >= 0) {
-          const xml = this.pics.inlinePicture(chp, f.rPr)
+          const xml = this.pics.inlinePicture(chp, f.rPr, cp, st.kind)
           if (xml) runs.run(xml, f)
         }
         return

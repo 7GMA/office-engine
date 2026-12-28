@@ -72,8 +72,10 @@
  *   is in one follows from the references the formulas ask for, a spill's cells being its formula's: a circle through one
  *   shows 0 and is never iterated; a sheet added, duplicated, moved or renamed computes what reads sheets by their order
  *   again, and a duplicated one all its formulas
+ * - 32: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ *   than before
  */
-export const OPS_REV = 31
+export const OPS_REV = 32
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

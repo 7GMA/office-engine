@@ -5,9 +5,10 @@ import { isSymbolFont } from '../../symbol'
 import { charsetCp, decode } from './codepage'
 import { HexSink } from './lexer'
 import { type Field, type HfKind, type Item, type Shape, type State, Story } from './model'
-import { drawingXml, pictImage, pictureGraphic, textBoxGraphic, type Anchor, type Image, type Pict } from './pictures'
+import { pictImage, type Image, type Pict } from './pictures'
 import type { Chp } from './props'
 import type { RtfReader } from './reader'
+import { inlinePicture, shapeEnd, shows } from './shapes'
 import { D_NONE, D_PICT, D_STORY, D_TEXT, runXml, TextAcc } from './text'
 
 /** a bookmark name, as Word keeps them */
@@ -336,7 +337,9 @@ function pictEnd(r: RtfReader, p: Pict, s: State) {
   if (r.pict === p) r.pict = undefined
   const img = p.kind === 'mac' || p.kind === 'other' ? undefined : pictImage(p)
   if (s.pictTo) {
-    if (img) s.pictTo.img = img
+    // (a picture of another property of the shape, a line's or a shadow's, is not the shape's picture)
+    if (img && r.sn === 'fillBlip') s.pictTo.fillImg = img
+    else if (img && (r.sn === undefined || r.sn === 'pib')) s.pictTo.img = img
     return
   }
   const metafile = img?.ext === 'wmf' || img?.ext === 'emf'
@@ -344,22 +347,19 @@ function pictEnd(r: RtfReader, p: Pict, s: State) {
     r.shppict = img && !metafile ? 'ok' : 'fail'
     // a metafile waits for \nonshppict, whose bitmap would be shown in its place
     if (metafile) r.held = img
-    else if (img) emitPicture(r, img)
+    else if (img) emitPicture(r, img, p.props)
     return
   }
   // (the metafile that waits stands unless this is a bitmap: see `nonShapePictEnd`)
   if (!img || (r.held && metafile)) return
   r.held = undefined
-  emitPicture(r, img)
+  emitPicture(r, img, p.props)
 }
 
-function emitPicture(r: RtfReader, img: Image) {
+function emitPicture(r: RtfReader, img: Image, props?: Map<string, string>) {
   const st = r.st
   if (st.dest !== D_STORY) return
-  const name = r.media.name(img)
-  const rid = st.story.part.rel('image', 'media/' + name)
-  const id = r.media.id()
-  r.item(`<w:r>${drawingXml(id, img.w, img.h, pictureGraphic(id, rid, img), 'Picture')}</w:r>`)
+  inlinePicture(r, st.story, img, props)
 }
 
 /** shows the metafile of `\shppict` that nothing better has replaced */
@@ -374,53 +374,74 @@ export function shapeBegin(r: RtfReader, group: boolean) {
   r.flushRun()
   const parent = r.shapes[r.shapes.length - 1]
   const story = st.dest === D_STORY ? st.story : parent?.story
-  const sh: Shape = { l: 0, t: 0, r: 0, b: 0, behind: false, z: 0, props: new Map(), group, story }
+  const sh: Shape = { l: 0, t: 0, r: 0, b: 0, behind: false, z: 0, props: new Map(), group, story, parent }
   r.shapes.push(sh)
   st.dest = D_NONE
-  st.onEnd = () => shapeEnd(r, sh)
+  st.onEnd = () => {
+    const k = r.shapes.lastIndexOf(sh)
+    if (k >= 0) r.shapes.length = k
+    shapeEnd(r, sh)
+  }
 }
 
-function shapeEnd(r: RtfReader, sh: Shape) {
-  const k = r.shapes.lastIndexOf(sh)
-  if (k >= 0) r.shapes.length = k
-  const parent = r.shapes[r.shapes.length - 1]
-  const story = sh.story
-  if ((!sh.img && sh.txt === undefined) || !story) return
-  if (parent) parent.shown = true
-  const pr = sh.props
-  const w = sh.r - sh.l > 0 ? sh.r - sh.l : (sh.img?.w ?? 1440)
-  const h = sh.b - sh.t > 0 ? sh.b - sh.t : (sh.img?.h ?? 720)
-  let anchor: Anchor | undefined
-  if (!parent && pr.get('fPseudoInline') !== '1') {
-    const relH = sh.relH ?? ['margin', 'page', 'column', 'character'][Number(pr.get('posrelh') ?? 2)] ?? 'column'
-    const relV = sh.relV ?? ['margin', 'page', 'paragraph', 'line'][Number(pr.get('posrelv') ?? 2)] ?? 'paragraph'
-    anchor = { x: sh.l, y: sh.t, relH, relV, wrap: sh.wr ?? 2, wrapSide: sh.wrk, behind: sh.behind || pr.get('fBehindDocument') === '1', z: sh.z }
+/**
+ * `{\*\do`: a drawing object as Word 6 and 95 wrote them. (Where a `\shp` stands for it, it is in the `\shprslt`,
+ * which is not read.)
+ */
+export function drawingObject(r: RtfReader) {
+  const st = r.st
+  if (st.dest !== D_STORY) {
+    r.skip()
+    return
   }
-  const id = r.media.id()
-  let graphic: string
-  if (sh.img) {
-    const rid = story.part.rel('image', 'media/' + r.media.name(sh.img))
-    graphic = pictureGraphic(id, rid, sh.img, w, h)
-  } else {
-    const color = (v: string | undefined, d: string | undefined) => {
-      const n = v === undefined ? NaN : Number(v)
-      if (!Number.isFinite(n) || n < 0 || n > 0xffffff) return d
-      return [n & 0xff, (n >> 8) & 0xff, (n >> 16) & 0xff].map((c) => c.toString(16).padStart(2, '0')).join('').toUpperCase()
-    }
-    const fill = pr.get('fFilled') === '0' ? undefined : color(pr.get('fillColor'), 'FFFFFF')
-    const line = pr.get('fLine') === '0' ? undefined : color(pr.get('lineColor'), '000000')
-    const n = (key: string, d: number) => {
-      const v = Number(pr.get(key))
-      return Number.isFinite(v) && v >= 0 ? v : d
-    }
-    graphic = textBoxGraphic(w, h, sh.txt ?? '', fill, line, n('lineWidth', 9525), [n('dxTextLeft', 91440), n('dyTextTop', 45720), n('dxTextRight', 91440), n('dyTextBottom', 45720)])
+  r.flushRun()
+  const sh: Shape = { l: 0, t: 0, r: 0, b: 0, behind: false, z: 0, wr: 3, relH: 'column', relV: 'paragraph', props: new Map(), group: false, story: st.story, dp: { words: new Map(), points: [] } }
+  r.shapes.push(sh)
+  st.dest = D_NONE
+  st.onEnd = () => {
+    const k = r.shapes.lastIndexOf(sh)
+    if (k >= 0) r.shapes.length = k
+    if (drawingProps(sh)) shapeEnd(r, sh)
   }
-  const drawing = drawingXml(id, w, h, graphic, sh.img ? 'Picture' : 'Text Box', anchor)
-  if (r.st.dest === D_STORY && r.st.story === story) r.item(`<w:r>${drawing}</w:r>`)
-  else {
-    r.flushRun()
-    story.items.push({ xml: `<w:r>${drawing}</w:r>` })
+}
+
+/** the `\dp…` words of a drawing object → the properties of a shape (false: an object that is not converted) */
+function drawingProps(sh: Shape): boolean {
+  const { words, points } = sh.dp!
+  if (words.has('dpgroup')) return false
+  const n = (w: string) => words.get(w) ?? 0
+  const type = words.has('dptxbx') ? 202 : words.has('dpline') ? 20 : words.has('dprect') ? (words.has('dproundr') ? 2 : 1) : words.has('dpellipse') ? 3 : 0
+  if (!type) return false
+  // a color is red, green and blue, or a gray. The RTF specification gives \dpfillfggray, \dpfillbggray and
+  // \dplinegray as a "grayscale value (in half-percentages)"; that 0 is white and 200 black is assumed (the share of
+  // ink, as Word's shadings count it), and a larger value is taken as 200
+  const color = (p: string, gray: string) => {
+    const g = words.get(gray)
+    if (g !== undefined) return Math.round(255 * (1 - Math.max(0, Math.min(200, g)) / 200)) * 0x010101
+    return (n(p + 'r') & 0xff) | ((n(p + 'g') & 0xff) << 8) | ((n(p + 'b') & 0xff) << 16)
   }
+  const set = (name: string, v: number) => sh.props.set(name, String(v))
+  set('shapeType', type)
+  set('fFilled', n('dpfillpat') ? 1 : 0)
+  set('fillColor', color('dpfillfgc', 'dpfillfggray'))
+  if (words.has('dpfillbggray')) set('fillBackColor', color('dpfillbgc', 'dpfillbggray'))
+  set('fLine', words.has('dplinehollow') ? 0 : 1)
+  set('lineColor', color('dplineco', 'dplinegray'))
+  if (words.has('dplinew')) set('lineWidth', n('dplinew') * 635)
+  if (words.has('dplinedash')) set('lineDashing', 6)
+  else if (words.has('dplinedot')) set('lineDashing', 5)
+  if (words.has('dpaendsol')) set('lineEndArrowhead', 1)
+  if (words.has('dpastartsol')) set('lineStartArrowhead', 1)
+  if (words.has('dptxbxmar')) for (const side of ['dxTextLeft', 'dyTextTop', 'dxTextRight', 'dyTextBottom']) set(side, n('dptxbxmar') * 635)
+  if (type === 20 && points.length >= 4) {
+    set('fFlipH', points[2] < points[0] ? 1 : 0)
+    set('fFlipV', points[3] < points[1] ? 1 : 0)
+  }
+  sh.l = n('dpx')
+  sh.t = n('dpy')
+  sh.r = sh.l + n('dpxsize')
+  sh.b = sh.t + n('dpysize')
+  return true
 }
 
 /** \shptxt: the text of a text box */
@@ -443,6 +464,6 @@ export function shapeText(r: RtfReader) {
 /** \shprslt: what a reader without shapes shows, skipped when the shape is shown */
 export function shapeResult(r: RtfReader) {
   const sh = r.shapes[r.shapes.length - 1]
-  if (sh && (sh.img || sh.txt !== undefined || sh.shown)) r.skip()
+  if (sh && shows(sh)) r.skip()
   else r.st.dest = D_STORY
 }
