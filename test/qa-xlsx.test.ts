@@ -3,6 +3,7 @@
  */
 import { describe, expect, test } from 'bun:test'
 import { findAll } from '../src/core/find'
+import { formatText, formatValue } from '../src/core/xlsx/numfmt'
 import { at, book, openBook, rows } from './xlsx-builder'
 
 const cellsOf = (xml: string, r: number) => [...(new RegExp(`<row r="${r}"[^>]*>(.*?)</row>`).exec(xml)?.[1] ?? '').matchAll(/<c r="([A-Z]+\d+)"/g)].map((m) => m[1])
@@ -630,7 +631,6 @@ describe('xlsx: arrays where a function takes one value (P1-006)', () => {
 describe('xlsx: one decimal more or less', () => {
   test('General starts at the displayed precision of the active cell', async () => {
     const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
-    const { formatValue } = await import('../src/core/xlsx/numfmt')
     const { fitNumber } = await import('../src/react/xlsx/fit')
     const value = 1234.5678
     const shown = formatValue(value, 'General').text
@@ -1112,5 +1112,67 @@ describe('xlsx: sheets, replace (P2-011 links, P2-018, P2-019, P2-023 / N1-017)'
     await o.engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 4, n: 2 }])
     const xml = await (await o.save()).text('xl/worksheets/sheet1.xml')
     expect(xml).toContain('<hyperlink ref="A1" location="Targets!B2"/><hyperlink ref="A2" location="A!A11"/><hyperlink ref="A2" location="Top"/>')
+  })
+})
+
+describe('xlsx: `*` in a number format fills the cell (#182)', () => {
+  const ACC = '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)'
+  const cut = (v: number, code: string) => {
+    const { text, fill } = formatValue(v, code)
+    return fill ? [text.slice(0, fill[0]), fill[1], text.slice(fill[0])] : text
+  }
+  test('where it is, with its character; the text is as without it', () => {
+    expect(cut(1234.5, ACC)).toEqual([' $', ' ', '1,234.50 '])
+    expect(cut(-5, ACC)).toEqual([' $', ' ', '(5.00)'])
+    expect(cut(0, ACC)).toEqual([' $', ' ', '-   '])
+    expect(cut(5, '0*-')).toEqual(['5', '-', ''])
+    expect(cut(-5, '"$"* 0')).toEqual(['-$', ' ', '5'])
+    expect(cut(5.25, '# ?/?* ')).toEqual(['5 1/4', ' ', ''])
+    expect(cut(45000, '* d/m/yyyy')).toEqual(['', ' ', '15/3/2023'])
+    expect(cut(1234567, '* 000-0000')).toEqual(['', ' ', '123-4567'])
+    expect(cut(3, '*\u{1f4b0}General')).toEqual(['', '\u{1f4b0}', '3'])
+    // (the first one counts)
+    expect(cut(5, '* 0*x')).toEqual(['', ' ', '5'])
+    expect(cut(5, '#,##0.00')).toBe('5.00')
+    // nothing after it: nothing to fill with; a section of a fill alone: the character, no number
+    expect(cut(5, '0*')).toBe('5')
+    expect(cut(-5, '#,##0*;-#,##0')).toBe('-5')
+    expect(cut(5, '**')).toEqual(['', '*', ''])
+    expect(cut(5, '@@*x')).toEqual(['5', 'x', ''])
+    expect(formatValue(-0.004, '0*1', false, true).text).toBe('0')
+    expect(formatText('due', '@*.')).toBe('due')
+  })
+  test('inside a number it changes nothing of it', async () => {
+    // [format, value, its parts]
+    for (const [code, v, want] of [
+      ['#,##0* ,', 1234567.25, ['1,235', ' ', '']],
+      ['0.0*x,,', 1234567.25, ['1.2', 'x', '']],
+      ['# ?* /?', 1234567.25, ['1234567 1', ' ', '/4']],
+      ['# ?/* ?', 1234567.25, ['1234567 1/', ' ', '4']],
+      ['# ?/1*-6', 0.25, [' 4/', '-', '16']],
+      ['#* ,##0', 1234567, ['1,234,567', ' ', '']],
+      ['0*-.00', 5, ['5', '-', '.00']],
+      ['0.0E+*x00', 1234.5, ['1.2E+03', 'x', '']],
+      ['h*-:mm', 0.5, ['12', '-', ':00']],
+      ['[$-411]* ge', 45000, ['', ' ', 'R5']],
+    ] as [string, number, string[]][]) {
+      expect([code, cut(v, code)]).toEqual([code, want])
+      // (as the format without it)
+      expect([code, formatValue(v, code).text]).toEqual([code, formatValue(v, code.replace(/\*./, '')).text])
+    }
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[{ f: 'TEXT(1234567.25,"#,##0* ,")' }, { f: 'TEXT(1234567.25,"# ?* /?")' }]]) }] }))
+    expect(await o.shown(0, 0, 0)).toBe('1,235')
+    expect(await o.shown(0, 0, 1)).toBe('1234567 1/4')
+  })
+  test('the cell is told, with the color; TEXT() has the text alone', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[-5, { f: `TEXT(5,"$* 0.0")` }]]) }] }))
+    await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 0 }, { numFmt: '0;[Red]"-"* 0' }])
+    const block = (await o.engine.call('xlsx.block', [0, 0, 1])) as { rows: { cells: unknown[][] }[] }
+    expect(block.rows[0].cells[0].slice(1)).toEqual(['-5', expect.any(Number), 1, '#ff0000', undefined, undefined, [1, ' ']])
+    expect(await o.shown(0, 0, 1)).toBe('$5.0')
+    // (no text, and still told)
+    await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 0 }, { numFmt: '**' }])
+    const masked = (await o.engine.call('xlsx.block', [0, 0, 1])) as typeof block
+    expect(masked.rows[0].cells[0].slice(1)).toEqual(['', expect.any(Number), 1, undefined, undefined, 1, [0, '*']])
   })
 })

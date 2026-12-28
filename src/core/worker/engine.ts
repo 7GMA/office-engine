@@ -7,7 +7,7 @@ import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource }
 import { decryptPackage } from '../crypto/office'
 import { isPdf, namedPdf } from '../filetype'
 import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
-import { readText, redeclare } from '../textfile'
+import { declaredEncoding, readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
@@ -140,7 +140,9 @@ export class Engine {
     const hint = params.language?.trim()
     // (also one shown as its code because the host says so)
     const page = imported === 'html' || (imported === 'code' && !!hint && (languageOf(hint) === 'html' || PLAIN_EXT[extOf(unpackedName(name) ?? name)] === 'html'))
-    const read = bytes ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), page && !isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))) : null
+    // a PHP page, or another template of no known language, that says its encoding in a <meta>
+    const template = !page && imported === 'code' && !hint && !!bytes && ['php', undefined].includes(languageOfFile(unpackedName(name) ?? name, source.type)) && !!declaredEncoding(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)), true)
+    const read = bytes ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), template || page && !isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))) : null
     let text = read?.text ?? null
     // a text saved as such: its bytes and their form, which writing it needs
     let file = read && { bytes: new Blob([bytes as BlobPart], { type: source.type }), form: read.form }
@@ -394,6 +396,8 @@ export class Engine {
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range)
+      case 'xlsx.names':
+        return this.need(this.xlsx).bookNames(args[0] as number)
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.drawings':

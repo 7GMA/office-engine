@@ -30,6 +30,10 @@ externally supplied values before passing them to the viewer, including when ren
 
 `mount()` takes the same `theme` option; `<office-viewer theme="dark">` takes a mode.
 
+**High contrast** (`forced-colors: active`, Windows contrast themes): the bars, menus and dialogs take the system's
+colors, whatever the theme. What is pressed or selected has a solid line in `Highlight`, the focus a dashed one (a text
+box a solid one), disabled controls are `GrayText`. Pages, slides, the sheet and the colors to pick from keep their own.
+
 ## Plain CSS
 
 The tokens are ordinary custom properties, so a stylesheet can set them as well:

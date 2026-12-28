@@ -126,6 +126,22 @@ function fitText(host: HTMLElement) {
   }
   const cuts: [Text, string][] = []
   const clips: HTMLElement[] = []
+  const texts: [Element, string][] = []
+  // a number at the two edges of its cell (a format with a fill), and between them the character it repeats, once
+  for (const el of host.querySelectorAll('.de-spread')) {
+    const [a, gap, b] = el.children
+    const wide = a.getBoundingClientRect().width + b.getBoundingClientRect().width
+    // (inside the cell's indent and borders)
+    const room = el.getBoundingClientRect().width
+    if (wide > room + 0.5) {
+      texts.push([el, '#'.repeat(Math.max(1, Math.floor(room / (wide / (a.textContent!.length + b.textContent!.length)))))])
+      continue
+    }
+    if (!gap.firstChild) continue
+    range.selectNodeContents(gap)
+    const one = range.getBoundingClientRect().width
+    texts.push([a, a.textContent + gap.textContent!.repeat(one > 0 ? Math.min(1000, Math.floor((room - wide) / one + 1e-6)) : 0)], [gap, ''])
+  }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
     const node = el.firstChild
     if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
@@ -164,6 +180,7 @@ function fitText(host: HTMLElement) {
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
   for (const el of clips) el.style.overflow = 'hidden'
+  for (const [el, s] of texts) el.textContent = s
 }
 
 interface Mounted {

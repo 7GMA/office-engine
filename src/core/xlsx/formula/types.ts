@@ -102,6 +102,8 @@ export interface TableInfo {
   columns: string[]
   /** the cells of its filter (the first row is the header row), where its part has one */
   filter?: { r0: number; c0: number; r1: number; c1: number }
+  /** the table style it is drawn with, and what of it is switched on (`<tableStyleInfo>`) */
+  look?: { name: string; firstColumn: boolean; lastColumn: boolean; rowStripes: boolean; columnStripes: boolean }
   /** the part that describes it */
   part?: string
 }

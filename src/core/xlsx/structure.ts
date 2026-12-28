@@ -6,7 +6,7 @@ import { shiftFormula, translateFormula, translator } from './formula'
 import type { ColInfo, Merge, Range, RowAttrs } from './types'
 import type { Shift } from './follow'
 import type { CellXtra } from './cellxtra'
-import { colAt, MAX_COL, MAX_ROWS, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
+import { colAt, MAX_COL, MAX_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
 
@@ -70,7 +70,7 @@ export function restore(d: SheetData, s: Snapshot) {
   d.shifts = s.shifts.slice()
   d.merges = s.merges.map((m) => ({ ...m }))
   d.colInfo = joinCols(s.colInfo.map((c) => ({ ...c })))
-  d.rowAttrs = new Map([...s.rowAttrs].map(([k, v]) => [k, { ...v }]))
+  d.rowAttrs = new RowAttrMap([...s.rowAttrs].map(([k, v]) => [k, { ...v }]))
   d.autoRowH = new Map(s.autoRowH)
   d.maxRow = s.maxRow
   d.maxCol = s.maxCol
@@ -223,7 +223,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
     else d.rows.splice(at, -delta)
     if (d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
     d.maxRow = shiftedLast(d.maxRow, at, delta, MAX_ROWS)
-    const attrs = new Map<number, RowAttrs>()
+    const attrs = new RowAttrMap()
     for (const [r, v] of d.rowAttrs) {
       if (delta < 0 && r >= at && r < end) continue
       const to = r >= at ? r + delta : r

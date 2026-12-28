@@ -11,7 +11,7 @@ import type {
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import type { DocumentClient } from '../../core/worker/client'
-import { opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
@@ -19,7 +19,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from '
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, linkOf, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -149,6 +149,9 @@ export interface FormatState {
   canUndo: boolean
   canRedo: boolean
 }
+
+type Marks = Pick<FormatState, 'b' | 'i' | 'u' | 'strike' | 'va'>
+const marksOf = (s: RunStyle): Marks => ({ b: !!s.b, i: !!s.i, u: !!s.u && s.u !== 'none', strike: !!s.strike, va: s.va })
 
 const path = (pa: string) => pa.split('.').map(Number)
 
@@ -499,6 +502,16 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { t: 'text', s: { sz: p.markSz, font: p.markFont } } as Partial<RRun>
   }
 
+  linkPast(pa: string, dir: 1 | -1): string | undefined {
+    const pid = this.para(pa)?.pid
+    // (through parts with nothing in them)
+    for (let at = shiftPa(pa, dir), p = this.para(at); p && p.pid === pid; at = shiftPa(at, dir), p = this.para(at)) {
+      const runs = (p.runs as RRun[]).filter((x) => rlen(x))
+      if (runs.length) return linkOf(runs.at(dir < 0 ? -1 : 0))
+    }
+    return undefined
+  }
+
   split(p: Paragraph, left: RRun[], right: RRun[], atEnd: boolean): [Paragraph, Paragraph] {
     const a: Paragraph = { ...p, runs: left as Inline[], edited: true }
     const b: Paragraph = {
@@ -582,7 +595,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return moved
   }
 
-  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean; want?: boolean } = {}): void {
+  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}): Sel | void {
     const before = pas.map((pa) => this.para(pa)!)
     if (before.some((b) => !b)) return
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
@@ -648,6 +661,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.changed()
     // the caret may not move (formatting): refresh the toolbar from the new runs
     this.emitState(sel)
+    return sel
   }
 
   /**
@@ -2078,7 +2092,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         caret = `${bi}.${ri}.${ci + 1}.0`
         break
       case 'delRow':
-        next = deleteRow(t, ri)
+        next = deleteRow(t, ri, mk)
         if (next) {
           const r = Math.min(ri, next.rows.length - 1)
           // (a row merged cells cover whole has no cell of its own: the one over it)
@@ -3069,7 +3083,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.onPainter?.(false)
       return
     }
-    const st = this.state()
+    // (of a selection, what its first character has)
+    const sel = this.input.sel()
+    const s = sel && ordered(this, sel)[0]
+    const st = this.state(s && !collapsed(sel) ? { a: s, f: { ...s, o: s.o + 1 } } : sel)
     if (!st) return
     this.painter = {
       b: st.b,
@@ -3104,13 +3121,44 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- toolbar state
 
+  /**
+   * The marks that all of the text selected has: the buttons shown pressed, and what the next press takes off (a
+   * selection that has a mark in part gets it whole, as in Word). Null: no text is selected, or not text alone (a
+   * table between, which no format goes across).
+   */
+  private sharedMarks(sel: Sel): Marks | null {
+    const [s, e] = ordered(this, sel)
+    const [a, b] = [this.container(s.pa), this.container(e.pa)]
+    if (!a || a.list !== b?.list) return null
+    let all: Marks | null = null
+    // (read for each selection, a long one too: no list of its paragraphs is made, and it ends where nothing is shared)
+    for (let i = a.at; i <= b.at; i++) {
+      const p = a.list[i]
+      if (p?.t !== 'p' || p.pid === undefined || p.ro) return null
+      const [from, to] = [i > a.at ? 0 : s.o, i < b.at ? Infinity : e.o]
+      let o = 0
+      for (const x of p.runs) {
+        const at = o
+        o += rlen(x as RRun)
+        // (an object takes no format, see `formatRange`)
+        if (x.t !== 'text' || o <= from || at >= to) continue
+        const m = marksOf(x.s)
+        all = all ? { b: all.b && m.b, i: all.i && m.i, u: all.u && m.u, strike: all.strike && m.strike, va: all.va === m.va ? m.va : undefined } : m
+        if (!all.b && !all.i && !all.u && !all.strike && !all.va) return all
+      }
+    }
+    return all
+  }
+
   state(sel = this.input.sel(), { pendingList = false } = {}): FormatState | null {
     if (!sel) return null
     const [s] = ordered(this, sel)
     const p = this.para(s.pa)
     if (!p) return null
     const run = runAt(p.runs as RRun[], collapsed(sel) ? s.o : s.o + (plen(p.runs as RRun[]) > s.o ? 1 : 0)) as (Inline & { t: 'text' }) | undefined
-    const rs: RunStyle = { ...(run?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
+    // (beside a link: the look of what is typed there, while the link next to the caret is the one the link dialog changes)
+    const look = collapsed(sel) ? (lookTyped(this, s) as typeof run) : run
+    const rs: RunStyle = { ...(look?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
     const [, e] = ordered(this, sel)
     let img: FormatState['img']
     if (s.pa === e.pa && e.o === s.o + 1) {
@@ -3121,7 +3169,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
-      va: rs.va,
       link: (run as { href?: string } | undefined)?.href,
       inTable: s.pa.includes('.'),
       cells: this.cellState(sel),
@@ -3133,10 +3180,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
-      b: !!rs.b,
-      i: !!rs.i,
-      u: !!rs.u && rs.u !== 'none',
-      strike: !!rs.strike,
+      ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),
       color: rs.color,
       hl: rs.hl ?? rs.shd,
       sz: rs.sz ?? p.markSz ?? this.defaultSz,

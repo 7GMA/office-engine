@@ -739,3 +739,61 @@ async function settle(cs: Collab[]) {
   }
   throw new Error('did not settle')
 }
+
+describe('#220: text typed at the edge of a link on a slide', () => {
+  const typed = async (o: number, text: string) => {
+    const d = await open(deck([[2, shape(2, para(run('see '), run('here', ' b="1"', link('rId5'))))]]))
+    const e = await editing(d, 2)
+    e.type(0, o, text)
+    await e.editor.flush()
+    return parasOf((await d.texts())[SLIDE], 2)[0]
+  }
+  test('after it: outside, with its other properties; inside it: in the link', async () => {
+    expect(await typed(8, ' now')).toBe(para(run('see '), run('here', ' b="1"', link('rId5')), run(' now', ' b="1"')))
+    expect(await typed(6, 'XX')).toBe(para(run('see '), run('heXXre', ' b="1"', link('rId5'))))
+  })
+  test('a link that goes on over a line break or a field: typed beside those, in the link', async () => {
+    const one = run('one', '', link('rId5'))
+    const two = run('two', '', link('rId5'))
+    const br = '<a:br><a:rPr lang="en-US"/></a:br>'
+    const fld = `<a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US">${link('rId5')}</a:rPr><a:t>1</a:t></a:fld>`
+    const after = async (o: number, ...kids: string[]) => {
+      const d = await open(deck([[2, shape(2, para(...kids))]]))
+      const e = await editing(d, 2)
+      e.type(0, o, 'X')
+      await e.editor.flush()
+      return parasOf((await d.texts())[SLIDE], 2)[0]
+    }
+    const oneX = run('oneX', '', link('rId5'))
+    const Xtwo = run('Xtwo', '', link('rId5'))
+    expect(await after(3, one, br, two)).toBe(para(oneX, br, two))
+    expect(await after(4, one, br, two)).toBe(para(one, br, Xtwo))
+    expect(await after(3, one, br, br, two)).toBe(para(oneX, br, br, two))
+    expect(await after(3, one, fld, two)).toBe(para(oneX, fld, two))
+    // (the break is after the link, or between two)
+    expect(await after(3, one, br, run('two'))).toBe(para(one, run('X'), br, run('two')))
+    expect(await after(3, one, br, run('two', '', link('rId6')))).toBe(para(one, run('X'), br, run('two', '', link('rId6'))))
+  })
+  test('the toolbar shows the look of what is typed after it, and Underline underlines that', async () => {
+    const d = await open(deck([[2, shape(2, para(run('see '), run('here', '', link('rId5'))))]]))
+    const e = await editing(d, 2)
+    e.select(0, 6)
+    expect(e.editor.state()!.u).toBe(true)
+    e.select(0, 8)
+    expect(e.editor.state()!.u).toBe(false)
+    e.editor.toggle('u')
+    expect(e.editor.state()!.u).toBe(true)
+    e.type(0, 8, '!')
+    await e.editor.flush()
+    expect(parasOf((await d.texts())[SLIDE], 2)[0]).toBe(para(run('see '), run('here', '', link('rId5')), run('!', ' u="sng"')))
+  })
+  test('bold set in the paragraph Enter makes after it, before its first letter', async () => {
+    const d = await open(deck([[2, shape(2, para(run('here', '', link('rId5'))))]]))
+    const e = await editing(d, 2)
+    e.enter(0, 4)
+    e.editor.toggle('b')
+    e.type(1, 0, 'n')
+    await e.editor.flush()
+    expect(parasOf((await d.texts())[SLIDE], 2)[1]).toBe(para(run('n', ' b="1"')))
+  })
+})

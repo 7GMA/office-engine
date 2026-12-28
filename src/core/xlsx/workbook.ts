@@ -10,8 +10,9 @@ import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat } from './numfmt'
+import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
@@ -26,8 +27,9 @@ import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
+import { addTableLooks } from './table-look'
 import type { TailOf } from './follow'
-import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -141,6 +143,24 @@ export function wrote(d: SheetData, c?: number) {
   else d.written.set(c, ++d.writes)
 }
 
+/** what the rows of a sheet say of themselves, with a count of the changes: what is found over all of them is kept by it */
+export class RowAttrMap extends Map<number, RowAttrs> {
+  // (declared only: `Map`'s constructor already calls `set`)
+  declare rev?: number
+  override set(r: number, a: RowAttrs): this {
+    this.rev = (this.rev ?? 0) + 1
+    return super.set(r, a)
+  }
+  override delete(r: number): boolean {
+    this.rev = (this.rev ?? 0) + 1
+    return super.delete(r)
+  }
+  override clear() {
+    this.rev = (this.rev ?? 0) + 1
+    super.clear()
+  }
+}
+
 export class SheetData implements MarkHolder {
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
@@ -179,7 +199,7 @@ export class SheetData implements MarkHolder {
   /** what cells of the file hold that the model has no place for (rich value metadata, runs of inline text, data tables…), by cell key: see `CellXtra` */
   xtra = new Map<number, CellXtra>()
   /** row heights in pt / hidden flags (from the file or the editor) */
-  rowAttrs = new Map<number, RowAttrs>()
+  rowAttrs = new RowAttrMap()
   /** rows grown to fit a large font (no explicit height in the file): px */
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
@@ -858,6 +878,10 @@ export function stylesPartOf(pkg: OpcPackage, rels: Rels): string | undefined {
   return relOfType(rels, 'styles')?.target ?? (pkg.has(DEFAULT_STYLES_PART) ? DEFAULT_STYLES_PART : undefined)
 }
 
+/** a number of column `c` with style `s`, as its format shows it */
+const numberCell = (c: number, s: number, f: Formatted): CellOut =>
+  f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
+
 /**
  * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format
  * (General), which keeps its digits (what is shown is rounded to the column's width), and a text another program
@@ -880,6 +904,8 @@ export interface DefinedName {
   name: string
   text: string
   local?: number
+  /** kept out of the lists of names (Excel's own, an add-in's) */
+  hidden?: boolean
 }
 
 /** a table column's name as written in its part: `_x000a_` is a line break */
@@ -992,6 +1018,17 @@ export class XlsxWorkbook {
     return wb
   }
 
+  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables */
+  bookNames(sheet: number): BookName[] {
+    const out: BookName[] = []
+    for (const list of this.names.values()) {
+      const n = list.find((x) => x.local === sheet) ?? list.find((x) => x.local === undefined)
+      if (n && !n.hidden) out.push({ name: n.name, of: n.text })
+    }
+    for (const t of this.tables) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
+    return out.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
+  }
+
   /**
    * Reads the defined names and the tables from the package as it is now: when the file is opened, and after an
    * edit rewrote them (rows / columns moved, a sheet renamed or deleted).
@@ -1009,7 +1046,7 @@ export class XlsxWorkbook {
       // (local to a sheet that is not a worksheet: no formula of a cell can use it)
       if (local !== undefined && local < 0) continue
       const list = names.get(name.toLowerCase())
-      const def: DefinedName = { name, text: n.t.trim(), local }
+      const def: DefinedName = { name, text: n.t.trim(), local, ...(n.a.hidden === '1' || n.a.hidden === 'true' ? { hidden: true } : {}) }
       if (list) list.push(def)
       else names.set(name.toLowerCase(), [def])
     }
@@ -1026,6 +1063,11 @@ export class XlsxWorkbook {
           if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
           const listed = kid(t, 'autoFilter')?.a.ref
           const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
+          const info = kid(t, 'tableStyleInfo')
+          const on = (v: string | undefined) => v === '1' || v === 'true'
+          const look = info?.a.name
+            ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
+            : undefined
           out.push({
             name,
             sheet: sheet.name,
@@ -1034,6 +1076,7 @@ export class XlsxWorkbook {
             totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
             columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
             ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
+            ...(look ? { look } : {}),
             part: r.target,
           })
         }
@@ -1302,7 +1345,7 @@ export class XlsxWorkbook {
     if (d.pages) await d.pages.ensure(Math.max(0, r0), r1)
   }
 
-  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats make of them (`RowOut.cf`). */
+  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
   async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
@@ -1329,7 +1372,7 @@ export class XlsxWorkbook {
         switch (t) {
           case T_NUM: {
             const f = formatValue(v as number, xf.numFmt, this.date1904)
-            cells.push(f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1])
+            cells.push(numberCell(c, s, f))
             break
           }
           case T_SST: {
@@ -1354,7 +1397,7 @@ export class XlsxWorkbook {
             if (serial === null) cells.push([c, (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, ''), s, 1])
             else {
               const f = formatValue(serial, xf.numFmt, this.date1904)
-              cells.push(f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1])
+              cells.push(numberCell(c, s, f))
             }
             break
           }
@@ -1366,7 +1409,7 @@ export class XlsxWorkbook {
         // however the file stores one. A shared formula's cells have their own text only once they are written out:
         // until then they are in `depOf`.
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
-        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = [c, '', s, out[3], out[4], undefined, 1]
+        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
       }
       const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
@@ -1374,7 +1417,9 @@ export class XlsxWorkbook {
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
     const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole'))
-    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled ? { cond: true } : {}) }
+    // (under the conditional formats, so after them; stripes and edges depend on other rows, as a rule may: `cond`)
+    const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
+    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
   }
 
   /**
