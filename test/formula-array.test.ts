@@ -298,10 +298,54 @@ describe('as a file writes them', () => {
     expect(stripFunctionPrefixes('=_xlfn.SINGLE(SUM(A1:A3))+_xlfn.SINGLE(B1)')).toBe('=@SUM(A1:A3)+@B1')
     expect(stripFunctionPrefixes('_xlfn.SINGLE(_xlfn.ANCHORARRAY(Sheet2!B2))')).toBe('@Sheet2!B2#')
     expect(stripFunctionPrefixes('_xlfn.SINGLE(A1:A3*2)')).toBe('SINGLE(A1:A3*2)')
-    for (const f of ['=@SUM(A1:A3)+@B1', 'SUM(A1#)', '@Sheet2!B2#', 'LET(x,1,x+1)']) expect(stripFunctionPrefixes(withFunctionPrefixes(f))).toBe(f)
+    expect(stripFunctionPrefixes("T[ [#This Row], [Unit '[kg']] ]*2")).toBe("T[@[Unit '[kg']]]*2")
+    expect(stripFunctionPrefixes('SUM(T[[#Data],[#This Row],[Qty]],"T[#This Row]")')).toBe('SUM(T[[#Data],[#This Row],[Qty]],"T[#This Row]")')
+    for (const f of ['=@SUM(A1:A3)+@B1', 'SUM(A1#)', '@Sheet2!B2#', 'LET(x,1,x+1)', '=Table1[@Qty]*2', 'SUM(Table1[@[Q1]:[Q4]])', 'Table1[@]', "=T[@[Unit '[kg']]]"]) expect(stripFunctionPrefixes(withFunctionPrefixes(f))).toBe(f)
     // what was read from a file evaluates as it is
     expect(ev('_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(A1))')).toBe(6)
     expect(ev('SUM(_xlfn.ANCHORARRAY(A1))')).toBe(7)
     expect(ev('_xlfn.SINGLE(A1:A4)', 1, 5)).toBe(1)
   })
+
+  test('what is shown is written as it was: a function not known here keeps its prefix, a range from SINGLE() its words', () => {
+    for (const f of ['_xlfn.ECMA.CEILING(A1,1)', '=_xlfn._xlws.PY(0,1,A1)', '_xludf.MYFN(A1)']) expect([stripFunctionPrefixes(f), withFunctionPrefixes(f)]).toEqual([f, f])
+    expect(stripFunctionPrefixes('SUM(_xlfn.SINGLE(A1):B9)')).toBe('SUM(SINGLE(A1):B9)')
+  })
+
+  test('@ and # are written for what they are read to apply to', () => {
+    expect(withFunctionPrefixes('=@-B1')).toBe('=_xlfn.SINGLE(-B1)')
+    expect(withFunctionPrefixes('@{1,2}+@"a"')).toBe('_xlfn.SINGLE({1,2})+_xlfn.SINGLE("a")')
+    expect(withFunctionPrefixes('@A1#:B9')).toBe('_xlfn.SINGLE(_xlfn.ANCHORARRAY(A1):B9)')
+    expect(withFunctionPrefixes('@B2:D4 C1:C9*2')).toBe('_xlfn.SINGLE(B2:D4 C1:C9)*2')
+    expect(withFunctionPrefixes('@LAMBDA(x,x)(A1:A3)')).toBe('_xlfn.SINGLE(_xlfn.LAMBDA(_xlpm.x,_xlpm.x)(A1:A3))')
+    expect(ev('@-A1')).toBe(-3)
+    // formulas put together at random, the same ones each time: read the same as written, and written the same after being shown
+    const forms = ['A1', 'B2:B4', 'name', 'T[Q]', 'T[@Q]', '@$', 'A1#', '($)', '_xlfn.SINGLE($)', '_xlfn.ANCHORARRAY($)', 'IFS($,$)', 'SUM($)', '$+$', '$:B9', 'FILTER($,$)', '_xlfn.ECMA.CEILING($,1)', '-$', '$%', '{1,2}', 'B2:D4 $', '($,$)', '$#', 'OFFSET($,1,1)']
+    let seed = 1
+    const any = (depth: number): string => forms[(seed = (seed * 48271) % 0x7fffffff) % (depth > 3 ? 4 : forms.length)].replace(/\$/g, () => any(depth + 1))
+    let read = 0
+    for (let i = 0; i < 4000; i++) {
+      const typed = any(0)
+      let ast: unknown
+      try {
+        ast = parseFormula(typed.replaceAll('T[@Q]', 'T[[#This Row],[Q]]'))
+      } catch {
+        continue
+      }
+      read++
+      const held = withFunctionPrefixes(typed)
+      expect(parseFormula(held)).toEqual(ast as never)
+      expect(withFunctionPrefixes(stripFunctionPrefixes(held))).toBe(held)
+    }
+    expect(read).toBeGreaterThan(2000)
+  })
+
+  test('takes time that grows with the length of the formula, not with its square; one too long to be read stays as it is', () => {
+    expect(withFunctionPrefixes('@'.repeat(4000) + 'A1')).toHaveLength(4000 * 14 + 2)
+    const n = 60_000
+    for (const f of ['@'.repeat(n) + 'A1', '@('.repeat(n) + 'A1' + ')'.repeat(n), '('.repeat(n) + 'A1' + ')#'.repeat(n), '_xlfn.SINGLE('.repeat(n) + 'A1' + ')'.repeat(n)]) {
+      expect(withFunctionPrefixes(f)).toBe(f)
+      expect(stripFunctionPrefixes(f).length).toBeGreaterThan(n)
+    }
+  }, 20_000)
 })

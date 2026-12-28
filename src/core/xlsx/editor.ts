@@ -1180,6 +1180,7 @@ export class XlsxEditor {
 
   private apply(d: SheetData, cells: CellChange[], which: 'prev' | 'next') {
     const sheet = [...this.wb.sheetsData].find(([, x]) => x === d)?.[0] ?? 0
+    if (which === 'next') for (const ch of cells) if (ch.nextF !== undefined) [ch.next, ch.nextF] = this.spelled(d, ch.key, ch.next, ch.nextF)
     const formulaKeys: { sheet: number; key: number }[] = []
     const reach = [d.maxRow, d.maxCol]
     // A value a dynamic array formula spilled into a cell is not the cell's own: what is typed over it replaces
@@ -1218,6 +1219,16 @@ export class XlsxEditor {
     })
     this.lastRecalc = changed.length || formulaKeys.length ? [...this.wb.calc.recalc(changed.map((c) => ({ sheet, key: c.key })), formulaKeys)] : []
     this.lastGrown = d.maxRow > reach[0] || d.maxCol > reach[1] ? { rows: d.maxRow + 1, cols: d.maxCol + 1 } : undefined
+  }
+
+  /**
+   * A formula cell with its formula as the sheet holds it, which is as a file does (`withFunctionPrefixes`): the copy it
+   * was typed in and one that opened the saved file hold one text, and what is compared by it (an undo, the
+   * fingerprint of the workbook) is the same for both. A formula not computed yet has its text as value.
+   */
+  private spelled(d: SheetData, key: number, e: Entry | null, f: string): [Entry | null, string] {
+    const g = withFunctionPrefixes(f, f.includes('[') ? tableAt(this.wb, d, Math.floor(key / MAX_COL), key % MAX_COL) : undefined)
+    return [g !== f && e?.[0] === T_STR && e[1] === '=' + f ? [T_STR, '=' + g, e[2]] : e, g]
   }
 
   /** whether two cells hold the same: a formula by its text, anything else by its kind and value */
@@ -2257,9 +2268,13 @@ export class XlsxEditor {
       if (![g.r0, g.r1].every((n) => int(n, MAX_ROWS)) || ![g.c0, g.c1].every((n) => int(n, MAX_COL))) ok = false
       return { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }
     }
+    // (an operation of an older version says its formulas as they were typed)
+    const held = (key: number, e: Entry | null, f: string | undefined): [Entry | null, string | undefined] => (f === undefined || !ok ? [e, f] : this.spelled(this.sheet(sheet), key, e, f))
     const cells: CellChange[] = x.cells.map((c) => {
       if (!c || !int(c.key, CELLS)) ok = false
-      return { key: c?.key, prev: entry(c?.prev), next: entry(c?.next), prevF: text(c?.prevF), nextF: text(c?.nextF), ...(c?.prevD !== undefined ? { prevD: !!c.prevD } : {}), ...(c?.nextD !== undefined ? { nextD: !!c.nextD } : {}), ...(c?.prevA ? { prevA: area(c.prevA) } : {}), ...(c?.nextA ? { nextA: area(c.nextA) } : {}) }
+      const [prev, prevF] = held(c?.key, entry(c?.prev), text(c?.prevF))
+      const [next, nextF] = held(c?.key, entry(c?.next), text(c?.nextF))
+      return { key: c?.key, prev, next, prevF, nextF, ...(c?.prevD !== undefined ? { prevD: !!c.prevD } : {}), ...(c?.nextD !== undefined ? { nextD: !!c.nextD } : {}), ...(c?.prevA ? { prevA: area(c.prevA) } : {}), ...(c?.nextA ? { nextA: area(c.nextA) } : {}) }
     })
     const ch: Change = { sheet, cells, range: { r0: R.r0, c0: R.c0, r1: R.r1, c1: R.c1 } }
     if (x.lay) {
@@ -2326,7 +2341,8 @@ export class XlsxEditor {
       for (const o of x.others) {
         const i = index(o?.sheet)
         if (i < 0 || !int(o.key, CELLS) || typeof o.prev !== 'string' || typeof o.next !== 'string') return undefined
-        ch.others.push({ sheet: i, key: o.key, prev: o.prev, next: o.next })
+        const [prev, next] = [o.prev, o.next].map((f) => this.spelled(this.sheet(i), o.key, null, f)[1])
+        ch.others.push({ sheet: i, key: o.key, prev, next })
       }
     }
     if (x.restyle) {
@@ -2342,7 +2358,8 @@ export class XlsxEditor {
       const n = R.r1 - R.r0 + 1
       const pairs = (v: unknown): v is [number, string][] => Array.isArray(v) && v.every((p) => Array.isArray(p) && int(p[0], CELLS) && typeof p[1] === 'string')
       if (!Array.isArray(x.sort.order) || x.sort.order.length !== n || !x.sort.order.every((i) => int(i, n)) || new Set(x.sort.order).size !== n || !pairs(x.sort.before) || !pairs(x.sort.after)) return undefined
-      ch.sort = { order: [...x.sort.order], before: x.sort.before, after: x.sort.after }
+      const as = (v: [number, string][]) => v.map(([key, f]): [number, string] => [key, this.spelled(this.sheet(sheet), key, null, f)[1]])
+      ch.sort = { order: [...x.sort.order], before: as(x.sort.before), after: as(x.sort.after) }
     }
     if (x.moved?.kind === 'move') {
       const m = x.moved
@@ -3060,7 +3077,7 @@ export class XlsxEditor {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
-      const raw = opts.formulas && f ? '=' + f : held?.value
+      const raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : held?.value
       if (raw === undefined || (f && !opts.formulas)) continue
       let next = raw
       if (opts.whole) {

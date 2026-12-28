@@ -43,6 +43,15 @@ const REF_FUNCTIONS = new Set(['OFFSET', 'INDEX', 'INDIRECT', 'ANCHORARRAY', INT
 const MAX_NEST = 256
 const MAX_OPS = 4096
 
+/** an operator a file writes as a function (`@x`: SINGLE(x), `x#`: ANCHORARRAY(x)), and what it applies to: [from, to) of the text */
+export interface WrittenOut {
+  op: '@' | '#'
+  /** where the operator is */
+  at: number
+  from: number
+  to: number
+}
+
 const refLike = (a: Ast) => a.type === 'ref' || a.type === 'range' || a.type === 'name' || a.type === 'union' || (a.type === 'call' && REF_FUNCTIONS.has(a.name))
 
 class Parser {
@@ -51,6 +60,7 @@ class Parser {
     private readonly toks: Token[],
     /** whether white space came before each token */
     private readonly spaced: boolean[] = [],
+    private readonly written?: WrittenOut[],
   ) {}
 
   /** expressions open inside one another */
@@ -150,9 +160,12 @@ class Parser {
     }
     // @: the one value of a range / array that is the formula's own (a file writes it SINGLE)
     if (this.isOp('@')) {
-      this.i++
+      const at = this.toks[this.i++]
       this.deeper()
-      return { type: 'call', name: 'SINGLE', args: [this.unary()] }
+      const from = this.peek()?.s ?? at.e
+      const arg = this.unary()
+      this.written?.push({ op: '@', at: at.s, from, to: this.toks[this.i - 1].e })
+      return { type: 'call', name: 'SINGLE', args: [arg] }
     }
     return this.intersect()
   }
@@ -178,8 +191,10 @@ class Parser {
   }
   /** x#: all the cells the dynamic array formula in x fills */
   private spilled(): Ast {
+    const from = this.peek()?.s ?? 0
     let x = this.primary()
     while (this.isOp('#')) {
+      this.written?.push({ op: '#', at: this.toks[this.i].s, from, to: this.toks[this.i - 1].e })
       this.i++
       this.deeper()
       x = { type: 'call', name: 'ANCHORARRAY', args: [x] }
@@ -284,8 +299,11 @@ class Parser {
   }
 }
 
-/** Parse formula text (OOXML stored form, without '='; a leading '=' is tolerated). Throws FormulaSyntaxError. */
-export function parseFormula(text: string): Ast {
+/**
+ * Parse formula text (OOXML stored form, without '='; a leading '=' is tolerated). Throws FormulaSyntaxError.
+ * `written`: gets the operators a file writes as functions, their places counted without the '='.
+ */
+export function parseFormula(text: string, written?: WrittenOut[]): Ast {
   const src = text.startsWith('=') ? text.slice(1) : text
   const toks: Token[] = []
   const spaced: boolean[] = []
@@ -299,7 +317,7 @@ export function parseFormula(text: string): Ast {
     }
   }
   if (!toks.length) throw new FormulaSyntaxError('empty formula', 0)
-  const p = new Parser(toks, spaced)
+  const p = new Parser(toks, spaced, written)
   const ast = p.expr()
   if (p.i < toks.length) throw new FormulaSyntaxError('unexpected token', toks[p.i].s)
   return ast
