@@ -54,6 +54,10 @@
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
  * - 16: a row or a column inserted takes the formats and the height or width of the one above it or to its left
+ * - 17: a link of a document to a place in it (`#name`) is written as `w:anchor`, not as an address outside; a relative
+ *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
+ * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
+ *   converts the upload itself)
  * - 19: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
  *   converts the upload itself)
  */

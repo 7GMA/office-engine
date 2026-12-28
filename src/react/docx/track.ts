@@ -5,7 +5,7 @@
  * before and after it, so every editing path is covered without touching them.
  *
  * Not tracked: formatting, paragraph marks (Enter, joining paragraphs), pictures and other objects (removed for real;
- * one already deleted in the file stays deleted).
+ * one already deleted in the file stays deleted). The reference of a note with a mark of its own is, with that mark.
  */
 import type { Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
@@ -28,6 +28,8 @@ function flatten(paras: Paragraph[]): Tok[] {
 }
 
 const same = (a: Tok, b: Tok) => (a.b || b.b ? !!a.b && !!b.b : a.ch === b.ch && (!a.obj || a.run === b.run))
+/** the reference of a note whose mark is the text after it: it is deleted as that text is */
+const marked = (t: Tok | undefined) => !!t && isText(t) && t.run.t === 'ref' && t.run.own !== undefined
 const high = (t: Tok | undefined) => !!t && isText(t) && /[\uD800-\uDBFF]/.test(t.ch)
 
 /** global offset of a position in a list of paragraphs addressed from `pa0` (paragraph marks count one) */
@@ -89,6 +91,8 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const maxS = ga !== undefined && gf !== undefined ? B.length - Math.max(ga, gf) : B.length
   let p = 0
   while (p < maxP && p < B.length && p < N.length && same(B[p], N[p])) p++
+  // (before a note's reference is before its mark too: a letter of the mark was deleted, the reference is where it was)
+  if (p === maxP && marked(B[p]) && p < N.length && same(B[p], N[p])) p++
   if (high(B[p - 1])) p--
   let s = 0
   while (s < maxS && s < B.length - p && s < N.length - p && same(B[B.length - 1 - s], N[N.length - 1 - s])) s++
@@ -103,7 +107,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // was two insertions.) A change read from the file has its w:id: it was made before, and what is typed now is a
   // change of its own, of now, also when the author's name is the same (two people who never set one are both "Me").
   const own = (t: Tok | undefined, k: TrackMark['k']): TrackMark | undefined => {
-    if (!t || !isText(t) || t.obj || !t.tc || t.tc.k !== k || t.tc.author !== mark.author || t.tc.mv || t.tc.id !== undefined) return undefined
+    if (!t || !isText(t) || (t.obj && !marked(t)) || !t.tc || t.tc.k !== k || t.tc.author !== mark.author || t.tc.mv || t.tc.id !== undefined) return undefined
     // (a deletion of text someone inserted carries that insertion: it belongs to that text, not to the change)
     const { ins: theirs, ...plain } = t.tc
     return theirs ? plain : t.tc
@@ -115,7 +119,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // someone else's becomes a deletion, so the reviewer still sees it. Objects go for real, unless already deleted.
   // (an object the edit puts back as it was, a deleted one a selection goes over, is not taken out: it would be twice)
   const back = new Set(inserted.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
-  const stays = removed.filter((t): t is Extract<Tok, { b?: false }> => isText(t) && !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || (!t.obj && !(t.tc?.k === 'ins' && t.tc.author === mark.author))))
+  const stays = removed.filter((t): t is Extract<Tok, { b?: false }> => isText(t) && !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || ((!t.obj || marked(t)) && !(t.tc?.k === 'ins' && t.tc.author === mark.author))))
   const struck = (t: Tok | undefined) => !!t && isText(t) && t.tc?.k !== 'del'
   const text = (t: Tok) => isText(t) && !t.obj
   // In the paragraph, the text before the edit is followed by what stays (deletions made before, and the text struck
@@ -129,6 +133,8 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     if (first < 0) first = i
     last = i
   })
+  // (a note's reference struck out with the last letter of its mark: it goes on with the letters struck out before)
+  if (first >= 0 && first < last && marked(stays[first]) && !struck(stays[first + 1])) first = stays.findIndex((t, i) => i > first && struck(t))
   const piece = first >= 0 && stays.slice(first, last + 1).every(struck)
   const del: TrackMark =
     (piece ? own(first > 0 ? stays[first - 1] : left, 'del') ?? own(last < stays.length - 1 ? stays[last + 1] : inserted.length ? undefined : right, 'del') : undefined) ??
@@ -151,11 +157,12 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const out = next.map((q, j) => ({ ...q, runs: runsOf(paras[j] ?? []), edited: true }))
 
   // the caret: after the kept text when it was past the removal (typing over a selection, Delete), else where it was
+  // (a note's reference and its mark are one place: Delete before the two, or in the mark, is at the start as well)
   const fwd =
     !!selBefore &&
     selBefore.a.pa === selBefore.f.pa &&
     selBefore.a.o === selBefore.f.o &&
-    globalOf(before, pa0, selBefore.a.pa, selBefore.a.o) === p
+    (ga === p || (ga !== undefined && ga < B.length - s && (marked(B[p]) || (ga === p - 1 && marked(B[ga])))))
   const lens = out.map((q) => plen(q.runs as RRun[]))
   const move = (pos: Sel['a']) => {
     const g = globalOf(next, pa0, pos.pa, pos.o)
