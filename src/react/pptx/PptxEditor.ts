@@ -2,10 +2,13 @@ import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
-import { collapsed, formatRange, normalize, plen, runAt, type RRun, type Sel } from '../edit/rich'
+import { opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { collapsed, formatRange, normalize, plen, runAt, sliceRuns, type RRun, type Sel } from '../edit/rich'
 
-type RunStyle = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href'>
+/** clipboard type of a selection with fields or equations (see `copy`) */
+const CLIP = 'application/x-office-engine-slide-text'
+
+type RunStyle = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'rp'>
 /**
  * A run with how its characters were read back (`view.read`), the style and the settings it had then (`of`, `set`) and
  * the level its paragraph was read at: for drawing, and for the size the toolbar says.
@@ -56,8 +59,9 @@ export interface PptxFormat {
 const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, hl: r.hl })
 
 function toEdit(p: TPara): EPara {
+  // (`rp`: runs that differ in the file, in anything, are not joined: a joined run is written as its first)
   const runs: RRun[] = p.runs.map((r) =>
-    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src },
+    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src, ...(r.rp ? { rp: r.rp } : {}) },
   )
   return { runs: normalize(runs), base: p, algn: p.algn, k: p.k }
 }
@@ -181,6 +185,8 @@ export class PptxEditor implements RichHost<EPara> {
   private commits: { slide: number; sid: number; cell?: [number, number]; paras: EPara[]; specs: PParaSpec[]; failed?: number; step: boolean }[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
+  /** says of clipboard data that it was copied from the text now edited */
+  private clip = ''
   private committing?: Promise<void>
   onChange?: () => void
   onCommitted?: (slide: number, model: SlideModel) => void
@@ -221,6 +227,7 @@ export class PptxEditor implements RichHost<EPara> {
     this.future = []
     this.pend = null
     this.step = true
+    this.clip = Math.random().toString(36).slice(2)
   }
 
   /** the slide list changed under the text (a collaborator's edit): it goes on in its slide, now the one at `slide` */
@@ -294,6 +301,31 @@ export class PptxEditor implements RichHost<EPara> {
   }
   clearPending() {
     this.pend = null
+  }
+
+  /**
+   * A selection with a field or an equation in it is put on the clipboard as text, and as itself for pasting into the
+   * same text; any other is left to the browser.
+   */
+  copy(sel: Sel, data: DataTransfer, cut: boolean): boolean {
+    const [a, b] = ordered(this, sel)
+    const first = Number(a.pa)
+    const lines = this.paras.slice(first, Number(b.pa) + 1).map((p, i) => sliceRuns(p.runs, i ? 0 : a.o, first + i === Number(b.pa) ? b.o : plen(p.runs)))
+    if (!lines.some((runs) => runs.some((r) => r.t === 'fld'))) return false
+    data.setData('text/plain', lines.map((runs) => runs.map((r) => r.text ?? '').join('')).join('\n'))
+    // (text takes the look of where it is pasted, as pasted text does)
+    data.setData(CLIP, JSON.stringify({ of: this.clip, lines: lines.map((runs) => runs.map((r) => (r.t === 'fld' ? r : { t: 'text', text: r.text }))) }))
+    if (cut) opDelete(this, sel)
+    return true
+  }
+
+  pasteRich(sel: Sel, data: DataTransfer): boolean {
+    const clip = data.getData(CLIP)
+    const read = clip ? (JSON.parse(clip) as { of: string; lines: RRun[][] }) : undefined
+    // (a field or an equation is told by where it is in this text: another has none of it, and gets the text)
+    if (read?.of !== this.clip) return false
+    opInsertRuns(this, sel, read.lines)
+    return true
   }
 
   replace(pas: string[], next: EPara[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}) {

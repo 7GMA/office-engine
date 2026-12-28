@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import { fromB64, openFile, useBrowser, viewer, type Viewer } from './harness'
 import type { SlideModel } from '../src/core/pptx/types'
+import { unzipBlob } from '../test/package-closed'
+import { buildDeck, chart, group, sp, type Deck } from '../test/pptx-delete-deck'
 
 useBrowser()
 
@@ -245,4 +247,73 @@ test('Office, text and printable exports await the same pending slide work', asy
     expect(text).toContain('Latest exported text')
     expect(v.errors).toEqual([])
   }
+})
+
+test('Rotate keeps a group\'s own flips, and is not offered for a chart (#269)', async () => {
+  const flipped = sp(21).replace('<a:xfrm>', '<a:xfrm flipH="1">')
+  const g = group(11, flipped + sp(22)).replace('<p:grpSpPr/>', '<p:grpSpPr><a:xfrm><a:off x="2000000" y="1000000"/><a:ext cx="3000000" cy="3000000"/><a:chOff x="2000000" y="1000000"/><a:chExt cx="3000000" cy="3000000"/></a:xfrm></p:grpSpPr>')
+  const frame = chart(5, 'rIdNone').replace('<a:off x="500000" y="450000"/>', '<a:off x="7000000" y="4000000"/>')
+  const deck: Deck = { els: [[11, g], [5, frame]], rels: [], parts: {}, types: {} }
+  const b64 = Buffer.from(await (await buildDeck(deck)).arrayBuffer()).toString('base64')
+  const v = await viewer({ editable: true, onSave: true })
+  await v.page.evaluate((b64) => window.__setProps({ src: new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'turn.pptx') }), b64)
+  await v.ready('pptx')
+  const slide = v.page.locator('.de-slide-frame').first()
+  const menu = v.page.locator('.de-menu, [role="menu"]')
+
+  await slide.locator('[data-top="5"]').first().click({ button: 'right' })
+  await menu.first().waitFor()
+  expect(await v.page.getByRole('menuitem', { name: 'Rotate 90° clockwise' }).count()).toBe(0)
+  await v.page.keyboard.press('Escape')
+  expect(await v.page.getByTitle('Rotate', { exact: true }).count()).toBe(0)
+
+  await slide.locator('[data-sid="22"]').click({ button: 'right' })
+  await v.page.getByRole('menuitem', { name: 'Rotate 90° clockwise' }).click()
+  await v.page.keyboard.press('ControlOrMeta+s')
+  const file = await v.waitEvent('save')
+  const xml = new TextDecoder().decode((await unzipBlob(fromB64(file.b64)))['ppt/slides/slide1.xml'])
+  expect(/<p:grpSpPr><a:xfrm[^>]*>/.exec(xml)![0]).toBe('<p:grpSpPr><a:xfrm rot="5400000">')
+  expect(v.errors).toEqual([])
+})
+
+test('an equation in a text is one unit under the keys, and cut and pasted it stays one', async () => {
+  const math = (t: string) => `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><a14:m><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>${t}</m:t></m:r></m:oMath></a14:m></mc:Choice></mc:AlternateContent>`
+  const eq = math('E=mc')
+  const shape = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="s"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500000" y="500000"/><a:ext cx="6000000" cy="1500000"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>ab</a:t></a:r>${eq}<a:r><a:t>cd</a:t></a:r></a:p></p:txBody></p:sp>`
+  const deck: Deck = { els: [[2, shape]], rels: [], parts: {}, types: {} }
+  const b64 = Buffer.from(await (await buildDeck(deck)).arrayBuffer()).toString('base64')
+  const v = await viewer({ editable: true, onSave: true })
+  await v.page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await v.page.evaluate((b64) => window.__setProps({ src: new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], 'eq.pptx') }), b64)
+  await v.ready('pptx')
+  await v.page.locator('.de-slide-frame').first().locator('[data-sid="2"]').getByText('E=mc').click()
+  await v.page.locator('.de-txt-edit').waitFor()
+  const text = () => v.page.locator('.de-txt-edit [data-pa="0"]').textContent()
+  const keys = async (...k: string[]) => {
+    for (const x of k) await v.page.keyboard.press(x)
+  }
+  // a click on it puts the caret beside it: one step goes past it, and what is typed there is outside it
+  await keys('ArrowRight')
+  await v.page.keyboard.type('x')
+  expect(await text()).toBe('abE=mcxcd')
+  const box = (await v.page.locator('.de-txt-edit [data-obj]').boundingBox())!
+  await v.page.mouse.click(box.x + 3, box.y + box.height / 2)
+  await v.page.keyboard.type('y')
+  expect(await text()).toBe('abyE=mcxcd')
+  await keys('Backspace')
+  // cut with the character before it, pasted at the end
+  await keys('ArrowRight', 'Shift+ArrowLeft', 'Shift+ArrowLeft', 'ControlOrMeta+x')
+  expect(await text()).toBe('axcd')
+  await keys('ArrowRight', 'ArrowRight', 'ArrowRight', 'ControlOrMeta+v')
+  expect(await text()).toBe('axcdbE=mc')
+  // Backspace takes it whole
+  await keys('Backspace')
+  expect(await text()).toBe('axcdb')
+  await keys('ControlOrMeta+z')
+  expect(await text()).toBe('axcdbE=mc')
+  await keys('ControlOrMeta+s')
+  const file = await v.waitEvent('save')
+  const xml = new TextDecoder().decode((await unzipBlob(fromB64(file.b64)))['ppt/slides/slide1.xml'])
+  expect(xml).toContain(eq)
+  expect(v.errors).toEqual([])
 })

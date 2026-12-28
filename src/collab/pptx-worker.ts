@@ -42,6 +42,8 @@ interface Rec {
   bg?: Pair<string | null>
   /** what it noted as deleted from the slide (see `core/pptx/prune`): a rollback forgets it, an undo does not */
   noted?: string[]
+  /** the relationships it made for parts it copied (a duplicated chart): a rollback takes them and the parts away */
+  made?: string[]
 }
 
 export interface PptxCollabResult {
@@ -372,6 +374,7 @@ export class PptxCollabWorker {
     if (i < 0) return { res: {}, rec: null }
     const before = await this.capture(path)
     const had = pres.deleted.get(path)?.size ?? 0
+    const made: string[] = []
     if (op.t === 'text') {
       // (an edit that did nothing where it was made)
       if (op.xml && !op.xml.length) return { res: {}, rec: null }
@@ -397,7 +400,7 @@ export class PptxCollabWorker {
         const media = this.images.get(key) ?? (named && MEDIA_RE.test(named) ? named : undefined)
         ops.push({ ...rest, rid: media && pres.pkg.has(media) ? await slideImageRel(pres, path, media) : undefined } as ShapeOp)
       }
-      await shapeOps(pres, i, ops)
+      await shapeOps(pres, i, ops, made)
     } else if (target) await this.restore(target, op.which === 'prev' ? 'before' : 'after')
     // shared undo replaces the view's own shape history
     pres.undoStack = []
@@ -405,6 +408,7 @@ export class PptxCollabWorker {
     const rec = diffFrames(before, await this.capture(path), { id: ++this.seq, path, op: op.id })
     const noted = pres.deleted.get(path)
     if (noted && noted.size > had) rec.noted = [...noted].slice(had)
+    if (made.length) rec.made = made
     this.add(rec)
     return { res: await this.model(path), rec: rec.id, ...(carried ? { carried } : {}) }
   }
@@ -419,6 +423,8 @@ export class PptxCollabWorker {
     this.drop(r)
     for (const k of r.noted ?? []) this.pres.deleted.get(r.path)?.delete(k)
     await this.restore(r, 'before')
+    // applied again, it copies to the same names, as on a copy that never rolled it back
+    if (r.made) await this.pres.pkg.dropOrphaned(() => this.pres.pkg.removeRels(r.path, r.made!))
     return this.model(r.path)
   }
 }

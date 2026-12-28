@@ -64,7 +64,7 @@ export type SlideCmd = 'add' | 'duplicate' | 'delete' | 'up' | 'down' | 'hide'
 export function PptxToolbar(props: {
   editor: PptxEditor
   /** selected shape (not editing its text) */
-  shape: { canText: boolean; anchor?: 't' | 'ctr' | 'b' } | null
+  shape: { canText: boolean; canTurn: boolean; anchor?: 't' | 'ctr' | 'b' } | null
   /** anchor of the text box being edited */
   textAnchor?: 't' | 'ctr' | 'b'
   canUndo: boolean
@@ -174,19 +174,21 @@ export function PptxToolbar(props: {
             ]}
             onPick={(v) => props.onArrange(v as Arrange)}
           />
-          <Dropdown
-            title={t.pptx.rotate}
-            icon="rotate"
-            label={null}
-            menuWidth={220}
-            options={[
-              { value: 'cw', label: t.pptx.cw, icon: 'rotate' },
-              { value: 'ccw', label: t.pptx.ccw, icon: 'rotateCcw' },
-              { value: 'flipH', label: t.pptx.flipH, icon: 'flipH', sep: true },
-              { value: 'flipV', label: t.pptx.flipV, icon: 'flipV' },
-            ]}
-            onChange={(v) => props.onRotate(v as Rotate)}
-          />
+          {props.shape.canTurn && (
+            <Dropdown
+              title={t.pptx.rotate}
+              icon="rotate"
+              label={null}
+              menuWidth={220}
+              options={[
+                { value: 'cw', label: t.pptx.cw, icon: 'rotate' },
+                { value: 'ccw', label: t.pptx.ccw, icon: 'rotateCcw' },
+                { value: 'flipH', label: t.pptx.flipH, icon: 'flipH', sep: true },
+                { value: 'flipV', label: t.pptx.flipV, icon: 'flipV' },
+              ]}
+              onChange={(v) => props.onRotate(v as Rotate)}
+            />
+          )}
           <Dropdown
             title={t.pptx.alignOnSlide}
             icon="alignObj"

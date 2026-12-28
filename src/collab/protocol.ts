@@ -33,8 +33,11 @@
  *   left is gone
  * - 6: a clear, fill, paste, format or replacement leaves the rows a filter hides as they are, and says which they were
  *   (`skip`); a sort leaves rows hidden by hand in place too, and takes the data validations of its rows with them
+ * - 7: in a presentation a duplicated slide takes its speaker notes, and a duplicated chart or diagram parts of its own;
+ *   a shape inside `mc:AlternateContent` is moved, deleted and edited; a table or chart is not turned; a line's weight
+ *   or dash writes no colour of its own; an equation is an item of a text, as a field is, and text operations carry it
  */
-export const OPS_REV = 6
+export const OPS_REV = 7
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

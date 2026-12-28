@@ -7,6 +7,20 @@ import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
 import { useStrings } from '../strings'
 import { geomFillPath, geomPath, LINE_GEOMS } from '../../core/pptx/geometry'
+import { getSel } from '../edit/input'
+
+/**
+ * A click on a field or an equation (one thing, not editable) puts the caret beside it, on the side clicked: inside it
+ * nothing typed would reach the text.
+ */
+export function caretBeside(atom: Element, x: number) {
+  const s = getSel(atom)
+  // (a drag across it is left as it is)
+  if (!s?.isCollapsed) return
+  const box = atom.getBoundingClientRect()
+  const at = Array.prototype.indexOf.call(atom.parentNode!.childNodes, atom)
+  s.collapse(atom.parentNode, x > box.left + box.width / 2 ? at + 1 : at)
+}
 
 function boxStyle(b: Box): CSSProperties {
   const t: string[] = []
@@ -112,7 +126,7 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
           if (edit) {
             if (r.fld)
               return (
-                <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)}>
+                <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
                   {r.text}
                 </span>
               )

@@ -161,7 +161,7 @@ An XLSX or PPTX snapshot is the document saved at `seq`, and a client joins from
 
 | operation | carries | instead of |
 | --- | --- | --- |
-| a text edit in a slide (`text`) | the paragraphs it writes, as XML (`xml`; none: the edit did nothing where it was made, its shape being gone) | references to the runs of the text as the file first had it (`paras`), which a file saved since no longer has |
+| a text edit in a slide (`text`) | the paragraphs it writes, as XML (`xml`: every paragraph of the text, those the edit did not change as they were; none: the edit did nothing where it was made, its shape being gone) | references to the runs of the text as the file first had it (`paras`), which a file saved since no longer has |
 | undo / redo (`revert`) | what the operation taken back had changed (`rec`): cells with their formats as content, layout, rules; shapes before and after. `null`: the copy that takes it back holds no record of it, and nothing is taken back anywhere | the name of that operation, for each copy to look up its own record of it |
 | a picture inserted in a slide | the part that holds its image (`media`) | the key it was sent under |
 

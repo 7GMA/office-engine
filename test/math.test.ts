@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { mathOmml, mathOf } from '../src/core/math/omml'
 import { MAX_TEX, mathmlString, texMathml, texToMathml, type MNode } from '../src/core/math/tex'
-import { ommlText } from '../src/core/docx/omml'
+import { ommlText } from '../src/core/math/linear'
 import { parseXml } from '../src/core/xml'
 
 /** the drawing of a formula as markup (without the math / semantics wrapper and the annotation) */
