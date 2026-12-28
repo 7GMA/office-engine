@@ -2,8 +2,8 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { copiedCells, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
-import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
 import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
@@ -190,10 +190,15 @@ function shownNear(sheets: WorkbookMeta['sheets'], at: number): number {
 }
 
 /**
- * The block a cut is to move when pasted, where it is now (null: it is no block any more, and the paste is a plain
- * one). One object for a clip and the copies made of it: what changes while a paste is on its way is not lost.
+ * The cells copied or cut, where they are now: they are marked, and a cut moves them when pasted (null: forgotten, and
+ * the paste of a cut is that of a copy). One object for a clip and the copies made of it: what changes while a paste is
+ * on its way is not lost. `sent`: edits of cells sent since and not answered yet, which will forget them. `whole`: taken
+ * by a column or row head, so not grown to the merged cells it crosses.
  */
-type CutFrom = { pending: PendingCut | null; notes?: string }
+type ClipFrom = { pending: PendingCut | null; sent: number; whole?: boolean }
+
+/** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
+const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'gridlines', 'colWidth', 'rowHeight', 'freeze', 'filter', 'filterBy'])
 
 class XlsxStore {
   /** by the sheet's place in the list now (what the worker's calls take): moved along when the list changes */
@@ -459,9 +464,14 @@ class XlsxStore {
     if (!res) return
     // (circular references: said to the one whose action it was, not for what others did or for an edit made again)
     if ((res.circular || res.uncomputed) && !res.remote && !res.rebased) this.onCircles?.(res)
-    // a cut not pasted yet goes through what changed: here, by undo or redo, or in a room by someone else
+    // cells copied or cut go through what someone else changed in a room, and what changed no cell (the list of sheets,
+    // a width, rows put in, also by Undo); an edit of cells made here forgets them
     const from = this.clip?.from
-    if (from?.pending && !res.rebased) from.pending = cutEdited(from.pending, res, meta.sheets)
+    if (from?.pending && !res.rebased) {
+      if (res.remote || res.sheets || res.sheetwide) from.pending = cutEdited(from.pending, res, meta.sheets)
+      else if (res !== this.kept) from.pending = null
+      if (!from.pending?.at) from.pending = null
+    }
     // what was copied from a sheet now deleted is from no sheet: a new one may be given its file name
     if (res.relocated?.kind === 'drop' && this.clip?.data.sheet === res.relocated.sheet) this.clip.data.sheet = ''
     this.edits++
@@ -547,7 +557,38 @@ class XlsxStore {
    * The cells copied or cut last (from any sheet of the workbook): `text` is what went to the clipboard. Pasting
    * that same text pastes them (values, formulas, formats) instead of the text.
    */
-  clip: { text: string; data: XlsxClip; cut: boolean; from: CutFrom } | null = null
+  clip: { text: string; data: XlsxClip; cut: boolean; from: ClipFrom } | null = null
+  /** the result of an edit that does not forget the cells copied: their paste, the columns widened after it */
+  kept: XlsxEditResult | null = null
+  /**
+   * Sends an edit after which cells cut are cut no longer. That is known of the edit, not seen in its answer: one that
+   * makes a table grow says as much of the sheet as a column's width does. (Those cut after it was sent stay so.)
+   */
+  async forgets(p: Promise<XlsxEditResult | null>): Promise<XlsxEditResult | null> {
+    const from = this.clip?.from
+    if (!from) return p
+    from.sent++
+    const res = await p.catch((e) => {
+      from.sent--
+      throw e
+    })
+    if (res) from.pending = null
+    else from.sent--
+    return res
+  }
+
+  /** edits sent and not answered yet that may take the cells cut elsewhere: their paste waits to hear where they are */
+  carrying = new Set<Promise<unknown>>()
+
+  /** sends such an edit: `p`, until what it did is `applied` */
+  async carry<T>(p: Promise<T>): Promise<T> {
+    this.carrying.add(p)
+    try {
+      return await p
+    } finally {
+      this.carrying.delete(p)
+    }
+  }
 
   dispose() {
     this.off()
@@ -589,9 +630,9 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
       const sheet = store.indexOf(h.sheet)
       if (sheet < 0) return void notEntered(cells.map((x) => x.input).join(' '))
       try {
-        const res = cells.length
-          ? await client.call('xlsx.set', sheet, cells, { ...h.options, validate: true, ...(addRow ? { addRow } : {}) })
-          : await client.call('xlsx.addRow', sheet, addRow!)
+        const res = await store.forgets(
+          cells.length ? client.call('xlsx.set', sheet, cells, { ...h.options, validate: true, ...(addRow ? { addRow } : {}) }) : client.call('xlsx.addRow', sheet, addRow!),
+        )
         store.applied(res, meta)
         if (res?.history) store.history = res.history
         store.edited()
@@ -701,7 +742,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     rows.forEach((row, r) => row.forEach((input, c) => input !== '' && cells.push({ r, c, input })))
     // (the fields of a file, not typing: `SetOptions.year`)
     if (cells.length) {
-      store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 }), meta)
+      // (a part of the sheet's making: cells cut elsewhere are cut still)
+      store.applied((store.kept = await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 })), meta)
       // (a save may have come since the sheet was added: it has the sheet without its rows)
       viewer.setDirty(true)
     }
@@ -725,7 +767,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   /** the sheet about to be deleted: asked first, a deleted sheet does not come back with Undo */
   const [deleting, setDeleting] = useState<string | null>(null)
   /** `goTo`: the sheet to show after it, asked for once the list has changed */
-  const bookOp = async (op: BookOp, goTo?: () => string) => {
+  const bookOp = (op: BookOp, goTo?: () => string) => store.carry(changeBook(op, goTo))
+  const changeBook = async (op: BookOp, goTo?: () => string) => {
     const gone = op.op === 'delete' ? store.idOf(op.index) : ''
     try {
       const res = await client.call('xlsx.bookOp', op)
@@ -2012,6 +2055,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (!b || b.x > px1 || b.x + b.w < px0 || b.y > py1 || b.y + b.h < py0) return
       out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str))
     })
+    // the cells copied or cut (as far as this pane goes: a border past it is not seen)
+    const taken = store.clip?.from.pending?.at
+    if (taken && taken.sheet === meta.sheets[sheet].path) {
+      // (what is copied ends with the last cell that holds something: a merged cell is marked as large as it is shown)
+      const cells = { r0: taken.r0, c0: taken.c0, r1: taken.r0 + taken.h - 1, c1: taken.c0 + taken.w - 1 }
+      const at = store.clip!.from.whole ? cells : withMerges(cells, s.merges)
+      const [r0, r1] = [Math.max(at.r0, rr0 - 1), Math.min(at.r1 + 1, rr1 + 2)]
+      const [c0, c1] = [Math.max(at.c0, cc0 - 1), Math.min(at.c1 + 1, cc1 + 2)]
+      if (r0 < r1 && c0 < c1) out.push(<div key="taken" className="de-taken" style={{ left: colAxis.pos(c0) - ox - 1, top: rowAxis.pos(r0) - oy - 1, width: colAxis.pos(c1) - colAxis.pos(c0) + 1, height: rowAxis.pos(r1) - rowAxis.pos(r0) + 1 }} />)
+    }
     // the fill handle: the corner of the selection, dragged to copy it down or to the right
     if (editable && !edit && !fillRef.current && rect.r1 >= rr0 && rect.r1 <= rr1 && rect.c1 >= cc0 && rect.c1 <= cc1 && rect.r1 - rect.r0 < 5000 && rect.c1 - rect.c0 < 200) {
       out.push(<div key="fillh" data-fill className="de-fill-handle" style={{ left: colAxis.pos(rect.c1 + 1) - ox - 4, top: rowAxis.pos(rect.r1 + 1) - oy - 4 }} />)
@@ -2336,9 +2389,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   })
   const styleOf = (r: number, c: number) => store.row(sheet, r)?.find((x) => x[0] === c)?.[2] ?? store.placeStyle(sheet, r, c)
 
-  const run = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo' = 'edit') => {
+  /**
+   * `clip`: what the edit does to the cells copied or cut: it forgets them, `keeps` them (see `XlsxStore.kept`), or
+   * may only `carry` them elsewhere (what an undo does is known when it is done)
+   */
+  const run = (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo' = 'edit', clip: 'forgets' | 'keeps' | 'carries' = kind === 'edit' ? 'forgets' : 'carries') =>
+    clip === 'carries' ? store.carry(ran(p, kind, clip)) : ran(p, kind, clip)
+  const ran = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo', clip: 'forgets' | 'keeps' | 'carries') => {
     try {
-      const res = await p
+      const res = await (clip === 'forgets' ? store.forgets(p) : p)
+      if (clip === 'keeps') store.kept = res
       lastEdit.current = res
       store.applied(res, meta)
       // the tag offers to redo the fill it came from: after an undo, a redo or any other edit it would write over them
@@ -3115,7 +3175,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (client.closed || !need.size) return
     const cols = [...need].map(([c, px]) => ({ c, px: Math.min(px, 400) }))
     // (a protected sheet that keeps its widths takes what was written all the same: nothing to say)
-    await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null))
+    await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null), 'edit', 'keeps')
     // (one that has another width by now was set by hand meanwhile)
     for (const { c, px } of cols) if (live.colAxis.size(c) === px) live.autoW.set(c, px)
   }
@@ -3295,16 +3355,6 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return lines.join('\n')
   }
 
-  /** the comments on the cells a cut emptied, by their place in the block */
-  const notesAt = ({ at }: PendingCut) =>
-    JSON.stringify(
-      (cm?.threads() ?? []).flatMap((t) => {
-        const a = t.root.at
-        return at && a && 'sheet' in a && a.sheet === at.sheet && a.r >= at.r0 && a.r < at.r0 + at.h && a.c >= at.c0 && a.c < at.c0 + at.w ? [[a.r - at.r0, a.c - at.c0, t.root, t.replies]] : []
-      }),
-      (k, v) => (k === 'at' ? undefined : v),
-    )
-
   /**
    * Copy / cut: the cells are read in the worker as they are (values, formulas, formats: what Paste writes here),
    * all of them, the rows not shown yet included. The clipboard gets their text: at once when the rows are at
@@ -3313,26 +3363,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const copySel = (e: React.ClipboardEvent, cut: boolean) => {
     e.preventDefault()
     const range = { ...rect }
+    const whole = !!sel.whole
     const local = tsv(cut)
     if (local !== null) e.clipboardData.setData('text/plain', local)
     store.clip = null
+    store.emit()
     client
       .call('xlsx.copy', sheet, range, cut)
       .then(async (data) => {
         if (local === null) await navigator.clipboard.writeText(data.text)
         const g = data.range
         const name = meta.sheets.find((x) => x.path === data.sheet)?.name ?? ''
-        const pending = () => (cut ? pendingCut(data.cells, data.sheet, name, g.r0, g.c0) : null)
-        const clip = (store.clip = { text: local ?? data.text, data, cut, from: { pending: pending() } as CutFrom })
+        const clip = (store.clip = { text: local ?? data.text, data, cut, from: { pending: cut ? pendingCut(data.cells, data.sheet, name, g.r0, g.c0) : copiedCells(data), sent: 0, whole } as ClipFrom })
+        store.emit()
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
-        if (cut && !(await sheetOp({ op: 'clear', range, hidden: true }))) clip.cut = false
-        // (pending from here: the clearing is the cut's own)
-        else if (cut) {
-          // (clearing header cells of a table renames its columns: what was cut names them as they are called now)
-          const renames = lastEdit.current?.renamed
-          const own = renames ? carryCut(pending()!, { kind: 'columns', renames }, () => undefined) : pending()!
-          Object.assign(clip.from, { pending: own, notes: notesAt(own) })
-        }
+        if (cut) await client.call('xlsx.vet', store.indexOf(sid), [{ op: 'clear', range: g, hidden: true }]).catch((e) => ((clip.cut = false), sayRefused(e)))
       })
       .catch((err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message))
   }
@@ -3428,6 +3473,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (e.key === 'Escape' && painter !== null) {
       setPainter(null)
+      return
+    }
+    if (e.key === 'Escape' && store.clip?.from.pending) {
+      // (what was cut is on the clipboard still: pasted from now on, it is a copy)
+      store.clip.from.pending = null
+      store.emit()
       return
     }
     if (editable && mod && e.shiftKey && !e.altKey && k === 'l') {
@@ -3745,7 +3796,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   })
 
-  const sheetOp = (op: SheetOp) => run(client.call('xlsx.sheetOp', place(), op))
+  const sheetOp = (op: SheetOp) => run(client.call('xlsx.sheetOp', place(), op), 'edit', CELLS_KEPT.has(op.op) ? 'carries' : 'forgets')
   /**
    * The table whose new row `Tab` asks for at (r, c): its last data cell. Not with several cells selected: there `Tab`
    * walks among them.
@@ -3975,6 +4026,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const clip = store.clip
     // the cells copied here: as they were (values, formulas, formats), not as the text of them
     if (clip && norm(raw) === norm(clip.text)) {
+      // (cells cut, and an edit on its way that may take them elsewhere, rows put in above them say: once it is done)
+      if (clip.cut && clip.from.pending && !clip.from.sent && store.carrying.size) {
+        lastRun.current = Promise.all([...store.carrying].map((p) => p.catch(() => null))).then(() => {
+          const before = lastRun.current
+          if (!client.closed) pasteText(raw)
+          return lastRun.current === before ? undefined : lastRun.current
+        })
+        return
+      }
       const { cells: copied, range } = clip.data
       const h = copied.length
       const w = Math.max(1, ...copied.map((row) => row.length))
@@ -3982,11 +4042,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (the rows of it the filter does not hide)
       const selH = shownWithin(rect.r0, rect.r1)
       const selW = rect.c1 - rect.c0 + 1
-      // cells cut: still a move while the cells emptied are as the cut left them, a comment put on them included
-      const pending = clip.cut ? clip.from.pending : null
-      if (pending?.at && clip.from.notes !== undefined && clip.from.notes !== notesAt(pending)) pending.at = null
+      // cells cut: a move, unless it was forgotten, or is about to be
+      const pending = clip.cut && !clip.from.sent ? clip.from.pending : null
       const moved = pending?.at
-      const tiles = !clip.cut && !oneCell && h > 0 && selH % h === 0 && selW % w === 0 && selH * selW <= 100_000 ? { r: selH / h, c: selW / w } : { r: 1, c: 1 }
+      // (put where they are: they stay, and are no longer cut)
+      if (moved && moved.sheet === meta.sheets[place()]?.path && moved.r0 === at.r && moved.c0 === at.c) {
+        clip.from.pending = null
+        return store.emit()
+      }
+      const tiles = !moved && !oneCell && h > 0 && selH % h === 0 && selW % w === 0 && selH * selW <= 100_000 ? { r: selH / h, c: selW / w } : { r: 1, c: 1 }
       const cells: ClipCell[][] = []
       for (let i = 0; i < h * tiles.r; i++) {
         const line: ClipCell[] = []
@@ -4000,13 +4064,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const rows = clip.data.rows || tiles.r > 1 ? cells.map((_, i) => clip.data.rows?.[i % h] ?? range.r0 + (i % h)) : undefined
       const dest = { r0: at.r, c0: at.c, r1: at.r + cells.length - 1, c1: at.c + w * tiles.c - 1 }
       // where its rows go: cells cut stay one block
-      const goes = pending ? cells.map((_, i) => at.r + i) : shownRows(at.r, cells.length)
+      const goes = moved ? cells.map((_, i) => at.r + i) : shownRows(at.r, cells.length)
       if (cells.length * w * tiles.c > 1 && mergedHit(goes, dest.c0, dest.c1, (i, j) => !!cells[i]?.[j] && cells[i][j]![1] !== '')) return setToast(MERGED_PASTE)
       const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: clip.data.sheet, r0: range.r0, c0: range.c0, ...(rows ? { rows } : {}) }
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
-      const carried = pending && pasteCut(pending, moved ?? dest, moved ? pending.name : meta.sheets[sheet].name)
+      const carried = pending && moved && pasteCut(pending, moved, pending.name)
       let step: XlsxEditResult['step']
-      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}), grow: true }).then((r) => ((step = r?.step), r)))
+      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true, clears: true } : {}), grow: true }).then((r) => ((step = r?.step), r)), 'edit', moved ? 'forgets' : 'keeps')
       // (their numbers may be too long for the columns they are in now)
       lastRun.current = pasted.then((done) => (done ? widen({ ...dest, r1: goes[goes.length - 1] }, step, sid, PASTED_ROWS) : undefined))
       // moved once: pasted again, they are copied. A paste that is refused has moved nothing: they are still cut.

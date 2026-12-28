@@ -1,6 +1,6 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, translateFormula, type MoveOp } from './formula'
-import type { ClipCell, HeaderRename, Range, Relocation, XlsxEditResult } from './types'
+import type { ClipCell, HeaderRename, Range, Relocation, XlsxClip, XlsxEditResult } from './types'
 
 /** the block of cells a cut is to move when it is pasted: its sheet (part path), top left cell and size */
 export interface CutSource {
@@ -44,9 +44,10 @@ export function cutAfter(cut: CutSource, change: Relocation): CutSource | null {
 }
 
 /*
- * A cut is pending while the cells it emptied are as it left them. A change elsewhere carries it along: where the
- * block is, and what the formulas cut read. A change in those cells ends the move for good (`at` null): the paste
- * then puts the cells in as they were cut, the references among them going with the paste, every other one staying.
+ * A cut is pending while its cells are as they were cut: they stay where they are until the paste. A change elsewhere
+ * carries it along: where the block is, and what the formulas cut read. A change in those cells ends the move for good
+ * (`at` null). The editor ends it with any edit of cells of its own as well: what it carries there is what others in a
+ * room do, and what writes no cell.
  */
 
 /** what references among the cut cells are written on: a name no sheet can have, so no later change takes them */
@@ -94,6 +95,23 @@ export function pendingCut(cells: ClipCell[][], sheet: string, name: string, r0:
   const among: MoveOp = { from: name, to: AMONG, ...block, dr: 0, dc: 0 }
   return { at: { sheet, r0, c0, h, w }, block, sheet, name, cells: mapClip(cells, (f) => moveRefsInFormula(f, among, name)) }
 }
+
+/** cells copied, as a cut waiting to be pasted: followed for where they are, not for what they read */
+export const copiedCells = ({ sheet, range: g }: XlsxClip): PendingCut => ({ at: { sheet, r0: g.r0, c0: g.c0, h: g.r1 - g.r0 + 1, w: g.c1 - g.c0 + 1 }, block: g, sheet, name: '', cells: [] })
+
+/** the cells that a paste of cells cut takes away: from where they are, as large as the block it carries */
+export function cutFrom({ from, cells }: { from: { r0: number; c0: number }; cells: ClipCell[][] }): Range {
+  return { r0: from.r0, c0: from.c0, r1: from.r0 + cells.length - 1, c1: from.c0 + cells.reduce((m, row) => Math.max(m, row.length), 0) - 1 }
+}
+
+/** cells cut from the sheet at path `sheet`, named `name`, once clearing them there renamed columns of a table (its header cells were among them) */
+export function clearedClip(cells: ClipCell[][], from: { sheet: string; r0: number; c0: number }, name: string, renames: HeaderRename[]): ClipCell[][] {
+  return pasteCut(carryCut(pendingCut(cells, from.sheet, name, from.r0, from.c0), { kind: 'columns', renames }, () => undefined), from, name)
+}
+
+/** what the paste of cells cut changed, `res`, with what clearing them where they were did */
+export const withCleared = (res: XlsxEditResult, cleared: XlsxEditResult | null | undefined): XlsxEditResult =>
+  cleared ? { ...res, recalc: [...new Set([...(res.recalc ?? []), ...(cleared.recalc ?? []), cleared.sheet])] } : res
 
 /** the formulas of a paste for cells whose top left one is `to`, on the sheet named `here` */
 export function pasteCut(cut: PendingCut, to: { r0: number; c0: number }, here: string): ClipCell[][] {

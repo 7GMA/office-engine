@@ -669,7 +669,7 @@ describe('xlsx arrays over several cells', () => {
     const v = await opened({ rows })
     await v.clickCell('A1')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A1', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('C4')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.page.locator('.de-toast').filter({ hasText: 'part of an array formula' }).waitFor()
@@ -701,7 +701,7 @@ describe('xlsx arrays over several cells', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.selectRange('A1', 'A2')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A1', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('E1')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.waitShown('E2', '2')
@@ -720,7 +720,7 @@ describe('xlsx arrays over several cells', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.clickCell('A3')
     await v.page.keyboard.press('ControlOrMeta+x')
-    await v.waitShown('A3', '')
+    await v.page.locator('.de-taken').waitFor()
     await v.clickCell('A1')
     await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
     await v.waitShown('A2', 'top')
@@ -733,20 +733,14 @@ describe('xlsx arrays over several cells', () => {
   })
 
   // B1:B2 cut (B2 reads B1, among the cells cut, and A1 and C3:C4, outside; A3 reads B2), something done, then pasted on F1
+  const copied = { F2: '$B$1+E1+SUM(G3:G4)', A3: 'B2*2', link: 'B1' }
   for (const [what, meanwhile, expected] of [
+    ['nothing: a move', async () => {}, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
     ['a row inserted above: the move goes on, the formulas moved with the row', async (v: Viewer) => {
       await v.clickCell('A1')
       await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
       await v.waitShown('A2', '1')
     }, { F2: '$F$1+A2+SUM(C4:C5)', A4: 'F2*2', link: 'F1' }],
-    ['the cut undone: a paste, and the link stays', async (v: Viewer) => {
-      await v.page.keyboard.press('ControlOrMeta+z')
-      await v.waitShown('B1', '10')
-    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
-    ['a value typed into the emptied cells: a paste, and it stays there', async (v: Viewer) => {
-      await v.typeCell('B1', '7')
-      await v.waitShown('B1', '7')
-    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'B2*2', link: 'B1' }],
     ['a row deleted and the delete undone: still a move, with the formulas as they were', async (v: Viewer) => {
       await v.clickCell('A4')
       await v.pick('Insert, delete or hide rows & columns', /Delete row/)
@@ -754,6 +748,18 @@ describe('xlsx arrays over several cells', () => {
       await v.page.keyboard.press('ControlOrMeta+z')
       await v.waitShown('A4', '4')
     }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
+    ['Escape: a copy, and the link stays', async (v: Viewer) => {
+      await v.page.keyboard.press('Escape')
+      await v.page.locator('.de-taken').waitFor({ state: 'detached' })
+    }, copied],
+    ['a value typed into them: a copy of what they were, and it stays there', async (v: Viewer) => {
+      await v.typeCell('B1', '7')
+      await v.waitShown('B1', '7')
+    }, copied],
+    ['a value typed elsewhere: a copy', async (v: Viewer) => {
+      await v.typeCell('D9', '7')
+      await v.waitShown('D9', '7')
+    }, copied],
   ] as const)
     test(`#244: cells cut and not yet pasted, ${what}`, async () => {
       const blob = await book({ sheets: [{ name: 'S', rows: rows([[1, 10], [2, { f: '$B$1+A1+SUM(C3:C4)', v: 11 }], [{ f: 'B2*2', v: 22 }], [4]]), tail: '<hyperlinks><hyperlink ref="B1" location="S!A1"/></hyperlinks>' }] })
@@ -762,10 +768,9 @@ describe('xlsx arrays over several cells', () => {
       await v.page.locator('.de-ebar').waitFor()
       await v.selectRange('B1', 'B2')
       await v.page.keyboard.press('ControlOrMeta+x')
-      await v.waitShown('B1', '')
+      await v.page.locator('.de-taken').waitFor()
       await meanwhile(v)
-      // (cells cut go to one place, whatever is selected: also where the move has ended)
-      await v.selectRange('F1', 'F4')
+      await v.clickCell('F1')
       await v.page.keyboard.press('ControlOrMeta+v')
       await v.waitShown('F1', '10')
       await v.waitShown('F3', '')
@@ -865,10 +870,11 @@ describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
     await v.selectRange('J10', 'J11')
     await v.page.keyboard.press('ControlOrMeta+x')
     await v.page.waitForTimeout(300)
-    expect(await v.shown('J10')).toBe('')
+    expect(await v.shown('J10')).not.toBe('')
     await v.clickCell('J14')
     await v.page.keyboard.press('ControlOrMeta+v')
     await v.page.waitForTimeout(300)
+    expect(await v.shown('J10')).toBe('')
     expect(await v.formula('J15')).toBe('=J14*2')
     expect(await v.formula('M20')).toBe('=J14+1')
     expect(await v.shown('M20')).toBe('4.14159')

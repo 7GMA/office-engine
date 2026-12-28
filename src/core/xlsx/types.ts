@@ -404,7 +404,7 @@ export interface XlsxEditResult {
   remote?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
-  /** undo and redo: `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for the cells that changed */
+  /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
   styles?: { index: number; css: CellCss; format: string }[]
@@ -513,9 +513,11 @@ export type SheetOp =
   | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
-   * they were copied; `moved`: they were cut (and cleared there): references to them follow them here.
+   * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
    */
   /**
+   * `clears`: the cells cut are still where they were: they are cleared there with the paste, one step of undo (in a room
+   * the clear is an operation of its own, sent before the paste).
    * `styles`: the formats of the cells as content, by the style index they have in `cells` (a style index is the table of
    * the workbook they were copied in: in a room, a collaborator's numbers its entries otherwise); without it, the
    * indexes are this workbook's
@@ -523,7 +525,7 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
