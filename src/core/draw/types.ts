@@ -53,7 +53,8 @@ export interface ImageData {
 }
 
 export type DrawItem =
-  | { t: 'path'; d: Seg[]; fill?: Paint; rule?: 'nonzero' | 'evenodd'; stroke?: StrokeStyle }
+  /** `blend`: the fill gives its hue and saturation to what is under it, which keeps its lightness */
+  | { t: 'path'; d: Seg[]; fill?: Paint; rule?: 'nonzero' | 'evenodd'; stroke?: StrokeStyle; blend?: 'color' }
   | {
       t: 'text'
       /** the pen at the start of the baseline */

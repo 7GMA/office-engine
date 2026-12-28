@@ -349,7 +349,7 @@ async function ownParts(pres: PptxPresentation, path: string, nodes: RChild[], s
 /** whether the line of shape `node` takes a colour from somewhere else than itself: its style, or what it inherits */
 async function lined(pres: PptxPresentation, index: number, node: RNode, top: number): Promise<boolean> {
   if (Number(getAttr(kidOf(kidOf(node, 'style'), 'lnRef') ?? node, 'idx') ?? 0)) return true
-  return (await pres.slide(index)).els.some((e) => e.top === top && (e.t === 'shape' || e.t === 'pic') && !!e.stroke)
+  return pres.lineColored(index, top)
 }
 
 /** `made`: gets the ids of the relationships the operations made */

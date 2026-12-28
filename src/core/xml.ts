@@ -506,7 +506,8 @@ export class TreeBuilder implements SaxHandler {
   constructor(private o: TreeBuilderOptions = {}) {}
 
   open(name: string, a: Attrs): boolean | void {
-    if (this.o.skip?.has(name)) return true
+    // (a slide's reader asks a link's extensions whether it keeps the text's color: those are not skipped for it)
+    if (this.o.skip?.has(name) && !(this.o.items && name === 'extLst' && this.parents[this.parents.length - 1]?.n === 'hlinkClick')) return true
     if (name === 'Fallback') {
       // the fallback stands in when no choice was understood
       if (this.o.understood && this.alt.length && !this.alt[this.alt.length - 1]) {

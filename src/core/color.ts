@@ -105,6 +105,23 @@ export function hslToRgb([h, s, l]: [number, number, number]): RGB {
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
 
+/** an sRGB channel (0-255) as linear light (0-1), and back */
+const toLinear = (v: number) => {
+  const c = v / 255
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+}
+const toSrgb = (v: number) => {
+  const c = clamp01(v)
+  return (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255
+}
+
+/**
+ * DrawingML's `tint` (towards white) and `shade` (towards black), of which `v` is what stays of the color. Office mixes
+ * them in linear light: 4F81BD shaded to half is 385D8A. (SpreadsheetML's `tint` and Word's are other rules.)
+ */
+export const tintRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v + (1 - v))) as RGB
+export const shadeRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v)) as RGB
+
 /** Excel/Word style tint (-1..1) applied in HSL luminance. */
 export function applyTint(hex: string, tint: number): string {
   if (!tint) return hex
@@ -234,10 +251,10 @@ function applyMods(hex: string, el: XEl): string {
         break
       }
       case 'tint':
-        rgb = rgb.map((c) => c + (255 - c) * (1 - v)) as RGB
+        rgb = tintRgb(rgb, v)
         break
       case 'shade':
-        rgb = rgb.map((c) => c * v) as RGB
+        rgb = shadeRgb(rgb, v)
         break
       case 'inv':
         rgb = rgb.map((c) => 255 - c) as RGB

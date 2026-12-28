@@ -3,17 +3,18 @@
  * (`SlideView`), text laid out in the host's font files. A PDF or SVG backend paints the page.
  */
 import type { FontBook } from '../font/book'
-import { bounds, ellipsePath, multiply, parseColor, parsePath, rectPath, rotate, roundRectPath, scale, transformPath, translate, IDENTITY } from '../draw/path'
-import { imageLoader, jpegInfo, sniffImage } from '../draw/image'
+import { bounds, multiply, parseColor, parsePath, rectPath, rotate, scale, transformPath, translate, IDENTITY } from '../draw/path'
+import { decodeGif, decodePng, imageLoader, jpegInfo, sniffImage } from '../draw/image'
 import { svgItems } from '../draw/svg-in'
 import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { dict } from '../dict'
 import { openHref } from '../url'
-import { geomFillPath, geomPath, LINE_GEOMS } from './geometry'
-import { pictureShadow, type PictureShadow } from './shadow'
-import type { Box, EndSize, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling } from './types'
+import { LINE_GEOMS, pictureOutline, shapeParts } from './geometry'
+import { LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
+import { pictureShadow, png, type PictureShadow } from './shadow'
+import type { Box, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling } from './types'
 
 export interface SlideDrawOptions {
   /** the host's font files */
@@ -33,10 +34,12 @@ export interface SlideDrawOptions {
  */
 export interface SlideShare {
   shadows: Map<string, Promise<PictureShadow | 'opaque' | null>>
+  /** pictures recolored already */
+  painted: Map<string, Promise<ImageData>>
   tiles: number
 }
 
-export const slideShare = (): SlideShare => ({ shadows: new Map(), tiles: 0 })
+export const slideShare = (): SlideShare => ({ shadows: new Map(), painted: new Map(), tiles: 0 })
 
 const PT = 96 / 72
 const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 }
@@ -130,12 +133,8 @@ class SlideDrawer {
   /** a fill painted inside `clip`, `box` the area a picture or gradient spans */
   async fill(fill: Fill, clip: Seg[], box: { x: number; y: number; w: number; h: number }, rule?: 'evenodd'): Promise<DrawItem[]> {
     if (fill.t === 'solid') {
-      let c = parseColor(fill.c)
       // a pattern: its two colors mixed as much as it covers (its dots are a few device pixels, too fine to draw)
-      if (c && fill.patt) {
-        const bg = parseColor(fill.patt.bg)
-        if (bg) c = mix(bg, c, PATTERN_COVER[fill.patt.prst] ?? 0.5)
-      }
+      const c = parseColor(fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c)
       return c ? [{ t: 'path', d: clip, fill: { t: 'color', color: c }, ...(rule ? { rule } : {}) }] : []
     }
     if (fill.t === 'grad') {
@@ -226,14 +225,21 @@ class SlideDrawer {
         text = (await this.text(el.text, box.w, box.h)).items
       }
     }
-    // (a custom outline is in the file's own size: grown with the box when it grows to its text)
-    const d = el.path ? (box.h !== el.box.h && el.box.h > 0 ? transformPath(parsePath(el.path), scale(1, box.h / el.box.h)) : parsePath(el.path)) : parsePath(geomPath(el.geom, box.w, box.h, el.adj))
     // the outline flips with the shape, its text does not
     const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
     const shapeItems: DrawItem[] = []
-    const fillD = el.path ? null : geomFillPath(el.geom, box.w, box.h, el.adj)
-    if (!isLine && el.fill) shapeItems.push(...(await this.fill(el.fill, fillD ? parsePath(fillD) : d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')))
-    if (el.stroke) shapeItems.push(...strokeItems(d, el.stroke))
+    // (a custom outline is in the file's own size: grown with the box when it grows to its text)
+    const custom = el.path !== undefined && box.h !== el.box.h && el.box.h > 0
+    const parts = shapeParts(el, box.w, box.h).map((p) => {
+      const d = parsePath(p.d)
+      return { ...p, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
+    })
+    // the line's head is on the first path that is outlined, its tail on the last
+    const lined = parts.filter((p) => p.stroke !== false)
+    for (const p of parts) {
+      if (!isLine && el.fill && p.fill !== 'none') for (const item of await this.fill(pathFill(el.fill, p.fill), p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, p === lined[0], p === lined[lined.length - 1]))) shapeItems.push(item)
+    }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
     // (a shape of no fill nor outline casts its text's shadow in PowerPoint: not drawn, as text drawn twice would be
     // copied twice out of the PDF)
@@ -246,7 +252,12 @@ class SlideDrawer {
     const { box } = el
     const image = el.target ? await this.image(el.target) : null
     const items: DrawItem[] = []
-    const clip = el.geom === 'ellipse' ? ellipsePath(box.w / 2, box.h / 2, box.w / 2, box.h / 2) : el.geom === 'roundRect' ? roundRectPath(0, 0, box.w, box.h, Math.min(box.w, box.h) * 0.1667) : rectPath(0, 0, box.w, box.h)
+    // the outline the picture is cut to, in the picture's px before its flips (`clip`: as it is placed)
+    const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
+    const outline = pictureOutline(el, box.w, box.h)
+    const clips = outline ? outline.areas.map((d) => transformPath(parsePath(d), flip)) : [rectPath(0, 0, box.w, box.h)]
+    // what lies under a see-through picture is as faint as it is: its shadow is the shadow of what is drawn
+    const faded = (item: DrawItem): DrawItem => (el.fx?.alpha === undefined ? item : { t: 'group', opacity: el.fx.alpha, items: [item] })
     if (image) {
       if (!/^image\/(png|jpeg|gif|svg\+xml)$/.test(image.type)) this.warn(`Pictures in ${image.type.replace(/^image\//, '').toUpperCase()} are not drawn in a PDF yet`)
       let x = 0
@@ -260,32 +271,59 @@ class SlideDrawer {
         x = -l * w
         y = -t * h
       }
-      let pic: DrawItem = await this.picItem(image, x, y, w, h)
+      const shown = el.fx ? await this.recolored(image, el.fx) : image
+      let pic: DrawItem = await this.picItem(shown, x, y, w, h)
       // the cropped picture flipped in its frame, as PowerPoint flips it (about the frame's centre, not the picture's)
-      if (box.flipH || box.flipV) pic = { t: 'group', transform: [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0], items: [pic] }
+      if (box.flipH || box.flipV) pic = { t: 'group', transform: flip, items: [pic] }
       // the shadow of its frame; a picture transparent in places casts the shadow of what it shows (not when cropped:
       // the shadow of the whole picture would show past its crop)
       const tint = el.shadow && parseColor(el.shadow.c)
       // (a PNG or GIF says whether it has transparent pixels once it is unpacked)
-      const cut = el.geom === 'ellipse' ? { name: 'ellipse', inside: (u: number, v: number) => (u - 0.5) ** 2 + (v - 0.5) ** 2 <= 0.25 } : el.geom === 'roundRect' ? { name: 'roundRect', inside: inRoundRect(box.w, box.h, Math.min(box.w, box.h) * 0.1667) } : undefined
+      const inside = outline?.areas.map((d) => insidePath(parsePath(d), box.w, box.h))
+      const cut = inside && { name: JSON.stringify(outline!.areas), inside: (u: number, v: number) => inside.some((f) => f(u, v)) }
       // (unpacked also when cropped: whether it is opaque decides between its frame's shadow and none)
       const cast = el.shadow && tint && tint.a > 0 && !opaque(image) && /^image\/(png|gif)$/.test(image.type) ? await this.shadowOf(image, tint, el.shadow.blur, box.w, box.h, cut) : null
       if (el.shadow && (opaque(image) || cast === 'opaque')) {
-        const frame = shadowItem(el.shadow, [{ t: 'path', d: clip, fill: { t: 'color', color: BLACK } }], box)
-        if (frame) items.push(frame)
+        const frame = shadowItem(el.shadow, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
+        if (frame) items.push(faded(frame))
       } else if (el.shadow && cast && cast !== 'opaque' && !el.crop) {
-        const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
-        items.push({ t: 'group', transform: multiply(flip, shadowMatrix(el.shadow, box)), items: [{ t: 'image', image: cast.image, x: cast.x, y: cast.y, w: cast.w, h: cast.h }] })
+        items.push(faded({ t: 'group', transform: multiply(flip, shadowMatrix(el.shadow, box)), items: [{ t: 'image', image: cast.image, x: cast.x, y: cast.y, w: cast.w, h: cast.h }] }))
       }
-      items.push({ t: 'group', clip, items: [pic] })
+      // (a JPEG is not unpacked to be made gray: a gray laid over it that keeps its lightness takes its colors)
+      const gray = el.fx?.gray && shown === image && image.type === 'image/jpeg'
+      // once through each area: a clip cannot say the union of several
+      const cuts = clips.map((clip): DrawItem => {
+        const over: DrawItem[] = gray ? [{ t: 'path', d: clip, fill: { t: 'color', color: { r: 128, g: 128, b: 128, a: 1 } }, rule: 'evenodd', blend: 'color' }] : []
+        return { t: 'group', clip, clipRule: 'evenodd', items: [pic, ...over] }
+      })
+      items.push(faded(cuts.length === 1 ? cuts[0] : { t: 'group', items: cuts }))
     }
     if (el.stroke) {
-      // a CSS outline: around the box, outside it
+      // a rectangle's is a CSS outline: around the box, outside it. A shape's runs along it
       const s = el.stroke
       const c = parseColor(s.c)
-      if (c) items.push({ t: 'path', d: rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w), stroke: { paint: { t: 'color', color: c }, width: s.w } })
+      if (c && outline) items.push({ t: 'path', d: transformPath(parsePath(outline.line), flip), stroke: { paint: { t: 'color', color: c }, width: s.w } })
+      else if (c) items.push({ t: 'path', d: rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w), stroke: { paint: { t: 'color', color: c }, width: s.w } })
     }
     return [{ t: 'group', transform: boxMatrix(box), items }]
+  }
+
+  /** the picture's pixels changed as the viewer's filter changes them: a PNG or GIF can be unpacked to do it */
+  private recolored(image: ImageData, fx: PicFx): Promise<ImageData> {
+    const steps = pictureLevels(fx)
+    if (!steps) return Promise.resolve(image)
+    // (a picture with no name of its own gets none: the PDF shares pictures by it)
+    const key = image.key && `${image.key}\n${JSON.stringify(steps)}`
+    let p = key ? this.share.painted.get(key) : undefined
+    if (!p) {
+      p = recolorImage(image, steps, key).then((out) => {
+        // (a gray JPEG is made so by what is drawn over it)
+        if (out === image && !(image.type === 'image/jpeg' && fx.gray && !fx.duotone && fx.biLevel === undefined && !fx.lum)) this.warnOnce('A recolored picture that is not a PNG or GIF is drawn in its own colors in a PDF')
+        return out
+      })
+      if (key) this.share.painted.set(key, p)
+    }
+    return p
   }
 
   private async table(el: Extract<SlideEl, { t: 'table' }>): Promise<DrawItem[]> {
@@ -338,6 +376,12 @@ class SlideDrawer {
   }
 
   private missed = new Set<string>()
+  private warned = new Set<string>()
+
+  private warnOnce(text: string) {
+    if (!this.warned.has(text)) this.warn(text)
+    this.warned.add(text)
+  }
 
   private missing(font: string) {
     const name = font.replace(/^"([^"]*)".*$/, '$1').split(',')[0].trim()
@@ -429,6 +473,85 @@ class SlideDrawer {
     let m: Matrix = translate(l, top + dy)
     if (vertical) m = multiply(m, t.vert === 'vert270' ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + top + b, vertical }
+  }
+}
+
+/** a line's ends on the paths that have them */
+const endsOf = (s: Stroke, head: boolean, tail: boolean): Stroke => (head && tail ? s : { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
+
+async function recolorImage(image: ImageData, steps: { gray: boolean; levels: Levels[] }, key: string | undefined): Promise<ImageData> {
+  const kind = sniffImage(image.bytes)
+  if (kind !== 'png' && kind !== 'gif') return image
+  let px
+  try {
+    px = kind === 'png' ? await decodePng(image.bytes) : decodeGif(image.bytes)
+  } catch {
+    return image
+  }
+  const rows = new Uint8Array(px.h * (1 + px.w * 4))
+  const rgb = [0, 0, 0]
+  for (let i = 0; i < px.w * px.h; i++) {
+    for (let k = 0; k < 3; k++) rgb[k] = px.color[i * px.channels + (px.channels === 1 ? 0 : k)] / 255
+    if (steps.gray) rgb.fill(LUMA[0] * rgb[0] + LUMA[1] * rgb[1] + LUMA[2] * rgb[2])
+    for (const l of steps.levels) for (let k = 0; k < 3; k++) rgb[k] = Math.max(0, Math.min(1, rgb[k] * l.slope[k] + l.intercept[k]))
+    const at = Math.floor(i / px.w) + 1 + i * 4
+    for (let k = 0; k < 3; k++) rows[at + k] = Math.round(rgb[k] * 255)
+    rows[at + 3] = px.alpha ? px.alpha[i] : 255
+  }
+  return { bytes: await png(px.w, px.h, rows), type: 'image/png', ...(key ? { key } : {}) }
+}
+
+/**
+ * Whether (u, v), 0-1 across and down a w × h box, is inside `d` (even-odd). The crossings of a row are worked out
+ * once: a shadow asks every pixel of the rows.
+ */
+export function insidePath(d: Seg[], w: number, h: number): (u: number, v: number) => boolean {
+  // the outline as straight edges, curves in eight pieces
+  const edges: [number, number, number, number][] = []
+  let x = 0
+  let y = 0
+  let sx = 0
+  let sy = 0
+  const to = (nx: number, ny: number) => {
+    edges.push([x, y, nx, ny])
+    x = nx
+    y = ny
+  }
+  // (filling closes an outline left open)
+  for (const s of d) {
+    if (s.k === 'Z') to(sx, sy)
+    else if (s.k === 'M') to(sx, sy), (x = sx = s.x), (y = sy = s.y)
+    else if (s.k === 'L') to(s.x, s.y)
+    else if (s.k === 'C') {
+      const x0 = x
+      const y0 = y
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 8
+        const m = 1 - t
+        to(m * m * m * x0 + 3 * m * m * t * s.x1 + 3 * m * t * t * s.x2 + t * t * t * s.x, m * m * m * y0 + 3 * m * m * t * s.y1 + 3 * m * t * t * s.y2 + t * t * t * s.y)
+      }
+    }
+  }
+  to(sx, sy)
+  const rows = new Map<number, number[]>()
+  return (u, v) => {
+    let at = rows.get(v)
+    if (!at) {
+      const py = v * h
+      at = []
+      for (const [x0, y0, x1, y1] of edges) if (y0 > py !== y1 > py) at.push(x0 + ((py - y0) / (y1 - y0)) * (x1 - x0))
+      at.sort((a, b) => a - b)
+      rows.set(v, at)
+    }
+    // the crossings left of the point
+    let lo = 0
+    let hi = at.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (at[mid] < u * w) lo = mid + 1
+      else hi = mid
+    }
+    return lo % 2 === 1
   }
 }
 
@@ -604,17 +727,6 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   return { items, height }
 }
 
-/** whether (u, v), 0-1 across and down a w × h box, is inside its rounding of radius r */
-function inRoundRect(w: number, h: number, r: number): (u: number, v: number) => boolean {
-  return (u, v) => {
-    const x = u * w
-    const y = v * h
-    const dx = Math.max(0, r - x, x - (w - r))
-    const dy = Math.max(0, r - y, y - (h - r))
-    return dx * dx + dy * dy <= r * r
-  }
-}
-
 /** where a shadow is scaled about, as fractions of the box */
 const ALIGN: Record<string, [number, number]> = dict({ tl: [0, 0], t: [0.5, 0], tr: [1, 0], l: [0, 0.5], ctr: [0.5, 0.5], r: [1, 0.5], bl: [0, 1], b: [0.5, 1], br: [1, 1] })
 
@@ -737,19 +849,6 @@ function pixelSize(b: Uint8Array): [number, number] | null {
   }
   return null
 }
-
-/** `a` with `k` (0-1) of `b` */
-const mix = (a: Rgba, b: Rgba, k: number): Rgba => ({ r: Math.round(a.r + (b.r - a.r) * k), g: Math.round(a.g + (b.g - a.g) * k), b: Math.round(a.b + (b.b - a.b) * k), a: a.a + (b.a - a.a) * k })
-
-/** how much of an 8 × 8 cell each preset pattern covers in its foreground color */
-const PATTERN_COVER: Record<string, number> = dict({
-  pct5: 0.05, pct10: 0.1, pct20: 0.2, pct25: 0.25, pct30: 0.3, pct40: 0.4, pct50: 0.5, pct60: 0.6, pct70: 0.7, pct75: 0.75, pct80: 0.8, pct90: 0.9,
-  horz: 0.25, vert: 0.25, ltHorz: 0.125, ltVert: 0.125, dkHorz: 0.5, dkVert: 0.5, narHorz: 0.25, narVert: 0.25, dashHorz: 0.125, dashVert: 0.125,
-  cross: 0.4375, dnDiag: 0.25, upDiag: 0.25, ltDnDiag: 0.125, ltUpDiag: 0.125, dkDnDiag: 0.5, dkUpDiag: 0.5, wdDnDiag: 0.375, wdUpDiag: 0.375,
-  dashDnDiag: 0.125, dashUpDiag: 0.125, diagCross: 0.4375, smCheck: 0.5, lgCheck: 0.5, smGrid: 0.4375, lgGrid: 0.234, dotGrid: 0.125,
-  smConfetti: 0.125, lgConfetti: 0.3, horzBrick: 0.3, diagBrick: 0.25, solidDmnd: 0.5, openDmnd: 0.3, dotDmnd: 0.125, plaid: 0.5, sphere: 0.5,
-  weave: 0.4, divot: 0.2, shingle: 0.3, wave: 0.25, trellis: 0.5, zigZag: 0.3,
-})
 
 export interface NotesPageOptions {
   fonts: FontBook

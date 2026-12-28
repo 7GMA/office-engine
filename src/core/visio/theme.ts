@@ -4,7 +4,7 @@
  * QuickStyle…Matrix cell picks. The styles are DrawingML (fmtScheme); Visio's own additions (variations, line ends,
  * connector styles, font colors) are in the theme's extension lists.
  */
-import { fileHex, hexToRgb, rgbToHex, rgbToHsl, hslToRgb, type RGB } from '../color'
+import { fileHex, hexToRgb, rgbToHex, rgbToHsl, hslToRgb, shadeRgb, tintRgb } from '../color'
 import { dict, own } from '../dict'
 import { descAll, kid, kids, num, parseXml, path, type XEl } from '../xml'
 
@@ -41,15 +41,6 @@ export interface VisioTheme {
   fillPatterns: number[]
   /** the style variations: 4 styles each */
   varStyles: VarStyle[][]
-}
-
-const toLinear = (v: number) => {
-  const c = v / 255
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
-}
-const toSrgb = (v: number) => {
-  const c = Math.max(0, Math.min(1, v))
-  return (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255
 }
 
 const schemeColor = (el: XEl | undefined): string | undefined => {
@@ -126,10 +117,10 @@ export function drawingPaint(el: XEl | undefined, theme: VisioTheme, phClr: stri
         trans = 1 - Math.max(0, Math.min(1, v))
         break
       case 'tint':
-        rgb = rgb.map((c) => toSrgb(toLinear(c) * v + (1 - v))) as RGB
+        rgb = tintRgb(rgb, v)
         break
       case 'shade':
-        rgb = rgb.map((c) => toSrgb(toLinear(c) * v)) as RGB
+        rgb = shadeRgb(rgb, v)
         break
       case 'lumMod':
       case 'lumOff':

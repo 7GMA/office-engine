@@ -113,7 +113,7 @@ function boxBlur(a: Float32Array, W: number, H: number, rx: number, ry: number) 
 }
 
 /** an 8-bit RGBA PNG of rows already filtered (filter 0) */
-async function png(w: number, h: number, rows: Uint8Array): Promise<Uint8Array> {
+export async function png(w: number, h: number, rows: Uint8Array): Promise<Uint8Array> {
   const zlib = new Uint8Array(await new Response(new Blob([rows as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream('deflate') as unknown as TransformStream<Uint8Array, Uint8Array>)).arrayBuffer())
   const head = new Uint8Array(13)
   const dv = new DataView(head.buffer)
