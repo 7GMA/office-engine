@@ -6,7 +6,7 @@ import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
-  TableOp, TrackMark,
+  TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
@@ -14,7 +14,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
-import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
+import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
@@ -1848,10 +1848,19 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * Copy / cut of text: the clipboard gets the paragraphs as the model has them (list items, headings, runs), not the
    * page's DOM (which holds the list markers as text and the colors as computed). TeX formulas go as MathML holding
-   * their TeX (pasted back as formulas) and as their source in the plain text. Pictures and ranges across a table are
-   * left to the browser.
+   * their TeX (pasted back as formulas) and as their source in the plain text. Of several cells it gets the ones selected,
+   * as a table (the browser's own copy has every cell between the two ends). Pictures and ranges across a table are left
+   * to the browser.
    */
   copy(sel: Sel, data: DataTransfer, cut: boolean): boolean {
+    const r = this.cellRange(sel)
+    if (r && r.cells > 1) {
+      const cells = tableOfCells(r.t, r.rect)
+      data.setData('text/html', docxBodyHtml([cells], undefined, 'clipboard'))
+      data.setData('text/plain', docxToText([cells]).replace(/\n$/, ''))
+      if (cut) this.emptyCells(r)
+      return true
+    }
     const [s, e] = ordered(this, sel)
     const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)
     if (!pas) return false
@@ -1859,7 +1868,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       return { ...p, runs: sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])) }
     })
-    if (parts.some((p) => p.runs.some((r) => r.t !== 'text' && !(r.t === 'ref' && r.math) && !(r.t === 'img' && r.away !== undefined)))) return false
+    if (!parts.every(copied)) return false
     data.setData('text/html', docxBodyHtml(parts, undefined, 'clipboard'))
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
@@ -1867,10 +1876,35 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
-   * A drag of text read from Markdown goes as a copy of it from the model does: the browser's own copy of the page has
-   * not what the text stands for in the file (see `Run.mk` of markdown/held). Any other drag is the browser's.
+   * Takes the text out of cells that were cut. Not where one holds what the clipboard has not (a picture, a table in the
+   * cell, text that is read only): they are copied, nothing goes.
+   */
+  private emptyCells(r: NonNullable<ReturnType<DocxEditor['cellRange']>>) {
+    const all = cellsIn(r.t, r.rect).flatMap((c) => c.cell.blocks)
+    if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro && copied(b))) return
+    const mark = this.tracking ? this.mark() : undefined
+    const { r0, g0 } = r.rect
+    this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (c.blocks.every(blankPara) ? c : { ...c, blocks: this.refilled(c, [], mark) })), r0, g0)
+  }
+
+  /** what `cell` holds with the text of `blocks` in place of its own; with a `mark` that stays, as deleted */
+  private refilled(cell: TableCell, blocks: Block[], mark: TrackMark | undefined): Block[] {
+    const paras = blocks.map((b) => ({ ...this.cellPara(cell), runs: (b as Paragraph).runs }))
+    const next = paras.length ? paras : [this.cellPara(cell)]
+    const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
+    if (!mark || !was.length) return next
+    // (all of what the cell held is replaced, whatever the two have in common)
+    const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
+    return trackEdit(was, next, '0', all, all, mark).next
+  }
+
+  /**
+   * A drag of several cells goes as a copy of them does, and so does one of text read from Markdown: the browser's own
+   * copy of the page has not what the text stands for in the file (see `Run.mk` of markdown/held). Any other drag is the
+   * browser's.
    */
   drag(sel: Sel, data: DataTransfer) {
+    if ((this.cellRange(sel)?.cells ?? 0) > 1) return void this.copy(sel, data, false)
     const [s, e] = ordered(this, sel)
     const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)
     if (collapsed(sel) || !pas) return
@@ -2397,12 +2431,28 @@ export class DocxEditor implements RichHost<Paragraph> {
     return cellsIn(r.t, r.rect)[0]?.cell.blocks.find((b): b is Paragraph => b.t === 'p')?.pid
   }
 
-  /** Cells pasted into a table: each in the cell at its place, from the one that holds `pid`. `flat` pastes them as text. */
+  /**
+   * Cells pasted into a table: each in the cell at its place, from the one that holds `pid`. `flat` pastes them as text:
+   * where the table would have too many columns, or a cell that they go into holds a table, which would go with its text.
+   */
   private async pasteCells(pid: number, item: PastedPara, flat: () => Promise<void>) {
     const caret = (): Sel | null => {
       const pa = this.locate(pid)[0]?.pa
       return pa === undefined ? null : { a: { pa, o: 0 }, f: { pa, o: 0 } }
     }
+    /** the table with the cells in it; null: it cannot take them */
+    const fill = (r: { t: Table; rect: CellRect }, blocks: (paras: PastedPara[]) => Block[], put: (cell: TableCell, blocks: Block[]) => Block[]) => {
+      let holds = false
+      const seeds = item.table!.map((row) => row.map((c) => ({ blocks: blocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan })))
+      const filled = fillCells(r.t, r.rect.r0, r.rect.g0, seeds, (c) => this.cellPara(c), (cell, now) => {
+        holds ||= cell.blocks.some((b) => b.t !== 'p')
+        return holds ? cell.blocks : put(cell, now)
+      })
+      return holds ? null : filled
+    }
+    const before = this.cellRange(caret())
+    // (asked first: the paste as text takes the links and pictures itself)
+    if (!before || !fill(before, () => [], (cell) => cell.blocks)) return flat()
     await this.resolvePasted(caret()!, [item])
     // (the links and pictures took a while: the table may stand elsewhere, or be gone)
     const at = caret()
@@ -2413,15 +2463,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return out.every(blankPara) ? [] : out
     }
     const mark = this.tracking ? this.mark() : undefined
-    const filled = fillCells(now.t, now.rect.r0, now.rect.g0, item.table!.map((r) => r.map((c) => ({ blocks: lines(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), (c) => this.cellPara(c), (cell, blocks) => {
-      const paras = blocks.map((b) => ({ ...this.cellPara(cell), runs: (b as Paragraph).runs }))
-      const next = paras.length ? paras : [this.cellPara(cell)]
-      const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
-      if (!mark || !was.length) return next
-      // (all of what the cell held is replaced, whatever the two have in common)
-      const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
-      return trackEdit(was, next, '0', all, all, mark).next
-    })
+    const filled = fill(now, lines, (cell, blocks) => this.refilled(cell, blocks, mark))
     if (!filled) return flat()
     const [ri, ci] = filled.at
     const { blocks } = filled.t.rows[ri].cells[ci]
@@ -3252,6 +3294,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     for (const c of cellsIn(r.t, r.rect)) root.querySelector(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
   }
 }
+
+/** whether the clipboard has all a paragraph holds: text, formulas, pictures that are an address */
+const copied = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined))
 
 /** the table of a paste that is one table of several cells, and nothing else (a single cell is text) */
 function cellsOnly(items: PastedPara[]): PastedPara | undefined {

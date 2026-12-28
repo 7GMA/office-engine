@@ -399,6 +399,17 @@ export function cellsIn(t: Table, r: CellRect): GridCell[] {
   return gridOf(t).cells.filter((c) => c.ri >= r.r0 && c.ri <= r.r1 && c.g >= r.g0 && c.g <= r.g1)
 }
 
+/** the cells of a rectangle as a table of their own (to be written out: its cells are those of `t`) */
+export function tableOfCells(t: Table, r: CellRect): Table {
+  const rows: TableRow[] = []
+  for (let ri = r.r0; ri <= r.r1; ri++) {
+    const { before = 0, ...row } = t.rows[ri]
+    rows.push({ ...row, ...(before > r.g0 ? { before: Math.min(before, r.g1 + 1) - r.g0 } : {}), cells: [] })
+  }
+  for (const c of cellsIn(t, r)) rows[c.ri - r.r0].cells.push(c.cell)
+  return { t: 'tbl', cols: t.cols.slice(r.g0, r.g1 + 1), rows }
+}
+
 export const blankPara = (p: Block) => p.t === 'p' && !p.runs.some((x) => x.t !== 'text' || x.text.length > 0)
 
 /** Merges every cell of the rectangle into its top-left one (contents kept, in reading order). Null: nothing to merge. */

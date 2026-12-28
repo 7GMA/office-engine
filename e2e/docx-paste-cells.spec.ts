@@ -85,4 +85,40 @@ describe('cells pasted into a table (#340)', () => {
     expect((t.rows[0].cells[2].blocks[0] as Paragraph).runs.map((r) => (r.t === 'text' ? [r.text, r.tc?.k] : []))).toEqual([['C1', undefined]])
     expect(v.errors).toEqual([])
   })
+
+  test('copied, cut and pasted with the keys in the editor itself: the tinted cells and no others', async () => {
+    const rows = [['A1', 'B1', 'C1'], ['A2', 'B2', 'C2'], ['A3', 'B3', 'C3']]
+    const v = await open(para('top') + table(rows) + para('mid') + table([['z1', 'z2', 'z3'], ['z4', 'z5', 'z6'], ['z7', 'z8', 'z9']]) + para('end'))
+    const keys = async (k: string) => {
+      await v.page.keyboard.press(`ControlOrMeta+${k}`)
+      await v.page.waitForTimeout(250)
+    }
+    const drag = async (from: string, to: string) => {
+      const at = async (text: string) => (await v.page.locator('.de-page td', { hasText: text }).first().boundingBox())!
+      const [a, b] = [await at(from), await at(to)]
+      await v.page.mouse.move(a.x + a.width / 2, a.y + a.height / 2)
+      await v.page.mouse.down()
+      await v.page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 5 })
+      await v.page.mouse.up()
+      await v.page.waitForTimeout(150)
+    }
+    await drag('B1', 'B3')
+    await keys('c')
+    await v.selectText('z2', 'start')
+    await keys('v')
+    expect(await saved(v)).toEqual([rows, [['z1', 'B1', 'z3'], ['z4', 'B2', 'z6'], ['z7', 'B3', 'z9']]])
+    await keys('z')
+    expect((await saved(v))[1][0]).toEqual(['z1', 'z2', 'z3'])
+
+    await drag('B2', 'C3')
+    await keys('x')
+    expect((await saved(v))[0]).toEqual([['A1', 'B1', 'C1'], ['A2', '', ''], ['A3', '', '']])
+    await v.selectText('z5', 'start')
+    await keys('v')
+    expect((await saved(v))[1]).toEqual([['z1', 'z2', 'z3'], ['z4', 'B2', 'C2'], ['z7', 'B3', 'C3']])
+    await keys('z')
+    await keys('z')
+    expect((await saved(v))[0]).toEqual(rows)
+    expect(v.errors).toEqual([])
+  })
 })

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, Table, TableCell } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { fillCells, gridOf, mergeCells, newTable, type CellSeed } from '../src/react/docx/tables'
+import { fillCells, gridOf, mergeCells, newTable, tableOfCells, type CellSeed } from '../src/react/docx/tables'
 import { bareDocx, para as docxPara, table } from './docx-builder'
 
 let pid = 5_000_000
@@ -144,6 +144,120 @@ describe('a paste into a table of a document', () => {
     const d = await load(await bareDocx(docxPara('top') + table([['A', 'B']]).replace(docxPara('B'), field) + docxPara('end')))
     await paste(d, '1.0.0.0', '<table><tr><td>1</td><td>2</td></tr></table>')
     expect(said(tableIn(d))).toBe('1\t2A|···one/two·')
+    d.client.destroy()
+  })
+
+  const NESTED = `<w:tc><w:tcPr/>${docxPara('in')}${table([['n']])}${docxPara('out')}</w:tc>`
+  const cellXml = (text: string) => `<w:tc>${docxPara(text)}</w:tc>`
+
+  test('a cell that holds a table is not filled: the cells are text, and the table stays', async () => {
+    for (const tracking of [false, true])
+      for (const at of ['1.0.0.0', '1.0.1.0']) {
+        const d = await load(await bareDocx(docxPara('top') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cellXml('A')}${NESTED}</w:tr><w:tr>${cellXml('C')}${cellXml('D')}</w:tr></w:tbl>` + docxPara('end')))
+        expect(said(tableIn(d))).toBe('A|in/[tbl]/out;C|D')
+        d.ed.tracking = tracking
+        await paste(d, at, '<table><tr><td>1</td><td>2</td></tr></table>')
+        const now = at === '1.0.0.0' ? '1\t2A|in/[tbl]/out;C|D' : 'A|1\t2in/[tbl]/out;C|D'
+        expect(said(tableIn(d))).toBe(now)
+        expect(said(await saved(d))).toBe(now)
+        // (beside it they go into their cells)
+        await paste(d, '1.1.0.0', '<table><tr><td>1</td><td>2</td></tr></table>')
+        expect(said(tableIn(d)).split(';')[1]).toBe(tracking ? 'C1|D2' : '1|2')
+        d.client.destroy()
+      }
+  })
+
+  /** what `copy` (or a cut) of the cells from `a` to `b` puts on the clipboard */
+  function take(d: Doc, a: string, b: string, cut = false) {
+    const got: Record<string, string> = {}
+    const last = d.ed.para(b)!
+    const done = d.ed.copy({ a: { pa: a, o: 0 }, f: { pa: b, o: last.runs.reduce((n, r) => n + (r.t === 'text' ? r.text.length : 1), 0) } }, { setData: (t: string, v: string) => (got[t] = v) } as unknown as DataTransfer, cut)
+    return { done, html: got['text/html'] ?? '', text: got['text/plain'] ?? '' }
+  }
+  const nine = () => bareDocx(docxPara('top') + table([['A1', 'B1', 'C1'], ['A2', 'B2', 'C2'], ['A3', 'B3', 'C3']]) + docxPara('mid') + table([['z', 'z', 'z'], ['z', 'z', 'z'], ['z', 'z', 'z']]) + docxPara('end'))
+
+  test('cells copied in the editor: the selected ones and no others, dragged either way', async () => {
+    const d = await load(await nine())
+    for (const [a, b] of [['1.0.1.0', '1.2.1.0'], ['1.2.1.0', '1.0.1.0']]) {
+      const c = take(d, a, b)
+      expect(c.done).toBe(true)
+      expect(c.text).toBe('B1\nB2\nB3')
+      await paste(d, '3.0.1.0', c.html)
+      expect(said(d.st.blocks[3] as Table)).toBe('z|B1|z;z|B2|z;z|B3|z')
+      d.ed.undo()
+      await idle(d)
+      expect(said(d.st.blocks[3] as Table)).toBe('z|z|z;z|z|z;z|z|z')
+    }
+    expect(take(d, '1.0.1.0', '1.1.2.0').text).toBe('B1\tC1\nB2\tC2')
+    // (one cell is its text, as before)
+    expect(take(d, '1.0.1.0', '1.0.1.0').html).not.toContain('<table')
+    d.client.destroy()
+  })
+
+  test('merged cells, paragraphs, fills and lines go with them', async () => {
+    const d = await load(await nine())
+    d.ed.input.lastSel = { a: { pa: '1.0.1.0', o: 0 }, f: { pa: '1.1.2.0', o: 0 } }
+    d.ed.mergeCells()
+    d.ed.input.lastSel = { a: { pa: '1.2.1.0', o: 0 }, f: { pa: '1.2.1.0', o: 0 } }
+    d.ed.setCellShade('#FFFF00')
+    await idle(d)
+    expect(said(tableIn(d))).toBe('A1|B1/C1/B2/C2;A2;A3|B3|C3')
+    // (from the last row up to the merged cell: all of it)
+    const c = take(d, '1.2.1.0', '1.0.1.0')
+    expect(c.html).toMatch(/<td colspan="2" rowspan="2"[^>]*><p[^>]*>B1<\/p><p[^>]*>C1<\/p>/)
+    expect(c.html).toMatch(/<td bgcolor="#FFFF00"[^>]*>B3<\/td>/i)
+    expect(c.html).not.toContain('A1')
+    expect(c.text).toBe('B1 C1 B2 C2\t\n\t\nB3\tC3')
+    await paste(d, '3.0.0.0', c.html)
+    expect(said(d.st.blocks[3] as Table)).toBe('B1/C1/B2/C2||z;||z;B3|C3|z')
+    // (the fill was the cell's: it is not a mark on its text)
+    expect((d.st.blocks[3] as Table).rows[2].cells[0].blocks.flatMap((b) => (b as Paragraph).runs.map((r) => (r.t === 'text' ? [r.text, r.s.hl, r.s.shd] : [])))).toEqual([['B3', undefined, undefined]])
+    d.client.destroy()
+  })
+
+  test('the columns a row leaves out are kept in the copy', () => {
+    const t = grid(3, 4)
+    t.rows[1] = { ...t.rows[1], before: 2, cells: t.rows[1].cells.slice(2) }
+    const s = tableOfCells(t, { r0: 0, g0: 1, r1: 1, g1: 2 })
+    expect(said(s)).toBe('0.1|0.2;1.2')
+    expect(s.rows.map((r) => r.before ?? 0)).toEqual([0, 1])
+    expect(s.cols.length).toBe(2)
+    expect(said(t)).toBe('0.0|0.1|0.2|0.3;1.2|1.3;2.0|2.1|2.2|2.3')
+  })
+
+  test('a cut takes their text away in one step; tracked, it stays as deleted', async () => {
+    const d = await load(await nine())
+    const c = take(d, '1.0.1.0', '1.1.2.0', true)
+    expect(c.text).toBe('B1\tC1\nB2\tC2')
+    expect(said(tableIn(d))).toBe('A1||;A2||;A3|B3|C3')
+    await idle(d)
+    expect(said(await saved(d))).toBe('A1||;A2||;A3|B3|C3')
+    // (cells with nothing in them: nothing to undo)
+    take(d, '1.0.1.0', '1.1.2.0', true)
+    d.ed.undo()
+    expect(d.ed.canUndo).toBe(false)
+    await idle(d)
+    expect(said(await saved(d))).toBe('A1|B1|C1;A2|B2|C2;A3|B3|C3')
+    d.ed.tracking = true
+    take(d, '1.0.1.0', '1.1.1.0', true)
+    await idle(d)
+    const t = await saved(d)
+    expect(t.rows.map((r) => (r.cells[1].blocks[0] as Paragraph).runs.map((r) => (r.t === 'text' ? [r.text, r.tc?.k] : [])))).toEqual([[['B1', 'del']], [['B2', 'del']], [['B3', undefined]]])
+    d.client.destroy()
+  })
+
+  test('a cut leaves cells alone where one holds what the clipboard has not', async () => {
+    const d = await load(await bareDocx(docxPara('top') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cellXml('A')}${NESTED}</w:tr><w:tr>${cellXml('C')}${cellXml('D')}</w:tr></w:tbl>` + docxPara('end')))
+    const was = said(tableIn(d))
+    const c = take(d, '1.0.0.0', '1.0.1.0', true)
+    expect(c.done).toBe(true)
+    expect(c.html).toContain('>A</td>')
+    expect(said(tableIn(d))).toBe(was)
+    expect(d.ed.canUndo).toBe(false)
+    // (the table in the cell is not in the way of the cells of another row)
+    take(d, '1.1.0.0', '1.1.1.0', true)
+    await idle(d)
+    expect(said(await saved(d))).toBe('A|in/[tbl]/out;|')
     d.client.destroy()
   })
 })
