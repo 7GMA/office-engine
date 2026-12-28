@@ -807,6 +807,7 @@ class Pass {
           const f = formatValue(v, numFmt, this.wb.date1904)
           look.text = f.text
           if (f.color) look.color = f.color
+          if (f.fill) look.fill = f.fill
         } else if (typeof v === 'string') look.text = formatText(v, numFmt)
       }
       runs.push([c, c, look])
