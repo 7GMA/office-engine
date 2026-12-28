@@ -1843,3 +1843,30 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow-wrap: anywhere;
   tab-size: 4;
 }
+
+/* ---------------------------------------------------------------- forced colors (Windows high contrast) */
+/* the browser takes the backgrounds and shadows away, so what they alone say is said again in system colors: a solid
+   line for what is pressed or selected, a dashed one for the focus, a double one for both */
+@media (forced-colors: active) {
+  /* the document, and the colors to pick from, are what they are */
+  .de-page, .de-slide, .de-grid, .de-tb-swatch, .de-tb-grid button:not(.de-tb-add), .de-cm-ava, .de-cm-pin { forced-color-adjust: none; }
+
+  .de-tb-on, .de-mode-on, .de-cm-filter.on, .de-tab[aria-selected='true'], .de-hfd-tabs button.on, .de-outline-item.on, .de-thumb[aria-current='true'] .de-slide, .de-cm-card.on,
+  .de-tb-grid button.on, .de-gridpick button.on, .de-dd-hi, .de-ctx button.de-ctx-hi:not(:disabled), .de-cm-pop button.on, .de-fsug.on, .de-listcard-item.on {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .de-thumb[aria-current='true'] .de-slide, .de-tb-grid button.on { outline-offset: 1px; }
+
+  .de-root :is(button, a, .de-cm-card):focus-visible { outline: 2px dashed Highlight; outline-offset: -2px; }
+  .de-root :is(.de-tb-on, .de-mode-on, .on, [aria-selected='true']):focus-visible { outline: 5px double Highlight; outline-offset: -5px; }
+  .de-root :is(input, textarea, select):focus:not(.de-src-input, .de-cell-edit) { outline: 2px solid Highlight; outline-offset: -1px; }
+  .de-split-handle:is(:hover, :focus-visible) { background: Highlight; }
+
+  .de-root :is(button, input, select, textarea):disabled, .de-mode[aria-disabled='true'], .de-dd-dis { color: GrayText; border-color: GrayText; opacity: 1; }
+  .de-root button:disabled *, .de-dd-dis * { color: GrayText; opacity: 1; }
+  /* (an icon keeps the color its rule gives, made for another background) */
+  .de-dd:not(:disabled) > svg, .de-dd-opt:not(.de-dd-dis) > svg { color: inherit; }
+  /* menus and cards have an edge */
+  .de-root :is(.de-dd-pop, .de-tb-pop, .de-ctx, .de-cm-pop, .de-dialog) { outline: 1px solid CanvasText; }
+}

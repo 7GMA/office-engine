@@ -47,7 +47,14 @@ export function lookCss(css: CellCss | undefined, look: CondLook | undefined): C
   let by = merged.get(look.css)
   if (!by) merged.set(look.css, (by = new WeakMap()))
   let out = by.get(own)
-  if (!out) by.set(own, (out = { ...own, ...look.css }))
+  if (!out) {
+    by.set(own, (out = { ...own, ...look.css }))
+    // (a diagonal line is a background image, which a `background` set after it would take away)
+    if (look.css.background !== undefined && own.backgroundImage !== undefined) {
+      delete out.backgroundImage
+      out.backgroundImage = own.backgroundImage
+    }
+  }
   return out
 }
 
