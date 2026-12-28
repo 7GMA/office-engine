@@ -340,7 +340,7 @@ export const presetNames = (): string[] => [...new Set([...Object.keys(PRESETS),
 /**
  * A preset's text rectangle (the whole box where the standard says none) and its connection sites, box-local px,
  * each site with the angle (degrees clockwise) a connector leaves it at; null for a name the standard does not have.
- * (Nothing lays out or routes by these yet: text takes the whole box.)
+ * (Only the size of a shape that grows to its text goes by it yet, see fitToText: text is laid out in the whole box.)
  */
 export function presetFrame(geom: string, w: number, h: number, adj?: Adj) {
   const def = presetDef(geom)
