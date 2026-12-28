@@ -128,7 +128,7 @@ const initial: DocViewerProps = {
   strings: q.has('fileLabel') ? { ...texts, file: { ...(texts?.file ?? {}), menu: q.get('fileLabel')! } } : texts,
   headless: flag('headless'),
   controller: flag('controller') ? window.__ctl : undefined,
-  onSave: q.has('onSave') ? async (blob, name) => void log({ type: 'save', name, b64: await b64(blob) }) : undefined,
+  onSave: q.has('onSave') ? async (blob, name) => void log({ type: 'save', name, mime: blob.type, b64: await b64(blob) }) : undefined,
   onDirtyChange: (dirty) => log({ type: 'dirty', dirty }),
   onRename: (name) => log({ type: 'rename', name }),
   onClose: q.has('close') ? () => log({ type: 'close' }) : undefined,

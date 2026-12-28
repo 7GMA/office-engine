@@ -1,3 +1,4 @@
+import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
 import type { PasswordErrorCode } from '../filetype'
@@ -16,6 +17,12 @@ import type { PortablePages } from '../draw/portable'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
+
+/** a plain file as it was opened (see textfile.ts) */
+export interface TextFile {
+  bytes: Blob
+  form: TextForm
+}
 
 /** a text measured in the font files of `fonts.set`: `TextMeasure` as plain data (its pieces without their font and glyphs) */
 export interface MeasuredText extends Omit<TextMeasure, 'pieces'> {
@@ -136,8 +143,10 @@ export interface Methods {
   part(path: string): Blob
   /** the text of a plain file opened as a document (Markdown, HTML, diagrams, source code), null otherwise */
   'plain.source'(): string | null
-  /** a source file's bytes as they were opened (saved unchanged when its code was not edited), null otherwise */
+  /** a source file's bytes as they were opened, null otherwise */
   'plain.original'(): Blob | null
+  /** what writing the text of `plain.source` back needs: the file's bytes and their form; null when that is */
+  'plain.file'(): TextFile | null
   /** a mail message's attachment (its index in `OpenResult.mail.attachments`), as a file */
   'mail.attachment'(index: number): Blob
   'docx.start'(): void

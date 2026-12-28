@@ -11,12 +11,13 @@ import { composedAt } from '../../font/text'
 import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
+import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
 import { awayLabel } from '../away'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
 import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
-import type { Env, FieldValues } from './env'
+import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
 const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 }
@@ -326,7 +327,7 @@ const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
   const size = (s.sz ?? env.size) * PX
-  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? BLACK }
+  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
 }
 
 export const color = (hex: string | undefined): Rgba | undefined => (hex ? (parseColor(hex) ?? undefined) : undefined)
@@ -636,7 +637,8 @@ async function bulletFont(env: Env, text: string, own: string, texts: string[], 
 }
 
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
-export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
+export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
+  const env = over(on, p.ps.shd)
   const { key, late } = fieldKey(p, f)
   let byPara = mcache.get(env)
   if (!byPara) mcache.set(env, (byPara = new WeakMap()))
@@ -762,7 +764,7 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
           break
         }
-        const obj = await env.object(x, f)
+        const obj = await env.object(x, f, x.fl ? undefined : env.behind)
         if (!obj) break
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
         else {

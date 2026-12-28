@@ -17,7 +17,7 @@ import { renderChart } from '../../xlsx/chart-svg'
 import type { DocxDocument } from '../parser'
 import type { Block, DiagramModel, DocxMeta, Inline } from '../types'
 import { stack, type Sink } from './blocks'
-import type { Env, FieldValues } from './env'
+import { over, type Env, type FieldValues } from './env'
 import { flow, type FlowInput } from './flow'
 import { PX } from './para'
 
@@ -82,7 +82,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
       if (i === undefined) authors.set(k, (i = authors.size))
       return TRACK_COLORS[i % TRACK_COLORS.length]
     },
-    object: (x, f) => drawObject(env, x, image, diagram, f),
+    object: (x, f, behind) => drawObject(over(env, behind), x, image, diagram, f),
   }
   // a diagram is drawn as a slide draws it
   const share = slideShare()
@@ -135,7 +135,7 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
     }
   }
   if (x.t === 'box') {
-    const content = await stack(env, x.blocks, Math.max(1, w - 2 * INSET_X), f)
+    const content = await stack(over(env, x.fill), x.blocks, Math.max(1, w - 2 * INSET_X), f)
     const bh = Math.max(h, content.h + 2 * INSET_Y)
     const fill = x.fill ? parseColor(x.fill) : null
     const border = /^([\d.]+)px\s+\w+\s+(#[0-9a-fA-F]{6})/.exec(x.border ?? '')

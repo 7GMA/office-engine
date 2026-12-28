@@ -3,7 +3,7 @@
  * one by one gives, whatever changed, and a column of lookups costs no square of its length.
  */
 import { describe, expect, test } from 'bun:test'
-import { evaluateFormula, FormulaError, type CellProvider, type Value } from '../src/core/xlsx/formula'
+import { evaluateDynamic, evaluateFormula, FormulaError, parseFormula, type CellProvider, type Value } from '../src/core/xlsx/formula'
 import { work } from '../src/core/xlsx/formula/kept'
 import { T_BOOL, T_EMPTY, T_ERR, T_SST } from '../src/core/xlsx/workbook'
 import { book, openBook, rows, type CellSpec } from './xlsx-builder'
@@ -110,6 +110,29 @@ describe('lookups and conditions over a range many formulas read', () => {
       expectAsRead(o)
       await o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 0, c0: 0, r1: 59, c1: 4 }, col: 0 }])
       expectAsRead(o)
+    }
+  })
+
+  test('a lookup of each of an array gives what it gives without what is shared', async () => {
+    const formulas = [
+      'LOOKUP(D1:D60,$A$1:$B$60)', 'LOOKUP(D1:D60,$A$1:$A$60,$B$1:$B$60)', 'MATCH(D1:D60,$A$1:$A$60,0)', 'MATCH(D1:D60,$A$1:$A$60,-1)',
+      'INDEX($A$1:$B$60,MATCH(D1:D60,$A$1:$A$60,0),{1,2})', 'INDEX($B$1:$B$60,B1:B60+1)',
+    ]
+    for (let seed = 1; seed <= 6; seed++) {
+      const { o, rnd, pick } = await mixed(seed)
+      const d = model(o)
+      const provider: CellProvider = { value: (_s, r, c) => value(o, r, c), bounds: () => ({ rows: d.maxRow + 1, cols: d.maxCol + 1 }) }
+      // (each in its own columns, to the right of all there is)
+      for (const [i, f] of formulas.entries()) await o.engine.call('xlsx.set', [0, [{ r: 0, c: 12 + i * 3, input: `=${f}` }]])
+      for (let n = 0; n < 4; n++) {
+        await o.engine.call('xlsx.set', [0, [{ r: Math.floor(rnd() * 60), c: pick([0, 1, 3]), input: pick(TYPED) }]])
+        for (const [i, f] of formulas.entries()) {
+          const want = evaluateDynamic(parseFormula(f), { provider, r: 0, c: 12 + i * 3 })
+          const got = want.map((row, r) => row.map((_, c) => value(o, r, 12 + i * 3 + c)))
+          const said = (v: Value) => (v instanceof FormulaError ? v.code : (v ?? 0))
+          expect([f, got.map((row) => row.map(said))]).toEqual([f, want.map((row) => row.map(said))])
+        }
+      }
     }
   })
 

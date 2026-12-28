@@ -15,6 +15,7 @@ import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
 import { numberSyntax, readTyped, type TypedNumber } from '../number-input'
 import { readDateTime } from './typed-date'
+import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
@@ -69,6 +70,8 @@ interface BookState {
 }
 
 export interface Change {
+  /** its number among the steps of undo made in this workbook */
+  step?: number
   sheet: number
   cells: CellChange[]
   range: Range
@@ -784,6 +787,8 @@ class StyleEditor {
 export class XlsxEditor {
   private undoStack: Change[] = []
   private redoStack: Change[] = []
+  /** the steps made so far */
+  private steps = 0
 
   /** the steps undo and redo can take back now */
   get history(): { undo: number; redo: number } {
@@ -944,6 +949,7 @@ export class XlsxEditor {
         return op.op === 'merge' ? this.denyLocked(d, op.range) : undefined
       case 'hideCols':
       case 'colWidth':
+      case 'widen':
         return this.denySheet(d, 'formatColumns', 'changing columns')
       case 'hideRows':
       case 'rowHeight':
@@ -1278,14 +1284,32 @@ export class XlsxEditor {
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
   private newStep(ch: Change) {
+    ch.step = ++this.steps
     this.undoStack.push(ch)
     if (this.undoStack.length > 200) this.undoStack.shift()
     this.redoStack = []
   }
 
+  /**
+   * Widens columns as a part of the step `joins`, which stays where it is among the others, and leaves what can be
+   * redone. Nothing is widened when that step is not there (undone, or older than the history), nor when columns or
+   * rows were put in or taken out since (those meant are others by now); a width set since is left alone.
+   */
+  private widen(sheet: number, d: SheetData, cols: { c: number; px: number }[], joins: number | string) {
+    const at = this.undoStack.findIndex((x) => x.step === joins)
+    const step = this.undoStack[at]
+    if (!step || step.sheet !== sheet || step.full) return
+    const since = [...this.undoStack.slice(at + 1), ...this.redoStack].filter((x) => x.sheet === sheet)
+    if (since.some((x) => x.full)) return
+    const before = layoutState(d)
+    for (const { c, px } of cols) if (!since.some((x) => x.lay?.cols?.some((w) => w.min <= c && c <= w.max))) setColWidth(d, c, c, px)
+    const wide = layoutDelta(before, layoutState(d))
+    if (wide?.cols) step.lay = { ...step.lay, cols: [...(step.lay?.cols ?? []), ...wide.cols] }
+  }
+
   private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay']): XlsxEditResult {
     this.newStep({ sheet, cells, range, lay })
-    return { sheet, range, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /** after rows/columns moved: rebuild the dependency graph and recompute every formula */
@@ -1293,7 +1317,7 @@ export class XlsxEditor {
     this.wb.calc.invalidate()
     const all: { sheet: number; key: number }[] = []
     for (const [sheet, d] of this.wb.sheetsData) for (const key of d.formulas.keys()) all.push({ sheet, key })
-    return [...this.wb.calc.recalc([], all)]
+    return [...this.wb.calc.recalc([], all.sort(inOrder))]
   }
 
   /**
@@ -1996,10 +2020,10 @@ export class XlsxEditor {
     if (ch.sort) {
       // (the record says from now on the formulas as they were moved: taking it back again moves those)
       if (which === 'next') {
-        const m = this.moveRows(d, ch.range, ch.sort.order, ch.sort.before, ch.sort.after)
+        const m = this.moveRows(ch.sheet, d, ch.range, ch.sort.order, ch.sort.before, ch.sort.after)
         ch.sort = { ...ch.sort, before: m.drop, after: m.put }
       } else {
-        const m = this.moveRows(d, ch.range, inverse(ch.sort.order), ch.sort.after, ch.sort.before)
+        const m = this.moveRows(ch.sheet, d, ch.range, inverse(ch.sort.order), ch.sort.after, ch.sort.before)
         ch.sort = { ...ch.sort, after: m.drop, before: m.put }
       }
     }
@@ -2069,9 +2093,13 @@ export class XlsxEditor {
       const same = this.sameContent(cur, curF, left, leftF)
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
-      // (a format given to the cell since stays)
-      const next: Entry | null = to && cur && left && cur[2] !== left[2] ? [to[0], to[1], cur[2]] : !to && cur && left && cur[2] !== left[2] ? [T_EMPTY, '', cur[2]] : to
-      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF: which === 'prev' ? c.prevF : c.nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
+      const nextF = which === 'prev' ? c.prevF : c.nextF
+      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: the
+      // file keeps neither, so a copy made from it may have none where another has an empty one.)
+      const format = cur?.[2] ?? 0
+      const given: Entry | null = format === (left?.[2] ?? 0) ? to : [to?.[0] ?? T_EMPTY, to?.[1] ?? '', format]
+      const next = given?.[0] === T_EMPTY && !given[2] && nextF === undefined ? null : given
+      cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
     // The threads the change moved go back where a cell is free for them: one that another thread took since (set on
@@ -2641,6 +2669,10 @@ export class XlsxEditor {
         })
       case 'colWidth':
         return lay(() => setColWidth(d, op.c0, op.c1, op.px))
+      case 'widen':
+        if (op.joins === undefined) return lay(() => op.cols.forEach(({ c, px }) => setColWidth(d, c, c, px)))
+        this.widen(sheet, d, op.cols, op.joins)
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
       case 'rowHeight':
         return lay(() => setRowHeight(d, op.r0, op.r1, op.px))
       case 'freeze':
@@ -3273,11 +3305,17 @@ export class XlsxEditor {
     if (d.merges.some((m) => m.r1 >= range.r0 && m.r0 <= range.r1 && m.c1 >= range.c0 && m.c0 <= range.c1)) {
       throw new Error('This range has merged cells: unmerge them to sort it.')
     }
-    // (Excel refuses too: the cells a formula fills are not cells to move, and the formula moved would fill others)
-    if (d.dynamic.size) {
+    // (Excel refuses too: the cells a formula fills are not cells to move, and the formula moved would fill others. Asked
+    // where the user sorts only, as the other refusals are (`unchecked`): how much a formula fills follows values of any
+    // sheet, which another copy may have had otherwise when the sort reaches it. There, what was filled is nobody's
+    // typing: it counts as empty, the typed cells move and the formulas fill again, or show #SPILL! (see `moveRows`).)
+    if (d.dynamic.size && !this.unchecked) {
       for (const key of d.dynamic) {
-        const rg = d.arrays.get(key) ?? { r0: Math.floor(key / MAX_COL), c0: key % MAX_COL, r1: Math.floor(key / MAX_COL), c1: key % MAX_COL }
-        if (rg.r1 >= range.r0 && rg.r0 <= range.r1 && rg.c1 >= range.c0 && rg.c0 <= range.c1) {
+        const r = Math.floor(key / MAX_COL)
+        const c = key % MAX_COL
+        // (one that fills its own cell alone is a cell like any, and `moveRows` takes its mark along)
+        const rg = d.arrays.get(key) ?? (getEntry(d, r, c)?.[1] === '#SPILL!' ? { r0: r, c0: c, r1: r, c1: c } : undefined)
+        if (rg && rg.r1 >= range.r0 && rg.r0 <= range.r1 && rg.c1 >= range.c0 && rg.c0 <= range.c1) {
           throw new Error('This range has a formula that fills several cells (a dynamic array): it cannot be sorted. Sort the cells the formula reads, or use SORT.')
         }
       }
@@ -3288,7 +3326,7 @@ export class XlsxEditor {
     // (an order given is the sort already made, elsewhere: the rows are moved as it says)
     const fixed = given && isOrder(given, n) ? given.slice() : undefined
     for (let i = 0; i < n && !fixed; i++) {
-      const e = getEntry(d, range.r0 + i, col)
+      const e = d.dynamic.size && this.wb.calc.spilledAt(sheet, (range.r0 + i) * MAX_COL + col) ? undefined : getEntry(d, range.r0 + i, col)
       const t = e ? e[0] : T_EMPTY
       const v = e ? e[1] : ''
       if (t === T_EMPTY || v === '' || v === undefined) rank[i] = 4
@@ -3334,7 +3372,7 @@ export class XlsxEditor {
     // (the links of the rows go with them)
     const info = this.wb.sheets[sheet]
     const edits = await followChange([this.tailEntry(info, await this.tailOf(info.path))], { kind: 'sort', sheet: info.name, range, to: at }, async () => undefined)
-    this.moveRows(d, range, order, before, after)
+    this.moveRows(sheet, d, range, order, before, after)
     const lay = this.sortHidden(d, range, order)
     const ch: Change = { sheet, cells: [], range, sort: { order, before, after }, cm, lay, filtered: !!lay, ...(edits.length ? { ref: { kind: 'sections', edits } as RefChange } : {}) }
     if (ch.ref) this.follow(ch.ref)
@@ -3373,7 +3411,9 @@ export class XlsxEditor {
    * typed in its rows) is theirs: it goes with its cell, as a sort moves it. Gives the formulas as it moved them, pair
    * by pair: what taking the move back puts back exactly.
    */
-  private moveRows(d: SheetData, range: Range, order: number[], drop: [number, string][], put: [number, string][]): { drop: [number, string][]; put: [number, string][] } {
+  private moveRows(sheet: number, d: SheetData, range: Range, order: number[], drop: [number, string][], put: [number, string][]): { drop: [number, string][]; put: [number, string][] } {
+    // (what a dynamic formula filled there is its result, not cells to move: emptied, for the recalculation to fill again)
+    this.wb.calc.unfill(sheet, range)
     const { r0, c0, c1 } = range
     const at = inverse(order)
     // the formulas of the range as they are
@@ -3422,6 +3462,8 @@ export class XlsxEditor {
     }
     wrote(d)
     for (const [key] of moved.drop) d.formulas.delete(key)
+    const dynamic = moved.drop.map(([key]) => d.dynamic.delete(key))
+    moved.put.forEach(([key], i) => dynamic[i] && d.dynamic.add(key))
     for (const [key, f] of moved.put) {
       d.formulas.set(key, f)
       // (a formula typed and not computed yet holds its own text: the text it has now)
@@ -3657,6 +3699,11 @@ export class XlsxEditor {
     await this.wb.loadNames().catch(() => {})
     // (last: a formula reads a name as the deletion left it)
     if (op.op === 'delete') recalc = this.recalcAll()
+    // (a text that named the sheet by its old name, INDIRECT's, names none now: the formulas computed at every change)
+    if (op.op === 'rename') {
+      this.wb.calc.invalidate()
+      recalc = [...this.wb.calc.recalc([], [], true, true)]
+    }
     return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
   }
 

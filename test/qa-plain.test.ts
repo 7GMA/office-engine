@@ -466,6 +466,16 @@ describe('a Markdown file written back is escaped as its own reader needs, and n
     expect(docxBodyHtml(blocks)).toContain('<ol start="3">')
   })
 
+  test('a long .html file edited at both ends keeps its head, its comments and what was not edited', async () => {
+    const head = '<!doctype html>\n<html><head><meta charset="windows-1251"><script>go()</script></head>\n<body>\n<!-- kept -->\n'
+    const middle = Array.from({ length: 2098 }, (_, i) => `<p class="c">paragraph ${i}</p>\n`).join('')
+    const src = `${head}<p>first</p>\n${middle}<p>last</p></body></html>\n`
+    const saved = (await resaved(src, typedAt('first', 'last'), 'a.html'))!
+    expect(saved).toStartWith(`${head}<p>firstX</p>\n`)
+    expect(saved).toContain(middle)
+    expect(saved).toContain('<p>lastX</p>\n</body></html>\n')
+  })
+
   test('the text of a document is literal: what reads as a character reference in it is escaped', () => {
     const blocks: Block[] = [{ t: 'p', ps: {}, runs: [{ t: 'text', text: '&copy; # not', s: {} }] }]
     expect(docxToMarkdown(blocks)).toBe('\\&copy; # not\n')
