@@ -164,6 +164,14 @@ test('Backspace on an empty cell left empty is no step: Redo stays; with a modif
   expect(await grid(v, ['A2', 'C5'])).toBe('q|')
   await keys(v, 'ControlOrMeta+z')
   await v.waitShown('C5', 'n')
+  // (and Undo right after it takes that back, not what was typed before it)
+  const column = ['D1', 'D2', 'D3', 'D4', 'D5', 'D6']
+  for (const cell of column) {
+    await v.clickCell(cell)
+    await keys(v, 'k', 'Enter', 'Shift+Enter', 'Backspace', 'Enter', 'ControlOrMeta+z')
+    await active(v, cell)
+  }
+  expect(await grid(v, column)).toBe('k|k|k|k|k|k')
   await v.clickCell('B2')
   await keys(v, 'ControlOrMeta+Backspace', 'Shift+Backspace')
   expect(await v.page.locator('textarea.de-cell-edit').count()).toBe(0)

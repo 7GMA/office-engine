@@ -53,6 +53,7 @@
  *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
+ * - 16: a row or a column inserted takes the formats and the height or width of the one above it or to its left
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
  */

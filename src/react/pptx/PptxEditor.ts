@@ -245,6 +245,8 @@ export class PptxEditor implements RichHost<EPara> {
   onChange?: () => void
   onCommitted?: (slide: number, model: SlideModel) => void
   onDirty?: () => void
+  /** all that was typed is in the presentation (see `onDirty`: typed, and written a moment later) */
+  onWritten?: () => void
   onState?: (s: PptxFormat | null) => void
   /** Tab / Shift+Tab in a table cell: go to the next / previous cell */
   onCellMove?: (d: 1 | -1) => void
@@ -439,6 +441,11 @@ export class PptxEditor implements RichHost<EPara> {
     this.emitState(this.state(sel))
   }
 
+  /** typed, and not yet in the presentation */
+  get unwritten() {
+    return this.changedSinceCommit || this.commits.length > 0
+  }
+
   private commitInBackground() {
     void this.commit().catch((e) => console.error('[office-engine] slide edit failed', e))
   }
@@ -468,6 +475,7 @@ export class PptxEditor implements RichHost<EPara> {
     if (!this.committing) {
       this.committing = this.drainCommits().finally(() => {
         this.committing = undefined
+        if (!this.unwritten) this.onWritten?.()
       })
     }
     return this.committing

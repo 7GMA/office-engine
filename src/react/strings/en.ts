@@ -137,6 +137,10 @@ export const en = {
   },
 
   file: {
+    dropNotHere: 'A picture cannot be inserted here',
+    dropSheet: 'Pictures cannot be inserted into a spreadsheet',
+    dropPicturesOnly: 'Only the pictures were inserted',
+    dropOne: (name: string) => `One file at a time: opening ${name}`,
     menu: 'File',
     new: 'New',
     newDocx: 'Document',
@@ -805,7 +809,7 @@ export const en = {
     connecting: 'Connecting…',
     syncing: 'Syncing…',
     live: 'Live',
-    offline: 'Offline · changes will sync',
+    offline: 'Offline · keep this page open',
     error: 'Not synced',
     stopped: 'Collaboration stopped',
     saving: (n: number) => `Saving ${n} change${n > 1 ? 's' : ''}…`,
