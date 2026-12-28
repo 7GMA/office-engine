@@ -51,7 +51,7 @@ const WRITES = new Set<string>([
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'xlsx.vet',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -339,6 +339,8 @@ export class Engine {
         return this.xc().vet(args[0] as XOp)
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
+      case 'collab.xlsx.lost':
+        return this.xc().lost(args[0] as string[])
       case 'collab.xlsx.sequenced':
         return this.xc().sequenced(args[0] as number[])
       case 'fonts.set':

@@ -105,6 +105,22 @@ export interface ShiftOp {
   delta: number
 }
 
+/** a reference after rows / columns moved: null when all it read is gone, undefined when it reads as before */
+function shiftRef(ref: RefAddr, axis: 'row' | 'col', at: number, delta: number): RefAddr | null | undefined {
+  if (axis === 'row' ? ref.kind === 'cols' : ref.kind === 'rows') return undefined
+  const a: RefAddr = { ...ref }
+  if (axis === 'row') {
+    const s = shiftSpan(a.r0, a.r1, at, delta, a.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)
+    if (!s) return null
+    ;[a.r0, a.r1] = s
+  } else {
+    const s = shiftSpan(a.c0, a.c1, at, delta, MAX_COL)
+    if (!s) return null
+    ;[a.c0, a.c1] = s
+  }
+  return a.r0 === ref.r0 && a.r1 === ref.r1 && a.c0 === ref.c0 && a.c1 === ref.c1 ? undefined : a
+}
+
 /** Rewrite references after inserting/deleting rows or columns. */
 export function shiftFormula(text: string, op: ShiftOp): string {
   if (!op.delta) return text
@@ -115,20 +131,8 @@ export function shiftFormula(text: string, op: ShiftOp): string {
   }
   return rewrite(text, (t) => {
     if (t.t !== 'ref' || !affects(t.ref.sheet)) return undefined
-    const a: RefAddr = { ...t.ref }
-    if (op.axis === 'row') {
-      if (a.kind === 'cols') return undefined
-      const s = shiftSpan(a.r0, a.r1, op.at, op.delta, a.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)
-      if (!s) return refError(t)
-      ;[a.r0, a.r1] = s
-    } else {
-      if (a.kind === 'rows') return undefined
-      const s = shiftSpan(a.c0, a.c1, op.at, op.delta, MAX_COL)
-      if (!s) return refError(t)
-      ;[a.c0, a.c1] = s
-    }
-    if (a.r0 === t.ref.r0 && a.r1 === t.ref.r1 && a.c0 === t.ref.c0 && a.c1 === t.ref.c1) return undefined
-    return fmtRef(a, t.sheetText)
+    const a = shiftRef(t.ref, op.axis, op.at, op.delta)
+    return a === undefined ? undefined : a === null ? refError(t) : fmtRef(a, t.sheetText)
   })
 }
 
@@ -220,6 +224,11 @@ function withoutEnd(q: string, name: string, order: readonly string[]): string |
   return ends.join(':')
 }
 
+/** the sheet qualifier a reference has once `name` is deleted (null: none is left of what it read, undefined: not of it) */
+function withoutSheet(q: string, name: string, order: readonly string[]): string | null | undefined {
+  return namesSheet(q, name) ? (withoutEnd(q, name, order) ?? null) : undefined
+}
+
 /**
  * References to a sheet that is no more (deleted): each becomes #REF!, as the names and errors qualified by it. A 3-D
  * reference that ends on it goes on over the sheets that are left of it (`order`: the sheets' names in the order of
@@ -227,9 +236,9 @@ function withoutEnd(q: string, name: string, order: readonly string[]): string |
  */
 export function dropSheetInFormula(text: string, name: string, order: readonly string[] = []): string {
   return rewrite(text, (t) => {
-    if (t.t === 'ref' && t.ref.sheet !== undefined && namesSheet(t.ref.sheet, name)) {
-      const left = withoutEnd(t.ref.sheet, name, order)
-      return left === undefined ? '#REF!' : fmtRef({ ...t.ref, sheet: left })
+    if (t.t === 'ref' && t.ref.sheet !== undefined) {
+      const left = withoutSheet(t.ref.sheet, name, order)
+      if (left !== undefined) return left === null ? '#REF!' : fmtRef({ ...t.ref, sheet: left })
     }
     if ((t.t === 'err' || t.t === 'name') && t.sheet !== undefined && sameSheet(t.sheet, name)) return '#REF!'
     return undefined
@@ -309,20 +318,134 @@ export function columnRenamer(renames: ColumnRename[]): (text: string, here?: st
   }
 }
 
+/** the sheet qualifier a reference has once `oldName` is called `newName` (undefined: not of it) */
+function renamedSheet(q: string, oldName: string, newName: string): string | undefined {
+  if (sameSheet(q, oldName)) return newName
+  if (!q.includes(':') || !namesSheet(q, oldName)) return undefined
+  const at = q.indexOf(':')
+  return [q.slice(0, at), q.slice(at + 1)].map((x) => (sameSheet(x, oldName) ? newName : x)).join(':')
+}
+
 /** Rename sheet qualifiers (`Old!A1`, `'Old'!A1:B2`, `Old!#REF!`, `Old!Name`, `Old:Last!A1`). */
 export function renameSheetInFormula(text: string, oldName: string, newName: string): string {
   const pre = `${quoteSheet(newName)}!`
   return rewrite(text, (t) => {
-    if (t.t === 'ref' && t.ref.sheet !== undefined && sameSheet(t.ref.sheet, oldName))
-      return fmtRef({ ...t.ref, sheet: newName })
-    if (t.t === 'ref' && t.ref.sheet !== undefined && t.ref.sheet.includes(':') && namesSheet(t.ref.sheet, oldName)) {
-      const at = t.ref.sheet.indexOf(':')
-      const ends = [t.ref.sheet.slice(0, at), t.ref.sheet.slice(at + 1)].map((x) => (sameSheet(x, oldName) ? newName : x))
-      return fmtRef({ ...t.ref, sheet: ends.join(':') })
+    if (t.t === 'ref' && t.ref.sheet !== undefined) {
+      const to = renamedSheet(t.ref.sheet, oldName, newName)
+      if (to !== undefined) return fmtRef({ ...t.ref, sheet: to })
     }
     if ((t.t === 'err' || t.t === 'name') && t.sheet !== undefined && sameSheet(t.sheet, oldName)) return pre + t.v
     return undefined
   })
+}
+
+/** a change of rows, columns or sheets as references follow it: sheets by `path`, called `name` when it was made */
+export type RefChange =
+  | { kind: 'shift'; path: string; name: string; axis: 'row' | 'col'; at: number; n: number }
+  | { kind: 'rename'; name: string; to: string }
+  | { kind: 'drop'; name: string; order: readonly string[] }
+
+/** what of a formula a change can rewrite: a reference, or a name or error that says its sheet */
+interface Part {
+  /** the path of the sheet the formula is on: its references without a sheet are of that one */
+  home: string
+  /** the reference, while it is one */
+  ref?: RefAddr
+  sheetText?: string
+  /** else the error or name, and the sheet it says */
+  word?: string
+  sheet?: string
+  /** `sheet`, or the sheet of `ref`, in lower case */
+  key?: string
+  /** as it reads now (undefined: as it was written) */
+  now?: string
+}
+
+/**
+ * The formulas after all of `changes`, as `shiftFormula`, `renameSheetInFormula` and `dropSheetInFormula` one after
+ * the other give them, each formula read once and written once: a reference goes through the changes as numbers, and
+ * one that many formulas name goes through them once. Not for every formula: see `followsOneByOne`.
+ */
+export function followFormulas(formulas: readonly { text: string; home: string }[], changes: readonly RefChange[]): string[] {
+  const parts = new Map<string, Part>()
+  const low = (x: string | undefined) => x?.toLowerCase()
+  const read = formulas.map(({ text, home }) => {
+    const lead = text.startsWith('=') ? '=' : ''
+    const src = text.slice(lead.length)
+    let toks: Token[]
+    try {
+      toks = tokenize(src)
+    } catch {
+      return undefined
+    }
+    const at: { s: number; e: number; part: Part }[] = []
+    for (const t of toks) {
+      if (t.t !== 'ref' && !((t.t === 'err' || t.t === 'name') && t.sheet !== undefined)) continue
+      const id = `${home}\u0000${src.slice(t.s, t.e)}`
+      let part = parts.get(id)
+      if (!part) {
+        part = t.t === 'ref' ? { home, ref: t.ref, sheetText: t.sheetText, key: low(t.ref.sheet) } : { home, word: t.v as string, sheet: (t as { sheet?: string }).sheet, key: low((t as { sheet?: string }).sheet) }
+        parts.set(id, part)
+      }
+      at.push({ s: t.s, e: t.e, part })
+    }
+    return { lead, src, at }
+  })
+  const all = [...parts.values()]
+  for (const c of changes) {
+    const name = c.name.toLowerCase()
+    for (const p of all) {
+      const a = p.ref
+      if (c.kind === 'shift') {
+        if (!a || !c.n || (p.key === undefined ? p.home !== c.path : p.key !== name)) continue
+        const to = shiftRef(a, c.axis, c.at, c.n)
+        if (to === undefined) continue
+        if (to) [p.ref, p.now] = [to, fmtRef(to, p.sheetText)]
+        else {
+          // (as `refError` writes it: a later rename or deletion of its sheet finds an error that says a sheet)
+          p.now = (a.sheet === undefined ? '' : `${p.sheetText ?? quoteSheet(a.sheet)}!`) + '#REF!'
+          ;[p.ref, p.word, p.sheet] = [undefined, '#REF!', a.sheet]
+        }
+        continue
+      }
+      // (a 3-D reference names two sheets)
+      if (p.key === undefined || (p.key !== name && !(a && p.key.includes(':')))) continue
+      if (a) {
+        const to = c.kind === 'rename' ? renamedSheet(a.sheet!, c.name, c.to) : withoutSheet(a.sheet!, c.name, c.order)
+        if (to === undefined) continue
+        if (to === null) [p.ref, p.word, p.sheet, p.key, p.now] = [undefined, '#REF!', undefined, undefined, '#REF!']
+        else {
+          p.ref = { ...a, sheet: to }
+          ;[p.sheetText, p.key, p.now] = [undefined, to.toLowerCase(), fmtRef(p.ref)]
+        }
+      } else if (c.kind === 'rename') [p.sheet, p.key, p.now] = [c.to, c.to.toLowerCase(), `${quoteSheet(c.to)}!${p.word}`]
+      else [p.word, p.sheet, p.key, p.now] = ['#REF!', undefined, undefined, '#REF!']
+    }
+  }
+  return read.map((f, i) => {
+    if (!f || f.at.every((x) => x.part.now === undefined)) return formulas[i].text
+    let out = f.lead
+    let pos = 0
+    for (const { s, e, part } of f.at) {
+      out += f.src.slice(pos, s) + (part.now ?? f.src.slice(s, e))
+      pos = e
+    }
+    return out + f.src.slice(pos)
+  })
+}
+
+/**
+ * Whether a formula is one `followFormulas` does not do, and each change has to rewrite in turn: with `tables` (columns
+ * of tables go), one that names something; and one with a spill (`A1#`) always, since `#REF!#`, which a deletion makes
+ * of it, is not read again by the changes after.
+ */
+export function followsOneByOne(text: string, tables: boolean): boolean {
+  let one = false
+  rewrite(text, (t) => {
+    if ((tables && t.t === 'name' && t.sheet === undefined) || (t.t === 'op' && t.v === '#')) one = true
+    return undefined
+  })
+  return one
 }
 
 /**

@@ -150,7 +150,7 @@ export interface FormulaEdit {
   next: string
 }
 
-function shiftMerges(ms: Merge[], axis: 'row' | 'col', at: number, delta: number): Merge[] {
+export function shiftMerges(ms: Merge[], axis: 'row' | 'col', at: number, delta: number): Merge[] {
   const out: Merge[] = []
   for (const m of ms) {
     let [a0, a1] = axis === 'row' ? [m.r0, m.r1] : [m.c0, m.c1]
@@ -171,6 +171,31 @@ function shiftMerges(ms: Merge[], axis: 'row' | 'col', at: number, delta: number
   }
   return out
 }
+
+/** the `<col>`s (or anything else said of runs of columns) after columns moved: each on the columns it has left */
+export function shiftCols<T extends { min: number; max: number }>(list: T[], at: number, delta: number): T[] {
+  const end = at - delta
+  const cols: T[] = []
+  for (const ci of list) {
+    let { min, max } = ci
+    if (delta > 0) {
+      if (min >= at) min += delta
+      if (max >= at) max += delta
+      if (min >= MAX_COL) continue
+      max = Math.min(max, MAX_COL - 1)
+    } else {
+      if (min >= at && max < end) continue
+      min = min < at ? min : min >= end ? min + delta : at
+      max = max >= end ? max + delta : max >= at ? at - 1 : max
+      if (max < min) continue
+    }
+    cols.push({ ...ci, min, max })
+  }
+  return cols
+}
+
+/** how many rows / columns stay frozen after some moved */
+export const shiftFrozen = (n: number, at: number, delta: number): number => (n > at ? Math.max(0, n + (delta > 0 ? delta : Math.max(delta, at - n))) : n)
 
 /**
  * The last row / column in use after a shift. One inside the rows deleted is gone with them: the last is then the
@@ -226,23 +251,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
       d.rows[r] = out.length ? out : undefined
     }
     d.maxCol = shiftedLast(d.maxCol, at, delta, MAX_COL)
-    const cols: ColInfo[] = []
-    for (const ci of d.colInfo) {
-      let { min, max } = ci
-      if (delta > 0) {
-        if (min >= at) min += delta
-        if (max >= at) max += delta
-        if (min >= MAX_COL) continue
-        max = Math.min(max, MAX_COL - 1)
-      } else {
-        if (min >= at && max < end) continue
-        min = min < at ? min : min >= end ? min + delta : at
-        max = max >= end ? max + delta : max >= at ? at - 1 : max
-        if (max < min) continue
-      }
-      cols.push({ ...ci, min, max })
-    }
-    d.colInfo = joinCols(cols)
+    d.colInfo = joinCols(shiftCols(d.colInfo, at, delta))
     d.dirtyCols = true
   }
   // formulas of this sheet: move keys + rewrite references
@@ -320,8 +329,8 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   }
   for (const e of edits) setFormula(e.d, e.key, e.next)
   d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < MAX_ROWS && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, MAX_ROWS - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
-  if (axis === 'row' && d.frozen.rows > at) d.frozen = { ...d.frozen, rows: Math.max(0, d.frozen.rows + (delta > 0 ? delta : Math.max(delta, at - d.frozen.rows))) }
-  if (axis === 'col' && d.frozen.cols > at) d.frozen = { ...d.frozen, cols: Math.max(0, d.frozen.cols + (delta > 0 ? delta : Math.max(delta, at - d.frozen.cols))) }
+  const side = axis === 'row' ? 'rows' : 'cols'
+  if (d.frozen[side] > at) d.frozen = { ...d.frozen, [side]: shiftFrozen(d.frozen[side], at, delta) }
   if (d.validations.length) {
     d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta })
     d.dirtyValidations = true
@@ -334,15 +343,11 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
 }
 
 /**
- * The sheet's filter follows its rows and columns: it grows with those inserted in it, a deleted column takes its
- * criterion with it. Without its header row, or without a column left, there is no filter: the rows it hid show
- * again. (The rows are not filtered again: the ones a deleted column's criterion hid stay hidden until the filter
- * is set or cleared.)
+ * A filter after rows / columns moved (its range, and the criteria of its columns); null: without its header row, or
+ * without a column left, there is none.
  */
-function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: number) {
-  const f = d.filter!
+export function shiftedFilter(f: Merge, criteria: Iterable<[number, FilterCol]>, axis: 'row' | 'col', at: number, delta: number): { range: Merge; cols: [number, FilterCol][] } | null {
   const end = at - delta
-  d.dirtyFilter = true
   // a span of rows / columns after the move; null when all of it was deleted
   const span = (a0: number, a1: number): [number, number] | null => {
     if (delta > 0) return [a0 >= at ? a0 + delta : a0, a1 >= at ? a1 + delta : a1]
@@ -351,7 +356,29 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
   }
   const headerGone = axis === 'row' && delta < 0 && f.r0 >= at && f.r0 < end
   const to = headerGone ? null : axis === 'row' ? span(f.r0, f.r1) : span(f.c0, f.c1)
-  if (!to || to[0] >= (axis === 'row' ? MAX_ROWS : MAX_COL)) {
+  if (!to || to[0] >= (axis === 'row' ? MAX_ROWS : MAX_COL)) return null
+  if (axis === 'row') return { range: { ...f, r0: to[0], r1: Math.min(to[1], MAX_ROWS - 1) }, cols: [...criteria] }
+  const range = { ...f, c0: to[0], c1: Math.min(to[1], MAX_COL - 1) }
+  const cols: [number, FilterCol][] = []
+  for (const [c, v] of criteria) {
+    if (delta < 0 && c >= at && c < end) continue
+    const now = c >= at ? c + delta : c
+    if (now >= range.c0 && now <= range.c1) cols.push([now, v])
+  }
+  return { range, cols }
+}
+
+/**
+ * The sheet's filter follows its rows and columns: it grows with those inserted in it, a deleted column takes its
+ * criterion with it. Without its header row, or without a column left, there is no filter: the rows it hid show
+ * again. (The rows are not filtered again: the ones a deleted column's criterion hid stay hidden until the filter
+ * is set or cleared.)
+ */
+function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: number) {
+  const f = d.filter!
+  d.dirtyFilter = true
+  const to = shiftedFilter(f, d.filterCols, axis, at, delta)
+  if (!to) {
     // the rows that were under its header, where they are now
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
     for (const [r, a] of d.rowAttrs) {
@@ -364,18 +391,8 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
     d.filterCols = new Map()
     return
   }
-  if (axis === 'row') {
-    d.filter = { ...f, r0: to[0], r1: Math.min(to[1], MAX_ROWS - 1) }
-    return
-  }
-  d.filter = { ...f, c0: to[0], c1: Math.min(to[1], MAX_COL - 1) }
-  const cols = new Map<number, FilterCol>()
-  for (const [c, v] of d.filterCols) {
-    if (delta < 0 && c >= at && c < end) continue
-    const now = c >= at ? c + delta : c
-    if (now >= d.filter.c0 && now <= d.filter.c1) cols.set(now, v)
-  }
-  d.filterCols = cols
+  d.filter = to.range
+  d.filterCols = new Map(to.cols)
 }
 
 /** gives a formula cell another text (a reference in it moved, its sheet was renamed…): saved with the sheet */

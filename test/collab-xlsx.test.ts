@@ -89,18 +89,21 @@ describe('collab xlsx', () => {
     expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 0 })
     await a.client.call('xlsx.bookOp', { op: 'rename', index: 0, name: 'Renamed' })
     await settle([a.collab])
-    // Sheet-list operations invalidate the worker's shared undo records as well as its local history.
-    expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 0 })
-    expect(await a.client.call('xlsx.undo')).toBeNull()
+    // a renamed sheet moves nothing in the record of the edit before it
+    expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 0 })
     await a.client.call('xlsx.set', 0, [{ r: 11, c: 9, input: 'after rename' }])
     await settle([a.collab])
-    expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 0 })
+    expect(getLocalHistory(a.client)).toEqual({ undo: 2, redo: 0 })
     await a.client.call('xlsx.undo')
-    expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 1 })
+    expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 1 })
     expect((await a.client.call('xlsx.cell', 0, 11, 9))?.value).toBe('before rename')
     await a.client.call('xlsx.redo')
-    expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 0 })
+    expect(getLocalHistory(a.client)).toEqual({ undo: 2, redo: 0 })
     expect((await a.client.call('xlsx.cell', 0, 11, 9))?.value).toBe('after rename')
+    await a.client.call('xlsx.undo')
+    await a.client.call('xlsx.undo')
+    expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 2 })
+    expect((await a.client.call('xlsx.cell', 0, 11, 9))?.value ?? '').toBe('')
     expect(notifications).toBeGreaterThan(4)
     off(); a.collab.close(); a.client.destroy()
     expect(getLocalHistory(a.client)).toBeUndefined()
@@ -1093,8 +1096,6 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
     ['typed in one of two rows', [add(2, 2), 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo'], '12_x345', 0],
     ['a formula with an empty result', [add(2), 'settle', { bobPuts: '=""', r: 2 }, 'settle', 'undo'], '12_345', 0],
     ['a comment', [add(2), 'settle', { bobDoes: comment(2) }, 'settle', 'undo'], '12_345', 0],
-    ['put there by a sort of ours that is in the history no more', [add(2), 'settle', all, 'settle', { bob: add(0) }, 'settle', 'undo'], '_54321', 0],
-    ['typed by us, in the history no more', [add(2), 'settle', { put: 'x', r: 2 }, 'settle', { bob: add(0) }, 'settle', 'undo'], '_12x345', 0],
     ['the next undo is of what was done before', [add(0), 'settle', add(3), 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo', 'settle', 'undo'], '12x345', 0, 1],
     ['the rows moved since', [add(2), 'settle', { bob: add(0) }, 'settle', { bobPuts: 'x', r: 3 }, 'settle', 'undo'], '_12x345', 0],
     ['typed by someone else while the undo waited for a connection', [add(2), 'settle', 'away', 'undo', { bobPuts: 'x', r: 2 }, 'back'], '12x345', 0],
@@ -1103,7 +1104,7 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
     ['undone before the room has said so', [add(2), 'settle', 'away', { bobPuts: 'x', r: 2 }, 'back', 'undo'], '12x345', 0],
     ['typed by us while the undo waited', [add(2), 'settle', 'away', 'undo', { put: 'x', r: 2 }, 'back'], '12x345', 1],
     ['undone and redone while away', [add(2), 'settle', 'away', 'undo', 'redo', { bobPuts: 'x', r: 2 }, 'back'], '12x345', 0],
-    ['what we did after the undo is made all the same', [add(2), 'settle', 'away', 'undo', add(0), { put: 'y', r: 5 }, { bobPuts: 'x', r: 2 }, 'back'], '_12x34y', 1],
+    ['what we did after the undo is made all the same', [add(2), 'settle', 'away', 'undo', add(0), { put: 'y', r: 5 }, { bobPuts: 'x', r: 2 }, 'back'], '_12x34y', 2],
   ] as [string, Step[], string, number, number?][])
     test(`inserted rows stay with what was entered in them since: ${what}`, async () => {
       const got = await column(steps)
@@ -1118,6 +1119,13 @@ describe('collab xlsx: an insert undone before the room has ordered it', () => {
   ] as [string, Step[], string][])
     test(`inserted rows go when nothing entered is in them: ${what}`, async () => {
       expect(await column(steps)).toEqual({ column: expected, history: { undo: 0, redo: 1 }, said: [] })
+    })
+
+  // #432: what was done in the inserted rows is still in the history after rows go in above, and goes first
+  // (its redo has nothing left with the rows gone; it lies under the insert's, and is counted until it comes up)
+  for (const [what, done] of [['a sort', all], ['a typed value', { put: 'x', r: 2 }]] as [string, Step][])
+    test(`inserted rows go once what we put in them is undone, rows inserted above since: ${what}`, async () => {
+      expect(await column([add(2), 'settle', done, 'settle', { bob: add(0) }, 'settle', 'undo', 'settle', 'undo'])).toEqual({ column: '_12345', history: { undo: 0, redo: 2 }, said: [] })
     })
 
   /** a room where Ann has inserted a row after the first two, and `read`s column A */

@@ -261,6 +261,8 @@ export interface Methods {
   'collab.xlsx.vet'(op: XOp): void
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
+  /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
+  'collab.xlsx.lost'(ops: string[]): string[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void

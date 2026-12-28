@@ -45,8 +45,10 @@
  * - 11: a duplicated sheet takes links, printer settings, the background picture and its local names; a 3-D reference
  *   goes on when an end sheet is deleted; a form control's anchors follow rows and columns; an undated comment is
  *   written without an empty date; an operation on a deleted sheet does nothing to the one that took its name
+ * - 12: a shared undo of a spreadsheet or a presentation follows the rows, columns and sheets or slides changed since
+ *   (`revert` says `follows`)
  */
-export const OPS_REV = 11
+export const OPS_REV = 12
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

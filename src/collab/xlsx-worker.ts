@@ -10,11 +10,19 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { isStructural, readOptions, setOptions, STRUCTURAL, type XOp } from './xlsx-ops'
+import { changeOf, isStructural, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
+import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
 
 interface Rec {
   ch?: Change
+  /** the sheets' parts as `ch` numbers them */
+  paths: readonly string[]
+  /** how many of the structural changes (`changes`) the record has followed, and how many structural operations there were */
+  since: number
+  epoch: number
+  /** the record as content, once a structural change was made after it (null: nothing of it can be taken back) */
+  x?: XRec | null
   /** style table sizes before the op, when the op derived new styles (dropped again when it is undone) */
   styles?: Record<string, number>
   /**
@@ -59,6 +67,8 @@ export interface Carried {
   renamed?: HeaderRename[]
   /** the rows an edit of a selection leaves as they are (see `SkipRows`), whether or not it changed anything here */
   skip?: SkipRows
+  /** what a change of rows, columns or sheets found (see `Did`) */
+  did?: Did
 }
 
 export class XlsxCollabWorker {
@@ -68,6 +78,11 @@ export class XlsxCollabWorker {
   /** op id → record of its latest application */
   private byOp = new Map<string, number>()
   private seq = 0
+  /** the changes of rows, columns and sheets made, in order: what a record made before one follows, when it is asked for */
+  private changes: SheetChange[] = []
+  /** how many structural operations were applied (also those that move nothing: a sheet added) */
+  private epoch = 0
+  private paths?: readonly string[]
 
   constructor(
     private ed: XlsxEditor,
@@ -85,13 +100,6 @@ export class XlsxCollabWorker {
     const i = this.index(path)
     await this.wb.loadSheet(i, this.emit)
     return i
-  }
-
-  /** forgets the records of a sheet (null: all), whose cell keys / indexes changed under them */
-  private dropSheet(i: number | null) {
-    for (const [id, r] of this.recs) {
-      if (i === null || r.ch?.sheet === i) this.forget(id, r)
-    }
   }
 
   /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
@@ -167,8 +175,8 @@ export class XlsxCollabWorker {
     if (skip) carried = { ...carried, skip }
     // an operation taken back: what it changed, from this copy's record of it, when the operation does not say it
     if (op.t === 'revert' && op.rec === undefined) {
-      const ch = this.own(op.target)
-      const rec = ch && (await this.ed.portable(ch))
+      const r = this.own(op.target)
+      const rec = !r ? undefined : op.follows ? await this.record(r) : r.epoch === this.epoch && r.ch ? await this.ed.portable(r.ch) : undefined
       if (rec) carried = { rec }
     }
     let run: XOp =
@@ -185,6 +193,8 @@ export class XlsxCollabWorker {
     // What the editor recorded before is not this operation's (edits made before the room was joined; an operation
     // that changes nothing records nothing): reverting it would undo those instead.
     this.ed.takeRecord()
+    // (what a change of rows, columns or sheets finds: gone once it is made)
+    const found = isStructural(op) ? this.found(op) : undefined
     let res: XlsxEditResult | null
     // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
     // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
@@ -210,15 +220,16 @@ export class XlsxCollabWorker {
     const after = await this.ed.styleMark()
     // only an op that grew the style table may shrink it back: styles derived later by others must stay
     const grew = Object.keys(after).some((k) => after[k] !== styles[k])
-    if (op.t === 'book') {
+    // the sheet list, rows or columns: nothing takes that back here, and what was recorded before follows it
+    if (op.t === 'book' || (op.t === 'sheet' && STRUCTURAL.has(op.op.op))) {
       keep()
-      this.dropSheet(null)
-      return { res, rec: null, carried }
-    }
-    if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
-      // formulas of every sheet were rewritten: older records would restore stale ones
-      keep()
-      this.dropSheet(null)
+      this.epoch++
+      this.paths = undefined
+      // (the name the sheet was given, as it came out)
+      if (found?.to !== undefined && op.t === 'book' && op.op.op === 'rename') found.to = this.wb.sheets[this.index(op.op.path)].name
+      if (found) carried = { ...carried, did: found }
+      const change = changeOf({ ...op, did: found, renamed: ch?.renamed })
+      if (change) this.changes.push(change)
       return { res, rec: null, carried }
     }
     // nothing changed: nothing to revert
@@ -228,7 +239,8 @@ export class XlsxCollabWorker {
     }
     const id = ++this.seq
     const site = siteOf(op.id)
-    this.recs.set(id, { ch, styles: grew ? styles : undefined, marks: marks ?? undefined, op: op.id, site })
+    const paths = (this.paths ??= this.wb.sheets.map((s) => s.path))
+    this.recs.set(id, { ch, paths, since: this.changes.length, epoch: this.epoch, styles: grew ? styles : undefined, marks: marks ?? undefined, op: op.id, site })
     this.byOp.set(op.id, id)
     let list = this.bySite.get(site)
     if (!list) this.bySite.set(site, (list = []))
@@ -239,6 +251,16 @@ export class XlsxCollabWorker {
       this.forget(old, this.recs.get(old)!)
     }
     return { res, rec: id, carried }
+  }
+
+  /** what a structural operation finds where it is about to be applied (see `Did`) */
+  private found(op: XOp): Did | undefined {
+    const path = op.t === 'sheet' ? op.sheet : op.t === 'book' && (op.op.op === 'rename' || op.op.op === 'delete') ? op.op.path : undefined
+    const name = this.wb.sheets.find((s) => s.path === path)?.name
+    if (name === undefined) return undefined
+    if (op.t !== 'book') return { name }
+    if (op.op.op === 'rename') return { name, to: op.op.name }
+    return { name, order: this.wb.sheets.map((s) => s.name), tables: this.wb.tables.filter((t) => t.sheet === name).map((t) => t.name) }
   }
 
   private async run(op: XOp): Promise<XlsxEditResult | null> {
@@ -275,6 +297,7 @@ export class XlsxCollabWorker {
         // that made it too (its formats are entries of this table, found or added alike everywhere).
         if (op.rec === null) throw new SkipOp()
         if (op.rec !== undefined) {
+          if (!readableRecord(op.rec)) throw new SkipOp()
           await this.sheet(op.rec.sheet)
           const said = await ed.adopted(op.rec, op.which)
           if (!said) throw new SkipOp()
@@ -283,7 +306,8 @@ export class XlsxCollabWorker {
           return res
         }
         // (an operation from before that was sent: each copy's own record of it)
-        const ch = this.own(op.target)
+        const r = this.own(op.target)
+        const ch = r && r.epoch === this.epoch ? r.ch : undefined
         if (!ch) throw new SkipOp()
         return { ...(await ed.restoreRecord(ch, op.which)), undone: op.which === 'prev' }
       }
@@ -295,12 +319,45 @@ export class XlsxCollabWorker {
    * reach of a shared undo, whether this replica still holds its record or not: all replicas decide alike (see
    * `MAX_RECS`).
    */
-  private own(target: string): Change | undefined {
+  private own(target: string): Rec | undefined {
     const id = this.byOp.get(target)
     const r = id !== undefined ? this.recs.get(id) : undefined
-    if (!r?.ch) return undefined
+    if (!r || (!r.ch && r.x === undefined)) return undefined
     const list = this.bySite.get(r.site)!
-    return list.length - list.lastIndexOf(id!) > MAX_RECS ? undefined : r.ch
+    return list.length - list.lastIndexOf(id!) > MAX_RECS ? undefined : r
+  }
+
+  /**
+   * The record `r` as content, where the structural changes made since have put it (null: nothing of it is left to take
+   * back). Followed only when asked for, from where it was followed to last. (A record a structural change was made
+   * after is of an operation the hub sequenced: it is never rolled back, and only the content is kept.)
+   */
+  private async record(r: Rec): Promise<XRec | null> {
+    if (r.x === undefined && r.since === this.changes.length) return (await this.ed.portable(r.ch!, r.paths)) ?? null
+    let x = r.x !== undefined ? r.x : ((await this.ed.portable(r.ch!, r.paths)) ?? null)
+    if (x && r.since < this.changes.length) x = followAll(x, this.changes.slice(r.since))
+    r.since = this.changes.length
+    r.ch = undefined
+    return (r.x = x)
+  }
+
+  /** of the operations `ops`, those a shared undo can take nothing of back any more: what they changed is gone */
+  async lost(ops: string[]): Promise<string[]> {
+    const out: string[] = []
+    for (const op of ops) {
+      const r = this.own(op)
+      // (no record of it here: it waits to be applied again, after what the hub ordered before it; one that no
+      // structural change came after is whole)
+      if (!r || (r.x === undefined && r.since === this.changes.length)) continue
+      // most often one cell tells, and the record is followed when it is taken back
+      if (r.since < this.changes.length) {
+        r.x = r.x !== undefined ? r.x : ((await this.ed.portable(r.ch!, r.paths)) ?? null)
+        r.ch = undefined
+        if (r.x && lives(r.x, this.changes.slice(r.since))) continue
+      }
+      if (!(await this.record(r))) out.push(op)
+    }
+    return out
   }
 
   /** the formats of pasted cells as content, by the index they have here */
