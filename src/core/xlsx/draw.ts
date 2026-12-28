@@ -23,7 +23,7 @@ import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
 import { formatGeneral } from './numfmt'
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
-import { cellAsks, cellFit, fittedHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
+import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
 import { acrossEnd, centersAcross, crossedColumns, mayRunOver, mergedSpans, occupied, stopsOf, textRoom, textStart, type Span } from './textrun'
@@ -437,7 +437,6 @@ export class SheetDrawer {
         next[c] = c + 1
       }
     }
-    for (const [r, px] of d.autoRowH) this.rowAxis.set(r, px)
     for (const [r, a] of d.rowAttrs) {
       if (a.hidden) this.rowAxis.set(r, 0)
       else if (a.ht !== undefined) this.rowAxis.set(r, Math.round((a.ht * 4) / 3))
@@ -593,14 +592,17 @@ export class SheetDrawer {
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
+        let font = 0
         for (const c of row.cells) {
+          const size = this.styles[c[2]]?.fontSize
+          if (size !== undefined) font = Math.max(font, fontRowHeight(fontPx(size, this.basePx), this.basePx))
           if (c[1] !== '' || this.shows(c[2])) add(row.r, c[0])
           if (c[1] !== '') {
             tail = c
             if (cellFit(this.styles[c[2]], c[3], c[1])) (fit ??= []).push(c)
           }
         }
-        if (fit) await this.fitRow(row.r, fit, turned)
+        if (fit || font) await this.fitRow(row.r, font, fit ?? [], turned)
         // (text not shown, in a hidden row or column, runs over nothing)
         if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail, stops: stopsOf(row.cells, tail[0]) })
         // (and a text centred across the empty cells past the last one needs them)
@@ -648,11 +650,10 @@ export class SheetDrawer {
     return r1 < 0 ? undefined : { r0, c0, r1, c1 }
   }
 
-  /** a row that says no height grows to show its turned and wrapped text, as the grid does (see `rowfit.ts`) */
-  private async fitRow(r: number, cells: CellOut[], merged: MergeSweep): Promise<void> {
-    const base = this.rowAxis.size(r)
+  /** a row that says no height grows for its fonts (they need `need` px) and to show its turned and wrapped text, as the grid does (see `rowfit.ts`) */
+  private async fitRow(r: number, need: number, cells: CellOut[], merged: MergeSweep): Promise<void> {
+    const base = this.d.defaultRowH
     if (!base || rowKeepsHeight(this.d.rowAttrs.get(r))) return
-    let need = 0
     for (const cell of cells) {
       const css = this.styles[cell[2]] ?? {}
       const fit = cellFit(css, cell[3], cell[1])!

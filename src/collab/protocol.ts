@@ -58,8 +58,9 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 31: a text of several lines gives its row no height under what the largest font of the row needs
  */
-export const OPS_REV = 18
+export const OPS_REV = 31
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

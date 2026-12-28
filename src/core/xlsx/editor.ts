@@ -31,6 +31,7 @@ import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { dataTableXml, isXml, xtraOf } from './cellxtra'
 import { copySheetRels } from './sheet-copy'
+import { fontRowHeight } from './rowfit'
 import { declared, dropTableParts, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   parseRange,
@@ -1662,6 +1663,15 @@ export class XlsxEditor {
     this.follow(ch.sections)
   }
 
+  /** the height the largest font of a row's cells needs (0: no more than any row has) */
+  private fontHeight(d: SheetData, r: number): number {
+    const xfs = this.wb.styles.xfs
+    const row = d.rows[r] ?? []
+    let pt = 0
+    for (let k = 0; k < row.length; k += 4) pt = Math.max(pt, xfs[row[k + 3] as number]?.fontPt ?? 0)
+    return fontRowHeight((pt * 4) / 3, ((xfs[0]?.fontPt ?? 11) * 4) / 3)
+  }
+
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>): Promise<XlsxEditResult> {
     await this.ready()
@@ -1675,6 +1685,8 @@ export class XlsxEditor {
     const xfs = this.wb.styles.xfs
     let ed: StyleEditor | undefined
     let rowsBefore: LayoutState['rowAttrs']
+    /** what the fonts of a row need, once one of its cells is given several lines */
+    const fonts = new Map<number, number>()
     const lists = listCache()
     const isHeader = this.headerCells(sheet)
     for (const x of inputs) {
@@ -1709,11 +1721,14 @@ export class XlsxEditor {
       if (e && e[0] === T_STR && !f && input.includes('\n')) {
         if (!xfs[st]?.wrap) e[2] = (ed ??= await this.styles()).derive(e[2], { wrap: true })
         const a = d.rowAttrs.get(r)
-        const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(r) ?? d.defaultRowH)
+        // (a row without a height is as high as its largest font needs, and none is given one that would cut it)
+        const font = fonts.get(r) ?? this.fontHeight(d, r)
+        fonts.set(r, font)
+        const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : Math.max(d.defaultRowH, font)
         const need = input.split('\n').length * Math.max(d.defaultRowH, Math.round((xfs[st]?.fontPt ?? 11) * 1.6 + 2))
         if (need > now && !a?.hidden && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
           rowsBefore ??= layoutState(d).rowAttrs
-          setRowHeight(d, r, r, need)
+          setRowHeight(d, r, r, Math.max(need, font))
         }
       }
       changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f })
