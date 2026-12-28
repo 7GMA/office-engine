@@ -13,7 +13,7 @@ import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
-import { LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
+import { fitDiagram, LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { getSel } from '../edit/input'
 
@@ -606,6 +606,37 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
   )
 }
 
+/**
+ * A diagram's drawing: one object, at its frame. What it holds is placed in the space it was laid out for, and has no
+ * `data-top` of its own, so a click on any of it is a click on the frame.
+ */
+export function DiagramView({ el, client, live }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean }) {
+  const at = fitDiagram(el)
+  return (
+    <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: el.w, height: el.h, transformOrigin: '0 0', transform: at.k === 1 ? undefined : `translate(${at.x}px, ${at.y}px) scale(${at.k})` }}>
+        <Els els={el.els} client={client} live={live} />
+      </div>
+    </div>
+  )
+}
+
+/** elements one over the other, each with what a click on it does in a slide show */
+function Els({ els, client, live, editing }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+  return els.map((el, i) => {
+    const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
+    const data = el.action && actionData(el.action)
+    // (a box of no size of its own: the element is placed in the slide as before)
+    return data ? (
+      <div key={i} style={{ display: 'contents' }} {...data}>
+        {view}
+      </div>
+    ) : (
+      view
+    )
+  })
+}
+
 function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   switch (el.t) {
     case 'shape':
@@ -616,6 +647,8 @@ function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentCl
       return <TableView el={el} client={client} live={live} editing={editing} />
     case 'chart':
       return <ChartView el={el} />
+    case 'diagram':
+      return <DiagramView el={el} client={client} live={live} />
     case 'placeholder':
       return (
         <div className="de-el de-ph" style={{ ...boxStyle(el.box), display: 'flex' }} data-top={el.top}>
@@ -642,18 +675,7 @@ export const SlideView = memo(function SlideView({ model, client, scale, live = 
   return (
     <div ref={tabs} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
       <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
-        {model.els.map((el, i) => {
-          const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
-          const data = el.action && actionData(el.action)
-          // (a box of no size of its own: the element is placed in the slide as before)
-          return data ? (
-            <div key={i} style={{ display: 'contents' }} {...data}>
-              {view}
-            </div>
-          ) : (
-            view
-          )
-        })}
+        <Els els={model.els} client={client} live={live} editing={editing} />
         {overlay}
       </div>
     </div>

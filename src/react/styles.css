@@ -485,6 +485,20 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   padding: 3.6pt 7.2pt;
   overflow: hidden;
 }
+/* a diagram: its shapes' text is its own, not the paragraph's around it */
+.de-ddgm {
+  display: inline-block;
+  position: relative;
+  vertical-align: bottom;
+  text-indent: 0;
+  text-align: left;
+  line-height: normal;
+  white-space: normal;
+  font: normal normal 400 16px/normal Calibri, Carlito, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--de-page-ink, #000);
+}
 /* TeX math ($…$, $$…$$ in Markdown): MathML drawn by the browser */
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }

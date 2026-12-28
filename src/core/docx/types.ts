@@ -1,4 +1,5 @@
 import type { ChartModel } from '../xlsx/chart'
+import type { SlideEl } from '../pptx/types'
 /** All lengths in points unless stated otherwise. */
 
 export interface RunStyle {
@@ -137,6 +138,9 @@ export interface TrackMark {
   mv?: boolean
 }
 
+/** SmartArt, as its saved drawing has it: the shapes of a slide's diagram, placed from the object's own corner (px) */
+export type DiagramModel = Extract<SlideEl, { t: 'diagram' }>
+
 /**
  * Inline content. Tabs and line breaks are carried as '\t' / '\n' inside text.
  * Everything that isn't 'text' counts as one character when editing.
@@ -200,7 +204,7 @@ export type Inline =
   | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string] }
   | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string }
   /** `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string }
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
