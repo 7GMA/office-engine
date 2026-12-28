@@ -648,6 +648,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const slideAction = async (op: SlideOp, goTo?: number) => {
     stopEditing()
     setSelected(null)
+    // text typed a moment ago is written first: it is the older edit, and is written by the number its slide has now.
+    // Refused, it waits to be sent again: until it is written or given up the slides keep their numbers.
+    try {
+      await editor.flush()
+    } catch (err) {
+      console.error('[office-engine] slides not changed: text not written', err)
+      return
+    }
     const next = await client.call('pptx.slides', op)
     Object.assign(meta, next)
     cmRef.current?.changed()
