@@ -132,6 +132,10 @@ export const de: Strings = {
   },
 
   file: {
+    dropNotHere: 'Hier kann kein Bild eingefügt werden',
+    dropSheet: 'In eine Tabelle können keine Bilder eingefügt werden',
+    dropPicturesOnly: 'Nur die Bilder wurden eingefügt',
+    dropOne: (name) => `Nur eine Datei auf einmal: ${name} wird geöffnet`,
     menu: 'Datei',
     new: 'Neu',
     newDocx: 'Dokument',
@@ -781,7 +785,7 @@ export const de: Strings = {
     connecting: 'Verbinden…',
     syncing: 'Synchronisieren…',
     live: 'Live',
-    offline: 'Offline · Änderungen werden später synchronisiert',
+    offline: 'Offline · Seite geöffnet lassen',
     error: 'Nicht synchronisiert',
     stopped: 'Zusammenarbeit beendet',
     saving: (n: number) => (n === 1 ? '1 Änderung wird gespeichert…' : `${n} Änderungen werden gespeichert…`),

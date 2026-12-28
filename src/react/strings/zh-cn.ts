@@ -134,6 +134,10 @@ export const zhCn: Strings = {
   },
 
   file: {
+    dropNotHere: '无法在此处插入图片',
+    dropSheet: '无法在电子表格中插入图片',
+    dropPicturesOnly: '仅插入了图片',
+    dropOne: (name) => `一次只能打开一个文件：正在打开 ${name}`,
     menu: '文件',
     new: '新建',
     newDocx: '文档',
@@ -799,7 +803,7 @@ export const zhCn: Strings = {
     connecting: '正在连接…',
     syncing: '正在同步…',
     live: '实时',
-    offline: '离线 · 更改将同步',
+    offline: '离线 · 请勿关闭页面',
     error: '未同步',
     stopped: '协作已停止',
     saving: (n: number) => `正在保存 ${n} 项更改…`,

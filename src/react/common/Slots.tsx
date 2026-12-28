@@ -5,10 +5,16 @@ import type { DocumentClient } from '../../core/worker/client'
 import type { Printable } from '../file/print'
 import type { ViewController } from '../controller'
 
+/** inserts pictures dropped at a point of the window */
+export type DropPictures = (files: File[], at: { x: number; y: number }) => Promise<void>
+
 /** What the active view offers to the File menu. */
 export interface FileOps {
-  /** Commit and await pending editor work before serializing the document. Rejects on failure. */
-  flush?(): Promise<void>
+  /**
+   * Commit and await pending editor work before serializing the document. Rejects on failure.
+   * `keepTyped`: what is being typed stays where it is being typed (a save that was asked for before it).
+   */
+  flush?(keepTyped?: boolean): Promise<void>
   /** all pages, for PDF / print and HTML (a view without it offers neither) */
   printable?(): Promise<Printable>
   /** File → Print, when the view prints otherwise than through `printable` (a PDF file: the file itself) */
@@ -42,6 +48,10 @@ export interface ViewerApi {
   ctl: ViewController | null
   /** the host draws the controls: the view shows no zoom, outline, sheet tabs or slide list of its own */
   headless: boolean
+  /** report that something is being typed which is not yet in the document, and would be lost with it */
+  setTyping: (typing: boolean) => void
+  /** set by a view that takes dropped pictures (see useDropPictures) */
+  pictures: { current: DropPictures | null }
 }
 
 export const ViewerContext = createContext<ViewerApi>({
@@ -56,6 +66,8 @@ export const ViewerContext = createContext<ViewerApi>({
   find: { current: null },
   ctl: null,
   headless: false,
+  setTyping: () => {},
+  pictures: { current: null },
 })
 
 export const useViewer = () => useContext(ViewerContext)
@@ -93,6 +105,20 @@ export function useFind(fn: () => void) {
   const slot = useViewer().find
   useEffect(() => {
     slot.current = fn
+  })
+  useEffect(
+    () => () => {
+      slot.current = null
+    },
+    [slot],
+  )
+}
+
+/** Publishes how the view takes pictures dropped on it; undefined while it takes none. */
+export function useDropPictures(fn: DropPictures | undefined) {
+  const slot = useViewer().pictures
+  useEffect(() => {
+    slot.current = fn ?? null
   })
   useEffect(
     () => () => {

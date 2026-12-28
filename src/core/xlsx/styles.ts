@@ -13,6 +13,7 @@ interface Font {
   strike?: boolean
   sz?: number
   color?: string
+  ink?: string
   name?: string
 }
 
@@ -44,6 +45,8 @@ export interface XfInfo {
   /** font size in pt */
   fontPt: number
   css: CellCss
+  /** the font color the format gives of its own: not the theme's text color, automatic or the workbook font's */
+  ink?: string
   /** explicit horizontal alignment */
   hAlign?: string
   wrap: boolean
@@ -115,7 +118,12 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
   const numFmts = new Map<number, string>()
   for (const f of kids(kid(root, 'numFmts'), 'numFmt')) numFmts.set(Number(f.a.numFmtId), f.a.formatCode ?? 'General')
 
+  /** what a `<color>` says, to tell one from the workbook font's */
+  const said = (el: XEl | undefined) => (el ? ['rgb', 'theme', 'indexed', 'tint'].map((k) => el.a[k] ?? '').join() : '')
+  const normal = said(kid(kid(kid(root, 'fonts'), 'font'), 'color'))
   const fonts: Font[] = kids(kid(root, 'fonts'), 'font').map((f) => ({
+    // (`theme="1"` is the text color: what a font says that has no color of its own)
+    ...(said(kid(f, 'color')) !== normal && !(kid(f, 'color')?.a.theme === '1' && !Number(kid(f, 'color')!.a.tint ?? 0)) ? { ink: col(kid(f, 'color')) } : {}),
     b: onOff(kid(f, 'b')),
     i: onOff(kid(f, 'i')),
     u: kid(f, 'u') ? kid(f, 'u')!.a.val ?? 'single' : undefined,
@@ -174,7 +182,7 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
       if (rot) css.textRotate = rot === 255 ? 255 : rot > 90 ? 90 - rot : rot
     }
     const lock = kid(xf, 'protection')?.a.locked
-    return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}) }
+    return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}) }
   })
   if (!xfs.length) xfs.push({ numFmt: 'General', fontPt: f0.sz ?? 11, css: {}, wrap: false, locked: true })
   return { xfs, baseFont }

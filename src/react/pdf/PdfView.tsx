@@ -161,6 +161,8 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
           label: tt.pdf.passwordLabel,
           ok: tt.pdf.unlock,
           secret: true,
+          // (as for an Office file's: a focus outside the viewer is not taken away)
+          unasked: true,
           onOk: (pw) => update(pw),
           onCancel: () => {
             if (!live) return

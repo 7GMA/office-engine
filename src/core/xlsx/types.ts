@@ -164,7 +164,7 @@ export interface RowOut {
   s?: number
   /** the row's height is the file's, or it is hidden: the view does not fit it to its text (`rowfit.ts`) */
   fixed?: boolean
-  /** what the conditional formats make of its places, in column order (a row may have nothing else) */
+  /** what the conditional formats and table styles make of its places, in column order (a row may have nothing else) */
   cf?: CondRun[]
 }
 
@@ -176,7 +176,7 @@ export interface BlockOut {
   complete: boolean
   /** the sheet's default row height was set by hand: its rows are not fitted to wrapped text (`rowfit.ts`) */
   setRows?: boolean
-  /** the sheet has conditional formats: any edit may change the look of any of its cells */
+  /** the sheet has conditional formats or styled tables: any edit may change the look of any of its cells */
   cond?: boolean
 }
 
@@ -466,6 +466,8 @@ export type SheetOp =
    * inside `src` is left as it is. `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per
    * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
    * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
+   * Undo goes back to) starts after it.
    */
   /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
   | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }

@@ -30,7 +30,7 @@ export const EMPTY_COLS = 256
 // ---------------------------------------------------------------- reading
 
 /** a differential format (`<dxf>`): what it says, and nothing about what it does not */
-interface Dxf {
+export interface Dxf {
   b?: boolean
   i?: boolean
   u?: boolean
@@ -43,7 +43,7 @@ interface Dxf {
 
 type ColorOf = (el: XEl | undefined) => string | undefined
 
-function readDxf(el: XEl, col: ColorOf): Dxf {
+export function readDxf(el: XEl, col: ColorOf): Dxf {
   const out: Dxf = {}
   const font = kid(el, 'font')
   if (font) {
@@ -848,16 +848,18 @@ class Pass {
 /** the rules read of a sheet, good while the changes they were read after are the changes made */
 const read = new WeakMap<SheetData, { key: string; rules: Rule[] }>()
 const plain = new WeakMap<XlsxWorkbook, Map<string, { tail: Promise<string>; memo: object }>>()
-const formats = new WeakMap<XlsxWorkbook, Promise<{ dxfs: XEl[]; col: ColorOf }>>()
+const formats = new WeakMap<XlsxWorkbook, Promise<{ dxfs: XEl[]; col: ColorOf; tableStyles: XEl[] }>>()
 
-function differential(wb: XlsxWorkbook, theme: Theme) {
+/** the differential formats of the styles part, and the table styles that name them */
+export function differential(wb: XlsxWorkbook, theme: Theme) {
   let had = formats.get(wb)
   if (!had) {
     had = (async () => {
       const path = stylesPartOf(wb.pkg, wb.rels)
       const root = path ? await wb.pkg.xml(path) : undefined
       const indexed = customIndexed(root)
-      return { dxfs: kids(kid(root, 'dxfs'), 'dxf'), col: (el: XEl | undefined) => sheetColor(el, theme, indexed) }
+      const tableStyles = kids(kid(root, 'tableStyles'), 'tableStyle')
+      return { dxfs: kids(kid(root, 'dxfs'), 'dxf'), tableStyles, col: (el: XEl | undefined) => sheetColor(el, theme, indexed) }
     })()
     formats.set(wb, had)
   }
