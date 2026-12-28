@@ -16,7 +16,7 @@ import { PptxToolbar, type AlignTo, type Arrange, type Rotate, type SlideCmd } f
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { Presenter } from './Presenter'
 import { Icon, pickFiles } from '../edit/Toolbar'
-import { SlideView, type SlideEditing } from './Slide'
+import { SlideView, type SlideEditing, caretBeside } from './Slide'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
@@ -400,6 +400,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         s?.selectAllChildren(root)
         s?.collapseToEnd()
       }
+      const atom = (node?.nodeType === 1 ? (node as Element) : node?.parentElement)?.closest('[data-obj]')
+      if (atom && root.contains(atom)) caretBeside(atom, x)
       editor.input.lastSel = editor.input.readSel()
       return
     }
@@ -588,6 +590,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // menus act on the shape that was right-clicked even before React re-renders
   const selRef = useRef(selected)
   selRef.current = selected
+  /** whether the selected element can be turned and flipped: a table, a chart or a diagram cannot */
+  const turns = (sel: { slide: number; top: number } | null) => !!sel && !modelOf(sel.slide)?.frames?.includes(sel.top)
   const shapeCmd = {
     arrange: (to: Arrange) => {
       const selected = selRef.current
@@ -604,10 +608,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     },
     rotate: (k: Rotate) => {
       const selected = selRef.current
-      const el = elOf(selected)
-      const box = selected && boxOf(modelOf(selected.slide), selected.top)
-      if (!selected || !box) return
-      const b: Box = { ...box, flipH: el?.box.flipH, flipV: el?.box.flipV }
+      const model = selected ? modelOf(selected.slide) : undefined
+      const box = selected && boxOf(model, selected.top)
+      if (!selected || !box || model?.frames?.includes(selected.top)) return
+      // a group's flips are its own (its frame has them), a single element's are in its box: not those of what a group holds
+      const own = model?.groups?.[selected.top] ?? elOf(selected)?.box
+      const b: Box = { ...box, flipH: own?.flipH, flipV: own?.flipV }
       if (k === 'cw') b.rot = (b.rot ?? 0) + 90
       else if (k === 'ccw') b.rot = (b.rot ?? 0) - 90
       else if (k === 'flipH') b.flipH = !b.flipH
@@ -655,10 +661,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     { label: str.pptx.forward, hint: shortcut('mod+↑'), run: () => shapeCmd.arrange('forward') },
     { label: str.pptx.backward, hint: shortcut('mod+↓'), run: () => shapeCmd.arrange('backward') },
     { label: str.pptx.back, icon: 'back', hint: shortcut('mod+shift+↓'), run: () => shapeCmd.arrange('back') },
-    { label: str.pptx.cw, icon: 'rotate', sep: true, run: () => shapeCmd.rotate('cw') },
-    { label: str.pptx.ccw, icon: 'rotateCcw', run: () => shapeCmd.rotate('ccw') },
-    { label: str.pptx.flipH, icon: 'flipH', run: () => shapeCmd.rotate('flipH') },
-    { label: str.pptx.flipV, icon: 'flipV', run: () => shapeCmd.rotate('flipV') },
+    ...(turns(selRef.current)
+      ? ([
+          { label: str.pptx.cw, icon: 'rotate', sep: true, run: () => shapeCmd.rotate('cw') },
+          { label: str.pptx.ccw, icon: 'rotateCcw', run: () => shapeCmd.rotate('ccw') },
+          { label: str.pptx.flipH, icon: 'flipH', run: () => shapeCmd.rotate('flipH') },
+          { label: str.pptx.flipV, icon: 'flipV', run: () => shapeCmd.rotate('flipV') },
+        ] as MenuItem[])
+      : []),
     { label: str.pptx.centerOnSlide, icon: 'alignObj', sep: true, run: () => shapeCmd.align('both') },
   ]
   const slideMenu = (i: number, at?: { x: number; y: number }): MenuItem[] => [
@@ -1043,7 +1053,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
                 ? (() => {
                     const el = elOf(selected)
                     const sh = el?.t === 'shape' ? el : undefined
-                    return { canText: sh?.sid !== undefined, anchor: sh?.text?.anchor }
+                    return { canText: sh?.sid !== undefined, anchor: sh?.text?.anchor, canTurn: turns(selected) }
                   })()
                 : null
             }

@@ -35,7 +35,20 @@ export function spTreeOf(nodes: RChild[]): RNode {
   return tree
 }
 
+/**
+ * The elements a child of a shape tree is: itself, or those of the branches of an `mc:AlternateContent` (the form the
+ * box of an equation has), the choice's first: they are one shape, said for readers that know more and less.
+ */
+function branches(n: RNode): RNode[] {
+  if (local(n.q) !== 'AlternateContent') return [n]
+  return n.c.filter(isNode).flatMap((b) => b.c.filter(isNode).flatMap(branches))
+}
+
 export function idOf(n: RNode): number | undefined {
+  if (local(n.q) === 'AlternateContent') {
+    const first = branches(n)[0]
+    return first && idOf(first)
+  }
   const nv = kidsOf(n).find((c) => /^nv.*Pr$/.test(local(c.q)))
   const id = nv ? getAttr(kidOf(nv, 'cNvPr') ?? nv, 'id') : undefined
   return id !== undefined ? Number(id) : undefined
@@ -165,9 +178,12 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
   }
   put('off', { x: emu(box.x), y: emu(box.y) })
   put('ext', { cx: emu(Math.max(1, box.w)), cy: emu(Math.max(1, box.h)) })
-  setAttr(x, 'rot', box.rot ? String(Math.round((((box.rot % 360) + 360) % 360) * 60000)) : undefined)
-  if (box.flipH !== undefined) setAttr(x, 'flipH', box.flipH ? '1' : undefined)
-  if (box.flipV !== undefined) setAttr(x, 'flipV', box.flipV ? '1' : undefined)
+  // a table, a chart or a diagram is not turned or flipped
+  if (l !== 'graphicFrame') {
+    setAttr(x, 'rot', box.rot ? String(Math.round((((box.rot % 360) + 360) % 360) * 60000)) : undefined)
+    if (box.flipH !== undefined) setAttr(x, 'flipH', box.flipH ? '1' : undefined)
+    if (box.flipV !== undefined) setAttr(x, 'flipV', box.flipV ? '1' : undefined)
+  }
   x.self = false
   host.self = false
 }
@@ -287,7 +303,57 @@ export async function slideImageRel(pres: PptxPresentation, slide: string, media
   return pres.pkg.addRel(slide, IMAGE_REL, media)
 }
 
-export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]): Promise<SlideModel> {
+/**
+ * A copy of what `shape` of slide `path` (parsed: `nodes`) has of its own: the parts it names that belong to one shape
+ * (a chart with its workbook and style, a diagram, an embedded object) are copied, and the copy names those. What was
+ * copied is noted, so that a save drops it when the shape is not there (the copy was deleted, or undone); `made` gets
+ * the ids of the new relationships.
+ */
+async function ownParts(pres: PptxPresentation, path: string, nodes: RChild[], shape: RNode, made?: string[]) {
+  const prefixes = relPrefixes(serialize(nodes))
+  const rels = await pres.pkg.rels(path)
+  const parts = new Map<string, string>()
+  const renamed = new Map<string, string>()
+  const copy = async (id: string): Promise<string | undefined> => {
+    const r = rels.get(id)
+    if (!r || r.external || !isOwned(r.type) || !pres.pkg.has(r.target)) return
+    const to = await pres.pkg.clonePart(r.target, isOwned, parts)
+    const now = await pres.pkg.addRel(path, r.type, to)
+    renamed.set(id, now)
+    // (a diagram's drawing is named by its data, not by the slide: a save drops it with the data, see `prune.ts`)
+    if (!r.type.endsWith('/diagramDrawing')) pres.note(path, `@${now} ${to}`)
+    made?.push(now)
+    return to
+  }
+  for (const id of relIdsIn(shape, prefixes)) {
+    const to = await copy(id)
+    if (!to || !rels.get(id)!.type.endsWith('/diagramData')) continue
+    // a diagram's drawing is named by its data, by the id the slide has for it
+    const data = await pres.pkg.text(to)
+    const drawing = /\brelId\s*=\s*["']([^"']+)["']/.exec(data)?.[1]
+    if (drawing && rels.get(drawing)?.type.endsWith('/diagramDrawing') && (await copy(drawing))) {
+      pres.pkg.setPart(to, data.replace(/(\brelId\s*=\s*["'])[^"']+/, `$1${renamed.get(drawing)}`))
+    }
+  }
+  pres.forgetParts(parts.values())
+  const rename = (n: RNode) => {
+    for (const m of n.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+      const now = prefixes.has(m[1]) ? renamed.get(m[3] ?? m[4] ?? '') : undefined
+      if (now) setAttr(n, `${m[1]}:${m[2]}`, now)
+    }
+    for (const c of n.c) if (isNode(c)) rename(c)
+  }
+  if (renamed.size) rename(shape)
+}
+
+/** whether the line of shape `node` takes a colour from somewhere else than itself: its style, or what it inherits */
+async function lined(pres: PptxPresentation, index: number, node: RNode, top: number): Promise<boolean> {
+  if (Number(getAttr(kidOf(kidOf(node, 'style'), 'lnRef') ?? node, 'idx') ?? 0)) return true
+  return (await pres.slide(index)).els.some((e) => e.top === top && (e.t === 'shape' || e.t === 'pic') && !!e.stroke)
+}
+
+/** `made`: gets the ids of the relationships the operations made */
+export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[], made?: string[]): Promise<SlideModel> {
   return editSlide(pres, index, async (nodes, tree, A, P) => {
     const path = pres.meta.slides[index].path
     const rels = await pres.pkg.rels(path)
@@ -314,7 +380,10 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
           if (body) return true
           if (local(c.q) === 'sp' && Number(getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')) === op.sid) body = kidOf(kidOf(c, 'txBody'), 'bodyPr')
         })
-        if (body) setAttr(body, 'anchor', op.anchor)
+        if (body && getAttr(body, 'anchor') !== op.anchor) {
+          setAttr(body, 'anchor', op.anchor)
+          await pres.dropFallback(path, nodes, body)
+        }
         continue
       }
       const hit = find(op.top)
@@ -322,7 +391,8 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
       const { node, i } = hit
       switch (op.op) {
         case 'xfrm':
-          setXfrm(node, op.box, A, P)
+          // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
+          for (const b of branches(node)) if (b === node || /^(sp|cxnSp|pic|grpSp|graphicFrame)$/.test(local(b.q))) setXfrm(b, op.box, A, P)
           break
         case 'delete': {
           let noted = pres.deleted.get(path)
@@ -348,36 +418,47 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
         }
         case 'duplicate': {
           const copy = clone(node)
-          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries
-          const pr: RNode[] = []
-          walkOoxml(copy, (c) => {
-            if (local(c.q) === 'cNvPr') pr.push(c)
-          })
-          const ids = allocIds(nodes, op.id, pr.length, taken())
-          pr.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
-          const off = (() => {
-            let o: RNode | undefined
-            walkOoxml(copy, (c) => {
-              if (!o && local(c.q) === 'off') o = c
-              return !!o
+          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries. A
+          // fallback says the same shapes as its choice, by the same ids
+          const own: RNode[] = []
+          const again: RNode[] = []
+          const collect = (n: RNode, fallback: boolean) => {
+            if (local(n.q) === 'cNvPr') (fallback ? again : own).push(n)
+            for (const c of n.c) if (isNode(c)) collect(c, fallback || local(c.q) === 'Fallback')
+          }
+          collect(copy, false)
+          const was = own.map((c) => getAttr(c, 'id'))
+          const extra = again.filter((c) => !was.includes(getAttr(c, 'id')))
+          const ids = allocIds(nodes, op.id, own.length + extra.length, taken())
+          const now = new Map(was.map((id, k) => [id, ids[k]]))
+          extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
+          for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
+          own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
+          for (const b of branches(copy)) {
+            let off: RNode | undefined
+            walkOoxml(b, (c) => {
+              if (!off && local(c.q) === 'off') off = c
+              return !!off
             })
-            return o
-          })()
-          if (off) {
+            if (!off) continue
             setAttr(off, 'x', String(Number(getAttr(off, 'x') ?? 0) + Math.round((op.dx ?? 16) * EMU_PER_PX)))
             setAttr(off, 'y', String(Number(getAttr(off, 'y') ?? 0) + Math.round((op.dy ?? 16) * EMU_PER_PX)))
           }
+          await ownParts(pres, path, nodes, copy, made)
           tree.c.splice(i + 1, 0, copy)
           break
         }
         case 'fill':
         case 'line': {
-          const l = local(node.q)
+          // of a wrapped shape the choice is written, and the fallback goes
+          const shape = branches(node)[0]
+          const l = shape && local(shape.q)
           if (l !== 'sp' && l !== 'cxnSp' && l !== 'pic') break
-          let pr = kidOf(node, 'spPr')
+          const was = serialize([shape])
+          let pr = kidOf(shape, 'spPr')
           if (!pr) {
             pr = el(P + 'spPr')
-            node.c.splice(1, 0, pr)
+            shape.c.splice(1, 0, pr)
           }
           if (op.op === 'fill') {
             removeKids(pr, (k) => FILLS.has(k))
@@ -387,8 +468,8 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
             if ('color' in op) {
               removeKids(ln, (k) => FILLS.has(k))
               ln.c.unshift(fillXml(A, op.color ?? null))
-            } else if (!ln.c.some((c) => isNode(c) && FILLS.has(local(c.q)))) {
-              // weight / dash on a shape whose outline comes from its style: make it visible
+            } else if (!ln.c.some((c) => isNode(c) && FILLS.has(local(c.q))) && !(await lined(pres, index, shape, op.top))) {
+              // weight / dash on a shape that has no outline from anywhere: make it visible
               ln.c.unshift(el(A + 'solidFill', {}, [el(A + 'schemeClr', { val: 'tx1' })]))
             }
             if (op.dash !== undefined) {
@@ -396,11 +477,12 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
               const at = ln.c.findIndex((c) => isNode(c) && !FILLS.has(local(c.q)))
               ln.c.splice(at < 0 ? ln.c.length : at, 0, el(A + 'prstDash', { val: op.dash }))
             }
-            ln.self = false
+            ln.self = !ln.c.length
             if (op.w !== undefined) setAttr(ln, 'w', String(Math.round(op.w * 12700)))
             setOrdered(pr, ln, 'ln', SPPR_ORDER)
           }
           pr.self = false
+          if (serialize([shape]) !== was) await pres.dropFallback(path, nodes, shape)
           break
         }
       }
@@ -538,7 +620,7 @@ async function insertSlidePart(pres: PptxPresentation, after: number, xml: strin
 
 /** the relationship types of what belongs to one slide (or to one chart): a copy of the slide copies them (pictures, layouts, other slides stay shared) */
 const OWNED_REL = new Set([
-  'chart', 'chartUserShapes', 'chartStyle', 'chartColorStyle', 'themeOverride', 'package', 'oleObject', 'vmlDrawing', 'tags',
+  'chart', 'chartEx', 'chartUserShapes', 'chartStyle', 'chartColorStyle', 'themeOverride', 'package', 'oleObject', 'vmlDrawing', 'tags',
   'diagramData', 'diagramLayout', 'diagramQuickStyle', 'diagramColors', 'diagramDrawing',
 ])
 const isOwned = (type: string) => OWNED_REL.has(type.slice(type.lastIndexOf('/') + 1))
@@ -742,20 +824,31 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       const xml = unlinkedSlide(await pres.pkg.text(src.path))
       const rp = relsPathFor(src.path)
       let rels = pres.pkg.has(rp) ? await pres.pkg.text(rp) : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
-      // notes belong to the original slide only
+      // comments stay; the speaker notes are copied with the slide
       const rn = parseRaw(rels)
       const rroot = rootEl(rn)!
-      rroot.c = rroot.c.filter((c) => !(isNode(c) && (/notesSlide$/.test(getAttr(c, 'Type') ?? '') || isCommentRel(getAttr(c, 'Type') ?? ''))))
+      rroot.c = rroot.c.filter((c) => !(isNode(c) && isCommentRel(getAttr(c, 'Type') ?? '')))
       // what only one slide can hold is copied with it: two slides pointing at one chart edit one chart, and PowerPoint repairs the file
       // (pictures, layouts and the slides a link jumps to stay shared)
       const made = new Map<string, string>()
       for (const c of rroot.c) {
-        if (!isNode(c) || getAttr(c, 'TargetMode') === 'External' || !isOwned(getAttr(c, 'Type') ?? '')) continue
+        const type = (isNode(c) && getAttr(c, 'Type')) || ''
+        if (!isNode(c) || getAttr(c, 'TargetMode') === 'External' || !(isOwned(type) || /\/notesSlide$/.test(type))) continue
         const target = resolvePath(dirOf(src.path), getAttr(c, 'Target') ?? '')
         if (pres.pkg.has(target)) setAttr(c, 'Target', relativeTarget(dirOf(src.path), await pres.pkg.clonePart(target, isOwned, made)))
       }
       rels = serialize(rn)
       const copy = await insertSlidePart(pres, op.index, xml, rels)
+      pres.forgetParts(made.values())
+      // the copy's notes name the copy as their slide
+      const notes = relOfType(await pres.pkg.rels(copy), 'notesSlide')?.target
+      if (notes && pres.pkg.has(relsPathFor(notes))) {
+        const back = parseRaw(await pres.pkg.text(relsPathFor(notes)))
+        for (const r of kidsOf(rootEl(back), 'Relationship')) {
+          if (/\/slide$/.test(getAttr(r, 'Type') ?? '')) setAttr(r, 'Target', relativeTarget(dirOf(notes), copy))
+        }
+        pres.pkg.setPart(relsPathFor(notes), serialize(back))
+      }
       // The copy takes nothing of what was deleted from the original: no undo can bring a shape back into it.
       const noted = pres.deleted.get(src.path)
       if (noted) await dropDeleted(pres.pkg, [copy], new Map([[copy, notedOfCopy(noted, await pres.pkg.rels(src.path), await pres.pkg.rels(copy))]]))

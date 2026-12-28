@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Engine } from '../src/core/worker/engine'
 import { paraSpec } from '../src/core/docx/spec'
+import type { DocxDocument } from '../src/core/docx/parser'
 import type { Block, DocxMeta, EditResult, Inline, Paragraph } from '../src/core/docx/types'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
@@ -347,6 +348,36 @@ describe('P3-033 even pages take the even header and footer', () => {
     const meta = await open(false, false)
     expect(meta.evenOdd).toBeFalsy()
     expect([0, 1, 2].map((i) => text(hfAt(meta, i).header))).toEqual(['DEFAULT H', 'DEFAULT H', 'DEFAULT H'])
+  })
+})
+
+describe('what a paragraph holds in an mc:AlternateContent', () => {
+  test('is read in headers, footers and notes: tracked insertions, links, controls, equations and runs', async () => {
+    const r = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+    const alt = (choice: string) => `<mc:AlternateContent><mc:Choice Requires="w14">${choice}</mc:Choice><mc:Fallback>${r('FALLBACK ')}</mc:Fallback></mc:AlternateContent>`
+    const held = [
+      `<w:ins w:id="90" w:author="a">${r('inserted ')}</w:ins>`,
+      `<w:hyperlink w:anchor="x">${r('link ')}</w:hyperlink>`,
+      `<w:sdt><w:sdtContent>${r('control ')}</w:sdtContent></w:sdt>`,
+      '<m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath>',
+      r(' run'),
+    ]
+    const p = `<w:p>${held.map(alt).join('')}</w:p>`
+    const part = (name: string, inner = p) => `<?xml version="1.0"?><w:${name} ${WNS}>${inner}</w:${name}>`
+    const rel = (id: string, type: string, target: string) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}.xml"/>`
+    const document = `<?xml version="1.0"?><w:document ${WNS}><w:body><w:p>${r('x')}<w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/></w:sectPr></w:body></w:document>`
+    const file = await mkDocx('', {
+      'word/document.xml': document, 'word/header1.xml': part('hdr'), 'word/footer1.xml': part('ftr'),
+      'word/footnotes.xml': part('footnotes', `<w:footnote w:id="2">${p}</w:footnote>`), 'word/endnotes.xml': part('endnotes', `<w:endnote w:id="2">${p}</w:endnote>`),
+    }, rel('h', 'header', 'header1') + rel('f', 'footer', 'footer1') + rel('fn', 'footnotes', 'footnotes') + rel('en', 'endnotes', 'endnotes'))
+    const { engine } = await openDocx(file)
+    const doc = (engine as unknown as { docx: DocxDocument }).docx
+    const said = (blocks: Block[] | undefined) => (blocks?.[0] as Paragraph).runs.map((x) => ('text' in x ? x.text : '')).join('')
+    const all = 'inserted link control x+1 run'
+    expect(said(await doc.headerFooter('h'))).toBe(all)
+    expect(said(await doc.headerFooter('f'))).toBe(all)
+    expect(said((await doc.notes('foot')).get('2'))).toEndWith(all)
+    expect(said((await doc.notes('end')).get('2'))).toEndWith(all)
   })
 })
 

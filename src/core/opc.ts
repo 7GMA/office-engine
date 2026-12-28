@@ -673,6 +673,11 @@ export class OpcPackage {
     return p
   }
 
+  /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */
+  async slideXml(path: string): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, undefined, true) : undefined
+  }
+
   rels(part: string): Promise<Rels> {
     let p = this.relsCache.get(part)
     if (!p) {

@@ -470,6 +470,12 @@ export interface TreeBuilderOptions {
    * Unset: the first mc:Choice always wins.
    */
   understood?: ReadonlySet<string>
+  /**
+   * An `mc:AlternateContent` that is an item of a paragraph (see `runsAlone`) stays an element, holding what its Choice
+   * holds, so that the paragraph's items can be counted as they stand in the file. For a reader that looks for it: to
+   * any other its content would be missing. Not with `understood`.
+   */
+  items?: boolean
 }
 
 /** What a docx reader models of the markup Word 365 hides in mc:Choice: drawings, shapes, groups, newer drawing / run extensions. */
@@ -481,13 +487,21 @@ export function choiceUnderstood(requires: string | undefined, understood: Reado
   return names.length > 0 && names.every((x) => understood.has(x))
 }
 
-/** Builds XEl trees; resolves mc:AlternateContent by taking the first mc:Choice (see `understood`). */
+/**
+ * Whether what a paragraph's `mc:AlternateContent` holds (the names in its Choice) is runs of the paragraph and no more.
+ * Otherwise (an equation, `a14:m`, or anything else) the whole element is one item of the paragraph.
+ */
+export const runsAlone = (names: string[]) => !names.includes('m') && names.some((n) => n === 'r' || n === 'br' || n === 'fld')
+
+/** Builds XEl trees; resolves mc:AlternateContent by taking the first mc:Choice (see `understood` and `items`). */
 export class TreeBuilder implements SaxHandler {
   root: XEl | null = null
   private stack: Frame[] = []
   private parents: XEl[] = []
   private depth = 0
   private alt: boolean[] = []
+  /** (`items`) for each open `mc:AlternateContent` directly in a paragraph: the paragraph, and where its content starts */
+  private inPara: ([XEl, number] | undefined)[] = []
 
   constructor(private o: TreeBuilderOptions = {}) {}
 
@@ -507,6 +521,7 @@ export class TreeBuilder implements SaxHandler {
       const holder = this.parents[this.parents.length - 1]
       if (holder && this.o.understood) holder.a['#mc'] = '1'
       this.alt.push(false)
+      this.inPara.push(this.o.items && holder?.n === 'p' ? [holder, holder.c.length] : undefined)
       this.stack.push(TRANSPARENT)
       return
     }
@@ -533,7 +548,15 @@ export class TreeBuilder implements SaxHandler {
   close(name: string): void {
     const top = this.stack.pop()
     if (top === TRANSPARENT) {
-      if (name === 'AlternateContent') this.alt.pop()
+      if (name === 'AlternateContent') {
+        this.alt.pop()
+        const at = this.inPara.pop()
+        if (at) {
+          const [holder, from] = at
+          const held = holder.c.slice(from)
+          if (!runsAlone(held.map((c) => c.n))) holder.c.splice(from, held.length, { n: name, a: {}, c: held, t: '' })
+        }
+      }
       return
     }
     this.depth--
@@ -551,8 +574,8 @@ export class TreeBuilder implements SaxHandler {
   }
 }
 
-export function parseXml(xml: string, skip?: Set<string>, understood?: ReadonlySet<string>): XEl {
-  const tb = new TreeBuilder({ skip, understood })
+export function parseXml(xml: string, skip?: Set<string>, understood?: ReadonlySet<string>, items?: boolean): XEl {
+  const tb = new TreeBuilder({ skip, understood, items })
   const p = new SaxParser(tb)
   p.write(xml)
   p.end()

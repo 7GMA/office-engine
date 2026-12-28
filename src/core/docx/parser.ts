@@ -7,7 +7,7 @@ import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { formatNumber, Numbering } from './numbering'
-import { ommlText } from './omml'
+import { ommlText } from '../math/linear'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {

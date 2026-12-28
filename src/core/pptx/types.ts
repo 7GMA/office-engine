@@ -93,6 +93,8 @@ export interface TRun {
   fld?: boolean
   /** [paragraph, run] index in the original shape XML */
   src?: [number, number]
+  /** what tells its properties in the file from another run's (editor state): none for a run that has none */
+  rp?: string
 }
 
 export interface TPara {
@@ -195,6 +197,8 @@ export interface SlideModel {
    * what moving or sizing the group changes. (What it holds is drawn where the group puts it, each element turned.)
    */
   groups?: Record<number, Box>
+  /** the ids of its graphic frames (tables, charts, diagrams, objects): they are not turned or flipped */
+  frames?: number[]
   notes?: string
   hidden?: boolean
   /** the text of its title placeholder */

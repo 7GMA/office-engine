@@ -4,7 +4,10 @@ import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from 
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { listCounter } from './numbering'
-import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, writeDeleted, type Deleted } from './prune'
+import { keepParas, rawItems, readItems } from './paras'
+import { ommlText } from '../math/linear'
+import { hash128, hexOf } from '../hash'
+import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
@@ -12,7 +15,7 @@ import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
-  clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, serialize, setAttr, setOrdered, walkOoxml,
+  clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
 import { dict, own } from '../dict'
@@ -69,25 +72,39 @@ function findCell(nodes: RChild[], sid: number, cell: [number, number]): RNode |
 /** key of a text target (a shape, or a table cell of a graphic frame) */
 const tkey = (path: string, sid: number, cell?: [number, number]) => `${path}#${sid}${cell ? `:${cell[0]}.${cell[1]}` : ''}`
 
-/** the children of a paragraph that hold text or stand in it: runs, line breaks, fields */
-const runsOf = (para: RNode | undefined) => kidsOf(para).filter((c) => ['r', 'br', 'fld'].includes(local(c.q)))
+/** the items of a paragraph (see `rawItems`): what a run reference counts */
+const runsOf = (para: RNode | undefined) => (para ? rawItems(para) : [])
+
+/** an item with properties of its own for a text edit to build on; a field and an equation are written back whole */
+const isRun = (c: RNode) => ['r', 'br'].includes(local(c.q))
 
 /** an element as its XML (none: the empty string): two that say the same are the same string */
 const sigOf = (n: RNode | undefined) => (n ? serialize(n) : '')
 
-/** what tells a run from another for a text edit to build on: its properties (a field: all of it) */
-const runSig = (c: RNode) => (local(c.q) === 'fld' ? `F${serialize(c)}` : `R${sigOf(kidOf(c, 'rPr'))}`)
+/** what tells a run from another for a text edit to build on: its properties (a field or an equation: all of it) */
+const runSig = (c: RNode) => (isRun(c) ? `R${sigOf(kidOf(c, 'rPr'))}` : `F${serialize(c)}`)
 
 /** the run properties of a run that has none of its own, in a paragraph that ends with `end` (prefix `A`) */
 const endRPr = (end: RNode | undefined, A: string): RNode => (end ? { ...clone(end), q: A + 'rPr' } : el(A + 'rPr', { lang: 'en-US', dirty: '0' }))
 
-/** a paragraph given as XML (by a collaborator): one `a:p` holding properties, runs, line breaks and fields, and nothing else */
+/** a paragraph given as XML (by a collaborator): one `a:p` holding properties, runs, line breaks, fields and equations, and nothing else */
 function paraNode(xml: string): RNode {
   const nodes = parseRaw(xml).filter((n) => isNode(n) || n.trim())
   const n = nodes[0]
   if (nodes.length !== 1 || !isNode(n) || local(n.q) !== 'p') throw new Error('Not a paragraph')
-  for (const c of n.c) if (!isNode(c) ? c.trim() : !['pPr', 'r', 'br', 'fld', 'endParaRPr'].includes(local(c.q))) throw new Error('Not a paragraph')
+  for (const c of n.c) if (!isNode(c) ? c.trim() : !inParagraph(c)) throw new Error('Not a paragraph')
   return n
+}
+
+/** what `paraNode` takes in a paragraph: what the reader reads in one */
+function inParagraph(c: RNode): boolean {
+  const l = local(c.q)
+  if (['pPr', 'r', 'br', 'fld', 'endParaRPr'].includes(l)) return true
+  // an equation: `a14:m` holding Office Math
+  if (l === 'm') return c.c.every((x) => !isNode(x) || ['oMath', 'oMathPara'].includes(local(x.q)))
+  if (l !== 'AlternateContent') return false
+  const held = kidOf(c, 'Choice')?.c.filter(isNode)
+  return !!held && held.every((x) => (local(x.q) === 'm' ? inParagraph(x) : !['p', 'pPr', 'endParaRPr'].includes(local(x.q))))
 }
 
 function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
@@ -126,7 +143,10 @@ function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
       if (getAttr(ppr, 'indent')?.startsWith('-')) setAttr(ppr, 'indent', '0')
     } else {
       const node = spec.bullet === 'bullet' ? el(A + 'buChar', { char: '•' }) : el(A + 'buAutoNum', { type: 'arabicPeriod' })
-      if (spec.bullet === 'bullet') setOrdered(ppr, el(A + 'buFont', { typeface: 'Arial' }), 'buFont', PPR_KIDS)
+      // the list's own font, for numbers the theme's: the font of the symbol before (on the paragraph, or inherited)
+      // would draw the numbers as symbols
+      removeKids(ppr, (l) => l === 'buFontTx')
+      setOrdered(ppr, el(A + 'buFont', { typeface: spec.bullet === 'bullet' ? 'Arial' : '+mj-lt' }), 'buFont', PPR_KIDS)
       setOrdered(ppr, node, spec.bullet === 'bullet' ? 'buChar' : 'buAutoNum', PPR_KIDS)
       if (!getAttr(ppr, 'marL')) {
         const lvl = Number(getAttr(ppr, 'lvl') ?? 0)
@@ -220,10 +240,21 @@ const plainTitle = (paras: string[]) => paras.join(' ').replace(/[\uF000-\uF0FF]
 /** the text a run or field (`a:r`, `a:fld`) shows at `now`: an automatic date, else the text in the file */
 const shownText = (c: XEl, now: Date) => (c.n === 'fld' ? dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, now) : undefined) ?? textOf(kid(c, 't'))
 
+/** the characters an item of a paragraph shows: a run's or field's text, a line break, an equation in linear form */
+function itemText(c: XEl, now: Date, br = '\n'): string {
+  if (c.n === 'r' || c.n === 'fld') return shownText(c, now)
+  if (c.n === 'br') return br
+  const math = (x: XEl): string =>
+    x.n === 'm' ? x.c.filter((m) => m.n === 'oMath' || m.n === 'oMathPara').map(ommlText).join('') : x.n === 'r' || x.n === 'fld' ? textOf(kid(x, 't')) : ''
+  const text = (c.n === 'm' ? math(c) : c.c.map(math).join('')).replace(/\s*[\r\n]\s*/g, ' ')
+  // (one with nothing to read shows a box: what is there is seen, so that it is seen to be deleted)
+  return text.trim() ? text : '\u25A1'
+}
+
 /** the text of the title placeholder in a slide's shape tree (groups included), or '' */
 function titleOf(tree: XEl | undefined, now: Date): string {
   for (const c of tree?.c ?? []) {
-    const t = c.n === 'grpSp' ? titleOf(c, now) : c.n === 'sp' && ['title', 'ctrTitle'].includes(phOf(c)?.type ?? '') ? plainTitle(kids(kid(c, 'txBody'), 'p').map((p) => p.c.map((c) => c.n === 'br' ? ' ' : c.n === 'fld' ? shownText(c, now) : textOf(c)).join(''))) : ''
+    const t = c.n === 'grpSp' ? titleOf(c, now) : c.n === 'sp' && ['title', 'ctrTitle'].includes(phOf(c)?.type ?? '') ? plainTitle(kids(kid(c, 'txBody'), 'p').map((p) => readItems(p).map((c) => itemText(c, now, ' ')).join(''))) : ''
     if (t) return t
   }
   return ''
@@ -360,7 +391,7 @@ export class PptxPresentation {
   }
 
   private async part(p: string): Promise<Part> {
-    const root = await this.pkg.xml(p, false)
+    const root = await this.pkg.slideXml(p)
     if (!root) throw new Error(`Missing part ${p}`)
     const spTree = path(root, 'cSld', 'spTree')
     const rels = await this.pkg.rels(p)
@@ -475,6 +506,7 @@ export class PptxPresentation {
       bg: r.background(),
       els,
       ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
+      ...(r.frames.length ? { frames: r.frames } : {}),
       hidden: slide.root.a.show === '0' || slide.root.a.show === 'false',
       title: r.title,
       notes: await this.notesOf(slide.rels, now),
@@ -506,10 +538,10 @@ export class PptxPresentation {
   /** speaker notes: the text of the body placeholder of the slide's notes slide (paragraphs on lines) */
   private async notesOf(slideRels: Rels, now: Date): Promise<string | undefined> {
     const rel = relOfType(slideRels, 'notesSlide')
-    const root = rel && this.pkg.has(rel.target) ? await this.pkg.xml(rel.target) : undefined
+    const root = rel ? await this.pkg.slideXml(rel.target) : undefined
     for (const sp of kids(path(root, 'cSld', 'spTree'), 'sp')) {
       if (path(sp, 'nvSpPr', 'nvPr', 'ph')?.a.type !== 'body') continue
-      const lines = kids(kid(sp, 'txBody'), 'p').map((p) => p.c.map((r) => (r.n === 'r' || r.n === 'fld' ? shownText(r, now) : r.n === 'br' ? '\n' : '')).join(''))
+      const lines = kids(kid(sp, 'txBody'), 'p').map((p) => readItems(p).map((c) => itemText(c, now)).join(''))
       const text = lines.join('\n')
       return text.trim() ? text : undefined
     }
@@ -557,6 +589,35 @@ export class PptxPresentation {
     }
   }
 
+  /**
+   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
+   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   */
+  async dropFallback(path: string, nodes: RChild[], shape: RNode): Promise<void> {
+    const gone = takeFallbacks(rootEl(nodes)!, shape)
+    if (!gone.length) return
+    const prefixes = relPrefixes(serialize(nodes))
+    const rels = await this.pkg.rels(path)
+    for (const n of gone) {
+      for (const id of relIdsIn(n, prefixes)) {
+        const r = rels.get(id)
+        if (r) this.note(path, `@${id} ${r.target}`)
+      }
+    }
+  }
+
+  /** notes something of slide `path` that a save drops when nothing on the slide names it (see `prune.ts`) */
+  note(path: string, key: string) {
+    let noted = this.deleted.get(path)
+    if (!noted) this.deleted.set(path, (noted = new Set()))
+    noted.add(key)
+  }
+
+  /** parts were written anew under names that may have been others': what was read of those is forgotten */
+  forgetParts(paths: Iterable<string>) {
+    for (const p of paths) this.charts.delete(p)
+  }
+
   genMap(path: string, sid: number, cell?: [number, number]): GenPara[] | undefined {
     return this.genMaps.get(tkey(path, sid, cell))
   }
@@ -591,9 +652,10 @@ export class PptxPresentation {
   /**
    * The paragraphs `paras` say, built from the template `orig` of text `key`: the properties of a paragraph are those
    * of the template paragraph `k` (left out: the last one the template had first), those of a run are those of the
-   * template run `src`, with what the edit sets on top. `map`: the reference each paragraph and run was built from.
+   * template run `src`, with what the edit sets on top. A paragraph that says what one of the text's (`shape`) says is
+   * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from.
    */
-  private buildParas(key: string, orig: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[] } {
+  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[] } {
     const origBody = kidOf(orig, 'txBody')
     const origParas = kidsOf(origBody, 'p')
     const A = prefixOf((kidOf(origBody, 'bodyPr') ?? origParas[0])?.q ?? 'a:x') || 'a:'
@@ -610,9 +672,11 @@ export class PptxPresentation {
       if (ppr) node.c.push(ppr)
       const end = kidOf(tpl, 'endParaRPr')
       const gp: GenPara = { k: spec.k, runs: [] }
+      // (a run that has no properties of its own gets none; text with no run to build on, those of the paragraph's end)
       const baseRPr = (src?: [number, number]) => {
         const r = src ? origRuns[src[0]]?.[src[1]] : undefined
-        return clone(kidOf(r, 'rPr') ?? endRPr(end, A))
+        const own = r ? kidOf(r, 'rPr') : endRPr(end, A)
+        return own ? clone(own) : undefined
       }
       for (const run of spec.runs) {
         if (run.fld && run.src) {
@@ -625,24 +689,27 @@ export class PptxPresentation {
         }
         const pieces = run.text.split('\n')
         pieces.forEach((piece, i) => {
-          const rPr = baseRPr(run.src)
-          if (run.set) applyPRunSet(rPr, run.set, A)
+          let rPr = baseRPr(run.src)
+          if (run.set) applyPRunSet((rPr ??= el(A + 'rPr')), run.set, A)
           if (i > 0) {
-            node.c.push(el(A + 'br', {}, [{ ...clone(rPr) }]))
+            node.c.push(el(A + 'br', {}, rPr ? [clone(rPr)] : []))
             gp.runs.push(run.src)
           }
           if (piece) {
-            node.c.push(el(A + 'r', {}, [rPr, el(A + 't', {}, [escText(piece)])]))
+            node.c.push(el(A + 'r', {}, [...(rPr ? [rPr] : []), el(A + 't', {}, [escText(piece)])]))
             gp.runs.push(run.src)
           }
         })
       }
-      node.c.push(end ? clone(end) : el(A + 'endParaRPr', { lang: 'en-US', dirty: '0' }))
+      // (a paragraph that had none gets none; a new text, the usual one)
+      if (end) node.c.push(clone(end))
+      else if (!tpl) node.c.push(el(A + 'endParaRPr', { lang: 'en-US', dirty: '0' }))
       node.self = false
       map.push(gp)
       return node
     })
-    return { nodes, map }
+    const at = (i: number) => (paras[i].k !== undefined ? origParas[paras[i].k!] : undefined)
+    return { nodes: keepParas(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes, at), map }
   }
 
   /**
@@ -700,9 +767,9 @@ export class PptxPresentation {
         const sig = runSig(c)
         const h = hint?.[pi]?.runs[j]
         if (holds(h, sig)) return h
-        const rPr = local(c.q) !== 'fld' ? kidOf(c, 'rPr') : undefined
+        const rPr = isRun(c) ? kidOf(c, 'rPr') : undefined
         // a run that says nothing of its own: the one in its place when that one says nothing either, else none
-        if (local(c.q) !== 'fld' && !rPr) return tplRuns[pi]?.[j] && !kidOf(tplRuns[pi][j], 'rPr') && local(tplRuns[pi][j].q) !== 'fld' ? [pi, j] : undefined
+        if (isRun(c) && !rPr) return tplRuns[pi]?.[j] && !kidOf(tplRuns[pi][j], 'rPr') && isRun(tplRuns[pi][j]) ? [pi, j] : undefined
         if (holds([pi, j], sig)) return [pi, j]
         // a run that says what the end of its paragraph does: no run to build on
         if (rPr && sigOf(rPr) === fromEnd) return undefined
@@ -739,7 +806,7 @@ export class PptxPresentation {
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
    * references they were built from (see `intern`).
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -757,7 +824,7 @@ export class PptxPresentation {
     }
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
-    const { nodes, map } = make(key, origShape)
+    const { nodes, map } = make(key, origShape, shape)
     let txBody = kidOf(shape, 'txBody')
     if (!txBody) {
       const P = prefixOf(shape.q)
@@ -769,9 +836,11 @@ export class PptxPresentation {
       else shape.c.push(txBody)
       shape.self = false
     }
+    const had = serialize(kidsOf(txBody, 'p'))
     const keep = txBody.c.filter((c) => !(isNode(c) && local(c.q) === 'p'))
     txBody.c = [...keep, ...nodes]
     txBody.self = false
+    if (serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
     this.pkg.setPart(p, text)
     this.intern(p, sid, cell, shape, map)
@@ -795,7 +864,7 @@ export class PptxPresentation {
    * the text the last edit was of is one step with it.
    */
   async setText(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step = false): Promise<SlideModel> {
-    return this.writeParas(index, sid, cell, (key, orig) => this.buildParas(key, orig, paras), step)
+    return this.writeParas(index, sid, cell, (key, orig, shape) => this.buildParas(key, orig, shape, paras), step)
   }
 
   /**
@@ -810,16 +879,16 @@ export class PptxPresentation {
     await this.keepOriginal(p)
     const key = tkey(p, sid, cell)
     let orig = this.template(p, sid, cell)
+    const nodes = parseRaw(await this.pkg.text(p))
+    const shape = cell ? findCell(nodes, sid, cell) : findShape(nodes, sid)
+    if (!shape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     if (!orig) {
-      const nodes = parseRaw(await this.pkg.text(p))
-      const shape = cell ? findCell(nodes, sid, cell) : findShape(nodes, sid)
-      if (!shape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
       this.lateShapes.set(key, serialize([shape]))
       this.tplBase.set(key, kidsOf(kidOf(shape, 'txBody'), 'p').length)
       orig = this.template(p, sid, cell)!
     }
-    const { nodes, map } = this.buildParas(key, orig, paras)
-    return { xml: nodes.map((n) => serialize(n)), map }
+    const made = this.buildParas(key, orig, shape, paras)
+    return { xml: made.nodes.map((n) => serialize(n)), map: made.map }
   }
 
   /**
@@ -979,6 +1048,35 @@ const SHOW_JUMPS = new Map<string, ShowJump>([
   ['endshow', 'end'],
 ])
 
+/** what tells a run's properties from another's: the editor joins only runs that have the same (`rp`) */
+/** the first DrawingML run properties below `e` (those of the math's own runs say nothing of size or font) */
+function drawingRPr(e: XEl): XEl | undefined {
+  if (e.n === 'rPr' && (e.a.sz || e.a.lang)) return e
+  for (const c of e.c) {
+    const found = drawingRPr(c)
+    if (found) return found
+  }
+  return undefined
+}
+
+function sigOfProps(rPr: XEl | undefined): { rp?: string } {
+  return rPr && (rPr.c.length || Object.keys(rPr.a).length) ? { rp: hexOf(hash128(JSON.stringify([rPr.a, rPr.c])), 16) } : {}
+}
+
+/** of the elements of a line, those of which one takes the place of another: its fill, its dash, its joins */
+const lineKind = (n: string) => (FILLS.has(n) ? 'fill' : /Dash$/.test(n) ? 'dash' : /^(round|bevel|miter)$/.test(n) ? 'join' : n)
+
+/** a shape's line: what each of its chain says of it, the shape's own over what it inherits */
+function lineOf(chain: XEl[]): XEl | undefined {
+  let out: XEl | undefined
+  for (const sp of chain) {
+    const ln = path(sp, 'spPr', 'ln')
+    if (!ln) continue
+    out = out ? { ...ln, a: { ...out.a, ...ln.a }, c: [...ln.c, ...out.c.filter((x) => !ln.c.some((y) => lineKind(y.n) === lineKind(x.n)))] } : ln
+  }
+  return out
+}
+
 class SlideRenderer {
   /** the text of the slide's title placeholder, once walked */
   title: string | undefined
@@ -986,6 +1084,8 @@ class SlideRenderer {
   readonly charts: { el: SlideEl & { t: 'placeholder' }; target: string }[] = []
   /** the frames of the slide's own groups, by id (see `SlideModel.groups`) */
   readonly groups: Record<number, Box> = {}
+  /** the ids of the slide's own graphic frames */
+  readonly frames: number[] = []
   constructor(
     private pres: PptxPresentation,
     private slide: Part,
@@ -1282,7 +1382,7 @@ class SlideRenderer {
   ): TextBody | undefined {
     if (!txBody) return undefined
     const paras = kids(txBody, 'p')
-    const empty = !paras.some((p) => p.c.some((c) => c.n === 'r' || c.n === 'fld'))
+    const empty = !paras.some((p) => readItems(p).some((c) => c.n !== 'br'))
     if (empty && sid === undefined) return undefined
     const gm = sid !== undefined ? this.pres.genMap(this.slide.path, sid, cell) : undefined
     const m = this.master
@@ -1336,8 +1436,8 @@ class SlideRenderer {
       const L = this.readLvl(pPr, lv[lvl])
       const runs: TRun[] = []
       let j = 0
-      for (const c of p.c) {
-        const src: [number, number] | undefined = c.n === 'r' || c.n === 'fld' || c.n === 'br' ? (gm ? gm[pi]?.runs[j++] : [pi, j++]) : undefined
+      for (const c of readItems(p)) {
+        const src: [number, number] | undefined = gm ? gm[pi]?.runs[j++] : [pi, j++]
         if (c.n === 'r' || c.n === 'fld') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
           const text = c.n === 'fld' && c.a.type === 'slidenum' ? String(this.pres.meta.firstNumber + this.index) : shownText(c, this.now)
@@ -1352,14 +1452,21 @@ class SlideRenderer {
             // jump to the next or previous slide has no relationship)
             b: rp.b, i: rp.i, u: rp.u || link, strike: rp.strike,
             color: rp.color ?? (link ? this.theme.colors.hlink : undefined),
-            font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src,
+            font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src, ...sigOfProps(kid(c, 'rPr')),
             ...(jump !== undefined ? { jump } : {}),
             ...(show ? { show } : {}),
             ...(c.n === 'fld' ? { fld: true } : {}),
           })
         } else if (c.n === 'br') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
-          runs.push({ text: '', br: true, sz: (rp.sz ?? 18) * fontScale, src })
+          runs.push({ text: '', br: true, sz: (rp.sz ?? 18) * fontScale, src, ...sigOfProps(kid(c, 'rPr')) })
+        } else {
+          // an equation is one thing in the text, as a field is: it looks as the first run of its math says
+          const rp = this.readRun(drawingRPr(c), { ...L.r })
+          runs.push({
+            text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale,
+            b: rp.b, i: rp.i, u: rp.u, strike: rp.strike, color: rp.color, font: rp.font, baseline: rp.baseline, caps: rp.caps, hl: rp.hl, src, fld: true,
+          })
         }
       }
       const endR = this.readRun(kid(p, 'endParaRPr'), { ...L.r })
@@ -1445,6 +1552,7 @@ class SlideRenderer {
             this.group(c, part, xf, out, skipPh, myTop, inAction || !!action)
             break
           case 'graphicFrame':
+            if (part === this.slide && top === undefined && myTop !== undefined) this.frames.push(myTop)
             this.frame(c, part, xf, out)
             break
         }
@@ -1474,8 +1582,7 @@ class SlideRenderer {
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
     for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels)
     if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), part.rels)
-    let ln: XEl | undefined
-    for (let i = chain.length - 1; i >= 0 && !ln; i--) ln = path(chain[i], 'spPr', 'ln')
+    const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'))
     let geom = 'rect'
     let adj: Record<string, number> | undefined
@@ -1534,7 +1641,7 @@ class SlideRenderer {
       box,
       target: rel && !rel.external ? rel.target : undefined,
       crop: crop && crop.some((v) => v !== 0) ? crop : undefined,
-      stroke: this.stroke(path(el, 'spPr', 'ln'), path(el, 'style', 'lnRef')),
+      stroke: this.stroke(lineOf(chain), path(el, 'style', 'lnRef')),
       geom: path(el, 'spPr', 'prstGeom')?.a.prst,
       video,
       ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box.rot)),

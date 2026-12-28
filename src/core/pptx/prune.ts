@@ -10,7 +10,7 @@
  * (a relationship a file came with and does not use) stays.
  */
 import { dirOf, type OpcPackage, type Rels } from '../opc'
-import { escText, getAttr, isNode, kidOf, local, parseRaw, rootEl, serialize, setAttr, type RNode } from '../raw'
+import { escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode } from '../raw'
 import { parseXml } from '../xml'
 
 /**
@@ -51,6 +51,26 @@ export function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>(
 function each(n: RNode, f: (x: RNode) => void) {
   f(n)
   for (const c of n.c) if (isNode(c)) each(c, f)
+}
+
+/**
+ * Takes the `mc:Fallback` out of every `mc:AlternateContent` that holds `shape` below `n`; returns what was taken. (Of
+ * one inside the shape, an equation of its text, nothing is taken.)
+ */
+export function takeFallbacks(n: RNode, shape: RNode): RNode[] {
+  const out: RNode[] = []
+  const holds = (x: RNode): boolean => {
+    if (x === shape) return true
+    let found = false
+    for (const c of x.c) if (isNode(c) && local(c.q) !== 'Fallback' && holds(c)) found = true
+    if (found && local(x.q) === 'AlternateContent') {
+      out.push(...kidsOf(x, 'Fallback'))
+      removeKids(x, 'Fallback')
+    }
+    return found
+  }
+  holds(n)
+  return out
 }
 
 /** the shape of the slide's legacy drawing an embedded object or a control names (undefined for any other element) */

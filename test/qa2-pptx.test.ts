@@ -80,10 +80,10 @@ describe('P3-013 speaker notes', () => {
     expect((await slide(1)).notes).toContain('Speaker notes: mention the worker and the lazy ZIP reader.')
   })
 
-  test('a copy of the slide has no notes; the original keeps them; saving keeps the notes part', async () => {
+  test('a copy of the slide has the notes in a part of its own (#270); saving keeps both', async () => {
     const { engine, slide } = await open(withNotes())
     await engine.call('pptx.slides', [{ op: 'duplicate', index: 1 }])
-    expect((await slide(2)).notes).toBeUndefined()
+    expect((await slide(2)).notes).toContain('Speaker notes')
     expect((await slide(1)).notes).toContain('Speaker notes')
     const out = await saved(engine)
     expect(await (await parts(out)).text('ppt/notesSlides/notesSlide1.xml')).toContain('Speaker notes for slide 2')
