@@ -625,6 +625,8 @@ await doc.call('xlsx.block', 0, 1000, 1100) // formatted cells, rows [1000, 1100
 await doc.call('pptx.slide', 12)           // slide model with layout/master/theme resolved
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '=SUM(A1:A4)' }])
 await doc.call('xlsx.set', 0, [{ r: 5, c: 1, input: '1.234,5' }], { locale: 'de-DE' }) // numbers typed in a locale: 1234.5
+const set = await doc.call('xlsx.set', 0, [{ r: 6, c: 1, input: '$1,234,567.50' }])
+await doc.call('xlsx.sheetOp', 0, { op: 'widen', cols: [{ c: 1, px: 120 }], joins: set?.step }) // columns widened for what that edit wrote: one Undo takes back both, whatever was edited in between (undone meanwhile: nothing is widened)
 const clip = await doc.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 9, c1: 2 })   // cells as they are (values, formats, formulas) + `text` for the clipboard. Rows a filter hides (the sheet's or a table's) are left out, and `rows` then says which row each row of `cells` is (hand it on as `from.rows`); a fourth argument `true` takes them too (cells to cut)
 await doc.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 20, c0: 0, r1: 29, c1: 2 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 } })
 await doc.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 0, r1: 9, c1: 0 }, dir: 'down' }) // A2:A10 take what A1 holds (formulas keep their relative references); `dir: 'right'` fills across

@@ -70,6 +70,8 @@ interface BookState {
 }
 
 export interface Change {
+  /** its number among the steps of undo made in this workbook */
+  step?: number
   sheet: number
   cells: CellChange[]
   range: Range
@@ -785,6 +787,8 @@ class StyleEditor {
 export class XlsxEditor {
   private undoStack: Change[] = []
   private redoStack: Change[] = []
+  /** the steps made so far */
+  private steps = 0
 
   /** the steps undo and redo can take back now */
   get history(): { undo: number; redo: number } {
@@ -939,6 +943,7 @@ export class XlsxEditor {
         return op.op === 'merge' ? this.denyLocked(d, op.range) : undefined
       case 'hideCols':
       case 'colWidth':
+      case 'widen':
         return this.denySheet(d, 'formatColumns', 'changing columns')
       case 'hideRows':
       case 'rowHeight':
@@ -1273,14 +1278,32 @@ export class XlsxEditor {
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
   private newStep(ch: Change) {
+    ch.step = ++this.steps
     this.undoStack.push(ch)
     if (this.undoStack.length > 200) this.undoStack.shift()
     this.redoStack = []
   }
 
+  /**
+   * Widens columns as a part of the step `joins`, which stays where it is among the others, and leaves what can be
+   * redone. Nothing is widened when that step is not there (undone, or older than the history), nor when columns or
+   * rows were put in or taken out since (those meant are others by now); a width set since is left alone.
+   */
+  private widen(sheet: number, d: SheetData, cols: { c: number; px: number }[], joins: number | string) {
+    const at = this.undoStack.findIndex((x) => x.step === joins)
+    const step = this.undoStack[at]
+    if (!step || step.sheet !== sheet || step.full) return
+    const since = [...this.undoStack.slice(at + 1), ...this.redoStack].filter((x) => x.sheet === sheet)
+    if (since.some((x) => x.full)) return
+    const before = layoutState(d)
+    for (const { c, px } of cols) if (!since.some((x) => x.lay?.cols?.some((w) => w.min <= c && c <= w.max))) setColWidth(d, c, c, px)
+    const wide = layoutDelta(before, layoutState(d))
+    if (wide?.cols) step.lay = { ...step.lay, cols: [...(step.lay?.cols ?? []), ...wide.cols] }
+  }
+
   private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay']): XlsxEditResult {
     this.newStep({ sheet, cells, range, lay })
-    return { sheet, range, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /** after rows/columns moved: rebuild the dependency graph and recompute every formula */
@@ -2641,6 +2664,10 @@ export class XlsxEditor {
         })
       case 'colWidth':
         return lay(() => setColWidth(d, op.c0, op.c1, op.px))
+      case 'widen':
+        if (op.joins === undefined) return lay(() => op.cols.forEach(({ c, px }) => setColWidth(d, c, c, px)))
+        this.widen(sheet, d, op.cols, op.joins)
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
       case 'rowHeight':
         return lay(() => setRowHeight(d, op.r0, op.r1, op.px))
       case 'freeze':
