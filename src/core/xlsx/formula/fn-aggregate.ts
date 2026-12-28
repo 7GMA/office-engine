@@ -41,6 +41,8 @@ function collect(args: Val[], ev: Ev, skip: Skip, all: boolean, refsOnly: boolea
   for (const a of args) {
     if (a instanceof RangeV) range(a)
     else if (a instanceof UnionV) a.areas.forEach(range)
+    // (one of an array of references that is off the sheet, a reference deleted)
+    else if (refsOnly && a instanceof FormulaError && a.code === '#REF!') throw a
     else if (refsOnly) throw ERR.VALUE
     else for (const row of ev.toArray(a)) row.forEach(take)
   }

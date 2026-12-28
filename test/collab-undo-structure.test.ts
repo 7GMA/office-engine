@@ -388,6 +388,52 @@ describe('collab xlsx: undo stays through changes of rows, columns and sheets (#
 /** a seeded random stream in [0, 1) */
 const lcg = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) % 4294967296) / 4294967296)
 
+describe('collab xlsx: an empty cell without a format is no cell (#555)', () => {
+  const F5 = { r0: 4, c0: 5, r1: 4, c1: 5 }
+  const bold = (c: Copy) => c.client.call('xlsx.format', 0, F5, { b: true })
+  /** F5 in the saved file: its value and whether it has a format (bold is the only one there is) */
+  const f5 = async (c: Copy) => {
+    const [, format, value] = /<c r="F5"( s="\d+")?[^>]*>.*?<t[^>]*>(.*?)<\/t>/.exec((await parts(c))['xl/worksheets/sheet1.xml'])!
+    return [value, !!format]
+  }
+  const joined = async (hub: CollabHub, file: Blob) => {
+    const server = await DocumentClient.open(file, { worker: false })
+    const snap = decode<Snapshot>(encode(await compact(server, { batches: hub.rooms.get('r')!.log })))
+    const saved = await server.call('save')
+    server.destroy()
+    expect(hub.snapshot('r', snap)).toBe(true)
+    return join('xlsx', hub, 'Joe', saved, snap.seq)
+  }
+
+  test('what is made again in it has the format it has now, also in a copy that joined from a snapshot', async () => {
+    const { hub, file, a, b } = await room()
+    for (const step of [() => bold(a), () => set(b, 0, [4, 5, 'v9']), () => undo(a), () => undo(b)]) {
+      await step()
+      await settle([a, b])
+    }
+    const all = [a, b, await joined(hub, file)]
+    await redo(b)
+    await settle(all)
+    await same(all)
+    for (const c of all) expect(await f5(c)).toEqual(['v9', false])
+  })
+
+  test('a format somebody gives it meanwhile stays', async () => {
+    const { hub, file, a, b } = await room()
+    for (const step of [() => set(a, 0, [4, 5, 'v9']), () => undo(a)]) {
+      await step()
+      await settle([a, b])
+    }
+    const all = [a, b, await joined(hub, file)]
+    await bold(b)
+    await settle(all)
+    await redo(a)
+    await settle(all)
+    await same(all)
+    for (const c of all) expect(await f5(c)).toEqual(['v9', true])
+  })
+})
+
 describe('collab xlsx: random edits, undo and structural changes (#432)', () => {
   /** an edit of Ann's (her own rows 0 – 39, columns 0 – 3 of the first two sheets) or a structural change */
   const edit = (rnd: () => number, c: Copy, rules = true): Promise<unknown> => {

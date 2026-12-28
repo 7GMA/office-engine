@@ -159,6 +159,12 @@ export interface EvalContext {
    * for an error of the data, and hide).
    */
   strict?: boolean
+  /**
+   * A formula of a file that is not marked as an array formula: Excel reads it in its older way, where a range that
+   * meets a place for one value gives the one of the formula's own row or column, and an array its first, except
+   * inside a sum of arrays (SUMPRODUCT, SUMXMY2…). Honored by IFS, SWITCH, LOOKUP, INDEX and OFFSET.
+   */
+  legacy?: boolean
 }
 
 /**

@@ -438,6 +438,16 @@ export class Calc {
     d.arrays.delete(key)
   }
 
+  /** empties what the dynamic array formulas that reach into `range` have filled: they fill again at the next recalculation */
+  unfill(sheet: number, range: Merge) {
+    const d = this.wb.sheetsData.get(sheet)
+    if (!d) return
+    for (const key of d.dynamic) {
+      const rg = d.arrays.get(key)
+      if (rg && rg.r1 >= range.r0 && rg.r0 <= range.r1 && rg.c1 >= range.c0 && rg.c0 <= range.c1) this.unspill(sheet, d, key, undefined)
+    }
+  }
+
   /** empties the cells a dynamic array formula filled (not those of `keep`, not those holding a formula); they are noted in `spilt` */
   private unspill(sheet: number, d: SheetData, key: number, keep: Set<Id> | undefined) {
     const rg = d.arrays.get(key)
@@ -580,7 +590,7 @@ export class Calc {
         if (hit) out.push({ sheet, key: k })
       }
     }
-    return out
+    return out.sort(inOrder)
   }
 
   /** whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or is merged */
@@ -1082,7 +1092,7 @@ export class Calc {
     try {
       // text the parser does not read (a reference to another workbook…) is not computed either
       if (!a) throw new UnsupportedFormula()
-      const ctx = { provider: this.provider(pending, visiting), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true }
+      const ctx = { provider: this.provider(pending, visiting), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, legacy: !dynamic && !rg }
       if (dynamic) {
         filled = evaluateDynamic(a, ctx)
         v = filled[0][0]
@@ -1255,6 +1265,26 @@ export class Calc {
   }
 
   /**
+   * The formulas to compute, those that may fill other cells before the rest and `inOrder` among themselves: `affected`
+   * comes on them in the order they were entered in.
+   */
+  private fillsFirst(ids: Id[]): Id[] {
+    let some = false
+    for (const d of this.wb.sheetsData.values()) some ||= d.dynamic.size > 0
+    if (!some) return ids
+    const fills: { sheet: number; key: number; id: Id }[] = []
+    const rest: Id[] = []
+    for (const id of ids) {
+      const at = id.indexOf(':')
+      const sheet = Number(id.slice(0, at))
+      const key = Number(id.slice(at + 1))
+      if (this.wb.sheetsData.get(sheet)?.dynamic.has(key)) fills.push({ sheet, key, id })
+      else rest.push(id)
+    }
+    return fills.length > 1 ? [...fills.sort(inOrder).map((f) => f.id), ...rest] : ids
+  }
+
+  /**
    * Evaluates the given formula cells and everything that depends on the changed cells. `track`: the cells computed
    * are noted for the next save (not when the values are those a file left out).
    */
@@ -1276,7 +1306,8 @@ export class Calc {
     }
     const gone = this.spilt.splice(0)
     if (emptied.length || gone.length) again.push(...this.unblocked([...emptied, ...gone]))
-    const queue = this.affected(emptied.length || gone.length ? [...changed, ...emptied, ...gone] : changed, again.length ? [...formulas, ...again] : formulas, volatile)
+    again.sort(inOrder)
+    const queue = this.fillsFirst(this.affected(emptied.length || gone.length ? [...changed, ...emptied, ...gone] : changed, again.length ? [...formulas, ...again] : formulas, volatile))
     const pending = new Set<Id>(queue)
     this.passing = true
     const sheets = new Set<number>()
@@ -1295,7 +1326,7 @@ export class Calc {
         const cells = this.spilt.splice(0)
         for (const c of cells) sheets.add(c.sheet)
         // (and the formulas that could not fill one of those cells)
-        const more = this.affected(cells, this.unblocked(cells), false, false)
+        const more = this.fillsFirst(this.affected(cells, this.unblocked(cells), false, false))
         for (const id of more) pending.add(id)
         // (those are to be computed again: what stands for reading them is let go, and reading computes them first)
         this.forgetRead()
@@ -1324,6 +1355,12 @@ export class Calc {
     return this.recalc([], cells, false, clock)
   }
 }
+
+/**
+ * By place in the workbook. Of two formulas that would fill one cell the first computed does, so where several are
+ * computed they go in this order: not in the one they were entered in, which a copy opened from the file does not know.
+ */
+export const inOrder = (a: { sheet: number; key: number }, b: { sheet: number; key: number }) => a.sheet - b.sheet || a.key - b.key
 
 /** whether a formula cell holds a value (read from the file, or computed): not one just typed, shown as its text meanwhile */
 function cached(d: SheetData, key: number): boolean {

@@ -56,6 +56,8 @@ const HH = 22
 const MAX_SCROLL_PX = 12_000_000
 /** rows above and below the view fitted to their text with it, at least: they scroll in at their height */
 const FIT_MARGIN = 20
+/** rows of a pasted text looked at for numbers their column is too narrow for */
+const PASTED_ROWS = 20_000
 const NO_CELLS: CellOut[] = []
 
 /** a cached block whose rows changed in the worker: to read again (see `stale`) */
@@ -1206,7 +1208,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the column a row of entries began in: Enter after Tab goes back to it */
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
-  const lastRun = useRef<Promise<void>>(Promise.resolve())
+  const lastRun = useRef<Promise<unknown>>(Promise.resolve())
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
   const [findOpts, setFindOpts] = useState<FindOptions>({})
   const [matches, setMatches] = useState<FindMatch[]>([])
@@ -2252,7 +2254,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
   const write = async (e: EditState, cells: CellInput[], range: Range) => {
-    if (await run(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }))) return widen(range, e.sheet)
+    if (await runWide(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }), range, e.sheet)) return
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
     const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
@@ -2651,13 +2653,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return [back ? -1 : 1, start !== null && !back ? start - col : 0]
   }
 
-  /** columns that show #### for the numbers written in `range` are widened, as Excel does (a width set by hand stays) */
-  const widen = async (range: Range, of = sid) => {
+  /** an edit that writes numbers, then the columns that show #### for them widened (a save waits for both); whether it was made */
+  const runWide = async (p: Promise<XlsxEditResult | null>, range: Range, of = sid, most?: number) => {
+    let step: XlsxEditResult['step']
+    if (!(await run(p.then((r) => ((step = r?.step), r))))) return false
+    await widen(range, step, of, most)
+    return true
+  }
+
+  /**
+   * columns that show #### for the numbers written in `range` (its first `most` rows) are widened, as Excel does (a
+   * width set by hand stays), as a part of the step `joins` that wrote them
+   */
+  const widen = async (range: Range, joins: XlsxEditResult['step'], of = sid, most = 1000) => {
     // it runs after the edit's result: the document may have been closed (another one opened) meanwhile
     if (!editable || of !== sid || client.closed) return
     const live = s
     const need = new Map<number, number>()
-    const rows = await rowsOf(range.r0, Math.min(range.r1, range.r0 + 999)).catch((e: Error) => {
+    const rows = await rowsOf(range.r0, Math.min(range.r1, range.r0 + most - 1)).catch((e: Error) => {
       if (client.closed) return null
       throw e
     })
@@ -2677,11 +2690,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         need.set(c, Math.max(need.get(c) ?? 0, w))
       }
     }
-    for (const [c, px] of need) {
-      if (client.closed) return
-      await sheetOp({ op: 'colWidth', c0: c, c1: c, px: Math.min(px, 400) })
-      s.autoW.set(c, s.colAxis.size(c))
-    }
+    if (client.closed || !need.size) return
+    const cols = [...need].map(([c, px]) => ({ c, px: Math.min(px, 400) }))
+    // (a protected sheet that keeps its widths takes what was written all the same: nothing to say)
+    await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null))
+    // (one that has another width by now was set by hand meanwhile)
+    for (const { c, px } of cols) if (live.colAxis.size(c) === px) live.autoW.set(c, px)
   }
 
   /** a column as wide as its longest text (double click on its edge) */
@@ -2744,10 +2758,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmt = (patch: FmtPatch) => fmtAt(fmtRange(), patch)
   /** `focus`: the grid takes the focus back (the built-in toolbar); a host's control keeps it */
   const fmtAt = (range: Range, patch: FmtPatch, focus = true) => {
-    const done = run(client.call('xlsx.format', place(), range, patch))
+    let step: XlsxEditResult['step']
+    const done = run(client.call('xlsx.format', place(), range, patch).then((r) => ((step = r?.step), r)))
     // Wrap text shows all of the text: the rows grow; a number format shows its numbers: the columns widen
     if (patch.wrap) void done.then((ok) => (ok ? fitRows(range, false) : undefined))
-    if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range) : undefined))
+    if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range, step) : undefined))
     if (focus) focusGrid()
     return done
   }
@@ -3035,8 +3050,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     lastRun.current = (async () => {
       // (a date that is refused gives the cell no date format: what it holds would read as a day)
       if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }])))) return
-      await run(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }))
-      await widen(at)
+      await runWide(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }), at)
     })()
   }
 
@@ -3298,7 +3312,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const l = listAt
     if (!l?.data || i < 0 || i >= l.data.inputs.length) return
     closeList()
-    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 })).then((done) => (done ? widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }) : undefined))
+    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 }), { r0: l.r, c0: l.c, r1: l.r, c1: l.c })
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
   const openRules = async () => {
@@ -3511,7 +3525,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: clip.data.sheet, r0: range.r0, c0: range.c0, ...(rows ? { rows } : {}) }
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
       const carried = pending && pasteCut(pending, moved ?? dest, moved ? pending.name : meta.sheets[sheet].name)
-      const pasted = sheetOp({ op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) })
+      let step: XlsxEditResult['step']
+      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) }).then((r) => ((step = r?.step), r)))
+      // (their numbers may be too long for the columns they are in now)
+      lastRun.current = pasted.then((done) => (done ? widen({ ...dest, r1: goes[goes.length - 1] }, step, sid, PASTED_ROWS) : undefined))
       // moved once: pasted again, they are copied. A paste that is refused has moved nothing: they are still cut.
       if (clip.cut) {
         const used = (store.clip = { ...clip, cut: false })
@@ -3533,7 +3550,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if (!m || (m.r0 === r && m.c0 === c)) cells.push({ r, c, input: rows[0][0] })
         }
       }
-      void run(client.call('xlsx.set', place(), cells, typed))
+      const all = { ...rect }
+      lastRun.current = runWide(client.call('xlsx.set', place(), cells, typed), all, sid, PASTED_ROWS)
       return
     }
     // (the lines of a text go to the rows shown, past those the filter hides)
@@ -3546,7 +3564,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // Lines that go past a hidden row: the worker refuses them where that would write over what is below the list. In the
     // same call, sent at once: a save, an undo or a key that follows comes after the paste.
     const around = goes[goes.length - 1] !== at.r + rows.length - 1
-    void run(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed))
+    // (then the columns of pasted dates and amounts are as wide as typed ones make them; a save waits for it)
+    const dest = { r0: at.r, c0: at.c, r1: goes[goes.length - 1], c1 }
+    lastRun.current = runWide(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed), dest, sid, PASTED_ROWS)
   }
   const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
   const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))
