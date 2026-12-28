@@ -28,7 +28,8 @@ const held = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u
 function runsKey(parts: { key: string; text: string }[], lookless: boolean): string {
   const out: Part[] = []
   for (const { key, text } of parts) {
-    const p = { key, text: held(text) }
+    // (the address of a link is in the key)
+    const p = { key: held(key), text: held(text) }
     if (!p.text) continue
     const last = out[out.length - 1]
     if (last && (last.key === p.key || !p.text.trim())) last.text += p.text
@@ -64,7 +65,7 @@ const norm = (c: string | undefined) => (c ?? '').replace('#', '').toLowerCase()
 /** a formula: its TeX as written, whatever its look */
 const mathPart = (m: TexMath) => ({ key: 'm', text: m.delim + m.tex + m.delim })
 /** a code block: its language and its exact text (an edit of its spaces is an edit), as the document holds it */
-const codeSig = (lang: string, text: string) => `CODE|${lang}|${held(text)}`
+const codeSig = (lang: string, text: string) => `CODE|${held(lang)}|${held(text)}`
 
 /** what the paragraph reads and looks like, for telling an edited one from one that came back as imported */
 function importSig(p: ImportPara): string {

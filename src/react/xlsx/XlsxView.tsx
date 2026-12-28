@@ -3,6 +3,7 @@ import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, 
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import type { TotalAt } from '../../core/xlsx/totals'
+import { endOfText } from '../../core/markdown/control'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -671,7 +672,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const importRows = async (file: Blob, name: string, sep?: string) => {
     const after = curId
     // (without the Ctrl+Z an old DOS program ends a file with)
-    const text = (await file.text()).replace(/\x1a+$/, '')
+    const all = await file.text()
+    const text = all.slice(0, endOfText(all))
     const rows = parseCsv(text, sep ?? detectSeparator(text))
     const res = await client.call('xlsx.bookOp', { op: 'add', name, after: store.indexOf(after) })
     store.applied(res, meta)

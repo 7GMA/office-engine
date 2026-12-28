@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { parasToDocx } from '../src/core/convert'
 import type { Block, Paragraph } from '../src/core/docx/types'
+import { endOfText, heldText } from '../src/core/markdown/control'
 import { saveMarkdown } from '../src/core/markdown/save'
 import { htmlParas, markdownParas, plainFormat } from '../src/core/plain'
 import { mergeSource } from '../src/core/plainmerge'
@@ -133,6 +134,29 @@ test('a web page: what was not edited keeps them', async () => {
   const html = '<p>one\x01two</p>\n<p>end</p>\n'
   const blocks = await blocksOf(htmlParas(html, false))
   expect(mergeSource(html, edited(blocks, 'end'), (bs) => docxBodyHtml(bs, new Map(), 'file'))).toContain('<p>one\x01two</p>')
+})
+
+test('a web page: a link with one in its address, a place, a mail address or a file, is not edited by an edit elsewhere', async () => {
+  for (const href of ['http://x.y/a\x1db', '#a\x1cb', 'mailto:a\x01@x.y', 'docs/\x1f1.html']) {
+    const html = `<p><a href="${href}">link</a> text</p>\n<p>alpha</p>\n<p class="k">end</p>\n`
+    const blocks = await blocksOf(htmlParas(html, false))
+    const out = mergeSource(html, edited(blocks, 'alpha'), (bs) => docxBodyHtml(bs, new Map(), 'file'))!
+    expect(out).toContain(`<p><a href="${href}">link</a> text</p>\n`)
+    expect(out).toContain('<p class="k">end</p>')
+    expect(out).not.toContain('<p>alpha</p>')
+  }
+})
+
+test('many Ctrl+Z that do not end the file take no time, in a text, a Markdown and a CSV file', async () => {
+  const text = 'x\n'.repeat(3000) + '\x1a'.repeat(200_000) + 'y\n'
+  const t = performance.now()
+  expect(heldText(text).text).toHaveLength(text.length)
+  expect(endOfText(text)).toBe(text.length)
+  expect(endOfText('a\x1ab\x1a\x1a')).toBe(3)
+  expect(endOfText('\x1a')).toBe(0)
+  expect(performance.now() - t).toBeLessThan(500)
+  await new Engine(() => {}).open(new Blob([enc(text)]), { name: 'a.txt' })
+  expect(performance.now() - t).toBeLessThan(4000)
 })
 
 test('a text file: Ctrl+Z at its end is no paragraph', async () => {

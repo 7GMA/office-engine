@@ -7,6 +7,13 @@
 const CONTROL = /[\u0001-\u0008\u000e-\u001f]/
 const PICTURES = 0x2400
 
+/** where a text ends without the Ctrl+Z after it. (Looked for from the end: `/\u001a+$/` begins again at each one that is not there) */
+export function endOfText(text: string): number {
+  let n = text.length
+  while (n && text.charCodeAt(n - 1) === 0x1a) n--
+  return n
+}
+
 export interface Held {
   /** the file's text as its document holds it */
   text: string
@@ -16,8 +23,8 @@ export interface Held {
 
 export function heldText(md: string): Held {
   if (!CONTROL.test(md)) return { text: md, file: (t) => t }
-  const end = /\u001a+$/.exec(md)?.[0] ?? ''
-  const body = md.slice(0, md.length - end.length)
+  const body = md.slice(0, endOfText(md))
+  const end = md.slice(body.length)
   // (a file that has the picture itself could not be told from one that has the character: that one is left out)
   const shown = new Set([...new Set(body.match(new RegExp(CONTROL, 'g')))].filter((c) => !body.includes(String.fromCharCode(PICTURES + c.charCodeAt(0)))))
   return {

@@ -18,7 +18,7 @@ import { describeBinary, isZip, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { nextMatch, removeEnclosed } from './scan'
 import { dataPicture, importParas } from './htmlimport'
-import { heldText } from './markdown/control'
+import { endOfText, heldText } from './markdown/control'
 import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -488,7 +488,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
     }
     case 'text':
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
-      return parasToDocx(textToParas(text.replace(/\x1a+$/, '')))
+      return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
       return parasToDocx(markdownParas(text))
     case 'html':
