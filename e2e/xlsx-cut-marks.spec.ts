@@ -11,6 +11,11 @@ const open = async (props = {}, grid: Parameters<typeof rows>[0] = [[1, { f: 'A1
   return viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'b.xlsx', editable: true, onSave: true, ...props })
 }
 const marks = (v: Viewer) => v.page.locator('.de-taken')
+/** waits until the cell shows nothing (an empty cell may have no element, which `waitShown` waits for) */
+const emptied = async (v: Viewer, ref: string) => {
+  for (const until = Date.now() + 10_000; (await v.shown(ref)) !== '' && Date.now() < until; ) await Bun.sleep(30)
+  expect(await v.shown(ref)).toBe('')
+}
 const press = (v: Viewer, k: string) => v.page.keyboard.press(k)
 /** the marked cells: their border is one pixel to the left of and above the first, and ends with the last */
 const marked = async (v: Viewer, from: string, to = from) => {
@@ -39,13 +44,13 @@ test('the cells stay, marked, and are saved; Escape lets them go; the paste move
   await v.clickCell('C2')
   await press(v, 'ControlOrMeta+v')
   await v.waitShown('C2', '1')
-  await v.waitShown('A1', '')
+  await emptied(v, 'A1')
   await v.waitShown('B1', '2')
   await marks(v).waitFor({ state: 'detached' })
   expect(await v.formula('B1')).toBe('=C2*2')
   await press(v, 'ControlOrMeta+z')
   await v.waitShown('A1', '1')
-  await v.waitShown('C2', '')
+  await emptied(v, 'C2')
   expect(await v.btn('Undo').isDisabled()).toBe(true)
   expect(v.errors).toEqual([])
 })
@@ -87,7 +92,7 @@ test('cut and pasted on another sheet; put where it was, it is let go and nothin
   await press(v, 'ControlOrMeta+v')
   await v.waitShown('B3', '3')
   await tab('S').click()
-  await v.waitShown('A1', '')
+  await emptied(v, 'A1')
   await v.waitShown('B1', '2')
   expect(await v.formula('B1')).toBe('=T!B2*2')
   await press(v, 'ControlOrMeta+z')
@@ -102,18 +107,18 @@ test('cut, a sheet added for them, pasted there: moved, in one step', async () =
   await press(v, 'ControlOrMeta+x')
   await marked(v, 'A1', 'B2')
   await v.page.locator('.de-tab-add').click()
-  await v.waitShown('A1', '')
+  await emptied(v, 'A1')
   await v.clickCell('B2')
   await press(v, 'ControlOrMeta+v')
   await v.waitShown('B2', '1')
   await v.waitShown('B3', '3')
   expect(await v.formula('C2')).toBe('=B2*2')
   await v.page.locator('.de-tab[role=tab]').first().click()
-  await v.waitShown('A1', '')
-  await v.waitShown('A2', '')
+  await emptied(v, 'A1')
+  await emptied(v, 'A2')
   await press(v, 'ControlOrMeta+z')
   // (Undo shows the sheet it changed)
-  await v.waitShown('B2', '')
+  await emptied(v, 'B2')
   await v.page.locator('.de-tab[role=tab]').first().click()
   await v.waitShown('A1', '1')
   await v.waitShown('A2', '3')
@@ -126,7 +131,17 @@ test('a merged cell is marked as large as it is shown; a whole column only as wi
   for (const k of ['x', 'c']) {
     await v.clickCell('A2')
     await press(v, `ControlOrMeta+${k}`)
-    await marked(v, 'A2', 'C3')
+    const m = await marked(v, 'A2', 'C3')
+    // (the cell is selected too: the mark is seen over the line round it, as dashes with the sheet between them)
+    const at = { x: m.x + 4, y: m.y, width: m.width - 8, height: 1 }
+    const colors = await v.page.evaluate(async (png) => {
+      const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob())
+      const g = new OffscreenCanvas(img.width, 1).getContext('2d')!
+      g.drawImage(img, 0, 0)
+      const d = g.getImageData(0, 0, img.width, 1).data
+      return [...new Set(Array.from({ length: img.width }, (_, i) => (d[i * 4] > 200 ? 'sheet' : 'dash')))].sort()
+    }, (await v.page.screenshot({ clip: at })).toString('base64'))
+    expect(colors).toEqual(['dash', 'sheet'])
   }
   await v.selectRange('A1', 'C3')
   await press(v, 'ControlOrMeta+x')
@@ -163,8 +178,8 @@ test('what writes no cell leaves the cut as it is: names of sheets, sizes, hidde
   await v.clickCell('E6')
   await press(v, 'ControlOrMeta+v')
   await v.waitShown('E6', '1')
-  await v.waitShown('A1', '')
-  await v.waitShown('A2', '')
+  await emptied(v, 'A1')
+  await emptied(v, 'A2')
   // (the formula cut goes by the name the other sheet has now)
   expect([await v.formula('F6'), await v.formula('F7')]).toEqual(['=E6*2', '=LEN(Renamed!A1)'])
   expect(v.errors).toEqual([])
@@ -190,7 +205,7 @@ test('pasted while the Undo of a row put in above is on its way: the cells cut m
   })
   await v.waitShown('D1', 'cut')
   await v.waitShown('A1', 'top')
-  await v.waitShown('A2', '')
+  await emptied(v, 'A2')
   await v.waitShown('A3', 'stays')
   expect(v.errors).toEqual([])
 })
@@ -209,7 +224,7 @@ test('cut, and pasted at once: the keys do not wait for the worker', async () =>
   await press(v, 'Enter')
   await v.waitShown('C2', 'typed')
   await v.waitShown('B2', '3')
-  await v.waitShown('A2', '')
+  await emptied(v, 'A2')
   expect(v.errors).toEqual([])
 })
 
@@ -237,7 +252,7 @@ test('in a room: rows someone inserts take the mark along; what they type in the
     await press(a, 'ControlOrMeta+v')
     for (const v of [a, b]) {
       await v.waitShown('L3', 'one')
-      await v.waitShown('J11', '')
+      await emptied(v, 'J11')
       await v.waitShown('J12', 'two')
     }
     // the same by the one who cut: a row put in above, then a sheet added, and pasted there
@@ -250,13 +265,13 @@ test('in a room: rows someone inserts take the mark along; what they type in the
     expect((await marked(a, 'L4')).y).toBeGreaterThan(at.y + 10)
     const first = (v: Viewer) => v.page.locator('.de-tab[role=tab]').first()
     await a.page.locator('.de-tab-add').click()
-    await a.waitShown('A1', '')
+    await emptied(a, 'A1')
     await a.clickCell('B2')
     await press(a, 'ControlOrMeta+v')
     await a.waitShown('B2', 'one')
-    await b.waitShown('L4', '')
+    await emptied(b, 'L4')
     await first(a).click()
-    await a.waitShown('L4', '')
+    await emptied(a, 'L4')
     await press(a, 'ControlOrMeta+z')
     for (const v of [a, b]) {
       await first(v).click()
