@@ -265,6 +265,10 @@ export class XlsxCollab implements Adapter<XOp> {
     return conflictsX(pending, remote)
   }
 
+  knows(op: XOp): boolean {
+    return ['set', 'fmt', 'sheet', 'replace', 'book'].includes(op.t)
+  }
+
   pessimistic(op: XOp): boolean {
     return isStructural(op)
   }

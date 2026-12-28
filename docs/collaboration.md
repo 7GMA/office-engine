@@ -31,7 +31,8 @@ Without React: `mount(el, { src, collab })`, `<office-viewer src="…" collab="w
 - A batch reaches the other clients, and is acknowledged to its author, only once it is stored (when `onBatch` returns a promise, as `RoomStore.append` does): what any client holds as the room's history is on disk. A hub that crashes or restarts loses nothing a client has, since the author of a batch not yet stored still holds it and sends it again. A client that reconnects says which batch its state ends with; if the room's history no longer has that batch there (a restored backup, a log cut), it is told to reopen instead of carrying on with a history the room no longer has.
 - Every client reports a fingerprint of its document (`collab.digest`: 16 hex digits over content, not bytes) when it is quiet, and the hub compares the fingerprints of the same `seq`. If a copy differs from what a strict majority of the connected copies reported, it is told it went out of step (`diverged`) and stops, before what it saves or sends spreads the difference. When there is no majority (two copies, one each), the hub's `arbiter` decides by rebuilding the room from its log (the reference server does this). Without an arbiter, every copy in the split is told. XLSX and PPTX fingerprint their content; DOCX the file a save would write (`docxDigest`: two copies that hold the same document save the same bytes). The reference server's arbiter rebuilds a room from the nearest snapshot and the batches after it (a DOCX room with an editor that has no view). A client reports its fingerprint only to a hub whose `welcome` says it compares them, so a newer client still works with an older hub, without the check.
 - A room's copies all run one revision of the operations (`OPS_REV`, said in `hello.rev`): the highest that joined. When a newer editor joins, the copies of an older one are told to load the page again (`This shared document is now edited with a newer version of the editor…`), before an operation they could not apply reaches them. A client of a revision below the room's is refused (`This shared document needs a newer version of the editor`). The revision of what a room holds is kept with its batches and snapshots (`Batch.rev`, `Snapshot.rev`), so the rule holds after a restart. A client from before revisions says none and is of revision 0. A hub does not let a room move past the revision its own build knows (`maxRev`): update the server before the clients (`compact` refuses a history made by a newer editor than the server's)
-- Revision 10 reads a Markdown file as CommonMark, as another document than before. **Upgrading a Markdown room that has been edited:** a room of a Markdown file that holds operations or snapshots of an earlier revision refuses an editor that opens the file (and stays as it is for those who made them), and `compact` refuses that history. Rooms of other formats, and Markdown rooms that were never edited, need nothing. To move a room that was, use the previous release once more (in your app, a copy of the editor on a page of its own). Open the **upload** with it, `GET /rooms/:room/file?seq=0`, and join the room **without** `base`: it replays the history onto the upload. Make any edit (type a space and delete it: a copy that only joined saves the file as it was uploaded), save, and `PUT` the saved file as the new room file (`PUT /rooms/:room/file`, which starts a new history). This works as long as the room's log reaches back to the start: a room whose log was cut there cannot be moved this way. Do not open a snapshot's file (`file?base=S`) for it: a room that has a snapshot (the server takes one whenever the last editor leaves) cannot be opened from it by the previous release either, which read it as text. The person who is refused sees `Not synced`, with the reason in its tooltip
+- A room belongs to one kind of document. A later release may open a file as something else (an HTML file saved as `.xls`, once a document, a workbook). Joining the room then would show the file without its history, so it stops with `This shared document holds changes made while its file was opened as another kind of document…` when all that earlier revisions made, or all there is, is of another kind; `compact` refuses it too, and the history stays as it is. One operation of no known kind among others stops nobody. To carry such a room over, save its document with the earlier release and upload that
+- Revision 10 reads a Markdown file as CommonMark, as another document than before. **Upgrading a Markdown room that has been edited:** a room of a Markdown file that holds operations or snapshots of an earlier revision refuses an editor that opens the file (and stays as it is for those who made them), and `compact` refuses that history. Rooms of other formats, and Markdown rooms that were never edited, need nothing. With the reference server, the upgrade script moves such a room (see [Upgrading](#upgrading)). With a backend of your own, have it saved with the previous release (open the upload, join the room **without** `base`, edit, save) and `PUT` that file as the new room file. The person who is refused sees `Not synced`, with the reason in its tooltip
 
 | Format | Shared as                                                         | Same thing edited at once                                                                             |
 | ------ | ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -72,10 +73,11 @@ Uploading a new file starts a new epoch and deletes the previous one. The upload
 | `PREFIX`         | –       | key prefix in the store                                                                                              |
 | `SNAPSHOT_EVERY` | `500`   | batches between snapshots (`0`: only when a room goes idle)                                                          |
 | `KEEP`           | `0`     | snapshots kept per room; `0` keeps all (full history), otherwise older snapshots and their batches are deleted       |
+| `STOP_TIMEOUT`   | `30`    | seconds a stop may take for its snapshots (see [Upgrading](#upgrading))                                             |
 
 | Request                                | Result                                                                                                      |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `PUT /rooms/:room/file`                | sets the room's document (body = file, header `X-File-Name`) and starts a new history                       |
+| `PUT /rooms/:room/file`                | sets the room's document (body = file, header `X-File-Name`, percent-encoded) and starts a new history      |
 | `GET /rooms/:room`                     | `{ name, size, seq, snapshot, peers }`                                                                      |
 | `GET /rooms/:room/file?base=S`         | the file to open to join from snapshot `S` (header `X-Collab-Base`): the document at `S`, a DOCX room's upload |
 | `GET /rooms/:room/file?seq=N`          | the document at `N`, for a person to keep (Range support, header `X-Collab-Seq`); between snapshots it is built on demand. A deck's holds nothing of what was deleted (`downloadCopy`) |
@@ -112,14 +114,16 @@ async function digestAt(room: string, seq: number) {
 }
 
 async function takeSnapshot(room: string) {
-  const r = hub.rooms.get(room)
+  // a snapshot holds stored batches only: those still on their way first (the last editor may have just left)
+  await store.flush(room)
+  const r = await hub.room(room)                       // loaded again if it was unloaded
   const head = await store.head(room)
-  if (!r || !head || r.seq <= head.seq) return
+  if (!head || r.published <= head.seq) return
   const base = new Blob([(await store.file(room, (await store.opens(room, head.seq))!))!])
   const open = () => DocumentClient.open(base, { worker: false })
   const client = await open()
   // `fresh`: a DOCX snapshot's `init` is checked on another copy of the upload (it throws rather than give a wrong one)
-  const snap = await compact(client, { from: (await store.snapshot(room, head.seq))!, batches: r.log.filter((b) => b.seq > head.seq), fresh: open })
+  const snap = await compact(client, { from: (await store.snapshot(room, head.seq))!, batches: r.log.filter((b) => b.seq > head.seq && b.seq <= r.published), fresh: open })
   const file = new Uint8Array(await (await client.call('save')).arrayBuffer())
   client.destroy()
   if (await store.save(room, head, { ...snap, sites: r.nextSite }, file)) hub.snapshot(room, snap)
@@ -180,6 +184,44 @@ The copy that makes the edit works the content out (the first time it applies th
 - a row that holds nothing, sheet views that say nothing and the name of a filter that is gone are not written.
 
 DOCX keeps its own rule (the upload is the file every copy opens), and its saved bytes are unchanged.
+
+## Upgrading
+
+A snapshot holds the document as the build that took it made it. The batches **after** the latest snapshot are applied again by whichever build reads them, and a later release may apply one otherwise than the build it was made in: an operation gets corrected, and what was taken back may come back, or a room of a file that now opens as another kind of document is refused. So before the editor or the server is updated, **every room's latest snapshot must hold its last batch**. Then the upgrade shows what was there.
+
+With the reference server:
+
+1. Stop the server with `SIGTERM` or `SIGINT`. It takes no more edits, takes a snapshot of every room that has batches past its last one, and exits. `STOP_TIMEOUT` (30 seconds) bounds the whole of it: give your process manager longer than that before it kills (Docker waits 10 seconds by default). Exit code `0`: done. `1`: a room it names has no snapshot of its last batches (they are in its log), or edits of it could not be stored (nobody was sent them: their authors still have them, and send them again if their editor stays open until a server is back).
+2. **At every upgrade**, with the server stopped, run this from a checkout of the **new** release, giving it a checkout of **the release that served the rooms**:
+
+   ```sh
+   git worktree add /tmp/release v0.23.1 && (cd /tmp/release && bun install)
+   DATA=./collab-data bun scripts/snapshot-rooms.ts /tmp/release ./cannot-go-over    # S3_BUCKET, PREFIX as for the server
+   ```
+
+   It goes through every stored room, not only the loaded ones, and deletes nothing. A room with batches past its last snapshot (0.23.1 and earlier only store them when stopped, and a server that was killed or crashed did no more than that) gets one, made by the old editor. Then every room with a history is opened with the new editor, as a client that joins it would: this takes about as long as opening each of them. **Go on to step 3 when the exit code is `0`, or when every room it still names has its file written into the folder** (below). With `1`, each room in the way is named with why: it `could not be done` (the server cannot open a password-protected file), or it `cannot be opened by the new release`. A password-protected room that was edited past its last snapshot stays on that list: either save it with the old editor, with the old server running again, and `PUT` that file once the new server runs (without the password, or the reference server cannot snapshot it next time), or go on and accept that the new build replays its last batches, and what it makes of them stands.
+3. Start the new server, then update the clients. Editors of the old release that are still open reconnect to the new server and go on, and the new build applies what they send, until a client of the new one joins (they are then told to load the page again). The server says so when it has such batches to apply: `[upgrade] <room>: … batches past its snapshot were made by an older version`. That is expected while old editors are open. After a step 2 that was left out it means that the room holds what the new build made of those batches, and that stands.
+
+**Rooms that cannot go over by themselves** are those the new release cannot open with their history:
+
+- a room whose file the new release converts otherwise than the old one did (`The file opened is not the one this shared document starts from`), since the history names places in the old conversion. This can happen to every converted format (`.odt`, `.doc`, `.rtf`, `.html`, …). From 0.23.1 it happens to OpenDocument text files: among other corrections, a list level that the file's list style does not describe is now numbered, as LibreOffice numbers it;
+- a Markdown room that was edited before revision 10 (see [How it works](#how-it-works)).
+
+For each, step 2 applies the whole log to the upload with the **old** editor and writes the document into `<folder>/<room>/` (the room's name percent-encoded). It never writes over a file: where that folder is taken (by a room whose name differs only in case, or by the files of an earlier run) it uses `<folder>/<room>~2/`, and so on. Once the new server runs, `PUT` the file it names as the room's file before anyone opens the room: the script prints the `curl` command for it (the `X-File-Name` header is percent-encoded). The room starts a new history: the earlier versions and what could be undone are lost, and editors of the old release still open on it should be closed first, since what they type now is not in the file.
+
+- A converted file becomes a Word, Excel or PowerPoint file (an `.odt` room a `.docx` one).
+- A Markdown room stays one: the file is what the old release's own Save writes, checked to hold the same words as that release showed, not spacing or layout (bold, italic and links that the new release reads otherwise are named), with a `.docx` beside it that shows exactly what was on screen. When the Markdown file would not hold every word, the `.docx` is the one to `PUT`.
+
+This needs the log to reach back to the upload. A room whose log was cut there (by `KEEP`) or has a hole cannot be rebuilt: the script says so and names the file of its last snapshot, which holds the document up to that point only. For a Markdown room look at it first: the 0.23.1 server built such snapshots from the source read as plain text.
+
+**DOCX rooms that `KEEP` broke.** The reference server of 0.23.1 and earlier, storing to a `DATA` folder with `KEEP` set, deleted the upload of a DOCX room at its first snapshot, although its snapshots are joined by opening that file. Such a room takes no further snapshot (`[snapshot] <room>: … snapshot N of <room> is missing`), can be edited only while the server has the upload in memory, and then answers `410 Version no longer available`. Step 2 names each one and the file of its last snapshot. Stop the server, copy the room's folder aside, and then:
+
+- **With the very file that was uploaded** (the same bytes, not a later save of it; the room's `head.json` has its name): copy it to `000000000000.bin` next to the file the script named, then run step 2 again. Nothing is lost, if the new release converts that file as the old one did (step 2 says).
+- **Without it:** start the new server and `PUT` the named `.bin` as the room's file (`PUT /rooms/:room/file`, as above). It is the whole document as of that snapshot (for a Markdown room, look at it first, as above). The room starts over from it and its old history is deleted: the edits made after the snapshot are lost, since they cannot be applied to another file than the upload.
+
+With a backend of your own, the same two things. When you stop: call `close()` on every connection `hub.connect()` gave you (no operation reaches the hub after that), then `takeSnapshot` (above) every room that is owed one, and only then exit. Rooms that were unloaded, or whose last editor left while a batch was still being written, are owed one as much as loaded ones: note them as they are edited (`owed.add(room)` in `onBatch`, dropped when a stored snapshot reaches `r.seq`) rather than reading them off `hub.rooms`. Before the first update from a build that did not do this, take those snapshots with that build. `olderBatches(await store.load(room))` (also from `@p10node/office-engine/collab`) says, in the new build, whether a room holds batches past its snapshot that an older one made.
+
+A client joins with `base` set to the latest snapshot (`GET /rooms/:room` → `snapshot`), as above. One that joins without it replays the log from the upload with its own build. So do the versions built between snapshots (`file?seq=N`): history from before an upgrade may show those points otherwise than they were.
 
 ## Limitations
 

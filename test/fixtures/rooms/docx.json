@@ -1,0 +1,755 @@
+{
+ "release": "0.23.1",
+ "format": "docx",
+ "base": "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",
+ "cases": [
+  {
+   "name": "text typed",
+   "log": [
+    {
+     "seq": 1,
+     "site": 1,
+     "base": 0,
+     "id": "1-my6n9tj2-1",
+     "ops": [
+      {
+       "t": "text",
+       "pid": 2,
+       "at": 7,
+       "del": 0,
+       "ins": [
+        {
+         "t": "text",
+         "text": "and more ",
+         "s": {
+          "sz": 11
+         },
+         "src": [
+          2,
+          0
+         ]
+        }
+       ]
+      }
+     ],
+     "time": 1798424095935,
+     "user": "Ann",
+     "rev": 1
+    },
+    {
+     "seq": 2,
+     "site": 1,
+     "base": 1,
+     "id": "1-my6n9tj9-2",
+     "ops": [
+      {
+       "t": "text",
+       "pid": 2,
+       "at": 7,
+       "del": 9,
+       "ins": []
+      }
+     ],
+     "time": 1798424095941,
+     "user": "Ann",
+     "rev": 1
+    }
+   ],
+   "shown": [
+    "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:v=\"urn:schemas-microsoft-com:vml\">",
+    "<w:body>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">first paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">second paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">third paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:sectPr>",
+    "<w:pgSz w:w=\"12240\" w:h=\"15840\"/>",
+    "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>",
+    "</w:sectPr>",
+    "</w:body>",
+    "</w:document>"
+   ]
+  },
+  {
+   "name": "a paragraph split",
+   "log": [
+    {
+     "seq": 1,
+     "site": 1,
+     "base": 0,
+     "id": "1-my6n9tjy-1",
+     "ops": [
+      {
+       "t": "paras",
+       "before": [
+        2
+       ],
+       "next": [
+        {
+         "t": "p",
+         "ps": {},
+         "runs": [
+          {
+           "t": "text",
+           "text": "second",
+           "s": {
+            "sz": 11
+           },
+           "src": [
+            2,
+            0
+           ]
+          }
+         ],
+         "markSz": 11,
+         "sid": "Normal",
+         "pid": 2,
+         "edited": true,
+         "keepSect": false
+        },
+        {
+         "t": "p",
+         "ps": {},
+         "runs": [
+          {
+           "t": "text",
+           "text": " paragraph",
+           "s": {
+            "sz": 11
+           },
+           "src": [
+            2,
+            0
+           ]
+          }
+         ],
+         "markSz": 11,
+         "sid": "Normal",
+         "pid": 2010000000,
+         "from": 2,
+         "orig": [],
+         "edited": true,
+         "keepSect": true,
+         "pb": false,
+         "ver": 0
+        }
+       ],
+       "base": [
+        "second paragraph"
+       ]
+      }
+     ],
+     "time": 1798424095966,
+     "user": "Ann",
+     "rev": 1
+    },
+    {
+     "seq": 2,
+     "site": 1,
+     "base": 1,
+     "id": "1-my6n9tk4-2",
+     "ops": [
+      {
+       "t": "paras",
+       "before": [
+        2,
+        2010000000
+       ],
+       "next": [
+        {
+         "t": "p",
+         "ps": {},
+         "runs": [
+          {
+           "t": "text",
+           "text": "second paragraph",
+           "s": {
+            "sz": 11
+           },
+           "src": [
+            2,
+            0
+           ]
+          }
+         ],
+         "markSz": 11,
+         "sid": "Normal",
+         "pid": 2
+        }
+       ],
+       "base": [
+        "second",
+        " paragraph"
+       ]
+      }
+     ],
+     "time": 1798424095972,
+     "user": "Ann",
+     "rev": 1
+    }
+   ],
+   "shown": [
+    "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:v=\"urn:schemas-microsoft-com:vml\">",
+    "<w:body>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">first paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">second paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">third paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:sectPr>",
+    "<w:pgSz w:w=\"12240\" w:h=\"15840\"/>",
+    "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>",
+    "</w:sectPr>",
+    "</w:body>",
+    "</w:document>"
+   ]
+  },
+  {
+   "name": "a table inserted",
+   "log": [
+    {
+     "seq": 1,
+     "site": 1,
+     "base": 0,
+     "id": "1-my6n9tkq-1",
+     "ops": [
+      {
+       "t": "blocks",
+       "before": [
+        {
+         "p": 2
+        }
+       ],
+       "prev": {
+        "p": 1
+       },
+       "next": [
+        {
+         "t": "p",
+         "ps": {},
+         "runs": [
+          {
+           "t": "text",
+           "text": "second paragraph",
+           "s": {
+            "sz": 11
+           },
+           "src": [
+            2,
+            0
+           ]
+          }
+         ],
+         "markSz": 11,
+         "sid": "Normal",
+         "pid": 2
+        },
+        {
+         "t": "tbl",
+         "cols": [
+          234,
+          234
+         ],
+         "rows": [
+          {
+           "cells": [
+            {
+             "blocks": [
+              {
+               "t": "p",
+               "ps": {},
+               "runs": [],
+               "markSz": 11,
+               "pid": 2010000000,
+               "from": 2,
+               "orig": [],
+               "edited": true,
+               "keepSect": false,
+               "pd": {
+                "style": "",
+                "list": "none"
+               }
+              }
+             ],
+             "colSpan": 1,
+             "rowSpan": 1,
+             "borders": {
+              "t": "0.5pt solid #000000",
+              "r": "0.5pt solid #000000",
+              "b": "0.5pt solid #000000",
+              "l": "0.5pt solid #000000"
+             },
+             "pad": [
+              0,
+              5.4,
+              0,
+              5.4
+             ]
+            },
+            {
+             "blocks": [
+              {
+               "t": "p",
+               "ps": {},
+               "runs": [],
+               "markSz": 11,
+               "pid": 2010000001,
+               "from": 2,
+               "orig": [],
+               "edited": true,
+               "keepSect": false,
+               "pd": {
+                "style": "",
+                "list": "none"
+               }
+              }
+             ],
+             "colSpan": 1,
+             "rowSpan": 1,
+             "borders": {
+              "t": "0.5pt solid #000000",
+              "r": "0.5pt solid #000000",
+              "b": "0.5pt solid #000000",
+              "l": "0.5pt solid #000000"
+             },
+             "pad": [
+              0,
+              5.4,
+              0,
+              5.4
+             ]
+            }
+           ]
+          },
+          {
+           "cells": [
+            {
+             "blocks": [
+              {
+               "t": "p",
+               "ps": {},
+               "runs": [],
+               "markSz": 11,
+               "pid": 2010000002,
+               "from": 2,
+               "orig": [],
+               "edited": true,
+               "keepSect": false,
+               "pd": {
+                "style": "",
+                "list": "none"
+               }
+              }
+             ],
+             "colSpan": 1,
+             "rowSpan": 1,
+             "borders": {
+              "t": "0.5pt solid #000000",
+              "r": "0.5pt solid #000000",
+              "b": "0.5pt solid #000000",
+              "l": "0.5pt solid #000000"
+             },
+             "pad": [
+              0,
+              5.4,
+              0,
+              5.4
+             ]
+            },
+            {
+             "blocks": [
+              {
+               "t": "p",
+               "ps": {},
+               "runs": [],
+               "markSz": 11,
+               "pid": 2010000003,
+               "from": 2,
+               "orig": [],
+               "edited": true,
+               "keepSect": false,
+               "pd": {
+                "style": "",
+                "list": "none"
+               }
+              }
+             ],
+             "colSpan": 1,
+             "rowSpan": 1,
+             "borders": {
+              "t": "0.5pt solid #000000",
+              "r": "0.5pt solid #000000",
+              "b": "0.5pt solid #000000",
+              "l": "0.5pt solid #000000"
+             },
+             "pad": [
+              0,
+              5.4,
+              0,
+              5.4
+             ]
+            }
+           ]
+          }
+         ],
+         "tid": 2010000004
+        }
+       ]
+      }
+     ],
+     "time": 1798424095994,
+     "user": "Ann",
+     "rev": 1
+    },
+    {
+     "seq": 2,
+     "site": 1,
+     "base": 1,
+     "id": "1-my6n9tkx-2",
+     "ops": [
+      {
+       "t": "blocks",
+       "before": [
+        {
+         "p": 2
+        },
+        {
+         "tid": 2010000004
+        }
+       ],
+       "prev": {
+        "p": 1
+       },
+       "next": [
+        {
+         "t": "p",
+         "ps": {},
+         "runs": [
+          {
+           "t": "text",
+           "text": "second paragraph",
+           "s": {
+            "sz": 11
+           },
+           "src": [
+            2,
+            0
+           ]
+          }
+         ],
+         "markSz": 11,
+         "sid": "Normal",
+         "pid": 2
+        }
+       ],
+       "gone": [
+        2010000000,
+        2010000001,
+        2010000002,
+        2010000003
+       ]
+      }
+     ],
+     "time": 1798424096001,
+     "user": "Ann",
+     "rev": 1
+    }
+   ],
+   "old": {
+    "snapshot": {
+     "seq": 2,
+     "ctx": [
+      {
+       "seq": 1,
+       "site": 1,
+       "ops": [
+        {
+         "t": "blocks",
+         "before": [
+          {
+           "p": 2
+          }
+         ],
+         "prev": {
+          "p": 1
+         },
+         "next": [
+          {
+           "t": "p",
+           "ps": {},
+           "runs": [
+            {
+             "t": "text",
+             "text": "second paragraph",
+             "s": {
+              "sz": 11
+             },
+             "src": [
+              2,
+              0
+             ]
+            }
+           ],
+           "markSz": 11,
+           "sid": "Normal",
+           "pid": 2
+          },
+          {
+           "t": "tbl",
+           "cols": [
+            234,
+            234
+           ],
+           "rows": [
+            {
+             "cells": [
+              {
+               "blocks": [
+                {
+                 "t": "p",
+                 "ps": {},
+                 "runs": [],
+                 "markSz": 11,
+                 "pid": 2010000000,
+                 "from": 2,
+                 "orig": [],
+                 "edited": true,
+                 "keepSect": false,
+                 "pd": {
+                  "style": "",
+                  "list": "none"
+                 }
+                }
+               ],
+               "colSpan": 1,
+               "rowSpan": 1,
+               "borders": {
+                "t": "0.5pt solid #000000",
+                "r": "0.5pt solid #000000",
+                "b": "0.5pt solid #000000",
+                "l": "0.5pt solid #000000"
+               },
+               "pad": [
+                0,
+                5.4,
+                0,
+                5.4
+               ]
+              },
+              {
+               "blocks": [
+                {
+                 "t": "p",
+                 "ps": {},
+                 "runs": [],
+                 "markSz": 11,
+                 "pid": 2010000001,
+                 "from": 2,
+                 "orig": [],
+                 "edited": true,
+                 "keepSect": false,
+                 "pd": {
+                  "style": "",
+                  "list": "none"
+                 }
+                }
+               ],
+               "colSpan": 1,
+               "rowSpan": 1,
+               "borders": {
+                "t": "0.5pt solid #000000",
+                "r": "0.5pt solid #000000",
+                "b": "0.5pt solid #000000",
+                "l": "0.5pt solid #000000"
+               },
+               "pad": [
+                0,
+                5.4,
+                0,
+                5.4
+               ]
+              }
+             ]
+            },
+            {
+             "cells": [
+              {
+               "blocks": [
+                {
+                 "t": "p",
+                 "ps": {},
+                 "runs": [],
+                 "markSz": 11,
+                 "pid": 2010000002,
+                 "from": 2,
+                 "orig": [],
+                 "edited": true,
+                 "keepSect": false,
+                 "pd": {
+                  "style": "",
+                  "list": "none"
+                 }
+                }
+               ],
+               "colSpan": 1,
+               "rowSpan": 1,
+               "borders": {
+                "t": "0.5pt solid #000000",
+                "r": "0.5pt solid #000000",
+                "b": "0.5pt solid #000000",
+                "l": "0.5pt solid #000000"
+               },
+               "pad": [
+                0,
+                5.4,
+                0,
+                5.4
+               ]
+              },
+              {
+               "blocks": [
+                {
+                 "t": "p",
+                 "ps": {},
+                 "runs": [],
+                 "markSz": 11,
+                 "pid": 2010000003,
+                 "from": 2,
+                 "orig": [],
+                 "edited": true,
+                 "keepSect": false,
+                 "pd": {
+                  "style": "",
+                  "list": "none"
+                 }
+                }
+               ],
+               "colSpan": 1,
+               "rowSpan": 1,
+               "borders": {
+                "t": "0.5pt solid #000000",
+                "r": "0.5pt solid #000000",
+                "b": "0.5pt solid #000000",
+                "l": "0.5pt solid #000000"
+               },
+               "pad": [
+                0,
+                5.4,
+                0,
+                5.4
+               ]
+              }
+             ]
+            }
+           ],
+           "tid": 2010000004
+          }
+         ]
+        }
+       ],
+       "id": "1-my6n9tkq-1"
+      },
+      {
+       "seq": 2,
+       "site": 1,
+       "ops": [
+        {
+         "t": "blocks",
+         "before": [
+          {
+           "p": 2
+          },
+          {
+           "tid": 2010000004
+          }
+         ],
+         "prev": {
+          "p": 1
+         },
+         "next": [
+          {
+           "t": "p",
+           "ps": {},
+           "runs": [
+            {
+             "t": "text",
+             "text": "second paragraph",
+             "s": {
+              "sz": 11
+             },
+             "src": [
+              2,
+              0
+             ]
+            }
+           ],
+           "markSz": 11,
+           "sid": "Normal",
+           "pid": 2
+          }
+         ],
+         "gone": [
+          2010000000,
+          2010000001,
+          2010000002,
+          2010000003
+         ]
+        }
+       ],
+       "id": "1-my6n9tkx-2"
+      }
+     ],
+     "rev": 1,
+     "init": [],
+     "origin": "f46524100883696ce53e17e0fe6df2f5"
+    }
+   },
+   "shown": [
+    "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:v=\"urn:schemas-microsoft-com:vml\">",
+    "<w:body>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">first paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">second paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:p>",
+    "<w:r>",
+    "<w:t xml:space=\"preserve\">third paragraph</w:t>",
+    "</w:r>",
+    "</w:p>",
+    "<w:sectPr>",
+    "<w:pgSz w:w=\"12240\" w:h=\"15840\"/>",
+    "<w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>",
+    "</w:sectPr>",
+    "</w:body>",
+    "</w:document>"
+   ]
+  }
+ ]
+}

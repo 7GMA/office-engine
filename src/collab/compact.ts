@@ -112,7 +112,7 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
     })
     await collab.session.idle()
     if (host) await docxWritten(host)
-    if (collab.session.rev !== seq) throw new Error(`compact: stopped at ${collab.session.rev} of ${seq}`)
+    if (collab.session.rev !== seq) throw new Error(`compact: stopped at ${collab.session.rev} of ${seq}${collab.session.error ? `: ${collab.session.error}` : ''}`)
     const snap: Snapshot = { seq, ctx: collab.session.context(opts.window ?? 1000) }
     if (rev) snap.rev = rev
     if (host) {

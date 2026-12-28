@@ -1236,6 +1236,13 @@ export class DocxCollab implements Adapter<DocxOp> {
     })
   }
 
+  knows(op: DocxOp): boolean {
+    // (a presentation has operations of the same two names, which say their slide)
+    if (op.t === 'text') return 'pid' in op
+    if (op.t === 'image') return !('slide' in op)
+    return ['paras', 'blocks', 'none', 'link', 'call'].includes(op.t)
+  }
+
   /** screen rectangles of a collaborator's selection (caret = last rect) inside `root` */
   rects(root: HTMLElement, p: DocxPresence): { caret: DOMRect | null; sel: DOMRect[] } {
     if (!this.host) return { caret: null, sel: [] }
