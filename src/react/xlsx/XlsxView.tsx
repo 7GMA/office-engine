@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import type { TotalAt } from '../../core/xlsx/totals'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
@@ -3150,7 +3151,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (e.altKey && e.code === 'Equal') {
       // AutoSum
       e.preventDefault()
-      autoFn('SUM')
+      void autoFn('SUM')
       return
     }
     if (ctrl && !e.altKey && e.code === 'Semicolon') {
@@ -3500,37 +3501,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const freeze = (kind: 'none' | 'row' | 'col' | 'sel') =>
     void sheetOp({ op: 'freeze', rows: kind === 'row' ? 1 : kind === 'sel' ? sel.ar : 0, cols: kind === 'col' ? 1 : kind === 'sel' ? sel.ac : 0 })
   /** AutoSum-style: the function over the numbers above (or left of) the active cell */
-  const autoFn = (fn = 'SUM') => {
-    const { ar, ac } = sel
+  const autoFn = async (fn = 'SUM') => {
+    // (what is typed until the worker has answered comes after the function, as what is typed after F2)
+    const wait = (opening.current = { typed: '', sheet: sid, r: act.r, c: act.c })
+    // (the worker has every row; the view only those that were scrolled to)
+    const totals = await client.call('xlsx.totals', place(), { ...rect }, !!sel.whole).catch((e: Error) => e)
+    // (gone elsewhere, out by Escape, or in an edit begun meanwhile: no editor opens)
+    const stays = pendingEdit() === wait
+    if (stays) opening.current = null
+    const goOn = (before: string) => void (stays && before + wait.typed && startEdit(before + wait.typed))
+    if (totals instanceof Error) {
+      setToast(totals.message)
+      return goOn('')
+    }
+    if (!totals.length) return goOn(`=${fn}(`)
     // Over a filtered list the total under a column is of the rows it shows: SUBTOTAL, as Excel writes it there. Not a
     // sum across a row, whose own row the filter may hide, nor one beside the list.
-    const under = (ref: string, r0: number, r1: number, c0: number, c1: number) => {
-      const f = lists.find((f) => r0 >= f.r0 && r1 <= f.r1 && c0 >= f.c0 && c1 <= f.c1)
+    const input = ({ r, of }: TotalAt) => {
+      const { r0, r1, c0, c1 } = of
+      const f = r > r1 ? lists.find((f) => r0 >= f.r0 && r1 <= f.r1 && c0 >= f.c0 && c1 <= f.c1) : undefined
       // (of a table's filter the view knows the cells alone: it counts where it hides a row)
       let filtering = !!f && f === s.filter?.range && s.filter.cols.length > 0
-      for (let r = r0; f && r <= r1 && !filtering; r++) filtering = filtered(r)
+      for (let k = r0; f && k <= r1 && !filtering; k++) filtering = filtered(k)
+      const ref = `${colName(c0)}${r0 + 1}:${colName(c1)}${r1 + 1}`
       return filtering && SUBTOTALS[fn] ? `=SUBTOTAL(${SUBTOTALS[fn]},${ref})` : `=${fn}(${ref})`
     }
-    if (!oneCell) {
-      // a selected block: result goes under it
-      const ref = `${colName(rect.c0)}${rect.r0 + 1}:${colName(rect.c1)}${rect.r1 + 1}`
-      // (under it, past the rows the filter hides: they hold data of their own)
-      void run(client.call('xlsx.set', place(), [{ r: shownRows(rect.r1 + 1, 1)[0], c: rect.c0, input: rect.r1 > rect.r0 ? under(ref, rect.r0, rect.r1, rect.c0, rect.c1) : `=${fn}(${ref})` }]))
-      return
-    }
-    const num = (r: number, c: number) => store.row(sheet, r)?.find((x) => x[0] === c)?.[3] === 1
-    let r = ar - 1
-    while (r >= 0 && num(r, ac)) r--
-    let ref = ''
-    let r0 = ar
-    if (r < ar - 1) [ref, r0] = [`${colName(ac)}${r + 2}:${colName(ac)}${ar}`, r + 1]
-    else {
-      let c = ac - 1
-      while (c >= 0 && num(ar, c)) c--
-      if (c < ac - 1) ref = `${colName(c + 1)}${ar + 1}:${colName(ac - 1)}${ar + 1}`
-    }
-    if (!ref) return void startEdit(`=${fn}(`)
-    void run(client.call('xlsx.set', place(), [{ r: ar, c: ac, input: r0 < ar ? under(ref, r0, ar - 1, ac, ac) : `=${fn}(${ref})` }]))
+    void run(client.call('xlsx.set', place(), totals.map((t) => ({ r: t.r, c: t.c, input: input(t) }))))
+    goOn('')
   }
   const sortBy = async (desc: boolean) => {
     // The rows of the table around the selection, whole (the selected cells alone would be parted from their rows):
@@ -4194,7 +4191,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           e.preventDefault()
           // other programs may put only HTML on the clipboard (a table): its cells
           const html = e.clipboardData.getData('text/html')
-          pasteText(e.clipboardData.getData('text/plain') || (html ? htmlToTsv(html) : ''))
+          const text = e.clipboardData.getData('text/plain')
+          const cells = text || (html ? htmlToTsv(html) : '')
+          // (a picture or files, a picture copied in a browser with its <img>: an empty text would empty the selected cells)
+          if (cells || (html && !e.clipboardData.types.includes('Files'))) pasteText(cells)
         }}
       >
         <div style={{ position: 'relative', width: Math.max(spacerW, size.w), height: Math.max(spacerH, size.h) }}>
@@ -4330,7 +4330,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onMerge={merge}
           onFreeze={freeze}
           onGridlines={() => void sheetOp({ op: 'gridlines', show: !s.gridLines })}
-          onFunc={(fn) => (fn ? autoFn(fn) : void startEdit('='))}
+          onFunc={(fn) => void (fn ? autoFn(fn) : startEdit('='))}
           onSort={sortBy}
           filtered={!!s.filter}
           onFilter={() => void toggleFilter()}

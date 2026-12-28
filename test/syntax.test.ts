@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { highlight, highlightLines, languageOf, languageOfFile, type Token } from '../src/core/syntax'
+import { highlight, highlightLines, languageOf, lineHighlighter, languageOfFile, type Token } from '../src/core/syntax'
 
 /** the class of the token that holds `piece` (its `nth` occurrence in the text); the piece must lie in one token */
 function cls(lang: string, text: string, piece: string, nth = 0): string {
@@ -378,5 +378,51 @@ describe('syntax: bounded', () => {
     expect(b[99]).toBe(a[99])
     expect(b[101]).toBe(a[101])
     expect(b[100]).not.toBe(a[100])
+  })
+})
+
+describe('the lines of a text being edited (#458)', () => {
+  const lines = Array.from({ length: 30_000 }, (_, i) => `let v${i} = ${i}`)
+  const text = lines.join('\n')
+
+  test('an edit reads only the line it changed, however long the text', () => {
+    const update = lineHighlighter('javascript')
+    const first = update(text)
+    expect(first.read).toBe(30_000)
+    // more lines than the cache of `highlight` holds: nothing is read twice
+    expect(update(text).read).toBe(0)
+    const typed = update('a' + text)
+    expect(typed.read).toBe(1)
+    expect(typed.toks[29_999]).toBe(first.toks[29_999])
+    // a line put in, a line taken out
+    expect(update(['a', ...lines].join('\n')).read).toBeLessThanOrEqual(2)
+    expect(update(lines.slice(1).join('\n')).read).toBeLessThanOrEqual(1)
+  })
+
+  test('what opens or closes over lines is read on until the lines are as they were', () => {
+    const update = lineHighlighter('javascript')
+    update('a\nb\n*/\nc\nd')
+    const open = update('/* a\nb\n*/\nc\nd')
+    expect(open.read).toBe(3)
+    expect(open.toks).toEqual(highlightLines('javascript', '/* a\nb\n*/\nc\nd'))
+    expect(update('a\nb\n*/\nc\nd').read).toBe(3)
+  })
+
+  test('after any edit the lines are colored as a fresh reading colors them', () => {
+    const update = lineHighlighter('javascript')
+    const bits = ['a', ' ', '\n', '"', '`', '/*', '*/', '//', '{', '}', '${', "'", '\\']
+    let s = 'const a = `x\n${b /* c\n*/}` // d\n'
+    let seed = 1
+    const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let i = 0; i < 3000; i++) {
+      const at = rand(s.length + 1)
+      s = s.slice(0, at) + (rand(3) ? bits[rand(bits.length)] : '') + s.slice(at + rand(4))
+      if (s.length > 400) s = s.slice(200)
+      expect(update(s).toks).toEqual(highlightLines('javascript', s))
+    }
+  })
+
+  test('no language: plain lines', () => {
+    expect(lineHighlighter(undefined)('if\n\nx').toks).toEqual([[['', 'if']], [], [['', 'x']]])
   })
 })

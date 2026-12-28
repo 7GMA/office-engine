@@ -400,6 +400,8 @@ export class Engine {
         return this.need(this.xlsx).bookNames(args[0] as number)
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
+      case 'xlsx.totals':
+        return this.need(this.xlsx).totals(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':

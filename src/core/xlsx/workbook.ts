@@ -29,6 +29,7 @@ import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxml
 import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
+import { totalsFor, type TotalAt } from './totals'
 import type { TailOf } from './follow'
 import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
@@ -1548,9 +1549,10 @@ export class XlsxWorkbook {
   }
 
   /**
-   * The last row a double-click on the fill handle fills down to: the end of the contiguous data in the column
-   * next to `range` (the one on its left, else the one on its right), as Excel fills to the neighbouring data.
-   * `null` when there is nothing next to the selection to follow.
+   * The last row a double click on the fill handle fills down to: the end of the data in the column beside the
+   * selection. It writes over nothing further down: where a column being filled holds something, the fill ends above it.
+   * What stands right under the selection is filled again (a formula corrected at the top of its column). The rows a
+   * filter hides are not filled, and what they hold ends nothing.
    */
   async fillTarget(sheet: number, range: Range): Promise<number | null> {
     const d = this.sheetsData.get(sheet)
@@ -1559,32 +1561,49 @@ export class XlsxWorkbook {
     const start = range.r1 + 1
     const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
     if (start < 0 || start > limit) return null
-    const filled = (r: number, c: number): boolean => {
+    /** the columns of `c0..c1` that hold something in row `r` */
+    const held = (r: number, c0: number, c1: number): Set<number> => {
+      const out = new Set<number>()
       const row = d.rows[r]
-      if (!row) return false
-      for (let k = 0; k < row.length; k += 4) {
-        if (row[k] !== c) continue
+      for (let k = 0; row && k < row.length; k += 4) {
+        const c = row[k] as number
+        if (c < c0 || c > c1) continue
         const t = row[k + 1] as number
         const v = row[k + 2]
-        return !((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))
+        if (!((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))) out.add(c)
       }
-      return false
+      return out
     }
+    const lists = this.filters(sheet)
     // Excel follows the column on the left first, and only falls back to the one on the right
     // when that left column has nothing in the row just below the selection.
     for (const c of [range.c0 - 1, range.c1 + 1]) {
       if (c < 0 || c >= MAX_COL) continue
       if (d.pages) await this.ensure(d, start, start)
-      if (!filled(start, c)) continue
-      let target = start
-      for (let r = start + 1; r <= limit; r++) {
+      if (!held(start, c, c).size) continue
+      let target: number | null = null
+      /** the columns being filled that hold something in every row so far */
+      let over: Set<number> | undefined
+      for (let r = start; r <= limit; r++) {
         if (d.pages) await this.ensure(d, r, r)
-        if (!filled(r, c)) break
+        if (!held(r, c, c).size) break
+        if (filteredRow(lists, r, !!d.rowAttrs.get(r)?.hidden)) continue
+        const now = held(r, range.c0, range.c1)
+        if (over && [...now].some((x) => !over!.has(x))) break
+        over = now
         target = r
       }
       return target
     }
     return null
+  }
+
+  /** see `totalsFor` */
+  async totals(sheet: number, range: Range, whole = false): Promise<TotalAt[]> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return []
+    await this.settled()
+    return totalsFor(d, range, whole, this.filters(sheet), (r0, r1) => this.ensure(d, r0, r1))
   }
 
   /**
