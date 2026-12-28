@@ -3622,8 +3622,10 @@ export class XlsxEditor {
     const q = comparable(query, opts.matchCase)
     const inputs: CellInput[] = []
     const asText = new Set<number>()
-    const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
-    for (const { r, c } of cells) {
+    /** cells that say what they are to say already */
+    const same = new Set<number>()
+    const found = at ? [] : await this.wb.find(sheet, query, opts, 1e9)
+    for (const { r, c } of at ? [at] : found) {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
@@ -3632,13 +3634,17 @@ export class XlsxEditor {
       const raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : ((percent && percentText(Number(held.value))) || held?.value)
       if (raw === undefined || (f && !opts.formulas)) continue
       let next = raw
+      let met = false
       if (opts.whole) {
-        if (comparable(raw, opts.matchCase) === q) next = by
+        if ((met = comparable(raw, opts.matchCase) === q)) next = by
       } else {
         // from the last match on, so that the positions of the others stay
-        for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) next = next.slice(0, from) + by + next.slice(to)
+        for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) [next, met] = [next.slice(0, from) + by + next.slice(to), true]
       }
-      if (next === raw) continue
+      if (next === raw) {
+        if (met) same.add(r * MAX_COL + c)
+        continue
+      }
       inputs.push({ r, c, input: next })
       if (held?.quoted) asText.add(r * MAX_COL + c)
     }
@@ -3651,7 +3657,16 @@ export class XlsxEditor {
     // (none of them cuts a structure: the passed over were the ones that would)
     this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
-    return typed.length ? skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip) : null
+    if (!typed.length) return null
+    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
+    if (at) return res
+    // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
+    // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
+    const now = new Map((await this.wb.find(sheet, query, opts, 1e9)).map(({ r, c, text }) => [r * MAX_COL + c, text]))
+    const stayed = new Set(found.filter(({ r, c, text }) => now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
+    const changed = typed.filter(({ r, c }) => !stayed.has(r * MAX_COL + c)).length
+    for (const key of same) stayed.delete(key)
+    return { ...res, replaced: { cells: changed, left: stayed.size } }
   }
 
   private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
