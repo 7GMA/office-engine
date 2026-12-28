@@ -649,7 +649,10 @@ export interface PageSetup {
   colGap?: number
 }
 
-/** a change of the page setup, applied to every section (Word's "whole document"); only the keys present change */
+/**
+ * A change of the page setup, applied to every section (Word's "whole document"); only the keys present change. A size the
+ * same way round as the last section's (`DocxMeta.page`) leaves each section portrait or landscape, one turned turns all.
+ */
 export interface PageSet {
   w?: number
   h?: number

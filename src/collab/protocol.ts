@@ -74,8 +74,9 @@
  *   again, and a duplicated one all its formulas
  * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
  *   those cells out of them, where it left them and put its own beside them
+ * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
  */
-export const OPS_REV = 32
+export const OPS_REV = 33
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
