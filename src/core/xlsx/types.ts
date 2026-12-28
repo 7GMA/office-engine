@@ -385,6 +385,8 @@ export interface XlsxEditResult {
    * none, so this, not a count of results, says what the history holds
    */
   history?: { undo: number; redo: number }
+  /** the step of undo the edit made, by a name that stays its own while others are made after it (see `widen`) */
+  step?: number | string
   /** a fill of mode `auto`: what it amounted to, `series` when at least one column (row) was continued, else `copy` */
   filled?: 'copy' | 'series'
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
@@ -440,6 +442,12 @@ export type SheetOp =
   | { op: 'hideRows' | 'hideCols'; a: number; b: number; hidden: boolean }
   | { op: 'gridlines'; show: boolean }
   | { op: 'colWidth'; c0: number; c1: number; px: number }
+  /**
+   * Columns widened for what an edit wrote. `joins`: the step of that edit (`XlsxEditResult.step`), which they become
+   * part of wherever it is by now (one Undo takes back both). Undone meanwhile, they stay as they are; so does a column
+   * whose width was set since.
+   */
+  | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
   | { op: 'freeze'; rows: number; cols: number }
   /**
