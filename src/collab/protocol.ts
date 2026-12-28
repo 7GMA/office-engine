@@ -53,8 +53,9 @@
  *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
+ * - 16: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
  */
-export const OPS_REV = 15
+export const OPS_REV = 16
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

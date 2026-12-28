@@ -17,6 +17,7 @@ import type { Theme } from '../theme'
 import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
+import { noGrid } from './table-fit'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun } from './parser'
 import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
@@ -2830,6 +2831,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   }
   /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
   const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
+  // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
+  const placeholders = noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
   const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
 
   // the items of repeating sections the rows are in
@@ -2920,7 +2923,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     }
     // (a cell past the last column of the grid keeps the width it has)
     // (a new cell says its width, though what it is made like says none)
-    if (g < cols.length) cellWidth(pr, W, at && (same || kidOf(pr, 'tcW')) ? widthOf(oldCols, at.g, at.span) : undefined, widthOf(cols, g, span))
+    if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(oldCols, at.g, at.span) : undefined, widthOf(cols, g, span))
     const { shd } = cell
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {

@@ -2,6 +2,7 @@ import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { columnWidths } from '../../core/docx/table-fit'
 import { tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -491,8 +492,12 @@ const gapsCached = (t: Table) => {
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
 function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number }) {
-  const total = t.cols.reduce((a, b) => a + b, 0)
-  const style: CSSProperties = { width: total ? `${total}pt` : '100%' }
+  const { fit } = t
+  const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = fit?.cols ?? t.cols
+  const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
   if (t.align === 'center') style.margin = '0 auto'
   else if (t.align === 'right') style.marginLeft = 'auto'
   else if (t.indL) style.marginLeft = `${t.indL}pt`
@@ -561,12 +566,15 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     if (!tbl || !resize) return
     e.preventDefault()
     e.stopPropagation()
-    const ptPerPx = total / tbl.getBoundingClientRect().width
+    // (the widths of `fit`, in points of the page: its width there is not that on the screen, which is zoomed)
+    const wide = fit ? parseFloat(getComputedStyle(tbl).width) * 0.75 : total
+    const from = fit ? columnWidths(t, wide / (fit.pct ?? 1)) : t.cols
+    const ptPerPx = wide / tbl.getBoundingClientRect().width
     const x0 = e.clientX
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
-      const cols = [...t.cols]
+      const cols = [...from]
       const d = dx * ptPerPx
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
@@ -590,17 +598,17 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   }
   let edge = 0
   const handles = resize
-    ? t.cols.map((w, i) => {
+    ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${edge}pt - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
     <table className="de-tbl" style={style}>
       {total > 0 && (
         <colgroup>
-          {t.cols.map((w, i) => (
-            <col key={i} style={{ width: `${w}pt` }} />
+          {shown.map((w, i) => (
+            <col key={i} style={{ width: css(w) }} />
           ))}
         </colgroup>
       )}

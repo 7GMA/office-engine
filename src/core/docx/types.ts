@@ -597,6 +597,13 @@ export interface TableRow {
   cantSplit?: boolean
 }
 
+/** a table's width, in pt or as a share of the text's, and its columns' as shares of that */
+export interface TableFit {
+  pt?: number
+  pct?: number
+  cols: number[]
+}
+
 export interface Table {
   t: 'tbl'
   /** what names a table of the file at the top level: its body item, and which of that item's tables it is (see `tableId`) */
@@ -608,7 +615,10 @@ export interface Table {
    * cell's tables). When that table is written again from the editor's model, this one is copied from there
    */
   nest?: [number, number, number]
+  /** the columns of the file's grid (pt) */
   cols: number[]
+  /** the widths to go by instead of `cols`, where the grid of the file holds only placeholders (see `tableFit`) */
+  fit?: TableFit
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'
   indL?: number
