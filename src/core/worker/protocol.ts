@@ -1,3 +1,4 @@
+import type { ShownSigns } from '../xlsx/numfmt'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
@@ -179,7 +180,7 @@ export interface Methods {
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
-  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean): BlockOut
+  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** count and sum of the cells in a range, for the sheet's status bar */
   'xlsx.stats'(sheet: number, range: Range): RangeStats
@@ -206,7 +207,7 @@ export interface Methods {
    * the values of the list cell (r, c) takes (its data validation), for a dropdown: typed in the rule, or what the
    * cells it names show (2,000 at most: `capped` past it); none when the cell has no list
    */
-  'xlsx.listValues'(sheet: number, r: number, c: number): ListValues
+  'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
    * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
    * not a value of its cell's list, where the list stops the others; null when none is refused
@@ -225,14 +226,14 @@ export interface Methods {
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean): XlsxClip
+  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
    * `capped` past it) in the rows the other columns let through, and those whose rows are shown
    */
-  'xlsx.filterValues'(sheet: number, col: number): FilterValues
+  'xlsx.filterValues'(sheet: number, col: number, shown?: ShownSigns): FilterValues
   'xlsx.bookOp'(op: BookOp): XlsxEditResult
   /**
    * a new sheet after `after` holding the rows of a delimited text file (CSV / TSV), streamed in when the sheet is

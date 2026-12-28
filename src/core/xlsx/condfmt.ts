@@ -17,7 +17,7 @@ import { ICON_SETS } from './cond-icons'
 import { isoToSerial } from './formula/dates'
 import { compare } from './formula/values'
 import { FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
-import { formatText, formatValue } from './numfmt'
+import { formatText, formatValue, type ShownSigns } from './numfmt'
 import { borderCss, fillCss } from './styles'
 import { parseSqref } from './validation'
 import { sheetTail, tailNow, type TailOf } from './follow'
@@ -563,6 +563,7 @@ class Pass {
     private wb: XlsxWorkbook,
     private d: SheetData,
     private judge: Judge,
+    private signs?: ShownSigns,
   ) {}
 
   /** what formula `f` of `rule` gives for the cell (r, c) */
@@ -804,7 +805,7 @@ class Pass {
       const { look, numFmt } = got
       if (numFmt !== undefined) {
         if (typeof v === 'number') {
-          const f = formatValue(v, numFmt, this.wb.date1904)
+          const f = formatValue(v, numFmt, this.wb.date1904, false, this.signs)
           look.text = f.text
           if (f.color) look.color = f.color
           if (f.fill) look.fill = f.fill
@@ -916,7 +917,7 @@ function sheetsOfRule(wb: XlsxWorkbook, own: number, rule: Rule): number[] {
  * A rule may read sheets that are not read yet, or values that are still being computed. With `wait` they are waited
  * for. Without, the rule is left out for now and the sheet is said to be `restyled` once they are in (`restyleLater`).
  */
-export async function addLooks(wb: XlsxWorkbook, sheet: number, d: SheetData, r0: number, r1: number, rows: RowOut[], wait = false): Promise<boolean> {
+export async function addLooks(wb: XlsxWorkbook, sheet: number, d: SheetData, r0: number, r1: number, rows: RowOut[], wait = false, signs?: ShownSigns): Promise<boolean> {
   const all = await rulesOf(wb, sheet, d)
   let rules = all.filter((x) => x.area.touches(r0, r1))
   if (!rules.length) return all.length > 0
@@ -949,7 +950,7 @@ export async function addLooks(wb: XlsxWorkbook, sheet: number, d: SheetData, r0
   const edge = Math.min(MAX_COL - 1, Math.max(0, d.maxCol) + EMPTY_COLS)
   let added = false
   wb.calc.judging(sheet, (judge) => {
-    const pass = new Pass(wb, d, judge)
+    const pass = new Pass(wb, d, judge, signs)
     for (let r = r0; r < end; r++) {
       const on = kept.filter((x) => x.area.row(r).length)
       if (!on.length) continue

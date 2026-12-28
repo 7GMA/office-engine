@@ -1,5 +1,5 @@
 import type { ColumnRename } from './formula/transform'
-import type { Fill } from './numfmt'
+import type { Fill, ShownSigns } from './numfmt'
 
 export interface SheetInfo {
   name: string
@@ -133,6 +133,8 @@ export interface SheetFilter {
 export interface FilterValues {
   /** the distinct values of the column as shown, in order (numbers and dates by value, then texts), '' (blank cells) last */
   values: string[]
+  /** `values` as a reader of other signs is shown them (`xlsx.filterValues`' `shown`), one for one; absent: the same */
+  labels?: string[]
   /** the values whose rows are shown; null: the column has no criterion of values (every value is) */
   shown: string[] | null
   /** the column has more distinct values than the list holds */
@@ -300,6 +302,11 @@ export interface CellInput {
   c: number
   /** raw user input ('' clears; '=…' formula) */
   input: string
+  /**
+   * The number to write as it is, in place of reading `input` (today's date by Ctrl+;): no format of the cell and no
+   * locale has a say in it. A cell formatted as Text holds `input`.
+   */
+  value?: number
   /**
    * The number format a formula takes from the cells it reads, typed into a cell of the General format ("=A1" shows as
    * A1 does, "=A1+30" as the date A1 is), as it was resolved where it was typed ('' : none). Collaboration carries it:
@@ -639,6 +646,8 @@ export interface FindOptions {
   whole?: boolean
   /** search formula text instead of values */
   formulas?: boolean
+  /** the signs the reader sees numbers with (`shownSigns`): matched, and replaced in, as shown with them */
+  shown?: ShownSigns
 }
 
 export interface FindMatch {

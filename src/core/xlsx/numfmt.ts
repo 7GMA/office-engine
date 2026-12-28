@@ -348,7 +348,12 @@ export const isPercentFormat = (fmt: string): boolean => fmt.replace(/"[^"]*"|\\
  * decimals that fit, rounded, and scientific notation when the integer part does not fit or the number is below
  * 1E-4. `#` when not even that fits.
  */
-export function formatGeneral(v: number, max = Infinity): string {
+export function formatGeneral(v: number, max = Infinity, decimal = '.'): string {
+  const text = general(v, max)
+  return decimal === '.' ? text : text.replace('.', decimal)
+}
+
+function general(v: number, max: number): string {
   if (!Number.isFinite(v)) return String(v)
   if (v === 0) return '0'
   const neg = v < 0 ? 1 : 0
@@ -379,8 +384,32 @@ export function formatGeneral(v: number, max = Infinity): string {
   return (neg ? '-' : '') + mant + 'E' + (exp < 0 ? '-' : '+') + String(Math.abs(exp)).padStart(2, '0')
 }
 
-function group(intStr: string): string {
-  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+/**
+ * The signs numbers are shown with for a reader: what a format code writes as `.` and `,` (the code itself, the file and
+ * formulas keep those), and the short date that the built-in formats 14 and 22 stand for. None given: a point, commas
+ * and m/d/yyyy. They are plain characters, so that every copy of a room that is given them writes the same.
+ */
+export interface ShownSigns {
+  decimal: string
+  group: string
+  /** the format code of the reader's short date */
+  date?: string
+}
+
+const POINT: ShownSigns = { decimal: '.', group: ',' }
+
+/** `x` when it is a `ShownSigns` (it may come from another machine) */
+export function signsOf(x: unknown): ShownSigns | undefined {
+  const s = x as Partial<ShownSigns> | null | undefined
+  const sign = (c: unknown) => typeof c === 'string' && c.length <= 1 && !/\d/.test(c)
+  return s && sign(s.decimal) && s.decimal && sign(s.group) && (s.date === undefined || (typeof s.date === 'string' && s.date.length <= 40)) ? (s as ShownSigns) : undefined
+}
+
+/** `text` as it is searched and matched where thousands are set apart by a space: the no-break spaces count as the one that is typed (same length) */
+export const spaced = (text: string, signs: ShownSigns | undefined): string => (signs?.group === '\u00a0' ? text.replace(/[\u00a0\u202f]/g, ' ') : text)
+
+function group(intStr: string, sign: string): string {
+  return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, sign)
 }
 
 /** Digits to the placeholders they fill from the right: the ones left over show 0, a space (`?`) or nothing (`#`). */
@@ -417,7 +446,7 @@ function scientific(val: number, intPlaces: number, decs: number): { fixed: stri
   }
 }
 
-function formatNumber(v: number, sec: Section): string {
+function formatNumber(v: number, sec: Section, signs: ShownSigns): string {
   const toks = sec.toks
   let val = Math.abs(v)
   const pctCount = toks.filter((t) => t.k === 'pct').length
@@ -474,7 +503,7 @@ function formatNumber(v: number, sec: Section): string {
   let out = ''
   if (!hasInnerLit) {
     let placed = false
-    const body = grouping ? group(intPart) : intPart
+    const body = grouping ? group(intPart, signs.group) : intPart
     for (let i = 0; i < intEnd; i++) {
       const t = toks[i]
       out += mark(t)
@@ -511,7 +540,7 @@ function formatNumber(v: number, sec: Section): string {
   }
   if (dotIdx >= 0) {
     out += mark(toks[dotIdx])
-    out += decPart.length || decToks.some((t) => (t as { v: string }).v === '0') ? '.' + decPart : decCount ? '.' : ''
+    out += decPart.length || decToks.some((t) => (t as { v: string }).v === '0') ? signs.decimal + decPart : decCount ? signs.decimal : ''
   }
   const tailStart = expIdx >= 0 ? expIdx : dotIdx >= 0 ? dotIdx + 1 : intEnd
   for (let i = tailStart; i < toks.length; i++) {
@@ -664,7 +693,7 @@ function civil(n: number, date1904: boolean): { Y: number; M: number; D: number;
   return { Y: d.getUTCFullYear(), M: d.getUTCMonth(), D: d.getUTCDate(), dow }
 }
 
-function formatDate(v: number, sec: Section, date1904: boolean): string {
+function formatDate(v: number, sec: Section, date1904: boolean, decimal: string): string {
   const toks = sec.toks
   const hasAmPm = toks.some((t) => t.k === 'date' && /^(am\/pm|a\/p)$/i.test(t.v ?? ''))
   // Excel rounds to seconds (also for date-only formats), or the digits of ".0", before
@@ -704,7 +733,7 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
   toks.forEach((t, idx) => {
     out += mark(t)
     if (t.k === 'lit') return (out += t.v)
-    if (t.k === 'general') return (out += formatGeneral(v))
+    if (t.k === 'general') return (out += formatGeneral(v, Infinity, decimal))
     if (t.k === 'elapsed') {
       const secs = t.v === 'h' ? 3600 : t.v === 'm' ? 60 : 1
       out += pad(Math.floor(totalTicks / (secs * unit)), t.n)
@@ -761,7 +790,7 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
         out += tv.length >= 2 ? pad(S) : String(S)
         break
       case '.':
-        out += '.' + pad(Math.floor(frac / Math.pow(10, fracDigits - (tv.length - 1))), tv.length - 1)
+        out += decimal + pad(Math.floor(frac / Math.pow(10, fracDigits - (tv.length - 1))), tv.length - 1)
         break
       case 'A':
         {
@@ -790,8 +819,8 @@ export interface Formatted {
  * A number as a cell with the format `fmt` shows it. `forText`: as TEXT() has it, which does not put a minus sign
  * on what shows as zero (-0.004 as 0.00), and tells a date out of range.
  */
-export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false): Formatted {
-  const f = formatted(v, fmt, date1904, forText)
+export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false, signs = POINT): Formatted {
+  const f = formatted(v, fmt, date1904, forText, signs)
   const at = f.text.indexOf(FILL)
   if (at < 0) return f
   // (Excel fills at the first one of a section)
@@ -799,8 +828,9 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
 }
 
 /** `formatValue`, the fills still in the text */
-function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean): Formatted {
-  if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: formatGeneral(v) }
+function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean, signs: ShownSigns): Formatted {
+  const plain = (x: number) => formatGeneral(x, Infinity, signs.decimal)
+  if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: plain(v) }
   const secs = compile(fmt)
   let sec = secs[0]
   let val = v
@@ -827,24 +857,24 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
   if (!finite && sec.toks.some((t) => t.k === 'slash' || t.k === 'exp')) return { text: String(scaled), color: sec.color }
   if (sec.isDate) {
     if (!finite || v < 0 || v > 2958465) return { text: '#'.repeat(8), invalid: true }
-    return { text: formatDate(v, sec, date1904), color: sec.color }
+    return { text: formatDate(v, sec, date1904, signs.decimal), color: sec.color }
   }
   const neg = val < 0
   const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
-    const n = formatGeneral(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
+    const n = plain(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
     return signed(sec.toks.map((t) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {
     // pure literal / text section ("-" for zero etc.)
     // (a section of nothing but `@`s shows a number once: `@@`)
     const once = sec.toks.every((t) => t.k === 'text' || (t.k === 'lit' && !t.v))
-    const lit = sec.toks.map((t, i) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? formatGeneral(val) : '')).join('')
+    const lit = sec.toks.map((t, i) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? plain(val) : '')).join('')
     if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
-    return { text: formatGeneral(v), color: sec.color }
+    return { text: plain(v), color: sec.color }
   }
-  return signed(formatNumber(val, sec))
+  return signed(formatNumber(val, sec, signs))
 }
 
 /**

@@ -114,8 +114,10 @@
  * - 49: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
  *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
  *   `HTML_REV`
+ * - 50: a date typed into a cell with a number format gives the cell the date's format; a replacement carries the signs
+ *   its maker sees numbers with (`opts.shown`) and matches and replaces in them
  */
-export const OPS_REV = 49
+export const OPS_REV = 50
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

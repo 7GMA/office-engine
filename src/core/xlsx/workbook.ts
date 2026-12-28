@@ -11,7 +11,7 @@ import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
+import { formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
@@ -371,6 +371,7 @@ interface LineTexts {
   from: number
   to: number
   /** the places that show a text, and the text cells that hold it, by it in lower case */
+  label: Map<string, number[]>
   shown: Map<string, number[]>
   held: Map<string, number[]>
   items: Map<number, ListItem>
@@ -381,6 +382,8 @@ export interface ListItem {
   input: string
   num?: number
   date?: boolean
+  /** `text` with the reader's signs, where those were asked for: what a dropdown lists (`text` is what is matched) */
+  label?: string
   /** a cell that holds it as text */
   str?: boolean
 }
@@ -1530,7 +1533,13 @@ export class XlsxWorkbook {
   }
 
   /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
-  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false): Promise<BlockOut> {
+  /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
+  private formatted(v: number, xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): Formatted {
+    const fmt = signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt
+    return formatValue(v, fmt, this.date1904, false, signs)
+  }
+
+  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
     if (!d) return { sheet, r0, r1, rows, complete: false }
@@ -1557,7 +1566,7 @@ export class XlsxWorkbook {
         const xf = xfs[s] ?? xfs[0]
         switch (t) {
           case T_NUM: {
-            const f = formatValue(v as number, xf.numFmt, this.date1904)
+            const f = this.formatted(v as number, xf, signs)
             cells.push(numberCell(c, s, f))
             break
           }
@@ -1582,7 +1591,7 @@ export class XlsxWorkbook {
             const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null
             if (serial === null) cells.push([c, (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, ''), s, 1])
             else {
-              const f = formatValue(serial, xf.numFmt, this.date1904)
+              const f = this.formatted(serial, xf, signs)
               cells.push(numberCell(c, s, f))
             }
             break
@@ -1601,10 +1610,21 @@ export class XlsxWorkbook {
     }
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
-    const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole'))
+    const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole', signs))
     // (under the conditional formats, so after them; stripes and edges depend on other rows, as a rule may: `cond`)
     const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
     return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
+  }
+
+  /** what cell (r, c), a number or a date, shows to a reader of `signs`; undefined: it is neither. The row is in memory. */
+  labelAt(d: SheetData, r: number, c: number, signs: ShownSigns): string | undefined {
+    const row = d.rows[r]
+    for (let k = 0; row && k < row.length; k += 4) {
+      if (row[k] !== c) continue
+      const value = this.listValue(row, k, signs)
+      return value?.label
+    }
+    return undefined
   }
 
   /**
@@ -1844,7 +1864,8 @@ export class XlsxWorkbook {
     const d = this.sheetsData.get(sheet)
     const out: FindMatch[] = []
     if (!d || !query) return out
-    const norm = (t: string) => comparable(t, opts.matchCase)
+    const signs = signsOf(opts.shown)
+    const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
     const q = norm(query)
     const xfs = this.styles.xfs
     if (opts.formulas) expandShared(d)
@@ -1856,7 +1877,7 @@ export class XlsxWorkbook {
         const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
         if (f) text = '=' + stripFunctionPrefixes(f)
-        else if (t === T_NUM) text = formatValue(v as number, (xfs[row[k + 3] as number] ?? xfs[0])?.numFmt, this.date1904).text
+        else if (t === T_NUM) text = this.formatted(v as number, xfs[row[k + 3] as number] ?? xfs[0], signs).text
         else if (t === T_SST) text = this.sst[v as number] ?? ''
         else if (t === T_BOOL) text = v ? 'TRUE' : 'FALSE'
         else if (t === T_EMPTY) text = ''
@@ -1925,7 +1946,7 @@ export class XlsxWorkbook {
    * entry) or what they are (the check of what is typed: both are in the list).
    * `cache`: the lists of cells read before by the same caller, by the cells they come from.
    */
-  async listItems(sheet: number, r: number, c: number, max: number, by: 'text' | 'value' = 'text', cache?: Map<string, ListRead>): Promise<ListRead | undefined> {
+  async listItems(sheet: number, r: number, c: number, max: number, by: 'text' | 'value' = 'text', cache?: Map<string, ListRead>, signs?: ShownSigns): Promise<ListRead | undefined> {
     const d = this.sheetsData.get(sheet)
     const v = d && validationAt(d.validations, r, c)
     if (!v || v.a.type !== 'list' || !v.f1) return undefined
@@ -1945,16 +1966,17 @@ export class XlsxWorkbook {
     const key = `${by} ${max} ${at.sheet} ${at.r0} ${at.c0} ${at.r1} ${at.c1}`
     const hit = cache?.get(key)
     if (hit) return hit
-    const read = await this.readList(at, max, by)
+    const read = await this.readList(at, max, by, signs)
     cache?.set(key, read)
     return read
   }
 
   /** the value of a list that the cell at `row[k]` holds (undefined: none) */
-  private listValue(row: unknown[], k: number): ListItem | undefined {
+  private listValue(row: unknown[], k: number, signs?: ShownSigns): ListItem | undefined {
     const t = row[k + 1] as number
     const val = row[k + 2]
-    const fmt = (this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0])?.numFmt
+    const xf = this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0]
+    const fmt = xf?.numFmt
     let item: ListItem
     if (t === T_NUM) item = { text: formatValue(val as number, fmt, this.date1904).text, input: String(val), num: val as number, date: isDateFormat(fmt ?? '') }
     else if (t === T_SST || t === T_STR) {
@@ -1968,6 +1990,7 @@ export class XlsxWorkbook {
       const text = serial !== null && fmt && fmt !== 'General' ? formatValue(serial, fmt, this.date1904).text : (val as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '')
       item = serial === null ? { text, input: text, str: true } : { text, input: String(serial), num: serial, date: true }
     } else return undefined
+    if (signs && item.num !== undefined && !item.str) item.label = this.formatted(item.num, xf, signs).text
     return item
   }
 
@@ -1976,8 +1999,10 @@ export class XlsxWorkbook {
    * that holds it; values typed in the rule (`typed`) are compared with their case, those of cells without it.
    * `cache`: kept by one caller over many cells. The text of a source cell is worked out once in it however many lists
    * hold the cell (a list with relative references is another range in every cell). Past `max` values: none.
+   * `signs`: those of who types (the same for all of a `cache`): a value is found by the text their dropdown lists
+   * first (`ListItem.label`).
    */
-  async listHit(sheet: number, r: number, c: number, text: string, max: number, cache: ListCache): Promise<{ item: ListItem; typed: boolean } | undefined> {
+  async listHit(sheet: number, r: number, c: number, text: string, max: number, cache: ListCache, signs?: ShownSigns): Promise<{ item: ListItem; typed: boolean } | undefined> {
     const d = this.sheetsData.get(sheet)
     const v = d && validationAt(d.validations, r, c)
     if (!v || v.a.type !== 'list' || !v.f1) return undefined
@@ -2006,9 +2031,9 @@ export class XlsxWorkbook {
     const across = c1 - at.c0 > r1 - at.r0
     const [first, last, from, to] = across ? [at.r0, r1, at.c0, c1] : [at.c0, c1, at.r0, r1]
     const lines: LineTexts[] = []
-    for (let line = first; line <= last; line++) lines.push(await this.lineTexts(src, at.sheet, across, line, from, to, cache))
-    const key = text.toLowerCase()
-    for (const which of ['shown', 'held'] as const) {
+    for (let line = first; line <= last; line++) lines.push(await this.lineTexts(src, at.sheet, across, line, from, to, cache, signs))
+    for (const which of ['label', 'shown', 'held'] as const) {
+      const key = (which === 'label' ? spaced(text, signs) : text).toLowerCase()
       // (the first of the range row by row)
       let best: { at: number; line: LineTexts } | undefined
       for (const line of lines) {
@@ -2033,11 +2058,11 @@ export class XlsxWorkbook {
    * The values of a column of a sheet (`across`: of a row) by their text, places `from..to` at least, read once each
    * (see `listHit`)
    */
-  private async lineTexts(src: SheetData, sheet: number, across: boolean, line: number, from: number, to: number, cache: ListCache): Promise<LineTexts> {
+  private async lineTexts(src: SheetData, sheet: number, across: boolean, line: number, from: number, to: number, cache: ListCache, signs?: ShownSigns): Promise<LineTexts> {
     const id = `${sheet}:${across ? 'r' : 'c'}${line}`
     let x = cache.lines.get(id)
     // (ranges move on as the cells that take them do: one that starts further back is rare, and read anew)
-    if (!x || from < x.from) cache.lines.set(id, (x = { from, to: from - 1, shown: new Map(), held: new Map(), items: new Map() }))
+    if (!x || from < x.from) cache.lines.set(id, (x = { from, to: from - 1, label: new Map(), shown: new Map(), held: new Map(), items: new Map() }))
     if (to <= x.to) return x
     const next = x.to + 1
     x.to = to
@@ -2047,9 +2072,11 @@ export class XlsxWorkbook {
       else map.set(key, [place])
     }
     const take = (row: unknown[], k: number, place: number) => {
-      const item = this.listValue(row, k)
+      const item = this.listValue(row, k, signs)
       if (!item || item.text === '') return
       x!.items.set(place, item)
+      // (an accounting format leaves room at the ends, which nobody types)
+      if (signs) add(x!.label, spaced(item.label ?? item.text, signs).trim().toLowerCase(), place)
       add(x!.shown, item.text.toLowerCase(), place)
       if (item.str) add(x!.held, item.input.toLowerCase(), place)
     }
@@ -2069,7 +2096,7 @@ export class XlsxWorkbook {
     return x
   }
 
-  private async readList(at: { sheet: number; r0: number; c0: number; r1: number; c1: number }, max: number, by: 'text' | 'value'): Promise<ListRead> {
+  private async readList(at: { sheet: number; r0: number; c0: number; r1: number; c1: number }, max: number, by: 'text' | 'value', signs?: ShownSigns): Promise<ListRead> {
     const items: ListItem[] = []
     await this.loadSheet(at.sheet, () => {})
     const src = this.sheetsData.get(at.sheet)
@@ -2081,7 +2108,7 @@ export class XlsxWorkbook {
       const row = src.rows[rr]
       if (!row) continue
       for (let k = colAt(row, at.c0); k < row.length && (row[k] as number) <= at.c1; k += 4) {
-        const item = this.listValue(row, k)
+        const item = this.listValue(row, k, signs)
         if (!item) continue
         const id = by === 'text' ? item.text : item.input
         if (item.text === '' || seen.has(id)) continue
