@@ -50,7 +50,10 @@ export const TEXT: Record<string, FnDef> = {
     return s
   }),
   TEXTJOIN: A(3, INF, (a, ev) => {
-    const delim = str(ev.scalar(a[0]))
+    // (several are used in turn: a list of three with a semicolon last makes lines of three)
+    const delims: string[] = []
+    const delim = (v: Value) => void delims.push(str(v))
+    visit(a[0], ev, delim, delim)
     const skipEmpty = bool(ev.scalar(a[1]))
     const parts: string[] = []
     const add = (v: Value) => {
@@ -58,7 +61,7 @@ export const TEXT: Record<string, FnDef> = {
       if (!skipEmpty || s !== '') parts.push(s)
     }
     for (const x of a.slice(2)) visit(x, ev, add, add)
-    const s = parts.join(delim)
+    const s = delims.length < 2 ? parts.join(delims[0] ?? '') : parts.map((p, i) => (i ? delims[(i - 1) % delims.length] : '') + p).join('')
     if (s.length > MAX_TEXT) throw ERR.VALUE
     return s
   }),
