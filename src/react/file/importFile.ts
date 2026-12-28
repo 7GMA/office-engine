@@ -2,6 +2,7 @@ import { VISIO_EXT } from '../../core/visio'
 import { MAIL_EXT } from '../../core/mail/types'
 import { describeBinary, isPdf, namedPdf } from '../../core/filetype'
 import { extOf, PLAIN_EXT, plainFormat } from '../../core/plain'
+import { MORE_CODE_EXT } from '../../core/syntax'
 import { LEGACY_EXT, legacyFormatOf } from '../../core/legacy'
 
 // .pages / .key / .numbers (Apple iWork) open as read-only Word / PowerPoint / Excel files, Visio drawings as read-only presentations,
@@ -9,7 +10,7 @@ import { LEGACY_EXT, legacyFormatOf } from '../../core/legacy'
 const OFFICE = new Set(['docx', 'dotx', 'xlsx', 'xltx', 'pptx', 'potx', 'pages', 'key', 'numbers', ...VISIO_EXT, ...Object.keys(MAIL_EXT)])
 
 /** `accept` of the File → Open picker */
-export const OPEN_ACCEPT = [...OFFICE, ...Object.keys(LEGACY_EXT), ...Object.keys(PLAIN_EXT), 'gz', 'pdf'].map((e) => '.' + e).join(',')
+export const OPEN_ACCEPT = [...OFFICE, ...Object.keys(LEGACY_EXT), ...Object.keys(PLAIN_EXT), ...Object.keys(MORE_CODE_EXT), 'gz', 'pdf'].map((e) => '.' + e).join(',')
 
 export interface Imported {
   src: Blob

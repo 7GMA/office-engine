@@ -283,8 +283,7 @@ class OdsConverter {
       if (a['table:number-matrix-columns-spanned'] || a['table:number-matrix-rows-spanned']) out.arr = [mc, mr]
     }
     const vt = a['office:value-type']
-    const string = () => {
-      const s = a['office:string-value']?.slice(0, 32767) ?? text
+    const string = (s = a['office:string-value']?.slice(0, 32767) ?? text) => {
       if (formula) {
         out.t = 'str'
         out.v = s
@@ -319,8 +318,14 @@ class OdsConverter {
           string()
           break
         }
+        // no date in Excel: before the null date a serial is negative (shown as ########), and the 31st of December
+        // 1899 would share its serial with the null date. They are kept as the text they are shown as
+        if (d < 0 || (!this.date1904 && d >= 1 && d < 2)) {
+          string(text || a['office:date-value'])
+          break
+        }
         // Excel counts the 29th of February 1900 that never was
-        if (!this.date1904 && d >= 1 && d < 61) d -= 1
+        if (!this.date1904 && d >= 2 && d < 61) d -= 1
         out.v = num(d)
         out.fallback = fallbackFormat('date', d)
         break

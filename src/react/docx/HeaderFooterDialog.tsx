@@ -50,9 +50,10 @@ const linesOf = (p: Part, locale?: string): HFLine[] => {
 
 /**
  * Headers and footers of the document: text (a line per paragraph), alignment, bold, size, page number / page count,
- * a different first page. `onOk` gets only the parts that changed.
+ * a different first page. `onOk` gets only the parts that changed. `done`: nothing can be typed any more, what was is
+ * applied.
  */
-export function HeaderFooterDialog({ meta, focus, onOk, onClose }: { meta: DocxMeta; focus?: HFKind; onOk: (set: HFSet) => void; onClose: () => void }) {
+export function HeaderFooterDialog({ meta, focus, done, onOk, onClose }: { meta: DocxMeta; focus?: HFKind; done?: boolean; onOk: (set: HFSet) => void; onClose: () => void }) {
   const t = useStrings()
   const NUMBERS = numbers(t)
   const locale = useLocale()
@@ -92,6 +93,9 @@ export function HeaderFooterDialog({ meta, focus, onOk, onClose }: { meta: DocxM
     onClose()
     if (set) onOk(set)
   }
+  useEffect(() => {
+    if (done) submit()
+  }, [done])
 
   const shown = KINDS.filter(({ k }) => first || !k.startsWith('first'))
   return (

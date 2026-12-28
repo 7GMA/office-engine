@@ -279,7 +279,7 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
 /**
  * The columns of a sheet in their one form: in order, neighbours that say the same joined. The model holds them so from
  * the time the sheet is read, after every edit: what an edit does may depend on where a run of alike columns ends (columns
- * inserted inside a run are of it, those inserted where two runs meet are of neither; a format of whole rows makes cells
+ * inserted inside a run are of it, those inserted where two runs meet get the width and format of the left one; a format of whole rows makes cells
  * where a short run of formatted columns crosses them), and the same columns cut in other runs by the edits that made
  * them (a rollback joins what it puts back) would then come out otherwise on two replicas.
  */

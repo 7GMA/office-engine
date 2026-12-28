@@ -136,6 +136,65 @@ describe('Mermaid', () => {
     expect(by('K>L').line).toBe('hidden')
   })
 
+  /** nodes and edges of one line, `A,B | A-"text"point>B`, as mermaid.js 11 and 13 read it */
+  const read = (line: string) => {
+    const g = graphOf(parseMermaid('graph LR\n' + line))
+    return `${g.nodes.map((n) => n.id).join(' ')} | ${g.edges.map((e) => `${e.from} ${e.line === 'solid' ? '' : e.line + ' '}${e.head}${e.label ? ` "${e.label}"` : ''} ${e.to}`).join(', ')}`
+  }
+
+  test('the text of a link without spaces (#279)', () => {
+    expect(read('A--text-->B')).toBe('A B | A arrow "text" B')
+    expect(read('A==text==>B')).toBe('A B | A thick arrow "text" B')
+    expect(read('A-.text.->B')).toBe('A B | A dashed arrow "text" B')
+    expect(read('A--text---B')).toBe('A B | A none "text" B')
+    expect(read('A-.text.-B')).toBe('A B | A dashed none "text" B')
+    expect(read('A==text===B')).toBe('A B | A thick none "text" B')
+    expect(read('A --two words--> B')).toBe('A B | A arrow "two words" B')
+    expect(read('A--"a--b; c"-->B')).toBe('A B | A arrow "a--b; c" B')
+    expect(read('A--a-b-->B--v1.2-->C & D')).toBe('A B C D | A arrow "a-b" B, B arrow "v1.2" C, B arrow "v1.2" D')
+    expect(read('A<--t-->B--u--x C')).toBe('A B C | A arrow "t" B, B cross "u" C')
+    expect(graphOf(parseMermaid('graph LR\nA--t--->B\nB-.t..->C')).edges.map((e) => e.minlen)).toEqual([2, 2])
+    // links without a text stay so
+    expect(read('A-->B-->C')).toBe('A B C | A arrow B, B arrow C')
+    expect(read('A---B-.-C===D')).toBe('A B C D | A none B, B dashed none C, C thick none D')
+    expect(read('A--B--C')).toBe('A B C | A none B, B none C')
+    expect(read('A--x B--o C')).toBe('A B C | A cross B, B circle C')
+  })
+
+  test('a text with spaces ends at an arrow of its own kind (#279)', () => {
+    expect(read("A -- state=='done' --> B")).toBe(`A B | A arrow "state=='done'" B`)
+    expect(read("A -. k=='v' .-> B")).toBe(`A B | A dashed arrow "k=='v'" B`)
+    expect(read('A -- see a.-, b --> B')).toBe('A B | A arrow "see a.-, b" B')
+    expect(read('A == a -- b ==> B')).toBe('A B | A thick arrow "a -- b" B')
+    expect(read('A == a .-b ==> B -. c --d .-> C')).toBe('A B C | A thick arrow "a .-b" B, B dashed arrow "c --d" C')
+    expect(read('A -- x == y --- B == p ==> C')).toBe('A B C | A none "x == y" B, B thick arrow "p" C')
+  })
+
+  test('click names any node, a node called click stays one (#279)', () => {
+    expect(read('.env --> /src\nclick .env "https://example.org"\nclick /src call open()')).toBe('.env /src | .env arrow /src')
+    expect(read('click --> B\nlink ==> C\nclick & B --> D')).toBe('click B link C D | click arrow B, link thick arrow C, click arrow D, B arrow D')
+  })
+
+  test('file and package names as node ids (#279)', () => {
+    expect(read('main.py --> utils.py')).toBe('main.py utils.py | main.py arrow utils.py')
+    expect(read('A-->com.example.Foo-.->./src/a-b.ts')).toBe('A com.example.Foo ./src/a-b.ts | A arrow com.example.Foo, com.example.Foo dashed arrow ./src/a-b.ts')
+    expect(read('src/index.ts[Start]--uses-->.env')).toBe('src/index.ts .env | src/index.ts arrow "uses" .env')
+    expect(read('A---.env')).toBe('A .env | A none .env')
+    expect(read('what? --> a+b & C:\\x & 50%')).toBe('what? a+b C:\\x 50% | what? arrow a+b, what? arrow C:\\x, what? arrow 50%')
+    // `&` with spaces is a list, without it is part of a name, as in mermaid.js
+    expect(read('A&B --> C & D')).toBe('A&B C D | A&B arrow C, A&B arrow D')
+    // the arrow is not part of the name, nor of the class
+    expect(read('a-1-->b:::done-->c')).toBe('a-1 b c | a-1 arrow b, b arrow c')
+    const g = graphOf(parseMermaid('graph LR\nsubgraph src/core\nb.js\nend\na.js --> b.js\nstyle a.js fill:#fff\nclassDef hot fill:#f00\nclass b.js hot\nclick a.js "https://example.org"'))
+    expect(g.nodes.map((n) => [n.id, n.style?.fill, n.cluster])).toEqual([['b.js', '#f00', 'src/core'], ['a.js', '#fff', undefined]])
+  })
+
+  test('a line is cut at `;` outside quotes, brackets and pipes only (#279)', () => {
+    expect(read('A -->|a; b| B; B -->|"c | d; e"| C')).toBe('A B C | A arrow "a; b" B, B arrow "c | d; e" C')
+    expect(read('A[x; y] --> B("p; q"); C')).toBe('A B C | A arrow B')
+    expect(() => read('A -->|a; b')).toThrow('line 2')
+  })
+
   test('flowchart nodes: shapes, quoted text, entities, <br>, markdown strings', () => {
     const g = graphOf(parseMermaid('flowchart TD\n  a([stadium]) --> b[(db)]\n  b --> c{{hex}}\n  c --> d[/lean/]\n  d --> e[\\trap/]\n  e --> f>flag]\n  f --> g["quoted (with) [brackets]"]\n  g --> h["A #quot;B#quot;<br/>C"]\n  h --> i["`**bold** text`"]\n  i --> node-1(((double)))'))
     const n = Object.fromEntries(g.nodes.map((x) => [x.id, x]))
