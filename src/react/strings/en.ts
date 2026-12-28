@@ -618,6 +618,7 @@ export const en = {
   },
 
   source: {
+    savedUtf8: (encoding: string) => `The file was saved as UTF-8: ${encoding} cannot hold some of its characters.`,
     source: 'Source',
     language: 'Language',
     lineCount: 'Lines',

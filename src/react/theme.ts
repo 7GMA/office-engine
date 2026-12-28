@@ -22,7 +22,7 @@ export const THEME_TOKENS = [
   'font', 'font-mono', 'font-size', 'radius-sm', 'radius', 'radius-lg', 'radius-xl', 'shadow-sm', 'shadow-md', 'shadow-lg',
   // file kind badges, people's colors, find, tooltips, slideshow, connection state
   'kind-docx', 'kind-xlsx', 'kind-pptx', 'kind-pdf', 'kind-ink', 'avatar-ink',
-  'find', 'find-on', 'find-cell', 'find-cell-on', 'find-cell-line',
+  'find', 'find-on', 'find-ink', 'find-cell', 'find-cell-on', 'find-cell-line',
   'tip-bg', 'tip-ink', 'present-bg', 'present-ink',
   'status-idle', 'status-live', 'status-busy', 'status-error',
   // paper: pages, slides and sheets (the same in both modes, as documents keep their own colors)

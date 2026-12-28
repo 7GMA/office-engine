@@ -1,6 +1,6 @@
 import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
-import { cssColor } from '../../core/color'
+import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -75,6 +75,15 @@ function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
   return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' '), textDecorationColor: color, textDecorationStyle: 'solid' }
 }
 
+/**
+ * The color of automatic text over a fill, for the element with the fill: white on a dark one, black on a light one.
+ * The text inside inherits it, so the nearest fill behind a run counts (the caret is as the text is).
+ */
+const inkOver = (fill: string | undefined): CSSProperties => {
+  const ink = autoInk(fill)
+  return ink ? { color: ink, caretColor: ink } : {}
+}
+
 export function runCss(s: RunStyle | undefined): CSSProperties {
   const css: CSSProperties = {}
   if (!s) return css
@@ -90,6 +99,7 @@ export function runCss(s: RunStyle | undefined): CSSProperties {
   if (s.dstrike) css.textDecorationStyle = 'double'
   // colors of the model come from the file, a peer or the clipboard: `background` would load a url() in one
   if (s.color) css.color = cssColor(s.color)
+  else Object.assign(css, inkOver(runFill(s)))
   if (s.sz) css.fontSize = `${s.va ? s.sz * 0.65 : s.sz}pt`
   if (s.font) css.fontFamily = s.font
   if (s.hl || s.shd) css.background = cssColor(s.hl ?? s.shd)
@@ -332,7 +342,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
         <span
           {...obj}
           className="de-tbox"
-          style={{ width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), border: x.border }}
+          style={{ width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), ...inkOver(x.fill), border: x.border }}
         >
           {x.blocks.map((b, i) => (
             <BlockView key={i} block={b} ctx={ctx} />
@@ -380,7 +390,7 @@ function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
 function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
   const hang = p.ps.indFirst && p.ps.indFirst < 0 ? -p.ps.indFirst : 0
   const visible = p.runs.length > 0
-  const style = paraCss(p.ps, sp)
+  const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
@@ -494,6 +504,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         borderBottom: c.borders.b,
         borderLeft: c.borders.l,
         background: cssColor(c.shd),
+        ...inkOver(c.shd),
         verticalAlign: c.vAlign,
         padding: `${c.pad[0]}pt ${c.pad[1]}pt ${c.pad[2]}pt ${c.pad[3]}pt`,
       }}

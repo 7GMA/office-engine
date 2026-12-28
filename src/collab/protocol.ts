@@ -48,10 +48,15 @@
  * - 12: a shared undo of a spreadsheet or a presentation follows the rows, columns and sheets or slides changed since
  *   (`revert` says `follows`)
  * - 13: the first resize of a diagram notes on its frame the size its saved drawing was laid out for
- * - 14: a link of a document to a place in it (`#name`) is written as `w:anchor`, not as an address outside; a relative
+ * - 14: a formula typed that works on an array where one value goes is a dynamic array formula; `IFS`, `SWITCH`,
+ *   `LOOKUP`, `INDEX` and `OFFSET` work on each element of an array; `INDIRECT` reads names and structured
+ *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
+ *   where it is made, and empties and fills again what one has filled wherever it is applied
+ * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
+ * - 16: a link of a document to a place in it (`#name`) is written as `w:anchor`, not as an address outside; a relative
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  */
-export const OPS_REV = 14
+export const OPS_REV = 16
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

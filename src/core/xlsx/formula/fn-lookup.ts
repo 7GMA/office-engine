@@ -1,11 +1,10 @@
 /** Lookup & reference functions. */
-import { A, flat, grid, lift, type Ev, type FnDef } from './fn'
+import { A, flat, grid, guard, lift, pick, type Ev, type FnDef } from './fn'
 import { cellsOf, type Cells } from './kept'
-import { parseRefText } from './lexer'
 import { INTERSECT } from './parser'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, str, UnionV, valueEq, wildcard, type Val } from './values'
+import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -207,13 +206,12 @@ function index(a: Val[], ev: Ev): Val {
   return src
 }
 
-function offset(a: Val[], ev: Ev): Val {
-  const ref = a[0]
-  if (!(ref instanceof RangeV)) throw ERR.VALUE
-  const dr = int(ev.scalar(a[1]))
-  const dc = int(ev.scalar(a[2]))
-  const h = a.length > 3 && a[3] !== null ? int(ev.scalar(a[3])) : ref.h
-  const w = a.length > 4 && a[4] !== null ? int(ev.scalar(a[4])) : ref.w
+/** the reference `ref` moved by the rows and columns, resized to the height and width (undefined: its own) */
+function moved(ref: RangeV, rows: Value, cols: Value, height: Value | undefined, width: Value | undefined): RangeV {
+  const dr = int(rows)
+  const dc = int(cols)
+  const h = height === undefined ? ref.h : int(height)
+  const w = width === undefined ? ref.w : int(width)
   if (h === 0 || w === 0) throw ERR.REF
   let r0 = ref.r0 + dr
   let c0 = ref.c0 + dc
@@ -223,6 +221,27 @@ function offset(a: Val[], ev: Ev): Val {
   if (w < 0) [c0, c1] = [c0 + w + 1, c0]
   if (r0 < 0 || c0 < 0 || r1 > MAX_ROW || c1 > MAX_COL) throw ERR.REF
   return new RangeV(ref.sheet, r0, c0, r1, c1)
+}
+
+function offset(a: Val[], ev: Ev, top: boolean): Val {
+  const ref = a[0]
+  if (ref instanceof FormulaError) throw ref
+  if (!(ref instanceof RangeV)) throw ERR.VALUE
+  // the rows and columns, and the height and width where given: with an array among them, one reference per element
+  const nums = [1, 2, 3, 4].map((i) => (i < 3 || (a.length > i && a[i] !== null) ? ev.single(a[i], top) : undefined))
+  let h = 0
+  let w = 0
+  for (const n of nums) {
+    if (!Array.isArray(n)) continue
+    h = Math.max(h, n.length)
+    w = Math.max(w, n[0].length)
+  }
+  const at = (i: number, j: number) => {
+    const [dr, dc, height, width] = nums.map((n) => (Array.isArray(n) ? pick(n, i, j) : n))
+    return moved(ref, dr as Value, dc as Value, height, width)
+  }
+  if (!h) return at(0, 0)
+  return new RefsV(Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => guard(() => at(i, j)))))
 }
 
 /** R1C1 text (absolute R2C3 or relative R[1]C[-1]) relative to the formula cell. */
@@ -252,8 +271,10 @@ function parseR1C1(text: string, ev: Ev): RefAddr | null {
 function indirect(a: Val[], ev: Ev): Val {
   const text = str(ev.scalar(a[0]))
   const a1 = a.length > 1 ? bool(ev.scalar(a[1])) : true
-  const ref = a1 ? parseRefText(text) : parseR1C1(text, ev)
-  if (!ref || ref.r0 < 0 || ref.c0 < 0 || ref.r1 > MAX_ROW || ref.c1 > MAX_COL) throw ERR.REF
+  // (R1C1 text may also be a name or a table's: what is no R1C1 cell is read as A1 text is)
+  const ref = a1 ? null : parseR1C1(text, ev)
+  if (!ref) return ev.reference(text, a1)
+  if (ref.r0 < 0 || ref.c0 < 0 || ref.r1 > MAX_ROW || ref.c1 > MAX_COL) throw ERR.REF
   if (ref.sheet !== undefined && !ev.hasSheet(ref.sheet)) throw ERR.REF
   return new RangeV(ref.sheet ?? ev.sheet, ref.r0, ref.c0, ref.r1, ref.c1)
 }
@@ -298,8 +319,9 @@ export const LOOKUP: Record<string, FnDef> = {
   XLOOKUP: A(3, 6, lift((i) => i === 0, xlookup)),
   MATCH: A(2, 3, lift((i) => i === 0, match)),
   XMATCH: A(2, 4, lift((i) => i === 0, xmatch)),
-  LOOKUP: A(2, 3, lookup),
-  INDEX: A(2, 4, index),
+  // (the value looked up; the row and the column number: whole rows and columns for an array of those)
+  LOOKUP: A(2, 3, lift((i) => i === 0, lookup, true)),
+  INDEX: A(2, 4, lift((i) => i === 1 || i === 2, index, true)),
   OFFSET: A(3, 5, offset),
   INDIRECT: A(1, 2, indirect),
   ROW: A(0, 1, (a, ev, top) => rowcol(a, ev, top, true)),
