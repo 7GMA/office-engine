@@ -93,6 +93,55 @@ describe('files converted: lists that count apart still do (#750)', () => {
     for (const native of [false, true]) expect(marks((await file(native)).st.blocks)).toEqual(['1.', '2.', '1.', '3.', '2.'])
     await same(await file(false), '1. 2. 1. 3. 2.')
   })
+  describe('OpenDocument: an item with a start value (review of #953)', () => {
+    const FMT = [(n: number) => `${n}`, (n: number) => String.fromCharCode(96 + n), (n: number) => ' i ii iii iv v vi vii viii ix x xi xii xiii xiv xv'.split(' ')[n]]
+    const styled = (starts: number[]) => `<text:list-style style:name="L">${starts.map((n, i) => `<text:list-level-style-number text:level="${i + 1}" style:num-format="${'1ai'[i]}" style:num-suffix="." text:start-value="${n}" text:display-levels="${i + 1}"/>`).join('')}</text:list-style>`
+    const item = (sv?: number, inner = '') => `<text:list-item${sv === undefined ? '' : ` text:start-value="${sv}"`}><text:p>x</text:p>${inner && `<text:list>${inner}</text:list>`}</text:list-item>`
+    const list = (id: string, body: string, from?: string) => `<text:list xml:id="${id}" text:style-name="L"${from ? ` text:continue-list="${from}"` : ''}>${body}</text:list>`
+    const shown = async (body: string, starts = [1, 1, 1]) => {
+      const out: string[] = []
+      for (const nativeOdf of [false, true]) out.push(marks((await open(await odtFile({ auto: styled(starts), body }), { nativeOdf }, 'x.odt')).st.blocks).join(' '))
+      expect(out[1]).toBe(out[0])
+      return out[0]
+    }
+    test('in a list in an item: the outer list goes on', async () => {
+      const body = list('A', item(undefined, item(4) + item()) + item() + item())
+      expect(await shown(body)).toBe('1. 1.d. 1.e. 2. 3.')
+      await same(await open(await odtFile({ auto: styled([1, 1, 1]), body }), {}, 'x.odt'), '1. 1.d. 1.e. 2. 3.')
+    })
+    test('it is for that item: below the next one the list begins at the start of its style', async () => {
+      expect(await shown(list('A', item(undefined, item() + item(4, item(3) + item())) + item(undefined, item(undefined, item()) + item())))).toBe('1. 1.a. 1.d. 1.d.iii. 1.d.iv. 2. 2.a. 2.a.i. 2.b.')
+      expect(await shown(list('A', item(undefined, item(4)) + item(undefined, item())), [1, 2, 1])).toBe('1. 1.d. 2. 2.b.')
+    })
+    test('two lists that go on from one: as one list by its id, or each from where that was', async () => {
+      const [a, b, c] = [list('A', item() + item()), list('B', item(7) + item(), 'A'), list('C', item(undefined, item()) + item(), 'A')]
+      expect(await shown(a + b + c)).toBe('1. 2. 7. 8. 9. 9.a. 10.')
+      expect(await shown(a + b.replace('text:continue-list="A"', 'text:continue-numbering="true"') + c)).toBe('1. 2. 7. 8. 3. 3.a. 4.')
+    })
+    test('random lists show what counting them item by item gives', async () => {
+      let seed = 7
+      const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), Math.floor((seed / 2147483648) * n))
+      for (let round = 0; round < 60; round++) {
+        const starts = [0, 1, 2].map(() => (rnd(3) ? 1 : 1 + rnd(4)))
+        const want: string[] = []
+        const items = (c: number[], l: number): string =>
+          Array.from({ length: 1 + rnd(4) }, () => {
+            const sv = rnd(3) ? undefined : 1 + rnd(8)
+            c[l] = sv ?? (c.length > l ? c[l] + 1 : starts[l])
+            c.length = l + 1
+            want.push(c.map((n, k) => FMT[k](n) + '.').join(''))
+            return item(sv, l < 2 && !rnd(2) ? items(c, l + 1) : '')
+          }).join('')
+        const lists: number[][] = []
+        const body = Array.from({ length: 1 + rnd(4) }, (_, i) => {
+          const from = i && !rnd(2) ? rnd(i) : undefined
+          lists.push(from === undefined ? [] : lists[from])
+          return list(`L${i}`, items(lists[i], 0), from === undefined ? undefined : `L${from}`)
+        }).join('')
+        expect(`${round}: ${await shown(body, starts)}`).toBe(`${round}: ${want.join(' ')}`)
+      }
+    })
+  })
   test('RTF: old numbering that begins at 5, then one that begins at 1', async () => {
     const pn = (n: number, x: string) => String.raw`\pard{\*\pn\pnlvlbody\pndec\pnstart${n}{\pntxta .}}` + x + String.raw`\par`
     const d = await open(new Blob([String.raw`{\rtf1\ansi ` + pn(5, 'a') + pn(5, 'b') + String.raw`\pard t\par` + pn(1, 'c') + pn(1, 'd') + '}']), {}, 'x.rtf')

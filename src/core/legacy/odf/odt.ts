@@ -489,7 +489,15 @@ export class OdtConverter implements DrawHost, TableHost {
       inst = { numId: this.num.restart(ls), counters: [], used: false }
       top.insts.set(ls, inst)
     }
-    const before = inst.numId
+    let before = inst.numId
+    // A level that begins again below another item does so at the start of the list style, not at the one an item of it
+    // was given before (`text:start-value` is for that item): the instance would go on from the one it was made with.
+    const own = this.num.levels(ls)[lvl].start
+    const at = inst.counters[lvl]
+    if (inst.used && at === undefined && this.num.startOf(inst.numId, lvl) !== own) start ??= own
+    // two lists that both go on from one: the second goes on from where that was, not from the first
+    const passed = this.num.passed(inst.numId)
+    if (passed) start ??= at === undefined ? own : at + 1
     if (start !== undefined) {
       if (!inst.used) this.num.setStart(inst.numId, lvl, start)
       else {
@@ -498,6 +506,7 @@ export class OdtConverter implements DrawHost, TableHost {
         for (let l = 0; l < lvl; l++) if (inst.counters[l] !== undefined) starts[l] = inst.counters[l]!
         inst = { numId: this.num.restart(ls, starts), counters: inst.counters.slice(0, lvl), used: false }
         top.insts.set(ls, inst)
+        if (passed) before = inst.numId
       }
     }
     this.num.counts(inst.numId, lvl, before)
