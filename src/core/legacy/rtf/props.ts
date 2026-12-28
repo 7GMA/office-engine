@@ -9,7 +9,7 @@ import { HIGHLIGHT } from '../../docx/styles'
 import { escAttr } from '../../raw'
 import { dict } from '../../dict'
 
-export type Side = 't' | 'l' | 'b' | 'r' | 'btw' | 'h' | 'v'
+export type Side = 't' | 'l' | 'b' | 'r' | 'btw' | 'h' | 'v' | 'tl2br' | 'tr2bl'
 
 export interface Border {
   /** WordprocessingML border style ('single', 'double', 'nil'…) */
@@ -68,6 +68,13 @@ export interface Chp {
   del?: boolean
   delA?: number
   delD?: number
+  /** language tags of the text and of its East Asian characters */
+  lang?: string
+  langEA?: string
+  /** a border around the characters */
+  bdr?: Border
+  /** emphasis mark (w:em values) */
+  em?: string
 }
 
 export interface Tab {
@@ -256,6 +263,7 @@ const R_KEYS: Frag<Chp>[] = [
       return `<w:u w:val="${c.ul ?? 'none'}"${col ? ` w:color="${col}"` : ''}/>`
     },
   },
+  { fields: ['bdr'], xml: (c, t) => borderXml(t, 'bdr', c.bdr) },
   {
     // a highlight color Word has no name for is shown as shading
     fields: ['shd', 'hl'],
@@ -265,6 +273,11 @@ const R_KEYS: Frag<Chp>[] = [
     },
   },
   { fields: ['va'], xml: (c) => `<w:vertAlign w:val="${c.va ?? 'baseline'}"/>` },
+  { fields: ['em'], xml: (c) => `<w:em w:val="${c.em ?? 'none'}"/>` },
+  {
+    fields: ['lang', 'langEA'],
+    xml: (c) => (c.lang || c.langEA ? `<w:lang${c.lang ? ` w:val="${c.lang}"` : ''}${c.langEA ? ` w:eastAsia="${c.langEA}"` : ''}/>` : ''),
+  },
 ]
 
 /** run properties that differ between `run` and `base` (both complete: the defaults filled in) */
@@ -350,7 +363,8 @@ const P_KEYS2: Frag<Pap>[] = [
   { fields: ['sb', 'sa', 'sbauto', 'saauto', 'sl', 'slmult'], xml: spacingXml },
   { fields: ['li', 'ri', 'fi'], xml: indXml },
   { fields: ['contextual'], xml: (p) => onOff('contextualSpacing', p.contextual) },
-  { fields: ['jc'], xml: (p) => `<w:jc w:val="${p.jc ?? 'left'}"/>` },
+  // (\ql and \qr are sides of the page; in a w:bidi paragraph "left" is the start of the line, its right side)
+  { fields: ['jc'], xml: (p) => `<w:jc w:val="${p.rtl && p.jc === 'left' ? 'right' : p.rtl && p.jc === 'right' ? 'left' : (p.jc ?? 'left')}"/>` },
   { fields: ['outline'], xml: (p) => `<w:outlineLvl w:val="${p.outline === undefined ? 9 : Math.max(0, Math.min(9, p.outline))}"/>` },
 ]
 

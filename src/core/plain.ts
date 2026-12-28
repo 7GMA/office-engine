@@ -42,10 +42,10 @@ export const PLAIN_EXT: Record<string, PlainFormat> = dict({
 
 /**
  * Names of the old Word / Excel files that are often something else: a web page or a table saved as .doc / .xls (accounting
- * software, "Save as Web Page"). Their bytes decide; the other package names are always read as packages, so an error
+ * software, "Save as Web Page"), plain text exported as .rtf. Their bytes decide; the other package names are always read as packages, so an error
  * page served for a missing .docx still fails.
  */
-const SNIFFED_EXT = new Set(['doc', 'xls', 'xlt'])
+const SNIFFED_EXT = new Set(['doc', 'rtf', 'xls', 'xlt'])
 
 const EXCEL_MIME = new Set([
   'application/vnd.ms-excel',
@@ -237,6 +237,8 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     // .doc / .xls that is HTML, CSV, TSV, MHTML or plain text: read as what it is; XML 2003 and the like say what they are
     if (!SNIFFED_EXT.has(ext) || !head.length || isGzip(head) || !isText(head)) return null
     const text = decodeText(head, type)
+    // (RTF under one of these names is converted, not read as text)
+    if (/^\s*\{\\(u?rtf|pwd)/.test(text)) return null
     const unread = unreadText(text)
     if (unread) throw new Error(unread)
     return isMhtml(text) ? 'html' : sniff(text, whole)
