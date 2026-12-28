@@ -283,6 +283,16 @@ describe('ods → xlsx: tables', () => {
     expect(s.row(2, 3)).toEqual(['01.01.1900', '28.02.1900', '01.03.1900'])
     expect(await Promise.all([0, 1, 2].map(async (c) => (await s.detail(2, c))!.value))).toEqual(['1', '59', '61'])
 
+    // the null date is serial 0, and with a time it is a time of day: both stay numbers
+    const zero =
+      row(date('1899-12-30', '30.12.1899'), date('1899-12-30T12:00:00', '30.12.1899'), date('1899-12-30', '30.12.1899', 'table:formula="of:=[.Z99]"')) +
+      row(date('1899-12-29T18:00:00', '29.12.1899'), date('1899-12-31T12:00:00', '31.12.1899'))
+    const z = await (await openBook(await ods(`<table:table table:name="D">${zero}</table:table>`, { auto }))).sheet(0)
+    expect(await Promise.all([0, 1, 2].map(async (c) => (await z.detail(0, c))!.value))).toEqual(['0', '0.5', '0'])
+    expect((await z.detail(0, 2))!.formula).toBe('=Z99')
+    // the days on both sides of it are text
+    expect(await Promise.all([0, 1].map(async (c) => (await z.detail(1, c))!.value))).toEqual(['29.12.1899', '31.12.1899'])
+
     // in the 1904 system the first date is its null date, serial 0
     const mac = await openBook(
       await ods(

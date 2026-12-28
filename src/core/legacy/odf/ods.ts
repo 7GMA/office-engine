@@ -318,13 +318,14 @@ class OdsConverter {
           string()
           break
         }
-        // Excel counts the 29th of February 1900 that never was
-        if (!this.date1904 && d >= 1 && d < 61) d -= 1
-        // a date before Excel's first one: the text it is shown as (a negative serial shows as ########)
-        if (d < (this.date1904 ? 0 : 1)) {
+        // no date in Excel: before the null date a serial is negative (shown as ########), and the 31st of December
+        // 1899 would share its serial with the null date. They are kept as the text they are shown as
+        if (d < 0 || (!this.date1904 && d >= 1 && d < 2)) {
           string(text || a['office:date-value'])
           break
         }
+        // Excel counts the 29th of February 1900 that never was
+        if (!this.date1904 && d >= 2 && d < 61) d -= 1
         out.v = num(d)
         out.fallback = fallbackFormat('date', d)
         break
