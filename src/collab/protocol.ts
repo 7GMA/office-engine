@@ -77,24 +77,29 @@
  * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
  * - 34: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
  *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
- * - 35: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
+ * - 35: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ *   than before
+ * - 36: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
+ *   and embedded objects that were dropped), so an operation made against the old reading may not fit the new one; an
+ *   edit of a VML picture is written, and a replaced picture loses the old one's cut
+ * - 37: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
  *   the view as not scrolled
- * - 36: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
+ * - 38: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
  *   copy reads the upload itself)
- * - 37: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
+ * - 39: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
  *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
- * - 38: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
+ * - 40: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
  *   chosen in another column
- * - 39: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
+ * - 41: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
- * - 40: footnotes and endnotes are counted again after an edit (each copy counts them itself)
- * - 41: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
+ * - 42: footnotes and endnotes are counted again after an edit (each copy counts them itself)
+ * - 43: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
  *   of the language it was made in)
- * - 42: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
- * - 43: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
+ * - 44: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
+ * - 45: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
  *   and a file converted has more definitions for the lists that count apart
  */
-export const OPS_REV = 43
+export const OPS_REV = 45
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -1679,8 +1679,17 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               own = clone(src)
               const cx = run.size && String(Math.round(run.size[0] * 12700))
               const cy = run.size && String(Math.round(run.size[1] * 12700))
-              walkOoxml(own, (n) => {
+              // (of VML, the first picture is the one shown; one in a group has its size in the group's own units)
+              let vml = true
+              walkOoxml(own, (n) => void (local(n.q) === 'group' && (vml = false)), DOCX_UNDERSTOOD)
+              walkOoxml(own, (n, parent) => {
                 const l = local(n.q)
+                if (l === 'imagedata' && vml) {
+                  vml = false
+                  editVmlPicture(parent, n, run)
+                }
+                // (the cut of the old picture says nothing of the new one)
+                if (run.rid && l === 'blipFill') removeKids(n, 'srcRect')
                 if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
@@ -1690,7 +1699,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   const m = /([\w.-]+):embed\s*=/.exec(n.a)
                   setAttr(n, m ? `${m[1]}:embed` : 'r:embed', run.rid)
                 }
-              })
+              }, DOCX_UNDERSTOOD)
             }
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
@@ -2314,6 +2323,37 @@ function numberDrawings(xml: string, base: number): string {
     const tail = ` ${DRAWING_SLOT}${key}`
     return head + id + (name!.endsWith(tail) ? `${name!.slice(0, -tail.length)} ${id}` : name)
   })
+}
+
+/** pt in one of each unit a VML style gives a length in, as the parser reads it (a bare number: as px) */
+const VML_UNIT: Record<string, number> = dict({ pt: 1, in: 72, px: 0.75, cm: 72 / 2.54, mm: 72 / 25.4, '': 0.75 })
+
+/** a `v:shape` style with its width or height set, in the unit it was written in; the rest of it as it was */
+function vmlLength(style: string, prop: 'width' | 'height', pt: number): string {
+  const re = new RegExp(`((?:^|;)\\s*${prop}\\s*:\\s*)[\\d.]+\\s*(pt|in|px|cm|mm)?`, 'i')
+  const m = re.exec(style)
+  if (!m) return `${style.replace(/;?\s*$/, '')}${style.trim() ? ';' : ''}${prop}:${+pt.toFixed(2)}pt`
+  const unit = m[2] ?? ''
+  return style.replace(re, (_, head: string) => `${head}${+(pt / VML_UNIT[unit.toLowerCase()]).toFixed(4)}${unit}`)
+}
+
+/**
+ * The edit of a picture written as VML (`w:pict`, or the preview of a `w:object`, whose embedded object and own size
+ * stay): its size in the style of the shape, its alternative text on the shape, another picture in `v:imagedata`.
+ */
+function editVmlPicture(shape: RNode, data: RNode, run: { size?: [number, number]; alt?: string; rid?: string }) {
+  if (run.size?.every((v) => Number.isFinite(v) && v > 0)) {
+    const style = getAttr(shape, 'style') ?? ''
+    setAttr(shape, 'style', vmlLength(vmlLength(style, 'width', run.size[0]), 'height', run.size[1]))
+  }
+  if (run.alt !== undefined) setAttr(shape, 'alt', run.alt || undefined)
+  if (run.rid) {
+    const id = /([\w.-]+):id\s*=/.exec(data.a)
+    setAttr(data, id ? `${id[1]}:id` : 'r:id', run.rid)
+    // (what was said of the old picture: its name, the file it was linked to, its cut)
+    for (const [, name] of [...data.a.matchAll(/\s([\w.-]+:(?:title|href))\s*=/g)]) setAttr(data, name, undefined)
+    for (const side of ['left', 'top', 'right', 'bottom']) setAttr(data, 'crop' + side, undefined)
+  }
 }
 
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */

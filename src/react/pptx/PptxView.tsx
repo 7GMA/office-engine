@@ -326,6 +326,23 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [current, tPitch, tH])
 
   // ---- editing ----
+  // Undo or Redo pressed in a text that has nothing of its own for it: the text is left and the presentation's history
+  // goes on, when there is something in it from before the text. (One press after the other, as they were made)
+  const past = useRef<Promise<unknown>>(Promise.resolve())
+  const pastText = async (redo: boolean) => {
+    if (editor.active) {
+      await editor.flush().catch(() => undefined)
+      if (editor.active) {
+        const wrote = editor.wrote
+        const h = await client.call('pptx.history')
+        const behind = redo ? h.redo : wrote ? await editor.behind() : h.undo
+        // (typed on meanwhile: that is what Undo is for now)
+        if (editor.typed || !behind) return
+        stopEditing()
+      }
+    }
+    await undoShapes(redo)
+  }
   useEffect(() => {
     editor.onChange = bump
     // (what is typed is written a moment later: until then it counts as being typed, the room has not heard of it)
@@ -333,8 +350,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       viewer.setTyping(true)
       viewer.setDirty(true)
     }
-    editor.onWritten = () => viewer.setTyping(false)
+    editor.onWritten = () => {
+      viewer.setTyping(false)
+      // (also what was taken out of the history, see `pptx.forget`)
+      syncHist()
+    }
     editor.onCellMove = (d) => moveCell(d)
+    editor.onPast = (redo) => void (past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)))
     editor.onCommitted = (slide, m) => {
       putSlide(client, slide, m)
       syncHist()
@@ -759,8 +781,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     },
     anchor: (a: 't' | 'ctr' | 'b') => {
       if (editor.active && editor.body) {
+        if (a === editor.body.anchor) return
         editor.body = { ...editor.body, anchor: a }
-        void runShapes(editor.slide, [{ op: 'anchor', sid: editor.sid, anchor: a }])
+        const [slide, sid] = [editor.slide, editor.sid]
+        const write = () => runShapes(slide, [{ op: 'anchor', sid, anchor: a }])
+        // (of a table cell nothing is written: no step, and the typing keeps its own)
+        if (editor.cell) void write()
+        else editor.apart(write)
         bump()
         return
       }

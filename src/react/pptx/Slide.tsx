@@ -293,9 +293,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare }: { tex
               </span>
             )}
             {nodes}
+            {/* the caret and a composition in an empty paragraph have its text's color (not its font: that moves the line) */}
             {empty &&
               (edit ? (
-                <span data-o={0} data-empty="">
+                <span data-o={0} data-empty="" style={{ color: cssColor(p.end?.color) }}>
                   {'\u200B'}
                 </span>
               ) : (

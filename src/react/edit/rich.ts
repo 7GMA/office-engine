@@ -318,11 +318,18 @@ export function markRange<R extends RRun>(runs: R[], a: number, b: number, id: s
   return normalize([...l, ...marked, ...r])
 }
 
-export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object): R[] {
+/** the runs of [a, b) become what `fn` makes of each */
+export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r: R) => R): R[] {
   const [l, rest] = splitRuns(runs, a)
   const [mid, r] = splitRuns(rest, b - a)
-  const fmt = mid.map((x) => (x.t === 'text' ? { ...x, s: { ...(x.s ?? {}), ...s }, d: { ...(x.d ?? {}), ...d } } : x))
-  return normalize([...l, ...fmt, ...r])
+  return normalize([...l, ...mid.map(fn), ...r])
+}
+
+/** `run` with a format on it: `s` how it looks, `d` what is written */
+export const formatted = <R extends RRun>(run: R, s: object, d: object): R => ({ ...run, s: { ...(run.s ?? {}), ...s }, d: { ...(run.d ?? {}), ...d } })
+
+export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object): R[] {
+  return mapRange(runs, a, b, (x) => (x.t === 'text' ? formatted(x, s, d) : x))
 }
 
 /** Previous grapheme boundary (surrogate pairs + combining marks). */

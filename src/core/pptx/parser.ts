@@ -20,7 +20,7 @@ import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
@@ -114,7 +114,18 @@ function inParagraph(c: RNode): boolean {
   return !!held && held.every((x) => (local(x.q) === 'm' ? inParagraph(x) : !['p', 'pPr', 'endParaRPr'].includes(local(x.q))))
 }
 
+/** what of `a:rPr` is not formatting: the language and proofing marks, a link, the font of a symbol's character, the direction */
+const NOT_LOOKS = new Set(['lang', 'altLang', 'noProof', 'dirty', 'err', 'smtClean', 'smtId', 'bmk'])
+const NOT_LOOK_KIDS = new Set(['hlinkClick', 'hlinkMouseOver', 'sym', 'rtl'])
+
 function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
+  if (set.clear) {
+    for (const [, name] of [...rPr.a.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)]) if (!NOT_LOOKS.has(name) && !name.startsWith('xmlns')) setAttr(rPr, name, undefined)
+    const symbol = kidOf(rPr, 'latin')
+    const keep = symbol && isSymbolFont(getAttr(symbol, 'typeface')) ? symbol : undefined
+    rPr.c = rPr.c.filter((c) => !isNode(c) || c === keep || NOT_LOOK_KIDS.has(local(c.q)))
+    rPr.self = rPr.c.length === 0
+  }
   if (set.link === null) {
     removeKids(rPr, (l) => l === 'hlinkClick' || l === 'hlinkMouseOver')
     rPr.self = rPr.c.length === 0
@@ -138,20 +149,28 @@ function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
 const PPR_KIDS = ['lnSpc', 'spcBef', 'spcAft', 'buClrTx', 'buClr', 'buSzTx', 'buSzPct', 'buSzPts', 'buFontTx', 'buFont', 'buNone', 'buAutoNum', 'buChar', 'buBlip', 'tabLst', 'defRPr', 'extLst']
 const BULLETS = new Set(['buNone', 'buAutoNum', 'buChar', 'buBlip'])
 
+/** how far a level is from the next (EMU), and the largest margin the schema takes */
+const LEVEL_STEP = 457200
+const MAX_MARL = 51206400
+
 /** paragraph-level changes made in the editor */
 function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   if (spec.algn) setAttr(ppr, 'algn', ALGN_OUT[spec.algn])
-  if (spec.lvl !== undefined && String(spec.lvl) !== (getAttr(ppr, 'lvl') ?? '0')) {
+  const was = Number(getAttr(ppr, 'lvl') ?? 0)
+  if (spec.lvl !== undefined && spec.lvl !== was) {
     setAttr(ppr, 'lvl', spec.lvl ? String(spec.lvl) : undefined)
-    // explicit margins would pin the old level's indent
-    setAttr(ppr, 'marL', undefined)
-    setAttr(ppr, 'indent', undefined)
+    // margins of the paragraph's own move with the level (the hanging indent stays): without them, the level's apply
+    const marL = getAttr(ppr, 'marL')
+    if (marL !== undefined) setAttr(ppr, 'marL', String(Math.min(MAX_MARL, Math.max(0, Number(marL) + (spec.lvl - was) * LEVEL_STEP))))
   }
   if (spec.bullet) {
+    const lvl = Number(getAttr(ppr, 'lvl') ?? 0)
     removeKids(ppr, (l) => BULLETS.has(l))
     if (spec.bullet === 'none') {
       setOrdered(ppr, el(A + 'buNone'), 'buNone', PPR_KIDS)
-      if (getAttr(ppr, 'indent')?.startsWith('-')) setAttr(ppr, 'indent', '0')
+      // no hanging indent, the inherited one neither: all lines start at the level's place
+      setAttr(ppr, 'marL', String(lvl * LEVEL_STEP))
+      setAttr(ppr, 'indent', '0')
     } else {
       const node = spec.bullet === 'bullet' ? el(A + 'buChar', { char: '•' }) : el(A + 'buAutoNum', { type: 'arabicPeriod' })
       // the list's own font, for numbers the theme's: the font of the symbol before (on the paragraph, or inherited)
@@ -159,9 +178,10 @@ function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
       removeKids(ppr, (l) => l === 'buFontTx')
       setOrdered(ppr, el(A + 'buFont', { typeface: spec.bullet === 'bullet' ? 'Arial' : '+mj-lt' }), 'buFont', PPR_KIDS)
       setOrdered(ppr, node, spec.bullet === 'bullet' ? 'buChar' : 'buAutoNum', PPR_KIDS)
-      if (!getAttr(ppr, 'marL')) {
-        const lvl = Number(getAttr(ppr, 'lvl') ?? 0)
-        setAttr(ppr, 'marL', String(342900 + lvl * 457200))
+      // (no margin of its own, or the one a list switched off leaves)
+      const marL = getAttr(ppr, 'marL')
+      if (!marL || (getAttr(ppr, 'indent') === '0' && Number(marL) === lvl * LEVEL_STEP)) {
+        setAttr(ppr, 'marL', String(342900 + lvl * LEVEL_STEP))
         setAttr(ppr, 'indent', '-342900')
       }
     }
@@ -266,6 +286,11 @@ const plainTitle = (paras: string[]) => symbolShown(paras.join(' '), 'Wingdings'
 const shownText = (c: XEl, now: Date) => (c.n === 'fld' ? dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, now) : undefined) ?? textOf(kid(c, 't'))
 
 /** what of a run's properties its model holds */
+/** the look of text with these properties, as that of a run is told */
+function runLook(rp: RunProps, fontScale: number): RunLook {
+  return { sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color }
+}
+
 function looks(rp: RunProps): Pick<TRun, 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'hl'> {
   const u = rp.u !== undefined && rp.u !== 'none'
   const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
@@ -340,6 +365,8 @@ export interface UndoEntry {
   text?: string
   /** a text edit: what tells the runs of the slide's edited texts from those of the file, before and after it */
   gen?: [before: GenSnap, after: GenSnap]
+  /** a text edit: which entry of its text made it (see `forgetText`) */
+  of?: number
 }
 
 /** the run maps of the edited texts of one slide (see `genMaps`) */
@@ -661,6 +688,8 @@ export class PptxPresentation {
   /** edits of a slide (its XML before / after: shapes, text) and of the slide list, for undo */
   undoStack: UndoEntry[] = []
   redoStack: UndoEntry[] = []
+  /** how many times a text began steps of its own (see `setText`: `step`); the steps it made then say which time */
+  private textRun = 0
   private originals = new Map<string, string>()
   private lateShapes = new Map<string, string>()
   /** the paragraphs a kept template (`lateShapes`) had before any were added to it (see `intern`) */
@@ -776,11 +805,25 @@ export class PptxPresentation {
         const own = r ? kidOf(r, 'rPr') : endRPr(end, A)
         return own ? clone(own) : undefined
       }
+      // (a run without properties gets none when what is set leaves nothing to say, as clearing does)
+      const withSet = (own: RNode | undefined, set: PRunSet) => {
+        const rPr = own ?? el(A + 'rPr')
+        applyPRunSet(rPr, set, A)
+        return own || rPr.c.length || rPr.a.trim() ? rPr : undefined
+      }
       for (const run of spec.runs) {
         if (run.fld && run.src) {
           const f = origRuns[run.src[0]]?.[run.src[1]]
           if (f) {
-            node.c.push(clone(f))
+            const field = clone(f)
+            // (an equation is written back as it was)
+            if (run.set && local(field.q) === 'fld') {
+              const own = kidOf(field, 'rPr')
+              const rPr = withSet(own, run.set)
+              if (rPr && !own) field.c.unshift(rPr)
+              field.self = false
+            }
+            node.c.push(field)
             gp.runs.push(run.src)
           }
           continue
@@ -788,7 +831,7 @@ export class PptxPresentation {
         const pieces = run.text.split('\n')
         pieces.forEach((piece, i) => {
           let rPr = baseRPr(run.src)
-          if (run.set) applyPRunSet((rPr ??= el(A + 'rPr')), run.set, A)
+          if (run.set) rPr = withSet(rPr, run.set)
           if (i > 0) {
             node.c.push(el(A + 'br', {}, rPr ? [clone(rPr)] : []))
             gp.runs.push(run.src)
@@ -799,8 +842,14 @@ export class PptxPresentation {
           }
         })
       }
-      // (a paragraph that had none gets none; a new text, the usual one)
-      if (end) node.c.push(clone(end))
+      // (a paragraph that had none gets none; a new text, the usual one. One left without text keeps the look of what it had)
+      if (spec.end && !gp.runs.length) {
+        const rPr = baseRPr(spec.end.src) ?? el(A + 'rPr', { lang: 'en-US', dirty: '0' })
+        if (spec.end.set) applyPRunSet(rPr, spec.end.set, A)
+        removeKids(rPr, (l) => l === 'hlinkClick' || l === 'hlinkMouseOver')
+        rPr.self = rPr.c.length === 0
+        node.c.push({ ...rPr, q: A + 'endParaRPr' })
+      } else if (end) node.c.push(clone(end))
       else if (!tpl) node.c.push(el(A + 'endParaRPr', { lang: 'en-US', dirty: '0' }))
       node.self = false
       map.push(gp)
@@ -943,18 +992,40 @@ export class PptxPresentation {
     const text = serialize(curNodes)
     this.pkg.setPart(p, text)
     this.intern(p, sid, cell, shape, map)
+    if (step) this.textRun++
     if (text !== before) {
       const top = this.undoStack[this.undoStack.length - 1]
       if (!step && top?.text === key && top.after === before && top.gen) {
         top.after = text
         top.gen[1] = this.genSnap(p)
       } else {
-        this.undoStack.push({ path: p, before, after: text, text: key, gen: [genBefore, this.genSnap(p)] })
+        this.undoStack.push({ path: p, before, after: text, text: key, gen: [genBefore, this.genSnap(p)], of: this.textRun })
         if (this.undoStack.length > 200) this.undoStack.shift()
       }
       this.redoStack = []
     }
     return this.slide(index)
+  }
+
+  /** how many steps there are to take back besides those of the text entered last */
+  get enteredAt(): number {
+    return this.undoStack.filter((e) => e.of !== this.textRun).length
+  }
+
+  /**
+   * The text entered last is as it was entered again (all that was typed is undone): the steps it made are no edit to
+   * take back, so they go, and its slide is as before them. Null when there are none, or other edits came after.
+   */
+  async forgetText(): Promise<{ index: number; model: SlideModel } | null> {
+    const from = this.undoStack.findIndex((e) => e.of === this.textRun)
+    const tail = from < 0 ? [] : this.undoStack.slice(from)
+    const first = tail[0]
+    if (!first?.text || !first.gen || tail.some((e) => e.of !== this.textRun || e.text !== first.text)) return null
+    this.undoStack.length -= tail.length
+    this.pkg.setPart(first.path, first.before)
+    this.genRestore(first.path, first.gen[0])
+    const index = this.meta.slides.findIndex((s) => s.path === first.path)
+    return index < 0 ? null : { index, model: await this.slide(index) }
   }
 
   /**
@@ -1670,6 +1741,7 @@ class SlideRenderer {
         buKind: L.bu?.kind === 'char' ? 'bullet' : L.bu?.kind === 'auto' ? 'number' : undefined,
         runs,
         endSz: (endR.sz ?? 18) * fontScale,
+        ...(sid !== undefined ? { plain: runLook(L.r, fontScale), end: runLook(endR, fontScale) } : {}),
         ...(L.tabs?.length ? { tabs: L.tabs } : {}),
         ...(L.tabDef !== undefined && L.tabDef !== 96 ? { tabDef: L.tabDef } : {}),
         k: gm ? gm[pi]?.k : pi,

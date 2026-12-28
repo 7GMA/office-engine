@@ -51,7 +51,7 @@ const WRITES = new Set<string>([
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
-  'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'collab.pptx.apply', 'collab.pptx.revert',
+  'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
@@ -453,6 +453,12 @@ export class Engine {
         const pres = this.need(this.pptx)
         return { undo: pres.undoStack.length, redo: pres.redoStack.length }
       }
+      case 'pptx.stamp':
+        return 0
+      case 'pptx.entered':
+        return this.need(this.pptx).enteredAt
+      case 'pptx.forget':
+        return this.need(this.pptx).forgetText()
     }
     throw new Error(`Unknown method ${String(method)}`)
   }
