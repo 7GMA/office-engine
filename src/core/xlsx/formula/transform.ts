@@ -714,25 +714,33 @@ function stripPrefixes(text: string): string {
 // (what ANCHORARRAY — A1# — reads is known when its formula has spilled)
 const VOLATILE = new Set(['INDIRECT', 'OFFSET', 'NOW', 'TODAY', 'RAND', 'RANDBETWEEN', 'RANDARRAY', 'ANCHORARRAY'])
 
-/** whether the formula calls a volatile function */
-export function isVolatile(ast: Ast): boolean {
+/** functions whose value is of the order of the sheets */
+const SHEET_ORDER = new Set(['SHEET', 'SHEETS'])
+
+function callsAny(ast: Ast, names: Set<string>): boolean {
   switch (ast.type) {
     case 'call':
-      return VOLATILE.has(ast.name) || ast.args.some(isVolatile)
+      return names.has(ast.name) || ast.args.some((a) => callsAny(a, names))
     case 'invoke':
-      return isVolatile(ast.fn) || ast.args.some(isVolatile)
+      return callsAny(ast.fn, names) || ast.args.some((a) => callsAny(a, names))
     case 'unary':
     case 'percent':
-      return isVolatile(ast.arg)
+      return callsAny(ast.arg, names)
     case 'binary':
     case 'range':
-      return isVolatile(ast.left) || isVolatile(ast.right)
+      return callsAny(ast.left, names) || callsAny(ast.right, names)
     case 'union':
-      return ast.items.some(isVolatile)
+      return ast.items.some((a) => callsAny(a, names))
     default:
       return false
   }
 }
+
+/** whether the formula calls a volatile function */
+export const isVolatile = (ast: Ast): boolean => callsAny(ast, VOLATILE)
+
+/** whether the formula calls a function that reads the order of the sheets */
+export const readsSheetOrder = (ast: Ast): boolean => callsAny(ast, SHEET_ORDER)
 
 function toRef(a: RefAddr): CellRef | RangeRef {
   const sheet = a.sheet === undefined ? {} : { sheet: a.sheet }

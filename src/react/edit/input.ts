@@ -288,10 +288,11 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   host.clearPending?.()
   const p = plan.paras[0]
   const o = plan.at.o
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  // (a vertical tab is a line break within its paragraph: PowerPoint and Word write Shift+Enter so in plain text)
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\v/g, '\n'))
   if (lines.length === 1 || opts?.label === 'linebreak' || host.keepsLines?.(p)) {
     // (a code block keeps pasted lines as its own)
-    const t = lines.length > 1 ? lines.join('\n') : text
+    const t = lines.join('\n')
     const runs = insertText(p.runs, o, t, style, plainRun(host, p), within)
     // (typed out of a link: how it looks without that is the document's to say)
     const look = linkOf(lookAt(p.runs, o, within))
@@ -660,6 +661,8 @@ export class RichInput {
   private override: { model: Sel; dom: Sel; acts: number } | null = null
   /** presses in the text and keys that move the caret, so far: what the reader does to the selection comes with one */
   private acts = 0
+  /** a select-all of a host without `all`, which draws all of its text: the DOM selection is it (`acts`: when it was made) */
+  private whole: { sel: Sel | null; acts: number } | null = null
   /** the pointer is down in the text */
   private held = false
   private onAct = () => {
@@ -743,6 +746,7 @@ export class RichInput {
 
   clearSelection() {
     this.override = null
+    this.whole = null
     this.formatTarget = null
     this.lastSel = null
     this.expected = null
@@ -856,10 +860,16 @@ export class RichInput {
   /**
    * Selects the whole document. The browser's own select-all is useless here: the editing host holds
    * non-editable parts (headers, read-only paragraphs) and Chromium empties a selection that crosses them;
-   * pages are also virtualized, so the DOM only ever holds a part of the document.
+   * pages are also virtualized, so the DOM only ever holds a part of the document. (Not so in a host without `all`:
+   * its text is drawn whole.)
    */
   selectAll(): boolean {
     const root = this.root
+    if (root && !this.host.all) {
+      getSel(root)?.selectAllChildren(root)
+      this.whole = { sel: this.readSel(), acts: this.acts }
+      return true
+    }
     const all = this.host.all?.()
     if (!root || !all) return false
     const paras = Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter((el) => {
@@ -879,7 +889,9 @@ export class RichInput {
 
   /** a select-all is held: the selection is the whole document, though the DOM holds only the pages shown */
   get selectingAll(): boolean {
-    return !!this.override
+    if (this.override) return true
+    const now = this.whole?.sel && this.whole.acts === this.acts ? this.sel() : null
+    return !!now && sameSel(now, this.whole!.sel!)
   }
 
   /** after the document changed under a held select-all (a collaborator's edit): it is the whole document as it is now */

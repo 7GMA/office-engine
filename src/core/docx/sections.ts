@@ -3,7 +3,7 @@
  * (`layout/flow.ts`) and those of the view (`react/docx`).
  */
 import { formatNumber } from './numbering'
-import type { Block, DocxMeta, PageSetup, SectExtra } from './types'
+import type { Block, DocxMeta, PageSetup, SectExtra, Paragraph } from './types'
 
 export interface Section {
   /** the section's blocks end before this one: the break that ends it, else the end of the document */
@@ -110,3 +110,9 @@ export function pageNumber(n: number, fmt: string): string {
 
 /** a NUMPAGES field that counts its section's pages only (SECTIONPAGES is one whose instruction says so) */
 export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.test(instr ?? '')
+
+/**
+ * The paragraph is nothing but the mark left behind a page break of the body, which takes no line of the new page: in
+ * the view and in the PDF alike, from what it holds now (not the half without the break that a split of it makes)
+ */
+export const markOnly = (p: Paragraph): boolean => !!p.mark && !!p.pb && !p.runs.length && !p.marker

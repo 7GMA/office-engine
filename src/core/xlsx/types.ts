@@ -293,6 +293,8 @@ export interface CellInput {
 
 /** how the inputs of an `xlsx.set` are read */
 export interface SetOptions {
+  /** Shared CSV import: read each field as in the file, not as keyboard input, before sending it to the room. */
+  csvSeparator?: string
   /**
    * BCP 47 tag the numbers were typed in: its decimal and grouping separators (`1,5` and `1.234,5` in `de-DE`).
    * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
@@ -404,7 +406,7 @@ export interface XlsxEditResult {
   remote?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
-  /** undo and redo: `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for the cells that changed */
+  /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
   styles?: { index: number; css: CellCss; format: string }[]
@@ -414,6 +416,17 @@ export interface XlsxEditResult {
   sheets?: SheetInfo[]
   /** sheets whose formula values changed (cached rows are stale) */
   recalc?: number[]
+  /**
+   * the action made a value of a circular reference (formulas that read their own results) 0, or entered a formula
+   * that is in one, in a workbook without iterative calculation: cells of the circle, which show 0 until it is broken
+   * (8 at most)
+   */
+  circular?: { sheet: number; r: number; c: number }[]
+  /**
+   * in a room, the action changed what an iterated circle reads that holds the time or a random number: cells of it,
+   * which keep their values, as no two copies would compute it alike (8 at most)
+   */
+  uncomputed?: { sheet: number; r: number; c: number }[]
   /** the sheet reaches further than before (a formula filled cells past its last row / column): its rows and columns now */
   grown?: { rows: number; cols: number }
   /**
@@ -502,9 +515,11 @@ export type SheetOp =
   | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
-   * they were copied; `moved`: they were cut (and cleared there): references to them follow them here.
+   * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
    */
   /**
+   * `clears`: the cells cut are still where they were: they are cleared there with the paste, one step of undo (in a room
+   * the clear is an operation of its own, sent before the paste).
    * `styles`: the formats of the cells as content, by the style index they have in `cells` (a style index is the table of
    * the workbook they were copied in: in a room, a collaborator's numbers its entries otherwise); without it, the
    * indexes are this workbook's
@@ -512,7 +527,7 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone

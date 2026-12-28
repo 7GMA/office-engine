@@ -8,6 +8,16 @@ import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
 import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
+/**
+ * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
+ * made them, so 300 of a site are never short; records are not kept by the order they were made *here*: that order
+ * differs between replicas (an op that commuted with a remote one was applied before it here and after it there), and
+ * with it which record a global limit drops, so a shared revert was applied by one replica and skipped by another.
+ * The ops of one site are applied in the order of their ids everywhere, so the last `MAX_RECS` of each are the same
+ * on every replica.
+ */
+export const MAX_RECS = 300
+
 export { shiftIdx, shiftSpan }
 
 /** sheets are addressed by part path: indexes move when sheets are added / reordered */

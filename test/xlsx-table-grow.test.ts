@@ -198,6 +198,22 @@ describe('a row typed under a table', () => {
     expect(await shown(o, 'B3', 'C3')).toEqual(['3000', ''])
   })
 
+  test('cells cut and pasted under the table are taken in; cut from the row under it too', async () => {
+    for (const from of ['A7', 'B5']) {
+      const o = await open({ cells: { ...ITEMS, [from]: 'Tape', E1: { f: from } } })
+      const g = at(from)
+      const clip = (await o.engine.call('xlsx.copy', [0, { r0: g.r, c0: g.c, r1: g.r, c1: g.c }, true])) as { cells: never; sheet: string }
+      await op(o, { op: 'paste', range: { r0: 4, c0: 0, r1: 4, c1: 0 }, cells: clip.cells, from: { sheet: clip.sheet, r0: g.r, c0: g.c }, moved: true, clears: true, grow: true })
+      expect((await saved(o)).ref).toBe('A1:B5')
+      expect([await o.shown(0, 4, 0), await o.shown(0, g.r, g.c)]).toEqual(['Tape', ''])
+      // the growth is taken back first, then the move
+      await o.engine.call('xlsx.undo', [])
+      expect([(await saved(o)).ref, await o.shown(0, 4, 0)]).toEqual(['A1:B4', 'Tape'])
+      await o.engine.call('xlsx.undo', [])
+      expect([await o.shown(0, 4, 0), await o.shown(0, g.r, g.c)]).toEqual(['', 'Tape'])
+    }
+  })
+
   test('a pasted block of rows is taken in whole, as text and as cells; one wider than the table is not', async () => {
     const o = await open()
     const block: CellInput[] = [{ ...at('A5'), input: 'a' }, { ...at('B5'), input: '10' }, { ...at('B6'), input: '20' }]

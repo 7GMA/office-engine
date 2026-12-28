@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { colIndex, evaluateFormula, FormulaError, type CellProvider, type Value } from '../src/core/xlsx/formula'
 import { formatGeneral, formatValue } from '../src/core/xlsx/numfmt'
 import { compare } from '../src/core/xlsx/formula/values'
-import { fitNumber } from '../src/react/xlsx/fit'
+import { fitNumber as fit } from '../src/core/xlsx/fit'
 import { book, openBook } from './xlsx-builder'
 
 type Sheets = Record<string, Record<string, Value>>
@@ -475,6 +475,8 @@ describe('P2-024: a reference to a row past the last of Excel', () => {
 describe('N1-012 / N3-006: General fits the column', () => {
   const px = (11 * 4) / 3
   const W = 64 - 6
+  /** a General number in a room of so many px, its characters of the width of Calibri's */
+  const fitNumber = (text: string, room: number, px: number) => fit(text, room, room, (s) => s.length * px * 0.48, true).text
   test('formatGeneral: 11 characters', () => {
     expect(formatGeneral(1234.5678901234)).toBe('1234.56789')
     expect(formatGeneral(0.123456789012)).toBe('0.123456789')

@@ -999,6 +999,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   left: 0;
   z-index: 40;
   min-width: 100%;
+  /* (a menu that says a width of its own may be wider) */
+  max-width: min(420px, 100vw - 16px);
   max-height: min(380px, 60vh);
   overflow-y: auto;
   padding: 6px 0;
@@ -1023,7 +1025,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-dd-dis { opacity: 0.4; cursor: default; }
 .de-dd-check { display: inline-flex; width: 16px; flex: none; color: var(--de-on-ink); }
 .de-dd-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.de-dd-hint { margin-left: auto; padding-left: 28px; color: var(--de-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.de-dd-file { display: flex; white-space: pre; }
+.de-dd-file > span { flex: none; }
+.de-dd-file > :first-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.de-dd-file:dir(rtl) { justify-content: flex-end; }
+.de-dd-hint { flex: none; margin-left: auto; padding-left: 28px; color: var(--de-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .de-dd-sep { height: 1px; margin: 6px 0; background: var(--de-sep); }
 .de-dd-head {
   padding: 6px 16px 2px 10px;
@@ -1201,6 +1207,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-present [data-act] > .de-el[data-unseen] { pointer-events: auto; }
 .de-present[data-awake] [data-act] > .de-el, .de-present[data-awake] span[data-act] { cursor: pointer; }
 .de-present .de-slide { box-shadow: none; }
+/* (a hidden slide that was asked for is shown as any other: pale is its mark in the editor) */
+.de-present .de-hidden-slide { opacity: 1; }
 .de-present-blank { position: absolute; inset: 0; background: var(--de-present-bg); }
 /* (white as a page is) */
 .de-present-blank[data-blank='white'] { background: var(--de-page); }
@@ -1295,6 +1303,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cell-sink { position: absolute; z-index: 0; padding: 0; margin: 0; border: 0; outline: none; resize: none; overflow: hidden; opacity: 0; pointer-events: none; background: transparent; caret-color: transparent; }
 /* the corner of the selection: dragged to copy it down / right */
 .de-fill-handle { position: absolute; z-index: 4; box-sizing: border-box; width: 8px; height: 8px; border: 1px solid var(--de-page); background: var(--de-accent); cursor: crosshair; }
+/* the cells copied or cut, until they are pasted or let go: dashes on the colour of the sheet, so that they are seen over
+   the line round the cell selected too */
+.de-taken { position: absolute; z-index: 4; box-sizing: border-box; border: 2px solid var(--de-page); pointer-events: none; }
+.de-taken::before { content: ''; position: absolute; inset: -2px; border: 2px dashed var(--de-accent); }
 .de-fill-preview { position: absolute; z-index: 3; box-sizing: border-box; border: 1px dashed var(--de-sheet-ink); pointer-events: none; }
 /* Excel's fill-options tag, below the filled cells' corner */
 .de-fill-tag { position: absolute; z-index: 5; box-sizing: border-box; display: flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 1px solid var(--de-border); border-radius: var(--de-radius); background: var(--de-pop); color: var(--de-muted); cursor: pointer; }

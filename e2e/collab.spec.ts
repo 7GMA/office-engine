@@ -140,6 +140,23 @@ describe('real-time collaboration', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('CSV fields keep their encoding and types for both editors in a room', async () => {
+    const id = await room('sample.xlsx')
+    const a = await join(id, 'Ann')
+    const b = await join(id, 'Bob')
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    const buffer = Buffer.from('code;phone;price;name;note;flag\n007;0912345678;8,5;Zoé;=1+2;false\n', 'latin1')
+    await a.chooseFile(() => a.menu('Import CSV into new sheet…'), { name: 'items.csv', mimeType: 'text/csv', buffer })
+    await b.page.getByRole('tab', { name: 'items', exact: true }).click()
+    for (const v of [a, b]) {
+      await v.waitShown('A1', 'code')
+      expect(await Promise.all(['A2', 'B2', 'C2', 'D2', 'E2'].map((ref) => v.shown(ref)))).toEqual(['007', '0912345678', '8.5', 'Zoé', '=1+2'])
+    }
+    await b.typeCell('G2', '=AND(ISTEXT(A2),ISNUMBER(C2),ISTEXT(E2),ISLOGICAL(F2),NOT(F2))')
+    await a.waitShown('G2', 'TRUE')
+    expect([...a.errors, ...b.errors]).toEqual([])
+  })
+
   // the sheet is added first, its rows follow: a host that saves at every change has saved in between
   test('a CSV imported in a room is in what an autosaving host stores last', async () => {
     const id = await room('sample.xlsx')

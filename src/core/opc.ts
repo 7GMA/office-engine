@@ -3,6 +3,7 @@ import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
 import { crc32, rebuildZip, type PartData } from './zipwrite'
 import { decodeXml, kids, parseXml, utf8Declaration, type XEl } from './xml'
+import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
 
 export type DocKind = 'docx' | 'xlsx' | 'pptx'
@@ -85,6 +86,12 @@ export function relsPathFor(part: string): string {
   const f = part.slice(d.length ? d.length + 1 : 0)
   return (d ? d + '/' : '') + '_rels/' + f + '.rels'
 }
+
+/**
+ * A part's text as a save writes it: declared as UTF-8, and with every namespace declared that is used in it. A file
+ * declares what it used itself, and what was put into it may use more (`r:` of a new link or picture).
+ */
+const written = (path: string, text: string) => utf8Declaration(/\.xml$/i.test(path) ? declareNamespaces(text) : text)
 
 /** a key compared without case (part names, extensions are; relationship ids compare the same either way here) */
 const keyOf = (k: string) => k.toLowerCase()
@@ -211,7 +218,7 @@ export class OpcPackage {
       }
       const d = ch.data
       // (as the save writes it: text with its declaration, in UTF-8)
-      const bytes = typeof d === 'string' ? new TextEncoder().encode(utf8Declaration(d)) : d instanceof Uint8Array ? d : new Uint8Array(await new Response(d()).arrayBuffer())
+      const bytes = typeof d === 'string' ? new TextEncoder().encode(written(p, d)) : d instanceof Uint8Array ? d : new Uint8Array(await new Response(d()).arrayBuffer())
       out.set(p, `${crc32(bytes).toString(16)}.${bytes.length}`)
     }
     return out
@@ -232,8 +239,13 @@ export class OpcPackage {
     return [...out.values()]
   }
 
-  /** Current text of a part (edited version if any). */
+  /** Current text of a part (edited version if any); an XML part in the form the writers rely on (`plainXml`). */
   async text(path: string): Promise<string> {
+    const s = await this.asWritten(path)
+    return /\.(xml|rels)$/i.test(path) ? plainXml(s) : s
+  }
+
+  private async asWritten(path: string): Promise<string> {
     const ch = this.changes.get(normalize(path))
     if (ch) {
       if (ch.data === null) throw new Error(`Missing part: ${path}`)
@@ -257,6 +269,11 @@ export class OpcPackage {
         c.close()
       },
     })
+  }
+
+  /** `stream` of an XML part that is going to be changed as text: UTF-8, in the form the writers rely on */
+  async plainStream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
+    return plainStream(await this.stream(path, onRaw))
   }
 
   /** what a part was set to in this session (null: deleted); undefined when it is as read */
@@ -304,7 +321,7 @@ export class OpcPackage {
     type = (await this.flavor())?.mime ?? type
     await this.ensureContentTypes()
     const m = new Map<string, PartData | null>()
-    for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? utf8Declaration(data) : data)
+    for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)
     return rebuildZip(this.zip, m, type)
   }
 

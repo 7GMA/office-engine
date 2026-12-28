@@ -213,7 +213,7 @@ export type Inline =
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -336,6 +336,11 @@ export interface Paragraph {
   pb?: boolean
   /** a part after a w:br type=page of the file: the run that break is in, to be written back as it was */
   br?: PageBreak
+  /**
+   * nothing follows that break in its paragraph: only the paragraph mark, which Word leaves on the page of the break,
+   * so it takes no line (`markOnly`; set in the body only, and not where the file asks for a line: w:splitPgBreakAndParaMark)
+   */
+  mark?: boolean
   /** paragraph id (editable paragraphs only); split parts share it */
   pid?: number
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */

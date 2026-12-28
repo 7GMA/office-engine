@@ -19,14 +19,14 @@ import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt } from './links'
-import { cellValidation, formulaFor, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
+import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
-import { rowKeepsHeight } from './rowfit'
+import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
 import { totalsFor, type TotalAt } from './totals'
@@ -203,7 +203,10 @@ export class SheetData implements MarkHolder {
   xtra = new Map<number, CellXtra>()
   /** row heights in pt / hidden flags (from the file or the editor) */
   rowAttrs = new RowAttrMap()
-  /** rows grown to fit a large font (no explicit height in the file): px */
+  /**
+   * px of the rows grown for a large font when the file was read (they say no height there): where the rows after them
+   * are until their own cells are read, which the views fit them to (`rowfit.ts`)
+   */
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
@@ -258,6 +261,12 @@ export class SheetData implements MarkHolder {
   headed = false
   /** formula cells stored without a cached value (to compute after load) */
   uncached: number[] = []
+  /** the same cells, for as long as the sheet is read: the file has no value for them, and a save that writes the sheet gives them the one known by then */
+  valueless: number[] = []
+  /** formula cells with no value anywhere: a function the engine does not have, and no value in the file (they show #NAME?) */
+  uncomputed = new Set<number>()
+  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that keeps its rows keeps them */
+  blank?: Merge
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
   calculated = false
   /** it has formulas whose value is of the moment they are computed (TODAY, NOW, RAND): computed when the file is read, as Excel does */
@@ -372,6 +381,10 @@ class SheetHandler implements SaxHandler {
   private dv?: DataValidation
   /** the validations seen so far, those left out too */
   private dvs = 0
+  /** inside the sheet's extension list, of which the validations are read; how many there were, and the cells of the one being read */
+  private inExt = false
+  private extDvs = 0
+  private extSqref = ''
   private fShared = -1
   private fArray = ''
   private cm = 0
@@ -417,6 +430,7 @@ class SheetHandler implements SaxHandler {
       this.isSelf = selfClosing
       if (name === 'r' || name === 'rPh' || name === 'phoneticPr') this.isRich = true
     }
+    if (this.inExt) return this.openExt(name, a)
     switch (name) {
       case 'c': {
         if (!this.rowCells) return true
@@ -627,14 +641,56 @@ class SheetHandler implements SaxHandler {
         return
       // (read when asked for, from what follows the rows: `condfmt.ts`)
       case 'extLst':
+        this.d.ruled = true
+        // (that of a cell, inside the rows, holds no rule)
+        if (this.rowCells) return true
+        this.inExt = true
+        return
       case 'conditionalFormatting':
         this.d.ruled = true
         return true
     }
   }
 
+  private openExt(name: string, a: Attrs): boolean | void {
+    switch (name) {
+      case 'ext':
+      case 'dataValidations':
+        return
+      case 'dataValidation':
+        this.dv = { ranges: [], a: { ...a }, n: IN_EXT + this.extDvs++ }
+        this.extSqref = ''
+        return
+      case 'formula1':
+      case 'formula2':
+        if (!this.dv) return true
+        this.capture = name === 'formula1' ? 4 : 5
+        return
+      case 'f':
+        return !this.dv
+      case 'sqref':
+        if (!this.dv) return true
+        this.capture = 7
+        return
+      default:
+        return true
+    }
+  }
+
   /** the columns with a format (1), known once the rows begin */
   private colStyled?: Uint8Array
+  /** an empty cell of column `c` the model does not hold: the file still has it, and `<dimension>` names it (`usedRange`) */
+  private blankAt(c: number) {
+    const b = this.d.blank
+    if (!b) this.d.blank = { r0: this.row, r1: this.row, c0: c, c1: c }
+    else {
+      b.r0 = Math.min(b.r0, this.row)
+      b.r1 = Math.max(b.r1, this.row)
+      b.c0 = Math.min(b.c0, c)
+      b.c1 = Math.max(b.c1, c)
+    }
+  }
+
   /**
    * An empty cell of column `c` without a format says something: its row or its column has one, which shows without the
    * cell. The one of the column counts under a row whose own format is the plain one too: the cell may be sorted into
@@ -656,8 +712,12 @@ class SheetHandler implements SaxHandler {
     this.isSelf = false
     if (name === 'rPh') this.inPh = false
     switch (name) {
-      case 'v':
       case 'f':
+        // (the `<xm:f>` of a rule of the extension list: its formula element goes on until it ends)
+        if (this.inExt) return
+        this.capture = 0
+        return
+      case 'v':
       case 't':
         this.capture = 0
         return
@@ -693,8 +753,15 @@ class SheetHandler implements SaxHandler {
         this.hf = ''
         this.capture = 0
         return
+      case 'sqref':
+        this.capture = 0
+        return
+      case 'extLst':
+        this.inExt = false
+        return
       case 'dataValidation':
-        if (this.dv) this.d.validations.push(this.dv)
+        if (this.dv && this.inExt) this.dv.ranges = parseSqref(this.extSqref)
+        if (this.dv?.ranges.length && this.d.validations.length < MAX_VALIDATIONS) this.d.validations.push(this.dv)
         this.dv = undefined
         return
       case 'c': {
@@ -733,10 +800,12 @@ class SheetHandler implements SaxHandler {
         }
         if (!this.hasVal || (this.formula && this.val === '' && this.cType !== 'str')) {
           if (this.formula) {
-            this.d.uncached.push(this.row * MAX_COL + c)
+            this.d.uncached.push(key)
+            this.d.valueless.push(key)
             cells.push(c, T_EMPTY, '', this.cStyle)
             this.keepXtra(key, T_EMPTY, '')
           } else if (this.cStyle || this.dressed(c)) cells.push(c, T_EMPTY, '', this.cStyle)
+          else this.blankAt(c)
           return
         }
         let type = T_NUM
@@ -780,8 +849,8 @@ class SheetHandler implements SaxHandler {
         return
       }
       case 'row':
-        if (!this.rowHasHt && this.rowMaxPt > this.basePt * 1.15) {
-          const px = Math.min(MAX_ROW_HEIGHT_PT * (4 / 3), Math.round(this.rowMaxPt * (4 / 3) * 1.3 + 3))
+        if (!this.rowHasHt) {
+          const px = fontRowHeight((this.rowMaxPt * 4) / 3, (this.basePt * 4) / 3)
           if (px > this.d.defaultRowH) {
             this.newSizes.push([this.row, px])
             this.d.autoRowH.set(this.row, px)
@@ -813,6 +882,7 @@ class SheetHandler implements SaxHandler {
     else if (this.capture === 3) this.val = held(this.val, t)
     else if (this.capture === 4 && this.dv) this.dv.f1 = held(this.dv.f1 ?? '', t)
     else if (this.capture === 5 && this.dv) this.dv.f2 = held(this.dv.f2 ?? '', t)
+    else if (this.capture === 7) this.extSqref = held(this.extSqref, t)
     else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] = held(String(this.d.page.hf[this.hf] ?? ''), t)
   }
 }
@@ -830,7 +900,7 @@ function ordered(cells: unknown[]): unknown[] {
 }
 
 /** a formula calling a function whose value is of the moment (what the file holds for it is of the day it was saved) */
-const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
+export const CLOCK = /(?:^|[^A-Za-z0-9_.])(?:TODAY|NOW|RAND|RANDBETWEEN|RANDARRAY)\s*\(/i
 
 class SstHandler implements SaxHandler {
   strings: string[] = []
@@ -1007,6 +1077,8 @@ export class XlsxWorkbook {
   active?: number
   /** `<workbookProtection lockStructure>`: sheets cannot be added, renamed, deleted or moved */
   lockStructure = false
+  /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
+  iterate?: { count: number; delta: number }
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1053,10 +1125,16 @@ export class XlsxWorkbook {
     const styles = parseSheetStyles(stylesPath ? await pkg.xml(stylesPath) : undefined, theme)
     const pr = kid(root, 'workbookPr')
     const date1904 = pr?.a.date1904 === '1' || pr?.a.date1904 === 'true'
-    const full = kid(root, 'calcPr')?.a.fullCalcOnLoad
+    const calcPr = kid(root, 'calcPr')?.a ?? {}
+    const full = calcPr.fullCalcOnLoad
     const wb = new XlsxWorkbook(pkg, mainPath, rels, sheets, styles, date1904, theme, full === '1' || full === 'true')
     const lock = kid(root, 'workbookProtection')?.a.lockStructure
     wb.lockStructure = lock === '1' || lock === 'true'
+    if (calcPr.iterate === '1' || calcPr.iterate === 'true') {
+      const count = Math.floor(Number(calcPr.iterateCount ?? 100))
+      const delta = Number(calcPr.iterateDelta ?? 0.001)
+      wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
+    }
     wb.active = active
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
@@ -1331,7 +1409,7 @@ export class XlsxWorkbook {
       this.calc.invalidate()
       const sheets = this.calc.computeMissing(cells, clock)
       // what computing them built (a parsed formula per cell) is not kept for a document that may only be read
-      this.calc.invalidate()
+      this.calc.invalidate(true)
       // the sheets shown meanwhile show the values as they are now
       for (const i of sheets) {
         const d = this.sheetsData.get(i)
@@ -1397,8 +1475,10 @@ export class XlsxWorkbook {
       const row = d.rows[r]
       const x = d.rowAttrs.size ? d.rowAttrs.get(r)?.x : undefined
       const own = x && (x.customFormat === '1' || x.customFormat === 'true') ? Number(x.s ?? 0) || 0 : undefined
+      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       if (!row) {
-        if (own) rows.push({ r, cells: [], s: own })
+        // (an empty row is told of too when it has a height of its own, or is hidden: the view fits the others)
+        if (own || fixed) rows.push({ r, cells: [], ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
         continue
       }
       const cells: CellOut[] = []
@@ -1450,7 +1530,6 @@ export class XlsxWorkbook {
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
         if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
       }
-      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
     // rows of a page the scan has not passed yet are not known

@@ -10,6 +10,7 @@ import { decodeGif, decodePng, jpegInfo, sniffImage, type Pixels } from '../draw
 import { apply, invert, multiply, IDENTITY } from '../draw/path'
 import { glyphTexts } from '../draw/glyphs'
 import { isBold, stdChar, stdWidth } from '../draw/stdfont'
+import { isHidden } from '../font/text'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StdFont, Stop } from '../draw/types'
 
 export interface PdfOptions {
@@ -282,8 +283,8 @@ class PdfWriter {
         let use = this.fonts.get(font)
         if (!use) this.fonts.set(font, (use = { name: `F${this.fonts.size + this.std.size + 1}`, glyphs: new Map() }))
         // the first glyph of a cluster stands for its characters (several for a ligature), the others for none
-        const texts = glyphTexts(it)
-        it.glyphs.forEach((g, i) => {
+        const { glyphs, texts } = seen(it)
+        glyphs.forEach((g, i) => {
           if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i])
         })
       }
@@ -587,9 +588,10 @@ class PdfWriter {
     ctx.ops.push(`${{ butt: 0, round: 1, square: 2 }[stroke.cap ?? 'butt']} J`, `${{ miter: 0, round: 1, bevel: 2 }[stroke.join ?? 'miter']} j`, ops + (together ? (evenodd ? ' B*' : ' B') : ' S'), 'Q')
   }
 
-  private text(it: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+  private text(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+    const { texts, ...it } = seen(item)
     if (!it.glyphs.length || it.fill.a <= 0) return
-    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it), ctx)
+    if (typeof it.font !== 'string' && this.refused.has(it.font)) return this.stdText(asStd(it, texts), ctx)
     if (typeof it.font === 'string') return this.stdText(it as StdText, ctx)
     const use = this.fonts.get(it.font)!
     const ref = this.fontRef(use.name)
@@ -598,8 +600,7 @@ class PdfWriter {
     const k = it.size / font.unitsPerEm
     // a glyph stands for one text in the whole file: where this text has it stand for another (a ligature of the font
     // and the one character U+FB01), the text is given as it is
-    const texts = glyphTexts(it)
-    const actual = it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
+    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
     if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
     this.glyphText(it, ctx, use.name, (g) => (use.sub!.glyphs.get(g) ?? 0).toString(16).padStart(4, '0'), (g) => font.advanceOf(g) * k)
     if (actual) ctx.ops.push('EMC')
@@ -716,15 +717,26 @@ interface Ctx {
   res: Set<string>
 }
 
+/**
+ * A text without the glyphs of characters that are not drawn (direction marks, joiners…), and the characters each other
+ * glyph stands for. Such a glyph is a space of no width: a reader would give a space in the middle of a word for it.
+ */
+function seen(it: Extract<DrawItem, { t: 'text' }>): Extract<DrawItem, { t: 'text' }> & { texts: string[] } {
+  const texts = glyphTexts(it)
+  const hidden = it.clusters.map((c, i) => !it.advances[i] && isHidden(it.text.codePointAt(c) ?? 0))
+  if (!hidden.includes(true)) return { ...it, texts }
+  const kept = <T>(list: T[]) => list.filter((_, i) => !hidden[i])
+  return { ...it, glyphs: kept(it.glyphs), advances: kept(it.advances), clusters: kept(it.clusters), ...(it.dx ? { dx: kept(it.dx) } : {}), ...(it.dy ? { dy: kept(it.dy) } : {}), texts: kept(texts) }
+}
+
 /** text of a font that may not be embedded, set in Helvetica: each cluster's characters where its glyphs were */
-function asStd(it: Extract<DrawItem, { t: 'text' }>): StdText {
+function asStd(it: Extract<DrawItem, { t: 'text' }>, texts: string[]): StdText {
   const font = it.font as Font
   const std = font.weight >= 600 ? (font.italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : font.italic ? 'Helvetica-Oblique' : 'Helvetica'
   const bold = isBold(std)
   const glyphs: number[] = []
   const advances: number[] = []
   const clusters: number[] = []
-  const texts = glyphTexts(it)
   // each cluster as wide as its glyphs together
   const widths = new Map<number, number>()
   it.clusters.forEach((c, k) => widths.set(c, (widths.get(c) ?? 0) + it.advances[k]))

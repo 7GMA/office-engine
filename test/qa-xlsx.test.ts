@@ -421,10 +421,10 @@ describe('xlsx: formulas that were not computed', () => {
     expect(await o.shown(0, 1, 0)).toBe('101')
     expect(await o.shown(0, 700, 0)).toBe('800')
     expect(await o.shown(0, N - 1, 0)).toBe(String(100 + N - 1))
-    // a circular reference longer than the stack is deep: an error, not a hang
+    // a circular reference longer than the stack is deep: 0, not a hang
     await o.set(0, 'A1', `=A${N}`)
-    expect(await o.shown(0, N - 1, 0)).toBe('#REF!')
-    expect(await o.shown(0, 0, 0)).toBe('#REF!')
+    expect(await o.shown(0, N - 1, 0)).toBe('0')
+    expect(await o.shown(0, 0, 0)).toBe('0')
     await o.set(0, 'A1', '1')
     expect(await o.shown(0, N - 1, 0)).toBe(String(N))
   }, 30000)
@@ -631,14 +631,14 @@ describe('xlsx: arrays where a function takes one value (P1-006)', () => {
 describe('xlsx: one decimal more or less', () => {
   test('General starts at the displayed precision of the active cell', async () => {
     const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
-    const { fitNumber } = await import('../src/react/xlsx/fit')
+    const { fitNumber } = await import('../src/core/xlsx/fit')
     const value = 1234.5678
     const shown = formatValue(value, 'General').text
     const more = decimals('General', 1, shown)
     expect(formatValue(value, more).text).toBe('1234.56780')
     expect(formatValue(value, decimals(more, 1, shown)).text).toBe('1234.567800')
     expect(formatValue(value, decimals('General', -1, shown)).text).toBe('1234.568')
-    const narrow = fitNumber(shown, 35, 10)
+    const narrow = fitNumber(shown, 35, 35, (s) => s.length * 4.8, true).text
     expect(narrow).toBe('1234.57')
     expect(decimals('General', -1, narrow)).toBe('0.0')
     expect(decimals('General', 1, '-0.12')).toBe('0.000')

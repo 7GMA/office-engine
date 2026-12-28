@@ -10,7 +10,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { changeOf, isStructural, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
+import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
 
@@ -34,16 +34,6 @@ interface Rec {
   /** who made the op (the site its id names) */
   site: string
 }
-
-/**
- * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
- * made them, so 300 of a site are never short; records are not kept by the order they were made *here*: that order
- * differs between replicas (an op that commuted with a remote one was applied before it here and after it there), and
- * with it which record a global limit drops, so a shared revert was applied by one replica and skipped by another.
- * The ops of one site are applied in the order of their ids everywhere, so the last `MAX_RECS` of each are the same
- * on every replica.
- */
-const MAX_RECS = 300
 
 /** the site of an op id (`site.counter.nonce`, see `CollabSession.nextId`; any other id is a site of its own) */
 const siteOf = (id: string) => {
@@ -90,7 +80,10 @@ export class XlsxCollabWorker {
     private ed: XlsxEditor,
     private wb: XlsxWorkbook,
     private emit: (p: SheetProgress) => void,
-  ) {}
+  ) {
+    // every copy of a room must reach the same values, however often each computed them (see `Calc.shared`)
+    wb.calc.shared = true
+  }
 
   private index(path: string): number {
     const i = this.wb.sheets.findIndex((s) => s.path === path)
@@ -224,6 +217,7 @@ export class XlsxCollabWorker {
       const f = this.wb.sheetsData.get(this.index(op.sheet))?.filter
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
+    this.ed.tellCircles(res)
     const ch = this.ed.takeRecord()
     if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()
@@ -390,6 +384,7 @@ export class XlsxCollabWorker {
       const r = this.recs.get(id)
       if (r?.marks) this.ed.markKeep(r.marks)
       if (r) r.marks = undefined
+      if (r?.ch) r.ch.circles = undefined
     }
   }
 
@@ -401,6 +396,8 @@ export class XlsxCollabWorker {
     r.marks = undefined
     this.forget(id, r)
     const res = this.ed.revertRecord(r.ch, marks)
+    // (what a rebase takes back is no action of anyone's: nothing is to be said of it)
+    this.wb.calc.forgetCircles()
     if (r.styles) await this.ed.styleTruncate(r.styles)
     return res
   }
