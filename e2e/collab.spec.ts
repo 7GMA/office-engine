@@ -87,7 +87,7 @@ describe('real-time collaboration', () => {
   })
 
   // #421, #434: in a room, what the room has not acknowledged is what a reload would lose
-  test('leaving the page is asked about while the room has not got a change, and the chip says to keep it open', async () => {
+  test('leaving the page is asked about while the room has not got a change, and the chip says the device keeps it', async () => {
     const id = await room('sample.xlsx')
     let down = false
     const sockets: { close(): Promise<void> }[] = []
@@ -113,11 +113,13 @@ describe('real-time collaboration', () => {
 
     down = true
     for (const ws of sockets.splice(0)) await ws.close()
-    await v.page.waitForFunction(() => /keep this page open/.test(document.querySelector('.de-collab')?.textContent ?? ''), null, { timeout: 20_000 })
+    const kept = () => v.page.waitForFunction(() => /changes are kept on this device/.test(document.querySelector('.de-collab')?.textContent ?? ''), null, { timeout: 20_000 })
+    await kept()
     expect(await asks()).toBe(false)
     await v.typeCell('J11', 'waiting')
     await v.waitShown('J11', 'waiting')
     expect(await asks()).toBe(true)
+    await kept()
 
     down = false
     await v.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })

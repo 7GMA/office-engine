@@ -446,6 +446,7 @@ Comment text is plain (lines kept); formatting inside comments read from a file 
 - XLSX: only `<row>`s containing edited cells are rewritten (streamed, never loads the whole sheet into a DOM); new strings written as inline strings; the values of the formulas an edit recomputed are written (in every sheet), and `fullCalcOnLoad` set so Excel recalculates all of them; functions newer than the format get their `_xlfn.` prefix; a workbook with macros, or a template, is saved as what it is (`OpenResult.ext`: `xlsm`, `xltx`…; the macros are kept)
 - PPTX: only the edited paragraphs (`a:p`) are regenerated; the others of the same text keep their XML
 - Unchanged ZIP entries are copied as-is (no recompression)
+- In a shared document, changes made while offline are kept on the device until the room has them, over a reload or a closed tab too ([what is kept](collaboration.md#changes-kept-on-the-device))
 
 | Operation                              | File                                  | Time           |
 |----------------------------------------|---------------------------------------|----------------|

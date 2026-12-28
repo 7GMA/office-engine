@@ -1644,6 +1644,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-collab-syncing .de-collab-dot { background: var(--de-status-busy); animation: de-collab-pulse 1s ease-in-out infinite alternate; }
 .de-collab-offline .de-collab-dot { background: var(--de-status-idle); }
 .de-collab-error { color: var(--de-danger); }
+.de-collab-unsent { height: 24px; padding: 0 9px; border: 1px solid var(--de-danger); border-radius: var(--de-radius-xl); font: inherit; font-size: 12px; color: var(--de-danger); background: var(--de-head); white-space: nowrap; cursor: pointer; }
+.de-collab-unsent-entry { display: flex; flex-direction: column; gap: 6px; }
 .de-collab-error .de-collab-dot { background: var(--de-status-error); }
 @keyframes de-collab-pulse { to { opacity: 0.35; } }
 @media (max-width: 640px) { .de-collab-label { display: none; } }

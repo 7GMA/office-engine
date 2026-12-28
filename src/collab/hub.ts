@@ -10,7 +10,7 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, OPS_REV, PEER_COLORS, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { checkClientMsg, MALFORMED, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -332,7 +332,7 @@ export class CollabHub {
       // a color the client asks for is relayed to every peer, whose views use it as CSS: a color, or one of the palette
       const color = cssColor(msg.user.color) || PEER_COLORS.find((c) => !used.has(c)) || PEER_COLORS[site % PEER_COLORS.length]
       const info: PeerInfo = { ...msg.user, site, color }
-      const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init, ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}) } : {}
+      const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}
       send({
         t: 'welcome', site, key: r.keys.get(site), digest: true, seq: r.published, from, reset,
         log: reset ? [] : r.log.filter((b) => b.seq > from && b.seq <= r.published),
@@ -362,7 +362,7 @@ export class CollabHub {
       if (closed) return
       // (from the network: whatever was sent)
       const msg = checkClientMsg(raw)
-      if (!msg) return send({ t: 'error', message: 'Malformed message' })
+      if (!msg) return send({ t: 'error', message: MALFORMED })
       if (queued) return void queued.push(msg)
       if (msg.t === 'hello') {
         if (room) return
@@ -390,7 +390,7 @@ export class CollabHub {
         if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })
         // too old for the others to merge: only the sender stops (sequenced, it would stop everyone, for good)
         if (msg.base < room.start || msg.base < room.floor || room.seq - msg.base > (this.opts.maxBehind ?? 4000)) {
-          return send({ t: 'error', message: 'Operation is too old to merge; reopen the document' })
+          return send({ t: 'error', message: TOO_OLD })
         }
         const p = room.peers.get(site)
         const b: Batch = {
