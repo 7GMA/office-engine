@@ -53,6 +53,7 @@
  *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
+ * - 16: a row or a column inserted takes the formats and the height or width of the one above it or to its left
  * - 23: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
  *   of the language it was made in)
  */
