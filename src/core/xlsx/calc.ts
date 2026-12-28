@@ -24,6 +24,7 @@ import {
   type TableInfo,
   type Value,
 } from './formula'
+import { Cells, keep, work } from './formula/kept'
 import { isoToSerial } from './formula/dates'
 import { expandShared, formulaAt } from './structure'
 import type { Merge } from './types'
@@ -95,6 +96,24 @@ const MAX_FILL = 250_000
 
 /** blocks wider than this are not kept (each of their columns is checked for what was stored since) */
 const KEPT_COLS = 16
+/** except for what takes them whole (a table looked up in, see `CellProvider.block`), up to this */
+const WIDE_COLS = 256
+/** rows from which a range that shares its start with others of other lengths is read once for all (`running`) */
+const RUN_ROWS = 32
+/**
+ * The lengths asked of the ranges that start alike before they are read as one running range: it reads again what
+ * the first of them did, and holds it, which pays only when many more follow.
+ */
+const RUN_LENGTHS = 8
+/** what a run costs beyond its cells, in cells: what is made to hold them */
+const RUN_COST = 128
+/**
+ * A run shorter than this serves few formulas for what it holds: such runs (one from every row of a column) have a
+ * quarter of `KEPT_CELLS`, so that they do not multiply what a recalculation holds; a long one has all of it.
+ */
+const LONG_RUN = 4096
+/** runs are listed by the blocks of 2^this rows they have taken cells of, to find those a value stored is in */
+const RUN_BLOCK = 7
 /** cells kept in all, at most (8 bytes each and more) */
 const KEPT_CELLS = 4_000_000
 
@@ -103,6 +122,18 @@ class Deep extends EvalSignal {
   constructor(readonly id: Id) {
     super()
   }
+}
+
+/** a running range met an error: it is read as it is, cell by cell, up to where the formula stops */
+class Stop extends Error {}
+
+/** the first rows of the ranges that start alike (`SUM(A$1:A7)` filled down), read once: it grows as longer ones ask */
+interface Run {
+  cells: Cells
+  r0: number
+  rows: number
+  /** a cell already taken was stored in: what was read is not what the cells hold */
+  stale: boolean
 }
 
 export class Calc {
@@ -125,6 +156,17 @@ export class Calc {
   private kept = new Map<string, { rows: Value[][]; at: number }>()
   private asked = new Set<string>()
   private keptCells = 0
+  /** the wide blocks among them (by key), and the cells those and the runs hold, at most `KEPT_CELLS` too */
+  private wide = new Set<string>()
+  private wideCells = 0
+  /** `KEPT_CELLS` (a test sets less) */
+  private limit = KEPT_CELLS
+  /** by sheet, first cell and last column: the last rows of the ranges asked so far, or the run */
+  private runs = new Map<string, number[] | Run>()
+  /** the runs by column (sheet * MAX_COL + column), then by block of rows: one is met only by what is stored near it */
+  private running = new Map<number, Map<number, Run[]>>()
+  /** a recalculation is on: nothing is kept outside one (an edit between two readings would not be noticed) */
+  private passing = false
   /** a clock of the values stored in this pass, and when one was last stored in a column (sheet * MAX_COL + column) */
   private clock = 0
   private stored = new Map<number, number>()
@@ -162,6 +204,7 @@ export class Calc {
     this.blockedAt.clear()
     this.respill = true
     this.idle = 0
+    this.forget()
   }
 
   /** the defined names or the tables changed: what the formulas read through them is looked up again */
@@ -443,6 +486,9 @@ export class Calc {
   cellsOf(sheet: number, text: string, r: number, c: number): { sheet: number; r0: number; c0: number; r1: number; c1: number } | undefined {
     const prev = this.cur
     this.cur = sheet
+    // (a list's source is asked for once a cell of its rule: what it reads is kept until the next recalculation, or
+    // the index is built anew, as every change of cells ends in one of them)
+    this.passing = true
     try {
       const rg = evaluateRange(parseFormula(text), { provider: this.provider(new Set(), new Set()), sheet: this.wb.sheets[sheet]?.name, r, c })
       const s = rg ? this.sheetIndex(rg.sheet, sheet) : -1
@@ -451,6 +497,7 @@ export class Calc {
       return undefined
     } finally {
       this.cur = prev
+      this.passing = false
     }
   }
 
@@ -594,7 +641,7 @@ export class Calc {
           this.filledBy.delete(idOf(sheet, k))
           if (!d.formulas.has(k) && empty(d, k)) {
             d.edited.add(k)
-            this.touched(sheet, c)
+            this.touched(sheet, c, r)
             this.spilt.push({ sheet, key: k })
           }
         }
@@ -602,12 +649,12 @@ export class Calc {
     }
     store(d, key, blocked ? new FormulaError('#SPILL!') : data[0][0])
     this.noted(d, key)
-    this.touched(sheet, c0)
+    this.touched(sheet, c0, r0)
     if (next) {
       // (the sheet reaches as far as the cells filled: a whole column read, the rows shown and saved)
       if (next.r1 > d.maxRow) d.maxRow = next.r1
       if (next.c1 > d.maxCol) d.maxCol = next.c1
-      for (let c = next.c0; c <= next.c1; c++) this.touched(sheet, c)
+      for (let c = next.c0; c <= next.c1; c++) this.touched(sheet, c, next.r0, next.r1)
       for (let r = next.r0; r <= next.r1; r++) {
         for (let c = next.c0; c <= next.c1; c++) {
           const k = r * MAX_COL + c
@@ -697,6 +744,7 @@ export class Calc {
     const d = this.wb.sheetsData.get(s)
     const filled = this.filledBy.size > 0
     let circular = false
+    work.read += (r1 - r0 + 1) * (c1 - c0 + 1)
     for (let r = r0; r <= r1; r++) {
       if (d?.pages && !d.pages.has(r)) throw new Error('Row not in memory')
       let row = d?.rows[r]
@@ -742,8 +790,9 @@ export class Calc {
   }
 
   /** see `CellProvider.block`: kept from the second time a block is asked for, while nothing is stored in its columns */
-  private block(s: number, r0: number, c0: number, r1: number, c1: number, pending: Set<Id>, visiting: Set<Id>): Value[][] | undefined {
-    if (c1 - c0 >= KEPT_COLS) return undefined
+  private block(s: number, r0: number, c0: number, r1: number, c1: number, pending: Set<Id>, visiting: Set<Id>, whole: boolean): Value[][] | undefined {
+    const wide = c1 - c0 >= KEPT_COLS
+    if (!this.passing || (wide && (!whole || c1 - c0 >= WIDE_COLS))) return undefined
     const key = `${s}:${r0}:${c0}:${r1}:${c1}`
     const cells = (r1 - r0 + 1) * (c1 - c0 + 1)
     const hit = this.kept.get(key)
@@ -752,14 +801,16 @@ export class Calc {
       for (let c = c0; c <= c1 && fresh; c++) fresh = (this.stored.get(s * MAX_COL + c) ?? 0) <= hit.at
       if (fresh) return hit.rows
       this.kept.delete(key)
-      this.keptCells -= cells
+      if (wide) this.wideCells -= cells
+      else this.keptCells -= cells
     }
     // (a block asked for once is not kept: a running total has one of its own per row)
     if (!this.asked.has(key)) {
       this.asked.add(key)
       return undefined
     }
-    if (this.keptCells + cells > KEPT_CELLS) return undefined
+    if ((wide ? this.wideCells : this.keptCells) + cells > this.limit) return undefined
+    const at = this.clock
     const rows: Value[][] = []
     const last = c1 - c0
     let row: Value[] = []
@@ -771,16 +822,31 @@ export class Calc {
       }
     })
     // (what a circular reference reads is #REF! while it is computed, not after)
-    if (!circular) {
-      this.kept.set(key, { rows, at: this.clock })
-      this.keptCells += cells
-    }
+    if (circular) return rows
+    if (wide) {
+      // (a wide block is kept only when nothing was stored in it on the way: it is what reading it again gives)
+      for (let c = c0; c <= c1; c++) if ((this.stored.get(s * MAX_COL + c) ?? 0) > at) return rows
+      this.wide.add(key)
+      this.wideCells += cells
+    } else this.keptCells += cells
+    work.charged = Math.max(work.charged, this.wideCells)
+    keep(rows)
+    this.kept.set(key, { rows, at: this.clock })
     return rows
   }
 
-  /** a value was stored in column `c` of `sheet`: the blocks kept over it are stale */
-  private touched(sheet: number, c: number) {
-    this.stored.set(sheet * MAX_COL + c, ++this.clock)
+  /** a value was stored in column `c` of `sheet`, rows `r0` to `r1`: what was kept of those cells is stale */
+  private touched(sheet: number, c: number, r0: number, r1 = r0) {
+    const col = sheet * MAX_COL + c
+    this.stored.set(col, ++this.clock)
+    const blocks = this.running.get(col)
+    if (!blocks) return
+    for (let b = r0 >> RUN_BLOCK; b <= r1 >> RUN_BLOCK; b++) {
+      for (const run of blocks.get(b) ?? []) {
+        work.met++
+        if (r1 >= run.r0 && r0 < run.r0 + run.rows) run.stale = true
+      }
+    }
   }
 
   private forget() {
@@ -788,6 +854,110 @@ export class Calc {
     this.asked.clear()
     this.stored.clear()
     this.keptCells = 0
+    this.forgetRead()
+  }
+
+  /** the runs and wide blocks: what stands for reading the cells again, which cells to be computed anew end */
+  private forgetRead() {
+    for (const key of this.wide) this.kept.delete(key)
+    this.wide.clear()
+    this.runs.clear()
+    this.running.clear()
+    this.wideCells = 0
+  }
+
+  /** `run` has taken cells of a block of rows: a value stored there is to find it (see `touched`) */
+  private list(s: number, c0: number, c1: number, block: number, run: Run) {
+    for (let c = c0; c <= c1; c++) {
+      let blocks = this.running.get(s * MAX_COL + c)
+      if (!blocks) this.running.set(s * MAX_COL + c, (blocks = new Map()))
+      const runs = blocks.get(block)
+      if (runs) runs.push(run)
+      else blocks.set(block, [run])
+    }
+  }
+
+  /** a run that is read anew: the old one is let go */
+  private unlist(s: number, c0: number, c1: number, was: Run) {
+    this.wideCells -= was.rows * (c1 - c0 + 1) + RUN_COST
+    for (let c = c0; c <= c1; c++) {
+      const blocks = this.running.get(s * MAX_COL + c)
+      for (let b = was.r0 >> RUN_BLOCK; b <= (was.r0 + was.rows - 1) >> RUN_BLOCK; b++) {
+        const runs = blocks?.get(b)
+        const at = runs?.indexOf(was) ?? -1
+        if (at >= 0) runs!.splice(at, 1)
+      }
+    }
+  }
+
+  /** the cells that may be held, the wide blocks and the runs together, when a run of `cells` cells takes more */
+  private allowance(cells: number): number {
+    return cells < LONG_RUN ? this.limit / 4 : this.limit
+  }
+
+  /** see `CellProvider.running` */
+  private run(s: number, r0: number, c0: number, r1: number, c1: number, pending: Set<Id>, visiting: Set<Id>): Cells | undefined {
+    const h = r1 - r0 + 1
+    const w = c1 - c0 + 1
+    if (!this.passing || h < RUN_ROWS || w > KEPT_COLS) return undefined
+    // a range asked for before is a block to keep, not a longer or shorter one of a run (see `block`)
+    const range = `${s}:${r0}:${c0}:${r1}:${c1}`
+    if (this.asked.has(range)) return undefined
+    const key = `${s}:${r0}:${c0}:${c1}`
+    let run = this.runs.get(key)
+    // (a few lengths asked so far: ranges of their own, not running ones)
+    if (run === undefined) this.runs.set(key, (run = []))
+    if (Array.isArray(run)) {
+      if (run.includes(r1)) return undefined
+      if (run.length < RUN_LENGTHS - 1) {
+        run.push(r1)
+        return undefined
+      }
+    }
+    if (Array.isArray(run) || run.stale) {
+      const was = Array.isArray(run) ? undefined : run
+      // (no run that could not hold the range: its cells would be read for nothing)
+      if (this.wideCells + RUN_COST + h * w > this.allowance(h * w)) return undefined
+      this.wideCells += RUN_COST
+      work.runs++
+      run = { cells: new Cells([], w, true), r0, rows: 0, stale: false }
+      this.runs.set(key, run)
+      if (was) this.unlist(s, c0, c1, was)
+    }
+    // (asked for from here on, as by the one reading `block` leaves to `read`: one of the cells read may ask for it)
+    this.asked.add(range)
+    while (run.rows < h) {
+      if (this.wideCells + w > this.allowance((run.rows + 1) * w)) return this.unasked(range)
+      const r = r0 + run.rows
+      const row: Value[] = []
+      let circular = false
+      try {
+        circular = this.read(s, r, c0, r, c1, pending, visiting, (v) => {
+          if (v instanceof FormulaError) throw new Stop()
+          row.push(v)
+        })
+      } catch (e) {
+        if (e instanceof Stop) return this.unasked(range)
+        throw e
+      }
+      if (circular || run.stale) return this.unasked(range)
+      // (computing a cell of the row may have taken the run further already)
+      if (run.r0 + run.rows === r) {
+        for (const v of row) run.cells.list.push(v)
+        work.listed += w
+        if (!run.rows || r % (1 << RUN_BLOCK) === 0) this.list(s, c0, c1, r >> RUN_BLOCK, run)
+        run.rows++
+        this.wideCells += w
+        work.charged = Math.max(work.charged, this.wideCells)
+      }
+    }
+    work.served++
+    return run.cells
+  }
+
+  /** a run did not serve a range after all: `block` is asked for it next, as for the first time */
+  private unasked(range: string): undefined {
+    this.asked.delete(range)
   }
 
   private provider(pending: Set<Id>, visiting: Set<Id>): CellProvider {
@@ -809,9 +979,13 @@ export class Calc {
         const err = new FormulaError('#REF!')
         for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cb(err, r - r0, c - c0)
       },
-      block: (sheetName, r0, c0, r1, c1) => {
+      block: (sheetName, r0, c0, r1, c1, whole) => {
         const s = this.sheetIndex(sheetName, this.cur)
-        return s < 0 ? undefined : this.block(s, r0, c0, r1, c1, pending, visiting)
+        return s < 0 ? undefined : this.block(s, r0, c0, r1, c1, pending, visiting, !!whole)
+      },
+      running: (sheetName, r0, c0, r1, c1) => {
+        const s = this.sheetIndex(sheetName, this.cur)
+        return s < 0 ? undefined : this.run(s, r0, c0, r1, c1, pending, visiting)
       },
       bounds: (sheetName) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
@@ -868,6 +1042,8 @@ export class Calc {
     const prev = this.cur
     this.forget()
     this.cur = sheet
+    // (no cell changes while the rules are judged: a range they read is kept from one cell to the next)
+    this.passing = true
     const provider = this.provider(new Set(), new Set())
     try {
       work((a, r, c) => {
@@ -880,6 +1056,7 @@ export class Calc {
       })
     } finally {
       this.cur = prev
+      this.passing = false
       this.forget()
     }
   }
@@ -936,10 +1113,10 @@ export class Calc {
     if (dynamic) return this.spill(sheet, d, key, filled ?? [[v]])
     store(d, key, v)
     this.noted(d, key)
-    this.touched(sheet, key % MAX_COL)
+    this.touched(sheet, key % MAX_COL, Math.floor(key / MAX_COL))
     // an array formula gives each cell it fills its value
     if (rg && filled) {
-      for (let c = rg.c0; c <= rg.c1; c++) this.touched(sheet, c)
+      for (let c = rg.c0; c <= rg.c1; c++) this.touched(sheet, c, rg.r0, rg.r1)
       for (let r = rg.r0; r <= rg.r1; r++) {
         for (let c = rg.c0; c <= rg.c1; c++) {
           const k = r * MAX_COL + c
@@ -1101,6 +1278,7 @@ export class Calc {
     if (emptied.length || gone.length) again.push(...this.unblocked([...emptied, ...gone]))
     const queue = this.affected(emptied.length || gone.length ? [...changed, ...emptied, ...gone] : changed, again.length ? [...formulas, ...again] : formulas, volatile)
     const pending = new Set<Id>(queue)
+    this.passing = true
     const sheets = new Set<number>()
     const visiting = new Set<Id>()
     this.track = track
@@ -1119,6 +1297,8 @@ export class Calc {
         // (and the formulas that could not fill one of those cells)
         const more = this.affected(cells, this.unblocked(cells), false, false)
         for (const id of more) pending.add(id)
+        // (those are to be computed again: what stands for reading them is let go, and reading computes them first)
+        this.forgetRead()
         for (const id of more) {
           if (!pending.has(id)) continue
           this.settle(id, pending, visiting)
@@ -1128,6 +1308,7 @@ export class Calc {
     } finally {
       this.track = true
       this.spilt = []
+      this.passing = false
       this.forget()
     }
     for (const id of queue) sheets.add(Number(id.slice(0, id.indexOf(':'))))

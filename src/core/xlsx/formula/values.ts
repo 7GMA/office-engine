@@ -184,7 +184,7 @@ export function numEq(a: number, b: number): boolean {
  */
 const collator = new Intl.Collator('vi', { sensitivity: 'accent' })
 
-const plain = (s: string) => {
+export const plain = (s: string) => {
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i)
     if (!(c >= 97 && c <= 122) && !(c >= 65 && c <= 90) && !(c >= 48 && c <= 57) && c !== 32) return false
@@ -240,7 +240,7 @@ function foldUnit(ch: string): string {
 
 const ASCII = /^[\x00-\x7f]*$/
 
-function fold(s: string): string {
+export function fold(s: string): string {
   if (ASCII.test(s)) return s.toUpperCase()
   let out = ''
   for (let i = 0; i < s.length; i++) out += foldUnit(s[i])
@@ -332,7 +332,18 @@ export function wildcard(pat: string): Wildcard {
   }
 }
 
-export type Matcher = (v: Value) => boolean
+/** a condition that holds of the cells equal to one value: they can be found by it, without trying each */
+export type Equality =
+  | { type: 'number'; n: number; read: (text: string) => number | null }
+  | { type: 'text'; text: string }
+  | { type: 'boolean'; value: boolean }
+  | { type: 'error'; code: ErrorCode }
+  /** an empty cell; `text`: or an empty text */
+  | { type: 'blank'; text: boolean }
+
+export type Matcher = ((v: Value) => boolean) & { equals?: Equality }
+
+const equal = (equals: Equality, test: (v: Value) => boolean): Matcher => Object.assign(test, { equals })
 
 function cmpOp(op: string, c: number): boolean {
   switch (op) {
@@ -360,31 +371,27 @@ const errCode = (s: string): ErrorCode | undefined => {
 export function criteria(crit: Value): Matcher {
   if (crit instanceof FormulaError) {
     const code = crit.code
-    return (v) => v instanceof FormulaError && v.code === code
+    return equal({ type: 'error', code }, (v) => v instanceof FormulaError && v.code === code)
   }
   if (crit === null) crit = 0
-  if (typeof crit === 'number') {
-    const n = crit
-    return (v) => (typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n)
-  }
-  if (typeof crit === 'boolean') {
-    const b = crit
-    return (v) => v === b
-  }
+  const isNumber = (n: number) => equal({ type: 'number', n, read: parseNumberText }, (v) => (typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n))
+  const isBoolean = (b: boolean) => equal({ type: 'boolean', value: b }, (v) => v === b)
+  if (typeof crit === 'number') return isNumber(crit)
+  if (typeof crit === 'boolean') return isBoolean(crit)
   const m = /^(<=|>=|<>|<|>|=)?([\s\S]*)$/.exec(crit)!
   const op = m[1] ?? ''
   const rest = m[2]
   const eq = op === '' || op === '='
   if (rest === '') {
-    if (op === '') return (v) => v === null || v === ''
-    if (op === '=') return (v) => v === null
+    if (op === '') return equal({ type: 'blank', text: true }, (v) => v === null || v === '')
+    if (op === '=') return equal({ type: 'blank', text: false }, (v) => v === null)
     // every cell that is not truly empty, also one whose formula gives ""
     if (op === '<>') return (v) => v !== null
     return () => false
   }
   const n = parseNumberText(rest)
   if (n !== null) {
-    if (eq) return (v) => (typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n)
+    if (eq) return isNumber(n)
     // a number kept as text is equal to it (as for =), so it is not <> it
     if (op === '<>') return (v) => !((typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n))
     return (v) => typeof v === 'number' && cmpOp(op, compare(v, n))
@@ -392,19 +399,20 @@ export function criteria(crit: Value): Matcher {
   const up = rest.toUpperCase()
   if (up === 'TRUE' || up === 'FALSE') {
     const b = up === 'TRUE'
-    if (eq) return (v) => v === b
+    if (eq) return isBoolean(b)
     if (op === '<>') return (v) => v !== b
     return (v) => typeof v === 'boolean' && cmpOp(op, compare(v, b))
   }
   const ec = errCode(rest)
   if (ec) {
     const hit = (v: Value) => v instanceof FormulaError && v.code === ec
-    return op === '<>' ? (v) => !hit(v) : (v) => hit(v)
+    return op === '<>' ? (v) => !hit(v) : equal({ type: 'error', code: ec }, hit)
   }
   if (eq || op === '<>') {
     const re = wildcard(rest)
     const hit = (v: Value) => typeof v === 'string' && re.test(v)
-    return op === '<>' ? (v) => !hit(v) : hit
+    if (op === '<>') return (v) => !hit(v)
+    return hasWildcard(rest) ? hit : equal({ type: 'text', text: fold(rest) }, hit)
   }
   return (v) => typeof v === 'string' && cmpOp(op, compare(v, rest))
 }

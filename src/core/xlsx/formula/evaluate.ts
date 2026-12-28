@@ -2,6 +2,7 @@
 import { getDate1904, setDate1904 } from './dates'
 import { guard, pick, type Ev } from './fn'
 import { FUNCTIONS } from './functions'
+import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, stripFnPrefix } from './lexer'
 import { binop } from './ops'
 import { parseFormula, type Ast } from './parser'
@@ -402,12 +403,40 @@ export class Evaluator implements Ev {
     for (let r = rg.r0; r <= r1; r++) for (let c = rg.c0; c <= c1; c++) cb(this.cell(rg.sheet, r, c), r - rg.r0, c - rg.c0)
   }
 
+  tally(rg: RangeV, each: (v: Value) => void): Tally | undefined {
+    const run = this.running(rg)
+    if (run) return run.cells.tally(run.h)
+    return this.shared(rg, each)?.tally(this.clip(rg).r1 - rg.r0 + 1)
+  }
+
+  shared(rg: RangeV, each: (v: Value) => void): Cells | undefined {
+    const { r1, c1 } = this.clip(rg)
+    const p = this.provider
+    const kept = p.block?.(rg.sheet, rg.r0, rg.c0, r1, c1)
+    if (kept) {
+      const cells = cellsOf(kept)
+      if (cells) return cells
+      // (read, but not to be kept: something was stored in it on the way)
+      for (const row of kept) row.forEach(each)
+    } else if (p.read) p.read(rg.sheet, rg.r0, rg.c0, r1, c1, each)
+    else for (let r = rg.r0; r <= r1; r++) for (let c = rg.c0; c <= c1; c++) each(this.cell(rg.sheet, r, c))
+    return undefined
+  }
+
+  running(rg: RangeV): { cells: Cells; n: number; h: number } | undefined {
+    const { r1, c1 } = this.clip(rg)
+    const cells = this.provider.running?.(rg.sheet, rg.r0, rg.c0, r1, c1)
+    const h = r1 - rg.r0 + 1
+    return cells && { cells, h, n: h * (c1 - rg.c0 + 1) }
+  }
+
   /** The values of a range / array / scalar as rows. Those of a range may be shared (see `CellProvider.block`): read, never changed. */
   toArray(v: Val): Value[][] {
     if (v instanceof RangeV) {
       const { r1, c1 } = this.clip(v)
       const p = this.provider
-      const kept = p.block?.(v.sheet, v.r0, v.c0, r1, c1)
+      // (a table is taken whole however wide it is; the cells visited one by one are kept only of a few columns)
+      const kept = p.block?.(v.sheet, v.r0, v.c0, r1, c1, true)
       if (kept) return kept
       const out: Value[][] = []
       if (p.read) {
