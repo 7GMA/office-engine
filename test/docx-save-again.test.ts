@@ -320,6 +320,69 @@ describe('DOCX text typed at the edge of a link (#220)', () => {
     expect(link.replace(/<w:del .*?<\/w:del>/g, '').replace(/<[^>]+>/g, '')).toBe('hello')
     expect(xml.slice(xml.indexOf('</w:hyperlink>')).split('</w:p>')[0]).toBe('</w:hyperlink>')
   })
+  test('a link that goes on past a page break: typed beside the break, in the link', async () => {
+    const r = (text: string, link = true) => `<w:r>${link ? '<w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr>' : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`
+    const br = '<w:r><w:br w:type="page"/></w:r>'
+    const linked = async (body: string, ...steps: Step[]) => {
+      const xml = await docOf(body, ...steps)
+      return [...xml.matchAll(/<w:hyperlink [^>]*>(.*?)<\/w:hyperlink>/g)].map((m) => m[1].replace(/<w:br [^>]*>/g, '|').replace(/<[^>]+>/g, ''))
+    }
+    const cut = `<w:p>${r('see ', false)}<w:hyperlink r:id="rId50">${r('one')}${br}${r('two')}</w:hyperlink></w:p>`
+    expect(await linked(cut, put(0, 7, 7, 'X'))).toEqual(['oneX|two'])
+    expect(await linked(cut, put(1, 0, 0, 'X'), put(1, 1, 1, ' Y'))).toEqual(['one|X Ytwo'])
+    // (its real ends, and a break that is after it)
+    expect(await linked(cut, put(1, 3, 3, 'X'), put(0, 4, 4, 'X'))).toEqual(['one|two'])
+    expect(await linked(`<w:p><w:hyperlink r:id="rId50">${r('one')}</w:hyperlink>${br}${r('two', false)}</w:p>`, put(0, 3, 3, 'X'), put(1, 0, 0, 'X'))).toEqual(['one'])
+  })
+  test('a word at its end put right: with a space the text goes on beside it', async () => {
+    const back: Step = (x) => opBackspace(x.ed, x.select(0, 8, 8))
+    expect(await docOf(see, back, put(0, 7, 7, 'e'), put(0, 8, 8, ' '), put(0, 9, 9, 'now'))).toMatch(/>here<\/w:t><\/w:r><\/w:hyperlink><w:r><w:t[^>]*> now<\/w:t><\/w:r><\/w:p>/)
+  })
+  test('the toolbar shows the look of what is typed after it, and Underline underlines that', async () => {
+    const x = await open(await src(see))
+    x.select(0, 6, 6)
+    expect(x.ed.state()).toMatchObject({ u: true, link: 'https://example.com/' })
+    x.select(0, 8, 8)
+    // (the link is still the one the dialog changes)
+    expect(x.ed.state()).toMatchObject({ u: false, link: 'https://example.com/' })
+    x.ed.toggle('u')
+    expect(x.ed.state()!.u).toBe(true)
+    x.ed.insertText('!')
+    await x.settle()
+    expect((await partsOf(await x.save()))['word/document.xml']).toMatch(/<\/w:hyperlink><w:r><w:rPr><w:u w:val="single"\/><\/w:rPr><w:t[^>]*>!<\/w:t>/)
+    // its end being put right: the look of the link again
+    opBackspace(x.ed, x.select(0, 8, 8))
+    x.select(0, 7, 7)
+    expect(x.ed.state()!.u).toBe(true)
+  })
+  test('its end corrected while someone else puts a paragraph in above: in the link', async () => {
+    const hub = new CollabHub()
+    const file = await src(para('top') + see)
+    const join = async (name: string) => {
+      const x = await open(file)
+      registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+      return { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 1), room: 'd', user: { name } }) }
+    }
+    const [a, b] = [await join('Ann'), await join('Bob')]
+    const shared = async () => {
+      for (let i = 0; i < 300; i++) {
+        await Bun.sleep(5)
+        await Promise.all([a, b].map((x) => x.collab.session.idle()))
+        if ([a, b].every((x) => x.collab.pending === 0 && x.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) return
+      }
+      throw new Error('did not settle')
+    }
+    await shared()
+    opBackspace(a.ed, a.select(1, 8, 8))
+    opEnter(b.ed, b.select(0, 3, 3))
+    await shared()
+    expect(a.texts()).toEqual(['top', '', 'see her'])
+    opInsert(a.ed, a.select(2, 7, 7), 'e')
+    await shared()
+    await b.settle()
+    expect((await partsOf(await b.save()))['word/document.xml']).toMatch(/>here<\/w:t><\/w:r><\/w:hyperlink><\/w:p>/)
+    for (const x of [a, b]) x.collab.close()
+  })
   test('in the paragraph made by Enter after it, and lines pasted there: no link', async () => {
     const enter: Step = (x) => opEnter(x.ed, x.select(0, 8, 8))
     expect(await docOf(see, enter, put(1, 0, 0, 'next'))).toMatch(/<\/w:hyperlink><\/w:p><w:p[^>]*><w:r><w:t[^>]*>next<\/w:t><\/w:r><\/w:p>/)

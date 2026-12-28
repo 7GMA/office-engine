@@ -11,7 +11,7 @@ import type {
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import type { DocumentClient } from '../../core/worker/client'
-import { opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
@@ -19,7 +19,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from '
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, linkOf, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -497,6 +497,16 @@ export class DocxEditor implements RichHost<Paragraph> {
     const last = [...p.runs].reverse().find((r) => r.t === 'text') as RRun | undefined
     if (last) return { ...last, text: '' }
     return { t: 'text', s: { sz: p.markSz, font: p.markFont } } as Partial<RRun>
+  }
+
+  linkPast(pa: string, dir: 1 | -1): string | undefined {
+    const pid = this.para(pa)?.pid
+    // (through parts with nothing in them)
+    for (let at = shiftPa(pa, dir), p = this.para(at); p && p.pid === pid; at = shiftPa(at, dir), p = this.para(at)) {
+      const runs = (p.runs as RRun[]).filter((x) => rlen(x))
+      if (runs.length) return linkOf(runs.at(dir < 0 ? -1 : 0))
+    }
+    return undefined
   }
 
   split(p: Paragraph, left: RRun[], right: RRun[], atEnd: boolean): [Paragraph, Paragraph] {
@@ -3100,7 +3110,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const p = this.para(s.pa)
     if (!p) return null
     const run = runAt(p.runs as RRun[], collapsed(sel) ? s.o : s.o + (plen(p.runs as RRun[]) > s.o ? 1 : 0)) as (Inline & { t: 'text' }) | undefined
-    const rs: RunStyle = { ...(run?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
+    // (beside a link: the look of what is typed there, while the link next to the caret is the one the link dialog changes)
+    const look = collapsed(sel) ? (lookTyped(this, s) as typeof run) : run
+    const rs: RunStyle = { ...(look?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
     const [, e] = ordered(this, sel)
     let img: FormatState['img']
     if (s.pa === e.pa && e.o === s.o + 1) {

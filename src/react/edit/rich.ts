@@ -244,11 +244,17 @@ export function outOfLink<R extends RRun>(run: R, beside?: RRun): R {
 export function lookAt<R extends RRun>(runs: R[], o: number, within?: string): R | undefined {
   const [l, r] = splitRuns(runs, o)
   const sides = [l[l.length - 1], r[0]]
-  const inner = within === undefined ? undefined : sides.find((x) => x?.t === 'text' && linkOf(x) === within)
-  if (inner) return inner
+  // (its words rather than a line break in it: on a slide the break itself has no link in the file)
+  const inLink = (link: string) => {
+    const of = (x: R | undefined) => x?.t === 'text' && linkOf(x) === link
+    const words = (x: R | undefined) => of(x) && /[^\n]/.test(x!.text!)
+    return sides.find(words) ?? [...l].reverse().find(words) ?? r.find(words) ?? sides.find(of)
+  }
+  if (within !== undefined && sides.some((x) => x?.t === 'text' && linkOf(x) === within)) return inLink(within)
   const near = runAt(runs, o)
   const link = linkOf(near)
-  if (!near || link === undefined || sides.every((x) => linkOf(x) === link)) return near
+  if (!near || link === undefined) return near
+  if (sides.every((x) => linkOf(x) === link)) return near.text === '\n' ? inLink(link) : near
   return outOfLink(near, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
 }
 
