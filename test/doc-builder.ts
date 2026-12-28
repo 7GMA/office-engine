@@ -272,6 +272,8 @@ export class DocBuilder {
   splitPieces = false
   /** set fEncrypted */
   encrypted = false
+  /** bytes at the start of the table stream (the description of the encryption) */
+  tableHead: Uint8Array = new Uint8Array(0)
   /** DOP fFacingPages: different even and odd pages */
   facingPages = false
   /** DOP: mirrored margins; changes are being tracked */
@@ -548,6 +550,7 @@ export class DocBuilder {
 
     // ---- 1Table
     const tb = new Buf()
+    tb.bytes(this.tableHead)
     const fc: Record<number, [number, number]> = {}
     const put = (i: number, bytes: number[] | Uint8Array) => {
       tb.pad(2)

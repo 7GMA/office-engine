@@ -16,7 +16,7 @@ const PASSWORD_ERRORS = dict({
 export type PasswordErrorCode = keyof typeof PASSWORD_ERRORS
 
 /**
- * A file that a password opens, but not the one given (or none was). Protection no password opens here (an old .doc,
+ * A file that a password opens, but not the one given (or none was). Protection no password opens here (an older .doc,
  * rights management, another vendor's encryption) is an ordinary error saying PASSWORD_MESSAGE: asked for a password,
  * the user could type any for ever. The message never has the password in it.
  */

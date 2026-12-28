@@ -114,7 +114,7 @@ export function encryptStandard(pkg: Bytes, password: string, opts: StandardOpti
 /** the compound file of the two streams (Office's also has a storage saying which transform they went through) */
 export const encryptedFile = (info: Bytes, stream: Bytes) => writeCfb({ EncryptionInfo: info, EncryptedPackage: stream })
 
-// ---------------------------------------------------------------- Excel 97-2003 ([MS-OFFCRYPTO] 2.3.5, [MS-XLS] 2.2.10)
+// ---------------------------------------------------------------- Office 97-2003 ([MS-OFFCRYPTO] 2.3.5)
 
 const u16 = (...n: number[]) => new Uint8Array(Uint16Array.from(n).buffer)
 const sha1 = (...parts: Bytes[]) => new Uint8Array(createHash('sha1').update(cat(...parts)).digest())
@@ -140,11 +140,8 @@ export interface CryptoApiOptions {
   algId?: number
 }
 
-/**
- * RC4 CryptoAPI as a FILEPASS record has it (`filePass`: the record's data), and the workbook stream encrypted for
- * it (`encrypt`: a stream that has this record right after BOF).
- */
-export function cryptoApiXls(password: string, opts: CryptoApiOptions = {}) {
+/** RC4 CryptoAPI: the description a file has of it, and the cipher of each block */
+function cryptoApi(password: string, opts: CryptoApiOptions) {
   const { keyBits = 128, version = [4, 2], algId = 0x6801 } = opts
   const salt = new Uint8Array(randomBytes(16))
   const h0 = sha1(salt, utf16(password))
@@ -156,7 +153,27 @@ export function cryptoApiXls(password: string, opts: CryptoApiOptions = {}) {
   const first = cipher(0)
   const name = utf16('Microsoft Enhanced Cryptographic Provider v1.0\0')
   const header = cat(u32(4, 0, algId, 0x8004, keyBits, 1, 0, 0), name)
-  const filePass = cat(u16(1, ...version), u32(4, header.length), header, u32(16), salt, first(verifier), u32(20), first(sha1(verifier)))
+  const info = cat(u16(...version), u32(4, header.length), header, u32(16), salt, first(verifier), u32(20), first(sha1(verifier)))
+  return { info, cipher }
+}
+
+/** The streams of a .doc ([MS-DOC] 2.2.6): `info` goes first in the table stream, which `plain` bytes are then of */
+export function cryptoApiDoc(password: string, opts: CryptoApiOptions = {}) {
+  const { info, cipher } = cryptoApi(password, opts)
+  const encrypt = (data: Bytes, plain = 0) => {
+    const blocks = Array.from({ length: Math.ceil(data.length / 512) }, (_, n) => cipher(n)(data.slice(n * 512, (n + 1) * 512)))
+    return cat(data.subarray(0, plain), cat(...blocks).subarray(plain))
+  }
+  return { info, encrypt }
+}
+
+/**
+ * The data of a FILEPASS record (`filePass`), and the workbook stream encrypted for it (`encrypt`: a stream that has
+ * this record right after BOF; [MS-XLS] 2.2.10).
+ */
+export function cryptoApiXls(password: string, opts: CryptoApiOptions = {}) {
+  const { info, cipher } = cryptoApi(password, opts)
+  const filePass = cat(u16(1), info)
 
   const encrypt = (stream: Bytes) => {
     const out = stream.slice()
