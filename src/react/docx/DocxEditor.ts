@@ -4,6 +4,7 @@
  */
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { columnWidths } from '../../core/docx/table-fit'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableOp,
@@ -2084,13 +2085,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replaceBlocks(bi, 1, after, { a: { pa: `${bi + 1}.0.0.0`, o: 0 }, f: { pa: `${bi + 1}.0.0.0`, o: 0 } })
   }
 
+  /** the table at `bi` as a change of it starts from: with a grid, where the file's holds only placeholders */
+  private tableAt(bi: number): Table | undefined {
+    const t = this.st.blocks[bi]
+    if (t?.t !== 'tbl') return undefined
+    return t.fit ? { ...t, cols: columnWidths(t, this.widthAt(bi)), fit: undefined } : t
+  }
+
   /** Structural table edit at the caret's cell. */
   tableOp(kind: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'delTable') {
     const sel = this.input.sel()
     if (!sel || !sel.f.pa.includes('.')) return
     const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
-    const t = this.st.blocks[bi] as Table
-    if (t?.t !== 'tbl') return
+    const t = this.tableAt(bi)
+    if (!t) return
     const g = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
     const mk = (tpl: { blocks: Block[] }) => {
       const p = tpl.blocks.find((b): b is Paragraph => b.t === 'p') ?? (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined) as Paragraph)
@@ -2160,8 +2168,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const a = path(sel.a.pa)
     const f = path(sel.f.pa)
     if (a.length < 4 || f.length < 4 || a[0] !== f[0]) return null
-    const t = this.st.blocks[a[0]]
-    if (t?.t !== 'tbl') return null
+    const t = this.tableAt(a[0])
+    if (!t) return null
     const rect = rectOf(t, [a[1], a[2]], [f[1], f[2]])
     return rect ? { bi: a[0], t, rect, cells: cellsIn(t, rect).length } : null
   }
@@ -2187,8 +2195,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     if (!sel || !sel.f.pa.includes('.')) return false
     const [bi, ri, ci] = path(sel.f.pa)
-    const t = this.st.blocks[bi]
-    if (t?.t !== 'tbl') return false
+    const t = this.tableAt(bi)
+    if (!t) return false
     const g = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
     const next = unmergeCell(t, ri, ci, (tpl) => {
       const p = tpl.blocks.find((b): b is Paragraph => b.t === 'p') ?? (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined) as Paragraph)
@@ -2224,8 +2232,8 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** Column widths of a table (pt), e.g. after dragging a column edge. */
   setColumnWidths(bi: number, cols: number[]) {
-    const t = this.st.blocks[bi]
-    if (t?.t !== 'tbl' || cols.length !== t.cols.length || cols.some((w) => !(w > 0))) return
+    const t = this.tableAt(bi)
+    if (!t || cols.length !== t.cols.length || cols.some((w) => !(w > 0))) return
     this.replaceBlocks(bi, 1, [{ ...t, cols: cols.map((w) => +w.toFixed(2)), tid: t.tid ?? this.nextPid++ }], this.input.lastSel)
   }
 

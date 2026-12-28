@@ -743,6 +743,17 @@ describe('tables', () => {
     expect(strokes.length).toBeGreaterThanOrEqual(8)
   })
 
+  test('a table whose grid holds placeholders is as wide as it says, in the text or in a cell (#317)', async () => {
+    const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="pct"/></w:tcPr>${text}</w:tc>`
+    const t = (a: string, b: string) => `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell(a, 3750)}${cell(b, 1250)}</w:tr></w:tbl>`
+    const page = (await layout(t(t(para('in'), para('out')) + para(''), para('last'))))[0]
+    // the text is 624 px wide, a cell's margin 7.2 px: the table inside is as wide as the first cell less its margins
+    const x = (s: string) => texts(page.items).find((c) => c.text === s)!.x
+    expect(x('in')).toBeCloseTo(96 + 14.4, 1)
+    expect(x('out')).toBeCloseTo(96 + 7.2 + (468 - 14.4) * 0.75 + 7.2, 1)
+    expect(x('last')).toBeCloseTo(96 + 468 + 7.2, 1)
+  })
+
   test('a table is split between rows, its header rows repeated on the next page', async () => {
     const rows = [['Head', 'H2'], ...Array.from({ length: 70 }, (_, i) => [`r${i + 1}`, 'x'])]
     const pages = await layout(table(rows, { header: 1 }))
