@@ -673,8 +673,17 @@ export class RichInput {
   private override: { model: Sel; dom: Sel; acts: number } | null = null
   /** presses in the text and keys that move the caret, so far: what the reader does to the selection comes with one */
   private acts = 0
-  /** a select-all of a host without `all`, which draws all of its text: the DOM selection is it (`acts`: when it was made) */
-  private whole: { sel: Sel | null; acts: number } | null = null
+  /**
+   * A select-all of a host without `all`, which draws all of its text: the DOM selection it made. It is held while that
+   * is the selection, whatever keys are pressed (copy, a function key); a press in the text ends it, as a triple click
+   * before an empty last paragraph has the same two ends.
+   */
+  private whole: Sel | null = null
+  /** the selection a select-all had, to be one again when it is next put back (Undo) */
+  private back: Sel | null = null
+  holdNext(sel: Sel) {
+    this.back = sel
+  }
   /** the pointer is down in the text */
   private held = false
   private onAct = () => {
@@ -759,6 +768,7 @@ export class RichInput {
   clearSelection() {
     this.override = null
     this.whole = null
+    this.back = null
     this.formatTarget = null
     this.lastSel = null
     this.expected = null
@@ -879,7 +889,7 @@ export class RichInput {
     const root = this.root
     if (root && !this.host.all) {
       getSel(root)?.selectAllChildren(root)
-      this.whole = { sel: this.readSel(), acts: this.acts }
+      this.whole = this.readSel()
       return true
     }
     const all = this.host.all?.()
@@ -902,8 +912,8 @@ export class RichInput {
   /** a select-all is held: the selection is the whole document, though the DOM holds only the pages shown */
   get selectingAll(): boolean {
     if (this.override) return true
-    const now = this.whole?.sel && this.whole.acts === this.acts ? this.sel() : null
-    return !!now && sameSel(now, this.whole!.sel!)
+    const now = this.whole && this.sel()
+    return !!now && sameSel(now, this.whole!)
   }
 
   /** after the document changed under a held select-all (a collaborator's edit): it is the whole document as it is now */
@@ -964,6 +974,8 @@ export class RichInput {
     } catch {
       /* node vanished */
     }
+    if (this.back && sameSel(sel, this.back)) this.whole = this.readSel()
+    this.back = null
     this.lastSel = sel
     this.expected = null
     this.formatTarget = held ? held.model : sel
@@ -1266,7 +1278,9 @@ export class RichInput {
   /** when the mouse was last pressed in the text (ms) */
   private pressed = -1e9
 
-  private onMouseDown = () => {
+  private onMouseDown = (e?: MouseEvent) => {
+    // (not the press that opens a menu over the selection)
+    if (!e?.button) this.whole = null
     this.acts++
     this.expected = null
     this.pressed = performance.now()
@@ -1305,6 +1319,9 @@ export class RichInput {
   }
 
   private onSelChange = () => {
+    // (at once, not in the frame: moved away and back to the same ends, a select-all is not one again)
+    const at = this.whole && this.readSel()
+    if (at && !sameSel(at, this.whole!)) this.whole = null
     if (this.raf) return
     this.raf = requestAnimationFrame(() => {
       this.raf = 0
