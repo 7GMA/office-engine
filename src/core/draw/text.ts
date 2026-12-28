@@ -272,7 +272,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const firstX = p.marL + p.indent + bulletW
     const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
     const lines = breakLines(runs, avail, opts.wrap !== false, p)
-    const empty = !lines.length || runs.every((r) => !r.text.length)
+    const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
@@ -455,6 +455,8 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
       }
     }
   }
+  // (a break that ends the paragraph leaves an empty line, as high as an empty paragraph)
+  if (runs[runs.length - 1]?.br) return push({ run: runs.length, at: 0 }, 0, true), lines
   const end = { run: runs.length - 1, at: runs[runs.length - 1]?.text.length ?? 0 }
   if (runs.length && (start.run < end.run || (start.run === end.run && start.at < end.at) || !lines.length)) push(end, inked, true)
   return lines
