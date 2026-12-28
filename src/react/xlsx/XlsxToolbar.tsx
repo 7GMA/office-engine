@@ -77,9 +77,15 @@ export type MergeMode = 'all' | 'across' | 'down' | 'unmerge'
  * Number format with one decimal place more / less (Google Sheets .0 / .00 buttons), in each of its sections. A date
  * or a time is left as it is (it became `0.0`, the date shown as its serial number).
  */
-export function decimals(fmt: string, d: number): string {
+export function decimals(fmt: string, d: number, shown = ''): string {
   if (isDateFormat(fmt)) return fmt
-  const base = fmt === 'General' || fmt === '@' ? '0' : fmt
+  // General has no format digits of its own. Start at the places the active cell shows.
+  if (/^\s*general\s*$/i.test(fmt)) {
+    const places = /^-?\d+\.(\d+)$/.exec(shown)?.[1].length ?? 0
+    const n = Math.max(0, places + d)
+    return n ? '0.' + '0'.repeat(n) : '0'
+  }
+  const base = fmt === '@' ? '0' : fmt
   const one = (sec: string) => {
     const m = /0(\.0*)?/.exec(sec)
     if (!m) return null
@@ -134,6 +140,7 @@ export function XlsxToolbar(props: {
   /** workbook default font (cells without an explicit font) */
   base: { fontFamily?: string; fontSize?: string | number }
   format: string
+  shownNumber: () => string
   merged: boolean
   frozen: boolean
   gridlines: boolean
@@ -180,8 +187,8 @@ export function XlsxToolbar(props: {
       <Sep />
       <Btn icon="currency" title={t.xlsx.currency} onClick={() => f({ numFmt: '"$"#,##0.00' })} />
       <Btn icon="percent" title={t.xlsx.percent} onClick={() => f({ numFmt: '0%' })} />
-      <Btn icon="decLess" title={t.xlsx.decLess} onClick={() => f({ numFmt: decimals(props.format, -1) })} />
-      <Btn icon="decMore" title={t.xlsx.decMore} onClick={() => f({ numFmt: decimals(props.format, 1) })} />
+      <Btn icon="decLess" title={t.xlsx.decLess} onClick={() => f({ numFmt: decimals(props.format, -1, props.shownNumber()) })} />
+      <Btn icon="decMore" title={t.xlsx.decMore} onClick={() => f({ numFmt: decimals(props.format, 1, props.shownNumber()) })} />
       <NumberFormat format={props.format} onPick={(v) => f({ numFmt: v })} />
       <Sep />
       <Select title={t.edit.font} width={112} menuWidth={200} value={font} placeholder={t.edit.font} options={fontOptions(font)} onChange={(v) => f({ font: v })} />

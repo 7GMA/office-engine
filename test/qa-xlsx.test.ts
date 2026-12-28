@@ -628,6 +628,24 @@ describe('xlsx: arrays where a function takes one value (P1-006)', () => {
 })
 
 describe('xlsx: one decimal more or less', () => {
+  test('General starts at the displayed precision of the active cell', async () => {
+    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    const { formatValue } = await import('../src/core/xlsx/numfmt')
+    const { fitNumber } = await import('../src/react/xlsx/fit')
+    const value = 1234.5678
+    const shown = formatValue(value, 'General').text
+    const more = decimals('General', 1, shown)
+    expect(formatValue(value, more).text).toBe('1234.56780')
+    expect(formatValue(value, decimals(more, 1, shown)).text).toBe('1234.567800')
+    expect(formatValue(value, decimals('General', -1, shown)).text).toBe('1234.568')
+    const narrow = fitNumber(shown, 35, 10)
+    expect(narrow).toBe('1234.57')
+    expect(decimals('General', -1, narrow)).toBe('0.0')
+    expect(decimals('General', 1, '-0.12')).toBe('0.000')
+    expect(decimals('General', -1, '12')).toBe('0')
+    expect(decimals('0.00', 1, shown)).toBe('0.000')
+  })
+
   test('in every section of a format; a date or a time is left as it is', async () => {
     const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
     expect(decimals('#,##0.00;[Red](#,##0.00)', 1)).toBe('#,##0.000;[Red](#,##0.000)')
