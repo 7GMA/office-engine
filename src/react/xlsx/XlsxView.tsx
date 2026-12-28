@@ -4347,6 +4347,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             void run(client.call('xlsx.replace', place(), find.q, text, findOpts, all ? undefined : { r: m.r, c: m.c })).then((done) => {
               // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
               if (done && !all && !lastEdit.current) gotoMatch((matches.indexOf(m) + 1) % matches.length)
+              if (done && all) {
+                const { cells, left } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : matches.length }
+                setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left)].filter(Boolean).join(' '))
+              }
             })
           }}
           options={

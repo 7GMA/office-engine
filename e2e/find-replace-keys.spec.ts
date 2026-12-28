@@ -22,6 +22,19 @@ async function sheet() {
 }
 
 describe('Find and Replace in a sheet', () => {
+  test('All says how many cells it changed, also that it changed none (#851)', async () => {
+    const v = await sheet()
+    const toast = v.page.locator('.de-toast')
+    await bar(v).getByText('All', { exact: true }).click()
+    await toast.getByText('2 cells changed.', { exact: true }).waitFor()
+    expect(await toast.getAttribute('role')).toBe('status')
+    await bar(v).getByLabel('Find', { exact: true }).fill('dog')
+    await count(v, '1 / 1')
+    await v.page.getByLabel('Replace with').fill('dog')
+    await bar(v).getByText('All', { exact: true }).click()
+    await toast.getByText('No cell was changed.', { exact: true }).waitFor()
+    expect(v.errors).toEqual([])
+  })
   test('after All: Ctrl+Z takes the replacements back, with Shift it makes them again, Escape closes the bar', async () => {
     const v = await sheet()
     await bar(v).getByText('All', { exact: true }).click()

@@ -366,6 +366,8 @@ export type Relocation =
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
 export interface XlsxEditResult {
+  /** *Replace all*: how many cells were changed, and how many hold the text and were left as they are (results of formulas, dates, rows the filter hides) */
+  replaced?: { cells: number; left: number }
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */

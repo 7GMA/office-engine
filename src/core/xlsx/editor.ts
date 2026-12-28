@@ -3105,6 +3105,7 @@ export class XlsxEditor {
     const q = comparable(query, opts.matchCase)
     const inputs: CellInput[] = []
     const asText = new Set<number>()
+    let same = 0
     const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
     for (const { r, c } of cells) {
       if (inRuns(skip, r)) continue
@@ -3113,13 +3114,18 @@ export class XlsxEditor {
       const raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : held?.value
       if (raw === undefined || (f && !opts.formulas)) continue
       let next = raw
+      let met = false
       if (opts.whole) {
-        if (comparable(raw, opts.matchCase) === q) next = by
+        if ((met = comparable(raw, opts.matchCase) === q)) next = by
       } else {
         // from the last match on, so that the positions of the others stay
-        for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) next = next.slice(0, from) + by + next.slice(to)
+        for (const [from, to] of findAll(raw, query, Infinity, opts.matchCase).reverse()) [next, met] = [next.slice(0, from) + by + next.slice(to), true]
       }
-      if (next === raw) continue
+      if (next === raw) {
+        // (it says what it is to say already)
+        if (met) same++
+        continue
+      }
       inputs.push({ r, c, input: next })
       if (held?.quoted) asText.add(r * MAX_COL + c)
     }
@@ -3132,7 +3138,9 @@ export class XlsxEditor {
     // (none of them cuts a structure: the passed over were the ones that would)
     this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
-    return typed.length ? skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip) : null
+    if (!typed.length) return null
+    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
+    return at ? res : { ...res, replaced: { cells: typed.length, left: cells.length - typed.length - same } }
   }
 
   private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
