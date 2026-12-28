@@ -2,7 +2,7 @@
  * The paragraphs the HTML reader finds (`htmlToParas`) as the paragraphs a document is built from: the one mapping of
  * them, for HTML and Markdown files and mail bodies; each caller says what it can keep (`Keep`).
  */
-import { awayWords } from './docx/away'
+import { awayWords, cleanAlt } from './docx/away'
 import type { ImportPara, ImportPicture, ImportRun } from './convert'
 import type { PastedPara } from './html'
 import { base64 } from './mail/mime'
@@ -60,7 +60,10 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
       if (r.t === 'img') {
         const picture = dataPicture(r.target, r.w, r.h, r.alt)
         if (picture) keep.drawn?.(r.target)
-        return picture ? [{ text: '', picture }] : []
+        if (picture) return [{ text: '', picture }]
+        // (bytes that are no picture this can draw: what a picture that is not loaded is, its words)
+        const alt = cleanAlt(r.alt ?? '').trim()
+        return alt ? [{ text: `[${alt}]`, href: r.href, ...(r.href ? { set: { u: 'single', color: '#0563c1' } } : {}) }] : []
       }
       if (r.t === 'ref' && r.math) return [{ text: '', math: r.math }]
       return []

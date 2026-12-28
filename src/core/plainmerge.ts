@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { BLOCK, element, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { element, isBlock, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -308,7 +308,7 @@ function readFile(src: string): File {
   while (todo.length) {
     const el = todo.pop()!
     if (el.tagName === 'BODY') body ??= el
-    if (BLOCK.has(el.tagName)) for (let a = el.parent; a && !blocky.has(a); a = a.parent) blocky.add(a)
+    if (isBlock(el)) for (let a = el.parent; a && !blocky.has(a); a = a.parent) blocky.add(a)
     for (const k of el.childNodes) if (k.nodeType === 1) todo.push(k as LElement)
   }
   const count = new Map<LElement, number>()
@@ -340,10 +340,10 @@ function readFile(src: string): File {
       let el = p.el ?? root
       if (nodes.length) {
         el = nodes[0].parent!
-        while (el.parent && el !== box.el && !BLOCK.has(el.tagName) && !blocky.has(el)) el = el.parent
+        while (el.parent && el !== box.el && !isBlock(el) && !blocky.has(el)) el = el.parent
       } else if (p.atom) el = p.el!
       // (a line made by a `<br>` alone, in an element that holds no block: the box around it)
-      else if (p.br) while (el.parent && el !== box.el && el !== body && !BLOCK.has(el.tagName) && !blocky.has(el)) el = el.parent
+      else if (p.br) while (el.parent && el !== box.el && el !== body && !isBlock(el) && !blocky.has(el)) el = el.parent
       const unit = fileUnit(units[i])
       let item: LElement | undefined
       if (unit.list) for (item = p.el ?? el; item && item.tagName !== 'LI'; item = item.parent);
@@ -380,7 +380,7 @@ function readFile(src: string): File {
     if (!f.own && f.p.br) {
       let n: LElement = f.p.br
       while (n.parent && n.parent !== f.el) n = n.parent
-      if (n.parent !== f.el || (n !== f.p.br && (BLOCK.has(n.tagName) || blocky.has(n)))) continue
+      if (n.parent !== f.el || (n !== f.p.br && (isBlock(n) || blocky.has(n)))) continue
       if (!f.p.runs.length) f.cs = n.from
       f.ce = Math.max(f.ce, n.to)
     }
@@ -1338,7 +1338,7 @@ class Edits {
       const own = [...src.slice(li.from + li.tagName.length + 1, li.inner).matchAll(ATTR_NAME)].filter((m) => /^(?:id|name)$/i.test(m[1])).map((m) => ' ' + m[0]).join('')
       this.put(li.from, li.inner, w.placed(element(tag.toUpperCase(), '', 0, 0), `<${tag}${own}${attrs.slice(li.tagName.length + 1, -1)}>`, u))
       // the paragraph ends before the first block after its text
-      const block = li.childNodes.find((c): c is LElement => c.nodeType === 1 && (c as LElement).from >= f.ce && BLOCK.has((c as LElement).tagName))
+      const block = li.childNodes.find((c): c is LElement => c.nodeType === 1 && (c as LElement).from >= f.ce && isBlock(c as LElement))
       const at = block ? this.trimmed(block.from) : stop
       if (block && endTag > stop) this.put(li.innerEnd, endTag, '')
       if (!block && endTag > stop) this.put(li.innerEnd, endTag, `</${tag}>`)

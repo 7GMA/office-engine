@@ -159,3 +159,9 @@ test('a box that begins a list item holds its text: the item keeps its bullet', 
   expect(blocks.map((b) => [txt(b), b.sid === item.sid, b.ps.align ?? 'left'])).toEqual([['one', true, 'center'], ['two', true, 'left'], ['three', false, 'left'], ['four', true, 'left'], ['five', false, 'center']])
   expect(await saved(src, (b) => ((b[0].runs[0].text = 'ONE'), (b[1].runs[0].text = 'TWO')))).toBe(src.replace('one', 'ONE').replace('two', 'TWO'))
 })
+
+test('a hidden part of a table is left out, and a form laid in the line stays in its sentence', async () => {
+  const table = (tag: string) => `<table><${tag} style="display:none"><tr><td>no</td></tr></${tag}><tr><td>yes</td></tr></table>\n`
+  for (const tag of ['thead', 'tbody', 'tfoot']) expect(JSON.stringify(await blocksOf(table(tag)))).not.toContain('"no"')
+  expect(await shown('<div>Send <form style="display:inline"><b>it</b></form> now</div>\n')).toEqual(['Send it now'])
+})

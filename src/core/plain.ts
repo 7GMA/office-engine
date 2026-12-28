@@ -395,7 +395,7 @@ function diagramBlock(el: LElement): PastedPara[] | null {
 
 /** a web page read: its paragraphs, its diagram blocks as drawings; `from`: told where each run is read from */
 export function readPage(html: string, from?: Read['from']): { root: LElement; paras: PastedPara[] } {
-  const root = parseHtml(html)
+  const root = parseHtml(html, true)
   return { root, paras: fileParas(root, { from, special: diagramBlock }) }
 }
 
