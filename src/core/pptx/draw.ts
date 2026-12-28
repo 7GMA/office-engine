@@ -345,7 +345,7 @@ class SlideDrawer {
     const right = (ci: number, n: number) => xs[Math.min(cols.length, ci + Math.max(1, n))] ?? xs[xs.length - 1]
     // each cell's text laid out first: rows grow to their text, as a table's rows do in the viewer
     const heights = rows.map((r) => r.h)
-    const laid = new Map<TCell, DrawItem[]>()
+    const laid = new Map<TCell, { items: DrawItem[]; height: number }>()
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
         const cell = rows[ri].cells[ci]
@@ -353,7 +353,7 @@ class SlideDrawer {
         if (cell.hidden || !t || t.empty) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const out = await layoutParagraphs(this.opts.fonts, t.paras.map((p) => this.para(p)), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, onMissing: (f) => this.missing(f) })
-        laid.set(cell, out.items)
+        laid.set(cell, out)
         if (cell.rowSpan <= 1) heights[ri] = Math.max(heights[ri], out.height + t.ins[1] + t.ins[3])
       }
     }
@@ -378,9 +378,13 @@ class SlideDrawer {
         const w = right(ci, cell.colSpan) - x
         const h = ys[Math.min(rows.length, ri + Math.max(1, cell.rowSpan))] - y
         if (cell.fill) fills.push(...(await this.fill(cell.fill, rectPath(x, y, w, h), { x, y, w, h })))
-        const items = laid.get(cell)
-        // (cells are anchored at the top in the viewer)
-        if (items && cell.text) texts.push({ t: 'group', transform: translate(x + cell.text.ins[0], y + cell.text.ins[1]), items })
+        const own = laid.get(cell)
+        const t = cell.text
+        if (own && t) {
+          // (text taller than merged rows starts at their top, as on the slide, and goes out below)
+          const free = Math.max(0, h - t.ins[1] - t.ins[3] - own.height)
+          texts.push({ t: 'group', transform: translate(x + t.ins[0], y + t.ins[1] + (t.anchor === 'ctr' ? free / 2 : t.anchor === 'b' ? free : 0)), items: own.items })
+        }
         edge(cell.bt, x, y, x + w, y)
         edge(cell.bb, x, y + h, x + w, y + h)
         edge(cell.bl, x, y, x, y + h)
