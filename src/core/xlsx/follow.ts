@@ -1412,12 +1412,13 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
   if (!s) return changed ? serialize(nodes) : xml
 
   const to = areasOf(next)![0]
+  const totals = Number(getAttr(table, 'totalsRowCount') ?? 0) > 0
   if (s.axis === 'row') {
     if (header && deleted(at.r0)) {
       setAttr(table, 'headerRowCount', '0')
       table.c = table.c.filter((c) => !(isNode(c) && local(c.q) === 'autoFilter'))
     }
-    if (Number(getAttr(table, 'totalsRowCount') ?? 0) > 0 && deleted(at.r1)) table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+    if (totals && deleted(at.r1)) table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
   } else if (list && cols.length === at.c1 - at.c0 + 1) {
     const P = prefixOf(table.q)
     if (s.delta > 0 && s.at > at.c0 && s.at <= at.c1) {
@@ -1462,7 +1463,10 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
   }
   sorts(table)
   const filter = kidOf(table, 'autoFilter')
+  const had = filter && areasOf((getAttr(filter, 'ref') ?? '').replace(/\$/g, ''))?.[0]
   if (filter && move(table, filter)) {
+    // (rows inserted above the totals row are rows of the table, below the last one its filter had)
+    if (had && s.axis === 'row' && s.delta > 0 && s.at === at.r1 && had.r1 === at.r1 - 1 && totals) setAttr(filter, 'ref', areaText({ ...had, r1: to.r1 - 1 }))
     sorts(filter)
     // a filtered column is named by its place in the table: it keeps the column, wherever that is now
     for (const f of kidsOf(filter, 'filterColumn')) {

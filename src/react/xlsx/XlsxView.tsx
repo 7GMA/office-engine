@@ -103,6 +103,8 @@ class SheetState {
   merges: Merge[] = []
   /** the sheet's filter: its cells, the columns with a criterion */
   filter: SheetFilter | null = null
+  /** the cells of the filters of its tables */
+  tableFilters: Merge[] = []
   /** the columns that have a format of their own: [first, last, style index] */
   colStyles: [number, number, number][] = []
   frozen = { rows: 0, cols: 0 }
@@ -323,6 +325,7 @@ class XlsxStore {
     s.cols = Math.max(s.cols, p.cols)
     if (p.merges) s.merges = p.merges
     if (p.filter !== undefined) s.filter = p.filter
+    if (p.tableFilters) s.tableFilters = p.tableFilters
     if (p.error) s.error = p.error
     s.done = p.done
     this.emit()
@@ -432,6 +435,7 @@ class XlsxStore {
       s.rowBase = new Map(l.rowSizes)
       s.merges = l.merges ?? []
       if (l.filter !== undefined) s.filter = l.filter
+      if (l.tableFilters) s.tableFilters = l.tableFilters
       s.frozen = l.frozen ?? s.frozen
       if (l.gridLines !== undefined) s.gridLines = l.gridLines
       s.rows = l.rows
@@ -2285,8 +2289,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     await lastRun.current
   }
 
-  /** whether the filter hides row `r`: what is typed or pasted into a selection goes past it (`filtered.ts`) */
-  const filtered = (r: number) => filteredRow(s.filter?.range, r, rowAxis.size(r) === 0)
+  /** the cells of the filters on the sheet: its own and its tables' */
+  const lists = s.filter ? [s.filter.range, ...s.tableFilters] : s.tableFilters
+  /** whether a filter hides row `r`: what is typed or pasted into a selection goes past it (`filtered.ts`) */
+  const filtered = (r: number) => filteredRow(lists, r, rowAxis.size(r) === 0)
   /** the first `n` rows from `from` on that the filter does not hide */
   const shownRows = (from: number, n: number) => {
     const out: number[] = []
@@ -3322,12 +3328,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // Over a filtered list the total under a column is of the rows it shows: SUBTOTAL, as Excel writes it there. Not a
     // sum across a row, whose own row the filter may hide, nor one beside the list.
     const under = (ref: string, r0: number, r1: number, c0: number, c1: number) => {
-      const f = s.filter
-      let filtering = false
-      if (f && r0 >= f.range.r0 && r1 <= f.range.r1 && c0 >= f.range.c0 && c1 <= f.range.c1) {
-        filtering = f.cols.length > 0
-        for (let r = r0; r <= r1 && !filtering; r++) filtering = filtered(r)
-      }
+      const f = lists.find((f) => r0 >= f.r0 && r1 <= f.r1 && c0 >= f.c0 && c1 <= f.c1)
+      // (of a table's filter the view knows the cells alone: it counts where it hides a row)
+      let filtering = !!f && f === s.filter?.range && s.filter.cols.length > 0
+      for (let r = r0; f && r <= r1 && !filtering; r++) filtering = filtered(r)
       return filtering && SUBTOTALS[fn] ? `=SUBTOTAL(${SUBTOTALS[fn]},${ref})` : `=${fn}(${ref})`
     }
     if (!oneCell) {
@@ -3411,10 +3415,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     )
   }
   /** the selected rows deleted: the ones the filter hides among them stay */
-  const deleteShown = async (f: Range) => {
+  const deleteShown = async () => {
     const runs: [number, number][] = []
     for (let r = rect.r0; r <= rect.r1; r++) {
-      if (r > f.r0 && r <= f.r1 && rowAxis.size(r) === 0) continue
+      if (filtered(r)) continue
       const last = runs[runs.length - 1]
       if (last && last[1] === r - 1) last[1] = r
       else runs.push([r, r])
@@ -3422,6 +3426,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (each is a step of Undo, which keeps 200)
     if (runs.length > 100) return setToast(str.xlsx.filterDelete)
     const ops = runs.reverse().map(([a, b]): SheetOp => ({ op: 'deleteRows', at: a, n: b - a + 1 }))
+    // (no hidden row among them: sent at once, as any other)
+    if (runs.length === 1 && runs[0][0] === rect.r0 && runs[0][1] === rect.r1) return void (await sheetOp(ops[0]))
     // (one deletion to the reader: where one of its runs is refused, no row goes)
     try {
       await client.call('xlsx.vet', place(), ops)
@@ -3431,7 +3437,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const op of ops) if (!(await sheetOp(op))) return
   }
   const rowsOp = (k: string) => {
-    if (k === 'delRow' && s.filter) return void deleteShown(s.filter.range)
+    if (k === 'delRow' && lists.length) return void deleteShown()
     const nr = rect.r1 - rect.r0 + 1
     const nc = rect.c1 - rect.c0 + 1
     const ops: Record<string, SheetOp> = {

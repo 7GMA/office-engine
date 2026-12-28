@@ -18,7 +18,7 @@ import { readDateTime } from './typed-date'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
-import { filteredRow, inRuns, isRuns, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
+import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
@@ -1020,10 +1020,11 @@ export class XlsxEditor {
     }
   }
 
-  /** the rows from `r0` to `r1` the sheet's filter hides: what a command on a selection there leaves as it is (`filtered.ts`) */
+  /** the rows from `r0` to `r1` a filter hides: what a command on a selection there leaves as it is (`filtered.ts`) */
   private filteredRows(d: SheetData, r0: number, r1: number): RowRuns {
     const rows: number[] = []
-    if (d.filter) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredOut(d, r)) rows.push(r)
+    const filters = this.wb.filters(this.indexOf(d))
+    if (filters.length) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredRow(filters, r, !!d.rowAttrs.get(r)?.hidden)) rows.push(r)
     return runsOf(rows)
   }
 
@@ -1073,16 +1074,21 @@ export class XlsxEditor {
    * that pushes it to, below the list, hold something (a total, say), which nothing selected there said to write over.
    */
   private async denyBelow(d: SheetData, op: Extract<SheetOp, { op: 'paste' }>) {
-    if (this.unchecked || !d.filter || !op.skip?.length || !op.cells.length) return
+    if (this.unchecked || !op.skip?.length || !op.cells.length) return
     const { r0, c0 } = op.range
     const rows = rowsFrom(r0, op.cells.length, op.skip)
     const c1 = c0 + op.cells.reduce((m, row) => Math.max(m, row.length), 0) - 1
-    if ((await this.coveredBelow(d, rows, Math.max(op.range.r1, r0 + op.cells.length - 1), c0, c1)) !== undefined) throw new Error(HIDDEN_BELOW)
+    if ((await this.coveredBelow(d, rows, r0, Math.max(op.range.r1, r0 + op.cells.length - 1), c0, c1)) !== undefined) throw new Error(HIDDEN_BELOW)
   }
 
-  /** the first of `rows` below the filter's range and past `end`, where the block would end, that holds something in the columns `c0..c1` */
-  private async coveredBelow(d: SheetData, rows: Iterable<number>, end: number, c0: number, c1: number): Promise<number | undefined> {
-    const last = Math.max(d.filter!.r1, end)
+  /**
+   * The first of `rows`, where the lines of a block from row `r0` go, that is below the filtered list the block goes
+   * through (`listFor`) and past `end`, where it would end, and holds something in the columns `c0..c1`.
+   */
+  private async coveredBelow(d: SheetData, rows: Iterable<number>, r0: number, end: number, c0: number, c1: number): Promise<number | undefined> {
+    const list = listFor(this.wb.filters(this.indexOf(d)), r0, c0, c1)
+    if (!list) return
+    const last = Math.max(list.r1, end)
     for (const r of rows) {
       if (r <= last || r >= MAX_ROWS) continue
       await this.wb.ensure(d, r, r)
@@ -1416,7 +1422,7 @@ export class XlsxEditor {
   private async pastedBelow(sheet: number, inputs: CellInput[]): Promise<Refused | null> {
     await this.ready()
     const d = this.sheet(sheet)
-    if (this.unchecked || !d.filter || !inputs.length) return null
+    if (this.unchecked || !inputs.length) return null
     const lines = new Set<number>()
     let first = Infinity
     let c0 = MAX_COL
@@ -1427,7 +1433,7 @@ export class XlsxEditor {
       c0 = Math.min(c0, c)
       c1 = Math.max(c1, c)
     }
-    const r = await this.coveredBelow(d, lines, first + lines.size - 1, c0, c1)
+    const r = await this.coveredBelow(d, lines, first, first + lines.size - 1, c0, c1)
     return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
@@ -2461,7 +2467,7 @@ export class XlsxEditor {
     const rowSizes = rowSizesOf(d)
     return {
       sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW,
-      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d),
+      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d), tableFilters: this.wb.tableFilters(sheet),
     }
   }
 
@@ -3326,7 +3332,8 @@ export class XlsxEditor {
    * hidden here: the cells a criterion reads take with them whether their row is hidden.
    */
   private sortHidden(d: SheetData, range: Range, order: number[]): Change['lay'] {
-    const was = order.map((_, i) => filteredOut(d, range.r0 + i))
+    // (the sheet's own filter: a table's is never changed here)
+    const was = order.map((_, i) => filteredRow(d.filter ? [d.filter] : [], range.r0 + i, !!d.rowAttrs.get(range.r0 + i)?.hidden))
     const f = d.filter
     if (!f || ![...d.filterCols.keys()].some((c) => c >= range.c0 && c <= range.c1) || order.every((x, i) => was[x] === was[i])) return undefined
     const before = layoutState(d)
@@ -4326,9 +4333,6 @@ function fillWritten(range: Range, dir: 'down' | 'right', mode?: 'series' | 'aut
   const written = dir === 'down' ? { ...range, r0: from.r1 + 1 } : { ...range, c0: from.c1 + 1 }
   return written.r0 <= written.r1 && written.c0 <= written.c1 ? written : undefined
 }
-
-/** whether the sheet's filter has row `r` hidden */
-const filteredOut = (d: SheetData, r: number) => filteredRow(d.filter, r, !!d.rowAttrs.get(r)?.hidden)
 
 /** the result of an edit that left rows out, saying which */
 const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResult => (skip ? { ...res, skipped: skip } : res)

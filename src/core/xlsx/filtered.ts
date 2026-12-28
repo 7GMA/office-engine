@@ -1,7 +1,9 @@
 /**
- * Which cells of a selection a command works on, where the sheet's filter hides rows: it works on the rows shown and
- * leaves the others as they are. A row hidden within the filter's range counts as hidden by it, also one hidden by hand;
- * elsewhere rows hidden by hand are worked on like any other (a sort apart). The one rule for the editor and the view.
+ * Which cells of a selection a command works on, where a filter hides rows: the sheet's own, or that of a table on it.
+ * It works on the rows shown and leaves the others as they are. A row hidden within the range of a filter counts as
+ * hidden by it, also one hidden by hand; elsewhere rows hidden by hand are worked on like any other (a sort apart). A
+ * row is hidden across the sheet, so it counts for every column of a selection, beside the list too. The one rule for
+ * the editor, the view and `SUBTOTAL`.
  */
 import type { Merge, Range } from './types'
 import { MAX_ROWS } from './workbook'
@@ -9,8 +11,22 @@ import { MAX_ROWS } from './workbook'
 /** rows as runs [first, last], in order and apart */
 export type RowRuns = [number, number][]
 
-/** whether the filter over `filter` has row `r` hidden; `hidden`: the row is */
-export const filteredRow = (filter: Merge | null | undefined, r: number, hidden: boolean): boolean => !!filter && hidden && r > filter.r0 && r <= filter.r1
+/** whether one of the `filters` has row `r` hidden; `hidden`: the row is */
+export const filteredRow = (filters: readonly Merge[], r: number, hidden: boolean): boolean => hidden && filters.some((f) => r > f.r0 && r <= f.r1)
+
+/**
+ * Of several filtered lists, the one a block from row `r` in the columns `c0..c1` goes through: the one it starts in,
+ * else one on that row it reaches into, else one beside it there; else the next one down, in its columns first. Of two
+ * alike the one that ends first. None: all of them end above it.
+ */
+export function listFor(filters: readonly Merge[], r: number, c0: number, c1: number): Merge | undefined {
+  const rank = (f: Merge) => {
+    const meets = c1 >= f.c0 && c0 <= f.c1
+    if (r >= f.r0) return meets ? (c0 >= f.c0 ? 0 : 1) : 2
+    return meets ? 3 : 4
+  }
+  return filters.filter((f) => f.r1 >= r).sort((a, b) => rank(a) - rank(b) || (rank(a) > 2 ? a.r0 - b.r0 : 0) || a.r1 - b.r1 || a.c0 - b.c0)[0]
+}
 
 /** the runs of the rows given (in any order) */
 export function runsOf(rows: number[]): RowRuns {

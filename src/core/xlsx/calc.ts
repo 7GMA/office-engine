@@ -27,6 +27,7 @@ import {
 import { isoToSerial } from './formula/dates'
 import { expandShared, formulaAt } from './structure'
 import type { Merge } from './types'
+import { filteredRow } from './filtered'
 import { colAt, ownRow, wrote, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
@@ -830,10 +831,7 @@ export class Calc {
         const d = this.wb.sheetsData.get(s)
         if (!d?.rowAttrs.get(r)?.hidden) return false
         if (!filtered) return true
-        // hidden by a filter: inside the sheet's filter, or a table (which has one of its own)
-        if (d.filter && r > d.filter.r0 && r <= d.filter.r1) return true
-        const on = this.wb.sheets[s]?.name
-        return this.wb.tables.some((t) => t.sheet === on && r > t.r0 && r <= t.r1)
+        return filteredRow(this.wb.filters(s), r, true)
       },
       spill: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
