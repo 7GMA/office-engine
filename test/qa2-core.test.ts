@@ -46,11 +46,11 @@ describe('P1-013: a sheet where every row reads the whole table', () => {
     await o.set(0, 'A1', '2')
     expect([await o.shown(0, 0, 1), await o.shown(0, 1, 1), await o.shown(0, 2, 1)]).toEqual(['25', '25', '46'])
     await o.set(0, 'A3', '=B1')
-    // a circular reference through a kept block: an error, the same however often it is computed
+    // a circular reference through a kept block: 0, the same however often it is computed
     const first = [await o.shown(0, 0, 1), await o.shown(0, 1, 1), await o.shown(0, 2, 0)]
     await o.set(0, 'A1', '2')
     expect([await o.shown(0, 0, 1), await o.shown(0, 1, 1), await o.shown(0, 2, 0)]).toEqual(first)
-    expect(first).toContain('#REF!')
+    expect(first).toContain('0')
     await o.set(0, 'A3', '4')
     expect([await o.shown(0, 0, 1), await o.shown(0, 1, 1), await o.shown(0, 2, 1)]).toEqual(['26', '26', '47'])
   })

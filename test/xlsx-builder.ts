@@ -31,6 +31,8 @@ export interface BookSpec {
   names?: string
   /** attributes of `<workbookView>` */
   view?: string
+  /** the `<calcPr>` element */
+  calcPr?: string
   /** attributes of `<workbookPr>` */
   pr?: string
   /** the styles part */
@@ -113,7 +115,7 @@ export function book(spec: BookSpec): Promise<Blob> {
   parts.set(
     'xl/workbook.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="${NS}" xmlns:r="${NS_R}">${spec.pr !== undefined ? `<workbookPr ${spec.pr}/>` : ''}` +
-      `${spec.view !== undefined ? `<bookViews><workbookView ${spec.view}/></bookViews>` : ''}<sheets>${list}</sheets>${spec.names ? `<definedNames>${spec.names}</definedNames>` : ''}</workbook>`,
+      `${spec.view !== undefined ? `<bookViews><workbookView ${spec.view}/></bookViews>` : ''}<sheets>${list}</sheets>${spec.names ? `<definedNames>${spec.names}</definedNames>` : ''}${spec.calcPr ?? ''}</workbook>`,
   )
   for (const [k, v] of Object.entries(spec.parts ?? {})) parts.set(k, v)
   return writeZip(parts, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

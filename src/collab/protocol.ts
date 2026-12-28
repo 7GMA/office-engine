@@ -63,8 +63,12 @@
  *   growth back gives up only what it took, and keeps a column a formula names
  * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
  *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: a circular reference is iterated (`calcPr iterate`, from zero in a room) or shows 0, where it was `#REF!`; what
+ *   is in one follows from the references the formulas ask for, a spill's cells being its formula's: a circle through one
+ *   shows 0 and is never iterated; a sheet added, duplicated, moved or renamed computes what reads sheets by their order
+ *   again, and a duplicated one all its formulas
  */
-export const OPS_REV = 26
+export const OPS_REV = 27
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
