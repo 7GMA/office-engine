@@ -41,11 +41,11 @@ const zoom = async (v: Viewer, z: number) => {
 test('zoomed out, the end of the document is its last page, the start its first, and each page has its turn (#291)', async () => {
   const v = await viewer({ src: 'samples/sample.docx', controller: true })
   await zoom(v, 0.5)
-  expect(await at(v, Infinity)).toBe(7)
-  expect(await v.status()).toContain('Page 7 of 7')
-  expect(await wayDown(v)).toEqual([1, 2, 3, 4, 5, 6, 7])
+  expect(await at(v, Infinity)).toBe(6)
+  expect(await v.status()).toContain('Page 6 of 6')
+  expect(await wayDown(v)).toEqual([1, 2, 3, 4, 5, 6])
   await zoom(v, 1)
-  expect(await at(v, Infinity)).toBe(7)
+  expect(await at(v, Infinity)).toBe(6)
   expect(await at(v, 0)).toBe(1)
   expect(v.errors).toEqual([])
 })
@@ -59,9 +59,9 @@ test('a page gone to is the current one, though the end of the document keeps it
     await v.page.waitForTimeout(120)
     return page(v)
   }
-  expect(await at(v, Infinity)).toBe(7)
-  expect([await step(-1), await step(-1), await step(-1)]).toEqual([6, 5, 4])
-  expect([await step(1), await step(1), await step(1), await step(1)]).toEqual([5, 6, 7, 7])
+  expect(await at(v, Infinity)).toBe(6)
+  expect([await step(-1), await step(-1), await step(-1)]).toEqual([5, 4, 3])
+  expect([await step(1), await step(1), await step(1), await step(1)]).toEqual([4, 5, 6, 6])
   expect(v.errors).toEqual([])
 })
 
@@ -75,13 +75,13 @@ test('a page gone to is forgotten once the view leaves it: back at the end, it i
   }
   // (pages this small: a third down the view is on the second one already)
   const top = await at(v, 0)
-  expect(await at(v, Infinity)).toBe(7)
+  expect(await at(v, Infinity)).toBe(6)
   // away and back by script
-  expect(await go(6)).toBe(6)
+  expect(await go(5)).toBe(5)
   expect(await at(v, 0)).toBe(top)
-  expect(await at(v, Infinity)).toBe(7)
+  expect(await at(v, Infinity)).toBe(6)
   // with the wheel
-  expect(await go(6)).toBe(6)
+  expect(await go(5)).toBe(5)
   await v.page.mouse.move(600, 500)
   const wheel = async (d: number) => {
     await v.page.mouse.wheel(0, d)
@@ -89,21 +89,21 @@ test('a page gone to is forgotten once the view leaves it: back at the end, it i
     return page(v)
   }
   expect(await wheel(-3000)).toBe(top)
-  expect(await wheel(5000)).toBe(7)
+  expect(await wheel(5000)).toBe(6)
   // a page gone to from far away is not lost on the way there
   expect(await at(v, 0)).toBe(top)
-  expect(await go(6)).toBe(6)
+  expect(await go(5)).toBe(5)
   // another size of the view, another zoom, and back
   const size = v.page.viewportSize()!
   await v.page.setViewportSize({ width: size.width, height: size.height - 60 })
   await v.page.waitForTimeout(200)
   await v.page.setViewportSize(size)
   await v.page.waitForTimeout(200)
-  expect(await at(v, Infinity)).toBe(7)
-  expect(await go(6)).toBe(6)
+  expect(await at(v, Infinity)).toBe(6)
+  expect(await go(5)).toBe(5)
   await zoom(v, 0.5)
   await zoom(v, 0.25)
-  expect(await at(v, Infinity)).toBe(7)
+  expect(await at(v, Infinity)).toBe(6)
   expect(v.errors).toEqual([])
 })
 

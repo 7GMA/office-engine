@@ -831,6 +831,363 @@ describe('tables that do not fit', () => {
   })
 })
 
+/**
+ * What a reader of the pages sees: each word of `expected` shown (not clipped away) exactly once, between the
+ * page's margins, and no two on the same spot.
+ */
+function expectEachShown(pages: Page[], expected: string[], { top = 96, bottom = 1056 - 96 } = {}) {
+  const seen = new Map<string, number>()
+  pages.forEach((p, i) => {
+    const spots = new Set<string>()
+    const walk = (items: DrawItem[], clip: [number, number]) => {
+      for (const it of items) {
+        if (it.t === 'group') {
+          const ys = it.clip?.flatMap((g) => (g.k === 'Z' ? [] : [g.y]))
+          walk(it.items, ys ? [Math.max(clip[0], Math.min(...ys)), Math.min(clip[1], Math.max(...ys))] : clip)
+        } else if (it.t === 'text' && it.y > clip[0] && it.y - it.size / 2 < clip[1]) {
+          seen.set(it.text, (seen.get(it.text) ?? 0) + 1)
+          expect([it.text, i, it.y > top && it.y <= bottom]).toEqual([it.text, i, true])
+          const spot = `${Math.round(it.x)} ${Math.round(it.y)}`
+          expect([it.text, i, spots.has(spot)]).toEqual([it.text, i, false])
+          spots.add(spot)
+        }
+      }
+    }
+    walk(p.items, [-Infinity, Infinity])
+  })
+  expect(expected.filter((w) => seen.get(w) !== 1).map((w) => [w, seen.get(w) ?? 0])).toEqual([])
+}
+
+const names = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => `${prefix}${i + 1}`)
+const sized = (text: string, halfPoints = 24, pPr = '') => `<w:p><w:pPr>${pPr}</w:pPr><w:r><w:rPr><w:sz w:val="${halfPoints}"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`
+const tc = (body: string, tcPr = '') => `<w:tc><w:tcPr>${tcPr}</w:tcPr>${body || '<w:p/>'}</w:tc>`
+const tr = (cells: string, trPr = '') => `<w:tr><w:trPr>${trPr}</w:trPr>${cells}</w:tr>`
+const tbl = (rows: string, widths = [4000, 4000]) => `<w:tbl><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rows}</w:tbl>`
+const restart = '<w:vMerge w:val="restart"/>'
+const noteParts = (notes: string[]): DocxParts => ({
+  files: { 'word/footnotes.xml': wordPart('footnotes', notes.map((body, i) => `<w:footnote w:id="${i + 1}">${body}</w:footnote>`).join('')) },
+  rels: `<Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+})
+const noteRef = (id: number) => `<w:r><w:footnoteReference w:id="${id}"/></w:r>`
+/** the words of a page, footnote numbers left out */
+const words = (p: Page) => texts(p.items).map((t) => t.text).filter((t) => /^[A-Za-z]+\d*$/.test(t))
+
+describe('what is higher than what is left of a page', () => {
+  test('a cell merged over several rows goes on on the next page with the rows (#662)', async () => {
+    const a = names('a', 20)
+    const rows = names('row', 4).map((r, i) => tr(tc(i ? '' : a.map((t) => sized(t)).join(''), i ? '<w:vMerge/>' : restart) + tc(sized(r))))
+    const before = names('p', 40)
+    const pages = await layout(before.map((t) => para(t)).join('') + tbl(rows.join('')))
+    expect(pages.length).toBe(2)
+    expectEachShown(pages, [...before, ...a, ...names('row', 4)])
+    expect(words(pages[1])).toContain('a20')
+  })
+
+  test('a merged cell cut between two of its rows, and one that ends above a row that moves on', async () => {
+    const a = names('a', 30)
+    const cant = '<w:cantSplit/>'
+    const rows = [tr(tc(a.map((t) => sized(t)).join(''), restart) + tc(sized('r1')), cant), ...names('s', 3).map((r) => tr(tc('', '<w:vMerge/>') + tc(sized(r)), cant))]
+    for (const n of [30, 45, 50, 53]) {
+      const before = names('p', n)
+      expectEachShown(await layout(before.map((t) => para(t)).join('') + tbl(rows.join(''))), [...before, ...a, 'r1', ...names('s', 3)])
+    }
+  })
+
+  test('cells of different line heights are each cut at their own last line (#663)', async () => {
+    const [a, b] = [names('a', 80), names('b', 80)]
+    const space = '<w:spacing w:after="120"/>'
+    const pages = await layout(tbl(tr(tc(a.map((t) => sized(t, 24, space)).join('')) + tc(b.map((t) => sized(t, 21, space)).join('')))))
+    expectEachShown(pages, [...a, ...b])
+    // both columns reach the foot of the first page
+    const last = (re: RegExp) => Math.max(...texts(pages[0].items).filter((t) => re.test(t.text)).map((t) => t.y))
+    expect(last(/^a/)).toBeGreaterThan(960 - 30)
+    expect(last(/^b/)).toBeGreaterThan(960 - 30)
+  })
+
+  test('a table in a cell is cut inside its rows, at any depth (#663)', async () => {
+    const a = names('a', 80)
+    const inner = tbl(tr(tc(a.map((t) => sized(t)).join('')) + tc(sized('side'))) + tr(tc(sized('Total'))), [2000, 2000])
+    for (const body of [tbl(tr(tc(inner + '<w:p/>') + tc(sized('out')))), tbl(tr(tc(tbl(tr(tc(inner + '<w:p/>')), [3000]) + '<w:p/>')))]) {
+      const pages = await layout(body)
+      expect(pages.length).toBe(2)
+      expectEachShown(pages, [...a, 'side', 'Total'])
+    }
+  })
+
+  test('a row that may not be split and is taller than a page starts a page and goes on (#672)', async () => {
+    const point = names('Point', 60)
+    const pages = await layout(many(5) + tbl(tr(tc(sized('h1'))) + tr(tc(sized('h2')) + tc(point.map((t) => sized(t)).join('')), '<w:cantSplit/>') + tr(tc(sized('next')))))
+    expectEachShown(pages, [...names('p', 5), 'h1', 'h2', ...point, 'next'])
+    expect(words(pages[0])).not.toContain('Point1')
+    expect(words(pages[1])[1]).toBe('Point1')
+  })
+
+  test('a row of exact height shows what fits in it, clipped at its bottom (#778)', async () => {
+    const inner = names('x', 6)
+    const pages = await layout(tbl(tr(tc(sized('r1'))) + tr(tc(inner.map((t) => sized(t)).join('')), '<w:trHeight w:val="400" w:hRule="exact"/>') + tr(tc(sized('r3')))))
+    const find = (items: DrawItem[], word: string): Extract<DrawItem, { t: 'group' }> | undefined => {
+      for (const it of items) if (it.t === 'group' && texts(it.items).some((t) => t.text === word)) return it
+      return undefined
+    }
+    const g = find(pages[0].items, 'x1')!
+    const ys = g.clip!.flatMap((s) => (s.k === 'Z' ? [] : [s.y]))
+    // 20 pt high, and the next row starts where it ends
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo((400 / 20) * (96 / 72), 1)
+    expect(texts(pages[0].items).find((t) => t.text === 'r3')!.y).toBeGreaterThan(Math.max(...ys))
+    // what starts below the row is not drawn at all
+    expect(words(pages[0])).toEqual(['r1', 'x1', 'x2', 'r3'])
+  })
+
+  test('a footnote higher than the page starts under its line and goes on at the foot of the next (#670)', async () => {
+    const note = names('n', 130)
+    const body = `<w:p><w:r><w:t>Body</w:t></w:r>${noteRef(1)}</w:p>` + para('Second')
+    const pages = await layout(body, noteParts([note.map((t) => sized(t)).join('')]))
+    expect(pages.length).toBe(3)
+    expectEachShown(pages, ['Body', 'Second', ...note])
+    expect(words(pages[0]).slice(0, 2)).toEqual(['Body', 'n1'])
+    expect(words(pages[2])[0]).toBe('Second')
+    // a separator on each page that has a part of it
+    expect(pages.map((p) => p.items.filter((i) => i.t === 'path' && i.stroke && i.d.length === 2).length)).toEqual([1, 1, 1])
+  })
+
+  test('a long footnote called low on a page, or after the last line: the rest has pages of its own', async () => {
+    const note = names('n', 130)
+    for (const n of [30, 52, 53]) {
+      const before = names('p', n)
+      const pages = await layout(before.map((t) => para(t)).join('') + `<w:p><w:r><w:t>Body</w:t></w:r>${noteRef(1)}</w:p>`, noteParts([note.map((t) => sized(t)).join('')]))
+      expectEachShown(pages, [...before, 'Body', ...note])
+    }
+  })
+
+  test('more notes under one line than a page holds: each shown once, those left over on the next pages (#670)', async () => {
+    const notes = names('n', 20).map((n) => names(`${n}x`, 6))
+    const body = `<w:p><w:r><w:t>Body</w:t></w:r>${notes.map((_, i) => noteRef(i + 1)).join('')}</w:p>` + para('Second')
+    for (const inCell of [false, true]) {
+      const pages = await layout(inCell ? tbl(tr(tc(body)), [8000]) : body, noteParts(notes.map((ls) => ls.map((t) => sized(t)).join(''))))
+      expectEachShown(pages, ['Body', 'Second', ...notes.flat()])
+    }
+  })
+
+  test('a header row with a cell merged past it: repeated, it shows no more than fits the header', async () => {
+    const a = names('a', 90)
+    const rows = tr(tc(a.map((t) => sized(t)).join(''), restart) + tc(sized('h')), '<w:tblHeader/>') + names('r', 80).map((r) => tr(tc('', '<w:vMerge/>') + tc(sized(r)))).join('')
+    const pages = await layout(tbl(rows))
+    for (const p of pages) for (const t of texts(p.items)) if (t.y > 960) expect(p.items.some((i) => i.t === 'group' && texts(i.items).includes(t))).toBe(true)
+  })
+
+  test('a row of exact height, higher than a page, with a table in it: every line once', async () => {
+    const [a, b] = [names('a', 20), names('b', 60)]
+    const inner = tbl(tr(tc(a.map((t) => sized(t)).join(''))) + tr(tc(b.map((t) => sized(t)).join(''))), [3000])
+    const pages = await layout(tbl(tr(tc(inner + '<w:p/>'), '<w:trHeight w:val="28000" w:hRule="exact"/>')))
+    expectEachShown(pages, [...a, ...b])
+  })
+
+  test('a long note called by the first line of a paragraph starts under it, on its page', async () => {
+    const note = names('n', 80)
+    const body = `<w:p><w:r><w:t>Body</w:t></w:r>${noteRef(1)}<w:r><w:br/><w:t>more</w:t></w:r></w:p>`
+    const pages = await layout(body, noteParts([note.map((t) => sized(t)).join('')]))
+    expect(words(pages[0]).slice(0, 2)).toEqual(['Body', 'n1'])
+    expectEachShown(pages, ['Body', 'more', ...note])
+  })
+
+  test('a note that fits to the pixel stays on the page of its line; one half a pixel too high takes the line along', async () => {
+    const parts = (height: number) => ({ ...noteParts([sized('note')]), sectPr: sect(12240, 960 + height, 480) })
+    const line = (word: string, ref = '') => `<w:p><w:r><w:t>${word}</w:t></w:r>${ref}</w:p>`
+    const on = (pages: Page[]) => pages.map((p) => words(p).join(' '))
+    // a line of 16 px, one of 21.3 with the raised mark, the separator's 18.4 and the note's 16: 1076 twips; half a pixel is 8
+    const below = line('a') + line('b', noteRef(1))
+    const inCell = line('a') + tbl(tr(tc(line('b', noteRef(1))), '<w:cantSplit/>'))
+    for (const body of [below, inCell]) {
+      expect(on(await layout(body, parts(1076)))).toEqual(['a b note'])
+      expect(on(await layout(body, parts(1068)))).toEqual(['a', 'b note'])
+    }
+    // at the top of a page there is nowhere to take the line: the note has the blank upper half of the separator's room
+    for (const body of [line('b', noteRef(1)), tbl(tr(tc(line('b', noteRef(1)))))]) {
+      for (const height of [836, 828, 700]) expect(on(await layout(body, parts(height)))).toEqual(['b note'])
+      expect(on(await layout(body, parts(680)))).toEqual(['b', 'note'])
+    }
+    // the second line of a paragraph at the top of a page, whose note has no room: not put on the page without it
+    const two = `<w:p><w:r><w:t>a</w:t></w:r><w:r><w:br/><w:t>b</w:t></w:r>${noteRef(1)}</w:p>`
+    expect(on(await layout(two, parts(836)))).toEqual(['a', 'b note'])
+  })
+
+  test('random paragraphs on pages of every height, half a pixel apart: a short note is on the page of its line', async () => {
+    let seed = 1
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let run = 0; run < 300; run++) {
+      seed = run * 7919 + 1
+      const calls: [string, string][] = []
+      let id = 0
+      let body = ''
+      for (let i = rnd(8) + 2; i > 0; i--) {
+        let runs = ''
+        for (let k = 0, n = rnd(3) ? 1 : rnd(4) + 2; k < n; k++) {
+          const word = `w${++id}`
+          runs += `${k ? '<w:r><w:br/></w:r>' : ''}<w:r><w:t>${word}</w:t></w:r>`
+          if (!rnd(4)) (calls.push([word, `n${calls.length + 1}`]), (runs += noteRef(calls.length)))
+        }
+        body += `<w:p>${runs}</w:p>`
+      }
+      // (a page holds at least a line and its note: 1076 twips; 8 twips are half a pixel)
+      const height = 1076 + 8 * rnd(500)
+      const pages = await layout(body, { ...noteParts(calls.map(([, n]) => sized(n))), sectPr: sect(12240, 960 + height, 480) })
+      const pageOf = new Map<string, number>()
+      pages.forEach((p, i) => words(p).forEach((w) => pageOf.set(w, i)))
+      expect([run, height, calls.filter(([w, n]) => pageOf.get(w) !== pageOf.get(n))]).toEqual([run, height, []])
+      for (const p of pages) {
+        const ys = (re: RegExp) => texts(p.items).filter((t) => re.test(t.text)).map((t) => t.y)
+        // (and no note is over the text)
+        if (ys(/^n\d/).length) expect(Math.min(...ys(/^n\d/)) - Math.max(...ys(/^w/))).toBeGreaterThan(20)
+      }
+    }
+  }, 60_000)
+
+  test('a note mark broken over two lines, in a cell too narrow for it, prints its note once', async () => {
+    const notes = Array.from({ length: 12 }, (_, i) => sized(`n${i + 1}`))
+    const calls = notes.map((_, i) => noteRef(i + 1)).join('')
+    const body = tbl(tr(tc(`<w:p><w:r><w:t>w</w:t></w:r>${calls}</w:p>`)), [700])
+    const pages = await layout(body, noteParts(notes))
+    expectEachShown(pages, names('n', 12))
+  })
+
+  test('a line higher than a page is drawn once and passed', async () => {
+    const huge = '<w:p><w:pPr><w:spacing w:line="20000" w:lineRule="exact"/></w:pPr><w:r><w:t>Huge</w:t></w:r></w:p>'
+    for (const body of [huge + para('z'), tbl(tr(tc(huge) + tc(sized('side'))) + tr(tc(sized('z')))), tbl(tr(tc(tbl(tr(tc(huge)), [3000]) + '<w:p/>')) + tr(tc(sized('z'))))]) {
+      const pages = await layout(body)
+      expect(pages.length).toBeLessThan(5)
+      const all = pages.flatMap(words)
+      expect(all.filter((w) => w === 'Huge').length).toBe(1)
+      expect(all.filter((w) => w === 'z').length).toBe(1)
+    }
+  })
+
+  test('a row said to be higher than many pages ends where its content and one page end', async () => {
+    const pages = await layout(tbl(tr(tc(sized('a')), '<w:trHeight w:val="31680"/>') + tr(tc(sized('z')))))
+    expect(pages.length).toBeLessThan(4)
+    expectEachShown(pages, ['a', 'z'])
+  })
+
+  test('random tables: every line is shown once, within its page', async () => {
+    let seed = 1
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let run = 0; run < 120; run++) {
+      seed = run * 7919 + 1
+      let id = 0
+      const expected: string[] = []
+      const notes: string[] = []
+      /** each word that calls a note (not in a merged cell) and the note's first word */
+      const calls: [string, string][] = []
+      let merging = 0
+      const word = (w = `w${++id}`) => (expected.push(w), w)
+      const paragraphs = (depth: number): string => {
+        let out = ''
+        for (let i = rnd(rnd(6) ? 4 : 30) + 1; i > 0; i--) {
+          const ref = !rnd(12) && notes.length < 40
+          if (ref) notes.push(names(`n${notes.length}x`, rnd(8) || merging ? rnd(3) + 1 : 70).map((t) => sized(word(t))).join(''))
+          const w = word()
+          if (ref && !merging) calls.push([w, `n${notes.length - 1}x1`])
+          out += `<w:p><w:pPr><w:spacing w:after="${rnd(3) * 60}"/></w:pPr><w:r><w:rPr><w:sz w:val="${depth > 1 ? 10 : 18 + rnd(5) * 3}"/></w:rPr><w:t>${w}</w:t></w:r>${ref ? noteRef(notes.length) : ''}</w:p>`
+          if (depth < 2 && !rnd(14)) out += table(depth + 1, rnd(3) + 1) + '<w:p/>'
+        }
+        return out
+      }
+      const table = (depth: number, n: number): string => {
+        // (each table inside its cell, and wide enough for a word and its note's number on one line)
+        const cols = [[4600, 4600], [2200, 2200], [1000, 1000]][depth]
+        const merged = cols.map(() => 0)
+        let rows = ''
+        for (let r = 0; r < n; r++) {
+          let cells = ''
+          for (let c = 0; c < cols.length; c++) {
+            const vAlign = rnd(5) ? '' : `<w:vAlign w:val="${rnd(2) ? 'center' : 'bottom'}"/>`
+            if (merged[c] > 0) (merged[c]--, (cells += tc('', '<w:vMerge/>')))
+            else if (!rnd(6) && r + 1 < n) ((merged[c] = rnd(n - r - 1) + 1), merging++, (cells += tc(paragraphs(depth), restart + vAlign)), merging--)
+            else cells += tc(rnd(8) ? paragraphs(depth) : '', vAlign)
+          }
+          rows += tr(cells, (rnd(5) ? '' : '<w:cantSplit/>') + (rnd(10) ? '' : `<w:trHeight w:val="${rnd(3000)}"/>`))
+        }
+        return tbl(rows, cols)
+      }
+      const before = rnd(55)
+      let body = ''
+      for (let i = 0; i < before; i++) body += para(word())
+      body += table(0, rnd(7) + 1) + para(word())
+      try {
+        const pages = await layout(body, noteParts(notes))
+        expectEachShown(pages, expected)
+        const pageOf = new Map<string, number>()
+        pages.forEach((p, i) => texts(p.items).forEach((t) => pageOf.set(t.text, i)))
+        // (a short note starts on the page of the line that calls it; after a long one, others wait their turn)
+        if (notes.every((n) => n.split('<w:p>').length < 10)) expect(calls.filter(([w, n]) => pageOf.get(w) !== pageOf.get(n))).toEqual([])
+      } catch (e) {
+        throw new Error(`run ${run}: ${(e as Error).message}`)
+      }
+    }
+  }, 60_000)
+})
+
+describe('manual page breaks', () => {
+  const br = '<w:r><w:br w:type="page"/></w:r>'
+
+  test('a page break at the end of its paragraph leaves no empty line on the new page (#671)', async () => {
+    const at = async (body: string, parts: DocxParts = {}) => (await layout(body, parts)).map((p) => lines(p).map((l) => [l.text, Math.round(l.y)]))
+    const top = Math.round(lines((await layout(para('x')))[0])[0].y)
+    for (const body of [para('one') + `<w:p>${br}</w:p>` + para('two'), `<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>` + para('two')]) {
+      const pages = await at(body)
+      expect(pages.map((p) => p.map((l) => l[0]))).toEqual([['one'], ['two']])
+      expect(pages[1][0][1]).toBe(top)
+    }
+    // text after the break in its paragraph starts the page, two breaks leave a page empty
+    expect((await at(`<w:p>${br}<w:r><w:t>two</w:t></w:r></w:p>`, {})).at(-1)![0]).toEqual(['two', top])
+    expect((await at(para('one') + `<w:p>${br}${br}</w:p>` + para('two'))).map((p) => p.map((l) => l[0]))).toEqual([['one'], [], ['two']])
+    // as the file asks (w:splitPgBreakAndParaMark), the mark has a line of its own
+    const split = await at(para('one') + `<w:p>${br}</w:p>` + para('two'), { settings: '<w:compat><w:splitPgBreakAndParaMark/></w:compat>' })
+    expect(split[1][0][1]).toBeGreaterThan(top + 10)
+  })
+
+  test('full pages with a break paragraph between them: no empty page', async () => {
+    const block = names('l', 53).map((t) => para(t)).join('')
+    expect((await layout([block, block, block].join(`<w:p>${br}</w:p>`))).length).toBe(3)
+  })
+})
+
+describe('alignment tabs', () => {
+  const ptab = (al: string, leader = 'none') => `<w:ptab w:relativeTo="margin" w:alignment="${al}" w:leader="${leader}"/>`
+  const t = (s: string) => `<w:t xml:space="preserve">${s}</w:t>`
+
+  test('text in the same run as an alignment tab is set where the tab says (#759)', async () => {
+    const [page] = await layout(`<w:p><w:r>${t('No.')}${ptab('right')}${t('London')}</w:r></w:p>`)
+    const [l] = lines(page)
+    expect(texts(page.items).map((x) => x.text)).toEqual(['No.', 'London'])
+    expect(Math.round(l.end)).toBe(720)
+  })
+
+  test('several tabs in one run: each does what it says (#759)', async () => {
+    const [page] = await layout(`<w:p><w:r>${t('a')}<w:tab/>${t('b')}${ptab('center')}${t('mid')}${ptab('right', 'dot')}${t('end')}</w:r></w:p>`)
+    const at = Object.fromEntries(texts(page.items).map((x) => [x.text, x.x]))
+    expect([at.a, at.b]).toEqual([96, 96 + 48])
+    expect(at.mid).toBeCloseTo((96 + 720) / 2 - 24, 1)
+    expect(at.end).toBeCloseTo(720 - 48, 1)
+    // the leader of the last one
+    expect(texts(page.items).some((x) => /^\.+$/.test(x.text))).toBe(true)
+  })
+})
+
+describe('lines under and through spaces', () => {
+  test('underlined or struck spaces have their line when text follows them, not at the end of a line (#673)', async () => {
+    const r = (t: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`
+    const blank = ' '.repeat(10)
+    for (const [rPr, more] of [['<w:u w:val="single"/>', ''], ['<w:strike/>', ''], ['<w:u w:val="single"/>', '<w:r><w:tab/></w:r>']]) {
+      const [page] = await layout(`<w:p>${r('a')}${r(blank, rPr)}${more || r('b')}${r(blank, rPr)}</w:p>`)
+      const bars = page.items.slice(1).filter((i): i is Extract<DrawItem, { t: 'path' }> => i.t === 'path')
+      expect(bars.length).toBe(1)
+      const xs = bars[0].d.flatMap((g) => (g.k === 'Z' ? [] : [g.x]))
+      // from the end of 'a', over the ten spaces
+      expect([Math.min(...xs), Math.max(...xs)]).toEqual([96 + 16, 96 + 16 + 80])
+    }
+  })
+})
+
 describe('headers, footers and fields', () => {
   test('PAGE and NUMPAGES in a footer: the page number and the page count', async () => {
     const pages = await layout(many(120), withFooter(`<w:r><w:t xml:space="preserve">Page </w:t></w:r>${fld('PAGE')}<w:r><w:t xml:space="preserve"> of </w:t></w:r>${fld('NUMPAGES')}`))
@@ -1674,4 +2031,76 @@ test('a run that says its color is automatic does not take that of its style (#3
   const pages = await layout('<w:p><w:pPr><w:pStyle w:val="Dark"/></w:pPr><w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t>auto</w:t></w:r><w:r><w:t>styled</w:t></w:r></w:p>', { styles })
   const inks = Object.fromEntries(texts(pages[0].items).map((t) => [t.text, t.fill.r]))
   expect(inks).toEqual({ auto: 255, styled: 0 })
+})
+
+describe('a table in text columns', () => {
+  const sectPr = sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')
+  const rows = (a: string[], side: string[], rowPr = '') =>
+    tbl(side.map((r, i) => tr(tc(i ? '' : a.map((t) => sized(t)).join(''), i ? '<w:vMerge/>' : '<w:vMerge w:val="restart"/>') + tc(sized(r)), rowPr)).join(''), [2000, 2000])
+
+  test('a merged cell keeps all its text: the rows it joins stand together', async () => {
+    for (const [before, a, side, rowPr] of [
+      [0, 80, 40, ''],
+      [0, 80, 4, ''],
+      [45, 12, 12, ''],
+      [45, 12, 12, '<w:cantSplit/>'],
+      [45, 3, 3, ''],
+    ] as const) {
+      const [p, m, s] = [names('p', before), names('a', a), names('row', side)]
+      const pages = await layout(p.map((t) => para(t)).join('') + rows(m, s, rowPr), { sectPr })
+      expectEachShown(pages, [...p, ...m, ...s])
+    }
+  })
+
+  test('a plain table, a row taller than a column, and a note in a cell', async () => {
+    const p = names('p', 30)
+    const tall = names('t', 100)
+    const noted = tbl(tr(tc('<w:p><w:r><w:t>cell</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>') + tc(sized('other'))), [2000, 2000])
+    const body = p.map((t) => para(t)).join('') + tbl(names('r', 40).map((r) => tr(tc(sized(r)))).join(''), [2000]) + noted + tbl(tr(tc(tall.map((t) => sized(t)).join(''))), [2000])
+    const parts: DocxParts = {
+      sectPr,
+      files: { 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${para('footed')}</w:footnote>`) },
+      rels: `<Relationship Id="rN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>`,
+    }
+    expectEachShown(await layout(body, parts), [...p, ...names('r', 40), 'other', ...tall, 'footed'])
+  })
+})
+
+test('a merged cell with a note on each line reserves the notes of the lines a page takes, no more', async () => {
+  const n = 120
+  const a = names('a', n)
+  const note = (t: string, i: number) => `<w:p><w:r><w:t>${t}</w:t></w:r><w:r><w:footnoteReference w:id="${i + 1}"/></w:r></w:p>`
+  const body = tbl(a.map((_, i) => tr(tc(i ? '' : a.map(note).join(''), i ? '<w:vMerge/>' : '<w:vMerge w:val="restart"/>') + tc(sized(`row${i}`)))).join(''))
+  const parts: DocxParts = {
+    files: { 'word/footnotes.xml': wordPart('footnotes', a.map((_, i) => `<w:footnote w:id="${i + 1}">${para(`n${i + 1}`)}</w:footnote>`).join('')) },
+    rels: `<Relationship Id="rN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>`,
+  }
+  const pages = await layout(body, parts)
+  // every page but the last is full to within two lines and their notes
+  for (const page of pages.slice(0, -1)) {
+    const ys = texts(page.items).filter((t) => t.y <= 961).map((t) => t.y).sort((x, y) => x - y)
+    expect(Math.max(...ys.slice(1).map((y, i) => y - ys[i]))).toBeLessThan(60)
+    expect(ys[ys.length - 1]).toBeGreaterThan(960 - 60)
+  }
+})
+
+test('a long paragraph with page fields in a cell cut over pages: every word once, whatever its lines on each page', async () => {
+  const words = names('w', 900)
+  const field = '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> </w:t></w:r>'
+  const text = (t: string) => `<w:r><w:t xml:space="preserve">${t} </w:t></w:r>`
+  const body = tbl(tr(tc(`<w:p>${words.map((w, i) => text(w) + (i < 60 && !(i % 3) ? field : '')).join('')}</w:p>`)), [4000])
+  const pages = await layout(body, { sectPr: sect(12240, 15840, 1440, '<w:pgNumType w:fmt="lowerRoman"/>') })
+  expect(pages.length).toBeGreaterThan(3)
+  const seen = pages.flatMap((p) => texts(p.items).flatMap((t) => t.text.split(/\s+/))).filter((w) => /^w\d+$/.test(w))
+  expect(seen).toEqual(words)
+})
+
+test('the mark behind a page break takes no line in the body, and keeps it in a table cell (#671)', async () => {
+  const br = '<w:r><w:br w:type="page"/></w:r>'
+  const y = (pages: Page[], word: string) => pages.flatMap((p) => texts(p.items)).find((t) => t.text === word)!.y
+  const body = await layout(`${para('one')}<w:p>${br}</w:p>${para('two')}`)
+  expect(y(body, 'two')).toBeCloseTo(y(body, 'one'), 1)
+  const cell = await layout(tbl(tr(tc(`<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}`))))
+  const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
+  expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
 })
