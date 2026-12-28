@@ -22,7 +22,7 @@ import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
-import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
 import { loadDelimited, type DelimitedImport } from './import'
@@ -858,13 +858,7 @@ export class XlsxEditor {
   private lockStyleAt(d: SheetData, r: number, c: number): number {
     const e = getEntry(d, r, c)
     if (e) return e[2]
-    return this.defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
-  }
-
-  private defaultStyle(d: SheetData, r: number, colStyle: string | undefined): number {
-    const x = d.rowAttrs.get(r)?.x
-    if (x && (x.customFormat === '1' || x.customFormat === 'true')) return Number(x.s ?? 0) || 0
-    return Number(colStyle ?? 0) || 0
+    return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
   /** a protected sheet refuses to change a locked cell of `range` (no cell in it is locked: the cell formats say so) */
@@ -892,7 +886,7 @@ export class XlsxEditor {
     }
     if (at <= range.c1) segs.push([at, range.c1, undefined])
     const last = Math.min(range.r1, d.rows.length - 1)
-    const plain = (r: number) => segs.some(([a, b, st]) => locked(this.defaultStyle(d, r, st)) && b >= a)
+    const plain = (r: number) => segs.some(([a, b, st]) => locked(defaultStyle(d, r, st)) && b >= a)
     for (let r = range.r0; r <= last; r++) {
       const row = d.rows[r]
       const n = segs.map(() => 0)
@@ -904,7 +898,7 @@ export class XlsxEditor {
           const i = segs.findIndex(([a, b]) => a <= c && c <= b)
           if (i >= 0) n[i]++
         }
-      for (const [i, [a, b, st]] of segs.entries()) if (n[i] < b - a + 1 && locked(this.defaultStyle(d, r, st))) fail()
+      for (const [i, [a, b, st]] of segs.entries()) if (n[i] < b - a + 1 && locked(defaultStyle(d, r, st))) fail()
     }
     // the rows past the last one the sheet holds: their cells are empty (those with a format of their own apart)
     if (range.r1 > last) {
@@ -915,7 +909,7 @@ export class XlsxEditor {
         formatted++
         if (plain(r)) fail()
       }
-      if (range.r1 - from + 1 > formatted && segs.some(([a, b, st]) => b >= a && locked(this.defaultStyle(d, -1, st)))) fail()
+      if (range.r1 - from + 1 > formatted && segs.some(([a, b, st]) => b >= a && locked(defaultStyle(d, -1, st)))) fail()
     }
   }
 
@@ -2545,6 +2539,7 @@ export class XlsxEditor {
         const before = snapshot(d)
         const delta = op.op.startsWith('insert') ? op.n : -op.n
         const edits = shiftSheet(d, name, axis, op.at, delta, others)
+        if (delta > 0) dressInserted(d, axis, op.at, delta, this.wb.tables.filter((t) => t.sheet === name))
         const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at: op.at, delta } }
         const ref: RefChange = { kind: 'shift', path: this.wb.sheets[sheet].path, sheet: name, shift: shift.shift }
         this.follow(ref)
