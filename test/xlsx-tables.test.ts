@@ -217,6 +217,18 @@ describe('the name a header gives its column', () => {
     }
   })
 
+  test('header cells cut and pasted in one go: the same, and one step back', async () => {
+    const range = { r0: 0, c0: 0, r1: 2, c1: 2 }
+    const o = await open()
+    const clip = (await o.engine.call('xlsx.copy', [0, range, true])) as any
+    await op(o, { op: 'paste', range: { r0: 7, c0: 4, r1: 9, c1: 6 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true })
+    expect(await all(o)).not.toContain('#REF!')
+    expect(await o.formula(0, 8, 6)).toBe('=T[@Column2]*$H$1')
+    await undo(o)
+    expect(names(await part(o))).toEqual(['Item', 'Qty', 'Cost'])
+    expect(await o.formula(0, 1, 2)).toBe('=T[@Qty]*$H$1')
+  })
+
   test('a selection wider than the table names its header rows, for a sort to leave them out', async () => {
     const o = await open()
     const found = (await o.engine.call('xlsx.region', [0, { r0: 0, c0: 0, r1: 2, c1: 4 }])) as any

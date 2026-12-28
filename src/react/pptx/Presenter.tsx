@@ -38,7 +38,8 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   // what next and previous go through. A hidden slide is shown only where it is asked for: by its number or by a link
   const order = visible.length ? visible : meta.slides.map((s) => s.index)
   const [show, setShow] = useState<Show>(() => {
-    const at = order.find((i) => i >= start) ?? order[0]
+    // (hidden, and none shown after it, as the spare slides at the end of a deck: that slide, which was asked for)
+    const at = order.find((i) => i >= start) ?? start
     return { at, was: at, end: false, blank: null }
   })
   // (the slide list may change under a show, in a shared session)

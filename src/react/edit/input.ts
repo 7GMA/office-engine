@@ -59,6 +59,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   moved?(sel: Sel | null): void
   /** Enter in an empty paragraph (e.g. leave a list); true when handled */
   enterAtEmpty?(pa: string, p: P): boolean
+  /** the box a task item begins with, not ticked: the item after it begins with one too (Markdown, where it is text); [] when it has none */
+  taskBox?(p: P): RRun[]
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
   keepsLines?(p: P): boolean
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
@@ -310,8 +312,10 @@ export function opEnter(host: RichHost, sel: Sel) {
   const plan = planAt(host, sel)
   if (!plan) return
   const p = plan.paras[0]
+  const box = host.taskBox?.(p) ?? []
+  const boxed = plen(box)
   // Enter in an empty paragraph of a list ends the list (Word, Docs)
-  if (collapsed(sel) && !plen(p.runs) && host.enterAtEmpty?.(sel.a.pa, p)) return
+  if (collapsed(sel) && plen(p.runs) <= boxed && host.enterAtEmpty?.(sel.a.pa, p)) return
   if (host.keepsLines?.(p)) {
     // a code block: a new line, indented as the one before; on an empty last line, out of the block
     const text = runsText(p.runs)
@@ -320,6 +324,14 @@ export function opEnter(host: RichHost, sel: Sel) {
     const start = text.lastIndexOf('\n', o - 1) + 1
     const indent = collapsed(sel) ? /^[ \t]*/.exec(text.slice(start, o))![0] : ''
     opInsert(host, sel, '\n' + indent, { label: 'linebreak' })
+    return
+  }
+  if (boxed) {
+    // (before the text of the item: an empty one comes above it, and it keeps its own box, ticked or not)
+    const o = plan.at.o > boxed ? plan.at.o : 0
+    const [l, r] = splitRuns(p.runs, o)
+    const [a, b] = host.split(p, o ? l : box, o ? normalize([...box, ...r]) : r, o >= plen(p.runs))
+    host.replace(plan.pas, [a, b], caret({ pa: shiftPa(plan.at.pa, 1), o: boxed }), { label: 'enter', keep: [o, plen(r)] })
     return
   }
   const [l, r] = splitRuns(p.runs, plan.at.o)
@@ -661,6 +673,8 @@ export class RichInput {
   private override: { model: Sel; dom: Sel; acts: number } | null = null
   /** presses in the text and keys that move the caret, so far: what the reader does to the selection comes with one */
   private acts = 0
+  /** a select-all of a host without `all`, which draws all of its text: the DOM selection is it (`acts`: when it was made) */
+  private whole: { sel: Sel | null; acts: number } | null = null
   /** the pointer is down in the text */
   private held = false
   private onAct = () => {
@@ -744,6 +758,7 @@ export class RichInput {
 
   clearSelection() {
     this.override = null
+    this.whole = null
     this.formatTarget = null
     this.lastSel = null
     this.expected = null
@@ -857,10 +872,16 @@ export class RichInput {
   /**
    * Selects the whole document. The browser's own select-all is useless here: the editing host holds
    * non-editable parts (headers, read-only paragraphs) and Chromium empties a selection that crosses them;
-   * pages are also virtualized, so the DOM only ever holds a part of the document.
+   * pages are also virtualized, so the DOM only ever holds a part of the document. (Not so in a host without `all`:
+   * its text is drawn whole.)
    */
   selectAll(): boolean {
     const root = this.root
+    if (root && !this.host.all) {
+      getSel(root)?.selectAllChildren(root)
+      this.whole = { sel: this.readSel(), acts: this.acts }
+      return true
+    }
     const all = this.host.all?.()
     if (!root || !all) return false
     const paras = Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter((el) => {
@@ -880,7 +901,9 @@ export class RichInput {
 
   /** a select-all is held: the selection is the whole document, though the DOM holds only the pages shown */
   get selectingAll(): boolean {
-    return !!this.override
+    if (this.override) return true
+    const now = this.whole?.sel && this.whole.acts === this.acts ? this.sel() : null
+    return !!now && sameSel(now, this.whole!.sel!)
   }
 
   /** after the document changed under a held select-all (a collaborator's edit): it is the whole document as it is now */

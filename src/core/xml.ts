@@ -55,7 +55,7 @@ export const MAX_XML_DEPTH = 1024
 export const tooDeep = () => new Error(`XML nested deeper than ${MAX_XML_DEPTH} elements`)
 
 /** characters an unfinished tag may run to before the file is refused (a tag is held whole: its attributes are read together) */
-const MAX_XML_TAG = 16 * 1024 * 1024
+export const MAX_XML_TAG = 16 * 1024 * 1024
 
 export class SaxParser {
   /** what of the last chunk waits for the next one: the start of a token, a few characters at most */

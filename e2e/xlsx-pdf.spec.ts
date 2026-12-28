@@ -36,8 +36,9 @@ describe('a sheet as a PDF page', () => {
     await v.page.evaluate((s) => document.body.insertAdjacentHTML('beforeend', `<div id="cmp" style="position:absolute;left:0;top:0;z-index:99">${s}</div>`), svg)
     await v.page.evaluate(() => document.fonts.ready)
 
-    // (in this wide font the dates do not fit their column: ### in both, as a General number gives up its decimals)
-    const words = ['Region', 'Revenue', 'North', '#########', '195', '4,134.00', '8.4%', '1E+06', 'TRUE', 'Margin']
+    // (this font is wider than the one the columns were made for: the dates are drawn narrower in both, a longer one is
+    // ###, and a General number gives up its decimals)
+    const words = ['Region', 'Revenue', 'North', '2026-01-16', '######', '195', '4,134.00', '8.4%', '1234568', 'TRUE', 'Margin']
     const boxes = await v.page.evaluate((words) => {
       const box = (el: Element, text: string) => {
         const r = el.getBoundingClientRect()

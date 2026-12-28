@@ -2,6 +2,7 @@ import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -320,7 +321,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s)}>
-          {tabs ? tabPieces(x.text, x.ptab) : x.text}
+          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
         </span>
       )
     case 'img': {
@@ -442,6 +443,8 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
   }
+  // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
+  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0, borderTop: 'none', borderBottom: 'none' })
   const first = from === 0
   const last = to === undefined
   if (!first) style.paddingTop = style.textIndent = style.borderTop = undefined

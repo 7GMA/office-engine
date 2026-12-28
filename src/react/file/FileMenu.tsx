@@ -121,7 +121,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     ])
   }
   if (o.canDownload && kind && o.attachments?.length) {
-    section(o.attachments.map((a, i) => ({ value: `attachment:${i}`, label: a.name, icon: 'save', hint: a.size, ...(i ? {} : { head: t.file.attachments }) }) as DropOption<string>))
+    section(o.attachments.map((a, i) => ({ value: `attachment:${i}`, label: a.name, file: true, icon: 'save', hint: a.size, ...(i ? {} : { head: t.file.attachments }) }) as DropOption<string>))
   }
   const tail: DropOption<string>[] = []
   if (kind && o.details) tail.push({ value: 'details', label: t.file.details, icon: 'info' })

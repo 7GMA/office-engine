@@ -10,7 +10,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
-import { changeOf, isStructural, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
+import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
 
@@ -34,16 +34,6 @@ interface Rec {
   /** who made the op (the site its id names) */
   site: string
 }
-
-/**
- * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
- * made them, so 300 of a site are never short; records are not kept by the order they were made *here*: that order
- * differs between replicas (an op that commuted with a remote one was applied before it here and after it there), and
- * with it which record a global limit drops, so a shared revert was applied by one replica and skipped by another.
- * The ops of one site are applied in the order of their ids everywhere, so the last `MAX_RECS` of each are the same
- * on every replica.
- */
-const MAX_RECS = 300
 
 /** the site of an op id (`site.counter.nonce`, see `CollabSession.nextId`; any other id is a site of its own) */
 const siteOf = (id: string) => {
