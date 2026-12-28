@@ -237,3 +237,84 @@ describe('syntax highlighting', () => {
     expect(await code.getAttribute('data-language')).toBe('python')
   })
 })
+
+describe('indenting in the source editor (#389)', () => {
+  const T = 'def total(items):\n\tsum = 0\n\tfor i in items:\n\t\tsum += i\n\treturn sum\n'
+  const edit = async (text: string, name: string) => {
+    const v = await viewer({ src: 'samples/sample.docx', onSave: true, editable: true })
+    await openText(v, text, name)
+    const input = v.page.getByTestId('de-source-input')
+    await input.waitFor()
+    const select = (a: number, b = a) => input.evaluate((e: HTMLTextAreaElement, [a, b]) => (e.focus(), e.setSelectionRange(a, b)), [a, b] as const)
+    const selected = () => input.evaluate((e: HTMLTextAreaElement) => e.value.slice(e.selectionStart, e.selectionEnd))
+    return { v, input, select, selected, key: (k: string) => v.page.keyboard.press(k) }
+  }
+
+  test('Tab moves the selected lines in, Shift+Tab out, each in one step of undo; the lines stay selected', async () => {
+    const { v, input, select, selected, key } = await edit(T, 'cart.py')
+    await select(T.indexOf('\tsum = 0'), T.indexOf('\treturn') - 1)
+    await key('Tab')
+    const inner = '\t\tsum = 0\n\t\tfor i in items:\n\t\t\tsum += i'
+    expect(await input.inputValue()).toBe(`def total(items):\n${inner}\n\treturn sum\n`)
+    expect(await selected()).toBe(inner)
+    await key('Shift+Tab')
+    expect(await input.inputValue()).toBe(T)
+    await key('ControlOrMeta+z')
+    expect(await input.inputValue()).toBe(`def total(items):\n${inner}\n\treturn sum\n`)
+    await key('ControlOrMeta+z')
+    expect(await input.inputValue()).toBe(T)
+    expect(v.errors).toEqual([])
+  })
+
+  test('thousands of lines go in at once, as they are, in one step of undo', async () => {
+    const text = Array.from({ length: 3000 }, (_, i) => `${i % 7 ? '\t' : ''}if (a[${i}] < b && c > "d" &amp; '\u00a0') {}  <b>é\u{1f600}</b>`).join('\n') + '\n\n'
+    const { v, input, selected, key } = await edit(text, 'long.ts')
+    await input.focus()
+    await key('ControlOrMeta+a')
+    // (line by line this took many seconds; the drawing of the lines is not counted)
+    const took = await input.evaluate((e) => {
+      const t = performance.now()
+      e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      return performance.now() - t
+    })
+    const moved = text.replace(/^(?=.)/gm, '\t')
+    expect(await input.inputValue()).toBe(moved)
+    expect(took).toBeLessThan(3000)
+    expect((await selected()).split('\n').length).toBeGreaterThanOrEqual(3000)
+    await key('ControlOrMeta+z')
+    expect(await input.inputValue()).toBe(text)
+    expect(v.errors).toEqual([])
+  })
+
+  test("Tab at the caret types the file's own indentation; Shift+Tab takes it away, down to nothing", async () => {
+    const { v, input, select, key } = await edit('a {\n    b\n}\n', 'x.ts')
+    await select(12)
+    await key('Tab')
+    expect(await input.inputValue()).toBe('a {\n    b\n}\n    ')
+    await key('Shift+Tab')
+    expect(await input.inputValue()).toBe('a {\n    b\n}\n')
+    expect(await input.evaluate((e) => e === document.activeElement)).toBe(true)
+    expect(v.errors).toEqual([])
+  })
+
+  test('Enter after an opening bracket goes a level in, a closing one after the caret to its own line', async () => {
+    const { v, input, select, key } = await edit('if (a) {}\n', 'x.ts')
+    await select(8)
+    await key('Enter')
+    await v.page.keyboard.type('b')
+    expect(await input.inputValue()).toBe('if (a) {\n  b\n}\n')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Escape, then Tab or Shift+Tab, leaves the editor and changes nothing', async () => {
+    for (const k of ['Tab', 'Shift+Tab']) {
+      const { v, input, select, key } = await edit(T, 'cart.py')
+      await select(0)
+      await key('Escape')
+      await key(k)
+      expect(await input.evaluate((e) => e === document.activeElement)).toBe(false)
+      expect(await input.inputValue()).toBe(T)
+      expect(v.errors).toEqual([])
+    }
+  })
+})
