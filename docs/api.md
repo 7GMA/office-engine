@@ -86,7 +86,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `pdfjs`            | `PdfJsSource`                                                | –         | pdf.js, to show PDF files: a module URL, an `import()` function or the module; loaded when a PDF opens. See [PDF files](#pdf-files)                          |
 | `onRename`         | `(name) => void`                                             | –         | File → Rename result (extension included)                                                                                                                    |
 | `onClose`          | `() => void`                                                 | –         | Adds File → Close                                                                                                                                            |
-| `onSave`           | `(blob, name) => void`                                       | download  | Receives saved file (downloads by default): the Office file, or a Markdown / HTML / SVG / source file (an `.odt` with `nativeOdf`) as itself                |
+| `onSave`           | `(blob, name) => void`                                       | download  | Receives saved file (downloads by default): the Office file, or a Markdown / HTML / SVG / source file (an `.odt` with `nativeOdf`) as itself, `blob.type` naming its `charset`                |
 | `onDirtyChange`    | `(dirty) => void`                                            | –         | Whether there are unsaved changes                                                                                                                            |
 | `collab`           | `CollabOptions`                                              | –         | Real-time collaboration, see [collaboration](collaboration.md)                                                                                               |
 | `comments`         | `CommentOptions \| false`                                    | `{}`      | Comments (see below); `false` hides them                                                                                                                     |
@@ -625,6 +625,8 @@ await doc.call('xlsx.block', 0, 1000, 1100) // formatted cells, rows [1000, 1100
 await doc.call('pptx.slide', 12)           // slide model with layout/master/theme resolved
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '=SUM(A1:A4)' }])
 await doc.call('xlsx.set', 0, [{ r: 5, c: 1, input: '1.234,5' }], { locale: 'de-DE' }) // numbers typed in a locale: 1234.5
+const set = await doc.call('xlsx.set', 0, [{ r: 6, c: 1, input: '$1,234,567.50' }])
+await doc.call('xlsx.sheetOp', 0, { op: 'widen', cols: [{ c: 1, px: 120 }], joins: set?.step }) // columns widened for what that edit wrote: one Undo takes back both, whatever was edited in between (undone meanwhile: nothing is widened)
 const clip = await doc.call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 9, c1: 2 })   // cells as they are (values, formats, formulas) + `text` for the clipboard. Rows a filter hides (the sheet's or a table's) are left out, and `rows` then says which row each row of `cells` is (hand it on as `from.rows`); a fourth argument `true` takes them too (cells to cut)
 await doc.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 20, c0: 0, r1: 29, c1: 2 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 } })
 await doc.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 0, r1: 9, c1: 0 }, dir: 'down' }) // A2:A10 take what A1 holds (formulas keep their relative references); `dir: 'right'` fills across
@@ -645,7 +647,7 @@ await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet aft
 await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), the values as shown
 // open(src, { residentCells: 12_000_000 }): cells of a CSV / TSV kept in memory; the other rows are read from the file as they are shown
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
-// byte order mark, the declared charset, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
+// byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
 // open(src, { language: 'python' }): a text file is source code in this language (as the `language` prop)
 // the worker also emits `warning` ({ text }) when a file opened but not whole: a CSV with more than 16,384 columns (the viewer shows it as a message)
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
@@ -655,6 +657,7 @@ const blob = await doc.call('save')        // edited file
 const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as
 await doc.call('plain.source')             // text of a Markdown / HTML / diagram / source file (null for other files)
 await doc.call('plain.original')           // a source file's bytes as opened (null for other files)
+await doc.call('plain.file')               // { bytes, form: { encoding, bom, html } }: what a text is written over, in the form of the file (null when plain.source is)
 doc.destroy()
 
 // syntax colors, DOM-free (the tokenizer of the code view, the Markdown code blocks and @p10node/markdown)

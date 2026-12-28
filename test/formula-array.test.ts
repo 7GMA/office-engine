@@ -246,10 +246,10 @@ describe('what spills', () => {
   const yes = [
     'A1:A3', 'A:A*2', 'SEQUENCE(3)', '{1,2}', 'IF(A1:A3>1,1,0)', 'LEN(A1:A3)', 'VLOOKUP(A1:A3,D:E,2,0)', 'SORT(A1:A3)&"x"', 'Name', 'A1#', 'LET(x,A1:A3,x)', 'LET(x,A1,y,B1:B3,x*y)',
     'LAMBDA(x,x+1)(A1:A3)', 'Unknown(1)', 'Table1[Qty]',
-    'INDEX(A1:C3,0,1)', 'INDEX(A1:C3,2)', 'INDEX(A1:C3,,2)', 'OFFSET(A1,1,1,3)', 'OFFSET(A1:A3,1,0)', 'XLOOKUP(1,A1:A9,B1:C9)', 'XLOOKUP(A1:A3,D:D,E:E)', 'ROW(A1:A3)', 'INDIRECT("A1:A3")',
+    'INDEX(A1:C3,0,1)', 'INDEX(A1:C3,2)', 'INDEX(A1:C3,,2)', 'OFFSET(A1,1,1,3)', 'OFFSET(A1:A3,1,0)', 'XLOOKUP(1,A1:A9,B1:C9)', 'XLOOKUP(A1:A3,D:D,E:E)', 'ROW(A1:A3)', 'INDIRECT("A1:A3")', 'MAX(LEN(A1:A3))',
   ]
   const no = [
-    'A1+B1', 'SUM(A1:A3)', 'VLOOKUP(A1,D:E,2,0)', 'LET(x,A1,x*2)', 'LET(f,LAMBDA(a,a+1),f(4))', 'LAMBDA(x,x+1)(5)', 'LAMBDA(a,[b],IF(ISOMITTED(b),a,a+b))(5)', 'COUNTIF(A:A,B1)', '@A1:A3', 'IF(A1>1,B1,C1)', 'SUMPRODUCT(A1:A3,B1:B3)', 'TEXTJOIN(",",TRUE,A1:A3)', '{1}', 'MAX(LEN(A1:A3))',
+    'A1+B1', 'SUM(A1:A3)', 'VLOOKUP(A1,D:E,2,0)', 'LET(x,A1,x*2)', 'LET(f,LAMBDA(a,a+1),f(4))', 'LAMBDA(x,x+1)(5)', 'LAMBDA(a,[b],IF(ISOMITTED(b),a,a+b))(5)', 'COUNTIF(A:A,B1)', '@A1:A3', 'IF(A1>1,B1,C1)', 'SUMPRODUCT(A1:A3,B1:B3)', 'TEXTJOIN(",",TRUE,A1:A3)', '{1}',
     'INDEX(A1:C3,2,2)', 'INDEX(A1:A9,MATCH(1,B1:B9,0))', 'OFFSET(A1,1,1)', 'OFFSET(A1:A3,1,0,1,1)', 'XLOOKUP(1,A1:A9,B1:B9)', 'XLOOKUP(1,A1:A1,B1:B1)', 'ROW()', 'ROW(A5)', 'A1:A1',
   ]
   test('formulas that may give several values are dynamic arrays', () => {
@@ -268,6 +268,42 @@ describe('what spills, with the names of the workbook', () => {
     expect(spills(parseFormula('Twice(21)'), names)).toBe(false)
     expect(spills(parseFormula('Twice(A1:A3)'), names)).toBe(true)
     expect(spills(parseFormula('Nope+1'), names)).toBe(true)
+  })
+})
+
+describe('what is marked', () => {
+  test('a parameter of the class of arrays needs no mark for what is computed in it', () => {
+    for (const f of [
+      'CORREL(A1:A3*2,B1:B3)', 'PEARSON(A1:A3,B1:B3*1)', 'SLOPE(LN(A1:A3),B1:B3)', 'INTERCEPT(A1:A3*1,B1:B3)', 'RSQ(A1:A3*1,B1:B3)', 'STEYX(A1:A3*1,B1:B3)', 'FORECAST(1,A1:A3*1,B1:B3)', 'FORECAST.LINEAR(1,A1:A3*1,B1:B3)',
+      'COVAR(A1:A3*1,B1:B3)', 'COVARIANCE.P(A1:A3*1,B1:B3)', 'COVARIANCE.S(A1:A3*1,B1:B3)', 'CHITEST(A1:A3*1,B1:B3)', 'CHISQ.TEST(A1:A3*1,B1:B3)', 'FTEST(A1:A3*1,B1:B3)', 'F.TEST(A1:A3*1,B1:B3)', 'TTEST(A1:A3*1,B1:B3,2,1)', 'T.TEST(A1:A3*1,B1:B3,2,1)',
+      'PROB(A1:A3*1,B1:B3,1)', 'MODE(A1:A3*1)', 'MODE.SNGL(A1:A3*1)', 'ROWS(A1:A3*1)', 'COLUMNS(A1:A3*1)', 'MDETERM(A1:C3*1)', 'SUM(MINVERSE(A1:C3*1))', 'SUM(MMULT(A1:C3*1,A1:C3))', 'SUM(TRANSPOSE(A1:A3*1))', 'IRR(A1:A3*1)', 'MIRR(A1:A3*1,0.1,0.1)',
+    ])
+      expect([f, spills(parseFormula(f))]).toEqual([f, false])
+    // (a value beside them is one value)
+    for (const f of ['FORECAST(A1:A3,B1:B3,C1:C3)', 'IRR(A1:A3,B1:B3*1)', 'MIRR(A1:A3,B1:B3*1,0.1)', 'SUM(A1:A3*1)']) expect([f, spills(parseFormula(f))]).toEqual([f, true])
+  })
+
+  test('an array constant where IFS, SWITCH, LOOKUP, INDEX or OFFSET take one value', () => {
+    for (const f of ['SUM(IFS({1,2}>1,1,TRUE,0))', 'SUM(SWITCH({1,2},1,5,0))', 'SUM(LOOKUP({1,2},A1:A3))', 'SUM(INDEX(A1:C3,1,{1,2}))', 'SUM(N(OFFSET(A1,{0,1},0)))']) expect([f, spills(parseFormula(f))]).toEqual([f, true])
+    for (const f of ['SUM(LEN({"a","b"}))', 'SUM(CHOOSE({1,2},1,2))', 'SUMPRODUCT(LOOKUP({1,2},A1:A3))', 'LOOKUP(2,{1,2,3})']) expect([f, spills(parseFormula(f))]).toEqual([f, false])
+  })
+
+  test('what LET computes inside a sum of arrays intersects there in the older language', () => {
+    expect(spills(parseFormula('SUMPRODUCT(LET(x,INDEX(C1:C3,{1,3}),x))'))).toBe(true)
+  })
+
+  test('a name is walked once, and one that names itself is as one not known', () => {
+    let read = 0
+    const names = (name: string) => {
+      read++
+      const n = /^n(\d)$/.exec(name)?.[1]
+      if (name === 'self') return parseFormula(Array(7).fill('self').join('+'))
+      return n === undefined ? undefined : parseFormula(Number(n) < 7 ? Array(5).fill(`n${Number(n) + 1}`).join('+') : 'S!$A$1')
+    }
+    expect(spills(parseFormula('n0*2'), names)).toBe(false)
+    expect(spills(parseFormula('self*2'), names)).toBe(true)
+    // (each definition asked for where it is named, and walked but the first time)
+    expect(read).toBeLessThan(50)
   })
 })
 

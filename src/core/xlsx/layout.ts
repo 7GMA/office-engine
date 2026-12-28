@@ -28,7 +28,7 @@ type FilterState = NonNullable<LayoutState['filter']> | null
 export interface LayoutDelta {
   /** merges that were taken away (`gone`) and made (`made`) */
   merges?: { gone: Merge[]; made: Merge[] }
-  /** runs of columns whose `<col>` changed (null: the columns have none) */
+  /** runs of columns whose `<col>` changed (null: the columns have none), in the order they did: a column may be in two of them */
   cols?: { min: number; max: number; before: ColProps | null; after: ColProps | null }[]
   /** rows whose attributes changed (null: the row has none) */
   rows?: { r: number; before: RowAttrs | null; after: RowAttrs | null }[]
@@ -184,7 +184,7 @@ export function applyDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | 'ne
   }
   if (delta.cols) {
     let list = d.colInfo
-    for (const c of delta.cols) list = setCols(list, c.min, c.max, next ? c.after : c.before)
+    for (const c of next ? delta.cols : [...delta.cols].reverse()) list = setCols(list, c.min, c.max, next ? c.after : c.before)
     d.colInfo = joinCols(list)
     d.dirtyCols = true
   }

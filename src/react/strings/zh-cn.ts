@@ -612,6 +612,7 @@ export const zhCn: Strings = {
   },
 
   source: {
+    savedUtf8: (encoding: string) => `文件已保存为 UTF-8：${encoding} 无法表示其中的某些字符。`,
     source: '源代码',
     language: '语言',
     lineCount: '行数',

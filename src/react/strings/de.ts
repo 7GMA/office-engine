@@ -597,6 +597,7 @@ export const de: Strings = {
   },
 
   source: {
+    savedUtf8: (encoding: string) => `Die Datei wurde als UTF-8 gespeichert: ${encoding} kann einige ihrer Zeichen nicht darstellen.`,
     source: 'Quelltext',
     language: 'Sprache',
     lineCount: 'Zeilen',
