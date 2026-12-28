@@ -30,11 +30,12 @@ import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { dataTableXml, isXml, xtraOf } from './cellxtra'
+import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
 import { copySheetRels } from './sheet-copy'
-import { declared, dropTableParts, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, resizeRules, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   parseRange,
-  colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
+  colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
@@ -100,6 +101,8 @@ export interface Change {
   sections?: Extract<RefChange, { kind: 'sections' }>
   /** the change wrote header cells of tables: the columns named by them, also those that keep their name */
   renamed?: HeaderRename[]
+  /** a table took cells in, or got a calculated column formula (`growTable`) */
+  grown?: Grown
   /**
    * What those renames rewrote besides the change's own cells (parts, formulas, rules, sections), made after all the
    * rest of the change. Only an exact Undo or Redo puts it back: an operation that takes the change back in a room
@@ -144,6 +147,7 @@ export interface XRec {
   parts?: PartPatch[]
   tails?: SectionEdit[]
   renamed?: HeaderRename[]
+  grown?: Grown
   moved?: Relocation
   others?: { sheet: string; key: number; prev: string; next: string }[]
   restyle?: { keys: number[]; before: number[]; after: number[] }
@@ -151,6 +155,20 @@ export interface XRec {
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
   filtered?: boolean
   styles: Record<number, XfSpec>
+}
+
+/**
+ * What `growTable` made of a table, as content: the rows and the columns it took in (spans of the sheet's: what is
+ * inserted among them later is none of them), the calculated column formulas it set, by the sheet's column (null: none),
+ * and the names of the columns it got. `cf`: conditional formats grew with it.
+ */
+export interface Grown {
+  table: string
+  rows: [number, number][]
+  cols: [number, number][]
+  calc: [col: number, prev: string | null, next: string | null][]
+  names: [col: number, name: string][]
+  cf?: boolean
 }
 
 /** numbers as runs of equal steps: [first, step, count, …] */
@@ -972,6 +990,8 @@ export class XlsxEditor {
         return this.denySheet(d, 'dataValidation', 'changing the data validation')
       case 'filterBy':
         return this.denySheet(d, 'autoFilter', 'filtering')
+      case 'table':
+        throw new Error('This sheet is protected: its tables do not grow. Unprotect the sheet (in Excel) to change it.')
       case 'filter':
         // (as in Excel: what a protected sheet may allow is the use of the filter it has, not putting one on or taking it off)
         throw new Error('This sheet is protected: turning its filter on or off is not allowed. Unprotect the sheet (in Excel) to change it.')
@@ -1516,6 +1536,18 @@ export class XlsxEditor {
     return res
   }
 
+  /** what the header cell (r, c) names its column; `shown`: what the cells of its row show, by column */
+  private headerText(d: SheetData, r: number, c: number, shown: Map<number, string>): string {
+    // A text is the name as it is, whatever its format shows around it (or hides). A number, a date or a boolean is
+    // named as it shows, and by its value where the format shows nothing.
+    const f = d.formulas.get(r * MAX_COL + c)
+    if (f !== undefined) return '=' + stripFunctionPrefixes(f)
+    const e = getEntry(d, r, c)
+    if (e?.[0] === T_STR) return String(e[1])
+    if (e?.[0] === T_SST) return this.wb.sst[e[1] as number] ?? ''
+    return shown.get(c) || (e && e[0] !== T_EMPTY ? String(e[1]) : '')
+  }
+
   /**
    * A table's header cell and its column's name are one thing (a file where they differ is repaired on opening). The
    * header cells `ch` wrote hold text, not empty and unlike the others of their table, as Excel has it, and their
@@ -1538,39 +1570,8 @@ export class XlsxEditor {
       if (!cols.length) continue
       touched = true
       const shown = new Map((await this.wb.block(ch.sheet, t.r0, t.r0 + 1)).rows[0]?.cells.map((c) => [c[0], c[1]]))
-      // A text is the name as it is, whatever its format shows around it (or hides). A number, a date or a boolean is
-      // named as it shows, and by its value where the format shows nothing.
-      const text = (i: number) => {
-        const f = d.formulas.get(at(i))
-        if (f !== undefined) return '=' + stripFunctionPrefixes(f)
-        const e = getEntry(d, t.r0, t.c0 + i)
-        if (e?.[0] === T_STR) return String(e[1])
-        if (e?.[0] === T_SST) return this.wb.sst[e[1] as number] ?? ''
-        return shown.get(t.c0 + i) || (e && e[0] !== T_EMPTY ? String(e[1]) : '')
-      }
-      const mine = new Set(cols)
-      const taken = new Set(t.columns.filter((_, i) => !mine.has(i)).map((n) => n.toLowerCase()))
-      const names = new Map<number, string>()
-      const claim = (i: number, name: string) => {
-        names.set(i, name)
-        taken.add(name.toLowerCase())
-      }
-      // (a header written as it was keeps its name: another one typed like it gets the number)
-      for (const i of cols) if (text(i) === t.columns[i] && !taken.has(t.columns[i].toLowerCase())) claim(i, t.columns[i])
-      const next = new Map<string, number>()
-      for (const i of cols) {
-        if (names.has(i)) continue
-        const typed = cutText(text(i), MAX_HEADER)
-        let name = typed
-        if (!name || taken.has(name.toLowerCase())) {
-          const base = typed || 'Column'
-          let n = next.get(base.toLowerCase()) ?? (typed ? 2 : 1)
-          do name = cutText(base, MAX_HEADER - String(n).length) + n++
-          while (taken.has(name.toLowerCase()))
-          next.set(base.toLowerCase(), n)
-        }
-        claim(i, name)
-      }
+      const text = (i: number) => this.headerText(d, t.r0, t.c0 + i, shown)
+      const names = headerNames(cols, text, t.columns)
       const changed = new Map<number, string>()
       for (const i of cols) {
         const name = names.get(i)!
@@ -1775,6 +1776,341 @@ export class XlsxEditor {
       if (r && !l && ast.op === '+') return r
     }
     return undefined
+  }
+
+  // ---------------------------------------------------------------- tables that grow (`grow.ts`)
+
+  private filledCell(d: SheetData, r: number, c: number): boolean {
+    const e = getEntry(d, r, c)
+    return d.formulas.has(r * MAX_COL + c) || (!!e && e[0] !== T_EMPTY && e[1] !== '')
+  }
+
+  /** the cells of sheet `d` table `t` cannot take in */
+  private inWay(d: SheetData, t: TableInfo): Range[] {
+    const arrays = [...d.arrays.values()].filter((g) => g.r1 > g.r0 || g.c1 > g.c0)
+    return obstacles(t, [...d.merges, ...arrays, ...this.wb.pivots.filter((p) => p.sheet === t.sheet), ...(d.filter ? [d.filter] : [])], this.wb.tables)
+  }
+
+  private freeFor(d: SheetData, t: TableInfo, a: Range): boolean {
+    return !this.inWay(d, t).some((g) => g.r0 <= a.r1 && g.r1 >= a.r0 && g.c0 <= a.c1 && g.c1 >= a.c0)
+  }
+
+  /**
+   * What the tables of `sheet` take in when `written` is typed or pasted: asked before the write, of the cells as they
+   * are, and applied after it (`sheetOp`), as a step of Undo of its own. Undefined: nothing grows.
+   */
+  private async growthOf(sheet: number, written: Written[]): Promise<SheetOp | undefined> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const name = this.wb.sheets[sheet].name
+    const tables = this.wb.tables.filter((t) => t.sheet === name)
+    if (d.protection || !tables.length || !written.length) return
+    const last = written.reduce((m, w) => Math.max(m, w.r), 0)
+    for (const t of tables) if (last >= t.r0 && written[0].r <= t.r1 + 1) await this.wb.ensure(d, t.r0, Math.max(t.r1, last))
+    return tableGrowth(tables, written, (r, c) => this.filledCell(d, r, c), (t) => this.inWay(d, t))
+  }
+
+  /** `growthOf` a `setCells` of `inputs` */
+  async growthOfInputs(sheet: number, inputs: CellInput[]): Promise<SheetOp | undefined> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const xfs = this.wb.styles.xfs
+    return this.growthOf(sheet, inputs.map(({ r, c, input, read }) => {
+      // (a Text cell keeps what looks like a formula as text)
+      const formula = input.length > 1 && input[0] === '=' && (read === undefined || read[0] === 'f') && xfs[getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)]?.numFmt !== '@'
+      return { r, c, filled: input !== '', ...(formula ? { formula: input.slice(1) } : {}) }
+    }))
+  }
+
+  /** `growthOf` a `paste` (no other operation makes a table grow) */
+  async growthOfPaste(sheet: number, given: SheetOp): Promise<SheetOp | undefined> {
+    await this.ready()
+    const op = this.leavingOut(this.sheet(sheet), given)
+    if (op.op !== 'paste') return
+    const rows = rowsFrom(op.range.r0, op.cells.length, op.skip ?? [])
+    return this.growthOf(sheet, op.cells.flatMap((row, i) => row.map((cell, j) => ({ r: rows[i], c: op.range.c0 + j, filled: !!cell && (cell[3] !== undefined || (cell[0] !== T_EMPTY && cell[1] !== '')) }))))
+  }
+
+  /** where Tab in the last cell of `table` puts its new row, and whether a row of the sheet is inserted for it */
+  async tableRow(sheet: number, table: string): Promise<{ at: number; insert: boolean; c0: number; c1: number } | null> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const t = this.tableNamed(table)
+    if (d.protection || d.pages || !t || t.bound || t.sheet !== this.wb.sheets[sheet].name || t.r1 + 1 >= MAX_ROWS) return null
+    // (above a totals row: inserted among the table's rows, it is one of them)
+    const at = t.totals ? t.r1 : t.r1 + 1
+    let free = !t.totals && this.freeFor(d, t, { r0: at, r1: at, c0: t.c0, c1: t.c1 })
+    for (let c = t.c0; free && c <= t.c1; c++) free = !this.filledCell(d, at, c)
+    // (a row of the sheet inserted would move what stands beside the table across that line: then the table gets none)
+    if (!free && this.tornBy(d, t, at)) return null
+    return { at, insert: !free, c0: t.c0, c1: t.c1 }
+  }
+
+  /** whether something beside table `t` stands in the row `at` or the one above it, where a row inserted at `at` parts them */
+  private tornBy(d: SheetData, t: TableInfo, at: number): boolean {
+    for (const r of [at - 1, at]) {
+      const row = d.rows[r]
+      if (!row) continue
+      for (let k = 0; k < row.length; k += 4) {
+        const c = row[k] as number
+        if ((c < t.c0 || c > t.c1) && this.filledCell(d, r, c)) return true
+      }
+    }
+    return this.inWay(d, t).some((g) => g.r0 <= at && g.r1 >= at - 1 && (g.c0 < t.c0 || g.c1 > t.c1))
+  }
+
+  /** the conditional formats that cover the rows of a table's data down to `from` go on to `to` */
+  private async cfResized(sheet: number, t: TableInfo, c1: number, from: number, to: number): Promise<SectionEdit[]> {
+    const s = this.wb.sheets[sheet]
+    return resizeRules(this.tailEntry(s, await this.tailOf(s.path)), (sqref) =>
+      sqref.trim().split(/\s+/).map((part) => {
+        const g = parseRange(part.replace(/\$/g, ''))
+        return g && covers(g, t, c1, from) ? `${colName(g.c0)}${g.r0 + 1}:${colName(g.c1)}${to + 1}` : part
+      }).join(' '))
+  }
+
+  /**
+   * A table takes in the rows `down` and the columns `right` (see `reach`), its rows `rows` are made ready, and `calc`
+   * fills its column: the columns it gets are named after their header cells, a new row gets the formats of the row
+   * above and the formulas of the calculated columns. Nothing a cell holds is written over: what was put in the cells
+   * taken in meanwhile (in a room) stays.
+   */
+  private async growTable(sheet: number, d: SheetData, op: Extract<SheetOp, { op: 'table' }>): Promise<XlsxEditResult> {
+    const none: XlsxEditResult = { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 } }
+    if (!readableGrowth(op)) {
+      if (this.unchecked) return none
+      throw new Error('A table cannot grow so: the operation does not name rows and columns of a sheet, or its formula does not read')
+    }
+    const t = this.tableNamed(op.table)
+    if (!t?.part || t.sheet !== this.wb.sheets[sheet].name || !this.wb.pkg.has(t.part)) return none
+    await this.wb.ensure(d, t.r0, Math.min(MAX_ROWS - 1, Math.max(t.r1, op.down?.[1] ?? 0)))
+    const to = { r0: t.r0, c0: t.c0, ...(t.bound ? { r1: t.r1, c1: t.c1 } : reach(t, op.down, op.right, (r, c) => this.filledCell(d, r, c), this.inWay(d, t))) }
+    const first = t.r0 + t.headers
+    const end = to.r1 - t.totals
+    const xml = await this.wb.pkg.text(t.part)
+    const calcs = calculatedColumns(xml)
+    const changes = new Map<number, CellChange>()
+    const at = (r: number, c: number): CellChange => {
+      const key = r * MAX_COL + c
+      let ch = changes.get(key)
+      if (!ch) {
+        const e = getEntry(d, r, c)
+        const f = d.formulas.get(key)
+        changes.set(key, (ch = { key, prev: e, prevF: f, next: e, nextF: f }))
+      }
+      return ch
+    }
+    const now = (r: number, c: number) => changes.get(r * MAX_COL + c)
+    const styleAt = (r: number, c: number) => (now(r, c)?.next ?? getEntry(d, r, c))?.[2] ?? this.lockStyleAt(d, r, c)
+    const filled = (r: number, c: number) => now(r, c)?.nextF !== undefined || this.filledCell(d, r, c)
+    const fill = (r: number, c: number, f: string) => {
+      const ch = at(r, c)
+      ch.nextF = f
+      ch.next = [T_STR, '=' + f, styleAt(r, c)]
+    }
+
+    // the columns it gets, named as their header cells say
+    const added: string[] = []
+    if (to.c1 > t.c1) {
+      const shown = new Map(t.headers ? (await this.wb.block(sheet, t.r0, t.r0 + 1)).rows[0]?.cells.map((c) => [c[0], c[1]]) : [])
+      const places = Array.from({ length: to.c1 - t.c1 }, (_, i) => t.columns.length + i)
+      const names = headerNames(places, (i) => (t.headers ? this.headerText(d, t.r0, t.c0 + i, shown) : ''), t.columns)
+      for (const i of places) {
+        const name = names.get(i)!
+        added.push(name)
+        const c = t.c0 + i
+        const e = getEntry(d, t.r0, c)
+        if (!t.headers || (d.formulas.get(t.r0 * MAX_COL + c) === undefined && (e?.[0] === T_STR || e?.[0] === T_SST) && this.headerText(d, t.r0, c, shown) === name)) continue
+        const ch = at(t.r0, c)
+        ch.next = [T_STR, name, styleAt(t.r0, c)]
+        ch.nextF = undefined
+      }
+    }
+    // the rows it gets
+    const rows = new Set<number>()
+    for (let r = t.r1 - t.totals + 1; r <= end; r++) rows.add(r)
+    if (op.rows) for (let r = Math.max(first, op.rows[0]); r <= Math.min(end, op.rows[1]); r++) rows.add(r)
+    for (const r of rows) {
+      for (let c = t.c0; c <= to.c1; c++) {
+        const f = calcs[c - t.c0]
+        if (f !== undefined && !filled(r, c)) fill(r, c, translateFormula(f, r - first, 0))
+        const above = r > first ? styleAt(r - 1, c) : 0
+        if (!above || styleAt(r, c)) continue
+        const ch = at(r, c)
+        ch.next = ch.next ? [ch.next[0], ch.next[1], above] : [T_EMPTY, '', above]
+      }
+    }
+    // the calculated column
+    const formulas = new Map<number, string | null>()
+    const set: Grown['calc'] = []
+    const calc = op.calc
+    if (calc && calc.r >= first && calc.r <= end && calc.c >= t.c0 && calc.c <= to.c1 && !d.dynamic.has(calc.r * MAX_COL + calc.c)) {
+      // (the cell typed holds it already; a sort made at the same moment may have moved it, and the rest is relative)
+      for (let r = first; r <= end; r++) if (!filled(r, calc.c)) fill(r, calc.c, translateFormula(calc.f, r - calc.r, 0))
+      const own = withFunctionPrefixes(translateFormula(calc.f, first - calc.r, 0), t.name)
+      const had = calcs[calc.c - t.c0] ?? null
+      if (own !== had) {
+        formulas.set(calc.c - t.c0, own)
+        set.push([calc.c, had, own])
+      }
+    }
+    // formulas in the cells taken in are now formulas of the table's cells (`[@Qty]` names it)
+    for (let r = to.r0; r <= to.r1; r++) {
+      for (let c = r > t.r1 ? to.c0 : t.c1 + 1; c <= to.c1; c++) if (d.formulas.get(r * MAX_COL + c)?.includes('[')) at(r, c)
+    }
+
+    const grew = to.r1 !== t.r1 || to.c1 !== t.c1
+    const next = grew || formulas.size ? reshapeTable(xml, to, t.totals, added, formulas) : xml
+    if (next === xml && !changes.size) return none
+    const ch: Change = { sheet, cells: [...changes.values()], range: to, sheetwide: true }
+    const tables = this.wb.tables
+    if (next !== xml) {
+      ch.parts = [{ path: t.part, prev: xml, next }]
+      // (the one table is read again, not the workbook: that would have every formula looked up and computed anew)
+      ch.book = this.retabled(t, next)
+      this.wb.pkg.setPart(t.part, next)
+      this.wb.tables = ch.book.after.tables
+      const rows: Grown['rows'] = to.r1 > t.r1 ? [[t.r1 + 1, to.r1]] : []
+      const cols: Grown['cols'] = to.c1 > t.c1 ? [[t.c1 + 1, to.c1]] : []
+      ch.grown = { table: t.name, rows, cols, calc: set, names: added.map((name, i) => [t.c1 + 1 + i, name]) }
+      this.bookChanged = true
+    }
+    // a list or a rule that covers the whole of a column's data goes on over the new rows
+    // (the rows are in order: those the growth adds, or those said to be made ready)
+    let [lo, last] = [Infinity, -1]
+    for (const r of rows) [lo, last] = [Math.min(lo, r), Math.max(last, r)]
+    const oldEnd = lo - 1
+    let cf: SectionEdit[] = []
+    if (rows.size) {
+      const rules = d.validations.map((v) => (v.ranges.some((g) => covers(g, t, t.c1, oldEnd)) ? { ...v, ranges: v.ranges.map((g) => (covers(g, t, t.c1, oldEnd) ? { ...g, r1: last } : g)) } : v))
+      if (rules.some((v, i) => v !== d.validations[i])) {
+        ch.rules = [{ sheet, byRule: true, before: d.validations, after: rules }]
+        setValidations(d, rules)
+      }
+      cf = await this.cfResized(sheet, t, t.c1, oldEnd, last)
+      if (cf.length && ch.grown) ch.grown.cf = true
+    }
+    this.apply(d, ch.cells, 'next')
+    this.addSections(ch, cf)
+    this.formulaTouched = true
+    this.newStep(ch)
+    return { sheet, range: to, sheetwide: true, layout: this.layout(sheet), recalc: this.recalcResized(tables) }
+  }
+
+  /** the workbook's tables and names before and after table `t`'s part reads `xml` */
+  private retabled(t: TableInfo, xml: string): NonNullable<Change['book']> {
+    const before: BookState = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
+    const info = tableInfo(parseXml(xml), t.sheet, t.part!)
+    return { before, after: { ...before, tables: before.tables.map((x) => (x.part === t.part && info ? info : x)) } }
+  }
+
+  /**
+   * After tables that were `before` took rows or columns in, or gave them back: a recalculation like the one after any
+   * edit of cells, of the cells that came in or went out (and of the volatile formulas, whatever those read), plus the
+   * formulas that read what changed of a table. Returns the sheets computed in, the last change's included.
+   */
+  private recalcResized(before: TableInfo[]): number[] {
+    const changed: { sheet: number; key: number }[] = []
+    const readers: { sheet: number; key: number }[] = []
+    for (const now of this.wb.tables) {
+      const was = before.find((x) => x.part === now.part)
+      if (!was || was === now) continue
+      const sheet = this.wb.sheets.findIndex((s) => s.name === now.sheet)
+      if (sheet < 0) continue
+      for (let r = now.r0; r <= Math.max(was.r1, now.r1); r++) {
+        // (a row that came or went is all of the table's; of the others, the columns that did)
+        const from = r > Math.min(was.r1, now.r1) ? now.c0 : Math.min(was.c1, now.c1) + 1
+        for (let c = from; c <= Math.max(was.c1, now.c1); c++) changed.push({ sheet, key: r * MAX_COL + c })
+      }
+      for (const f of this.wb.calc.tableResized(was, now)) readers.push(f)
+    }
+    return [...new Set([...this.lastRecalc, ...this.wb.calc.recalc(changed, readers, true, true)])]
+  }
+
+  /**
+   * `growTable` taken back (`which` 'prev') or made again by an operation of a room, told from the sheet as it is when
+   * it is applied, so the same in every copy. Taken back, the table gives up only rows and columns that growth took in,
+   * from its edge inward, and keeps a column that a formula names (nobody's formula is made to read `#REF!`); made
+   * again, it takes in those that still touch it. The cells of what stays are left as they are.
+   */
+  private async regrow(ch: Change, g: Grown, which: 'prev' | 'next') {
+    const t = this.tableNamed(g.table)
+    const take = which === 'next'
+    if (!t?.part || t.sheet !== this.wb.sheets[ch.sheet].name || !this.wb.pkg.has(t.part)) return
+    const d = this.sheet(ch.sheet)
+    const to = { r0: t.r0, c0: t.c0, r1: t.r1, c1: t.c1 }
+    const xml = await this.wb.pkg.text(t.part)
+    if (take) {
+      const span = (spans: [number, number][], edge: number): [number, number] | undefined => {
+        const s = spans.find(([a, b]) => a <= edge + 1 && b > edge)
+        return s && [edge + 1, s[1]]
+      }
+      Object.assign(to, reach(t, span(g.rows, t.r1), span(g.cols, t.c1), (r, c) => this.filledCell(d, r, c), this.inWay(d, t)))
+    } else {
+      // (a table keeps a data row and a column)
+      while (!t.totals && to.r1 > t.r0 + t.headers && within(g.rows, to.r1)) to.r1--
+      while (to.c1 > t.c0 && within(g.cols, to.c1) && !(await this.reliedOn(ch, t, to, xml))) to.c1--
+    }
+    // the cells of the rows and columns that stay in the table (or, made again, do not come into it) are not touched
+    ch.cells = ch.cells.filter((cell) => {
+      const r = Math.floor(cell.key / MAX_COL)
+      const c = cell.key % MAX_COL
+      if (!within(g.rows, r) && !within(g.cols, c)) return true
+      return (r <= to.r1 && c <= to.c1) === take
+    })
+    if (g.rows.length && to.r1 === t.r1) delete ch.rules
+    const calcs = calculatedColumns(xml)
+    const formulas = new Map<number, string | null>()
+    for (const [col, prev, next] of g.calc) {
+      if (!take && within(g.cols, col)) continue
+      const [was, will] = take ? [prev, next] : [next, prev]
+      if ((calcs[col - t.c0] ?? null) === was) formulas.set(col - t.c0, will)
+    }
+    // (the header cells name the columns once they are written: these names hold until then)
+    const said = new Map(g.names)
+    const places = Array.from({ length: Math.max(0, to.c1 - t.c1) }, (_, i) => t.columns.length + i)
+    const names = headerNames(places, (i) => said.get(t.c0 + i) ?? '', t.columns)
+    const next = reshapeTable(xml, to, t.totals, places.map((i) => names.get(i)!), formulas)
+    if (next !== xml) {
+      ch.parts = [which === 'prev' ? { path: t.part, prev: next, next: xml } : { path: t.part, prev: xml, next }]
+      const book = this.retabled(t, next)
+      ch.book = which === 'prev' ? { before: book.after, after: book.before } : book
+      ch.grown = g
+    }
+    if (g.cf && to.r1 !== t.r1) {
+      const edits = await this.cfResized(ch.sheet, t, t.c1, t.r1 - t.totals, to.r1 - t.totals)
+      if (edits.length) ch.ref = { kind: 'sections', edits: turned(edits, which) }
+    }
+  }
+
+  /**
+   * Whether something names the last column of table `t` cut to `to`, so that the column cannot be given back: a formula
+   * of a cell (other than those the taking back empties), a defined name, a chart, another column's formula, a rule.
+   */
+  private async reliedOn(ch: Change, t: TableInfo, to: Range, xml: string): Promise<boolean> {
+    const renames: ColumnRename[] = [{ table: t.name, from: t.columns[to.c1 - t.c0], to: null }]
+    const rename = columnRenamer(renames)
+    const goes = new Set<number>()
+    const d = this.sheet(ch.sheet)
+    for (const c of ch.cells) {
+      const r = Math.floor(c.key / MAX_COL)
+      const col = c.key % MAX_COL
+      if ((col >= to.c1 || r > to.r1) && this.sameContent(getEntry(d, r, col), d.formulas.get(c.key), c.next, c.nextF)) goes.add(c.key)
+    }
+    await this.allSheets()
+    for (const [sheet, x] of this.wb.sheetsData) {
+      for (const [key, f] of x.formulas) {
+        if (!f.includes('[') || (sheet === ch.sheet && goes.has(key))) continue
+        if (rename(f, tableAt(this.wb, x, Math.floor(key / MAX_COL), key % MAX_COL)) !== f) return true
+      }
+      if (mapValidations(x.validations, (f) => rename(f)).some((v, i) => v !== x.validations[i])) return true
+    }
+    const by: Transform = { kind: 'columns', renames }
+    // (what the column says of itself goes with it)
+    const cut = (part: string) => reshapeTable(part, { ...to, c1: to.c1 - 1 }, t.totals, [], new Map())
+    const { parts } = await followParts(this.wb.pkg, by, this.wb.sheets, this.wb.mainPath)
+    if (parts.some((p) => p.path !== t.part || cut(p.next) !== cut(xml))) return true
+    return (await followChange(await this.tailsOf(), by, async () => undefined)).length > 0
   }
 
   /** the style table grew: stores it, re-derives its css and returns the entries added after the first `before` */
@@ -2001,7 +2337,8 @@ export class XlsxEditor {
       this.wb.names = b.names
       this.wb.tables = b.tables
       this.wb.pivots = b.pivots
-      this.wb.calc.namesChanged()
+      // (a table that only grew or shrank: the formulas that read it are looked up again, see `recalcResized`)
+      if (!ch.grown) this.wb.calc.namesChanged()
     }
   }
 
@@ -2009,6 +2346,7 @@ export class XlsxEditor {
     const d = this.sheet(ch.sheet)
     this.lastRecalc = []
     this.lastGrown = undefined
+    const tables = this.wb.tables
     if (ch.full) restore(d, which === 'prev' ? ch.full.before : ch.full.after)
     // (what followed the columns renamed was made after the rest: taken back before it, made again after it)
     if (ch.follow && which === 'prev') this.rewritten(ch.follow, which)
@@ -2028,11 +2366,12 @@ export class XlsxEditor {
     if (ch.restyle) this.restyle(d, ch.restyle, which)
     this.apply(d, ch.cells, which)
     if (ch.lay) applyDelta(d, ch.lay, which)
-    const recalc = ch.full || ch.others?.length || ch.sort || ch.book || ch.follow ? this.recalcAll() : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
+    const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
+    const recalc = all ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
-    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+    return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   undo(): XlsxEditResult | null {
@@ -2140,6 +2479,7 @@ export class XlsxEditor {
       },
       filtered: ch.filtered,
       parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
+      grown: ch.grown,
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
       moved: ch.moved && (which === 'prev' ? relocationBack(ch.moved) : ch.moved),
       // (what follows the rows of the sheets: the entries that still read as the change left them are turned back)
@@ -2234,8 +2574,10 @@ export class XlsxEditor {
       ch.restyle.after.forEach(st)
       out.restyle = { keys: packRuns(ch.restyle.keys), before: packRuns(ch.restyle.before), after: packRuns(ch.restyle.after) }
     }
-    if (ch.parts) out.parts = ch.parts.map(partPatch).filter((p) => p.edits.length)
-    const tails = [...(ch.ref?.kind === 'sections' ? ch.ref.edits : []), ...(ch.sections?.edits ?? [])]
+    // (a table that grew gains columns and formulas, which no patch of values says: said as what it is, see `regrow`)
+    if (ch.grown) out.grown = ch.grown
+    if (ch.parts && !ch.grown) out.parts = ch.parts.map(partPatch).filter((p) => p.edits.length)
+    const tails = [...(ch.ref?.kind === 'sections' ? ch.ref.edits : []), ...(ch.grown ? [] : (ch.sections?.edits ?? []))]
     if (tails.length) out.tails = tails
     if (ch.renamed) out.renamed = ch.renamed
     if (ch.sort) out.sort = ch.sort
@@ -2428,6 +2770,12 @@ export class XlsxEditor {
         ch.book = await this.bookAfter(parts, which)
       }
     }
+    if (x.grown) {
+      await this.regrow(ch, x.grown, which)
+      // (nothing of the growth is here to give back or take in, as a column somebody names: the operation is none, so
+      // that an undo goes on to the step before)
+      if (!ch.cells.length && !ch.parts && !ch.rules?.length && !ch.others?.length && !ch.lay && !ch.restyle && !ch.ref && !ch.sections && !x.cm) return undefined
+    }
     if (x.cm) {
       const list = (v: unknown): [string, DocComment | null][] | undefined => {
         if (!Array.isArray(v)) return undefined
@@ -2517,7 +2865,7 @@ export class XlsxEditor {
     const rowSizes = rowSizesOf(d)
     return {
       sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW,
-      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d), tableFilters: this.wb.tableFilters(sheet),
+      defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d), tableFilters: this.wb.tableFilters(sheet), tableEnds: this.wb.tableEnds(sheet),
     }
   }
 
@@ -2532,6 +2880,8 @@ export class XlsxEditor {
   }
 
   async sheetOp(sheet: number, given: SheetOp): Promise<XlsxEditResult> {
+    // (a table that grows names its new columns itself)
+    if (given.op === 'table') return this.changeSheet(sheet, given)
     return this.withHeaders(() => this.changeSheet(sheet, given))
   }
 
@@ -2551,6 +2901,8 @@ export class XlsxEditor {
       return { sheet, range, ...(range === all ? { sheetwide: true } : {}), layout: this.layout(sheet) }
     }
     switch (op.op) {
+      case 'table':
+        return this.growTable(sheet, d, op)
       case 'insertRows':
       case 'deleteRows':
       case 'insertCols':
@@ -4202,6 +4554,37 @@ const MAX_HEADER = 255
 const cutText = (s: string, n: number) => s.slice(0, s.length > n && s.charCodeAt(n - 1) >= 0xd800 && s.charCodeAt(n - 1) <= 0xdbff ? n - 1 : n)
 
 /** parts rewritten by `ch`, and then more of them: a part rewritten twice is one edit, from before the first to after the last */
+/**
+ * The names the columns at the places `cols` of a table take from their header cells, as Excel has them: what the cell
+ * holds (`text`), not empty and unlike the others (`columns`: those of the table).
+ */
+function headerNames(cols: number[], text: (i: number) => string, columns: string[]): Map<number, string> {
+  const mine = new Set(cols)
+  const taken = new Set(columns.filter((_, i) => !mine.has(i)).map((n) => n.toLowerCase()))
+  const names = new Map<number, string>()
+  const claim = (i: number, name: string) => {
+    names.set(i, name)
+    taken.add(name.toLowerCase())
+  }
+  // (a header written as it was keeps its name: another one typed like it gets the number)
+  for (const i of cols) if (columns[i] !== undefined && text(i) === columns[i] && !taken.has(columns[i].toLowerCase())) claim(i, columns[i])
+  const next = new Map<string, number>()
+  for (const i of cols) {
+    if (names.has(i)) continue
+    const typed = cutText(text(i), MAX_HEADER)
+    let name = typed
+    if (!name || taken.has(name.toLowerCase())) {
+      const base = typed || 'Column'
+      let n = next.get(base.toLowerCase()) ?? (typed ? 2 : 1)
+      do name = cutText(base, MAX_HEADER - String(n).length) + n++
+      while (taken.has(name.toLowerCase()))
+      next.set(base.toLowerCase(), n)
+    }
+    claim(i, name)
+  }
+  return names
+}
+
 function addParts(ch: Change, more: PartEdit[]) {
   for (const p of more) {
     const had = ch.parts?.find((x) => x.path === p.path)
@@ -4220,6 +4603,11 @@ function attrsXml(x: Record<string, string> | undefined): string {
 /** text as ST_Xstring (ECMA-376 §22.4.2.4): a literal _xHHHH_ is escaped, what XML cannot hold is written _xHHHH_ (reading decodes both) */
 function xText(s: string): string {
   return s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_').replace(/[\u0000-\u0008\u000b-\u001f\uFFFE\uFFFF]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`)
+}
+
+/** whether `g` is over columns of `t` (to `c1`) only and covers its data rows down to `end` */
+function covers(g: Range, t: TableInfo, c1: number, end: number): boolean {
+  return g.c0 >= t.c0 && g.c1 <= c1 && g.r0 <= t.r0 + t.headers && g.r0 >= t.r0 && g.r1 === end && end >= t.r0 + t.headers
 }
 
 /** the name of the table a cell is in (a structured reference without a table name is of that one) */

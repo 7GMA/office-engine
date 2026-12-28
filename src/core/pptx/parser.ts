@@ -3,6 +3,7 @@ import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
+import { fitToText, type TextSize } from './fit'
 import { listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
 import { adjValues, geomDef, geomPaths, type GeomPath } from './geometry'
@@ -901,9 +902,9 @@ export class PptxPresentation {
 
   /**
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
-   * references they were built from (see `intern`).
+   * references they were built from (see `intern`). `size`: what the text takes, for a shape that grows to it.
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean, size?: TextSize): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -937,7 +938,8 @@ export class PptxPresentation {
     const keep = txBody.c.filter((c) => !(isNode(c) && local(c.q) === 'p'))
     txBody.c = [...keep, ...nodes]
     txBody.self = false
-    if (serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
+    const sized = !!size && !cell && fitToText(curNodes, shape, await this.slide(index), sid, size)
+    if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
     this.pkg.setPart(p, text)
     this.intern(p, sid, cell, shape, map)
@@ -958,10 +960,11 @@ export class PptxPresentation {
   /**
    * Rewrites the paragraphs of shape `sid` on slide `index` and returns the re-rendered slide.
    * `step`: the edit begins a step of its own for undo (the text was just entered). Without it, typing that goes on in
-   * the text the last edit was of is one step with it.
+   * the text the last edit was of is one step with it. `size`: what the text takes as laid out, for a shape that grows
+   * to its text (`autofit: 'shape'`): it gets that size in the same step.
    */
-  async setText(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step = false): Promise<SlideModel> {
-    return this.writeParas(index, sid, cell, (key, orig, shape) => this.buildParas(key, orig, shape, paras), step)
+  async setText(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step = false, size?: TextSize): Promise<SlideModel> {
+    return this.writeParas(index, sid, cell, (key, orig, shape) => this.buildParas(key, orig, shape, paras), step, size)
   }
 
   /**
@@ -993,9 +996,9 @@ export class PptxPresentation {
    * into them, so every copy that holds the shape writes the same. `map`: the references they were built from here,
    * when they were (the copy that made the edit).
    */
-  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false): Promise<SlideModel> {
+  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize): Promise<SlideModel> {
     const nodes = xml.map(paraNode)
-    return this.writeParas(index, sid, cell, () => ({ nodes, map }), step)
+    return this.writeParas(index, sid, cell, () => ({ nodes, map }), step, size)
   }
 
   /**

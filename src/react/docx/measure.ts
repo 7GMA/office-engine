@@ -175,6 +175,8 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
   }
   if (!runs.length) return undefined
   const len = runs[runs.length - 1].o + runs[runs.length - 1].n
+  const end = runs[runs.length - 1].text?.data
+  const broken = !!end?.endsWith('\n')
   const range = theRange()
   const runAt = (o: number) => {
     let lo = 0
@@ -213,7 +215,8 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
     // a line break belongs to the line it ends
     const r = lo < len ? runAt(lo) : undefined
     if (r?.text && r.text.data[lo - r.o] === '\n') lo++
-    if (lo >= len) return undefined
+    // (nothing but the empty line after the break that ends the paragraph)
+    if (lo >= len && !(k === ys.length - 2 && broken)) return undefined
     at.push(lo)
   }
   return at
