@@ -55,6 +55,9 @@ import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 const BLOCK = 128
 const HH = 22
 const MAX_SCROLL_PX = 12_000_000
+/** a drag held past the edge of the grid scrolls the sheet this often, by this many pixels at most */
+const EDGE_SCROLL_MS = 40
+const EDGE_SCROLL_MAX = 60
 /** rows above and below the view fitted to their text with it, at least: they scroll in at their height */
 const FIT_MARGIN = 20
 /** rows of a pasted text looked at for numbers their column is too narrow for */
@@ -1251,6 +1254,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the fill handle being dragged: the cells it started from, and the cell it is over */
   const fillRef = useRef<{ src: Range; to?: { r: number; c: number } } | null>(null)
   const [fillTo, setFillTo] = useState<{ r: number; c: number } | null>(null)
+  /** a drag held past the edge of the grid: the pointer's last place, and the timer that scrolls the sheet while it is there */
+  const edgeDrag = useRef<{ x: number; y: number; stop: (() => void) | null }>({ x: 0, y: 0, stop: null })
+  /** one step of that scroll for the pointer at a place; set by each render, so the timer sees the sheet as it is now */
+  const edgeStep = useRef<(x: number, y: number) => void>(() => {})
   /**
    * the tag a finished fill leaves at the corner of the filled cells, with what it filled and the mode it used (what a
    * drag amounted to, when it chose); `step`: the fill recorded a history step, which the tag's menu takes back first
@@ -3288,6 +3295,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if ((e.target as HTMLElement).closest('[data-fill]') && !edit) {
       e.preventDefault()
       fillRef.current = { src: { ...rect } }
+      startEdgeScroll(e.clientX, e.clientY)
       afterDrag.current = () => {
         const f = fillRef.current
         fillRef.current = null
@@ -3346,7 +3354,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (id) cm?.select(id, false)
       else if (cmState.active) cm?.select(null)
     }
-    if (r >= 0 && c >= 0) dragging.current = true
+    if (r >= 0 && c >= 0) {
+      dragging.current = true
+      startEdgeScroll(e.clientX, e.clientY)
+    }
   }
 
   /** pointed block from the drag anchor to (r, c); header drags select whole columns / rows */
@@ -3368,12 +3379,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const up = () => {
       dragging.current = false
       pointDrag.current = null
+      edgeDrag.current.stop?.()
       const fn = afterDrag.current
       afterDrag.current = null
       if (fn) setTimeout(fn, 0)
     }
     window.addEventListener('mouseup', up)
-    return () => window.removeEventListener('mouseup', up)
+    return () => {
+      window.removeEventListener('mouseup', up)
+      edgeDrag.current.stop?.()
+    }
   }, [])
 
   useEffect(() => {
@@ -3811,6 +3826,60 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
     if (r >= 0 && c >= 0 && (r !== sel.fr || c !== sel.fc)) extendTo(r, c)
   }
+
+  /** the cell under a point, with the sheet as it is scrolled now (`cellAt` reads the scroll of the last render) */
+  const cellAtScrolled = (clientX: number, clientY: number, el: HTMLElement) => {
+    const b = el.getBoundingClientRect()
+    const { sx, sy } = scrolledTo(el)
+    const x = clientX - b.left - HW
+    const y = clientY - b.top - HH
+    return { r: rowAxis.index(Math.max(0, y < frozenH ? y : y + sy)), c: colAxis.index(Math.max(0, x < frozenW ? x : x + sx)) }
+  }
+
+  /** one step of a drag held past the grid's edge: the sheet scrolls that way, faster the further out the pointer is, and the end of the drag goes to the cell at the edge */
+  edgeStep.current = (x: number, y: number) => {
+    const el = scrollRef.current
+    if (!el || (!dragging.current && !fillRef.current)) {
+      stopEdgeScroll()
+      return
+    }
+    const b = el.getBoundingClientRect()
+    const dy = y > b.bottom ? y - b.bottom : y < b.top ? y - b.top : 0
+    const dx = x > b.right ? x - b.right : x < b.left ? x - b.left : 0
+    // (the pointer over the grid is the mouse move's to follow)
+    if (!dx && !dy) return
+    const pace = (d: number) => Math.sign(d) * Math.min(EDGE_SCROLL_MAX, 2 + Math.abs(d) / 4)
+    if (dy) el.scrollTop += pace(dy)
+    if (dx) el.scrollLeft += pace(dx)
+    // the cell at the edge the pointer is past: the first row / column shown there, the last one shown below / beside it
+    const at = cellAtScrolled(Math.min(Math.max(x, b.left + HW), b.right - 1), Math.min(Math.max(y, b.top + HH), b.bottom - 1), el)
+    if (dragging.current && (at.r !== sel.fr || at.c !== sel.fc)) extendTo(at.r, at.c)
+    const fill = fillRef.current
+    if (fill && (fill.to?.r !== at.r || fill.to?.c !== at.c)) {
+      fill.to = at
+      setFillTo(at)
+    }
+  }
+
+  /** starts the timer that scrolls the sheet while a drag is past its edge; the pointer's place is followed by a listener until it stops */
+  const startEdgeScroll = (x: number, y: number) => {
+    const d = edgeDrag.current
+    if (d.stop) return
+    d.x = x
+    d.y = y
+    const move = (e: MouseEvent) => {
+      d.x = e.clientX
+      d.y = e.clientY
+    }
+    const id = window.setInterval(() => edgeStep.current(d.x, d.y), EDGE_SCROLL_MS)
+    window.addEventListener('mousemove', move)
+    d.stop = () => {
+      window.clearInterval(id)
+      window.removeEventListener('mousemove', move)
+      d.stop = null
+    }
+  }
+  const stopEdgeScroll = () => edgeDrag.current.stop?.()
 
   const box = edit && own ? cellBox(edit.r, edit.c) : null
   const fx = edit ? edit.value : shown(detail, act.r, act.c)
