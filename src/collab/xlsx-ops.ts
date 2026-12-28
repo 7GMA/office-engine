@@ -366,7 +366,12 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   if (change && op.t === 'sheet' && op.op.op === 'paste' && op.op.moved && !(change.kind === 'drop' && change.sheet === op.sheet)) return followCutOf(op, op.op, prior, change)
   if (prior.t === 'sheet' && prior.op.op === 'sort' && prior.op.order && 'sheet' in op && op.sheet === prior.sheet) return overSort(op, prior.op.range, prior.op.order)
   if (prior.t === 'book') {
-    if (prior.op.op === 'delete' && 'sheet' in op && op.sheet === prior.op.path) return null
+    if (prior.op.op === 'delete') {
+      // What was asked of the sheet is asked of nothing: a sheet added since may have its file name. (A sheet added
+      // after it is still added: only its place was said by it.)
+      const gone = prior.op.path
+      if (('sheet' in op && op.sheet === gone) || (op.t === 'book' && op.op.op !== 'add' && op.op.path === gone)) return null
+    }
     if (prior.op.op === 'rename' && prior.op.was !== undefined) {
       const { was, name } = prior.op
       // (a cut says the name of the sheet it is from)

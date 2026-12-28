@@ -406,6 +406,8 @@ class XlsxStore {
     // a cut not pasted yet goes through what changed: here, by undo or redo, or in a room by someone else
     const from = this.clip?.from
     if (from?.pending && !res.rebased) from.pending = cutEdited(from.pending, res, meta.sheets)
+    // what was copied from a sheet now deleted is from no sheet: a new one may be given its file name
+    if (res.relocated?.kind === 'drop' && this.clip?.data.sheet === res.relocated.sheet) this.clip.data.sheet = ''
     this.edits++
     for (const st of res.styles ?? []) {
       meta.styles[st.index] = st.css

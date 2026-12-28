@@ -302,3 +302,31 @@ export class CommentStore<Orig = unknown> {
     return threadsOf(this.map.values(), (id) => ranks.get(id) ?? Infinity)
   }
 }
+
+/** whether `v` is an `xsd:dateTime`: what a part may hold as the time of a comment */
+export function isDateTime(v: string): boolean {
+  const m = /^(\d{4})-(\d\d)-(\d\d)T\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?$/.exec(v)
+  // (`Date.parse` takes a day its month does not have, as one of the month after; the calendar repeats every 400 years)
+  return !!m && !Number.isNaN(Date.parse(v)) && Number(m[3]) <= new Date(Date.UTC(2000 + (Number(m[1]) % 400), Number(m[2]), 0)).getUTCDate()
+}
+
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+/**
+ * `v` as an `xsd:dateTime`: completed where it says a date and less than one has to (no seconds, no time of day), ''
+ * where it says none. Besides that form, the one of mail and HTTP headers (`Sat, 07 Nov 2026 09:05:00 GMT`), with its
+ * zone: every copy of a room reads the same time.
+ */
+export function asDateTime(v: string): string {
+  if (isDateTime(v)) return v
+  const zone = (z: string | undefined) => (!z ? '' : /^(z|gmt|utc)$/i.test(z) ? 'Z' : `${z.slice(0, 3)}:${z.slice(3).replace(':', '') || '00'}`)
+  const iso = /^\s*(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(:\d\d(?:\.\d+)?)?)?\s*(Z|[+-]\d\d(?::?\d\d)?)?\s*$/i.exec(v)
+  const mail = iso ? null : /^\s*(?:[a-z]{3},\s*)?(\d{1,2}) ([a-z]{3}) (\d{4}) (\d\d:\d\d)(:\d\d)? (GMT|UTC|Z|[+-]\d\d:?\d\d)\s*$/i.exec(v)
+  let out = ''
+  if (iso) out = `${iso[1]}T${iso[2] ?? '00:00'}${iso[3] ?? ':00'}${zone(iso[4])}`
+  else if (mail) {
+    const month = String(MONTHS.indexOf(mail[2].toLowerCase()) + 1).padStart(2, '0')
+    out = `${mail[3]}-${month}-${mail[1].padStart(2, '0')}T${mail[4]}${mail[5] ?? ':00'}${zone(mail[6])}`
+  }
+  return isDateTime(out) ? out : ''
+}

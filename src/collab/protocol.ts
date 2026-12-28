@@ -42,8 +42,11 @@
  *   for filtered out only where the table has a filter; a row inserted above a totals row is in the table's filter
  * - 10: a Markdown file opens as another document (it is read as CommonMark: other paragraphs, so other paragraph ids).
  *   The history of a Markdown room made before cannot be applied to it: see `MARKDOWN_REV`
+ * - 11: a duplicated sheet takes links, printer settings, the background picture and its local names; a 3-D reference
+ *   goes on when an end sheet is deleted; a form control's anchors follow rows and columns; an undated comment is
+ *   written without an empty date; an operation on a deleted sheet does nothing to the one that took its name
  */
-export const OPS_REV = 10
+export const OPS_REV = 11
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

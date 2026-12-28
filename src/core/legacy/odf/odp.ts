@@ -275,8 +275,8 @@ export class OdpConverter {
     const font = (p: Props | undefined) => fontName(p?.t['fo:font-family'] ?? this.styles.st.font(p?.t['style:font-name']))
     const major = font(title)
     const minor = font(body)
-    if (major) xml = xml.replace('<a:latin typeface="Calibri Light"/>', `<a:latin typeface="${escAttr(major)}"/>`)
-    if (minor) xml = xml.replace('<a:minorFont><a:latin typeface="Calibri"/>', `<a:minorFont><a:latin typeface="${escAttr(minor)}"/>`)
+    if (major) xml = xml.replace('<a:latin typeface="Calibri Light"/>', () => `<a:latin typeface="${escAttr(major)}"/>`)
+    if (minor) xml = xml.replace('<a:minorFont><a:latin typeface="Calibri"/>', () => `<a:minorFont><a:latin typeface="${escAttr(minor)}"/>`)
     this.pack.add(`ppt/theme/theme${n}.xml`, xml, THEME_CT)
     return n
   }

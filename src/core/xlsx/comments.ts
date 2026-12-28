@@ -4,7 +4,7 @@
  * Notes (legacy comments without a thread) are read as one-comment threads; once a note is answered or changed it is
  * written as a threaded comment, with an id derived from where it was so it keeps that id.
  */
-import { CommentStore, fileText, guidFrom, type CommentUser, type DocComment } from '../comments'
+import { CommentStore, fileText, guidFrom, type CommentUser, type DocComment, asDateTime } from '../comments'
 import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { PartData } from '../zipwrite'
@@ -122,8 +122,11 @@ function noteId(sheet: string, ref: string): string {
 }
 
 /** Excel's dates have no zone and are UTC */
-const readTime = (v: string | undefined) => (v ? (/[zZ]|[+-]\d\d:?\d\d$/.test(v) ? v : v.replace(/(\.\d+)?$/, 'Z')) : '')
-const writeTime = (v: string) => (v ? v.replace(/(\.\d+)?Z$/, '.00') : '')
+const readTime = (v: string | undefined) => {
+  const t = v ? asDateTime(v) : ''
+  return !t || /[zZ]|[+-]\d\d:?\d\d$/.test(t) ? t : t.replace(/(\.\d+)?$/, 'Z')
+}
+const writeTime = (v: string) => asDateTime(v).replace(/(\.\d+)?Z$/, '.00')
 
 /** text of a legacy comment: its runs; Excel puts the author's name first ("Ann:\n") */
 const legacyText = (c: XEl) => {
@@ -534,7 +537,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
         if (k < 0) k = authors.push(note.author) - 1
         // a note is known by where it is (`noteId`): one that moved says the id it has, to be read again under it
         const head = note.xml.slice(0, note.xml.indexOf('>') + 1)
-        const named = head.replace(/\sguid="[^"]*"/, '').replace(/^(<[^>]*?\sref=")[^"]*"/, `$1${ref}"${root.id === noteId(s.path, ref) ? '' : ` guid="${root.id}"`}`).replace(/\sauthorId="\d+"/, ` authorId="${k}"`)
+        const named = head.replace(/\sguid="[^"]*"/, '').replace(/^(<[^>]*?\sref=")[^"]*"/, (_, pre: string) => `${pre}${ref}"${root.id === noteId(s.path, ref) ? '' : ` guid="${root.id}"`}`).replace(/\sauthorId="\d+"/, ` authorId="${k}"`)
         legacy += named + note.xml.slice(head.length)
         continue
       }
@@ -549,7 +552,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
           mentions += `<mention mentionpersonId="${personOf(c, m)}" mentionId="${guidFrom(`xlsx mention\n${c.id}\n${k}`)}" startIndex="${i}" length="${m.name.length + 1}"/>`
         }
         tc +=
-          `<threadedComment ref="${ref}" dT="${escAttr(writeTime(c.time))}" personId="${pid}" id="${id}"${c === root ? '' : ` parentId="${rootId}"`}${c === root && c.done ? ' done="1"' : ''}>` +
+          `<threadedComment ref="${ref}"${writeTime(c.time) && ` dT="${escAttr(writeTime(c.time))}"`} personId="${pid}" id="${id}"${c === root ? '' : ` parentId="${rootId}"`}${c === root && c.done ? ' done="1"' : ''}>` +
           `<text>${escText(c.text)}</text>${mentions ? `<mentions>${mentions}</mentions>` : ''}</threadedComment>`
       }
       const tcAuthor = `tc=${rootId}`

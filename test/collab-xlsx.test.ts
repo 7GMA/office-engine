@@ -106,6 +106,31 @@ describe('collab xlsx', () => {
     expect(getLocalHistory(a.client)).toBeUndefined()
   })
 
+  test('a sheet added after a delete is not the one a slower copy deletes, though it has its file name', async () => {
+    const hub = new CollabHub()
+    let slow = 0
+    const a = await open(hub, 'Ann', () => 0)
+    const b = await open(hub, 'Bo', () => slow)
+    await settle([a.collab, b.collab])
+    await a.client.call('xlsx.bookOp', { op: 'add', name: 'Old' })
+    await settle([a.collab, b.collab])
+    const names = (c: typeof a) => c.client.info.xlsx!.sheets.map((s) => s.name)
+    const had = names(a)
+    const old = had.indexOf('Old')
+    const path = a.client.info.xlsx!.sheets[old].path
+    slow = 100
+    await a.client.call('xlsx.bookOp', { op: 'delete', index: old })
+    await a.client.call('xlsx.bookOp', { op: 'add', name: 'New' })
+    expect(a.client.info.xlsx!.sheets.find((s) => s.name === 'New')!.path).toBe(path)
+    // (not told of it yet)
+    expect(names(b)).toEqual(had)
+    await b.client.call('xlsx.bookOp', { op: 'delete', index: old })
+    await settle([a.collab, b.collab])
+    expect(names(a)).toEqual(had.map((n) => (n === 'Old' ? 'New' : n)))
+    expect(await dump(b.client)).toBe(await dump(a.client))
+    a.collab.close(); b.collab.close(); a.client.destroy(); b.client.destroy()
+  })
+
   for (const start of [7, 11, 23, 42, 99]) test(`concurrent cell edits, formatting, structure and undo converge (seed ${start})`, async () => {
     // the edits come from their own stream, so a seed always gives the same script; the latencies, drawn whenever a
     // message happens to be sent, have theirs

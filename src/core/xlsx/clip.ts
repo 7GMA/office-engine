@@ -124,9 +124,11 @@ export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: stri
     if (on !== undefined) next.cells = mapClip(cut.cells, (f) => shiftFormula(f, { sheet: on, formulaSheet: cut.name, axis: change.axis, at: change.at, delta: change.n }))
   } else if (change.kind === 'drop') {
     const gone = name(change.sheet)
+    // (cut from the sheet deleted: the next one to have its file name is another)
+    if (change.sheet === cut.sheet) next.sheet = ''
     // (of the sheet deleted, the references name it before it goes: written for another sheet, moving nothing)
     const named: MoveOp = { from: '?', to: '?', r0: 0, c0: 0, r1: 0, c1: 0, dr: 0, dc: 0 }
-    if (gone !== undefined) next.cells = mapClip(cut.cells, (f) => dropSheetInFormula(change.sheet === cut.sheet ? moveRefsInFormula(f, named, '?', cut.name) : f, gone))
+    if (gone !== undefined) next.cells = mapClip(cut.cells, (f) => dropSheetInFormula(change.sheet === cut.sheet ? moveRefsInFormula(f, named, '?', cut.name) : f, gone, change.order))
   } else if (change.kind === 'move') {
     const [from, to] = [name(change.from), name(change.to)]
     // (the emptied cells went along to another sheet: what they read is read from there)

@@ -682,7 +682,8 @@ class OdsConverter {
         part.rel('comments', `../comments${k + 1}.xml`)
         drawing = `<legacyDrawing r:id="${part.rel('vmlDrawing', `../drawings/vmlDrawing${k + 1}.vml`)}"/>`
       }
-      const tail = s.tail.replace('\u0001HYPERLINKS\u0001', links ? `<hyperlinks>${links}</hyperlinks>` : '').replace('\u0001DRAWING\u0001', drawing)
+      // (as functions: what is put in holds text from the file, where `$'` and the like are not patterns)
+      const tail = s.tail.replace('\u0001HYPERLINKS\u0001', () => (links ? `<hyperlinks>${links}</hyperlinks>` : '')).replace('\u0001DRAWING\u0001', () => drawing)
       const xml = new Blob([s.head, ...s.rows, tail])
       return { name: s.name, data: () => xml.stream(), part, state: s.hidden ? 'hidden' : undefined }
     })
