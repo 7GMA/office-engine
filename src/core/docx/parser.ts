@@ -12,7 +12,7 @@ import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
 import { adjValues } from '../pptx/geometry'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
-import { joined, tooLarge, ZIP_LIMITS } from '../limits'
+import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
 import { isSymbolFont, symbolChar } from '../symbol'
@@ -1437,6 +1437,8 @@ class Capture implements SaxHandler {
   private els: XEl[] = []
   /** characters since the last tag */
   private run = 0
+  /** characters so far, all of which are kept */
+  private size = 0
 
   constructor(
     private tb: TreeBuilder,
@@ -1450,10 +1452,8 @@ class Capture implements SaxHandler {
     this.pending = seg
     // (gigabytes of spaces, or a comment of them, unpack from a small file: refused before they are gathered)
     if ((this.run += seg.length) > ZIP_LIMITS.run) throw tooLarge(this.name, ZIP_LIMITS.run)
-  }
-
-  private join(a: string, b: string): string {
-    return joined(a, b, this.name)
+    // (in characters: a letter takes up to three of the bytes the stream counts)
+    if ((this.size += seg.length) > ZIP_LIMITS.string) throw tooLarge(this.name, ZIP_LIMITS.string)
   }
 
   /** TreeBuilder onElement target */
@@ -1463,8 +1463,8 @@ class Capture implements SaxHandler {
 
   private flush() {
     if (!this.pending) return
-    if (this.inItem) this.buf = this.join(this.buf, this.pending)
-    else this.tail = this.join(this.tail, this.pending)
+    if (this.inItem) this.buf += this.pending
+    else this.tail += this.pending
     this.pending = ''
   }
 
@@ -1472,8 +1472,8 @@ class Capture implements SaxHandler {
     this.run = 0
     if (this.depth === 2) {
       const last = this.items.length - 1
-      if (last >= 0) this.items[last] = this.join(this.items[last], this.tail)
-      else this.prefix = this.join(this.prefix, this.tail)
+      if (last >= 0) this.items[last] += this.tail
+      else this.prefix += this.tail
       this.tail = ''
       this.inItem = true
       this.buf = ''
@@ -1508,7 +1508,7 @@ class Capture implements SaxHandler {
 
   finish() {
     this.flush()
-    if (!this.items.length) this.prefix = this.join(this.prefix, this.tail)
+    if (!this.items.length) this.prefix += this.tail
     else this.suffix = this.tail
     this.tail = ''
   }

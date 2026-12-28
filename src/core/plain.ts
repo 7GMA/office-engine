@@ -12,7 +12,7 @@ import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
-import { noRoom } from './limits'
+import { LimitError, noRoom, readable } from './limits'
 import { capped, tracked } from './zip'
 import { readText } from './textfile'
 import { describeBinary, unreadText } from './filetype'
@@ -150,7 +150,10 @@ export async function ungzipped(source: ByteSource, limit = Infinity): Promise<B
     return new BlobSource(await new Response(unpacked, source.type ? { headers: { 'content-type': source.type } } : undefined).blob(), source.name)
   } catch {
     // Chromium says "Failed to fetch" whatever ended the stream, and ends it itself for a Blob of about 2 GB.
-    throw failed.err ?? noRoom()
+    if (!failed.err) throw noRoom()
+    // (what else ends it is said in English by a browser, by Node not at all)
+    const err = readable(failed.err)
+    throw err instanceof LimitError ? err : new Error('The file is damaged: it is a gzip file that does not unpack (an incomplete download or copy?)', { cause: err })
   }
 }
 

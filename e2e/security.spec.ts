@@ -238,11 +238,11 @@ describe('a crafted file', () => {
 
 describe('a file that unpacks to more than there is room for', () => {
   test('is refused with words, before a document is shown', async () => {
-    // (a small file that says its body is 3 GB: past the longest string of Chromium)
+    // (a small file that says its body is 3 GB: past any text Chromium holds as one string)
     const file = await announce(await bareDocx(para('hello')), 'word/document.xml', 3 * 2 ** 30)
     const v = await viewer({ src: 'big.docx' }, { wait: false, setup: async (x) => x.ctx.route('**/big.docx', async (r) => r.fulfill({ body: Buffer.from(await file.arrayBuffer()) })) })
     const err = await v.waitEvent('error')
-    expect(err.message).toBe('word/document.xml is too large to open (over 512 MB unpacked)')
+    expect(err.message).toBe('word/document.xml is too large to open (over 1536 MB unpacked)')
     expect(await v.page.locator('.de-error').innerText()).toContain('is too large to open')
     expect(await v.events('load')).toEqual([])
   })

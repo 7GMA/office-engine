@@ -17,6 +17,12 @@ export const MAX_STRING = /* @__PURE__ */ (() => {
 })()
 
 /**
+ * Bytes that may still be one string: a character takes three at most in UTF-8 (one of four counts for two). A buffer
+ * of 2 GB or more is not decoded by any runtime.
+ */
+export const TEXT_BYTES = Math.min(3 * MAX_STRING, 2 ** 31 - 1)
+
+/**
  * What a package may ask of the reader. The sizes in a ZIP are whatever its author wrote: a file of a few kilobytes
  * can announce (or unpack to) gigabytes, and name the same part twice. Past these limits the file is refused with
  * an error instead of the memory being asked for. They are far above what documents hold (an object, so that the
@@ -31,22 +37,16 @@ export const ZIP_LIMITS = {
   whole: 1024 * MIB,
   /** bytes of a part read as a stream (`stream`): sheet data, whose cells are kept and not their source */
   stream: 16 * 1024 * MIB,
+  /** bytes of a document's body: past this no text is short enough for `string`, whatever its letters */
+  body: TEXT_BYTES,
   /**
-   * bytes of a document's body: streamed too, but its source is kept, paragraph by paragraph, and a save writes it as
-   * one string. A longer one would open and take edits that could not be saved.
+   * characters kept as one string: a part read as one text, a cell, a document's body. (That one is streamed, but its
+   * source is kept and a save writes it as one: a longer one would open and take edits that could not be saved.)
    */
-  body: MAX_STRING,
-  /** characters kept as one string: a part read as one text, a paragraph or a table of the body with its markup */
   string: MAX_STRING,
   /** characters between two tags where they are kept (a run's text, a cell's, the space between paragraphs): the shortest of the longest strings, no text is near it */
   run: 2 ** 29 - 24,
 }
-
-/**
- * Bytes of a text file that may still be one string: a character takes three at most in UTF-8 (one of four counts for
- * two). A buffer of 2 GB or more is not decoded by any runtime.
- */
-export const TEXT_BYTES = Math.min(3 * MAX_STRING, 2 ** 31 - 1)
 
 /** a file refused for its size: the message is for the user */
 export class LimitError extends Error {}
@@ -54,7 +54,7 @@ export class LimitError extends Error {}
 export const tooLarge = (what: string, limit: number, of = 'unpacked') => new LimitError(`${what} is too large to open (over ${Math.round(limit / MIB)} MB ${of})`)
 
 /** `a` and `b` as one string, refused past `limit` characters: the runtime's own error says nothing a user can read */
-export function joined(a: string, b: string, what: string, limit = ZIP_LIMITS.string): string {
+export function joined(a: string, b: string, what: string, limit: number): string {
   if (a.length + b.length > limit) throw tooLarge(what, limit)
   return a + b
 }
@@ -93,7 +93,7 @@ export const noRoom = (cause?: unknown, to: 'open' | 'save' = 'open') => new Lim
  * How the runtimes say that a string or a buffer is too long, or that no memory is left: the whole message, since a
  * message may quote a file's name, an address or a host's own words.
  */
-const NO_ROOM = /^(?:invalid string length|cannot create a string longer than 0x[\da-f]+ characters|allocation size overflow|out of memory|(?:array ?buffer|memory) allocation failed)\.?$/i
+const NO_ROOM = /^(?:invalid string length|cannot create a string longer than 0x[\da-f]+ characters|allocation size overflow|out of memory|(?:array ?buffer|memory) allocation failed|invalid (?:array buffer|typed array) length(?:: -?\d+)?)\.?$/i
 
 /** `e`, in words a user can read when it is the runtime running out of room; any other error as it is */
 export const readable = (e: unknown, to?: 'open' | 'save'): Error => {

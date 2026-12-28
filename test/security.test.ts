@@ -15,9 +15,9 @@ import { parseTheme } from '../src/core/theme'
 import { Engine } from '../src/core/worker/engine'
 import { MAX_XML_DEPTH, parseXml, type XEl } from '../src/core/xml'
 import { ZIP_LIMITS, ZipArchive } from '../src/core/zip'
-import { decodeWhole, MAX_STRING, readable } from '../src/core/limits'
+import { decodeWhole, MAX_STRING, readable, TEXT_BYTES } from '../src/core/limits'
 import { iwaBytes, IworkPackage, readIwa } from '../src/core/iwork/iwa'
-import { bareDocx, para, table, wordPart } from './docx-builder'
+import { bareDocx, para, table } from './docx-builder'
 import { encryptAgile } from './encrypt'
 import { announce } from './announce'
 import { evaluateFormula, FormulaError, FormulaSyntaxError, parseFormula, type CellProvider, type Value } from '../src/core/xlsx/formula'
@@ -376,6 +376,8 @@ describe('a part larger than the reader holds', () => {
     await engine.call('docx.start', [])
     return { done: events.find((e) => e.event === 'docx:done')!.data.error as string | undefined, blocks: events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data as Block[]).length }
   }
+  /** the characters of a document's body part */
+  const length = async (file: Blob) => new TextDecoder().decode(await (await ZipArchive.open(new BlobSource(file))).bytes('word/document.xml')).length
   const sheet = (rows: string) => rebuilt('xl/worksheets/sheet1.xml', `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`)
   async function rebuilt(part: string, xml: string) {
     const src = await ZipArchive.open(new BlobSource(new Blob([await Bun.file(S('sample.xlsx')).arrayBuffer()])))
@@ -442,20 +444,34 @@ describe('a part larger than the reader holds', () => {
     expect((await read(await bareDocx(para('a') + table(cells) + para('b')))).done).toMatch(TOO_LARGE)
   })
 
-  test('a body of many paragraphs opens, however far past one string it is as a whole', async () => {
-    ZIP_LIMITS.string = ZIP_LIMITS.run = 50_000
-    const n = 2000
-    const body = Array.from({ length: n }, (_, i) => para(`paragraph ${i}`)).join('\n')
-    expect(body.length).toBeGreaterThan(2 * ZIP_LIMITS.string)
-    expect(await read(await bareDocx(body))).toEqual({ done: undefined, blocks: n })
+  test('a body longer than one string is refused: a save writes it as one', async () => {
+    ZIP_LIMITS.string = 50_000
+    const body = Array.from({ length: 2000 }, (_, i) => para(`paragraph ${i}`)).join('\n')
+    expect(body.length).toBeGreaterThan(ZIP_LIMITS.string)
+    const { done, blocks } = await read(await bareDocx(body))
+    expect(done).toMatch(TOO_LARGE)
+    expect(blocks).toBeLessThan(2000)
+  })
+
+  test('a body is measured by its characters, not its bytes: any language has the same room', async () => {
+    for (const letter of ['a', '\u0434', '\u1ec7', '\u4e2d']) {
+      const file = await bareDocx(Array.from({ length: 100 }, () => para(letter.repeat(1000))).join(''))
+      const chars = await length(file)
+      ZIP_LIMITS.string = chars
+      ZIP_LIMITS.body = 3 * chars
+      expect(await read(file)).toEqual({ done: undefined, blocks: 100 })
+      ZIP_LIMITS.string = chars - 1
+      expect((await read(file)).done).toMatch(TOO_LARGE)
+    }
+    // (and what is announced past every such text is refused before any of it is read)
+    expect(limits.body).toBe(TEXT_BYTES)
   })
 
   test('a body just under every limit opens', async () => {
-    const body = SPACES + para('a') + SPACES + para('b'.repeat(59_000))
+    const file = await bareDocx(SPACES + para('a') + SPACES + para('b'.repeat(59_000)))
     ZIP_LIMITS.run = 60_100
-    ZIP_LIMITS.string = 121_000
-    ZIP_LIMITS.body = wordPart('document', body).length + 1000
-    expect(await read(await bareDocx(body))).toEqual({ done: undefined, blocks: 2 })
+    ZIP_LIMITS.string = ZIP_LIMITS.body = await length(file)
+    expect(await read(file)).toEqual({ done: undefined, blocks: 2 })
   })
 
   test('a part read as one text is measured by its characters, not its bytes', async () => {
@@ -533,18 +549,15 @@ describe('a part larger than the reader holds', () => {
     expect([...readIwa(src).keys()]).toEqual([7])
   })
 
-  test('a body that could not be written back as one text is not opened for editing', () => {
-    expect(ZIP_LIMITS.body).toBe(MAX_STRING)
-  })
 
   test('what a runtime says when it has no room is put into words; other errors stay', () => {
     expect(MAX_STRING).toBe(2 ** 31 - 1) // (Bun's; V8's is 2^29 − 24)
-    for (const raw of ['Invalid string length', 'Out of memory', 'Array buffer allocation failed', 'allocation size overflow', 'Cannot create a string longer than 0x1fffffe8 characters']) {
+    for (const raw of ['Invalid string length', 'Out of memory', 'Array buffer allocation failed', 'allocation size overflow', 'Cannot create a string longer than 0x1fffffe8 characters', 'Invalid array buffer length', 'Invalid typed array length: 4294967296']) {
       expect(readable(new RangeError(raw)).message).toBe('The file is too large to open: it needs more memory than there is')
       expect(readable(new RangeError(raw), 'save').message).toBe('The file is too large to save: it needs more memory than there is')
     }
     // (a name, an address or a host's own words in the message are not the runtime's)
-    for (const said of ['The file is damaged', 'HTTP 404 for https://example.com/out of memory report.docx', 'Storage backend: out of memory (507)']) {
+    for (const said of ['The file is damaged', 'HTTP 404 for https://example.com/out of memory report.docx', 'Storage backend: out of memory (507)', 'Invalid typed array length: 5 in chart.xml']) {
       const other = new Error(said)
       expect(readable(other)).toBe(other)
     }
