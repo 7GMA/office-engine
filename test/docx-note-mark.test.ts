@@ -225,8 +225,8 @@ describe('a note with a mark of its own', () => {
   })
 
   test('an edit after an undo: what stands beside an object in one run is written once', async () => {
-    const drawn = '<w:r><w:sym w:font="Wingdings" w:char="F0E0"/><w:t>**</w:t></w:r>'
-    for (const [run, want] of [[ref(1, '**'), 'One!* two'], [ref(1).replace('</w:r>', '<w:t>**</w:t></w:r>'), 'One!1* two'], [drawn, 'One!à* two']]) {
+    const drawn = '<w:r><w:sym w:font="Arial" w:char="2192"/><w:t>**</w:t></w:r>'
+    for (const [run, want] of [[ref(1, '**'), 'One!* two'], [ref(1).replace('</w:r>', '<w:t>**</w:t></w:r>'), 'One!1* two'], [drawn, 'One!→* two']]) {
       const d = await docx(t('One') + run + t(' two'))
       opBackspace(d.ed, d.select('One', 6))
       await d.settle()
