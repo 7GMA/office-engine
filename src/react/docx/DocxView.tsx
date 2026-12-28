@@ -27,6 +27,7 @@ import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { saveMarkdown } from '../../core/markdown/save'
 import { mergeSource } from '../../core/plainmerge'
+import { declaredAs } from '../../core/textfile'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
@@ -859,7 +860,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       const kept = base === undefined || format !== 'html' ? null : mergeSource(base, st.blocks, (bs) => docxBodyHtml(bs, images, 'file'))
       if (kept !== null) return kept
-      return format === 'html' ? docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined }) : docxToMarkdown(st.blocks, images, { saved: base !== undefined })
+      if (format !== 'html') return docxToMarkdown(st.blocks, images, { saved: base !== undefined })
+      const page = docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined })
+      return base === undefined ? page : declaredAs(page, base)
     },
     stats: () => {
       let chars = 0
