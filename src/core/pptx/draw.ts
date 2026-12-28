@@ -11,10 +11,13 @@ import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { dict } from '../dict'
 import { openHref } from '../url'
+import { symbolShown } from '../symbol'
 import { LINE_GEOMS, pictureOutline, shapeParts } from './geometry'
+import { compoundLines, isCompound } from './lines'
 import { LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
 import { pictureShadow, png, type PictureShadow } from './shadow'
-import type { Box, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling } from './types'
+import { underlineOf } from './underline'
+import type { Box, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
 export interface SlideDrawOptions {
   /** the host's font files */
@@ -302,8 +305,10 @@ class SlideDrawer {
       // a rectangle's is a CSS outline: around the box, outside it. A shape's runs along it
       const s = el.stroke
       const c = parseColor(s.c)
-      if (c && outline) items.push({ t: 'path', d: transformPath(parsePath(outline.line), flip), stroke: { paint: { t: 'color', color: c }, width: s.w } })
-      else if (c) items.push({ t: 'path', d: rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w), stroke: { paint: { t: 'color', color: c }, width: s.w } })
+      if (c) {
+        const d = outline ? transformPath(parsePath(outline.line), flip) : rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w)
+        items.push(...(isCompound(s.cmpd) ? strokeItems(d, s) : [{ t: 'path' as const, d, stroke: { paint: { t: 'color' as const, color: c }, width: s.w } }]))
+      }
     }
     return [{ t: 'group', transform: boxMatrix(box), items }]
   }
@@ -352,7 +357,10 @@ class SlideDrawer {
     const borders: DrawItem[] = []
     const edge = (s: Stroke | undefined, x0: number, y0: number, x1: number, y1: number) => {
       const c = s && parseColor(s.c)
-      if (s && c) borders.push({ t: 'path', d: [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }], stroke: { paint: { t: 'color', color: c }, width: Math.max(1, s.w) } })
+      if (!s || !c) return
+      const d: Seg[] = [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }]
+      if (isCompound(s.cmpd)) borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w), head: undefined, tail: undefined }))
+      else borders.push({ t: 'path', d, stroke: { paint: { t: 'color', color: c }, width: Math.max(1, s.w) } })
     }
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
@@ -392,13 +400,16 @@ class SlideDrawer {
 
   private para(p: TextBody['paras'][number]): ParaSpec {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
-    const style = (r: { sz: number; b?: boolean; i?: boolean; u?: boolean; strike?: boolean; color?: string; font?: string; baseline?: number; caps?: boolean; href?: string; hl?: string; jump?: number }): RunStyle => ({
-      font: r.font ?? font,
+    const style = (r: Omit<TRun, 'text'>): RunStyle => ({
+      // (a symbol font after the text's own: for the pictures that have no Unicode character)
+      font: r.sym ? `${r.font ?? font}, "${r.sym}"` : (r.font ?? font),
       size: r.sz * PT,
       ...(r.b ? { bold: true } : {}),
       ...(r.i ? { italic: true } : {}),
       color: parseColor(r.color) ?? BLACK,
       ...(r.u ? { underline: true } : {}),
+      ...(r.u && r.uStyle ? ((x) => ({ ...(x.style === 'solid' ? {} : { underlineStyle: x.style }), ...(x.heavy ? { underlineHeavy: true } : {}) }))(underlineOf(r.uStyle)) : {}),
+      ...(r.spc ? { spacing: r.spc * PT } : {}),
       ...(r.strike ? { strike: true } : {}),
       ...(r.baseline ? { baseline: r.baseline } : {}),
       ...(r.caps ? { caps: true } : {}),
@@ -407,7 +418,16 @@ class SlideDrawer {
       ...(parseColor(r.hl) ? { highlight: parseColor(r.hl)! } : {}),
     })
     return {
-      runs: p.runs.map((r) => ({ text: r.br ? '' : r.text, style: style(r), ...(r.br ? { br: true } : {}) })),
+      runs: p.runs.flatMap((r) => {
+        const text = r.br ? '' : r.sym ? symbolShown(r.text, r.sym) : r.text
+        const st = style(r)
+        if (!r.smallCaps) return [{ text, style: st, ...(r.br ? { br: true } : {}) }]
+        // small capitals: what is typed small is drawn as capitals made smaller, on a line as high as the run's
+        return (text.match(/\p{Ll}+|\P{Ll}+/gu) ?? ['']).map((t) => (/\p{Ll}/u.test(t) ? { text: t.toUpperCase(), style: { ...st, size: st.size * 0.75, lineSize: st.size } } : { text: t, style: st }))
+      }),
+      // (PowerPoint's stops are counted from the text box's left, a tab without them goes to the next inch)
+      tabDef: p.tabDef ?? 96,
+      ...(p.tabs ? { tabs: p.tabs } : {}),
       align: p.algn,
       marL: p.marL,
       indent: p.indent,
@@ -433,7 +453,7 @@ class SlideDrawer {
     const room = bh - top - b
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
-    const lay = (scale: number, reduce: number) => layoutParagraphs(this.opts.fonts, t.paras.map((p) => scaled(this.para(p), scale, reduce)), colW, { wrap: t.wrap, onMissing: (f) => this.missing(f) })
+    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, t.paras.map((p) => scaled(this.para(p), k, reduce)), colW, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
     const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room) : { items: out.items, height: out.height })
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
@@ -451,7 +471,7 @@ class SlideDrawer {
         // the largest scale that fits, down to 1/64 (text that does not fit even then is left at it)
         let lo = 1 / 64
         let hi = 1
-        let best: { out: LaidOut; laid: { items: DrawItem[]; height: number } } | null = null
+        let best: { out: typeof out; laid: { items: DrawItem[]; height: number } } | null = null
         const floor = await lay(lo, 0.2)
         const floorLaid = flow(floor)
         if (!fits(floor, floorLaid)) best = { out: floor, laid: floorLaid }
@@ -469,9 +489,20 @@ class SlideDrawer {
         laid = best.laid
       }
     }
+    // the block as wide as its widest line, in the middle: laid out again at that width, so that each paragraph is
+    // aligned inside the block
+    let dx = 0
+    if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
+      const block = Math.ceil(out.width * 100) / 100 + 0.02
+      const k = out.scale
+      out = { ...(await layoutParagraphs(this.opts.fonts, t.paras.map((p) => scaled(this.para(p), k[0], k[1])), block, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      laid = flow(out)
+      dx = (colW - block) / 2
+    }
     const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : t.anchor === 'b' ? room - laid.height : 0
-    let m: Matrix = translate(l, top + dy)
+    let m: Matrix = translate(l + dx, top + dy)
     if (vertical) m = multiply(m, t.vert === 'vert270' ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
+    if (t.rot) m = multiply(m, rotate(t.rot, w / 2, h / 2))
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + top + b, vertical }
   }
 }
@@ -639,7 +670,8 @@ function strokeItems(d: Seg[], s: Stroke): DrawItem[] {
         if (nx.k === 'C') (nx.x1 += dx), (nx.y1 += dy)
       })
   }
-  return [{ t: 'path', d: line, stroke }, ...ends]
+  if (!isCompound(s.cmpd)) return [{ t: 'path', d: line, stroke }, ...ends]
+  return [...compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: { ...stroke, width: l.w } })), ...ends]
 }
 
 const END_SIZE: Record<EndSize, number> = { sm: 2, med: 3, lg: 5 }
@@ -686,7 +718,7 @@ export function lineEnd(kind: string, x: number, y: number, ux: number, uy: numb
 /** the paragraph's text `scale` times as large, its lines `reduce` closer (text shrunk to fit its shape) */
 function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
   if (k === 1 && !reduce) return p
-  const run = (st: RunStyle): RunStyle => ({ ...st, size: st.size * k })
+  const run = (st: RunStyle): RunStyle => ({ ...st, size: st.size * k, ...(st.lineSize ? { lineSize: st.lineSize * k } : {}) })
   return {
     ...p,
     runs: p.runs.map((r) => ({ ...r, style: run(r.style) })),

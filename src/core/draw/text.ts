@@ -8,7 +8,7 @@ import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { stdCode, stdFont, stdWidth } from './stdfont'
 import { rectPath } from './path'
-import type { DrawItem, Rgba, StdFont } from './types'
+import type { DrawItem, Rgba, Seg, StdFont } from './types'
 
 export interface RunStyle {
   /** a CSS font-family list (`cssFont()`) */
@@ -19,6 +19,13 @@ export interface RunStyle {
   italic?: boolean
   color: Rgba
   underline?: boolean
+  /** how the underline is drawn (absent: a single solid line) */
+  underlineStyle?: 'double' | 'dotted' | 'dashed' | 'wavy'
+  underlineHeavy?: boolean
+  /** px added after each character (letter spacing) */
+  spacing?: number
+  /** the size the line's height goes by, when the run is drawn smaller than it (a small capital) */
+  lineSize?: number
   strike?: boolean
   /** raised (positive) or lowered, in percent of the size: drawn smaller, as superscript or subscript */
   baseline?: number
@@ -51,6 +58,12 @@ export interface ParaSpec {
   bullet?: { text: string; style: RunStyle }
   /** the size of an empty paragraph's line (px) */
   emptySize: number
+  /**
+   * tab stops by position, px from the box's left, and how far apart they are after the last one. Without both, a tab
+   * goes to the next multiple of 96 px from where its line starts.
+   */
+  tabs?: { pos: number; a: 'left' | 'center' | 'right' | 'decimal' }[]
+  tabDef?: number
 }
 
 export interface LayoutOptions {
@@ -159,6 +172,17 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Pr
     ascent = STD_ASCENT * size
     descent = STD_DESCENT * size
   }
+  if (st.lineSize) (ascent *= st.lineSize / st.size), (descent *= st.lineSize / st.size)
+  if (st.spacing) {
+    // (after the last glyph of each cluster)
+    for (const p of pieces) {
+      p.clusters.forEach((c, i) => {
+        if (c === p.clusters[i + 1] || text[c] === '\t') return
+        p.advances[i] += st.spacing!
+        adv[c] += st.spacing!
+      })
+    }
+  }
   return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br }
 }
 
@@ -247,7 +271,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const bulletW = bullet ? Math.max(hang, bullet.adv.reduce((a, b) => a + b, 0) + (hang ? 0 : 0.4 * bullet.size)) : 0
     const firstX = p.marL + p.indent + bulletW
     const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
-    const lines = breakLines(runs, avail, opts.wrap !== false)
+    const lines = breakLines(runs, avail, opts.wrap !== false, p)
     const empty = !lines.length || runs.every((r) => !r.text.length)
     if (empty) {
       // an empty paragraph is one line of its end size
@@ -265,7 +289,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       let above = 0
       let below = 0
       forEach(runs, line, (r) => {
-        const lh = p.linePx ?? r.size * (p.lineMult ?? 1.2)
+        const lh = p.linePx ?? (r.style.lineSize ?? r.size) * (p.lineMult ?? 1.2)
         const half = (lh - (r.ascent + r.descent)) / 2
         above = Math.max(above, r.ascent + half + r.rise)
         below = Math.max(below, r.descent + half - r.rise)
@@ -317,8 +341,42 @@ function forEach(runs: Measured[], line: Line, fn: (r: Measured, from: number, t
   }
 }
 
+/**
+ * The width of what stands after the tab at (`k`, `i`), up to the next tab or line end; `decimal`: of what is before
+ * its decimal point
+ */
+function following(runs: Measured[], k: number, i: number, decimal: boolean): number {
+  let w = 0
+  for (let kk = k, at = i + 1; kk < runs.length; kk++, at = 0) {
+    const r = runs[kk]
+    if (r.br) return w
+    for (let ii = at; ii < r.text.length; ii++) {
+      const c = r.text[ii]
+      if (c === '\t' || c === '\n' || c === '\r' || c === '\v') return w
+      if (decimal && (c === '.' || c === ',') && /^\d?$/.test(r.text[ii + 1] ?? '')) return w
+      w += r.adv[ii]
+    }
+  }
+  return w
+}
+
+/**
+ * The width of the tab at (`k`, `i`), the pen at `x` px from the box's left: to the next stop set, past the last one to
+ * the next default stop, and on a first line that hangs, to the margin the other lines start at.
+ */
+function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number, first: boolean): number {
+  const every = p.tabDef ?? DEFAULT_TAB
+  let stop: { pos: number; a: string } | undefined = p.tabs?.find((t) => t.pos > x + 0.5)
+  if (first && x < p.marL - 0.5 && !(stop && stop.pos <= p.marL + 0.5)) stop = { pos: p.marL, a: 'left' }
+  stop ??= { pos: every > 0 ? (Math.floor((x + 0.5) / every) + 1) * every : x, a: 'left' }
+  const w = stop.pos - x
+  if (stop.a === 'left') return Math.max(0, w)
+  const after = following(runs, k, i, stop.a === 'decimal')
+  return Math.max(0, w - (stop.a === 'center' ? after / 2 : after))
+}
+
 /** greedy line breaking: a line ends at the last break opportunity that fits, or inside a word longer than the line */
-function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean): Line[] {
+function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean, para: ParaSpec): Line[] {
   const lines: Line[] = []
   let start: Pos = { run: 0, at: 0 }
   let width = 0
@@ -354,9 +412,11 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
       }
       base = cp
       if (c === '\t') {
-        // to the next default tab stop
-        const at = width
-        w = (Math.floor(at / DEFAULT_TAB) + 1) * DEFAULT_TAB - at
+        if (para.tabs || para.tabDef !== undefined) {
+          const first = lines.length === 0
+          // (from the box's left: where the line starts, and what is on it)
+          w = tabWidth(para, runs, k, i, width + (first ? para.marL + para.indent : para.marL), first)
+        } else w = (Math.floor(width / DEFAULT_TAB) + 1) * DEFAULT_TAB - width
         r.adv[i] = w
       }
       if (c === '\n' || c === '\r' || c === '\v') {
@@ -472,12 +532,39 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (st.highlight) items.splice(mark, 0, { t: 'path', d: rectPath(startX, top, w, h), fill: { t: 'color', color: st.highlight } })
     // the lines a browser draws: under the baseline by a tenth of the size, through it at a third
     const thick = Math.max(0.5, r.size / 15)
-    if (st.underline) items.push({ t: 'path', d: rectPath(startX, y + r.size * 0.1, w, thick), fill: { t: 'color', color: st.color } })
+    if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
     if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
     else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
   return x
+}
+
+/** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */
+function underline(st: RunStyle, x: number, y: number, w: number, thick: number): DrawItem[] {
+  const t = st.underlineHeavy ? thick * 2 : thick
+  const solid = (top: number): DrawItem => ({ t: 'path', d: rectPath(x, top, w, t), fill: { t: 'color', color: st.color } })
+  const paint = { t: 'color' as const, color: st.color }
+  switch (st.underlineStyle) {
+    case undefined:
+      return [solid(y)]
+    case 'double':
+      return [solid(y), solid(y + 2 * t)]
+    case 'wavy': {
+      const half = 2 * t
+      const d: Seg[] = [{ k: 'M', x, y: y + t }]
+      for (let a = 0, up = 1; a < w; a += half, up = -up) {
+        const to = Math.min(w, a + half)
+        const peak = y + t - up * 2 * t
+        d.push({ k: 'C', x1: x + a + (to - a) / 3, y1: peak, x2: x + a + (2 * (to - a)) / 3, y2: peak, x: x + to, y: y + t })
+      }
+      return [{ t: 'path', d, stroke: { paint, width: t } }]
+    }
+    default: {
+      const dash = st.underlineStyle === 'dotted' ? [t, t] : [4 * t, 2 * t]
+      return [{ t: 'path', d: [{ k: 'M', x, y: y + t / 2 }, { k: 'L', x: x + w, y: y + t / 2 }], stroke: { paint, width: t, dash } }]
+    }
+  }
 }
 
 /** One line of text, not broken: its drawing commands from the pen at (0, 0) on the baseline, and its width. */

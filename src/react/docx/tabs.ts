@@ -6,10 +6,25 @@
  * under or through it, which a browser does not draw under a tab) each of its tabs is an element of no width of its
  * own, with the gap that brings the text after it to the stop before it: to the left of it, centered on it, ending at
  * it, or with its decimal point on it. Done on the elements as they are drawn (and as they are measured), again
- * after every change.
+ * after every change. A slide's paragraphs with tabs are laid out the same way.
  */
+import { createElement, type ReactNode } from 'react'
 
 const PX = 96 / 72
+
+/** text with each of its tabs an element of its own: given its width by `layoutTabs` (the first one of an absolute position tab says where it goes) */
+export function tabPieces(text: string, ptab?: { a: string; indent?: boolean; ld?: string }): ReactNode {
+  if (!text.includes('\t')) return text
+  const out: ReactNode[] = []
+  text.split('\t').forEach((part, i) => {
+    if (i > 0) {
+      const abs = i === 1 ? ptab : undefined
+      out.push(createElement('span', { key: i, className: 'de-tabchar', 'data-ptab': abs?.a, 'data-rel': abs?.indent ? 'indent' : undefined, 'data-ld': abs?.ld }, '\t'))
+    }
+    if (part) out.push(part)
+  })
+  return out
+}
 /** where a tab goes without a stop set, in a document that does not say: the next half inch */
 const DEFAULT_STOP = 36 * PX
 
@@ -83,13 +98,23 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   return b > a ? b - a : 0
 }
 
-function layoutPara(pel: HTMLElement) {
-  const tabs = Array.from(pel.querySelectorAll<HTMLElement>('.de-tabchar')).filter((t) => t.closest('.de-p') === pel)
+/**
+ * The layout of one paragraph's tabs, as steps: each reads the page and hands back what to write for it, so that the
+ * paragraphs of a text can be read together before any is written (see `layoutParas`).
+ */
+function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
+  const tabs = Array.from(pel.querySelectorAll<HTMLElement>('.de-tabchar')).filter((t) => t.closest('.de-p, [data-tabs]') === pel)
   if (!tabs.length) return
   const stops = stopsOf(pel.dataset.tabs ?? '')
-  for (const t of tabs) {
-    t.dataset.on = ''
-    t.style.setProperty('--docx-gap', '0px')
+  // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
+  // with the line at the margin)
+  const align = pel.classList.contains('de-p') ? undefined : pel.style.textAlign
+  yield () => {
+    if (align !== undefined) pel.style.textAlign = 'left'
+    for (const t of tabs) {
+      t.dataset.on = ''
+      t.style.setProperty('--docx-gap', '0px')
+    }
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
@@ -100,12 +125,13 @@ function layoutPara(pel: HTMLElement) {
   const indR = px(cs.paddingRight)
   // the default tab stop of the document: the tab size of its paragraphs (a length)
   const every = /px$/.test(cs.tabSize ?? '') && px(cs.tabSize) >= 1 ? px(cs.tabSize) : DEFAULT_STOP
-  tabs.forEach((t, i) => {
+  for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
     const own = t.getBoundingClientRect()
     const x = (own.left - box.left) / (scale || 1) - edge
     let stop: Stop
+    let leader: string | undefined
     const abs = t.dataset.ptab
     if (abs) {
       const [a, b] = t.dataset.rel === 'indent' ? [indL, width - indR] : [0, width]
@@ -116,8 +142,7 @@ function layoutPara(pel: HTMLElement) {
       // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
       if (x < indL - 0.5 && !(set && set.pos <= indL + 0.5)) stop = { pos: indL, a: 'left' }
       else stop = set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' }
-      if (stop.ld) t.dataset.ld = stop.ld
-      else delete t.dataset.ld
+      leader = stop.ld
     }
     let w = stop.pos - x
     if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
@@ -125,12 +150,38 @@ function layoutPara(pel: HTMLElement) {
       w -= stop.a === 'center' ? seg / 2 : seg
     }
     // the gap is a no-break space (see .de-tabchar): what it lacks to be that wide is added to it
-    t.style.setProperty('--docx-gap', `${(Math.max(0, w) - own.width / (scale || 1)).toFixed(2)}px`)
-  })
+    const gap = `${(Math.max(0, w) - own.width / (scale || 1)).toFixed(2)}px`
+    yield () => {
+      if (!abs) {
+        if (leader) t.dataset.ld = leader
+        else delete t.dataset.ld
+      }
+      t.style.setProperty('--docx-gap', gap)
+    }
+  }
+  if (align !== undefined) yield () => (pel.style.textAlign = align)
+}
+
+/**
+ * Lays out the tabs of paragraphs that do not move one another's text sideways: the first tab of each, then the second
+ * of each, so that the page is laid out once for every tab of the longest line and not once for every tab.
+ */
+export function layoutParas(paras: Iterable<HTMLElement>) {
+  let live = Array.from(paras, tabSteps)
+  while (live.length) {
+    const writes: (() => void)[] = []
+    live = live.filter((p) => {
+      const step = p.next()
+      if (step.done) return false
+      writes.push(step.value)
+      return true
+    })
+    for (const write of writes) write()
+  }
 }
 
 /** lays out the tabs of every paragraph under `root` whose tabs are elements (`data-tabs`: see `ParaView`) */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
-  for (const pel of root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')) layoutPara(pel)
+  for (const pel of root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')) layoutParas([pel])
 }
