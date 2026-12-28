@@ -106,6 +106,8 @@ export interface TableInfo {
   look?: { name: string; firstColumn: boolean; lastColumn: boolean; rowStripes: boolean; columnStripes: boolean }
   /** the part that describes it */
   part?: string
+  /** its rows and columns come from a query or from XML */
+  bound?: boolean
 }
 
 /** a row or a column of the values of a pivot table: the members it is of (one per field, outermost first; none for the grand total) */

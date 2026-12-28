@@ -12,8 +12,10 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
+import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
@@ -182,6 +184,8 @@ export interface Methods {
   'xlsx.names'(sheet: number): BookName[]
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
+  /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
+  'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
   /** cells whose shown value (or formula) contains the text */
@@ -207,6 +211,13 @@ export interface Methods {
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
   'xlsx.vet'(sheet: number, ops: SheetOp[]): void
+  /**
+   * where Tab in the last cell of a table puts its new row: the row `at` (a row of the sheet to be inserted there first,
+   * when `insert`), in the columns `c0` to `c1`; null when the table takes no row
+   */
+  'xlsx.tableRow'(sheet: number, table: string): { at: number; insert: boolean; c0: number; c1: number } | null
+  /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
+  'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
@@ -232,7 +243,7 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   'pptx.slides'(op: SlideOp): PresentationMeta
   'pptx.image'(index: number, bytes: ArrayBuffer, ext: string): string

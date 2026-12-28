@@ -1266,6 +1266,108 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
   })
 })
 
+describe('commands that choose the cells they write to (#606, #607, #622, #623)', () => {
+  const sheetWith = async (data: Parameters<typeof rows>[0]) => {
+    const bytes = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows(data) }] })).arrayBuffer())
+    const v = await viewer({ src: 'writes.xlsx', name: 'writes.xlsx', editable: true }, { setup: (x) => x.page.route('**/writes.xlsx', (route) => route.fulfill({ body: bytes })) })
+    await v.page.locator('.de-ebar').waitFor()
+    return v
+  }
+  const SALES = [['Item', 'Q1', 'Q2'], ['Pen', 10, 100], ['Ink', 20, 200], ['Pad', 30, 300]]
+
+  test('SUM of several columns: a total under each, below what stands there, in one undo step', async () => {
+    const v = await sheetWith([...SALES, [null, 'keep']])
+    await v.selectRange('B2', 'C4')
+    await v.pick('Functions', 'SUM')
+    await shownIs(v, 'B6', '60')
+    await shownIs(v, 'C6', '600')
+    expect([await v.formula('B6'), await v.formula('C6')]).toEqual(['=SUM(B2:B4)', '=SUM(C2:C4)'])
+    expect([await v.shown('B5'), await v.shown('C5')]).toEqual(['keep', ''])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await shownIs(v, 'B6', '')
+    await shownIs(v, 'C6', '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Alt+= at the end of a column whose rows were not all shown adds up the whole column', async () => {
+    const v = await sheetWith([['Qty'], ...Array.from({ length: 5000 }, () => [1])])
+    await v.clickCell('A2')
+    await v.page.keyboard.press('ControlOrMeta+ArrowDown')
+    await atRef(v, 'A5001')
+    await v.page.keyboard.press('ArrowDown')
+    await atRef(v, 'A5002')
+    await v.page.keyboard.press('Alt+Equal')
+    await shownIs(v, 'A5002', '5000')
+    expect(await v.formula('A5002')).toBe('=SUM(A2:A5001)')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Alt+= in a merged cell; what is typed before the worker has answered is not lost', async () => {
+    const v = await sheetWith(SALES)
+    await v.selectRange('B5', 'C5')
+    await v.pick('Merge cells', 'Merge all')
+    await v.page.keyboard.press('Alt+Equal')
+    await shownIs(v, 'B5', '60')
+    expect(await v.formula('B5')).toBe('=SUM(B2:B4)')
+    // (both in one task: no answer comes between)
+    const quick = () =>
+      v.page.evaluate(() => {
+        const field = document.activeElement as HTMLTextAreaElement
+        field.dispatchEvent(new KeyboardEvent('keydown', { key: '=', code: 'Equal', altKey: true, bubbles: true, cancelable: true }))
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '5')
+        field.dispatchEvent(new InputEvent('input', { data: '5', inputType: 'insertText', bubbles: true }))
+      })
+    // nothing to add up: the function, and what was typed in it
+    await v.clickCell('F9')
+    await quick()
+    await v.page.locator('textarea.de-cell-edit').waitFor()
+    await v.page.keyboard.type('+1)')
+    await v.page.keyboard.press('Enter')
+    await shownIs(v, 'F9', '6')
+    expect(await v.formula('F9')).toBe('=SUM(5+1)')
+    // a total written: what was typed after it takes its place, as it would a moment later
+    await v.clickCell('D2')
+    await quick()
+    await v.page.locator('textarea.de-cell-edit').waitFor()
+    await v.page.keyboard.press('Enter')
+    await shownIs(v, 'D2', '5')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a picture on the clipboard leaves the selected cells as they are; an empty cell of another program clears them', async () => {
+    const v = await sheetWith(SALES)
+    await v.selectRange('B2', 'C4')
+    // (from a picture editor, and as a browser's "Copy image" has it)
+    for (const html of ['', '<meta charset="utf-8"><img src="https://example.com/a.png" alt="A chart">']) {
+      await v.page.evaluate((html) => {
+        const dt = new DataTransfer()
+        dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' }))
+        if (html) dt.setData('text/html', html)
+        document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      }, html)
+    }
+    // (what comes after it in the queue is done: the picture wrote nothing before it)
+    await v.typeCell('E1', 'x')
+    await shownIs(v, 'E1', 'x')
+    expect([await v.shown('B2'), await v.shown('C4')]).toEqual(['10', '300'])
+    await v.selectRange('B2', 'C4')
+    await pasteEvent(v, { 'text/plain': '\n' })
+    await shownIs(v, 'B2', '')
+    await shownIs(v, 'C4', '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a double click on the fill handle stops above what the column holds further down', async () => {
+    const v = await sheetWith(Array.from({ length: 12 }, (_, i) => [`Item ${i + 1}`, i === 0 ? 1 : i === 6 ? 'keep' : null]))
+    await v.clickCell('B1')
+    const h = (await v.page.locator('.de-fill-handle').first().boundingBox())!
+    await v.page.mouse.dblclick(h.x + h.width / 2, h.y + h.height / 2)
+    await shownIs(v, 'B6', '1')
+    expect([await v.shown('B7'), await v.shown('B8'), await v.shown('B12')]).toEqual(['keep', '', ''])
+    expect(v.errors).toEqual([])
+  })
+})
+
 describe('xlsx fill handle and F4 (QA 19/11/2026, N1-019)', () => {
   test('dragging the corner of the selection fills down and right', async () => {
     const v = await open()

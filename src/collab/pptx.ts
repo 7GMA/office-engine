@@ -82,7 +82,7 @@ export class PptxCollab implements Adapter<POp> {
       case 'comments.set':
         return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })
       case 'pptx.setText':
-        return this.local({ t: 'text', id: this.id(), slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3] }).then((r) => (r as PptxCollabResult).model)
+        return this.local({ t: 'text', id: this.id(), slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3], ...(a[5] ? { size: a[5] } : {}) }).then((r) => (r as PptxCollabResult).model)
       case 'pptx.shapes': {
         // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
         const slide = this.path(a[0])

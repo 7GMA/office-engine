@@ -15,7 +15,7 @@ import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert,
 import { applyComment, revertComment, type CommentOp } from './comments'
 
 // (`xlsx.import` is captured to be refused: see `intercept`)
-const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
+const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
 
 /**
  * An undo step of rows / columns inserted: deleting them (`undo`), inserting them again (`redo`). It names rows by
@@ -115,6 +115,8 @@ export class XlsxCollab implements Adapter<XOp> {
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
+  /** the operations that grow tables, made of an edit here, until they are applied */
+  private followers = new WeakSet<XOp>()
 
   constructor(private client: DocumentClient) {
     this.publishHistory()
@@ -167,8 +169,12 @@ export class XlsxCollab implements Adapter<XOp> {
         const locale = inputLocale((a[2] as SetOptions | undefined)?.locale)
         // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
         const year = (a[2] as SetOptions | undefined)?.year ?? new Date().getFullYear()
-        return this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}), ...((a[2] as SetOptions | undefined)?.around ? { around: true } : {}) })
+        const written = this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}), ...((a[2] as SetOptions | undefined)?.around ? { around: true } : {}), ...((a[2] as SetOptions | undefined)?.grow ? { grow: true } : {}) })
+        const table = (a[2] as SetOptions | undefined)?.addRow
+        return table === undefined ? written : written.then((res) => this.addRow(a[0], table, res as XlsxEditResult))
       }
+      case 'xlsx.addRow':
+        return this.addRow(a[0], a[1], null)
       case 'xlsx.format':
         return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
       case 'xlsx.sheetOp': {
@@ -204,6 +210,38 @@ export class XlsxCollab implements Adapter<XOp> {
         return this.history(this.redoStack, this.undoStack, 'next')
     }
     return undefined
+  }
+
+  /** whether the session is live (set by it) */
+  live: () => boolean = () => true
+
+  /**
+   * `Tab` in the last cell of a table: a row of the sheet inserted where needed, which like any inserted row waits for
+   * the hub's order, then the growth. `before`: the answer to the entry it follows, given as it was when the table takes
+   * no row.
+   */
+  private async addRow(sheet: number, table: string, before: XlsxEditResult | null): Promise<XlsxEditResult | null> {
+    let res = before
+    try {
+      const path = this.path(sheet)
+      const plan = await this.client.direct('xlsx.tableRow', sheet, table)
+      if (!plan) return res
+      let at = plan.at
+      if (plan.insert) {
+        // (a row of the sheet waits for the others: not asked for while they are known to be out of reach)
+        if (!this.live()) return res
+        const made = (await this.intercept('xlsx.sheetOp', [sheet, { op: 'insertRows', at, n: 1 }])) as XlsxEditResult | null
+        if (!made) return { ...(res ?? {}), rowRefused: true } as XlsxEditResult
+        // (where it went, past rows others put in or took out meanwhile)
+        if (made.relocated?.kind === 'shift') at = made.relocated.at
+        res = made
+      }
+      const grown = (await this.local({ t: 'sheet', id: this.id(), sheet: path, op: { op: 'table', table, down: [at, at], rows: [at, at] } })) as XlsxEditResult | null
+      return { ...(res ?? {}), ...grown!, addedRow: at, recalc: [...new Set([...(res?.recalc ?? []), ...(grown?.recalc ?? [])])] }
+    } catch (e) {
+      if (!res) throw e
+      return { ...res, rowRefused: true }
+    }
   }
 
   private pbook(b: BookOp): PBookOp {
@@ -537,7 +575,28 @@ export class XlsxCollab implements Adapter<XOp> {
       this.publishHistory()
     }
     if (kind !== 'local' && seen) this.client.notify('collab:xlsx', kind === 'replay' ? { ...seen, rebased: true } : { ...seen, remote: true })
-    return { result: res, undo: rec }
+    // the table the edit made here is beside takes it in: an operation of its own, applied and shared right after it
+    let after: XOp | undefined
+    if (kind === 'local' && carried?.grows && (op.t === 'set' || op.t === 'sheet')) after = this.follower(op, carried.grows)
+    if (op.t === 'set') delete op.grow
+    else if (op.t === 'sheet' && op.op.op === 'paste' && op.op.grow) op.op = { ...op.op, grow: undefined }
+    if (this.followers.delete(op)) {
+      if (rec === null) this.undoStack = this.undoStack.filter((e) => !(e.kind === 'op' && e.id === op.id))
+      else if (res) this.client.notify('collab:xlsx', res)
+      this.publishHistory()
+    }
+    return { result: res, undo: rec, ...(after ? { next: after } : {}) }
+  }
+
+  /** the operation that grows a table after `op`, with its step of Undo right after that of `op` */
+  private follower(op: XOp & { sheet: string }, grows: SheetOp): XOp {
+    const next: XOp = { t: 'sheet', id: this.id(), sheet: op.sheet, op: grows }
+    this.followers.add(next)
+    // (asked to be undone meanwhile, the edit is not on the stack: its growth is the step before what is there)
+    const at = this.undoStack.findIndex((e) => e.kind === 'op' && e.id === op.id)
+    this.undoStack.splice(at < 0 ? this.undoStack.length : at + 1, 0, { kind: 'op', id: next.id })
+    this.publishHistory()
+    return next
   }
 
   /** the workbook's fingerprint, for the divergence check (see `Adapter.digest`) */

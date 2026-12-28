@@ -51,6 +51,8 @@ test('Track changes on: Backspace strikes the mark with its note, then goes on b
   await v.selectText(' two', 'start')
   await press('Backspace', '*|One* two')
   await press('Backspace', '**|One two')
+  // (the mark is struck out: no box stands beside it for the reference, which shows nothing)
+  expect(await v.page.locator('[data-pa="0"] [data-obj][data-tc="del"]').evaluateAll((els) => els.map((e) => getComputedStyle(e).outlineStyle))).toEqual(['none'])
   await press('Backspace', 'e**|On two')
   await press('ControlOrMeta+z', '**|One two')
   await press('ControlOrMeta+z', '*|One* two')

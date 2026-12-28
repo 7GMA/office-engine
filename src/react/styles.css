@@ -1609,6 +1609,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   font: 13px/1.4 var(--de-font);
   box-shadow: var(--de-shadow-md);
 }
+/* (two at once, as why a value was refused and what was not entered: the second above the first) */
+.de-toast ~ .de-toast {
+  bottom: 76px;
+}
 
 /* xlsx: find, borders popover */
 .de-xlsx { position: relative; }

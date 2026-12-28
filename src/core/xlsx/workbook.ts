@@ -28,6 +28,8 @@ import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxml
 import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
+import { totalsFor, type TotalAt } from './totals'
+import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
@@ -953,6 +955,32 @@ async function readDynamicCm(pkg: OpcPackage, rels: Rels): Promise<Set<number>> 
   return out
 }
 
+/** what table part `part` (its root `t`) says of its table, on the sheet named `sheet`; undefined when it describes none */
+export function tableInfo(t: XEl, sheet: string, part: string): TableInfo | undefined {
+  const ref = t.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
+  const name = t.a.displayName ?? t.a.name
+  if (!ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) return undefined
+  const listed = kid(t, 'autoFilter')?.a.ref
+  const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
+  const info = kid(t, 'tableStyleInfo')
+  const on = (v: string | undefined) => v === '1' || v === 'true'
+  const look = info?.a.name
+    ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
+    : undefined
+  return {
+    name,
+    sheet,
+    ...ref,
+    headers: t.a.headerRowCount === '0' ? 0 : 1,
+    totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
+    columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
+    ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
+    ...(look ? { look } : {}),
+    part,
+    ...((t.a.tableType ?? 'worksheet') !== 'worksheet' ? { bound: true } : {}),
+  }
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1075,27 +1103,8 @@ export class XlsxWorkbook {
         for (const r of rels?.values() ?? []) {
           if (!r.type.endsWith('/table') || r.external || !this.pkg.has(r.target)) continue
           const t = await this.pkg.xml(r.target, false).catch(() => undefined)
-          const ref = t?.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
-          const name = t?.a.displayName ?? t?.a.name
-          if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
-          const listed = kid(t, 'autoFilter')?.a.ref
-          const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
-          const info = kid(t, 'tableStyleInfo')
-          const on = (v: string | undefined) => v === '1' || v === 'true'
-          const look = info?.a.name
-            ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
-            : undefined
-          out.push({
-            name,
-            sheet: sheet.name,
-            ...ref,
-            headers: t.a.headerRowCount === '0' ? 0 : 1,
-            totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
-            columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
-            ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
-            ...(look ? { look } : {}),
-            part: r.target,
-          })
+          const info = t && tableInfo(t, sheet.name, r.target)
+          if (info) out.push(info)
         }
         return out
       }),
@@ -1122,6 +1131,14 @@ export class XlsxWorkbook {
       this.listed = { of: this.tables, by }
     }
     return this.listed.by.get(this.sheets[index]?.name ?? '') ?? []
+  }
+
+  /** the last data cell of each table of a sheet that takes a new row from Tab there (none where the sheet is protected) */
+  tableEnds(index: number): TableEnd[] {
+    const d = this.sheetsData.get(index)
+    const on = this.sheets[index]?.name
+    if (!d || d.protection || d.pages) return []
+    return this.tables.filter((t) => t.sheet === on && !t.bound && t.r1 - t.totals >= t.r0 + t.headers).map((t) => ({ table: t.name, r: t.r1 - t.totals, c: t.c1, c0: t.c0, ...(t.totals ? { totals: true } : {}) }))
   }
 
   /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
@@ -1350,6 +1367,7 @@ export class XlsxWorkbook {
       p.merges = d.merges
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
+      p.tableEnds = this.tableEnds(sheet)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -1544,9 +1562,10 @@ export class XlsxWorkbook {
   }
 
   /**
-   * The last row a double-click on the fill handle fills down to: the end of the contiguous data in the column
-   * next to `range` (the one on its left, else the one on its right), as Excel fills to the neighbouring data.
-   * `null` when there is nothing next to the selection to follow.
+   * The last row a double click on the fill handle fills down to: the end of the data in the column beside the
+   * selection. It writes over nothing further down: where a column being filled holds something, the fill ends above it.
+   * What stands right under the selection is filled again (a formula corrected at the top of its column). The rows a
+   * filter hides are not filled, and what they hold ends nothing.
    */
   async fillTarget(sheet: number, range: Range): Promise<number | null> {
     const d = this.sheetsData.get(sheet)
@@ -1555,32 +1574,49 @@ export class XlsxWorkbook {
     const start = range.r1 + 1
     const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
     if (start < 0 || start > limit) return null
-    const filled = (r: number, c: number): boolean => {
+    /** the columns of `c0..c1` that hold something in row `r` */
+    const held = (r: number, c0: number, c1: number): Set<number> => {
+      const out = new Set<number>()
       const row = d.rows[r]
-      if (!row) return false
-      for (let k = 0; k < row.length; k += 4) {
-        if (row[k] !== c) continue
+      for (let k = 0; row && k < row.length; k += 4) {
+        const c = row[k] as number
+        if (c < c0 || c > c1) continue
         const t = row[k + 1] as number
         const v = row[k + 2]
-        return !((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))
+        if (!((t === T_EMPTY || (t === T_STR && v === '')) && !d.formulas.has(r * MAX_COL + c))) out.add(c)
       }
-      return false
+      return out
     }
+    const lists = this.filters(sheet)
     // Excel follows the column on the left first, and only falls back to the one on the right
     // when that left column has nothing in the row just below the selection.
     for (const c of [range.c0 - 1, range.c1 + 1]) {
       if (c < 0 || c >= MAX_COL) continue
       if (d.pages) await this.ensure(d, start, start)
-      if (!filled(start, c)) continue
-      let target = start
-      for (let r = start + 1; r <= limit; r++) {
+      if (!held(start, c, c).size) continue
+      let target: number | null = null
+      /** the columns being filled that hold something in every row so far */
+      let over: Set<number> | undefined
+      for (let r = start; r <= limit; r++) {
         if (d.pages) await this.ensure(d, r, r)
-        if (!filled(r, c)) break
+        if (!held(r, c, c).size) break
+        if (filteredRow(lists, r, !!d.rowAttrs.get(r)?.hidden)) continue
+        const now = held(r, range.c0, range.c1)
+        if (over && [...now].some((x) => !over!.has(x))) break
+        over = now
         target = r
       }
       return target
     }
     return null
+  }
+
+  /** see `totalsFor` */
+  async totals(sheet: number, range: Range, whole = false): Promise<TotalAt[]> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return []
+    await this.settled()
+    return totalsFor(d, range, whole, this.filters(sheet), (r0, r1) => this.ensure(d, r0, r1))
   }
 
   /**
