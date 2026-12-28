@@ -76,8 +76,10 @@
  *   of the language it was made in)
  * - 33: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
  *   the view as not scrolled
+ * - 34: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
+ *   copy reads the upload itself)
  */
-export const OPS_REV = 33
+export const OPS_REV = 34
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
