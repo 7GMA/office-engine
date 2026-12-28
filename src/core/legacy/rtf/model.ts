@@ -20,7 +20,8 @@ export class Story {
   pn: { key?: string; num?: number } = {}
   /** paragraphs ended so far */
   paras = 0
-  note?: { end: boolean }
+  /** a note: `auto` it numbers its own mark (\chftn), `first` its first text */
+  note?: { end: boolean; auto?: boolean; first?: string }
   constructor(
     /** the part its relationships (pictures, links) belong to */
     public part: Part,
@@ -48,6 +49,8 @@ export interface State {
   /** inside \nesttableprops */
   nest?: boolean
   onEnd?: (s: State) => void
+  /** opened without a group of its own: the group around ends with it */
+  within?: boolean
 }
 
 export interface Field {
@@ -56,6 +59,10 @@ export interface Field {
   outer?: TextAcc
   kind?: 'link' | 'page'
   result: boolean
+  /** the formatting of its result */
+  rch?: Chp
+  /** `\formfield`: what kind of form field, its value and the default one, the items of a list */
+  form?: { type?: number; res?: number; def?: number; items: string[] }
   story?: Story
   mark: number
   para: number
@@ -84,7 +91,16 @@ export interface Shape {
 
 export type HfKind = 'header' | 'headerl' | 'headerr' | 'headerf' | 'footer' | 'footerl' | 'footerr' | 'footerf'
 
+/** number format, first number and restart of footnotes or endnotes */
+export interface NoteProps {
+  fmt?: string
+  start?: number
+  restart?: 'continuous' | 'eachSect' | 'eachPage'
+}
+
 export interface Sect {
+  ftn?: NoteProps
+  aftn?: NoteProps
   pgW?: number
   pgH?: number
   ml?: number
@@ -97,6 +113,8 @@ export interface Sect {
   fy?: number
   cols?: number
   colsx?: number
+  /** widths of columns of their own (`\colno`, `\colw`, `\colsr`), and the space to the right of each */
+  colw?: { w?: number; space?: number }[]
   lineBetween?: boolean
   titlePg?: boolean
   brk?: string
@@ -119,4 +137,6 @@ export interface DocSetup {
   facing: boolean
   mirror: boolean
   deftab: number
+  ftn?: NoteProps
+  aftn?: NoteProps
 }

@@ -59,6 +59,12 @@
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
  * - 24: the text of a shape that grows to it carries the size it takes (`size`), and the shape gets it
+ * - 25: a table grows by an operation of its own (`sheet` op `table`), made where a cell was typed beside it; taking a
+ *   growth back gives up only what it took, and keeps a column a formula names
+ * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
+ *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
+ *   converts the upload itself)
  * - 31: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
  */

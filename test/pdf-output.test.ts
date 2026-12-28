@@ -189,6 +189,17 @@ describe('text laid out', () => {
     expect(out.height).toBeCloseTo(60)
   })
 
+  test('a line break that ends a paragraph leaves an empty line, as high as an empty paragraph', async () => {
+    const run = (text: string, br?: boolean) => ({ text, style: style({}), ...(br ? { br } : {}) })
+    const height = async (...runs: ParaSpec['runs']) => (await layoutParagraphs(book(), [{ ...para(''), runs, emptySize: 20 }], 50)).height
+    expect(await height(run('ab'))).toBeCloseTo(12)
+    expect(await height(run('ab'), run('', true))).toBeCloseTo(12 + 24)
+    expect(await height(run('ab'), run('', true), run('', true))).toBeCloseTo(12 + 24 + 24)
+    expect(await height(run('ab'), run('', true), run('ab'))).toBeCloseTo(24)
+    expect(await height(run('', true))).toBeCloseTo(24 + 24)
+    expect(await height()).toBeCloseTo(24)
+  })
+
   test('aligned, justified, with a hanging bullet', async () => {
     const center = await layoutParagraphs(book(), [para('ab', { align: 'center' })], 100)
     expect(texts(center.items)[0].x).toBe(40)

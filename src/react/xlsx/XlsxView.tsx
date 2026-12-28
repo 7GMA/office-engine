@@ -50,6 +50,9 @@ import type { CommentThread } from '../../core/comments'
 import { cssColor, cssPaint } from '../../core/color'
 import { cssFont } from '../../core/fonts'
 import { dict } from '../../core/dict'
+import { flushSync } from 'react-dom'
+import type { SetOptions, TableEnd } from '../../core/xlsx/types'
+import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 
@@ -109,6 +112,7 @@ class SheetState {
   filter: SheetFilter | null = null
   /** the cells of the filters of its tables */
   tableFilters: Merge[] = []
+  tableEnds: TableEnd[] = []
   /** the columns that have a format of their own: [first, last, style index] */
   colStyles: [number, number, number][] = []
   frozen = { rows: 0, cols: 0 }
@@ -204,6 +208,47 @@ class XlsxStore {
   shown = ''
   /** focus the grid when the next sheet grid mounts */
   focusGrid = false
+  /** a table's new row is awaited: what is done meanwhile is its (`held.ts`) */
+  held: Held | null = null
+  /** rows the user went away from, with something still to enter: a save waits for them */
+  leaving = new Set<Held>()
+  /** the shown grid's: it is known what became of the row it waits for (set as it renders) */
+  grid: (h: Held) => void = () => {}
+  /** the view's: enters what was gathered for a row the user has gone away from */
+  away: (h: Held) => void = (h) => h.close()
+
+  know(h: Held, outcome: RowOutcome) {
+    if (h.outcome || (!h.ended && this.held !== h)) return
+    h.know(outcome)
+    if (h.ended) this.away(h)
+    else this.grid(h)
+  }
+
+  release(h: Held) {
+    if (this.held === h) this.held = null
+    h.close()
+    this.emit()
+  }
+
+  /** something done waits for a row and is nowhere else: it would be lost with the document */
+  get waiting(): boolean {
+    return !!this.held?.queue.length || [...this.leaving].some((h) => h.queue.length > 0)
+  }
+
+  /** the user has gone elsewhere: the row still comes, and what was gathered for it is entered there */
+  detach(resume?: { r: number; c: number }) {
+    const h = this.held
+    if (!h) return
+    this.held = null
+    h.ended = true
+    h.resume = resume
+    this.leaving.add(h)
+    void h.done.then(() => {
+      this.leaving.delete(h)
+      this.emit()
+    })
+    if (h.outcome) this.away(h)
+  }
   /** edit results applied (here or a collaborator's): charts read their cells again */
   edits = 0
   /** edits that undo / redo can still take back (counted here: the worker's history says nothing until asked) */
@@ -330,6 +375,7 @@ class XlsxStore {
     if (p.merges) s.merges = p.merges
     if (p.filter !== undefined) s.filter = p.filter
     if (p.tableFilters) s.tableFilters = p.tableFilters
+    if (p.tableEnds) s.tableEnds = p.tableEnds
     if (p.error) s.error = p.error
     s.done = p.done
     this.emit()
@@ -442,6 +488,7 @@ class XlsxStore {
       s.merges = l.merges ?? []
       if (l.filter !== undefined) s.filter = l.filter
       if (l.tableFilters) s.tableFilters = l.tableFilters
+      if (l.tableEnds) s.tableEnds = l.tableEnds
       s.frozen = l.frozen ?? s.frozen
       if (l.gridLines !== undefined) s.gridLines = l.gridLines
       s.rows = l.rows
@@ -515,6 +562,45 @@ export interface XlsxViewProps {
   initialSheet?: number
 }
 
+/** what was gathered for a table's new row that no grid waits for any more */
+async function enterAway(store: XlsxStore, client: DocumentClient, meta: WorkbookMeta, h: Held, notEntered: (text: string) => void, say: (text: string) => void, notUndone: () => void) {
+  /** says what would have been entered, cell by cell */
+  const lost = async () => {
+    const texts: string[] = []
+    await enterGathered(h.queue.splice(0), h.from, undefined, async (cells) => void texts.push(...cells.map((x) => x.input)))
+    const text = texts.join(' ').trim()
+    if (text) notEntered(text)
+  }
+  try {
+    const index = store.indexOf(h.sheet)
+    // (what was typed for a place that does not come is written nowhere else)
+    if (h.outcome === 'refused' || index < 0) return await lost()
+    const added = typeof h.outcome === 'object' ? h.outcome.added : undefined
+    const end = store.sheet(index).tableEnds.find((x) => x.table === h.table.name)
+    const table = added === undefined ? undefined : { name: h.table.name, c0: end?.c0 ?? h.table.c0, c1: end?.c ?? h.table.c1 }
+    const at = h.resume ?? (table ? { r: added!, c: table.c0 } : { r: h.from.r, c: h.from.c + 1 })
+    await enterGathered(h.queue.splice(0), at, table, async (cells, addRow) => {
+      const sheet = store.indexOf(h.sheet)
+      if (sheet < 0) return void notEntered(cells.map((x) => x.input).join(' '))
+      try {
+        const res = cells.length
+          ? await client.call('xlsx.set', sheet, cells, { ...h.options, validate: true, ...(addRow ? { addRow } : {}) })
+          : await client.call('xlsx.addRow', sheet, addRow!)
+        store.applied(res, meta)
+        if (res?.history) store.history = res.history
+        store.edited()
+        return res?.addedRow
+      } catch (e) {
+        say((e as Error).message)
+        notEntered(cells.map((x) => x.input).join(' '))
+        return undefined
+      }
+    }, notUndone)
+  } finally {
+    h.close()
+  }
+}
+
 export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const meta = client.info.xlsx as WorkbookMeta
   const visible = meta.sheets.filter((s) => !s.hidden)
@@ -547,6 +633,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   // The workbook owns completion publication even when the grid that began the edit changed sheets.
   // Layout cleanup removes this listener before a replacement document can receive late dirty state.
   useLayoutEffect(() => store.onEdit(() => viewer.setDirty(true)), [store, viewer.setDirty])
+  store.away = (h) => void enterAway(store, client, meta, h, (text) => setNote(str.xlsx.notEntered(text)), setNote, () => setNote(str.xlsx.notUndone))
   /** the shown grid's: writes the cell being typed in and waits for its last edit (set by the grid as it renders) */
   const flushGrid = useRef<(keepTyped?: boolean) => Promise<void>>(() => Promise.resolve())
   useFileOps({
@@ -767,7 +854,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     if (edit.value !== edit.initial) setNote(str.xlsx.sheetGone(edit.value))
   })
   // what is typed and not yet written to the cell is work that leaving the page or another file would lose
-  const draft = !!edit && edit.value !== edit.initial
+  const draft = (!!edit && edit.value !== edit.initial) || store.waiting
   useEffect(() => {
     viewer.setTyping(draft)
     return () => viewer.setTyping(false)
@@ -1200,7 +1287,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const editable = viewer.editable
   // numbers typed are read in it, and a number edited is shown in it (1,5 in de-DE: what is shown is read back the same)
   const locale = useLocale()
-  const typed = locale ? { locale } : undefined
+  // (what a person enters here: a table beside takes it in, see `SetOptions.grow`)
+  const typed: SetOptions = { grow: true, ...(locale ? { locale } : {}) }
   const s = store.sheet(sheet)
   /** this grid's sheet: `sheet` is its place when drawn; what goes on after an await asks for its place then (`place`) */
   const sid = store.idOf(sheet)
@@ -2328,14 +2416,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
-  const write = async (e: EditState, cells: CellInput[], range: Range) => {
+  const write = async (e: EditState, cells: CellInput[], range: Range, row?: Held) => {
     if (e.held && cells.length === 1 && !cells[0].input) {
       asking.current = e.held
       const held = await e.held
       if (asking.current === e.held) asking.current = null
-      if (!held) return
+      if (!held) return row && rowIs(row, null)
     }
-    if (await runWide(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }), range, e.sheet)) return
+    let step: XlsxEditResult['step']
+    let res: XlsxEditResult | null = null
+    const set = client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true, ...(row ? { addRow: row.table.name } : {}) })
+    if (await run(set.then((r) => ((step = r?.step), (res = r))))) {
+      if (row) rowIs(row, res)
+      return widen(range, step, e.sheet)
+    }
+    // (the row does not come: what was typed for it is said. The entry is back in its cell, to be put right, unless
+    // the user has gone elsewhere)
+    if (row) {
+      const gone = row.ended
+      store.know(row, 'refused')
+      if (gone) return
+    }
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
     const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
@@ -2348,7 +2449,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Enter / Escape and the editor's blur all run before React re-renders: the first
   // one closes the edit, the blur that follows must neither write nor write twice
   const closed = useRef<EditState | null>(null)
-  const commit = (move?: [number, number] | Go) => {
+  const commit = (move?: [number, number] | Go, row?: Held) => {
     const e = edit
     // (its sheet deleted: nothing is written, the view says so)
     if (!e || closed.current === e || store.indexOf(e.sheet) < 0) return
@@ -2357,8 +2458,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const value = closeFormula(e.value)
     if (value !== e.initial) {
       noteFunctions(value)
-      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c })
-    }
+      lastRun.current = write(e, [{ r: e.r, c: e.c, input: value }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
+    } else if (row) lastRun.current = addRowFor(row)
     if (e.sheet !== sid) return backTo(e, move)
     if (Array.isArray(move)) moveBy(move[0], move[1], false)
     else if (move) goOn(move)
@@ -2374,11 +2475,184 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     focusGrid()
   }
 
+  /** whether something done in the grid waits for a table's new row, to be entered */
+  const unentered = () => !!store.held || store.leaving.size > 0
+  /** enters it: resolves once all of it is in the grid or with the worker */
+  const enterWaiting = async () => {
+    for (let h = store.held; h; h = store.held) {
+      await h.arrived
+      await new Promise((r) => setTimeout(r))
+      api.current.drain()
+      while (stepping.current) {
+        await stepping.current
+        await new Promise((r) => setTimeout(r))
+        api.current.drain()
+      }
+      // (the playing waits for something of the user's own, as a composition: entered from here)
+      if (store.held === h) {
+        api.current.end()
+        break
+      }
+    }
+    await Promise.all([...store.leaving].map((h) => h.done))
+  }
+
   // before a save: the cell being typed in is written (as Enter would) and the edits sent are waited for
   flush.current = async (keepTyped) => {
-    if (!keepTyped) commit()
+    // (kept: what is typed, or waits for a row, since the save was called is no part of it)
+    if (!keepTyped) {
+      if (unentered()) await enterWaiting()
+      api.current.commit()
+    }
     await lastRun.current
   }
+
+  // ---------------------------------------------------------------- a table's new row (held.ts)
+  /** an IME composes text in the grid's field */
+  const composing = useRef(false)
+  /** what the hidden field holds while it may not be emptied: text composed while a row is awaited */
+  const [sinkText, setSinkText] = useState('')
+  const draining = useRef(false)
+  /** an Undo or Redo being played */
+  const stepping = useRef<Promise<void> | null>(null)
+  const [, setPlayTick] = useState(0)
+  /** the wait that takes what the user does now (none while what it took is being played) */
+  const gathering = () => (draining.current || store.held?.sheet !== sid ? null : store.held)
+  const gather = (g: Gathered) => {
+    const h = store.held!
+    h.queue.push(g)
+    // (from here on the document has something that is not saved, and would be lost with it)
+    if (h.queue.length === 1) store.edited()
+  }
+  /** the text of the hidden field, taken out of it */
+  const takeSink = (el: HTMLTextAreaElement) => {
+    const v = el.value
+    el.value = ''
+    setSinkText('')
+    if (v) gather({ text: v })
+  }
+  const awaitRow = (t: TableEnd): Held => {
+    const was = store.held
+    const h = new Held(sid, { r: t.r, c: t.c }, { name: t.table, c0: t.c0, c1: t.c })
+    h.options = typed
+    // (`Tab` played from what was gathered: the rest of it belongs to the row after)
+    if (was) {
+      h.queue = was.queue.splice(0)
+      was.close()
+    }
+    store.held = h
+    h.unwatch = client.link?.watch((live) => {
+      if (!live) store.know(h, 'refused')
+    })
+    return h
+  }
+  /** the answer to what was to add the row */
+  const rowIs = (h: Held, res: XlsxEditResult | null | undefined) =>
+    store.know(h, res === undefined || res?.rowRefused ? 'refused' : res?.addedRow !== undefined ? { added: res.addedRow } : 'plain')
+  const addRowFor = async (h: Held) => {
+    let res: XlsxEditResult | null | undefined
+    await run(client.call('xlsx.addRow', place(), h.table.name).then((r) => (res = r)))
+    rowIs(h, res)
+  }
+  store.grid = (h) => {
+    const { from, outcome } = h
+    const aside = () => lineMove({ down: false, back: false }, from.c)
+    // (no row for what was typed: the selection stays, and it is said, as for a row the user has gone away from)
+    if (outcome === 'refused') {
+      end()
+      setSinkText('')
+      return
+    }
+    if (outcome === 'plain' || !outcome) moveBy(...aside(), false)
+    else {
+      const c = store.sheet(place()).tableEnds.find((x) => x.table === h.table.name)?.c0 ?? h.table.c0
+      tabStart.current = null
+      setSel({ ar: outcome.added, ac: c, fr: outcome.added, fc: c })
+      scrollIntoView(outcome.added, c)
+    }
+    h.playing = true
+    setPlayTick((n) => n + 1)
+  }
+  /** plays what was gathered into the grid, one thing at a time, nothing of the user's coming between */
+  const drain = () => {
+    const h = store.held
+    if (!h?.playing || h.sheet !== sid || draining.current) return
+    draining.current = true
+    try {
+      while (store.held === h && !composing.current && !opening.current && !stepping.current) {
+        const g = h.queue.shift()
+        if (!g) break
+        flushSync(() => api.current.play(g))
+      }
+    } finally {
+      draining.current = false
+    }
+    if (store.held !== h || h.queue.length || opening.current || stepping.current) return
+    store.release(h)
+    // (text still being composed stays in the field, which becomes the editor of the cell)
+    if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
+    setSinkText('')
+  }
+  /** the user goes elsewhere while the row is awaited */
+  const end = () => {
+    const h = store.held
+    if (!h) return
+    if (composing.current && editRef.current) {
+      composing.current = false
+      takeSink(editRef.current)
+    }
+    store.detach(h.playing ? { r: act.r, c: act.c } : undefined)
+  }
+  /** keeps a key that ends or moves an entry, or is a command of the grid's, in its order with the text */
+  const keepKey = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    const mod = e.metaKey || e.ctrlKey
+    const last = store.held!.queue[store.held!.queue.length - 1]
+    // (a character: it comes as text. Shift+Space after text is one; else it selects the row)
+    if (e.key.length === 1 && (!mod || (e.ctrlKey && e.altKey)) && !(e.code === 'Space' && e.shiftKey && (!last || 'key' in last))) return
+    const k = keyOf(e)
+    const ours = mod
+      ? ['z', 'y', 'b', 'i', 'u', 'd', 'r', '\\', 'x', 'f', 'h', 'a', 's', 'l', ';', ' '].includes(k) || e.code === 'Semicolon' || e.code === 'Space' || /^(Enter|Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)
+      : /^(Enter|Tab|Escape|Delete|Backspace|Arrow|Home|End|Page|F2$| $)/.test(e.key) || (e.altKey && e.code === 'Equal')
+    // (copy, cut and paste come as events of their own; the rest is the browser's)
+    if (!ours || (mod && k === 'x' && !e.shiftKey)) return
+    e.preventDefault()
+    const { key, code, shiftKey, ctrlKey, metaKey, altKey } = e
+    gather({ key: { key, code, shiftKey, ctrlKey, metaKey, altKey } })
+  }
+  /** one thing gathered, done as if done now */
+  const play = (g: Gathered) => {
+    const insert = (v: string) =>
+      setEdit((p) => (p ? { ...p, value: p.value.slice(0, p.caret) + v + p.value.slice(p.caretEnd), caret: p.caret + v.length, caretEnd: p.caret + v.length, sync: p.sync + 1, point: undefined } : p))
+    if ('text' in g) return edit ? insert(g.text) : void startEdit(g.text)
+    if ('paste' in g) return edit ? insert(g.paste) : pasteText(g.paste)
+    let taken = false
+    const el = editRef.current
+    const e = { ...g.key, keyCode: 0, nativeEvent: { isComposing: false }, target: el, currentTarget: el, preventDefault: () => (taken = true), stopPropagation: () => {} } as unknown as React.KeyboardEvent<HTMLTextAreaElement>
+    if (!edit) return onKeyDown(e)
+    editKeys(e)
+    if (taken || g.key.ctrlKey || g.key.metaKey) return
+    // (what the field itself does with a key)
+    const { key } = g.key
+    let { caret: a, caretEnd: b, value } = edit
+    if (key === 'Backspace') a = a === b ? Math.max(0, a - 1) : a
+    else if (key === 'Delete') b = a === b ? Math.min(value.length, b + 1) : b
+    else if (key === 'ArrowLeft') a = b = Math.max(0, a - 1)
+    else if (key === 'ArrowRight') a = b = Math.min(value.length, b + 1)
+    else return
+    if (key === 'Backspace' || key === 'Delete') {
+      value = value.slice(0, a) + value.slice(b)
+      b = a
+    }
+    setEdit((p) => (p ? { ...p, value, caret: a, caretEnd: b, sync: p.sync + 1, point: undefined } : p))
+  }
+  useEffect(() => {
+    if (store.held?.playing && store.held.sheet === sid) setTimeout(() => api.current.drain())
+  })
+  useLayoutEffect(() => {
+    if (!editable) api.current.end()
+  }, [editable])
+  useLayoutEffect(() => () => api.current.end(), [])
 
   /** the cells of the filters on the sheet: its own and its tables' */
   const lists = s.filter ? [s.filter.range, ...s.tableFilters] : s.tableFilters
@@ -2430,6 +2704,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** text arrived in the hidden field of the selected cell (an IME, a virtual keyboard, an emoji picker, a key): the edit starts with it */
   const sinkStart = (el: HTMLTextAreaElement, composing = false) => {
+    if (gathering()) return composing ? setSinkText(el.value) : takeSink(el)
     const v = el.value
     if (v && editable && !s.done) {
       // not kept for later: it would be entered, unseen, with the first key after the sheet is ready
@@ -2663,6 +2938,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (extend) extendTo(r, c)
     else setSel({ ar: r, ac: c, fr: r, fc: c })
     scrollIntoView(r, c)
+    return { r, c }
   }
 
   /** the rows r0..r1 as the worker has them (the cached blocks where they are whole, else read) */
@@ -2886,6 +3162,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** undo or redo, then to the cells it changed, on their sheet: nobody takes back what they do not see (as Excel does) */
   const step = async (kind: 'undo' | 'redo') => {
     const grid = scrollRef.current?.closest('.de-xlsx')
+    // what the grid has in flight goes first: what waits for a table's new row (a key played from it is in its order
+    // already), then an emptied cell's write
+    if (!draining.current && unentered()) {
+      await enterWaiting()
+      api.current.commit()
+    }
     if (asking.current) await asking.current
     if (!(await run(client.call(`xlsx.${kind}`), kind))) return
     const res = lastEdit.current
@@ -2903,8 +3185,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
     fmt({ [k]: !on })
   }
-  const undo = () => void step('undo')
-  const redo = () => void step('redo')
+  /** one played from what was gathered: the rest waits for it, as it goes where it leaves the selection */
+  const takeBack = (kind: 'undo' | 'redo') => {
+    const done = step(kind)
+    if (!draining.current) return void done
+    stepping.current = done.finally(async () => {
+      // (and for the grid to be drawn with that selection: what is played next acts on it)
+      await new Promise((r) => setTimeout(r))
+      stepping.current = null
+      setPlayTick((n) => n + 1)
+    })
+  }
+  const undo = () => takeBack('undo')
+  const redo = () => takeBack('redo')
   // the controller's undo / redo and formatting: this sheet's grid runs them while it is shown
   const cellFmt = cellFormat(activeCss, meta.baseFont as { fontFamily?: string; fontSize?: string | number })
   // Commands sent faster than the cell shows their effect (a quick second or third toggle) go by the marks the earlier
@@ -3011,6 +3304,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (an edit F2 asked for and the worker has not answered yet is let go, whatever else Escape closes)
     if (e.key === 'Escape') opening.current = null
     if (edit) return
+    if (gathering()) return keepKey(e)
     // letters are commands with the platform's command key; Ctrl with a key that is no letter (arrows, Home, Space, `;`)
     // is Excel's on every platform
     const mod = cmd(e)
@@ -3131,7 +3425,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault()
-      goOn({ down: e.key === 'Enter', back: e.shiftKey })
+      const t = e.key === 'Tab' && !e.shiftKey ? tabInTable(sel.ar, sel.ac) : undefined
+      if (t) lastRun.current = addRowFor(awaitRow(t))
+      else goOn({ down: e.key === 'Enter', back: e.shiftKey })
       return
     }
     if (!editable) return
@@ -3172,7 +3468,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const at = { r0: act.r, c0: act.c, r1: act.r, c1: act.c }
     lastRun.current = (async () => {
       // (a date that is refused gives the cell no date format: what it holds would read as a day)
-      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }])))) return
+      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }], { grow: true })))) return
       await runWide(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }), at)
     })()
   }
@@ -3283,6 +3579,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const onMouseDown = (e: React.MouseEvent) => {
+    end()
     if (e.button !== 0) return
     if (listAt) setListAt(null)
     setFillTag(null)
@@ -3413,6 +3710,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   const sheetOp = (op: SheetOp) => run(client.call('xlsx.sheetOp', place(), op))
   /**
+   * The table whose new row `Tab` asks for at (r, c): its last data cell. Not with several cells selected: there `Tab`
+   * walks among them.
+   */
+  const tabInTable = (r: number, c: number) => (editable && oneCell ? s.tableEnds.find((x) => x.r === r && x.c === c) : undefined)
+  /**
    * Fill down / right: the first row (column) of the selection into the others. One row alone takes the row shown
    * above it, one column the column to its left. undefined: there is none.
    */
@@ -3457,7 +3759,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const l = listAt
     if (!l?.data || i < 0 || i >= l.data.inputs.length) return
     closeList()
-    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 }), { r0: l.r, c0: l.c, r1: l.r, c1: l.c })
+    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0, grow: true }), { r0: l.r, c0: l.c, r1: l.r, c1: l.c })
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
   const openRules = async () => {
@@ -3667,7 +3969,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
       const carried = pending && pasteCut(pending, moved ?? dest, moved ? pending.name : meta.sheets[sheet].name)
       let step: XlsxEditResult['step']
-      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) }).then((r) => ((step = r?.step), r)))
+      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}), grow: true }).then((r) => ((step = r?.step), r)))
       // (their numbers may be too long for the columns they are in now)
       lastRun.current = pasted.then((done) => (done ? widen({ ...dest, r1: goes[goes.length - 1] }, step, sid, PASTED_ROWS) : undefined))
       // moved once: pasted again, they are copied. A paste that is refused has moved nothing: they are still cut.
@@ -3894,12 +4196,18 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       commit({ down: true, back: false })
     } else if (e.key === 'Tab') {
       e.preventDefault()
-      commit({ down: false, back: e.shiftKey })
+      const t = !e.shiftKey && edit.sheet === sid ? tabInTable(edit.r, edit.c) : undefined
+      if (t) commit(undefined, awaitRow(t))
+      else commit({ down: false, back: e.shiftKey })
     } else if (e.key === 'Escape') {
       e.preventDefault()
       cancel()
     }
   }
+
+  /** what outlives the render it was made in calls the grid as it is now */
+  const api = useRef({ play, drain, end, sinkStart, commit })
+  api.current = { play, drain, end, sinkStart, commit }
 
   // autocomplete list / argument hint under the active input
   let assist: ReactNode = null
@@ -4129,7 +4437,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             wrap="off"
             spellCheck={false}
             aria-label={str.xlsx.cellContent}
-            onFocus={() => !edit && void startEdit(undefined, true)}
+            onFocus={() => {
+              end()
+              if (!edit) void startEdit(undefined, true)
+            }}
             onChange={(e) => onInput(e.target)}
             onSelect={(e) => readCaret(e.currentTarget)}
             onKeyDown={editKeys}
@@ -4164,10 +4475,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         tabIndex={0}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
-          if (!edit) copySel(e, false)
+          if (gathering()) e.preventDefault()
+          else if (!edit) copySel(e, false)
         }}
         onCut={(e) => {
-          if (!edit && editable) copySel(e, true)
+          if (gathering()) e.preventDefault()
+          else if (!edit && editable) copySel(e, true)
         }}
         onFocus={(e) => {
           // the grid itself (a click on its scroll bar) hands the keyboard to the hidden field that types into the cells
@@ -4181,7 +4494,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const text = e.clipboardData.getData('text/plain')
           const cells = text || (html ? htmlToTsv(html) : '')
           // (a picture or files, a picture copied in a browser with its <img>: an empty text would empty the selected cells)
-          if (cells || (html && !e.clipboardData.types.includes('Files'))) pasteText(cells)
+          if (!cells && (!html || e.clipboardData.types.includes('Files'))) return
+          if (gathering()) gather({ paste: cells })
+          else pasteText(cells)
         }}
       >
         <div style={{ position: 'relative', width: Math.max(spacerW, size.w), height: Math.max(spacerH, size.h) }}>
@@ -4258,7 +4573,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 aria-controls={gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
-                value={editing ? edit.value : ''}
+                value={editing ? edit.value : sinkText}
+                onCompositionStart={() => (composing.current = true)}
+                onCompositionEnd={(e) => {
+                  composing.current = false
+                  if (!gathering()) return
+                  takeSink(e.currentTarget)
+                  setPlayTick((n) => n + 1)
+                }}
                 style={editing ? edStyle : SINK_STYLE}
                 onMouseDown={(e) => e.stopPropagation()}
                 onChange={(e) => (edit ? onInput(e.target) : sinkStart(e.target, (e.nativeEvent as InputEvent).isComposing))}
@@ -4268,6 +4590,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 }}
                 onKeyDown={editKeys}
                 onBlur={(e) => {
+                  // (the keyboard gone to another field of the page: a row awaited is left to come)
+                  if (e.relatedTarget && (e.relatedTarget as Element).matches('input, textarea, select')) end()
                   if (!edit || !inCell || hold.current) return
                   // moving into the formula bar keeps editing there
                   if (e.relatedTarget && e.relatedTarget === fxRef.current) return setEdit((p) => (p ? { ...p, bar: true, sync: 0 } : p))

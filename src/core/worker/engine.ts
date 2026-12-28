@@ -14,7 +14,7 @@ import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited } from '../xlsx/import'
-import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp } from '../xlsx/types'
+import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
 import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
@@ -53,10 +53,16 @@ const WRITES = new Set<string>([
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
+
+/** the answers of two edits made one after the other, as one */
+function joined(a: XlsxEditResult, b: XlsxEditResult): XlsxEditResult {
+  const both = <T>(x: T[] | undefined, y: T[] | undefined) => (x || y ? [...new Set([...(x ?? []), ...(y ?? [])])] : undefined)
+  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated }
+}
 
 /** Format-agnostic engine; runs inside the worker (or directly, e.g. in tests). */
 export class Engine {
@@ -320,7 +326,11 @@ export class Engine {
         const asked = args[2] as SetOptions | undefined
         const no = (asked?.validate || asked?.around) && (await this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
         if (no) throw new Error(no.title ? `${no.title}: ${no.message}` : no.message)
-        return this.withHistory(this.xed().setCells(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined))
+        const sheet = args[0] as number
+        const grows = asked?.grow ? await this.xed().growthOfInputs(sheet, args[1] as CellInput[]) : undefined
+        const res = await this.grown(sheet, await this.xed().setCells(sheet, args[1] as CellInput[], asked), grows)
+        // (only now that the entry is written: a refused one has thrown, and nothing follows it)
+        return this.withHistory(asked?.addRow ? ((await this.addRow(sheet, asked.addRow, res)) as XlsxEditResult) : res)
       }
       case 'xlsx.refused':
         return this.xed().refused(args[0] as number, args[1] as CellInput[], args[2] as SetOptions | undefined)
@@ -336,8 +346,15 @@ export class Engine {
         return this.xed().filterValues(args[0] as number, args[1] as number)
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
-      case 'xlsx.sheetOp':
-        return this.withHistory(this.xed().sheetOp(args[0] as number, args[1] as SheetOp))
+      case 'xlsx.sheetOp': {
+        const [sheet, op] = [args[0] as number, args[1] as SheetOp]
+        const grows = op.op === 'paste' && op.grow ? await this.xed().growthOfPaste(sheet, op) : undefined
+        return this.withHistory(this.grown(sheet, await this.xed().sheetOp(sheet, op), grows))
+      }
+      case 'xlsx.tableRow':
+        return this.xed().tableRow(args[0] as number, args[1] as string)
+      case 'xlsx.addRow':
+        return this.withHistory(this.addRow(args[0] as number, args[1] as string, null))
       case 'xlsx.replace':
         return this.withHistory(this.xed().replace(args[0] as number, args[1] as string, args[2] as string, args[3] as FindOptions, args[4] as { r: number; c: number } | undefined))
       case 'xlsx.bookOp':
@@ -606,6 +623,33 @@ export class Engine {
   }
 
   /** an edit's result with the undo / redo steps the workbook holds after it */
+  /** `res`, and the growth of a table it asks for (a step of Undo after it), as one answer */
+  private async grown(sheet: number, res: XlsxEditResult, grows: SheetOp | undefined): Promise<XlsxEditResult> {
+    if (!grows) return res
+    const more = await this.xed().sheetOp(sheet, grows)
+    return more.layout ? { ...joined(res, more), range: res.range } : res
+  }
+
+  /**
+   * The new row `Tab` adds to table `table` (a row of the sheet inserted for it where needed), after `before`: one call,
+   * so nothing asked for meanwhile comes between. `before` as it was when the table takes no row.
+   */
+  private async addRow(sheet: number, table: string, before: XlsxEditResult | null): Promise<XlsxEditResult | null> {
+    let res = before
+    try {
+      const plan = await this.xed().tableRow(sheet, table)
+      if (!plan) return res
+      const and = (more: XlsxEditResult) => (res = res ? joined(res, more) : more)
+      if (plan.insert) and(await this.xed().sheetOp(sheet, { op: 'insertRows', at: plan.at, n: 1 }))
+      and(await this.xed().sheetOp(sheet, { op: 'table', table, down: [plan.at, plan.at], rows: [plan.at, plan.at] }))
+      return { ...res!, addedRow: plan.at }
+    } catch (e) {
+      // (the entry is written: what cannot follow it does not take it back)
+      if (!res) throw e
+      return { ...res, rowRefused: true }
+    }
+  }
+
   private async withHistory<T>(edit: T | Promise<T>): Promise<T> {
     const res = await edit
     if (res && typeof res === 'object') (res as { history?: { undo: number; redo: number } }).history = this.xed().history

@@ -49,11 +49,10 @@ describe('an edited paragraph keeps what the model does not edit', () => {
     expect(ps[0].runs.map((r) => r.t)).toEqual(['text', 'ref', 'text'])
     const sym = ps[0].runs[1]
     expect(sym.t === 'ref' && sym.sym).toEqual({ font: 'Wingdings', char: 'F0E0' })
-    // the view shows the glyph in its font, as before
-    expect(sym.t === 'ref' && sym.text).toBe('à')
-    expect(sym.t === 'ref' && sym.s.font).toContain('Wingdings')
+    // the view shows the character it is
+    expect(sym.t === 'ref' && sym.text).toBe('➔')
     expect(xml).toContain('<w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0E0"/></w:r>')
-    expect(xml).not.toContain('à')
+    expect(xml).not.toMatch(/[à➔]/)
   })
 
   test('a symbol sharing a run with text is written back alone, once', async () => {
