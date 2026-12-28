@@ -126,13 +126,9 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   disconnectedCallback() {
-    // a move (append elsewhere, a list reorder) disconnects and connects again at once: keep the viewer and its edits
-    queueMicrotask(() => {
-      if (this.isConnected) return
-      this.viewer?.destroy()
-      this.viewer = undefined
-      if (this.shadowRoot) this.shadowRoot.innerHTML = ''
-    })
+    this.viewer?.destroy()
+    this.viewer = undefined
+    if (this.shadowRoot) this.shadowRoot.innerHTML = ''
   }
 
   /** a property set before the element was defined is an own property that hides the accessor: hand it over */
