@@ -6,7 +6,7 @@ import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
-  TableOp,
+  TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
@@ -14,7 +14,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
-import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
+import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
@@ -599,7 +599,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1]
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
     if (this.tracking && opts.history !== false && !UNTRACKED.has(opts.label ?? '')) {
-      const r = trackEdit(before, next, pas[0], sel, this.input.caret, { k: 'ins', author: this.author(), date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') })
+      const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark())
       next = r.next
       sel = r.sel
       // (what the edit takes out is still there)
@@ -2055,6 +2055,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replaceBlocks(bi, 1, after, { a: { pa: `${bi + 1}.0.0.0`, o: 0 }, f: { pa: `${bi + 1}.0.0.0`, o: 0 } })
   }
 
+  /** an empty paragraph for a cell like `tpl` */
+  private cellPara(tpl: { blocks: Block[] }): Paragraph {
+    const p = tpl.blocks.find((b): b is Paragraph => b.t === 'p') ?? (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined) as Paragraph)
+    // (what the template cell's paragraph changes of the one it was made from comes along: a cell of a table made in a
+    // heading has the heading's paragraph properties, and its own style taken off; without it, the new cell was a heading;
+    // not a page break before it)
+    return { ...this.emptyPara(p), pd: { ...p.pd, pageBreak: false }, ps: p.ps, sid: p.sid }
+  }
+
   /** Structural table edit at the caret's cell. */
   tableOp(kind: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'delTable') {
     const sel = this.input.sel()
@@ -2063,13 +2072,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const t = this.st.blocks[bi] as Table
     if (t?.t !== 'tbl') return
     const g = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
-    const mk = (tpl: { blocks: Block[] }) => {
-      const p = tpl.blocks.find((b): b is Paragraph => b.t === 'p') ?? (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined) as Paragraph)
-      // (what the template cell's paragraph changes of the one it was made from comes along: a cell of a table made in a
-      // heading has the heading's paragraph properties, and its own style taken off; without it, the new cell was a heading;
-      // not a page break before it)
-      return { ...this.emptyPara(p), pd: { ...p.pd, pageBreak: false }, ps: p.ps, sid: p.sid }
-    }
+    const mk = (tpl: { blocks: Block[] }) => this.cellPara(tpl)
     let next: Table | null = t
     let caret = `${bi}.${ri}.${ci}.0`
     switch (kind) {
@@ -2361,19 +2364,69 @@ export class DocxEditor implements RichHost<Paragraph> {
   pasteRich(sel: Sel, data: DataTransfer): boolean {
     // into a code block: the plain text, its lines kept in the block
     if (this.para(sel.a.pa)?.code !== undefined) return false
+    const html = data.getData('text/html')
+    const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
+    const failed = (e: Error) => console.error('[office-engine] paste failed', e)
+    // cells into cells (before the pictures: a spreadsheet gives one of its cells along with them)
+    const cells = inCell && html ? cellsOnly(htmlToParas(html, true, { tables: true, paste: true })) : undefined
+    const first = cells && this.fillFrom(sel)
+    if (first !== undefined) {
+      void this.pasteCells(first, cells!, () => this.pasteItems(sel, htmlToParas(html, true, { tables: false, paste: true }))).catch(failed)
+      return true
+    }
     const files = Array.from(data.files ?? []).filter((f) => f.type.startsWith('image/'))
     if (files.length) {
       void this.insertImages(files, sel)
       return true
     }
-    const html = data.getData('text/html')
     if (!html) return false
     // tables are made at top level only: in a cell a pasted table is lines of text
-    const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
     const items = htmlToParas(html, true, { tables: !inCell, paste: true })
     if (!items.length) return false
-    void this.pasteItems(sel, items).catch((e: Error) => console.error('[office-engine] paste failed', e))
+    void this.pasteItems(sel, items).catch(failed)
     return true
+  }
+
+  /**
+   * The first paragraph of the cell that cells pasted at `sel` go into from: the first one selected. Undefined: they
+   * cannot take the place of cells (not all in one table, or it holds text that is read only)
+   */
+  private fillFrom(sel: Sel): number | undefined {
+    const r = this.cellRange(sel)
+    if (!r || r.t.rows.some((row) => row.cells.some((c) => c.blocks.some((b) => b.t === 'p' && (b.ro || b.pid === undefined))))) return undefined
+    return cellsIn(r.t, r.rect)[0]?.cell.blocks.find((b): b is Paragraph => b.t === 'p')?.pid
+  }
+
+  /** Cells pasted into a table: each in the cell at its place, from the one that holds `pid`. `flat` pastes them as text. */
+  private async pasteCells(pid: number, item: PastedPara, flat: () => Promise<void>) {
+    const caret = (): Sel | null => {
+      const pa = this.locate(pid)[0]?.pa
+      return pa === undefined ? null : { a: { pa, o: 0 }, f: { pa, o: 0 } }
+    }
+    await this.resolvePasted(caret()!, [item])
+    // (the links and pictures took a while: the table may stand elsewhere, or be gone)
+    const at = caret()
+    const now = at && this.cellRange(at)
+    if (!now) return
+    const lines = (paras: PastedPara[]): Block[] => {
+      const out = paras.filter((q) => !q.table).map((q): Paragraph => ({ t: 'p', ps: {}, runs: q.runs }))
+      return out.every(blankPara) ? [] : out
+    }
+    const mark = this.tracking ? this.mark() : undefined
+    const filled = fillCells(now.t, now.rect.r0, now.rect.g0, item.table!.map((r) => r.map((c) => ({ blocks: lines(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), (c) => this.cellPara(c), (cell, blocks) => {
+      const paras = blocks.map((b) => ({ ...this.cellPara(cell), runs: (b as Paragraph).runs }))
+      const next = paras.length ? paras : [this.cellPara(cell)]
+      const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
+      if (!mark || !was.length) return next
+      // (all of what the cell held is replaced, whatever the two have in common)
+      const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
+      return trackEdit(was, next, '0', all, all, mark).next
+    })
+    if (!filled) return flat()
+    const [ri, ci] = filled.at
+    const { blocks } = filled.t.rows[ri].cells[ci]
+    const end = { pa: `${now.bi}.${ri}.${ci}.${blocks.length - 1}`, o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) }
+    this.replaceBlocks(now.bi, 1, [{ ...filled.t, tid: now.t.tid ?? this.nextPid++ }], { a: end, f: end })
   }
 
   /** links the document takes and pictures it stores, for every run of the pasted paragraphs (cells too) */
@@ -2624,6 +2677,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   tracking = false
   /** the name tracked changes made here are signed with */
   author: () => string = () => 'Me'
+
+  /** the mark of a change made now */
+  private mark(): TrackMark {
+    return { k: 'ins', author: this.author(), date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') }
+  }
   onTracking?: (on: boolean) => void
 
   setTracking(on: boolean) {
@@ -3193,6 +3251,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!r || r.cells < 2) return
     for (const c of cellsIn(r.t, r.rect)) root.querySelector(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
   }
+}
+
+/** the table of a paste that is one table of several cells, and nothing else (a single cell is text) */
+function cellsOnly(items: PastedPara[]): PastedPara | undefined {
+  const [item, ...more] = items.filter((p) => p.table || p.runs.some((r) => r.t !== 'text' || r.text.trim()))
+  return item?.table && !more.length && item.table.flat().length > 1 ? item : undefined
 }
 
 type RichParaLike = Parameters<NonNullable<Parameters<typeof opInsertRuns>[4]>[number]>[0]
