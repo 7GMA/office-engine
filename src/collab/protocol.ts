@@ -72,13 +72,15 @@
  *   is in one follows from the references the formulas ask for, a spill's cells being its formula's: a circle through one
  *   shows 0 and is never iterated; a sheet added, duplicated, moved or renamed computes what reads sheets by their order
  *   again, and a duplicated one all its formulas
- * - 32: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
+ *   those cells out of them, where it left them and put its own beside them
+ * - 33: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
  *   than before
- * - 33: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
+ * - 34: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
  *   and embedded objects that were dropped), so an operation made against the old reading may not fit the new one; an
  *   edit of a VML picture is written, and a replaced picture loses the old one's cut
  */
-export const OPS_REV = 33
+export const OPS_REV = 34
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -1,4 +1,5 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
 import type { SlideEl } from '../pptx/types'
@@ -1993,7 +1994,7 @@ export class DocxDocument {
       pending = []
       lastFlush = Date.now()
     }
-    const stream = await this.pkg.zip.stream(this.mainPath, cb.onProgress)
+    const stream = plainStream(await this.pkg.zip.stream(this.mainPath, cb.onProgress))
     await parseXmlStream(stream, capture, {
       signal: cb.signal,
       raw: capture.raw,
