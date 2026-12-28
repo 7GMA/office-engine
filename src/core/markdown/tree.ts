@@ -6,8 +6,11 @@
  */
 
 export type Inline =
-  /** `\n` in it is a soft line break */
-  | { t: 'text'; text: string }
+  /**
+   * `\n` in it is a soft line break. `tag` (the viewer's reading only, see parseSource): the text is a raw `<strong>`,
+   * `<em>` or `<del>`, or the end of one, which stands alone
+   */
+  | { t: 'text'; text: string; tag?: boolean; made?: Construct }
   | { t: 'br' }
   | { t: 'code'; text: string }
   | { t: 'math'; tex: string; display: boolean }
@@ -19,10 +22,31 @@ export type Inline =
       /** the definition it was written with: the links of one share it */
       def?: object
       children: Inline[]
+      made?: Construct
       /** written `<address>`: shown with its brackets when the address is not one to follow */
       angle?: boolean
     }
-  | { t: 'image'; src: string; title?: string; def?: object; children: Inline[] }
+  | { t: 'image'; src: string; title?: string; def?: object; children: Inline[]; made?: Construct }
+
+/**
+ * Something of a block's text that is more than text to a reader of Markdown (noted for the viewer only, see
+ * parseSource): what a save must neither add nor drop unseen
+ */
+export interface Construct {
+  kind: 'html' | 'tag' | 'link' | 'reference' | 'picture' | 'footnote' | 'math' | 'charref'
+  /** as it is written */
+  lit: string
+  /** what of it is read as text */
+  shown: string
+  /** the address of a link or a picture, the TeX of a formula */
+  target?: string
+  /** a picture that is not in the document: its alt text as the document has it */
+  alt?: string
+  /** an address written bare: the text is the link */
+  bare?: boolean
+  /** the mark the runs of the document that show it carry (see `unitsOfSource`) */
+  id?: string
+}
 
 export type Align = '' | 'left' | 'center' | 'right'
 

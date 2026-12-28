@@ -340,14 +340,16 @@ function Viewer(props: DocViewerProps) {
   // the source shown: the file's text, or (Markdown / HTML edited as a document) the text built from the document
   useEffect(() => {
     if (!client || (!codeShown && !isCode)) return
-    const stale = rebuilds && lastEdit.current === 'doc'
+    // (in a room what the document holds is the others' too, whoever typed here: built from it until the source is edited)
+    const stale = rebuilds && (lastEdit.current === 'doc' || (!!props.collab && code === null && lastEdit.current !== 'source'))
     if (code !== null && !stale) return
     let live = true
     const ops = fileOps.current
     // the source the document was built from: what was not edited is kept from it
     const built =
       stale && ops
-        ? Promise.resolve(code ?? (client.call('plain.source') as Promise<string | null>))
+        ? // (a Markdown file is saved from the file the document was built from, not from an earlier save: see markdown/save.ts)
+          Promise.resolve((saveFormat === 'markdown' ? null : code) ?? (client.call('plain.source') as Promise<string | null>))
             .then((base) => ops.text(saveFormat === 'html' ? 'html' : 'md', base ?? undefined))
             .catch(() => null)
         : Promise.resolve(null)
@@ -366,7 +368,7 @@ function Viewer(props: DocViewerProps) {
     return () => {
       live = false
     }
-  }, [client, codeShown, isCode, code, rebuilds, saveFormat])
+  }, [client, codeShown, isCode, code, rebuilds, saveFormat, props.collab])
   const [bodyRef, bodySize] = useSize<HTMLDivElement>()
   const mainRef = useRef<HTMLDivElement>(null)
   const stacked = bodySize.w > 0 && bodySize.w < 720
@@ -490,15 +492,17 @@ function Viewer(props: DocViewerProps) {
   /** the text of a file saved in its own format: the source as edited, or built from the edited document */
   const sourceText = useCallback(async (): Promise<string> => {
     if (!client) return ''
-    if (rebuilds && lastEdit.current === 'doc' && fileOps.current) {
-      const text = (await fileOps.current.text(saveFormat === 'html' ? 'html' : 'md', code ?? ((await client.call('plain.source')) as string | null) ?? undefined)) as string
+    // (in a room too when nothing was typed here: the document holds the others' edits, which the file does not)
+    const built = lastEdit.current === 'doc' || (!!props.collab && lastEdit.current !== 'source')
+    if (rebuilds && built && fileOps.current) {
+      const text = (await fileOps.current.text(saveFormat === 'html' ? 'html' : 'md', (saveFormat === 'markdown' ? null : code) ?? ((await client.call('plain.source')) as string | null) ?? undefined)) as string
       lastEdit.current = null
       setCode(text)
       return text
     }
     const text = code ?? ((await client.call('plain.source')) as string | null) ?? ''
     return isCode && crlf.current ? text.replace(/\r?\n/g, '\r\n') : text
-  }, [client, rebuilds, saveFormat, code, isCode])
+  }, [client, rebuilds, saveFormat, code, isCode, props.collab])
   // saving without onSave means downloading (a PDF file has nothing to save: it is downloaded as it is)
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */

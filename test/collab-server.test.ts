@@ -74,6 +74,43 @@ async function colJ(client: DocumentClient, n: number) {
 }
 
 describe('reference collab server', () => {
+  test('a Markdown room stays a Markdown file: joined when new, and again after its first snapshots', async () => {
+    const http = await start(18_000 + Math.floor(Math.random() * 1000))
+    const md = '# Title\n\n- a\n  - b\n\nText end\n'
+    await fetch(`${http}/rooms/md/file`, { method: 'PUT', body: md, headers: { 'X-File-Name': 'a.md' } })
+    const join_ = async (name: string) => {
+      const { snapshot } = (await (await fetch(`${http}/rooms/md`)).json()) as { snapshot: number }
+      const bytes = await (await fetch(`${http}/rooms/md/file?base=${snapshot}`)).arrayBuffer()
+      const client = await DocumentClient.open(new File([bytes], 'a.md'), { worker: false })
+      const host = await docxHost(client)
+      const collab = startCollab(client, { transport: http.replace('http', 'ws') + '/collab', room: 'md', user: { name }, base: snapshot || undefined })
+      for (let i = 0; i < 300 && collab.status !== 'live' && collab.status !== 'error'; i++) await sleep(10)
+      expect([collab.status, collab.session.error]).toEqual(['live', undefined])
+      return { client, host, collab, snapshot }
+    }
+    const a = await join_('a')
+    for (let n = 0; n < 4; n++) {
+      opInsert(a.host.editor, { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }, 'x')
+      await docxWritten(a.host)
+      await settle([a.collab])
+    }
+    // (SNAPSHOT_EVERY is 3: one is taken)
+    let taken = 0
+    for (let i = 0; i < 300 && !taken; i++) {
+      taken = ((await (await fetch(`${http}/rooms/md`)).json()) as { snapshot: number }).snapshot
+      await sleep(10)
+    }
+    expect(taken).toBeGreaterThan(0)
+    const b = await join_('b')
+    expect(b.snapshot).toBeGreaterThan(0)
+    await settle([a.collab, b.collab])
+    expect((b.host.st.blocks[0] as Paragraph).runs.map((r) => (r.t === 'text' ? r.text : '')).join('')).toBe('xxxxTitle')
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  }, 30_000)
+
   test('a deck asked for by seq holds nothing of what was deleted; the file to join from keeps it', async () => {
     let http = await start(17_000 + Math.floor(Math.random() * 1000))
     await fetch(`${http}/rooms/deck/file`, { method: 'PUT', body: await buildDeck(fullDeck()), headers: { 'X-File-Name': 'deck.pptx' } })

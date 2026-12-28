@@ -7,7 +7,6 @@ import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
-import { displayEnd, findMath } from './math/scan'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
@@ -209,6 +208,10 @@ export interface ImportRun {
   math?: TexMath
   /** a picture in the line (`text` is not used) */
   picture?: ImportPicture
+  /** a run of a Markdown file: the mark of the constructs it shows (see `Run.mk` of markdown/held) */
+  mk?: string
+  /** the text is what stands for a picture that is not in the document: see docx/away.ts */
+  away?: { at: string; alt?: string; linked?: boolean }
 }
 
 /** a PNG / JPEG / GIF / BMP / WebP picture, in the line of text */
@@ -259,7 +262,11 @@ export interface ImportPara {
   start?: number
   /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
   listId?: object
-  align?: 'center'
+  align?: 'left' | 'center' | 'right'
+  /** block quotes around it: a bar at its left, which says how many */
+  quote?: number
+  /** how deep in list items a paragraph that is no item itself is (a second paragraph or a code block of one) */
+  indent?: number
   image?: ImportImage
   /** a table in place of the paragraph (`runs` is not used) */
   table?: ImportTable
@@ -288,342 +295,9 @@ export function textToParas(text: string): ImportPara[] {
     .map((line) => ({ runs: line ? [{ text: line }] : [] }))
 }
 
-const escHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-
-/** a space-like character (JS `\s`) */
-const isSp = (c: string) => /\s/.test(c)
-/** the character at `i` / that ends before `i`, whole when it is of two units (a letter past U+FFFF is a letter) */
-const charAt = (s: string, i: number): string | undefined => (i < s.length ? String.fromCodePoint(s.codePointAt(i)!) : undefined)
-const charBefore = (s: string, i: number): string => (i >= 2 && /[\udc00-\udfff]/.test(s[i - 1]) && /[\ud800-\udbff]/.test(s[i - 2]) ? s.slice(i - 2, i) : s[i - 1])
-
-/**
- * Emphasis spans in one left-to-right pass. `close[k][i]` is the first index >= i where a valid closer of mark k starts, so
- * an opener with no closer costs O(1): the lazy regexes this replaces rescanned the rest of the line from every opener (quadratic).
- * Same matching as `(mark)(?=\S)(.+?)(?<=\S)mark` with an optional `(^|[^mark\w])` before the opener.
- */
-function spans(s: string, marks: string[], prefix: RegExp | null, closeOk: (next: string | undefined) => boolean, wrap: (inner: string) => string): string {
-  const n = s.length
-  if (!marks.some((m) => s.includes(m))) return s
-  const close = marks.map((m) => {
-    const a = new Int32Array(n + 2).fill(-1)
-    for (let i = n - 1; i >= 0; i--) a[i] = i >= 1 && s.startsWith(m, i) && !isSp(s[i - 1]) && closeOk(charAt(s, i + m.length)) ? i : a[i + 1]
-    return a
-  })
-  let out = ''
-  let last = 0
-  let p = 0
-  while (p < n) {
-    let hit = false
-    if (!prefix || p === 0 || (p - 1 >= last && prefix.test(charBefore(s, p)))) {
-      for (let k = 0; k < marks.length && !hit; k++) {
-        const m = marks[k]
-        if (!s.startsWith(m, p) || p + m.length >= n || isSp(s[p + m.length])) continue
-        const q = close[k][p + m.length + 1]
-        if (q < 0) continue
-        out += s.slice(last, p) + wrap(s.slice(p + m.length, q))
-        p = last = q + m.length
-        hit = true
-      }
-    }
-    if (!hit) p++
-  }
-  return out + s.slice(last)
-}
-
-/** `[text](url …)` links, or `![alt](url …)` images; one pass, the `]` and `)` searches are remembered so unclosed ones stay linear */
-function links(s: string, image: boolean, repl: (text: string, url: string) => string): string {
-  const open = image ? '![' : '['
-  let out = ''
-  let last = 0
-  let p = s.indexOf(open)
-  const memo = { b: [-2, -2], r: [-2, -2] }
-  const find = (ch: string, from: number, c: number[]) => {
-    if (c[0] <= from && (c[1] === -1 || c[1] >= from)) return c[1]
-    c[0] = from
-    return (c[1] = s.indexOf(ch, from))
-  }
-  while (p >= 0) {
-    const t = p + open.length
-    const q = find(']', t, memo.b)
-    if (q < 0) break
-    const u = q + 2
-    if ((image || q > t) && s[q + 1] === '(' && u < s.length && s[u] !== ')' && !isSp(s[u])) {
-      // the address: its parentheses in pairs, as in https://en.wikipedia.org/wiki/Foo_(bar) (it ended at the first
-      // `)`, which left one in the text). Looked through for 2048 characters at most: a text of `[a](x(x(…` stays linear.
-      let e = u
-      let depth = 0
-      for (const stop = Math.min(s.length, u + 2048); e < stop && !isSp(s[e]); e++) {
-        if (s[e] === '(') depth++
-        else if (s[e] === ')' && depth-- === 0) break
-      }
-      const r = s[e] === ')' ? e : find(')', e, memo.r)
-      if (r < 0) {
-        // no `)` anywhere after: nothing later can match either
-        break
-      }
-      out += s.slice(last, p) + repl(s.slice(t, q), s.slice(u, e))
-      last = r + 1
-      p = s.indexOf(open, last)
-      continue
-    }
-    p = s.indexOf(open, p + 1)
-  }
-  return out + s.slice(last)
-}
-
-/** a character that is no part of a word: what may stand before an underscore that opens emphasis */
-const NOT_WORD = /[^\p{L}\p{N}_]/u
-/** what follows an underscore that closes emphasis: the end, or no part of a word */
-const endsWord = (c: string | undefined) => c === undefined || NOT_WORD.test(c)
-
-/** bold, italic and strikethrough of a text without a line terminator */
-function emph(s: string): string {
-  s = spans(s, ['**'], null, () => true, (x) => `<b>${x}</b>`)
-  // underscores mark only at the edges of words (letters of any script): snake__case__name and tên_biến are text
-  s = spans(s, ['__'], NOT_WORD, endsWord, (x) => `<b>${x}</b>`)
-  s = spans(s, ['*'], /[^*\w]/, (c) => c !== '*', (x) => `<i>${x}</i>`)
-  s = spans(s, ['_'], NOT_WORD, endsWord, (x) => `<i>${x}</i>`)
-  return spans(s, ['~~'], null, () => true, (x) => `<s>${x}</s>`)
-}
-
-/**
- * Code spans put aside (\u0000n\u0000): a run of backticks, closed by the next run of as many; one space inside each end
- * belongs to the fence. A backslash outside a span takes the backtick after it out of the run.
- */
-function codeSpans(s: string, code: string[]): string {
-  if (!s.includes('`')) return s
-  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, n: m[0].length }))
-  /** the runs of each length, and how many of them are passed: each is looked at once */
-  const by = new Map<number, { at: number[]; k: number }>()
-  for (const r of runs) {
-    let list = by.get(r.n)
-    if (!list) by.set(r.n, (list = { at: [], k: 0 }))
-    list.at.push(r.at)
-  }
-  let out = ''
-  let last = 0
-  for (const r of runs) {
-    if (r.at < last) continue
-    let slashes = 0
-    while (s[r.at - 1 - slashes] === '\\') slashes++
-    const at = r.at + (slashes % 2)
-    const n = r.n - (slashes % 2)
-    const list = by.get(n)
-    if (!list) continue
-    while (list.k < list.at.length && list.at[list.k] < at + n) list.k++
-    const end = list.at[list.k]
-    if (end === undefined) continue
-    let c = s.slice(at + n, end)
-    // (a line ending is a space in code: after two spaces too, and a backslash before it is a backslash)
-    c = c.replace(/\u0003/g, ' ').replace(/\u0006/g, '\\ ')
-    if (c.startsWith(' ') && c.endsWith(' ') && c.trim()) c = c.slice(1, -1)
-    out += s.slice(last, at) + `\u0000${code.push(c) - 1}\u0000`
-    last = end + n
-  }
-  return out + s.slice(last)
-}
-
-/** whether a line has a backtick that no code span of its own holds, and no backslash makes text */
-const openTick = (line: string) => codeSpans(line, []).replace(/\\[\s\S]/g, '').includes('`')
-
-/**
- * `<strong>`, `<em>` and `<del>` (escaped here) where each has its end: emphasis that marks cannot say inside a word.
- * In a heading none is read: a document written as Markdown uses marks alone in a heading (the heading's style has its
- * bold and italic), so it never writes a tag there, and one typed in a file stays the text it was.
- */
-function tagged(s: string, heading: boolean): string {
-  if (!s.includes('&lt;')) return s
-  const re = /&lt;(\/?)(strong|em|del)&gt;/g
-  const open: Record<string, number[]> = { strong: [], em: [], del: [] }
-  const pairs = new Set<number>()
-  for (const m of s.matchAll(re)) {
-    if (heading) continue
-    if (!m[1]) open[m[2]].push(m.index)
-    else if (open[m[2]].length) pairs.add(open[m[2]].pop()!).add(m.index)
-  }
-  return s.replace(re, (m, end: string, tag: string, at: number) => (pairs.has(at) ? `<${end}${tag === 'strong' ? 'b' : tag === 'em' ? 'i' : 's'}>` : m))
-}
-
-/** inline Markdown: code, links, bold, italic, strikethrough (input already HTML-escaped) */
-function mdInline(s: string, heading: boolean): string {
-  const code: string[] = []
-  s = codeSpans(s, code)
-  // a backslash before punctuation: the character itself, never markup (an entity of the escaping stays whole)
-  const lit: string[] = []
-  s = s.replace(/\\(&(?:amp|lt|gt|quot);|[!-/:-@[-`{-~])/g, (_, c: string) => `\u0001${lit.push(c) - 1}\u0001`)
-  s = tagged(s, heading)
-  s = links(s, true, (t) => t)
-  // (the address checked as it will be, its escaped punctuation put back: "javascript\:" is a script link)
-  s = links(s, false, (t, u) => (safeHref(u.replace(/\u0001(\d+)\u0001/g, (_, n: string) => lit[Number(n)] ?? '')) ? `<a href="${u}">${t}</a>` : t))
-  // A span does not go over a line terminator: the marks are looked for between two of them. (A line has none; a text
-  // given whole may, and a line separator in a megabyte of `**a ` was read with the patterns `spans` stands for.)
-  s = s
-    .split(/([\n\r\u2028\u2029])/)
-    .map((part, k) => (k % 2 ? part : emph(part)))
-    .join('')
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i: string) => `<code>${code[Number(i)]}</code>`).replace(/\u0001(\d+)\u0001/g, (_, i: string) => lit[Number(i)])
-}
-
-/** whether a line ends with a backslash that is not itself escaped */
-function hardSlash(t: string): boolean {
-  let n = 0
-  while (t[t.length - 1 - n] === '\\') n++
-  return n % 2 === 1
-}
-
-/** the cells of a table's line: `\|` is a bar in a cell, in code too */
-function tableCells(line: string): string[] {
-  const t = line.trim()
-  const out = ['']
-  for (const [tok] of t.matchAll(/\\[\s\S]|\||[^\\|]+|\\/g)) {
-    if (tok === '|') out.push('')
-    else out[out.length - 1] += tok === '\\|' ? '|' : tok
-  }
-  if (t.startsWith('|')) out.shift()
-  if (out.length > 1 && !out[out.length - 1] && t.endsWith('|')) out.pop()
-  return out
-}
-
-/**
- * Inline Markdown of source text (the lines of a paragraph are joined), its `$…$` / `$$…$$` formulas (see findMath) as
- * `<math>` elements holding the TeX as written; `math` false: none (an indented code block).
- */
-function mathInline(src: string, math = true, heading = false): string {
-  const spans = math ? findMath(src) : []
-  const held: string[] = []
-  let text = src
-  if (spans.length) {
-    text = ''
-    let at = 0
-    for (const m of spans) {
-      const html = `<math${m.delim === '$$' ? ' display="block"' : ''}><annotation encoding="application/x-tex">${escHtml(m.tex)}</annotation></math>`
-      text += src.slice(at, m.start).replace(/\u0002/g, '�') + `\u0002${held.push(html) - 1}\u0002`
-      at = m.end
-    }
-    text += src.slice(at).replace(/\u0002/g, '�')
-  }
-  // (the marks of a hard break: \u0003 after two spaces, \u0006 where a backslash stood)
-  const lines = text.replace(/[\u0003\u0006]/g, '\ufffd').split('\n')
-  const joined = lines.map((l, k) => {
-    const t = l.trim()
-    if (k === lines.length - 1) return t
-    // two spaces or a backslash at the end of a line: a line break (not in text indented as code, shown as it is)
-    const slash = math && hardSlash(t)
-    return slash ? t.slice(0, -1) + '\u0006' : t + (math && l.endsWith('  ') ? '\u0003' : ' ')
-  })
-  const html = mdInline(escHtml(joined.join('')), heading).replace(/[\u0003\u0006]/g, '<br>')
-  return held.length ? html.replace(/\u0002(\d+)\u0002/g, (_, k: string) => held[Number(k)]) : html
-}
-
-/** Small CommonMark subset → HTML: headings, paragraphs, lists, quotes, code blocks, rules, tables, TeX math. */
-export function markdownToHtml(md: string): string {
-  const lines = md.replace(/^﻿/, '').split(/\r\n|\r|\n/)
-  const out: string[] = []
-  let para: string[] = []
-  let list: 'ul' | 'ol' | null = null
-  const flush = () => {
-    // the lines as written (a $$ formula keeps its line breaks); a paragraph indented as code has no math
-    if (para.length) out.push(`<p>${mathInline(para.join('\n'), !/^(?: {4}|\t)/.test(para[0]))}</p>`)
-    para = []
-  }
-  const closeList = () => {
-    if (list) out.push(`</${list}>`)
-    list = null
-  }
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    const fence = /^\s*(```|~~~)/.exec(line)
-    if (fence) {
-      flush()
-      closeList()
-      const body: string[] = []
-      while (++i < lines.length && !lines[i].trimStart().startsWith(fence[1])) body.push(lines[i])
-      out.push(`<pre><code>${escHtml(body.join('\n'))}</code></pre>`)
-      continue
-    }
-    if (!line.trim()) {
-      flush()
-      closeList()
-      continue
-    }
-    // a $$ formula over several lines: they are the paragraph's, whatever they start with
-    const dm = list ? -1 : displayEnd(lines, i)
-    if (dm > i) {
-      para.push(...lines.slice(i, dm + 1))
-      i = dm
-      continue
-    }
-    const h = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line)
-    if (h) {
-      // closing #s and the spaces around them off, by hand: a lazy `(.*?)\s*#*\s*$` is quadratic on a long run of spaces
-      let e = h[2].trimEnd().length
-      while (e > 0 && h[2][e - 1] === '#') e--
-      // (closing #s stand apart: the one of "C#" is text)
-      h[2] = e === 0 || isSp(h[2][e - 1]) ? h[2].slice(0, e).trimEnd() : h[2].trimEnd()
-      flush()
-      closeList()
-      out.push(`<h${h[1].length}>${mathInline(h[2], true, true)}</h${h[1].length}>`)
-      continue
-    }
-    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
-      flush()
-      closeList()
-      continue
-    }
-    // table: header row + separator row
-    if (line.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(lines[i + 1] ?? '')) {
-      flush()
-      closeList()
-      const cells = (l: string) => tableCells(l).map((c) => mathInline(c.trim()))
-      const rows = [`<tr>${cells(line).map((c) => `<th><b>${c}</b></th>`).join('')}</tr>`]
-      i++
-      while (i + 1 < lines.length && lines[i + 1].includes('|') && lines[i + 1].trim()) rows.push(`<tr>${cells(lines[++i]).map((c) => `<td>${c}</td>`).join('')}</tr>`)
-      out.push(`<table>${rows.join('')}</table>`)
-      continue
-    }
-    const li = /^\s*(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(line)
-    if (li) {
-      flush()
-      const kind = li[1] ? 'ul' : 'ol'
-      if (list !== kind) {
-        closeList()
-        // a numbered list counts from its first number: "3. x", or the rest of a list a code block cut ("2. next")
-        const n = kind === 'ol' ? Number(li[2]) : 1
-        out.push(`<${kind}${n !== 1 && n <= 32767 ? ` start="${n}"` : ''}>`)
-        list = kind
-      }
-      out.push(`<li>${mathInline(li[3].replace(/^\[[ xX]\]\s+/, (m) => (m[1] === ' ' ? '☐ ' : '☑ ')))}</li>`)
-      continue
-    }
-    const q = /^\s*>\s?(.*)$/.exec(line)
-    if (q) {
-      flush()
-      closeList()
-      out.push(`<blockquote><i>${mathInline(q[1])}</i></blockquote>`)
-      continue
-    }
-    if (list && /^\s{2,}\S/.test(line)) {
-      // lazy continuation of the previous item
-      const above = lines[i - 1].trim()
-      const slash = hardSlash(above)
-      const rest = mathInline(line.trim())
-      // (a backtick left as text on both sides may be a code span over the two lines, where there is no break)
-      const br = (slash || lines[i - 1].endsWith('  ')) && !(openTick(above) && openTick(line))
-      out[out.length - 1] = out[out.length - 1].replace(slash && br ? /\\?<\/li>$/ : /<\/li>$/, () => `${br ? '<br>' : ' '}${rest}</li>`)
-      continue
-    }
-    closeList()
-    para.push(line)
-  }
-  flush()
-  closeList()
-  return out.join('\n')
-}
-
 const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(HIGHLIGHT).map(([k, v]) => [v, k])))
 
-function rPrXml(set: RunSet | undefined): string {
-  if (!set) return ''
+function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string {
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
   if (set.b) x += '<w:b/>'
@@ -638,8 +312,17 @@ function rPrXml(set: RunSet | undefined): string {
   const fill = hl ? undefined : officeHex(set.hl)
   if (fill) x += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`
   if (set.va) x += `<w:vertAlign w:val="${set.va === 'sup' ? 'superscript' : 'subscript'}"/>`
+  if (mk) x += `<oe:mdMark v="${escAttr(mk)}"/>`
+  if (away) x += mdPicXml(away)
   return x ? `<w:rPr>${x}</w:rPr>` : ''
 }
+
+/**
+ * What says, in the run properties of a picture's words, that the editor shows a picture: its address, its alt text,
+ * and whether the link around the words is one of its own (else it is the picture's address).
+ */
+export const mdPicXml = (p: { at: string; alt?: string; linked?: boolean }): string =>
+  `<oe:mdPic u="${escAttr(p.at)}"${p.alt ? ` a="${escAttr(p.alt)}"` : ''}${p.linked ? ' l="1"' : ''}/>`
 
 function runXml(r: ImportRun): string {
   if (r.math) return mathOmml(r.math)
@@ -650,7 +333,7 @@ function runXml(r: ImportRun): string {
     else if (piece === '\n') body += '<w:br/>'
     else body += `<w:t xml:space="preserve">${escText(piece)}</w:t>`
   }
-  return body ? `<w:r>${rPrXml(r.set)}${body}</w:r>` : ''
+  return body ? `<w:r>${rPrXml(r.set, r.mk, r.away)}${body}</w:r>` : ''
 }
 
 /** what the style of a heading of this level (1-6) gives all its text: what a run of it need not say */
@@ -797,9 +480,15 @@ class BodyWriter {
         pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list
-      if (p.rule) pPr += '<w:pBdr><w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/></w:pBdr>'
+      // (a quote within a quote has two bars; the space after the bar says how deep it is to whoever reads it back)
+      const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="BFBFBF"/>` : ''
+      const rule = p.rule ? '<w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/>' : ''
+      if (quote || rule) pPr += `<w:pBdr>${quote}${rule}</w:pBdr>`
       if (p.after !== undefined) pPr += `<w:spacing w:after="${Math.round(p.after * 20)}"/>`
-      if (p.align === 'center') pPr += '<w:jc w:val="center"/>'
+      // (a quote's text stands a step to the right of what is around it; an item's own indent comes from its list)
+      const step = list ? 0 : (p.indent ?? 0) * 720 + (p.quote ?? 0) * 360
+      if (step) pPr += `<w:ind w:left="${step}"/>`
+      if (p.align) pPr += `<w:jc w:val="${p.align}"/>`
       let runs = ''
       if (p.image && this.rels) {
         this.media.push({ name: `diagram${this.media.length + 1}.svg`, data: p.image.svg })
@@ -922,7 +611,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const { links, media, nums, codeIds } = out
   // equations (TeX math): Office Math, with the TeX in attributes Word is told it may ignore
   // (wherever one is: a table cell too)
-  const math = out.math ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : ''
+  const math = out.math || /<oe:md(Mark|Pic) /.test(body) ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : ''
   const sect = `<w:sectPr>${opts.landscape ? '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>' : '<w:pgSz w:w="12240" w:h="15840"/>'}<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
   const styles =
     `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>` +

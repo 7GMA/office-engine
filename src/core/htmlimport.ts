@@ -2,13 +2,14 @@
  * The paragraphs the HTML reader finds (`htmlToParas`) as the paragraphs a document is built from: the one mapping of
  * them, for HTML and Markdown files and mail bodies; each caller says what it can keep (`Keep`).
  */
+import { awayWords } from './docx/away'
 import type { ImportPara, ImportPicture, ImportRun } from './convert'
 import type { PastedPara } from './html'
 import { base64 } from './mail/mime'
 import { pictureExt, pictureSize } from './mail/picture'
 
 /** a picture of a data: URL (the HTML's own, or a cid: one made from an attachment), at the size the HTML gives or its own */
-function dataPicture(url: string, wPt: number, hPt: number, alt?: string): ImportPicture | null {
+export function dataPicture(url: string, wPt: number, hPt: number, alt?: string): ImportPicture | null {
   const m = /^data:[^,]*?;base64,(.*)$/is.exec(url)
   if (!m) return null
   const data = base64(m[1])
@@ -50,6 +51,8 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
     }
     const runs = p.runs.flatMap((r): ImportRun[] => {
       if (r.t === 'text') return [{ text: r.text, set: r.d, href: r.href }]
+      // (into a new document: a picture that is not in one is its words)
+      if (r.t === 'img' && r.away !== undefined) return [{ text: awayWords({ alt: r.alt, away: r.away }), href: r.href }]
       if (r.t === 'img') {
         const picture = dataPicture(r.target, r.w, r.h, r.alt)
         if (picture) keep.drawn?.(r.target)

@@ -3,6 +3,8 @@
  * (pPr / rPr / inline objects copied verbatim, only changed properties patched);
  * everything else is written back byte-for-byte.
  */
+import { awayWords, cleanAddress, cleanAlt } from './away'
+import { mdPicXml } from '../convert'
 import { safeHref } from '../url'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
@@ -23,7 +25,7 @@ import type {
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
-import { RUN_OBJECTS, RUN_TEXT } from './types'
+import { RUN_OBJECTS, RUN_TEXT, isLinkLook } from './types'
 import { dict } from '../dict'
 import { MC_NS, mathOmml, OE_NS } from '../math/omml'
 import { hash128, hexOf } from '../hash'
@@ -334,6 +336,22 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     else put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
   }
   if ('va' in set) put('vertAlign', set.va ? el(W + 'vertAlign', { [val]: set.va === 'sup' ? 'superscript' : 'subscript' }) : undefined)
+}
+
+/** of a run's own properties, what a link gave them (see `RunSet.link`); what the author set since (`set`) is applied after */
+function dropLinkLook(rPr: RNode, set: RunSet, styleName: (id: string) => string | undefined) {
+  const put = (l: string) => setOrdered(rPr, undefined, l, RPR_ORDER)
+  const style = kidOf(rPr, 'rStyle')
+  const id = style && getAttr(style, 'val', true)
+  if (id && [id, styleName(id)].some((n) => /^(followed ?)?hyperlink$/i.test(n ?? ''))) put('rStyle')
+  const color = kidOf(rPr, 'color')
+  const u = kidOf(rPr, 'u')
+  const look = { color: color && '#' + getAttr(color, 'val', true), u: u && getAttr(u, 'val', true) }
+  // (colour and underline came together: with one of them set since, both are the author's)
+  if (set.color === undefined && set.u === undefined && isLinkLook(look)) {
+    put('color')
+    put('u')
+  }
 }
 
 /**
@@ -1541,7 +1559,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
       if (!('obj' in run)) {
         piece(run.src, run.lk, run.tc, (around) => {
           let rPr = baseRPr(run.src)
+          if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
           if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+          // (a document read from Markdown: the mark is the text's, whatever run of the file it is written from)
+          if (doc.markdown && (run.mk || kidOf(rPr, 'mdMark'))) {
+            if (rPr) removeKids(rPr, 'mdMark')
+            if (typeof run.mk === 'string') (rPr ??= el(W + 'rPr')).c.push(el('oe:mdMark', { v: run.mk }))
+          }
           let props = rPr && rPr.c.length ? serialize(rPr) : ''
           // Runs that differ in the comment threads covering them stay two: the one written is converted back with what
           // the first of them holds (`map`), and the second would lose its threads in the editor's model, on the copy
@@ -1597,6 +1621,18 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
           body += imageRunXml(W, run.rid, run.w, run.h, `${DRAWING_SLOT}${spec.pid}.${pictures++}`, run.name, run.alt)
           map.push({ cm: run.cm })
         })
+      } else if (run.obj === 'away') {
+        // (from the clipboard or a peer: checked)
+        if (typeof run.at === 'string')
+          piece(undefined, run.lk, run.tc, (around) => {
+            const alt = typeof run.alt === 'string' ? cleanAlt(run.alt) : undefined
+            const at = cleanAddress(run.at)
+            const mark = typeof run.mk === 'string' ? `<oe:mdMark v="${escAttr(run.mk)}"/>` : ''
+            const look = run.lk ? `<${W}color ${W}val="0563C1"/><${W}u ${W}val="single"/>` : ''
+            const text = awayWords({ alt, away: at })
+            body += `<${W}r><${W}rPr>${look}${mark}${doc.markdown ? mdPicXml({ at, alt, linked: !!run.linked }) : ''}</${W}rPr>${deletes(around) ? delTextXml(text, W) : textContentXml(text, W)}</${W}r>`
+            map.push({ cm: run.cm })
+          })
       } else if (run.obj === 'math') {
         // (from the clipboard or a peer: checked)
         const m = run.math
@@ -3657,7 +3693,7 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = withBodySect(body!)
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = rewriteSects(body!, sectChanges(doc))
   // an equation made from TeX (pasted): its TeX attributes are in a namespace Word must be told to ignore
-  if (body?.includes(' oe:tex=')) body = withMathNs(body)
+  if (body?.includes(' oe:tex=') || (!!body && /<oe:md(Mark|Pic) /.test(body))) body = withMathNs(body)
   return { body, comments: files }
 }
 
@@ -3700,6 +3736,9 @@ export function docxPlaces(doc: DocxDocument): Record<number, number[]> {
 export async function saveDocx(doc: DocxDocument): Promise<Blob> {
   return (await savedPackage(doc)).save(DOCX_MIME)
 }
+
+/** a main part without the marks of a Markdown file (see `Run.mk` of markdown/held): they are the editor's alone */
+export const withoutMdMarks = (xml: string): string => xml.replace(/<oe:md(?:Mark|Pic)(?: \w+="[^"]*")*\/>/g, '').replace(/<w:rPr><\/w:rPr>/g, '')
 
 /** the root of the main part declares the TeX namespace, ignorable (Markup Compatibility), as Word wants it */
 export function withMathNs(xml: string): string {

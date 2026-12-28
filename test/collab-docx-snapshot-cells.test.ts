@@ -17,6 +17,7 @@ import { ZipArchive } from '../src/core/zip'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
+import { saveMarkdown } from '../src/core/markdown/save'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const sel = (pa: string, o: number, to = o, pb = pa): Sel => ({ a: { pa, o }, f: { pa: pb, o: to } })
@@ -275,4 +276,41 @@ describe('DOCX snapshots: cells of a table of the file', () => {
     ], [(_, c) => opInsert(c.ed, sel('0', 0), 'x')])
     expect(copies[2].st.blocks.filter((b) => b.t === 'tbl')).toHaveLength(1)
   })
+})
+
+describe('a Markdown room: what each text came from is the same in every copy', () => {
+  const MD = 'see ![web](https://i.io/b.svg) <!-- note --> end\n\ntwo [t](http://e.com "T") H<sub>2</sub>O\n\nlast [![ci](https://i.io/c.svg)](https://ci.example "CI") ![local](i/l.png)\n'
+  const data = () => {
+    const held = new Map<string, string>()
+    return { setData: (k: string, v: string) => void held.set(k, v), getData: (k: string) => held.get(k) ?? '', clearData: () => held.clear(), get types() { return [...held.keys()] }, files: [], items: [] } as unknown as DataTransfer
+  }
+
+  test('after splits, joins, a cut and paste and undo, and in a copy that joins from a snapshot', async () => {
+    const { copies } = await room(
+      new File([MD], 'a.md'),
+      [
+        (a) => opEnter(a.ed, sel('0', 4)),
+        (_a, b) => opBackspace(b.ed, sel('2', 0)),
+        (a) => {
+          const clipboard = data()
+          a.ed.input.lastSel = sel('1', 0, 3)
+          a.ed.copy(sel('1', 0, 3), clipboard, true)
+          a.ed.pasteRich(sel('2', 0), clipboard)
+        },
+        (a) => a.ed.undo(),
+        (a) => a.ed.undo(),
+      ],
+      [(_a, c) => opInsert(c.ed, sel('0', 0), 'x '), (a) => opDelete(a.ed, sel('1', 1, 2))],
+    )
+    // (the copies are closed; what they hold stays)
+    const saved = copies.map((c) => saveMarkdown(MD, c.st.blocks))
+    for (const x of saved) expect(x).toEqual(saved[0])
+    expect(saved[0].lost).toEqual([])
+    expect(saved[0].text).toContain('![web](https://i.io/b.svg)<!-- note -->')
+    expect(saved[0].text).toContain('last [![ci](https://i.io/c.svg)](https://ci.example "CI") ![local](i/l.png)')
+    expect(saved[0].text).toContain('[t](http://e.com "T") H<sub>2</sub>O')
+    const marks = copies.map((c) => c.st.blocks.flatMap((x) => (x.t === 'p' ? x.runs.flatMap((r) => ((r.t === 'text' || r.t === 'img') && r.mk ? [r.mk] : [])) : [])))
+    expect(marks[0].length).toBeGreaterThan(3)
+    for (const x of marks) expect(x).toEqual(marks[0])
+  }, 60_000)
 })

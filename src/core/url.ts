@@ -190,3 +190,7 @@ export function findLinks(text: string, max = 20): TextLink[] {
   }
   return out
 }
+
+/** whether a link's text is its own address, as one written bare in a text is read */
+export const bare = (t: string, href: string) =>
+  (href === t && /^https?:\/\/\S+$/i.test(t)) || (href === 'http://' + t && /^www\.\S+$/i.test(t)) || (href === 'mailto:' + t && /^[\w.+-]+@[\w.-]+$/.test(t))

@@ -40,8 +40,19 @@
  *   left, where they became `#REF!`
  * - 9: the filter of a table hides rows from commands as the sheet's does, and `SUBTOTAL` takes a hidden row of a table
  *   for filtered out only where the table has a filter; a row inserted above a totals row is in the table's filter
+ * - 10: a Markdown file opens as another document (it is read as CommonMark: other paragraphs, so other paragraph ids).
+ *   The history of a Markdown room made before cannot be applied to it: see `MARKDOWN_REV`
  */
-export const OPS_REV = 9
+export const OPS_REV = 10
+
+/**
+ * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
+ * when it joins (`hello.needs`), and `compact` refuses an older history of one.
+ */
+export const MARKDOWN_REV = 10
+
+/** what a client that edits this document needs of the operations a room holds (0: any) */
+export const needsRev = (info: { imported?: string } | undefined): number => (info?.imported === 'markdown' ? MARKDOWN_REV : 0)
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
@@ -116,9 +127,11 @@ export type ClientMsg =
    * others in their place would otherwise be taken for the same history); `site` and `key`, the site it had and the
    * key the hub gave with it, to have that site again. `init`: the client can join from a snapshot that has `init`
    * (see `Snapshot.init`); one that does not say is refused such a snapshot. `rev`: the revision of the operations it
-   * speaks (`OPS_REV`; a client from before revisions says none, and is of revision 0).
+   * speaks (`OPS_REV`; a client from before revisions says none, and is of revision 0). `needs`: the lowest revision of
+   * stored operations that apply to its document (see `MARKDOWN_REV`); a room that holds older ones refuses it, and
+   * stays as it is for the clients that made them.
    */
-  | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number }
+  | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number; needs?: number }
   | { t: 'ops'; id: string; base: number; ops: unknown[] }
   | { t: 'presence'; data: unknown }
   /**
@@ -144,7 +157,7 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
     if (typeof m.room !== 'string' || !m.room || m.room.length > 1024 || !u || typeof u !== 'object') return null
     if (!optCount(m.have) || !optCount(m.site) || !optCount(m.base) || !optText(m.last) || !optText(m.key)) return null
     if (m.init !== undefined && typeof m.init !== 'boolean') return null
-    if (!optCount(m.rev)) return null
+    if (!optCount(m.rev) || !optCount(m.needs)) return null
     const user: UserInfo = { name: typeof u.name === 'string' ? u.name.slice(0, 200) : '' }
     if (typeof u.id === 'string') user.id = u.id.slice(0, 200)
     if (typeof u.color === 'string') user.color = u.color.slice(0, 64)
@@ -157,6 +170,7 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
       ...(m.base !== undefined ? { base: m.base } : {}),
       ...(m.init ? { init: true } : {}),
       ...(m.rev ? { rev: m.rev } : {}),
+      ...(m.needs ? { needs: m.needs } : {}),
     }
   }
   if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null

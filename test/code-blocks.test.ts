@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 import { paraSpec } from '../src/core/docx/spec'
 import type { Block, EditResult, Paragraph } from '../src/core/docx/types'
 import { markdownParas, plainFormat } from '../src/core/plain'
-import { mergeSource } from '../src/core/plainmerge'
+import { saveMarkdown } from '../src/core/markdown/save'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
@@ -34,14 +34,14 @@ async function part(blob: Blob, path: string) {
   return (await ZipArchive.open(new BlobSource(blob))).text(path)
 }
 
-const saveMd = (src: string, blocks: Block[]) => mergeSource(src, 'markdown', blocks, (bs) => docxToMarkdown(bs)) ?? docxToMarkdown(blocks)
+const saveMd = (src: string, blocks: Block[]) => saveMarkdown(src, blocks).text
 
 const CODE = '  const greeting = "Hello";\n\n\tconsole.log(greeting)   \n\n\n// end '
 const MD = `# Notes\n\nBefore the code.\n\n\`\`\`javascript\n${CODE}\n\`\`\`\n\n\`\`\`\nno language\n\`\`\`\n\n\`\`\`mermaid\nflowchart LR\n  A --> B\n\`\`\`\n\nAfter.\n`
 
 describe('Markdown code blocks: language and code through the document', () => {
   test('imported as one code paragraph each: its language, its exact text (spaces, tabs, blank lines)', () => {
-    const ps = markdownParas(MD, false)
+    const ps = markdownParas(MD)
     const code = ps.filter((p) => p.code !== undefined)
     expect(code.map((p) => p.code)).toEqual(['javascript', ''])
     expect(code[0].runs.map((r) => r.text).join('')).toBe(CODE)
@@ -52,7 +52,7 @@ describe('Markdown code blocks: language and code through the document', () => {
 
   test('fences: longer fences hold shorter ones, a fence with a language does not close, the fence indentation goes, an open block runs to the end', () => {
     const md = '````markdown\n```js\nx\n```\n````\n\n- item\n\n  ```py\n  def f():\n      pass\n  ```\n\n~~~sh\necho a\n```\n~~~\n\n```rust\nfn open() {}\n```rust\nstill code'
-    const code = markdownParas(md, false).filter((p) => p.code !== undefined)
+    const code = markdownParas(md).filter((p) => p.code !== undefined)
     expect(code.map((p) => [p.code, p.runs.map((r) => r.text).join('')])).toEqual([
       ['markdown', '```js\nx\n```'],
       ['py', 'def f():\n    pass'],

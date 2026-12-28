@@ -117,6 +117,41 @@ describe('real-time collaboration', () => {
   })
 })
 
+describe('a Markdown room', () => {
+  const MD = '# Title\n\n- a\n  - b\n\nText end\n'
+  const SAVED = MD.replace('Text end', 'Text end TYPED')
+
+  test('what a copy saves is what the document holds, whoever typed: joined, reloaded, view only', async () => {
+    const id = 'e2e-md' + Math.random().toString(36).slice(2, 8)
+    await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: MD, headers: { 'X-File-Name': 'a.md' } })
+    const join = async (user: string, editable: boolean) => {
+      const v = await viewer({ src: `${HTTP}/rooms/${id}/file?seq=0`, name: 'a.md', collab: `ws://localhost:${PORT}/collab`, room: id, user, base: 0, editable, controller: true, onSave: true })
+      await v.page.locator('.de-collab-live').waitFor({ timeout: 10_000 })
+      return v
+    }
+    type V = Awaited<ReturnType<typeof join>>
+    const shows = (v: V) => v.page.waitForFunction(() => document.querySelector('.de-pages')?.textContent?.includes('TYPED'))
+    const saved = async (v: V) => {
+      await v.page.evaluate(() => window.__ctl.save())
+      return new TextDecoder().decode(fromB64((await v.waitEvent('save')).b64 as string))
+    }
+    const a = await join('Ann', true)
+    await a.selectText('Text end', 'end')
+    await a.page.keyboard.type(' TYPED')
+    await shows(a)
+    const b = await join('Bob', true)
+    await shows(b)
+    expect(await saved(b)).toBe(SAVED)
+    const c = await join('Cat', false)
+    await shows(c)
+    expect(await saved(c)).toBe(SAVED)
+    await a.page.reload()
+    await a.page.locator('.de-collab-live').waitFor({ timeout: 10_000 })
+    await shows(a)
+    expect(await saved(a)).toBe(SAVED)
+  }, 60_000)
+})
+
 describe('docx: a built-in style the document lacks', () => {
   /** a document without a styles part: every built-in style is added on first use */
   async function blankRoom() {

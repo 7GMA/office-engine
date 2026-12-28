@@ -1,4 +1,7 @@
+import { cleanAlt, refusedAddress } from '../../core/docx/away'
+import { destination } from '../../core/markdown/escape'
 import { cssColor } from '../../core/color'
+import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
 import type { Block, Inline, Paragraph, RunStyle, Table, TableCell } from '../../core/docx/types'
 import { findMath, mathSource } from '../../core/math/scan'
@@ -12,7 +15,7 @@ import { dict } from '../../core/dict'
 
 /** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source */
 const plain = (runs: Inline[]) =>
-  runs.map((r) => (r.t === 'text' || r.t === 'ref' ? (r.s.vanish || r.tc?.k === 'del' ? '' : r.t === 'ref' && r.math ? mathSource(r.math) : r.text) : '')).join('')
+  runs.map((r) => (r.t === 'text' || r.t === 'ref' ? (r.s.vanish || r.tc?.k === 'del' ? '' : r.t === 'ref' && r.math ? mathSource(r.math) : r.text) : r.t === 'img' && r.away !== undefined && r.tc?.k !== 'del' ? awayWords({ alt: r.alt, away: r.away }) : '')).join('')
 
 /**
  * What a download reads of a document: the plain text, the Markdown and the web page are written from this one walk,
@@ -177,37 +180,16 @@ export function docxToText(blocks: Block[]): string {
 
 // ---------------------------------------------------------------- DOCX → Markdown
 
-/**
- * How text is protected so that it reads back: the one difference, list numbers apart, between a document written as
- * Markdown and a Markdown file written again.
- *
- * A document's text is literal, and whatever CommonMark could take for markup is escaped. The text of an opened `.md`
- * file came through this library's reader, which reads less than CommonMark (a character reference stays as typed, a
- * list item holds no heading or list of its own): it is escaped as far as that reader needs and no further, or a line
- * nobody edited would be shown otherwise than it was.
- */
-const ESCAPES = {
-  document: {
-    /** `&copy;` written `\&copy;`: it is that text, not © */
-    references: true,
-    /** `<strong>` and `<em>` where `**` and `*` would not be marks by CommonMark's flanking rules */
-    flanking: true,
-    /** `<strong>`, `<em>` and `<del>` may be written where marks would not be read. Not in a heading (see `docxToMarkdown`): the reader takes no tag for formatting there */
-    tags: true,
-    /** a list item whose text starts like a heading, quote or list has that character escaped */
-    items: true,
-    /** what a paragraph's line may not start with: a heading, a quote, a list item, a rule */
-    lead: /^(\s*)(#{1,6}(?=\s|$)|>|[-+*](?=\s|$)|\d+(?=[.)](?:\s|$))|([-*_])(?:\s*\3){2,}\s*$)/,
-  },
-  file: { references: false, flanking: false, tags: true, items: false, lead: /^(\s*)(#{1,6}(?=\s)|>|[-+*](?=\s)|\d+(?=[.)]\s)|([-*_])(?:\s*\3){2,}\s*$)/ },
-}
-type Escapes = typeof ESCAPES.document
+// A document's text is literal: whatever CommonMark could take for markup is escaped, so that it reads back.
+
+/** what a paragraph's line may not start with: a heading, a quote, a list item, a rule */
+const LEAD = /^(\s*)(#{1,6}(?=\s|$)|>|[-+*](?=\s|$)|\d+(?=[.)](?:\s|$))|([-*_])(?:\s*\3){2,}\s*$)/
 
 /** (a dollar sign is marked \u0003: escaped or not once the whole paragraph is known, see dollars) */
-const mdEsc = (s: string, esc: Escapes) =>
+const mdEsc = (s: string) =>
   s
     .replace(/([\\`*[\]<>~])/g, '\\$1')
-    .replace(/&(?=(?:#\d+|#[xX][\da-fA-F]+|[A-Za-z][A-Za-z\d]*);)/g, esc.references ? '\\&' : '&')
+    .replace(/&(?=(?:#\d+|#[xX][\da-fA-F]+|[A-Za-z][A-Za-z\d]*);)/g, '\\&')
     // a lone underscore between two word characters is no emphasis mark (snake_case stays as typed); any other one is escaped
     .replace(/_+/g, (run, at: number, all: string) => (run.length === 1 && /\w/.test(all[at - 1] ?? '') && /\w/.test(all[at + 1] ?? '') ? run : run.replace(/_/g, '\\_')))
     .replace(/\$/g, '\u0003')
@@ -267,12 +249,17 @@ function codeSpan(text: string): string {
 /** what a paragraph is made of, as far as Markdown tells looks apart */
 type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], esc: Escapes, images?: Pictures): Seg[] {
+function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures): Seg[] {
   const out: Seg[] = []
   for (const r of runs) {
     if (r.tc?.k === 'del') continue
+    if (r.t === 'img' && r.away !== undefined) {
+      // (an address no picture has goes out as words)
+      out.push(refusedAddress(r.away) ? { t: 'raw', md: mdEsc(awayWords({ alt: r.alt, away: r.away })) } : { t: 'raw', md: `![${mdEsc(cleanAlt(r.alt ?? ''))}](${destination(r.away)})` })
+      continue
+    }
     if (r.t === 'img') {
-      if (images?.has(r.target)) out.push({ t: 'raw', md: `![${mdEsc(r.alt ?? '', esc)}](${images.get(r.target)})` })
+      if (images?.has(r.target)) out.push({ t: 'raw', md: `![${mdEsc(r.alt ?? '')}](${images.get(r.target)})` })
       continue
     }
     if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish) continue
@@ -346,21 +333,20 @@ class Out {
  * One run's text between its marks, the spaces around the words outside them. Where `**`, `*` or `~~` would not be
  * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used.
  */
-function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined, esc: Escapes): string {
+function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined): string {
   const core = text.trim()
   if (!core) return text
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
-  const body = x.code ? codeSpan(core) : mdEsc(core, esc)
+  const body = x.code ? codeSpan(core) : mdEsc(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
   const next = trail ? ' ' : (after ?? '')
   const open = (s: string) => !s || SPACE.test(s)
   const tags =
-    esc.tags &&
-    ((esc.flanking && !open(before) && !PUNCT.test(before) && PUNCT.test(body[0])) ||
-      (esc.flanking && !open(next) && !PUNCT.test(next) && PUNCT.test(body[body.length - 1])) ||
-      // (the reader's own needs: marks against marks, and `*` after a word, are not read)
+    ((!open(before) && !PUNCT.test(before) && PUNCT.test(body[0])) ||
+      (!open(next) && !PUNCT.test(next) && PUNCT.test(body[body.length - 1])) ||
+      // (marks against marks, and `*` after a word, would be read otherwise)
       (!lead && out.mark) ||
       (x.i && !x.b && !x.s && /\w/.test(before)))
   if (tags) {
@@ -383,7 +369,7 @@ function following(segs: Seg[], k: number): string | undefined {
 }
 
 /** segments as Markdown; `before`: the character they stand after */
-function mdSegs(segs: Seg[], esc: Escapes, before = ''): string {
+function mdSegs(segs: Seg[], before = ''): string {
   const out = new Out(before)
   for (let k = 0; k < segs.length; k++) {
     const x = segs[k]
@@ -401,29 +387,29 @@ function mdSegs(segs: Seg[], esc: Escapes, before = ''): string {
       }
       k--
       out.escapeBang()
-      out.add(`[${mdSegs(inner, esc, '[')}](${x.href.replace(/[()\s]/g, encodeURIComponent)})`)
+      out.add(`[${mdSegs(inner, '[')}](${x.href.replace(/[()\s]/g, encodeURIComponent)})`)
       continue
     }
     const lines = x.text.replace(/\t/g, ' ').split('\n')
     lines.forEach((line, i) => {
       if (i) out.add(BREAK)
-      out.add(mdText(x, line, out, i < lines.length - 1 ? ' ' : following(segs, k), esc))
+      out.add(mdText(x, line, out, i < lines.length - 1 ? ' ' : following(segs, k)))
     })
   }
   return out.toString()
 }
 
 /** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], esc: Escapes, images?: Pictures) => mdSegs(segments(runs, heading, maths, esc, images), esc)
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures) => mdSegs(segments(runs, heading, maths, images))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
-function mdLines(text: string, esc: Escapes, item = false, indent = ''): string {
+function mdLines(text: string, indent = ''): string {
   const lines = text.split(BREAK)
   return lines
     .map((l, k) => {
       // (a line after a break is new with the reader that reads breaks, and escaped for it in both)
       // (a first line that is a marker alone has no space after it: before a break it is escaped all the same, or it is lost)
-      const line = k ? mdLead(l.trimStart(), ESCAPES.document.lead, true) : item && !esc.items ? l : mdLead(l, lines.length > 1 ? ESCAPES.document.lead : esc.lead)
+      const line = k ? mdLead(l.trimStart(), LEAD, true) : mdLead(l, LEAD)
       const end = k === lines.length - 1
       // an empty line would end the paragraph: a backslash alone is a break too
       return (k ? indent : '') + (end ? line : line.trim() ? `${line.trimEnd()}  ` : '\\')
@@ -442,24 +428,24 @@ function trimBreaks(s: string): string {
 }
 
 /** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], esc: Escapes, images?: Pictures): string {
+function mdCell(items: Item[], maths: string[], images?: Pictures): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
-    return (list?.label ? `${mdEsc(list.label, esc)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, esc, images))
+    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, esc, images))) : []))
+    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images))) : []))
     .filter(Boolean)
     .join(' ')
     .replace(/[\s\u0005]+/g, ' ')
     .trim()
 }
 
-function mdTable(rows: Cell[][], esc: Escapes, images?: Pictures): string {
+function mdTable(rows: Cell[][], images?: Pictures): string {
   const grid = tableGrid(rows, (c) => {
     const maths: string[] = []
-    const text = mdCell(c.items, maths, esc, images)
+    const text = mdCell(c.items, maths, images)
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
     // (a bar with a backslash of its own before it is escaped already)
@@ -485,13 +471,10 @@ const headingOf = (p: Paragraph) => (p.ps.outline !== undefined && p.ps.outline 
  * Markdown: headings (outline levels), lists, bold / italic / strike, links, tables, pictures (as data URLs when given),
  * code blocks (fenced, with their language, the code as it is).
  *
- * `file`: the document was read from a `.md` file, and is escaped as such text is (see ESCAPES). `saved`: what is
- * written is that file again, or a chunk of it (see `mergeSource`), whose lists are numbered as they have been so far:
- * every number `1.`, any other marker a bullet. Lines of a list are not yet kept one by one, so real numbers would
- * renumber lines that were not edited; `saved` goes away with the change that keeps them.
+ * `saved`: what is written is a chunk of a file, whose lists are numbered every number `1.`, any other marker a
+ * bullet. (A `.md` file is saved by `saveMarkdown`, not by this.)
  */
-export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = false, saved = false } = {}): string {
-  const esc: Escapes = file || saved ? ESCAPES.file : ESCAPES.document
+export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false } = {}): string {
   const out: string[] = []
   let prevList = false
   /** the lists open at each depth: where their markers stand, and the number and delimiter of the last item */
@@ -504,7 +487,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = fals
       if (prevList) out.push('')
       if (i.t === 'code') {
         out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
-      } else out.push(mdTable(i.rows, esc, images), '')
+      } else out.push(mdTable(i.rows, images), '')
       prevList = false
       lists = []
       continue
@@ -512,8 +495,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = fals
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    // (a heading is written with marks alone: a tag in a heading is text to the reader, in a file as on a page)
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, level ? { ...esc, tags: false } : esc, images))
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, images))
     const list = listItem(b)
     // a numbered heading stays a heading, its number in front as text
     if (list && !level) {
@@ -534,14 +516,14 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = fals
       }
       const one = saved && /^[\da-zA-Z]{1,4}[.)]$/.test(list.label)
       const marker = one ? '1.' : n !== undefined ? `${n}${delim}` : '-'
-      const label = !saved && n === undefined && !list.bullet ? `${mdEsc(list.label, esc)} ` : ''
+      const label = !saved && n === undefined && !list.bullet ? `${mdEsc(list.label)} ` : ''
       const parent = prevList ? lists[depth - 1] : undefined
       const indent = parent ? parent.indent + Math.max(3, parent.width) : 3 * depth
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
       if (!prevList) lists = []
       lists.length = depth
       lists[depth] = { indent, width: marker.length + 1, n, delim }
-      let item = mdLines(label + text, esc, true, ' '.repeat(indent + marker.length + 1))
+      let item = mdLines(label + text, ' '.repeat(indent + marker.length + 1))
       // (`- --` is a rule, not an item of two dashes)
       if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
       out.push(`${' '.repeat(indent)}${marker} ${dollars(item, maths)}`)
@@ -551,7 +533,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = fals
     if (prevList) out.push('')
     prevList = false
     lists = []
-    const label = level && list?.label ? `${mdEsc(list.label, esc)} ` : ''
+    const label = level && list?.label ? `${mdEsc(list.label)} ` : ''
     if (!text && !label) continue
     if (level) {
       // one line, and a `#` at its end is its text, not the closing of the heading
@@ -561,7 +543,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { file = fals
         .filter(Boolean)
         .join(' ')
       out.push(`${'#'.repeat(level)} ${dollars(line.replace(/(^|\s)(#+)$/, '$1\\$2'), maths)}`, '')
-    } else out.push(dollars(mdLines(text, esc), maths), '')
+    } else out.push(dollars(mdLines(text), maths), '')
   }
   return (
     out
@@ -610,19 +592,33 @@ function merged(runs: Inline[]): Inline[] {
   const out: Inline[] = []
   for (const r of runs) {
     const last = out[out.length - 1]
-    if (r.t === 'text' && last?.t === 'text' && last.href === r.href && last.tc?.k === r.tc?.k && JSON.stringify(last.s) === JSON.stringify(r.s)) out[out.length - 1] = { ...last, text: last.text + r.text }
+    if (r.t === 'text' && last?.t === 'text' && last.href === r.href && last.tc?.k === r.tc?.k && JSON.stringify(last.s) === JSON.stringify(r.s) && last.mk === r.mk) out[out.length - 1] = { ...last, text: last.text + r.text }
     else out.push(r)
   }
   return out
 }
 
-function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false): string {
+/** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
+const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
+
+function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false): string {
   let out = ''
   let i = 0
   runs = merged(runs)
   while (i < runs.length) {
     const r = runs[i++]
     if (r.tc?.k === 'del') continue
+    // (not in the document: its words, linked where it is of the web, so that nothing is fetched by who opens this; on
+    // the clipboard it says what it is, for a Markdown file it is pasted into)
+    if (r.t === 'img' && r.away !== undefined) {
+      const to = safeHref(r.href) ? r.href : webAddress(r.away)
+      const words = hEsc(awayWords({ alt: r.alt, away: r.away }))
+      const own = clipboard
+        ? `<span data-oe-pic="${hEsc(r.away)}" data-oe-alt="${hEsc(r.alt ?? '')}"${r.href ? ' data-oe-linked' : ''}${r.mk ? ` data-oe-mk="${hEsc(r.mk)}"` : ''}>${words}</span>`
+        : words
+      out += to ? `<a href="${hEsc(to)}">${own}</a>` : own
+      continue
+    }
     if (r.t === 'img') {
       const url = images?.get(r.target)
       if (!url) continue
@@ -640,15 +636,15 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
     if (r.t === 'text' && safeHref(r.href)) {
       // a link spans the consecutive runs with the same target
       const href = r.href!
-      let inner = styled(r.text, r.s, heading, file, true)
+      let inner = tagged(styled(r.text, r.s, heading, file, true), r, clipboard)
       while (i < runs.length && runs[i].t === 'text' && (runs[i] as { href?: string }).href === href) {
         const x = runs[i++] as Inline & { t: 'text' }
-        if (x.tc?.k !== 'del' && !x.s.vanish) inner += styled(x.text, x.s, heading, file, true)
+        if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true), x, clipboard)
       }
       out += `<a href="${hEsc(href)}">${inner}</a>`
       continue
     }
-    out += styled(r.text, r.s, heading, file)
+    out += tagged(styled(r.text, r.s, heading, file), r, clipboard)
   }
   return out
 }
@@ -722,7 +718,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
   if (ctx.as === 'file') return `<td${span}>${paras.map((p) => htmlInline(p.runs, false, ctx.images, true).trim()).filter(Boolean).join('<br>')}</td>`
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
   if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images).trim() })).filter((x) => x.h)
+  const texts = paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })).filter((x) => x.h)
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
@@ -774,7 +770,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     let list = listItem(b)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
-    const inner = htmlInline(b.runs, !!level, ctx.images, file).trim()
+    const inner = htmlInline(b.runs, !!level, ctx.images, file, ctx.as === 'clipboard').trim()
     const at = anchors(b, ctx)
     if (list && (!level || file)) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)

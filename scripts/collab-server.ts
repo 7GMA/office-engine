@@ -143,7 +143,9 @@ async function baseFile(room: string, seq: number, epoch: string): Promise<{ met
 async function replay<T>(room: string, epoch: string, from: number, batches: Batch[], use: (client: DocumentClient, snap: Snapshot) => Promise<T>, asBase = false): Promise<T> {
   const base = await baseFile(room, from, epoch)
   if (!base) throw new Error(`snapshot ${from} of ${room} is missing`)
-  const open = () => DocumentClient.open(new Blob([base.bytes as BlobPart]), { worker })
+  // (the upload keeps its name and type, which say what it is: a Markdown file is no plain text)
+  const upload = base.meta.init || base.meta.seq === 0 ? await store.head(room) : null
+  const open = () => DocumentClient.open(upload ? new File([base.bytes as BlobPart], upload.name, { type: upload.type }) : new Blob([base.bytes as BlobPart]), { worker })
   const client = await open()
   try {
     return await use(client, await compact(client, { from: base.meta, batches, ...(asBase ? { fresh: open } : {}) }))

@@ -53,6 +53,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   arrow?(sel: Sel, dir: 1 | -1): boolean
   /** copy / cut: puts the selection on the clipboard from the model; true when handled (the browser's own copy is skipped) */
   copy?(sel: Sel, data: DataTransfer, cut: boolean): boolean
+  /** a selection is being dragged: what the browser's own copy of the page would not take along goes into `data` */
+  drag?(sel: Sel, data: DataTransfer): void
   undo(): void
   redo(): void
   toggle?(key: 'b' | 'i' | 'u'): void
@@ -569,6 +571,7 @@ export class RichInput {
     root.addEventListener('focus', this.onFocus)
     root.addEventListener('copy', this.onCopy)
     root.addEventListener('cut', this.onCopy)
+    root.addEventListener('dragstart', this.onDragStart)
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
     document.addEventListener('pointercancel', this.onRelease, true)
@@ -593,6 +596,7 @@ export class RichInput {
     r.removeEventListener('focus', this.onFocus)
     r.removeEventListener('copy', this.onCopy)
     r.removeEventListener('cut', this.onCopy)
+    r.removeEventListener('dragstart', this.onDragStart)
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
     document.removeEventListener('pointercancel', this.onRelease, true)
@@ -1103,6 +1107,11 @@ export class RichInput {
   private onFocus = () => {
     if (performance.now() - this.pressed < 100 || this.composing || this.override || !this.lastSel || this.readSel()) return
     this.restore(this.lastSel, false)
+  }
+
+  private onDragStart = (e: DragEvent) => {
+    const sel = this.live()
+    if (sel && e.dataTransfer) this.host.drag?.(sel, e.dataTransfer)
   }
 
   private onCopy = (e: ClipboardEvent) => {

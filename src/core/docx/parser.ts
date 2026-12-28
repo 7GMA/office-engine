@@ -1,3 +1,4 @@
+import { awayWords, cleanAddress, cleanAlt } from './away'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
@@ -121,6 +122,8 @@ export interface GenRun {
 }
 
 export interface ConvHooks {
+  /** the document was read from a Markdown file: its markers (`mdMark`, `mdPic`) count, in no other */
+  markdown?: boolean
   /** registers an editable paragraph; returns its id */
   para?(el: XEl, rec: ParaRecord, inner: boolean): number | undefined
   forced?: {
@@ -451,6 +454,8 @@ function rprSig(rPr: XEl | undefined): string | undefined {
 
 const pick = (o: { src?: SrcRef }, _k: 'src'): { src?: SrcRef } => (o.src ? { src: o.src } : {})
 
+/** what the words of one line are written as in a run: text, and the two hyphens that are elements of their own */
+const WORDS = new Set(['t', 'delText', 'noBreakHyphen', 'softHyphen'])
 /** run children the converter reads (or that carry nothing): any other child makes the run one to keep as it is */
 const RUN_KNOWN = new Set([
   'rPr', 'fldChar', 'instrText', 'delInstrText', 't', 'delText', 'tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym', 'drawing', 'commentReference',
@@ -703,7 +708,7 @@ export class Converter {
         const last = runs[runs.length - 1]
         if (x.t === 'text' && !x.cm) delete x.cm
         if (
-          x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp && last.fld === x.fld && last.fn === x.fn &&
+          x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp && last.mk === x.mk && last.fld === x.fld && last.fn === x.fn &&
           sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameRecord(last.tc, x.tc)
         )
           last.text += x.text
@@ -923,8 +928,19 @@ export class Converter {
       return
     }
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
+    const mk = this.hooks.markdown ? kid(rPr, 'mdMark')?.a.v : undefined
+    // the words of a picture a Markdown file names by an address: one picture, not text (see `away` of `Inline`)
+    const away = this.hooks.markdown && !this.fields.length ? kid(rPr, 'mdPic')?.a : undefined
+    // (it stands for the run whole: only for one that holds those words and nothing else)
+    if (away?.u !== undefined && r.c.every((c) => c.n === 'rPr' || WORDS.has(c.n)) && textOfRuns(r) === awayWords({ alt: away.a, away: away.u })) {
+      // (the link around the words is the picture's own only where it says so: else it is for who reads the file)
+      const own = away.l ? href : undefined
+      const alt = cleanAlt(away.a ?? '')
+      sink.push({ t: 'img', target: '', w: 0, h: 0, away: cleanAddress(away.u), ...(alt ? { alt } : {}), ...(own ? { href: own } : {}), ...(lk ? { lk } : {}), ...(mk ? { mk } : {}), ...(cm ? { cm } : {}), ...(tc ? { tc } : {}) })
+      return
+    }
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
-      sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}) })
+      sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
     const open = this.fields[this.fields.length - 1]
     if (open) inChange(open, tc)
     for (const c of r.c) {
@@ -1424,6 +1440,9 @@ class Capture implements SaxHandler {
 }
 
 export class DocxDocument {
+  /** read from a Markdown file: its runs may carry marks (see `Run.mk` of markdown/held) */
+  markdown = false
+
   // ---- edit state ----
   /** raw XML of each body child (exact source) */
   items: string[] = []
@@ -1606,8 +1625,10 @@ export class DocxDocument {
   }
 
   /** the same file opened again, nothing of it read yet (to read its body by another rule: `fieldsCut`) */
-  again(): Promise<DocxDocument> {
-    return DocxDocument.open(this.pkg, this.mainPath)
+  async again(): Promise<DocxDocument> {
+    const doc = await DocxDocument.open(this.pkg, this.mainPath)
+    doc.markdown = this.markdown
+    return doc
   }
 
   /** the text of fields the body never ends, in `blocks` streamed from it, as written (they are known once it is all read) */
@@ -1729,6 +1750,7 @@ export class DocxDocument {
     /** nothing comes after the last section break: the body's own section has no page */
     let endsWithBreak = false
     const hooks: ConvHooks = {
+      markdown: this.markdown,
       table: (el) => {
         let list = this.tables.get(item)
         if (!list) this.tables.set(item, (list = []))
@@ -1892,7 +1914,7 @@ export class DocxDocument {
   reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = []): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker }
-    const hooks: ConvHooks = { forced, note: this.noteText, chart: (target) => this.charts.get(target) }
+    const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target) }
     if (inBoxes.length) {
       const ords = collectParas([root])
       // (the first is the paragraph itself; a box in a box is read twice: an id is given once)

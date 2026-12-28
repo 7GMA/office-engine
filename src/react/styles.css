@@ -445,6 +445,26 @@
   text-indent: 0;
   padding: 0;
 }
+/* a picture that is not in the document: a box in the line, with its alt text */
+.de-away {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+  text-indent: 0;
+  padding: 0 0.4em;
+  border: 1px solid var(--de-ph-border, #b8bec6);
+  border-radius: 4px;
+  background: var(--de-ph-a, #f6f7f9);
+  color: var(--de-ph-ink, #6a737d);
+  font-size: 0.85em;
+  line-height: 1.35;
+  cursor: default;
+}
+a > .de-away { text-decoration: none; cursor: pointer; }
 .de-img-missing,
 .de-ph {
   display: inline-flex;

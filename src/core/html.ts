@@ -2,6 +2,7 @@
  * HTML → paragraphs of formatted runs: clipboard HTML (main thread, parsed by the browser's DOMParser) and HTML files
  * (also in the worker, where a small DOM-free parser reads them).
  */
+import { awayWords, cleanAlt, outsidePicture } from './docx/away'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
@@ -55,7 +56,7 @@ interface HElement extends HNode {
 }
 
 /** `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it */
-type Ctx = RunStyle & { href?: string; fontName?: string; box?: string }
+type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean }
 
 const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE'])
 const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
@@ -87,6 +88,9 @@ function sizePt(v: string): number | undefined {
 
 function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
+  // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
+  const mk = base.paste ? el.getAttribute('data-oe-mk') : null
+  if (mk && /^[\da-f]+\.\d+(~[\da-z]+)?( [\da-f]+\.\d+(~[\da-z]+)?)*$/.test(mk)) s.mk = mk
   switch (el.tagName) {
     case 'B':
     case 'STRONG':
@@ -164,7 +168,7 @@ function light(color: string | undefined): boolean {
 function toRun(text: string, c0: Ctx): Inline {
   // (light text on a box's dark background keeps that background, or it would not be seen)
   const c: Ctx = c0.box && !c0.hl && light(c0.color) && !light(c0.box) ? { ...c0, hl: c0.box } : c0
-  const { href, fontName, box: _box, ...rest } = c
+  const { href, fontName, box: _box, mk, paste: _paste, ...rest } = c
   const s: RunStyle = { ...rest }
   if (fontName) s.font = cssFont(fontName)
   const d: RunSet = {}
@@ -177,7 +181,7 @@ function toRun(text: string, c0: Ctx): Inline {
   if (fontName) d.font = fontName
   if (c.hl) d.hl = c.hl
   if (c.va) d.va = c.va
-  return { t: 'text', text, s, d: Object.keys(d).length ? d : undefined, href } as Inline
+  return { t: 'text', text, s, d: Object.keys(d).length ? d : undefined, href, ...(mk ? { mk } : {}) } as Inline
 }
 
 /** the text of a node and what is inside it (the light parser's elements have no textContent) */
@@ -230,12 +234,14 @@ function styledBorder(style: string): boolean {
 /**
  * Converts HTML (clipboard from Word, Google Docs, web pages; .html files) into paragraphs of formatted runs (`dom`: false reads it with the light parser also where DOMParser exists, as the worker does).
  * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines and pictures are left out.
+ * `paste`: a paste into the editor, where what our own clipboard says (`data-oe-*`) counts; in a file or a mail it
+ * does not.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
  * one after the other, the tables in them as tables; the background of a block (a cell, a box) is not the text's
  */
-export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean }): PastedPara[] {
+export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean; paste?: boolean }): PastedPara[] {
   const body: HNode = dom && typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html').body : parseHtml(html)
-  return convert(body, {}, !!rich, !!rich?.tables, !!rich?.layout)
+  return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout)
 }
 
 /** elements whose background is a box's, not the text's (`layout`) */
@@ -309,6 +315,15 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           ;(cur ?? para()).runs.push({ t: 'ref', text: tex.trim(), s: c.sz ? { sz: c.sz } : {}, math })
           continue
         }
+      }
+      // a picture a Markdown file names by an address, ours copied (see docx/away.ts): one item again
+      const away = c.paste ? outsidePicture(el.getAttribute('data-oe-pic'), el.getAttribute('data-oe-alt')) : null
+      // (it stands for the element whole: only for one that holds those words and nothing else)
+      if (away && Array.from(el.childNodes).every((k) => k.nodeType !== 1) && cleanAlt(textOf(el)) === cleanAlt(awayWords(away))) {
+        const linked = el.getAttribute('data-oe-linked') !== null && c.href
+        const { mk } = styleOf(el, c)
+        ;(cur ?? para()).runs.push({ t: 'img', target: '', w: 0, h: 0, ...away, ...(linked ? { href: c.href } : {}), ...(mk ? { mk } : {}) } as Inline)
+        continue
       }
       if (el.tagName === 'IMG' && rich) {
         const src = (el.getAttribute('src') ?? '').trim()

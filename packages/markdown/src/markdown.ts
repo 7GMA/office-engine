@@ -9,9 +9,9 @@ import { DIAGRAM_NAME, FENCE_LANG, renderDiagrams } from '../../../src/core/diag
 import { texMathml } from '../../../src/core/math/tex'
 import { highlight, languageOf } from '../../../src/core/syntax'
 import { safeHref } from '../../../src/core/url'
-import { parseMarkdown } from './blocks'
-import { encodeUrl, esc } from './inline'
-import type { Block, Inline } from './tree'
+import { parseMarkdown } from '../../../src/core/markdown/blocks'
+import { encodeUrl, esc } from '../../../src/core/markdown/inline'
+import type { Block, Inline } from '../../../src/core/markdown/tree'
 
 export interface MarkdownOptions {
   /** Draw ```mermaid, ```plantuml / ```puml and ```dot / ```graphviz code blocks as SVG. Default true. */

@@ -25,7 +25,7 @@ import type { DocxOp } from './docx'
 import { docxHost, docxWritten } from './docx-host'
 import { docxInit } from './docx-snapshot'
 import { startCollab } from './index'
-import { OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from './protocol'
+import { needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from './protocol'
 import type { Transport, TransportStatus } from './transport'
 
 export interface CompactOptions {
@@ -83,6 +83,10 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
   // history made by a newer editor than this one is not applied: what it would build is not the room's document.
   let rev = from.rev ?? 0
   for (const b of batches) if ((b.rev ?? 0) > rev) rev = b.rev!
+  const needs = needsRev(client.info)
+  if (needs && (batches.some((b) => (b.rev ?? 0) < needs) || (from.seq > 0 && (from.rev ?? 0) < needs))) {
+    throw new Error(`compact: the history of this Markdown file was made with an older version of the editor (before revision ${needs}), which read it as another document: compact it with that version`)
+  }
   if (rev > OPS_REV) throw new Error(`compact: the room is edited with a newer version of the editor (revision ${rev}) than this one (${OPS_REV})`)
   // (the upload as read: what the new `init` changes, and the fingerprint a copy that joins checks its file against)
   const initial = host?.st.blocks.slice()
@@ -154,7 +158,7 @@ export async function downloadCopy(file: Uint8Array, open: (file: Blob) => Promi
 async function checkInit(client: DocumentClient, snap: Snapshot, fresh: () => Promise<DocumentClient>) {
   const copy = await fresh()
   try {
-    await compact(copy, { from: { seq: snap.seq, ctx: [], init: snap.init, ...(snap.origin !== undefined ? { origin: snap.origin } : {}) }, batches: [], window: 0 })
+    await compact(copy, { from: { seq: snap.seq, ctx: [], init: snap.init, ...(snap.rev ? { rev: snap.rev } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) }, batches: [], window: 0 })
     const [want, got] = await Promise.all([client.direct('collab.digest'), copy.direct('collab.digest')])
     if (want !== got) throw new Error(`compact: the snapshot's init gives another document (fingerprint ${got}, the history's ${want})`)
   } finally {

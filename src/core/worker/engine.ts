@@ -1,5 +1,5 @@
 import { DocxDocument } from '../docx/parser'
-import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, saveDocx, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
+import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
@@ -66,6 +66,7 @@ export class Engine {
   private pptx?: PptxPresentation
   private abort = new AbortController()
   private plainText: string | null = null
+  private markdown = false
   private original: Blob | null = null
   /** a PDF file: read as the view asks (pdf.js draws it on the main thread) */
   private pdfFile?: ByteSource
@@ -138,6 +139,9 @@ export class Engine {
     if (imported === 'html' && text && isMhtml(text)) text = mhtmlToHtml(text)
     // kept for the source view: formats whose text is worth reading next to the document
     this.plainText = imported && HAS_SOURCE.has(imported) && !(imported === 'html' && isExcelHtml(name, source.type)) ? text : null
+    this.markdown = imported === 'markdown'
+    // (a Markdown file is saved over itself: its byte order mark, which decoding took off, stays)
+    if (imported === 'markdown' && this.plainText !== null && bytes && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf && !this.plainText.startsWith('\uFEFF')) this.plainText = '\uFEFF' + this.plainText
     // a source file: its language (the host's hint, else its name, else its type) and its bytes, saved as they are when not edited
     const hint = params.language?.trim()
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
@@ -176,7 +180,10 @@ export class Engine {
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
     }
-    if (main.kind === 'docx') this.docx = await DocxDocument.open(pkg, main.path)
+    if (main.kind === 'docx') {
+      this.docx = await DocxDocument.open(pkg, main.path)
+      this.docx.markdown = this.markdown
+    }
     else if (main.kind === 'xlsx') {
       const wb = (this.xlsx = await XlsxWorkbook.open(pkg, main.path))
       wb.onValues = (p) => this.emit('xlsx:progress', p)
@@ -542,6 +549,7 @@ export class Engine {
     const doc = this.need(this.docx)
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
+    copy.markdown = doc.markdown
     const all = await docxPages(await readDocx(copy), {
       fonts: this.fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
@@ -590,6 +598,13 @@ export class Engine {
       pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
       return pkg.save(docx.type)
     }
+    if (this.docx && this.markdown) {
+      // (what ties the text to the Markdown file is of the editor alone: a Word file has none of it)
+      const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(this.docx))))
+      const main = await pkg.text(this.docx.mainPath)
+      pkg.setPart(this.docx.mainPath, withoutMdMarks(main))
+      return pkg.save(DOCX_MIME)
+    }
     if (this.docx) return saveDocx(this.docx)
     if (this.xlsx) return this.xed().save()
     if (this.pptx) return this.pptx.save()
@@ -612,6 +627,7 @@ export class Engine {
   private forget() {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
     this.plainText = this.original = this.mail = null
+    this.markdown = false
     this.fileName = this.odt = this.notice = undefined
     this.warned.clear()
   }
