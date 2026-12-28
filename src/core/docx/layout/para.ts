@@ -13,6 +13,7 @@ import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
+import { decimalAt } from '../../decimal'
 import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
@@ -156,6 +157,8 @@ export interface MPara {
   padR: number
   /** tab stops (px from the text margin), set by the paragraph */
   tabs: { pos: number; a: string; ld?: TabLeader }[]
+  /** the decimal symbol of the document, where that says it */
+  decimal?: string
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -806,6 +809,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
     padL: (ps.bidi ? ps.indR ?? 0 : ps.indL ?? 0) * PX,
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
+    decimal: env.decimal,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
   }
@@ -960,9 +964,11 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   return lines
 }
 
-/** the width of what follows a tab up to the next tab, line break or the end (to the decimal point for a decimal tab) */
+/** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */
 function following(m: MPara, at: Pos, decimal: boolean): number {
   let w = 0
+  // (how many characters of it to go)
+  let left = decimal ? decimalAt(textAfter(m, at), m.decimal) : -1
   for (let k = at.s; k < m.segs.length; k++) {
     const s = m.segs[k]
     if (s.k === 'obj') {
@@ -972,11 +978,25 @@ function following(m: MPara, at: Pos, decimal: boolean): number {
     for (let i = k === at.s ? at.i : 0; i < s.text.length; i++) {
       const c = s.text[i]
       if (c === '\t' || c === '\n' || c === '\r') return w
-      if (decimal && (c === '.' || c === ',') && /\d/.test(s.text[i + 1] ?? '')) return w
+      if (left-- === 0) return w
       w += s.adv[i]
     }
   }
   return w
+}
+
+/** the text of what follows a tab up to the next tab, line break or the end */
+function textAfter(m: MPara, at: Pos): string {
+  let out = ''
+  for (let k = at.s; k < m.segs.length; k++) {
+    const s = m.segs[k]
+    if (s.k === 'obj') continue
+    const t = k === at.s ? s.text.slice(at.i) : s.text
+    const end = t.search(/[\t\n\r]/)
+    if (end >= 0) return out + t.slice(0, end)
+    out += t
+  }
+  return out
 }
 
 /** where a tab at `x` (px from the text margin) goes: its stop, alignment and leader */

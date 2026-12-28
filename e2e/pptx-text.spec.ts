@@ -106,6 +106,21 @@ describe('tab stops', () => {
     expect((await at(v, 11, 'z')).top).toBeCloseTo((await at(v, 11, 'middle')).top, 0)
   })
 
+  test('a decimal stop goes by the number after the tab, not by the line after a break, read and edited (#318)', async () => {
+    const stop = `<a:pPr><a:tabLst><a:tab pos="${emu(200)}" algn="dec"/></a:tabLst></a:pPr>`
+    const slide = shape(2, 20, 20, 460, 160, para(run('a\t12.5') + '<a:br><a:rPr lang="en-US" sz="1800"/></a:br>' + run('3.75'), stop) + para(run('b\t0,125'), stop) + para(run('c\t1,234.25'), stop) + para(run('d\t7') + run(',', ' b="1"') + run('5'), stop))
+    for (const editable of [false, true]) {
+      const v = await open(editable, slide)
+      await el(v, 2).waitFor()
+      if (editable) {
+        await el(v, 2).getByText('1,234.25').click()
+        await v.page.locator('.de-txt-edit').waitFor()
+        await v.page.waitForTimeout(200)
+      }
+      for (const w of ['.5', ',125', '.25']) expect((await at(v, 2, w)).left, w).toBeCloseTo(L + 200, 0)
+    }
+  })
+
   test('typing in a tabbed line keeps the columns, the caret goes before and after a tab, and the save keeps the stops', async () => {
     const v = await open()
     await el(v, 2).getByText('Apple').click()

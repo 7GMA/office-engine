@@ -693,6 +693,8 @@ export interface DocxMeta {
   lang?: string
   /** where a tab goes without a tab stop set: every so many pt from the text margin (w:defaultTabStop); absent: half an inch */
   tab?: number
+  /** the decimal symbol of the document, what a decimal tab stop aligns on (w:decimalSymbol, else by `lang`); absent: nothing says it */
+  decimal?: string
   /** lines under text go on under the spaces a line ends with (w:ulTrailSpace: Word's "draw underline on trailing spaces") */
   ulTrail?: boolean
   /** final page setup known (end of document reached) */
