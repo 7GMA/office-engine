@@ -24,7 +24,7 @@ import {
 import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
-import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
+import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
@@ -119,7 +119,12 @@ export interface ParaRecord {
   marker?: ListMarker
   /** the look of the paragraph mark, which its list marker takes (see `markerOf`) */
   markRs?: RunStyle
+  /** the references to footnotes and endnotes in it, in order */
+  notes?: NoteMark[]
 }
+
+/** a reference to a note, and the mark it has instead of a number (`own`) */
+export type NoteMark = { ref: NoteRef; own?: string }
 
 /** run ordinal → original source (reconversion of generated XML) */
 export interface GenRun {
@@ -540,7 +545,7 @@ export class Converter {
   private tableDepth = 0
   /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
   private room = TEXT_WIDTH
-  private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced'] }
+  private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced']; rec: ParaRecord }
   /** inlines made so far (a run that makes none is kept as an opaque one) */
   private made = 0
   /** runs of the paragraph being read that lie inside a field modeled as one */
@@ -693,7 +698,7 @@ export class Converter {
     const cmOf = !forced && pid !== undefined && this.hooks.paraCm ? { open: this.open.length ? [...this.open] : undefined, outer: this.paraMarks } : undefined
     if (cmOf) this.paraMarks = { start: new Set(), end: new Set() }
     const saved = this.cur
-    this.cur = { pid, runs: collectRuns(el), forced }
+    this.cur = { pid, runs: collectRuns(el), forced, rec }
     const savedField = this.inField
     const savedMarks = this.fieldMarks
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
@@ -1100,6 +1105,7 @@ export class Converter {
       own = /^\S*/.exec(own)![0]
     }
     const shown = this.hooks.note?.(kind, c.a.id, own)
+    if (this.cur && c.a.id !== undefined) (this.cur.rec.notes ??= []).push({ ref: [kind, c.a.id], own })
     return { text: own === undefined ? (shown ?? c.a.id ?? '*') : '', ...(c.a.id !== undefined ? { note: [kind, c.a.id] } : {}), ...(own === undefined ? {} : { own }) }
   }
 
@@ -1719,6 +1725,21 @@ export class DocxDocument {
     }
     if (typeof n !== 'number') seq.set(id, (n = this.noteStart[kind] + this.noteCount[kind]++))
     return formatNumber(n, this.noteFmt[kind])
+  }
+  /** Counts the notes again, in the order their references have now; the references that show something else, by `noteKey`. */
+  recountNotes(): Map<string, string> {
+    const shown = () => {
+      const out = new Map<string, string>()
+      for (const kind of ['foot', 'end'] as const) for (const [id, n] of this.noteSeq[kind]) out.set(noteKey([kind, id]), typeof n === 'number' ? formatNumber(n, this.noteFmt[kind]) : n)
+      return out
+    }
+    const was = shown()
+    this.noteSeq = { foot: new Map(), end: new Map() }
+    this.noteCount = { foot: 0, end: 0 }
+    for (const pid of this.order()) for (const { ref, own } of this.info.get(pid)?.notes ?? []) this.noteText(...ref, own)
+    const now = shown()
+    for (const [key, text] of now) if (was.get(key) === text) now.delete(key)
+    return now
   }
   /** headers / footers created by the editor: referenced from the sections on save */
   hfNew = new Map<HFKind, string>()

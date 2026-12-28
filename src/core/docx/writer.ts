@@ -19,14 +19,14 @@ import { Numbering } from './numbering'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
-import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun } from './parser'
+import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark } from './parser'
 import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
 import type {
   SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
-import { RUN_OBJECTS, RUN_TEXT, isLinkLook } from './types'
+import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
 import { MC_NS, mathOmml, OE_NS } from '../math/omml'
 import { hash128, hexOf } from '../hash'
@@ -2175,6 +2175,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
   const involved = [op.anchor, ...op.list.map((x) => x.pid), ...(op.remove ?? [])]
   const listy = op.list.some(mayList) || involved.some((pid) => doc.info.get(pid)?.num)
   const listPids = op.list.map((s) => s.pid)
+  const noted = notesIn(doc, op.beside ? listPids : [op.anchor, ...(op.remove ?? [])])
   for (const pid of [...listPids, ...(op.remove ?? [])]) if (pid !== op.anchor || op.beside) detach(doc, pid)
   let at: Place = anchor
   const group = op.beside ? [] : groupFor(doc, at)
@@ -2216,7 +2217,25 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     made(doc, spec)
     if (op.want) blocks[spec.pid] = bl
   }
-  return editResult(doc, blocks, listy || op.list.some((x) => doc.info.get(x.pid)?.num))
+  // (text typed beside a reference does not move it)
+  const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
+  return { ...editResult(doc, blocks, listy || op.list.some((x) => doc.info.get(x.pid)?.num)), ...recounted(doc, noted, listPids, still) }
+}
+
+/** the references to notes in these paragraphs, in order */
+const notesIn = (doc: DocxDocument, pids: number[]) => pids.flatMap((pid) => doc.info.get(pid)?.notes ?? [])
+
+/**
+ * What the references to notes show after an edit that had `was` in the paragraphs it wrote and has `pids` now: counted
+ * again where it took one out, brought one in or may have moved one (`still`: these paragraphs stand where they did).
+ * Those of `pids` are told in any case then: the editor may hold them with the number they had where they come from.
+ */
+function recounted(doc: DocxDocument, was: NoteMark[], pids: number[], still: boolean): Pick<EditResult, 'notes'> {
+  const now = notesIn(doc, pids)
+  if ((!was.length && !now.length) || (still && JSON.stringify(was) === JSON.stringify(now))) return {}
+  const changed = doc.recountNotes()
+  for (const { ref, own } of now) if (own === undefined) changed.set(noteKey(ref), doc.noteText(...ref)!)
+  return changed.size ? { notes: Object.fromEntries(changed) } : {}
 }
 
 /** The answer to an edit: the blocks converted, and the list markers it changed anywhere (`listy`: it may have), those of `also` in any case. */
@@ -3200,6 +3219,7 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   // the paragraphs it held: a list among them numbered the lists after it
   const was = (op.item !== undefined ? (doc.itemTables.get(op.item) ?? doc.itemParas.get(placeOfTable(op.item).item)) : doc.newTables.get(op.tid)) ?? []
   const listy = paras.some((p) => mayList(p.spec)) || was.some((pid) => doc.info.get(pid)?.num)
+  const noted = notesIn(doc, was)
   if (op.item !== undefined) {
     const id = fileTable(op.item)
     const own = homeOf(doc, op.item)
@@ -3244,7 +3264,8 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   }
   // (a table brought in, from the history or a collaborator, may show the paragraphs it is not asked about by id with the
   // numbers they had then)
-  return editResult(doc, blocks, listy || pids.some((pid) => doc.info.get(pid)?.num), want.size ? within : [])
+  // (a table never changes its place without being taken out)
+  return { ...editResult(doc, blocks, listy || pids.some((pid) => doc.info.get(pid)?.num), want.size ? within : []), ...recounted(doc, noted, pids, true) }
 }
 
 // ---------------------------------------------------------------- page setup

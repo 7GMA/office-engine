@@ -20,7 +20,7 @@ import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, inser
 import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
-import { withMarkers, markerIn } from './markers'
+import { withMarkers, withNotes, markerIn } from './markers'
 import { collapsed, deleteRange, formatRange, linkOf, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
@@ -1037,6 +1037,17 @@ export class DocxEditor implements RichHost<Paragraph> {
         const now = withMarkers(b, inner, (was, p) => this.converted(was, p))
         if (now === b) continue
         this.renumbered.set(now, this.unnumbered(b))
+        this.estimate(b, now, true)
+        this.st.blocks[bi] = now
+        touched = true
+      }
+    // the numbers of the notes, anywhere in the document too
+    if (res.notes)
+      for (const [bi, b] of this.st.blocks.entries()) {
+        const now = withNotes(b, res.notes, (was, p) => this.converted(was, p))
+        if (now === b) continue
+        if (b.t !== 'p') this.renumbered.set(now, this.unnumbered(b))
+        else rebuilt.add(String(bi))
         this.estimate(b, now, true)
         this.st.blocks[bi] = now
         touched = true
