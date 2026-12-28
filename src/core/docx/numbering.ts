@@ -1,5 +1,5 @@
 import type { Theme } from '../theme'
-import { kid, kids, num, type XEl } from '../xml'
+import { kid, kids, num, onOff, type XEl } from '../xml'
 import { readPPr, readRPr } from './styles'
 import type { ParaStyle, RunStyle } from './types'
 import { dict } from '../dict'
@@ -230,7 +230,7 @@ export class Numbering {
           text: kid(l, 'lvlText')?.a.val ?? '',
           ps: readPPr(kid(l, 'pPr')).ps,
           rs: readRPr(kid(l, 'rPr'), theme),
-          isLgl: !!kid(l, 'isLgl'),
+          isLgl: !!onOff(kid(l, 'isLgl')),
           suff: kid(l, 'suff')?.a.val ?? 'tab',
           jc: JC[kid(l, 'lvlJc')?.a.val ?? ''],
           restart: num(kid(l, 'lvlRestart')?.a.val),

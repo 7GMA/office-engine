@@ -63,8 +63,12 @@
  *   growth back gives up only what it took, and keeps a column a formula names
  * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
  *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
+ *   converts the upload itself)
+ * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
+ * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
  */
-export const OPS_REV = 26
+export const OPS_REV = 29
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
