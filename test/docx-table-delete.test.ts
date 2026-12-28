@@ -15,6 +15,11 @@ import { deleteCol, deleteRow, gridOf, mergeCells, newTable, rectOf } from '../s
 import { runsText, type RRun } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
 
+/** for a table where no cell has to be made */
+const noPara = () => {
+  throw new Error('a cell was made')
+}
+
 const clients: DocumentClient[] = []
 afterEach(() => {
   for (const c of clients.splice(0)) c.destroy()
@@ -211,9 +216,9 @@ describe('deleting a row after a merge down and a deleted column (#133)', () => 
       for (const r of t.rows.slice(at + 1)) r.cells.shift()
       return t
     }
-    expect([0, 1, 2].map((ri) => grid(deleteRow(stale(0), ri)!))).toEqual([['a d', 'a f'], ['a b', 'a f'], ['a b', 'a d']])
-    expect([1, 2].map((ri) => grid(deleteRow(stale(1), ri)!))).toEqual([['a b', 'c f'], ['a b', 'c d']])
-    expect(grid(deleteRow(stale(2), 2)!)).toEqual(['a b', 'c d'])
+    expect([0, 1, 2].map((ri) => grid(deleteRow(stale(0), ri, noPara)!))).toEqual([['a d', 'a f'], ['a b', 'a f'], ['a b', 'a d']])
+    expect([1, 2].map((ri) => grid(deleteRow(stale(1), ri, noPara)!))).toEqual([['a b', 'c f'], ['a b', 'c d']])
+    expect(grid(deleteRow(stale(2), 2, noPara)!)).toEqual(['a b', 'c d'])
     // deleting a column puts it right too
     expect(grid(deleteCol(stale(1), 1)!)).toEqual(['a', 'c'])
     expect(grid(deleteCol(stale(2), 1)!)).toEqual(['a', 'c', 'e'])
@@ -255,7 +260,7 @@ describe('every small table: merge, delete columns, delete rows', () => {
       if (JSON.stringify(now) !== JSON.stringify(m)) return void bad.push(`${log}: ${now} instead of ${m}`)
       if (!left) return
       for (let g = 0; g < t.cols.length && t.cols.length > 1; g++) walk(deleteCol(t, g)!, without.col(m, g), left - 1, `${log}, column ${g}`)
-      for (let ri = 0; ri < t.rows.length && t.rows.length > 1; ri++) walk(deleteRow(t, ri)!, without.row(m, ri), left - 1, `${log}, row ${ri}`)
+      for (let ri = 0; ri < t.rows.length && t.rows.length > 1; ri++) walk(deleteRow(t, ri, noPara)!, without.row(m, ri), left - 1, `${log}, row ${ri}`)
     }
     for (const [rows, cols] of [[2, 2], [3, 2], [2, 3], [3, 3], [4, 2]])
       for (const one of merges(model(rows, cols))) for (const two of merges(one)) walk(two, grid(two), 3, grid(two).join('/'))

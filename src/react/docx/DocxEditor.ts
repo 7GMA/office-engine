@@ -2078,7 +2078,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         caret = `${bi}.${ri}.${ci + 1}.0`
         break
       case 'delRow':
-        next = deleteRow(t, ri)
+        next = deleteRow(t, ri, mk)
         if (next) {
           const r = Math.min(ri, next.rows.length - 1)
           // (a row merged cells cover whole has no cell of its own: the one over it)
