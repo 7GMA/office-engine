@@ -275,8 +275,7 @@ export function sectExtra(sectPr: XEl): SectExtra {
     }
   }
   const out: SectExtra = { hf }
-  const tp = kid(sectPr, 'titlePg')
-  if (tp && tp.a.val !== '0' && tp.a.val !== 'false' && tp.a.val !== 'off') out.titlePg = true
+  if (onOff(kid(sectPr, 'titlePg'))) out.titlePg = true
   const pn = kid(sectPr, 'pgNumType')
   const start = num(pn?.a.start)
   if (start !== undefined && Number.isFinite(start)) out.pgStart = Math.max(0, Math.min(start, 1e6))
@@ -1255,7 +1254,7 @@ export class Converter {
         row.h = Number(th.a.val) / 20
         row.exact = th.a.hRule === 'exact'
       }
-      if (kid(trPr, 'tblHeader')) row.header = true
+      if (onOff(kid(trPr, 'tblHeader'))) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
@@ -1855,8 +1854,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
-        const tp = kid(sectPr, 'titlePg')
-        lastTitlePg = !!tp && tp.a.val !== '0' && tp.a.val !== 'false'
+        lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
             if (r.a['r:id']) {
@@ -1981,7 +1979,7 @@ export class DocxDocument {
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
       // unless the document ends with a section break: then the one that break ends.
       const ref = (tag: string, type: string) => (endsWithBreak ? undefined : kids(sect, tag).find((r) => (r.a.type ?? 'default') === type)?.a['r:id']) ?? carried.get(`${tag}:${type}`)
-      meta.titlePg = endsWithBreak ? lastTitlePg : !!kid(sect, 'titlePg') && kid(sect, 'titlePg')?.a.val !== '0' && kid(sect, 'titlePg')?.a.val !== 'false'
+      meta.titlePg = endsWithBreak ? lastTitlePg : !!onOff(kid(sect, 'titlePg'))
       this.titlePg = meta.titlePg
       // first-page parts are known even when "different first page" is off (turning it on shows them)
       const first = (tag: string) => ref(tag, 'first')
