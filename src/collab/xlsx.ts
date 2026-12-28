@@ -4,7 +4,6 @@
  * deleting rows or columns and sheet-list changes wait for the hub's order. Undo / redo only
  * touch the local user's own operations (shared as `revert` operations).
  */
-import { fieldValue } from '../core/convert'
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
@@ -180,13 +179,7 @@ export class XlsxCollab implements Adapter<XOp> {
         const locale = inputLocale(opts?.locale)
         // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
         const year = opts?.year ?? new Date().getFullYear()
-        const csv = opts?.csvSeparator
-        // Only the session supplies readings. A file's fields already have a meaning, even text like 007 or =1+2.
-        const cells = (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }): CellInput => {
-          if (csv === undefined) return c
-          const value = fieldValue(c.input, csv === ';')
-          return { ...c, read: value === null ? ['s'] : typeof value === 'number' ? ['n', value, ''] : ['b', value] }
-        })
+        const cells = (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c)
         const written = this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells, ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...(opts?.validate ? { validate: true } : {}), ...(opts?.around ? { around: true } : {}), ...(opts?.grow ? { grow: true } : {}) })
         const table = opts?.addRow
         return table === undefined ? written : written.then((res) => this.addRow(a[0], table, res as XlsxEditResult))
@@ -269,7 +262,7 @@ export class XlsxCollab implements Adapter<XOp> {
   private async importFile(near: string, src: Blob | ArrayBuffer | string, params: { name?: string; sep?: string; encoding?: string }): Promise<XlsxEditResult> {
     // (a file that cannot be read, or fits no sheet, fails here: before a sheet is added for everybody)
     const { name, parts, cols } = await this.client.direct('collab.xlsx.fields', src, params)
-    const show = (r: unknown) => void (r && this.client.notify('collab:xlsx', r as XlsxEditResult))
+    const show = (r: unknown) => void (r && this.client.notify('collab:xlsx', { ...(r as XlsxEditResult), imported: true }))
     let made = ''
     const add = (after?: string) => this.submit!({ t: 'book', id: (made = this.id()), op: { op: 'add', name: name || 'Imported', after } }) as Promise<XlsxEditResult | null>
     // (`near` deleted by someone while the file was read, or while this was on its way: the sheet goes last)

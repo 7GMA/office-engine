@@ -468,7 +468,7 @@ class XlsxStore {
     // a width, rows put in, also by Undo); an edit of cells made here forgets them
     const from = this.clip?.from
     if (from?.pending && !res.rebased) {
-      if (res.remote || res.sheets || res.sheetwide) from.pending = cutEdited(from.pending, res, meta.sheets)
+      if (res.remote || res.imported || res.sheets || res.sheetwide) from.pending = cutEdited(from.pending, res, meta.sheets)
       else if (res !== this.kept) from.pending = null
       if (!from.pending?.at) from.pending = null
     }

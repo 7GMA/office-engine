@@ -215,9 +215,9 @@ describe('real-time collaboration', () => {
     expect(files[2]).toEqual(files[0])
   })
 
-  test('the sheet of an import is shown as it is added, and its end takes nobody away from what they type', async () => {
+  /** Ann in a room whose imported cells wait on their way out until `release` */
+  async function held() {
     const id = await room('sample.xlsx')
-    // (the cells wait here on their way out)
     let hold = true
     const waiting: (() => void)[] = []
     const v = await viewer(
@@ -232,14 +232,27 @@ describe('real-time collaboration', () => {
     )
     await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
     const tab = (name: string) => v.page.locator('.de-tab[role=tab]').filter({ hasText: name })
-    await v.chooseFile(() => v.menu('Import CSV into new sheet…'), { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from('007,x\n008,y\n') })
-    await v.page.waitForFunction(() => document.querySelector('.de-tab[aria-selected=true]')?.textContent === 'list')
-    while (!waiting.length) await v.page.waitForTimeout(20)
+    /** answers once the new sheet is shown and its cells are on their way */
+    const start = async (csv: string) => {
+      hold = true
+      await v.chooseFile(() => v.menu('Import CSV into new sheet…'), { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+      await v.page.waitForFunction(() => document.querySelector('.de-tab[aria-selected=true]')?.textContent === 'list')
+      while (!waiting.length) await v.page.waitForTimeout(20)
+    }
+    const release = () => {
+      hold = false
+      for (const send of waiting.splice(0)) send()
+    }
+    return { v, tab, start, release }
+  }
+
+  test('the sheet of an import is shown as it is added, and its end takes nobody away from what they type', async () => {
+    const { v, tab, start, release } = await held()
+    await start('007,x\n008,y\n')
     await tab('Notes').click()
     await v.clickCell('C9')
     await v.page.keyboard.type('hello wo')
-    hold = false
-    for (const send of waiting.splice(0)) send()
+    release()
     await v.page.waitForTimeout(1000)
     await v.page.keyboard.type('rld')
     await v.page.keyboard.press('Enter')
@@ -247,6 +260,51 @@ describe('real-time collaboration', () => {
     expect(await tab('Notes').getAttribute('aria-selected')).toBe('true')
     await tab('list').click()
     await v.waitShown('A2', '008')
+    expect(v.errors).toEqual([])
+  })
+
+  for (const when of ['before', 'during'])
+    test(`cells cut ${when} an import are moved by the paste after it`, async () => {
+      const { v, tab, start, release } = await held()
+      const cut = async () => {
+        await v.typeCell('J10', 'cut')
+        await v.clickCell('J10')
+        await v.page.keyboard.press('ControlOrMeta+x')
+        await v.page.locator('.de-taken').first().waitFor()
+      }
+      if (when === 'before') await cut()
+      await start('007,x\n008,y\n')
+      if (when === 'during') {
+        await tab('Sales').click()
+        await cut()
+      }
+      release()
+      await tab('list').click()
+      await v.waitShown('A2', '008')
+      await tab('Sales').click()
+      await v.clickCell('J12')
+      await v.page.keyboard.press('ControlOrMeta+v')
+      await v.waitShown('J12', 'cut')
+      for (const until = Date.now() + 5000; (await v.shown('J10')) !== '' && Date.now() < until; ) await Bun.sleep(30)
+      expect(await v.shown('J10')).toBe('')
+      expect(v.errors).toEqual([])
+    })
+
+  test('a cell cut in the new sheet that the file then writes is cut no more', async () => {
+    const { v, start, release } = await held()
+    await start('007,x\n008,y\n')
+    await v.typeCell('B2', 'mine')
+    await v.clickCell('B2')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.page.locator('.de-taken').first().waitFor()
+    release()
+    await v.waitShown('A2', '008')
+    await v.page.locator('.de-taken').first().waitFor({ state: 'detached' })
+    await v.clickCell('D5')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('D5', 'mine')
+    const now = await v.shown('B2')
+    expect(now).not.toBe('')
     expect(v.errors).toEqual([])
   })
 
