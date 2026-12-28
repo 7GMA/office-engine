@@ -708,21 +708,20 @@ const HTML_CSS =
 /**
  * A web page of the document: headings (outline levels), paragraphs, nested lists, bold / italic / underline / strike,
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
- * tracked changes accepted. `lang`: the language the document says its text is in. `saved`: it is a `.html` file written
- * back, not a download (see HtmlForm).
+ * tracked changes accepted. `lang`: the language the document says its text is in.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; saved?: boolean } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string } = {}): string {
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images, opts.saved ? 'file' : 'page')}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
   )
 }
 
 /**
  * What the elements are for. A `page` (a download) says all the document shows. The `clipboard` is a page whose
- * markers written as text are marked, so that pasting does not take them for text (see htmlToParas). A `file` is a
- * `.html` file written back: it has what such a file has been written with so far and nothing more (no numbering of
- * its lists, no alignment, spacing or capitals the reader does not read back), so a save changes nothing by itself.
+ * markers written as text are marked, so that pasting does not take them for text (see htmlToParas). A `file` is what
+ * goes into a `.html` file written back (a table made in the editor): it has what the reader of such a file reads back
+ * and nothing more (no numbering of its lists, no alignment, spacing or capitals).
  */
 export type HtmlForm = 'page' | 'clipboard' | 'file'
 

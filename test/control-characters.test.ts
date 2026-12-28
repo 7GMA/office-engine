@@ -132,15 +132,15 @@ describe('a Markdown file', () => {
 
 test('a web page: what was not edited keeps them', async () => {
   const html = '<p>one\x01two</p>\n<p>end</p>\n'
-  const blocks = await blocksOf(htmlParas(html, false))
-  expect(mergeSource(html, edited(blocks, 'end'), (bs) => docxBodyHtml(bs, new Map(), 'file'))).toContain('<p>one\x01two</p>')
+  const blocks = await blocksOf(htmlParas(html))
+  expect(mergeSource(html, edited(blocks, 'end'), (t) => docxBodyHtml([t], new Map(), 'file')).text).toContain('<p>one\x01two</p>')
 })
 
 test('a web page: a link with one in its address, a place, a mail address or a file, is not edited by an edit elsewhere', async () => {
   for (const href of ['http://x.y/a\x1db', '#a\x1cb', 'mailto:a\x01@x.y', 'docs/\x1f1.html']) {
     const html = `<p><a href="${href}">link</a> text</p>\n<p>alpha</p>\n<p class="k">end</p>\n`
-    const blocks = await blocksOf(htmlParas(html, false))
-    const out = mergeSource(html, edited(blocks, 'alpha'), (bs) => docxBodyHtml(bs, new Map(), 'file'))!
+    const blocks = await blocksOf(htmlParas(html))
+    const out = mergeSource(html, edited(blocks, 'alpha'), (t) => docxBodyHtml([t], new Map(), 'file')).text
     expect(out).toContain(`<p><a href="${href}">link</a> text</p>\n`)
     expect(out).toContain('<p class="k">end</p>')
     expect(out).not.toContain('<p>alpha</p>')

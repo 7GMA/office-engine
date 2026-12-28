@@ -111,8 +111,11 @@
  *   a linked cell becomes the link
  * - 48: a paragraph of a document keeps the tracked change of its mark (Enter and joins with Track changes on), which is
  *   written and put together with other changes
+ * - 49: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
+ *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
+ *   `HTML_REV`
  */
-export const OPS_REV = 48
+export const OPS_REV = 49
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -120,8 +123,12 @@ export const OPS_REV = 48
  */
 export const MARKDOWN_REV = 10
 
+/** the same for the document an HTML file opens as */
+export const HTML_REV = 49
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string } | undefined): number => (info?.imported === 'markdown' ? MARKDOWN_REV : 0)
+export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

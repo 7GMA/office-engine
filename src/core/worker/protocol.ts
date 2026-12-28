@@ -148,6 +148,8 @@ export interface Methods {
   'plain.source'(): string | null
   /** a source file's bytes as they were opened, null otherwise */
   'plain.original'(): Blob | null
+  /** the blocks a file of this name and text would open as: what a save wrote is checked against the document */
+  'text.reread'(text: string, name: string): Block[]
   /** what writing the text of `plain.source` back needs: the file's bytes and their form; null when that is */
   'plain.file'(): TextFile | null
   /** a mail message's attachment (its index in `OpenResult.mail.attachments`), as a file */

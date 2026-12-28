@@ -41,6 +41,8 @@ export interface FileActionsOptions {
   ext?: string
   /** file name without extension */
   base: string
+  /** of a file saved in its own format (Markdown, HTML): the *Download as* entry of that format, which gives what Save writes */
+  source?: { action: string; download: () => Promise<void> }
   /** New / Open (replace the document) */
   canOpen: boolean
   /** Import into the document (spreadsheets) */
@@ -173,6 +175,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (action.startsWith('attachment:')) return c.attachments?.[Number(action.slice(11))]?.download()
     if (!ops) throw new Error(t.common.stillLoading)
     await ops.flush?.()
+    if (action === c.source?.action) return c.source.download()
     if (action.startsWith('text:')) {
       const f = TEXT_FORMATS[c.kind].find((x) => 'text:' + x.id === action)
       if (!f) return

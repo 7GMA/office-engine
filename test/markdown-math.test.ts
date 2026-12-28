@@ -290,7 +290,7 @@ describe('a Markdown file with math opened as a document', () => {
     const page = '<p>Area: <math><semantics><mi>A</mi><annotation encoding="application/x-tex">\\pi r^2</annotation></semantics></math>.</p>\n'
     const { blocks } = await open(page, 'page.html')
     expect(maths(blocks)).toEqual([{ tex: '\\pi r^2', delim: '$' }])
-    expect(mergeSource(page, blocks, (bs) => docxBodyHtml(bs))).toBe(page)
+    expect(mergeSource(page, blocks, (t) => docxBodyHtml([t])).text).toBe(page)
   })
 })
 

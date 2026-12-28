@@ -8,8 +8,8 @@
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
 import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
+import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
-import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
@@ -18,7 +18,6 @@ import { readText } from './textfile'
 import { utf8Stats } from './encoding'
 import { describeBinary, isZip, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
-import { nextMatch, removeEnclosed } from './scan'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
 import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
@@ -288,9 +287,6 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   return mime ?? sniff(new TextDecoder().decode(head), whole, saysOther(inner ?? name))
 }
 
-// (no levels, tables or pictures: a file is saved again as what the document shows, see plainmerge)
-const fromHtml = (html: string, dom = true): ImportPara[] => importParas(htmlToParas(html, dom))
-
 /** a diagram's pictures, or (when it cannot be drawn) why, and its source */
 function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
   try {
@@ -302,11 +298,6 @@ function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
       { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
-}
-
-/** Append without passing a whole document as function arguments (which can exceed the engine's argument limit). */
-function append<T>(target: T[], values: T[]) {
-  for (const value of values) target.push(value)
 }
 
 /** the runs of a unit of a Markdown file as the document's */
@@ -367,70 +358,42 @@ export function markdownParas(md: string): ImportPara[] {
   return markdownDocument(unitsOfSource(heldText(md).text))
 }
 
-/** diagram blocks of web pages: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */
-const BLOCK_OPEN = /<(pre|div)\b/gi
-const CODE_OPEN = /\s*<code\b/iy
-const CLASS_VALUE = /\bclass\s*=\s*["'](?=([^"']*)["'])/gi
 const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
 const LANGUAGE_CLASS = /\blang(?:uage)?-(?=[\w-])/gi
 
-/** the last `word` in the class of a start tag, with what follows it in that value */
-function classWord(tag: string, word: RegExp): { match: RegExpMatchArray; rest: string } | null {
-  let found: { match: RegExpMatchArray; rest: string } | null = null
-  for (const value of tag.matchAll(CLASS_VALUE)) for (const match of value[1].matchAll(word)) found = { match, rest: value[1].slice(match.index! + match[0].length) }
-  return found
+/** the last `word` in the element's class, with what follows it there */
+function classWord(el: LElement, word: RegExp): { match: RegExpMatchArray; rest: string } | null {
+  const value = el.getAttribute('class') ?? ''
+  const match = [...value.matchAll(word)].at(-1)
+  return match ? { match, rest: value.slice(match.index! + match[0].length) } : null
 }
 
-/**
- * The diagram blocks of a web page, in order. Read by hand, each start tag and each end once: as one pattern, the
- * end of the tag and the end of the block were looked for from every `<div` and `<pre`, to the end of a page that has
- * neither (the square of its length).
- */
-function* diagramBlocks(html: string): Generator<{ start: number; end: number; lang: string; body: string }> {
-  const ends = { div: nextMatch(html, /<\/div>/gi), pre: nextMatch(html, /<\/pre>/gi), code: nextMatch(html, /<\/code>\s*<\/pre>/gi) }
-  const open = new RegExp(BLOCK_OPEN)
-  // the ">" the last tag looked at of each name ran to: a later one before it holds less of the same tag
-  const seen = { div: -1, pre: -1 }
-  let gt = -1
-  for (let m = open.exec(html); m; m = open.exec(html)) {
-    const name = m[1].toLowerCase() as 'div' | 'pre'
-    if (gt < open.lastIndex) gt = html.indexOf('>', open.lastIndex)
-    if (gt < 0) return
-    if (seen[name] === gt) continue
-    seen[name] = gt
-    let lang = classWord(html.slice(m.index, gt + 1), DIAGRAM_CLASS)?.match[1]
-    let from = gt + 1
-    let close = lang ? ends[name](from) : null
-    if (!close && name === 'pre') {
-      CODE_OPEN.lastIndex = gt + 1
-      const code = CODE_OPEN.exec(html)
-      const codeGt = code ? html.indexOf('>', CODE_OPEN.lastIndex) : -1
-      if (codeGt < 0) continue
-      const found = classWord(html.slice(gt + 1, codeGt + 1), LANGUAGE_CLASS)
-      lang = found ? /^[\w-]+/.exec(found.rest)![0] : undefined
-      from = codeGt + 1
-      close = lang ? ends.code(from) : null
-    }
-    if (!close) continue
-    const end = close.index + close[0].length
-    yield { start: m.index, end, lang: lang!, body: html.slice(from, close.index) }
-    open.lastIndex = end
+/** the text of a diagram's source: its tags are not of it, and `<br>` ends a line */
+const diagramSource = (n: LNode): string => (n.nodeType === 3 ? (n as LText).textContent : (n as LElement).tagName === 'BR' ? '\n' : (n as LElement).childNodes.map(diagramSource).join(''))
+
+/** a diagram block of a web page: <pre class="mermaid">, <div class="mermaid">, <pre><code class="language-plantuml"> */
+function diagramBlock(el: LElement): PastedPara[] | null {
+  if ((el.tagName !== 'PRE' && el.tagName !== 'DIV') || el.to === el.innerEnd) return null
+  let lang = classWord(el, DIAGRAM_CLASS)?.match[1]
+  if (!lang && el.tagName === 'PRE') {
+    const [code, ...others] = el.childNodes.filter((k) => k.nodeType !== 3 || !!(k as LText).textContent.trim())
+    if (others.length || code?.nodeType !== 1 || (code as LElement).tagName !== 'CODE') return null
+    const found = classWord(code as LElement, LANGUAGE_CLASS)
+    lang = found ? /^[\w-]+/.exec(found.rest)![0] : undefined
   }
+  const known = lang ? FENCE_LANG[lang.toLowerCase()] : undefined
+  return known ? diagramParas(known, diagramSource(el)).map((atom) => ({ runs: [], atom, el })) : null
 }
 
-/** HTML: the page's text, its diagram blocks as drawings */
-export function htmlParas(html: string, dom = true): ImportPara[] {
-  const out: ImportPara[] = []
-  let at = 0
-  for (const block of diagramBlocks(html)) {
-    const lang = FENCE_LANG[block.lang.toLowerCase()]
-    if (!lang) continue
-    append(out, fromHtml(html.slice(at, block.start), dom))
-    append(out, diagramParas(lang, decodeEntities(removeEnclosed(block.body.replace(/<br\s*\/?>/gi, '\n'), '<', '>', 1))))
-    at = block.end
-  }
-  append(out, fromHtml(html.slice(at), dom))
-  return out
+/** a web page read: its paragraphs, its diagram blocks as drawings; `from`: told where each run is read from */
+export function readPage(html: string, from?: Read['from']): { root: LElement; paras: PastedPara[] } {
+  const root = parseHtml(html, true)
+  return { root, paras: fileParas(root, { from, special: diagramBlock }) }
+}
+
+/** HTML: the page's text, its diagram blocks as drawings (no levels, tables or pictures) */
+export function htmlParas(html: string): ImportPara[] {
+  return importParas(readPage(html).paras)
 }
 
 /** an SVG file's picture, or (when it has no <svg> element) why, and its text */

@@ -1,6 +1,6 @@
 import { DocxDocument } from '../docx/parser'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
-import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
+import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
@@ -251,6 +251,8 @@ export class Engine {
         return this.need(this.pkg).blob(args[0] as string)
       case 'plain.source':
         return this.plainText
+      case 'text.reread':
+        return reread(args[0] as string, args[1] as string)
       case 'plain.original':
         return this.original
       case 'plain.file':
@@ -754,4 +756,13 @@ function retarget(items: DrawItem[], at: Map<number, number>): DrawItem[] {
     } else out.push(it)
   }
   return out
+}
+
+/** the blocks a file of this name and text opens as */
+async function reread(text: string, name: string): Promise<Block[]> {
+  const blocks: Block[] = []
+  const engine = new Engine((event, data) => void (event === 'docx:blocks' && blocks.push(...(data as Block[]))))
+  await engine.open(new TextEncoder().encode(text), { name, encoding: 'utf-8' })
+  await engine.call('docx.start', [])
+  return blocks
 }
