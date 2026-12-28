@@ -127,7 +127,7 @@ const BASE: Record<string, string> = {
   SWITCH: 'expression, value1, result1, [default_or_value2], ...|Matches an expression against a list of values.',
   T: 'value|Text of a value, or empty text.',
   TEXT: 'value, format_text|Formats a number as text.',
-  TEXTJOIN: 'delimiter, ignore_empty, text1, ...|Joins texts with a delimiter.',
+  TEXTJOIN: 'delimiter, ignore_empty, text1, ...|Joins texts with a delimiter, or with several in turn.',
   TIME: 'hour, minute, second|Time value from hour, minute and second.',
   TODAY: '|Current date.',
   TRIM: 'text|Removes extra spaces from text.',

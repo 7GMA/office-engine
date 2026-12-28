@@ -652,6 +652,7 @@ export class Engine {
 
   private async withHistory<T>(edit: T | Promise<T>): Promise<T> {
     const res = await edit
+    this.xed().tellCircles(res as XlsxEditResult | null)
     if (res && typeof res === 'object') (res as { history?: { undo: number; redo: number } }).history = this.xed().history
     return res
   }

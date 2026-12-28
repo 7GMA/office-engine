@@ -360,8 +360,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // Ctrl/⌘+A: the text being edited, otherwise the rendered slides' text (not the viewer around them)
   useSelectAll(() => {
-    const root = editor.active ? textRoot.current : slidesRef.current
-    if (root) getSel(root)?.selectAllChildren(root)
+    const root = slidesRef.current
+    if (editor.active) editor.input.selectAll()
+    else if (root) getSel(root)?.selectAllChildren(root)
   })
 
   const stopEditing = () => {
@@ -553,11 +554,21 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       // a click on text edits it (Esc then selects the whole shape, like PowerPoint)
       else if (d.mode === 'move' && d.sid !== undefined) beginText(d.slide, d.sid, d.px, d.py, d.cell)
     }
+    // Escape puts the shape back (with Shift too, which keeps the proportions of a resize). In capture and no further:
+    // it is not also the key that lets the selection go, ends a text or closes a dialog the viewer is in
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return
+      e.preventDefault()
+      e.stopPropagation()
+      setDrag(null)
+    }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up, { once: true })
+    window.addEventListener('keydown', key, true)
     return () => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('keydown', key, true)
     }
   })
 

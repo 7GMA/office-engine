@@ -765,7 +765,7 @@ describe('xlsx new sheet', () => {
 })
 
 describe('xlsx state survives save/reopen exactly (collaboration snapshots)', () => {
-  test('circular references evaluate to #REF! however often they are recalculated', async () => {
+  test('circular references show 0 however often they are recalculated', async () => {
     const mem = new Blob([await Bun.file(S('sample.xlsx')).arrayBuffer()])
     const { engine, cell } = await openXlsx(mem)
     for (let i = 0; i < 3; i++) {
@@ -773,12 +773,12 @@ describe('xlsx state survives save/reopen exactly (collaboration snapshots)', ()
       await engine.call('xlsx.set', [0, [{ r: 79, c: 0, input: '=A80&"!"' }]])
       await engine.call('xlsx.set', [0, [{ r: 80, c: 0, input: '=B81+1' }, { r: 80, c: 1, input: '=A81+1' }]])
     }
-    expect((await cell(79, 0))[1]).toBe('#REF!')
-    expect((await cell(80, 0))[1]).toBe('#REF!')
-    expect((await cell(80, 1))[1]).toBe('#REF!')
+    expect((await cell(79, 0))[1]).toBe('0')
+    expect((await cell(80, 0))[1]).toBe('0')
+    expect((await cell(80, 1))[1]).toBe('0')
     const re = await openXlsx((await engine.call('save', [])) as Blob)
-    expect((await re.cell(79, 0))[1]).toBe('#REF!')
-    expect((await re.cell(80, 0))[1]).toBe('#REF!')
+    expect((await re.cell(79, 0))[1]).toBe('0')
+    expect((await re.cell(80, 0))[1]).toBe('0')
   })
 
   test('formatting after reopening reuses the styles derived before saving', async () => {
