@@ -295,6 +295,37 @@ describe('a mark with a look of its own beside plain text of the file', () => {
         }
       })
 
+  test('a run that says a font or a language for one script leaves those of the mark for the others', async () => {
+    const [F, B] = ['<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>', '<w:b/>']
+    const THEME = '<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:cstheme="minorBidi"/>'
+    const LANG = '<w:lang w:val="de-DE" w:eastAsia="ja-JP"/>'
+    for (const [mark, rPr, want] of [
+      // only which script its signs are of (Word writes that on Chinese and Japanese text): no look
+      [F + B, '<w:rFonts w:hint="eastAsia"/>', F + B],
+      [F + B, '<w:rFonts w:hint="eastAsia"/><w:sz w:val="40"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:hint="eastAsia"/><w:b/><w:sz w:val="40"/>'],
+      [F + B, '<w:rFonts w:eastAsia="SimSun"/>', '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:eastAsia="SimSun"/><w:b/>'],
+      // a font of the theme and one by its name take each other's place, script by script
+      [THEME + B, '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>', '<w:rFonts w:eastAsiaTheme="minorEastAsia" w:cstheme="minorBidi" w:ascii="Arial" w:hAnsi="Arial"/><w:b/>'],
+      [THEME + B, '<w:rFonts w:cs="Arial"/>', '<w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:cs="Arial"/><w:b/>'],
+      ['<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Arial"/>' + B, THEME, THEME + B],
+      // a language alone is no look; beside one it goes along, for its script
+      [B + LANG, '<w:lang w:val="fr-FR"/>', B + LANG],
+      [B + LANG, '<w:sz w:val="40"/><w:lang w:val="fr-FR"/>', '<w:b/><w:sz w:val="40"/><w:lang w:val="fr-FR" w:eastAsia="ja-JP"/>'],
+    ]) {
+      const e = await open(own('item', { rPr, mark: `<w:rPr>${mark}</w:rPr>` }) + para('last'))
+      e.select('0', 4)
+      e.enter()
+      e.type('two')
+      const again = await e.reopened()
+      const [was, is] = marks(again.xml)
+      expect(was).toBe(`<w:rPr>${mark}</w:rPr>`)
+      expect(is).toBe(`<w:rPr>${want}</w:rPr>`)
+      expect(again.xml).toContain(`<w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">two</w:t>`)
+      while (e.ed.canUndo) e.ed.undo()
+      expect(marks((await e.reopened()).xml)).toEqual([`<w:rPr>${mark}</w:rPr>`, ''])
+    }
+  })
+
   test('what the character style of the text says goes over the mark too', async () => {
     const parts = { styles: '<w:style w:type="character" w:styleId="Sea"><w:name w:val="Sea"/><w:rPr><w:color w:val="0000FF"/></w:rPr></w:style>' }
     const e = await editor(await bareDocx(own('item', { list: false, rPr: '<w:rStyle w:val="Sea"/>' }), parts))

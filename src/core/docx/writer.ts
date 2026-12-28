@@ -1459,7 +1459,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const style = kidOf(own, 'rStyle')
       const named = doc.styles.char(style && getAttr(style, 'val', true))
       for (const k in named) for (const l of RUN_ELS[k as keyof typeof RUN_ELS] ?? []) removeKids(look, (x) => x === l)
-      for (const c of kidsOf(own)) setOrdered(look, c, local(c.q), RPR_ORDER)
+      for (const c of kidsOf(own)) setOrdered(look, BY_SCRIPT.has(local(c.q)) ? overAttrs(kidOf(look, local(c.q)), c) : c, local(c.q), RPR_ORDER)
       setOrdered(pPr, look.c.length ? look : undefined, 'rPr', PPR_ORDER)
     }
   }
@@ -2366,8 +2366,25 @@ const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorder
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
 const ROW_CHANGES = new Set(['ins', 'del', 'trPrChange', 'tblPrExChange'])
 const PARA_CHANGES = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange'])
-/** whether `rPr` says nothing of how text looks: at most its language, and what is tracked */
-const noLook = (rPr: RNode | undefined) => kidsOf(rPr).every((c) => local(c.q) === 'lang' || local(c.q) === 'noProof' || PARA_CHANGES.has(local(c.q)))
+const attrNames = (n: RNode) => [...n.a.matchAll(/([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map((m) => m[1])
+/** whether `rPr` says nothing of how text looks: at most its language, which script its signs are of, and what is tracked */
+const noLook = (rPr: RNode | undefined) =>
+  kidsOf(rPr).every((c) => {
+    const l = local(c.q)
+    return l === 'lang' || l === 'noProof' || PARA_CHANGES.has(l) || (l === 'rFonts' && attrNames(c).every((n) => local(n) === 'hint'))
+  })
+/** the elements of a run's properties that say something for each script on its own: one of them can say it of a part only */
+const BY_SCRIPT = new Set(['rFonts', 'lang'])
+/** what `over` says, and for the scripts it says nothing of what `under` does. A font by its name and one of the theme (`w:ascii`, `w:asciiTheme`) take each other's place. */
+function overAttrs(under: RNode | undefined, over: RNode): RNode {
+  if (!under) return over
+  const out = clone(under)
+  const script = (n: string) => local(n).replace(/theme$/i, '')
+  const names = attrNames(over)
+  for (const n of attrNames(under)) if (!names.includes(n) && names.some((x) => script(x) === script(n))) setAttr(out, n, undefined)
+  for (const n of names) setAttr(out, n, getAttr(over, n))
+  return out
+}
 
 function rawRows(tbl: RNode): RNode[] {
   const out: RNode[] = []
