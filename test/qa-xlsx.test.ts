@@ -786,8 +786,8 @@ describe('xlsx: sorting a selection (N1-008, P2-035)', () => {
     expect(await o.engine.call('xlsx.region', [0, { r0: 0, c0: 0, r1: 1_048_575, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 5, c1: 1 }, header: true })
     expect(await o.engine.call('xlsx.region', [0, { r0: 1, c0: 3, r1: 1, c1: 3 }])).toEqual({ range: { r0: 0, c0: 3, r1: 3, c1: 3 }, header: true })
     await o.load(1)
-    // text over text, nothing bold: no telling a header
-    expect(await o.engine.call('xlsx.region', [1, { r0: 1, c0: 0, r1: 1, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 2, c1: 1 }, header: false })
+    // text over text, nothing bold: no telling a header (the view asks: #616)
+    expect(await o.engine.call('xlsx.region', [1, { r0: 1, c0: 0, r1: 1, c1: 0 }])).toEqual({ range: { r0: 0, c0: 0, r1: 2, c1: 1 }, header: false, unsure: ['x', 'y'] })
     // sorted as the view asks: the rows under the header, whole
     await o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 1, c0: 0, r1: 3, c1: 1 }, col: 0 }])
     expect([await o.shown(0, 0, 0), await o.shown(0, 1, 0), await o.shown(0, 1, 1), await o.shown(0, 3, 0), await o.shown(0, 3, 1), await o.shown(0, 1, 3)]).toEqual(['Name', 'a', '3', 'c', '1', '9'])
