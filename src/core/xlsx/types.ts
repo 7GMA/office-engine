@@ -49,6 +49,8 @@ export interface RowAttrs {
    */
   auto?: boolean
   hidden?: boolean
+  /** hidden by a criterion of the sheet's filter that is not set here, whatever its other columns let through */
+  kept?: boolean
   x?: Record<string, string>
 }
 

@@ -20,6 +20,7 @@ import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
+import { criterionTest } from './criteria'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
@@ -2654,7 +2655,7 @@ export class XlsxEditor {
             const cur = d.rowAttrs.get(r)
             if (op.hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
             else if (cur) {
-              const { hidden: _h, ...rest } = cur
+              const { hidden: _h, kept: _k, ...rest } = cur
               if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
               else d.rowAttrs.delete(r)
             }
@@ -2741,6 +2742,34 @@ export class XlsxEditor {
   }
 
   /**
+   * Which rows under the filter's header its criteria that are not set here hide (1), once its columns have the ones of
+   * `cols`; undefined when it has none. The file says it of the rows the values let through: those that are hidden.
+   * Of the others a change of the filter remembers it (`RowAttrs.kept`), and before the first one it is worked out,
+   * where that can be done (`criteria.ts`).
+   */
+  private async keptOut(d: SheetData, f: Merge, cols: Map<number, FilterCol>): Promise<Uint8Array | undefined> {
+    const kept = [...cols].flatMap(([c, x]) => ('kept' in x && !x.bare ? [{ c, test: x.test }] : []))
+    if (!kept.length) return undefined
+    const pass = await this.filterPass(d, f, d.filterCols)
+    // hidden by one that is not there any more (its column was given values): only by those left, as far as they tell
+    const gone = [...d.filterCols].some(([c, x]) => 'kept' in x && !x.bare && !(cols.get(c) && 'kept' in cols.get(c)!))
+    const said = !gone || kept.some((k) => !k.test)
+    const fails = new Uint8Array(pass.length)
+    for (const { c, test } of kept) {
+      if (!test) continue
+      const lets = criterionTest(test)
+      const { text, num } = await this.wb.shownCol(d, c, f.r0 + 1, f.r1)
+      for (let i = 0; i < fails.length; i++) if (!fails[i] && !lets(text[i], num[i])) fails[i] = 1
+    }
+    return pass.map((p, i) => {
+      const a = d.rowAttrs.get(f.r0 + 1 + i)
+      // (a row that is shown passes them all, whatever its cells hold by now: a filter is not applied again by itself)
+      if (!a?.hidden) return 0
+      return said && (p || a?.kept) ? 1 : fails[i]
+    })
+  }
+
+  /**
    * The sheet's filter put on, taken off, or the values of one of its columns set: the rows under its header are
    * hidden or shown by the criteria of all its columns. One step of Undo: the criteria and the rows together.
    */
@@ -2777,15 +2806,18 @@ export class XlsxEditor {
     else if (n && next && cols.size) {
       const pass = await this.filterPass(d, next, cols)
       hide = pass.map((p) => 1 - p)
-      // Criteria that are not evaluated (a custom filter, a top 10…) hid rows too, which ones is not known here:
-      // a hidden row the values of before let through was hidden by one of them, and stays so.
-      if (was && [...cols.values()].some((c) => 'kept' in c && !c.bare)) {
-        const before = await this.filterPass(d, was, d.filterCols)
-        for (let i = 0; i < n; i++) if (before[i] && d.rowAttrs.get(next.r0 + 1 + i)?.hidden) hide[i] = 1
-      }
     }
+    // the rows hidden by criteria that are not set here (a custom filter, a top 10…) stay so
+    const out = n && was && op.op === 'filterBy' ? await this.keptOut(d, was, cols) : undefined
+    if (out && !given) for (let i = 0; i < n; i++) if (out[i]) hide[i] = 1
     const before = layoutState(d)
-    if (op.op === 'filterBy') for (let i = 0; i < n; i++) hideRow(d, was!.r0 + 1 + i, !!hide[i])
+    if (op.op === 'filterBy')
+      for (let i = 0; i < n; i++) {
+        const r = was!.r0 + 1 + i
+        hideRow(d, r, !!hide[i])
+        const a = d.rowAttrs.get(r)
+        if (a && !!a.kept !== !!(hide[i] && out?.[i])) d.rowAttrs.set(r, { ...a, kept: !a.kept || undefined })
+      }
     // the filter taken off, or put elsewhere: the rows it hid show again (a filter put on hides none yet, and shows none)
     else if (was) for (let r = was.r0 + 1; r <= was.r1; r++) hideRow(d, r, false)
     d.filter = next && { ...next }
@@ -2814,13 +2846,13 @@ export class XlsxEditor {
     if (!f || col < f.c0 || col > f.c1) return { values: [], shown: null }
     const crit = d.filterCols.get(col)
     const others = await this.filterPass(d, f, d.filterCols, col)
-    // (a row the values let through that is hidden all the same: a criterion that is not evaluated hides it)
-    const all = [...d.filterCols.values()].some((c) => 'kept' in c && !c.bare) ? await this.filterPass(d, f, d.filterCols) : undefined
+    // (nor are the values listed of rows a criterion that is not set here hides)
+    const out = await this.keptOut(d, f, d.filterCols)
     const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1)
     const seen = new Map<string, { text: string; num: number }>()
     let capped = false
     for (let i = 0; i < text.length; i++) {
-      if (!others[i] || (all?.[i] && d.rowAttrs.get(f.r0 + 1 + i)?.hidden)) continue
+      if (!others[i] || out?.[i]) continue
       const key = text[i].toLowerCase()
       if (seen.has(key)) continue
       if (seen.size >= FILTER_VALUES_MAX) {
@@ -4458,7 +4490,7 @@ function hideRow(d: SheetData, r: number, hidden: boolean) {
   if (!!cur?.hidden === hidden) return
   if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
   else {
-    const { hidden: _h, ...rest } = cur!
+    const { hidden: _h, kept: _k, ...rest } = cur!
     if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
     else d.rowAttrs.delete(r)
   }
