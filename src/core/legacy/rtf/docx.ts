@@ -1,7 +1,7 @@
 /** The DOCX package of a read RTF document: document, styles, numbering, settings, headers / footers, notes, media. */
 import { OoxmlPack, WML_CT as WML, WML_NS as NS, wmlDocumentXml, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import { rPrSet } from './props'
-import type { RtfReader } from './reader'
+import { noteProps, type RtfReader } from './reader'
 
 export function packDocx(r: RtfReader, wrap?: { before: string; after: string }): Promise<Blob> {
   const pack = new OoxmlPack('word/document.xml', `${WML}.document`)
@@ -16,7 +16,7 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
   add(
     'word/styles.xml',
     'styles',
-    `${XML_HEAD}<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr>${dRPr}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${dPPr}</w:pPr></w:pPrDefault></w:docDefaults>${st.xml()}</w:styles>`,
+    `${XML_HEAD}<w:styles ${NS}><w:docDefaults><w:rPrDefault><w:rPr>${dRPr}</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>${dPPr}</w:pPr></w:pPrDefault></w:docDefaults>${st.xml((ls) => r.num.numId(ls))}</w:styles>`,
   )
   doc.rel('styles', 'styles.xml')
 
@@ -34,8 +34,8 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
     'settings',
     `${XML_HEAD}<w:settings ${NS}>${d.mirror ? '<w:mirrorMargins/>' : ''}<w:defaultTabStop w:val="${d.deftab}"/>${d.facing ? '<w:evenAndOddHeaders/>' : ''}` +
       '<w:characterSpacingControl w:val="doNotCompress"/>' +
-      (notes ? '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' : '') +
-      (ends ? '<w:endnotePr><w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>' : '') +
+      noteProps('footnotePr', { ...d.ftn, ...r.sect.ftn }, 'decimal', notes ? '<w:footnote w:id="-1"/><w:footnote w:id="0"/>' : '') +
+      noteProps('endnotePr', { ...d.aftn, ...r.sect.aftn }, 'lowerRoman', ends ? '<w:endnote w:id="-1"/><w:endnote w:id="0"/>' : '') +
       '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>',
   )
   doc.rel('settings', 'settings.xml')
@@ -58,5 +58,6 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
   for (const [path, bytes] of r.media.files) pack.addMedia(path, bytes)
   const body = (wrap?.before ?? '') + (r.body.blocks.join('') || '<w:p/>') + (wrap?.after ?? '')
   pack.addMain(doc, wmlDocumentXml(body, r.finalSect))
-  return pack.pack()
+  // (no clock in the package either: every conversion of a file gives the same bytes)
+  return pack.pack('', { undated: true })
 }

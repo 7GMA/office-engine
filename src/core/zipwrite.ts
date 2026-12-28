@@ -353,6 +353,6 @@ export async function undated(file: Uint8Array): Promise<Uint8Array> {
 }
 
 /** Writes a new archive (all entries deflated). */
-export function writeZip(entries: Map<string, PartData>, type = 'application/zip'): Promise<Blob> {
-  return rebuildZip(null, entries, type)
+export function writeZip(entries: Map<string, PartData>, type = 'application/zip', opts: { undated?: boolean } = {}): Promise<Blob> {
+  return rebuildZip(null, entries, type, opts)
 }
