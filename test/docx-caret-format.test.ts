@@ -1,6 +1,10 @@
 /** What is typed where text was deleted goes on in the look of what is gone, also when nothing with it is left (#745) */
 import { afterEach, describe, expect, test } from 'bun:test'
-import type { Paragraph } from '../src/core/docx/types'
+import { startCollab } from '../src/collab'
+import { registerHost } from '../src/collab/hosts'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import type { Paragraph, StyleInfo } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opBackspace, opDelete, opDeleteForward, opInsert } from '../src/react/edit/input'
@@ -33,6 +37,7 @@ async function load(src: Blob) {
     while (ed.busy) await Bun.sleep(1)
   }
   return {
+    client,
     ed,
     st,
     select,
@@ -198,5 +203,84 @@ describe('the look of the caret after a deletion (#745)', () => {
     x.del()
     x.ed.insertText('one\ntwo')
     expect(x.looks()).toEqual(['one<b>', 'two<b>'])
+  })
+})
+
+describe('the paragraph gets another style while the caret stays (review of #950)', () => {
+  const styles =
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>' +
+    '<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:rPr><w:b/><w:color w:val="1F3864"/><w:sz w:val="40"/></w:rPr></w:style>'
+  const HEAD = '<b><20>#1f3864'
+  const LIST = [{ id: 'Normal', name: 'Normal', canon: 'normal' }, { id: 'H1', name: 'heading 1', canon: 'h1' }] as StyleInfo[]
+  const start = async (sid = '') => {
+    const x = await open(`<w:p>${sid && `<w:pPr><w:pStyle w:val="${sid}"/></w:pPr>`}${run('Titlex')}</w:p>`, { styles })
+    x.ed.styles = LIST
+    x.select(6)
+    x.back()
+    return x
+  }
+  for (const wait of [true, false])
+    test(`what is typed then looks like the text beside it, on the page and in the file${wait ? '' : ' (typed at once)'}`, async () => {
+      for (const [from, to, look] of [['', 'h1', HEAD], ['H1', 'normal', '']] as const) {
+        const x = await start(from)
+        await x.settle()
+        await x.ed.applyCanon(to)
+        if (wait) await x.settle()
+        if (wait) expect(!!x.ed.state()!.b).toBe(!!look)
+        x.type('s')
+        await x.settle()
+        expect(x.looks()).toEqual(['Titles' + look])
+        expect(await x.saved()).toEqual(['Titles' + look])
+      }
+    })
+  test('the style itself changed: the same', async () => {
+    const x = await start('H1')
+    await x.settle()
+    x.ed.styled((await x.client.call('docx.styleSet', 'H1', { sz: 30 }))!)
+    for (let i = 0; i < 200 && x.looks()[0] === 'Title' + HEAD; i++) await Bun.sleep(2)
+    x.type('s')
+    expect(x.looks()).toEqual(['Titles' + HEAD.replace('20', '30')])
+    expect(await x.saved()).toEqual(['Titles' + HEAD.replace('20', '30')])
+  })
+  test('aligned, and undone: the look is kept', async () => {
+    const x = await open(p(run('see '), run('W', B)))
+    x.select(5)
+    x.back()
+    x.ed.setPara({ align: 'center' })
+    await x.settle()
+    x.type('V')
+    expect(x.looks()).toEqual(['see |V<b>'])
+  })
+  test('by someone else in a room', async () => {
+    const hub = new CollabHub()
+    const join = async (name: string) => {
+      const x = await open(`<w:p>${run('Titlex')}</w:p>`, { styles })
+      x.ed.styles = LIST
+      registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+      return { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name } }) }
+    }
+    const [a, b] = [await join('A'), await join('B')]
+    const same = async () => {
+      for (let i = 0; i < 400; i++) {
+        await Bun.sleep(3)
+        await Promise.all([a, b].map((c) => c.collab.session.idle()))
+        if ([a, b].every((c) => c.collab.pending === 0 && c.collab.status === 'live' && !c.ed.busy) && a.collab.session.rev === b.collab.session.rev) return
+      }
+      throw new Error('did not settle')
+    }
+    await same()
+    a.select(6)
+    a.back()
+    await same()
+    b.select(0)
+    await b.ed.applyCanon('h1')
+    await same()
+    a.type('s')
+    await same()
+    for (const c of [a, b]) {
+      expect(c.looks()).toEqual(['Titles' + HEAD])
+      expect(await c.saved()).toEqual(['Titles' + HEAD])
+      c.collab.close()
+    }
   })
 })

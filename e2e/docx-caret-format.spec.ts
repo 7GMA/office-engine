@@ -29,7 +29,7 @@ test('Bold, a letter, Backspace, a word: the word is bold, the button says so; t
   await v.page.keyboard.insertText('đ')
   expect(await looks()).toEqual(['Result: :400', 'paiđ:700'])
   // with an input method
-  await v.page.keyboard.press('ControlOrMeta+Backspace')
+  await v.page.keyboard.press(process.platform === 'darwin' ? 'Alt+Backspace' : 'Control+Backspace')
   const cdp = await v.ctx.newCDPSession(v.page)
   for (const text of ['d', 'đ']) {
     await cdp.send('Input.imeSetComposition', { text, selectionStart: 1, selectionEnd: 1 })

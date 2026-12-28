@@ -82,6 +82,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   /** caret style for the next typed text (set after formatting a collapsed selection) */
   pendingStyle?(): Partial<RRun> | undefined
   clearPending?(): void
+  /** what the look of all text of a paragraph hangs on, besides what is set on the text: its style, the level of its list */
+  styleKey?(p: P): string
   onSelection?(sel: Sel | null): void
   /** the whole document (select all); null when there is nothing to select */
   all?(): Sel | null
@@ -192,9 +194,16 @@ const mending = new WeakMap<RichHost, { id: string; o: number; link: string }>()
 
 /**
  * Where text was deleted, and the caret still is: the run its first character was in. What is typed there goes on in that
- * look, though none of the text that had it is left (the first letter of a bold word corrected), as in Word.
+ * look, though none of the text that had it is left (the first letter of a bold word corrected), as in Word. `style`:
+ * what the paragraph was then (`RichHost.styleKey`). With another style, given here or by someone else, the look is not
+ * that of its text any more.
  */
-const goingOn = new WeakMap<RichHost, { id: string; o: number; run: RRun }>()
+const goingOn = new WeakMap<RichHost, { id: string; o: number; style: string | undefined; run: RRun }>()
+
+const styleAt = (host: RichHost, pa: string) => {
+  const p = host.para(pa)
+  return p && host.styleKey?.(p)
+}
 
 /** the look of what starts at `a` of `runs` and is about to be deleted; undefined: an object, or a link (what is typed where one was is not in it) */
 function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
@@ -214,7 +223,7 @@ function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
 /** the look the caret at `sel` keeps from what was deleted there (see `goingOn`) */
 function lookKept(host: RichHost, sel: Sel): RRun | undefined {
   const g = goingOn.get(host)
-  return g && collapsed(sel) && g.o === sel.a.o && g.id === idAt(host, sel.a.pa) ? g.run : undefined
+  return g && collapsed(sel) && g.o === sel.a.o && g.id === idAt(host, sel.a.pa) && g.style === styleAt(host, sel.a.pa) ? g.run : undefined
 }
 
 /**
@@ -256,7 +265,7 @@ function mend(host: RichHost, at: Pos, link: string | undefined, gone?: RRun) {
   else mending.set(host, { id, o: at.o, link })
   // (in a link that goes on, its look does)
   if (link !== undefined || !gone) goingOn.delete(host)
-  else goingOn.set(host, { id, o: at.o, run: gone })
+  else goingOn.set(host, { id, o: at.o, style: styleAt(host, at.pa), run: gone })
 }
 
 /** the caret is at `sel`: moved away from an end of a link being put right, or from where text was deleted, that is over */

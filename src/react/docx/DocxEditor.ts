@@ -1647,6 +1647,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.pend = null
   }
 
+  /** its style, and which look that has by now */
+  styleKey(p: Paragraph): string {
+    const id = p.sid || (this.styles.find((x) => x.canon === 'normal')?.id ?? '')
+    return `${id}:${this.changedAt.get(id) ?? 0}`
+  }
+
   private selectedParas(sel: Sel): { pas: string[]; s: { pa: string; o: number }; e: { pa: string; o: number } } | null {
     const [s, e] = ordered(this, sel)
     const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)

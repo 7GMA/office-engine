@@ -362,6 +362,9 @@ export class PptxEditor implements RichHost<EPara> {
   clearPending() {
     this.pend = null
   }
+  styleKey(p: EPara): string {
+    return String(lvlOf(p))
+  }
 
   /**
    * A selection with a field, an equation or a symbol font's characters in it is put on the clipboard as the model's
