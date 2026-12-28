@@ -4,19 +4,22 @@ import type { ClientMsg, HubMsg } from './protocol'
 
 export type TransportStatus = 'connecting' | 'open' | 'closed'
 
+/** `why`, with 'closed': the other end closed the connection because a message was larger than it takes */
+export type ClosedWhy = 'too-big'
+
 /** Message pipe to a hub. Implement it to plug collaboration into your own backend. */
 export interface Transport {
   connect(): void
   send(msg: ClientMsg): void
   close(): void
   onMessage?: (msg: HubMsg) => void
-  onStatus?: (s: TransportStatus) => void
+  onStatus?: (s: TransportStatus, why?: ClosedWhy) => void
 }
 
 /** WebSocket transport with automatic reconnection (exponential backoff). */
 export class WebSocketTransport implements Transport {
   onMessage?: (msg: HubMsg) => void
-  onStatus?: (s: TransportStatus) => void
+  onStatus?: (s: TransportStatus, why?: ClosedWhy) => void
   private ws?: WebSocket
   private closed = false
   private retry = 0
@@ -43,10 +46,11 @@ export class WebSocketTransport implements Transport {
     ws.onmessage = (e) => {
       if (typeof e.data === 'string') this.onMessage?.(decode<HubMsg>(e.data))
     }
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (this.ws !== ws) return
       this.ws = undefined
-      this.onStatus?.('closed')
+      // (1009: "message too big")
+      this.onStatus?.('closed', e?.code === 1009 ? 'too-big' : undefined)
       if (this.closed) return
       const delay = Math.min(10_000, 300 * 2 ** this.retry++) * (0.75 + Math.random() * 0.5)
       this.timer = setTimeout(() => this.open(), delay)
@@ -74,7 +78,7 @@ export class WebSocketTransport implements Transport {
  */
 export class MemoryTransport implements Transport {
   onMessage?: (msg: HubMsg) => void
-  onStatus?: (s: TransportStatus) => void
+  onStatus?: (s: TransportStatus, why?: ClosedWhy) => void
   private conn?: HubConnection
   private up = Promise.resolve()
   private down = Promise.resolve()

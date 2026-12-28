@@ -29,8 +29,10 @@ async function open(hub: CollabHub, name: string, latency: () => number) {
 async function settle(cs: Collab[]) {
   for (let i = 0; i < 300; i++) {
     await sleep(10)
-    await Promise.all(cs.map((c) => c.session.idle()))
-    if (cs.every((c) => c.pending === 0 && c.status === 'live') && new Set(cs.map((c) => c.session.rev)).size === 1) return
+    // (the queue as it is at the call: what arrives while it is waited for is not in it, so asked again below)
+    const queues = cs.map((c) => c.session.idle())
+    await Promise.all(queues)
+    if (cs.every((c, k) => c.session.idle() === queues[k]) && cs.every((c) => c.pending === 0 && c.status === 'live') && new Set(cs.map((c) => c.session.rev)).size === 1) return
   }
   throw new Error('did not settle')
 }
