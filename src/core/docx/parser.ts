@@ -780,6 +780,10 @@ export class Converter {
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
+    // the change of the paragraph mark: w:ins / w:del (or a move) in its properties, both for a deleted insertion
+    let end: TrackMark | undefined
+    for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
+    if (end) parts[parts.length - 1].end = end
     if (this.fields.length > 0) rec.ro = true
     if (cmOf) {
       const text = new Set<string>()

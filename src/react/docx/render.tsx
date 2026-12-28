@@ -454,6 +454,9 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     style.height = height
   }
   const editable = ctx.editable && pa !== undefined
+  // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
+  const end = last ? p.end : undefined
+  if (end) (style as Record<string, unknown>)['--docx-end'] = authorColor(end.author)
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
@@ -485,6 +488,8 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       data-pa={pa}
       data-from={first ? undefined : from}
       data-to={to}
+      data-end={end?.k}
+      title={end ? tcTitle(ctx, end, false) : undefined}
       data-tabs={tabs ? tabsAttr(p.ps.tabs) : undefined}
       data-code={p.code}
       spellCheck={p.code !== undefined ? false : undefined}

@@ -11,6 +11,7 @@ import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
 import { gapsOf } from '../docx/tables'
+import { resolveMarks, wholeDeleted } from '../docx/track'
 
 // ---------------------------------------------------------------- DOCX
 
@@ -37,6 +38,26 @@ interface Cell {
   of: TableCell
 }
 
+/** `blocks` with the paragraphs a tracked deletion of their marks joins, as it reads accepted */
+function joined(blocks: Block[]): Block[] {
+  if (!blocks.some((b) => b.t === 'p' && b.end?.k === 'del')) return blocks
+  const out: Block[] = []
+  let run: Paragraph[] = []
+  const flush = () => {
+    out.push(...resolveMarks(run, (i) => run[i].end!.k === 'del', true, (a, b, runs) => ({ ...a, runs, end: b.end }), (i) => wholeDeleted(run, i)))
+    run = []
+  }
+  for (const b of blocks) {
+    if (b.t === 'p') run.push(b)
+    else {
+      flush()
+      out.push(b)
+    }
+  }
+  flush()
+  return out
+}
+
 /**
  * `inCell`: a cell's code paragraphs are paragraphs like its others, written with all they hold (links, footnote
  * numbers, formulas, pictures), which a block of code takes none of.
@@ -44,7 +65,7 @@ interface Cell {
 function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   /** the code block the next paragraph may still belong to */
   let code = null as Extract<Item, { t: 'code' }> | null
-  for (const b of blocks) {
+  for (const b of joined(blocks)) {
     if (b.t === 'tbl') {
       const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
       if (rows.length) out.push({ t: 'tbl', rows })

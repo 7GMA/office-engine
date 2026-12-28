@@ -464,6 +464,8 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
   !!a.pb === !!b.pb &&
   // (the page break before a part: a tracked change on it, accepted or rejected, changes nothing else)
   JSON.stringify(a.br ?? null) === JSON.stringify(b.br ?? null) &&
+  // (and a change of the paragraph mark: an operation says it with the paragraphs, not as a change of their text)
+  JSON.stringify(a.end ?? null) === JSON.stringify(b.end ?? null) &&
   JSON.stringify(a.pd ?? null) === JSON.stringify(b.pd ?? null) &&
   JSON.stringify(a.ps) === JSON.stringify(b.ps) &&
   JSON.stringify(a.orig ?? null) === JSON.stringify(b.orig ?? null)

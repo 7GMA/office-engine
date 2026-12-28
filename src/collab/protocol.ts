@@ -109,8 +109,10 @@
  *   paste or a fill replaces those of the target, and empties what the empty end of the copied block is pasted on
  *   (`size`); a sort takes pictures and runs with their rows; a cleared cell loses its link, and an address typed over
  *   a linked cell becomes the link
+ * - 48: a paragraph of a document keeps the tracked change of its mark (Enter and joins with Track changes on), which is
+ *   written and put together with other changes
  */
-export const OPS_REV = 47
+export const OPS_REV = 48
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
