@@ -1142,6 +1142,28 @@ describe('xlsx: `*` in a number format fills the cell (#182)', () => {
     expect(formatValue(-0.004, '0*1', false, true).text).toBe('0')
     expect(formatText('due', '@*.')).toBe('due')
   })
+  test('inside a number it changes nothing of it', async () => {
+    // [format, value, its parts]
+    for (const [code, v, want] of [
+      ['#,##0* ,', 1234567.25, ['1,235', ' ', '']],
+      ['0.0*x,,', 1234567.25, ['1.2', 'x', '']],
+      ['# ?* /?', 1234567.25, ['1234567 1', ' ', '/4']],
+      ['# ?/* ?', 1234567.25, ['1234567 1/', ' ', '4']],
+      ['# ?/1*-6', 0.25, [' 4/', '-', '16']],
+      ['#* ,##0', 1234567, ['1,234,567', ' ', '']],
+      ['0*-.00', 5, ['5', '-', '.00']],
+      ['0.0E+*x00', 1234.5, ['1.2E+03', 'x', '']],
+      ['h*-:mm', 0.5, ['12', '-', ':00']],
+      ['[$-411]* ge', 45000, ['', ' ', 'R5']],
+    ] as [string, number, string[]][]) {
+      expect([code, cut(v, code)]).toEqual([code, want])
+      // (as the format without it)
+      expect([code, formatValue(v, code).text]).toEqual([code, formatValue(v, code.replace(/\*./, '')).text])
+    }
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[{ f: 'TEXT(1234567.25,"#,##0* ,")' }, { f: 'TEXT(1234567.25,"# ?* /?")' }]]) }] }))
+    expect(await o.shown(0, 0, 0)).toBe('1,235')
+    expect(await o.shown(0, 0, 1)).toBe('1234567 1/4')
+  })
   test('the cell is told, with the color; TEXT() has the text alone', async () => {
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[-5, { f: `TEXT(5,"$* 0.0")` }]]) }] }))
     await o.engine.call('xlsx.format', [0, { r0: 0, c0: 0, r1: 0, c1: 0 }, { numFmt: '0;[Red]"-"* 0' }])

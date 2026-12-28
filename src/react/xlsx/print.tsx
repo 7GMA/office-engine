@@ -5,7 +5,7 @@ import type { Printable } from '../file/print'
 import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitNumber, fontPx } from './fit'
-import { fontOf, textWidth } from './measure'
+import { fontOf } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
@@ -113,21 +113,18 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const text = look?.hide ? '' : kind === 1 && raw ? fitNumber(raw, w - 6 - taken, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
-      // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats between
+      // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
+      // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
       let content: ReactNode = text
-      if (fill && !look?.hide && text === raw && (text || fill[1].trim())) {
-        const wide = (x: string) => textWidth(x, rest, meta.baseFont as Record<string, string>, basePx)
-        const one = fill[1].trim() ? wide(fill[1]) : 0
-        const n = one > 0 ? Math.min(1000, Math.max(0, Math.floor((w - 7 - taken - wide(text)) / one))) : 0
+      if (fill && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
           <span className="de-spread">
-            <span>{text.slice(0, fill[0]) + fill[1].repeat(n)}</span>
-            <span className="de-spread-gap" />
+            <span>{text.slice(0, fill[0])}</span>
+            <span className="de-spread-gap">{fill[1].trim()}</span>
             <span>{text.slice(fill[0])}</span>
           </span>
         )
-      }
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]

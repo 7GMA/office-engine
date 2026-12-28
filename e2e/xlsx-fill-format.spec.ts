@@ -42,3 +42,25 @@ test('Accounting: the currency sign at the left edge, the number at the right; #
   expect(page.text).toMatch(/<td[^>]*>#+<\/td>/)
   expect(v.errors).toEqual([])
 })
+
+test('on paper and in a web page the character is repeated inside the indent and the borders of the cell (#182)', async () => {
+  const styles = `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="170" formatCode="*.0"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="1"><fill/></fills><borders count="2"><border/><border><left style="thick"><color rgb="FF000000"/></left><right style="thick"><color rgb="FF000000"/></right></border></borders><cellXfs count="4"><xf/><xf numFmtId="170" applyAlignment="1"><alignment horizontal="right" indent="2"/></xf><xf numFmtId="170" borderId="1"/><xf numFmtId="170" applyAlignment="1"><alignment horizontal="left" indent="3"/></xf></cellXfs></styleSheet>`
+  const v = await serve(
+    await book({ sheets: [{ name: 'S', head: '<cols><col min="1" max="1" width="16" customWidth="1"/></cols>', rows: rows([[{ s: 1, v: 5 }], [{ s: 2, v: 5 }], [{ s: 3, v: 5 }]]) }], styles }),
+    'dots.xlsx',
+    false,
+  )
+  const page = await v.downloadAs('Web page')
+  await v.page.setContent(page.text)
+  const paper = await v.page.evaluate(() =>
+    [...document.querySelectorAll('td .de-spread')].map((s) => {
+      const box = s.getBoundingClientRect()
+      const [a, b] = [s.firstElementChild!, s.lastElementChild!].map((x) => x.getBoundingClientRect())
+      const dot = a.width / Math.max(1, s.firstElementChild!.textContent!.length)
+      // the parts fill the room there is, but for less than one more dot
+      return [s.textContent!.replace(/\.{9,}/, '…'), a.left >= box.left - 0.5, b.right <= box.right + 0.5, Math.round(b.left - a.right) >= 0, b.left - a.right < dot + 0.5]
+    }),
+  )
+  expect(paper).toEqual(Array.from({ length: 3 }, () => ['…5', true, true, true, true]))
+  expect(v.errors).toEqual([])
+})
