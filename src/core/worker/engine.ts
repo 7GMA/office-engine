@@ -122,8 +122,9 @@ export class Engine {
     if (legacy || mailText) {
       const bytes = whole ?? (await source.read(0, source.size))
       if (mailText || (legacy === 'cfb' && isMsg(bytes))) mail = await openMail(bytes, mailText ?? 'msg', params.mail?.texts, params.mail?.locale)
-      else converted = legacy === 'cfb' ? await convertCfb(bytes) : legacy === 'rtf' ? await convertRtf(bytes) : legacy === 'biff' ? await convertBiff(bytes) : await convertFlatOdf(bytes)
+      else converted = legacy === 'cfb' ? await convertCfb(bytes, params.password) : legacy === 'rtf' ? await convertRtf(bytes) : legacy === 'biff' ? await convertBiff(bytes, params.password) : await convertFlatOdf(bytes)
     }
+    if (converted?.encrypted) encrypted = true
     this.mail = mail
     // CSV / TSV / text / Markdown / HTML / SVG / diagrams / source code: converted to a workbook / document
     const imported = head && !converted && !mail ? plainFormat(name, source.type, head, source.size <= 4096, params.language?.trim() || undefined) : null

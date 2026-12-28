@@ -281,9 +281,9 @@ function fit(b: Uint8Array, size: number): Uint8Array {
 
 const wholeBlocks = (n: number) => n - (n % AES_BLOCK)
 
-const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i])
+export const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i])
 
-function le32(out: Uint8Array, n: number): Uint8Array {
+export function le32(out: Uint8Array, n: number): Uint8Array {
   out[0] = n
   out[1] = n >>> 8
   out[2] = n >>> 16
@@ -291,7 +291,7 @@ function le32(out: Uint8Array, n: number): Uint8Array {
   return out
 }
 
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+export function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
   const out = new Uint8Array(a.length + b.length)
   out.set(a)
   out.set(b, a.length)
@@ -299,7 +299,7 @@ function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
 }
 
 /** the password as Office hashes it: UTF-16, little-endian, no mark and no end */
-function utf16(s: string): Uint8Array {
+export function utf16(s: string): Uint8Array {
   const out = new Uint8Array(s.length * 2)
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i)

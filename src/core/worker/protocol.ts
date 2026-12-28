@@ -78,7 +78,7 @@ export interface OpenParams {
    */
   language?: string
   /**
-   * The password that opens the file (.docx, .xlsx, .pptx encrypted by Office 2007 and later); one that needs none
+   * The password that opens the file (.docx, .xlsx, .pptx encrypted by Office 2007 and later; .xls with RC4 CryptoAPI); one that needs none
    * opens as ever. Without it, or with another, `open` fails with an error whose `code` is 'password-required' or
    * 'wrong-password'. It is used to open the file and not kept.
    */

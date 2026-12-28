@@ -113,3 +113,70 @@ export function encryptStandard(pkg: Bytes, password: string, opts: StandardOpti
 
 /** the compound file of the two streams (Office's also has a storage saying which transform they went through) */
 export const encryptedFile = (info: Bytes, stream: Bytes) => writeCfb({ EncryptionInfo: info, EncryptedPackage: stream })
+
+// ---------------------------------------------------------------- Excel 97-2003 ([MS-OFFCRYPTO] 2.3.5, [MS-XLS] 2.2.10)
+
+const u16 = (...n: number[]) => new Uint8Array(Uint16Array.from(n).buffer)
+const sha1 = (...parts: Bytes[]) => new Uint8Array(createHash('sha1').update(cat(...parts)).digest())
+
+/** RC4 of the helper's own: OpenSSL has it no more */
+export function rc4(key: Bytes): (data: Bytes) => Bytes {
+  const s = Array.from({ length: 256 }, (_, i) => i)
+  const swap = (a: number, b: number) => ([s[a], s[b]] = [s[b], s[a]])
+  for (let i = 0, j = 0; i < 256; i++) swap(i, (j = (j + s[i] + key[i % key.length]) % 256))
+  let i = 0
+  let j = 0
+  return (data) =>
+    data.map((byte) => {
+      i = (i + 1) % 256
+      swap(i, (j = (j + s[i]) % 256))
+      return byte ^ s[(s[i] + s[j]) % 256]
+    })
+}
+
+export interface CryptoApiOptions {
+  keyBits?: number
+  version?: [number, number]
+  algId?: number
+}
+
+/**
+ * RC4 CryptoAPI as a FILEPASS record has it (`filePass`: the record's data), and the workbook stream encrypted for
+ * it (`encrypt`: a stream that has this record right after BOF).
+ */
+export function cryptoApiXls(password: string, opts: CryptoApiOptions = {}) {
+  const { keyBits = 128, version = [4, 2], algId = 0x6801 } = opts
+  const salt = new Uint8Array(randomBytes(16))
+  const h0 = sha1(salt, utf16(password))
+  const cipher = (block: number) => {
+    const key = sha1(h0, u32(block)).subarray(0, keyBits / 8)
+    return rc4(keyBits === 40 ? cat(key, new Uint8Array(11)) : key)
+  }
+  const verifier = new Uint8Array(randomBytes(16))
+  const first = cipher(0)
+  const name = utf16('Microsoft Enhanced Cryptographic Provider v1.0\0')
+  const header = cat(u32(4, 0, algId, 0x8004, keyBits, 1, 0, 0), name)
+  const filePass = cat(u16(1, ...version), u32(4, header.length), header, u32(16), salt, first(verifier), u32(20), first(sha1(verifier)))
+
+  const encrypt = (stream: Bytes) => {
+    const out = stream.slice()
+    const view = new DataView(out.buffer)
+    // the key stream of each block, whole: the bytes written as they are take theirs too
+    const keys = new Map<number, Bytes>()
+    const key = (at: number) => {
+      const n = Math.floor(at / 1024)
+      if (!keys.has(n)) keys.set(n, cipher(n)(new Uint8Array(1024)))
+      return keys.get(n)![at % 1024]
+    }
+    let encrypted = false
+    for (let pos = 0; pos + 4 <= out.length; ) {
+      const type = view.getUint16(pos, true)
+      const next = pos + 4 + view.getUint16(pos + 2, true)
+      if (encrypted && type !== 0x0809) for (let i = pos + (type === 0x0085 ? 8 : 4); i < next; i++) out[i] ^= key(i)
+      if (type === 0x002f) encrypted = true
+      pos = next
+    }
+    return out
+  }
+  return { filePass, encrypt }
+}

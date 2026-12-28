@@ -546,7 +546,7 @@ const pdfjs = async () => {
 
 ## Password-protected files
 
-A .docx, .xlsx or .pptx encrypted with a password (see [what is read](features.md#password-protected-files)) opens once it is given.
+A .docx, .xlsx, .pptx or .xls encrypted with a password (see [what is read](features.md#password-protected-files)) opens once it is given.
 
 **The viewer** asks for it with the dialog it asks for a PDF file's (your `Dialog`, with `components`), again after a wrong one, also when `headless`. The document is `loading` meanwhile. While a field of your page outside the viewer has the focus (the user is typing there when you change `src`), the dialog leaves it there, and takes it when the user clicks or tabs into the viewer. `onError` is not called for a wrong password; it is called once when the dialog is cancelled, with an error whose `code` is `'password-required'`, and the viewer says that the file is protected.
 
@@ -576,7 +576,7 @@ async function openProtected(file: Blob) {
 ```
 
 - `useDocument(src, { password })` opens the file again when `password` changes; its `error` has the same `code`. Its fourth argument, `(wrong, signal) => Promise<string | null>`, is asked for the password instead (`null`: none is given).
-- A file that is not encrypted ignores `password`. Protection the engine does not read (.doc / .xls / .ppt, rights management…) is an ordinary error without a `code`: no password would open it, so do not ask for one.
+- A file that is not encrypted ignores `password`. Protection the engine does not read (.doc / .ppt, older .xls methods, rights management…) is an ordinary error without a `code`: no password would open it, so do not ask for one.
 - The password is not in any error, event or address, and nothing stores it.
 - Each try opens the file anew: a URL is requested again for each (pass a `Blob` to download it once).
 
@@ -613,7 +613,7 @@ await doc.call('mail.attachment', 0)       // an attachment's file (a Blob of it
 doc.info.imported                          // 'csv' / 'tsv' / 'text' / 'markdown' / 'html' / 'svg' / 'mermaid' / 'plantuml' / 'graphviz' / 'code': a plain file, built as xlsx / docx (editable)
 doc.info.language                          // 'code' (a source file): its language, 'typescript' / 'python' / 'json'… (the hint's own word when it is not one the highlighter knows)
 doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'odt' / 'ods' / 'odp': converted to docx / xlsx / pptx (editable, saved as such; an .odt as .odt with `nativeOdf`)
-// open(src, { password }): a .docx / .xlsx / .pptx encrypted with one; without the right one the error has a `code` (see Password-protected files)
+// open(src, { password }): a .docx / .xlsx / .pptx / .xls encrypted with one; without the right one the error has a `code` (see Password-protected files)
 doc.info.encrypted                         // true: it was opened with a password. What 'save' gives has none
 doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx); 'odt': an .odt that is saved as one
 // open(src, { nativeOdf: true }): an .odt is saved as .odt, what was not edited kept as it is in the file (default: saved as .docx)
