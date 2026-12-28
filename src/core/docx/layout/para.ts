@@ -14,9 +14,10 @@ import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
 import { awayLabel } from '../away'
+import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
-import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, TabLeader } from '../types'
+import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -607,19 +608,23 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   const texts = [...new Set([...p.runs.map((x) => ('s' in x ? x.s.font : undefined)), p.markFont, env.font])].filter((f): f is string => !!f && f !== own)
   // (found once for a bullet in these fonts: a list has the same one on every item, and each family asked is a file fetched)
   const key = [text, own, s.b ? 'b' : '', s.i ? 'i' : '', ...texts].join('\0')
-  let known = bulletFonts.get(env)
-  if (!known) bulletFonts.set(env, (known = new Map()))
-  let found = known.get(key)
-  if (!found) known.set(key, (found = bulletFont(env, text, own, texts, s)))
-  const font = await found
+  const font = await foundOnce(env, key, () => bulletFont(env, text, own, texts, s))
   if (font === own) return marker
   if (font) return { ...marker, s: { ...s, font } }
   const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
-/** the font lists bullets were found in, by layout */
+/** the font lists bullets and symbols were found in, by layout */
 const bulletFonts = new WeakMap<Env, Map<string, Promise<string | undefined>>>()
+
+function foundOnce(env: Env, key: string, find: () => Promise<string | undefined>): Promise<string | undefined> {
+  let known = bulletFonts.get(env)
+  if (!known) bulletFonts.set(env, (known = new Map()))
+  let found = known.get(key)
+  if (!found) known.set(key, (found = find()))
+  return found
+}
 
 /** the font list a declared file serves the bullet `text` in: its own, with the text's fonts, or with one declared family; none: undefined */
 async function bulletFont(env: Env, text: string, own: string, texts: string[], s: RunStyle): Promise<string | undefined> {
@@ -634,6 +639,21 @@ async function bulletFont(env: Env, text: string, own: string, texts: string[], 
     if (await served(env, text, font, s)) return font
   }
   return undefined
+}
+
+/**
+ * A symbol character as it can be set: by its own font when a file of that is there, as Word's PDF has it, else as the
+ * Unicode character `text` it shows as, in the first declared font that has it.
+ */
+async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: SymChar): Promise<[string, RunStyle]> {
+  const code = parseInt(char, 16)
+  if (!isSymbolFont(font) || (code > 0xff && code >> 8 !== 0xf0)) return [text, s]
+  const glyph = String.fromCharCode(0xf000 | code)
+  const own = `"${font}"`
+  const list = runLook(env, s).font
+  const key = [glyph, own, list, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0')
+  const got = await foundOnce(env, key, async () => ((await served(env, glyph, own, s)) ? own : bulletFont(env, text, list, [], s)))
+  return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
@@ -740,7 +760,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
       case 'ref': {
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
-        const measure = () => measureText(env, text, x.s, { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
       }
