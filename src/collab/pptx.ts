@@ -156,6 +156,12 @@ export class PptxCollab implements Adapter<POp> {
     return op.t === 'slides'
   }
 
+  knows(op: POp): boolean {
+    // (a document has operations of the same two names, which say no slide)
+    if (op.t === 'text' || op.t === 'image') return 'slide' in op
+    return op.t === 'shapes' || op.t === 'slides'
+  }
+
   async prepare(ops: POp[]) {
     // slide indexes are about to move: the text being typed is written with the current ones first, also what waits
     // behind an edit on its way. The text stays in editing: the view moves it with its slide (`collab:pptx`).

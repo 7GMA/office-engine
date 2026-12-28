@@ -15,7 +15,7 @@
  */
 import { decode, encode } from './codec'
 import type { RoomLog } from './hub'
-import type { Batch, Entry, Snapshot } from './protocol'
+import { OPS_REV, type Batch, type Entry, type Snapshot } from './protocol'
 
 /** Minimal object storage. Keys use `/` separators. */
 export interface BlobStore {
@@ -88,6 +88,16 @@ interface Pending {
   batch: Batch
   stored: () => void
   failed: (e: Error) => void
+}
+
+/**
+ * The batches of a loaded room that no snapshot holds and an earlier revision of operations made; null: none. This
+ * build replays them by its own rules, which need not show what their authors saw: a server says so (see "Upgrading"
+ * in docs/collaboration.md).
+ */
+export function olderBatches(room: RoomLog): { batches: number; revs: number[] } | null {
+  const older = room.log.filter((b) => b.seq > (room.snapshot?.seq ?? 0) && (b.rev ?? 0) < OPS_REV)
+  return older.length ? { batches: older.length, revs: [...new Set(older.map((b) => b.rev ?? 0))].sort((a, b) => a - b) } : null
 }
 
 export class RoomStore {

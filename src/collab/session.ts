@@ -27,7 +27,14 @@ export interface ApplyResult {
 
 export type ApplyKind = 'local' | 'replay' | 'remote'
 
+const FOREIGN = 'This shared document holds changes made while its file was opened as another kind of document, which cannot be shown now: save it with the version of the editor that made them, and share the saved file'
+
 export interface Adapter<Op> {
+  /**
+   * whether `op` is an operation of this kind of document at all (not whether what it names is still there): see
+   * `foreignHistory`. `revert` and `comment`, which the kinds share, are not asked about.
+   */
+  knows?(op: Op): boolean
   /** resolves when the document can take operations (e.g. fully loaded) */
   ready?(): Promise<void>
   /**
@@ -448,6 +455,8 @@ export class CollabSession<Op = unknown> {
       case 'welcome': {
         if (m.reset) return this.fail('The shared document history was reset; reopen the document')
         const first = !this.joined
+        // (before anything is applied: a copy that went on would show the file without those changes, and say nothing)
+        if (first && this.adapter.knows && this.foreignHistory(m)) return this.fail(FOREIGN)
         this.site = m.site
         this.key = m.key
         this.hubDigests = m.digest === true
@@ -550,6 +559,26 @@ export class CollabSession<Op = unknown> {
     this.adapter.settled?.()
     this.emit('change', undefined)
     this.scheduleDigest()
+  }
+
+  /**
+   * Whether what a room holds was made with its file opened as another kind of document (a later release may open a
+   * file as something else): all of what earlier revisions made, or all there is, is of another kind. One op that is
+   * not of this kind among others that are locks nobody out: it is left to fail alone, as any op that cannot apply.
+   */
+  private foreignHistory(m: Extract<HubMsg, { t: 'welcome' }>): boolean {
+    // a snapshot taken with the document open as this kind (what its context holds was applied to it) proves the kind:
+    // what comes after it holds only what is new, and one unknown operation there would be all there is
+    if (m.from > 0 && Array.isArray(m.ctx) && m.ctx.some((e) => Array.isArray(e.ops) && e.ops.some((o) => this.adapter.knows!(o as Op)))) return false
+    // (what brings an upload to a snapshot was made of the history before it: of no newer a revision than that)
+    const held: [op: unknown, older: boolean][] = (Array.isArray(m.init) ? (m.init as unknown[]) : []).map((o) => [o, true])
+    for (const b of Array.isArray(m.log) ? m.log : []) for (const o of Array.isArray(b.ops) ? b.ops : []) held.push([o, (b.rev ?? 0) < OPS_REV])
+    const told = held.filter(([o]) => {
+      const t = (o as { t?: unknown } | null)?.t
+      return typeof t === 'string' && t !== 'revert' && t !== 'comment'
+    })
+    const noneKnown = (list: typeof told) => !!list.length && !list.some(([o]) => this.adapter.knows!(o as Op))
+    return noneKnown(told) || noneKnown(told.filter(([, older]) => older))
   }
 
   /** batch ops transformed against the concurrent batches sequenced before it */

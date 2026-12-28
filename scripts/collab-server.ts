@@ -8,6 +8,12 @@
  *   PREFIX=collab/        key prefix in the store
  *   SNAPSHOT_EVERY=500    batches between snapshots (also taken when a room goes idle)
  *   KEEP=0                snapshots kept per room (0: all — the version history)
+ *   STOP_TIMEOUT=30       seconds given to the snapshots taken when the server is told to stop
+ *
+ * Stopped with SIGINT or SIGTERM, it takes no more edits, takes a snapshot of every room that has batches past its
+ * last one (loaded or not by then), and exits, within STOP_TIMEOUT: with 1 when some room still has, or when edits
+ * could not be stored (the rooms are named, and which of the two). A second signal exits at once. This is what an
+ * upgrade relies on: see "Upgrading" in docs/collaboration.md.
  *
  * Edits are saved as small append-only op segments; the document itself is rewritten (a snapshot,
  * on a worker thread) only every SNAPSHOT_EVERY batches and when the last editor leaves.
@@ -24,98 +30,25 @@
  *                                                   (`downloadCopy`); one to join from (`base`) does
  * GET         /rooms/:room/history[?after=N]        { seq, snapshots: [{ seq, size, time }], edits: [{ seq, time, user }] }
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { S3Client } from 'bun'
+import { join } from 'node:path'
+import type { ServerWebSocket } from 'bun'
 import { decode, encode } from '../src/collab/codec'
 import { compact, downloadCopy } from '../src/collab/compact'
-import { CollabHub, type HubConnection } from '../src/collab/hub'
-import type { Batch, ClientMsg, Snapshot } from '../src/collab/protocol'
-import { MemoryBlobStore, RoomStore, type BlobStore, type RoomHead } from '../src/collab/store'
+import { CollabHub, type HubConnection, type RoomLog } from '../src/collab/hub'
+import { checkClientMsg, OPS_REV, type Batch, type ClientMsg, type Snapshot } from '../src/collab/protocol'
+import { MemoryBlobStore, olderBatches, RoomStore, type RoomHead } from '../src/collab/store'
 import { DocumentClient } from '../src/core/worker/client'
 import { crc32, undated } from '../src/core/zipwrite'
+import { dirStore, s3Store } from './room-storage'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const DATA = process.env.DATA
 const BUCKET = process.env.S3_BUCKET ?? process.env.AWS_BUCKET
 const SNAPSHOT_EVERY = Number(process.env.SNAPSHOT_EVERY ?? 500)
 const KEEP = Number(process.env.KEEP ?? 0)
+const STOP_TIMEOUT = Number(process.env.STOP_TIMEOUT ?? 30)
 
 // ---------------------------------------------------------------- storage
-
-function dirStore(dir: string): BlobStore {
-  return {
-    async get(key) {
-      const f = Bun.file(join(dir, key))
-      return (await f.exists()) ? new Uint8Array(await f.arrayBuffer()) : null
-    },
-    async put(key, data) {
-      // stored means on the disk: the bytes, then the name (a power cut after a rename the disk had not written left
-      // an empty head.json, and a room that no longer loads)
-      const path = join(dir, key)
-      mkdirSync(dirname(path), { recursive: true })
-      const fd = openSync(path + '.tmp', 'w')
-      try {
-        for (let at = 0; at < data.length; ) at += writeSync(fd, data, at)
-        fsyncSync(fd)
-      } finally {
-        closeSync(fd)
-      }
-      renameSync(path + '.tmp', path)
-      try {
-        const dfd = openSync(dirname(path), 'r')
-        try {
-          fsyncSync(dfd)
-        } finally {
-          closeSync(dfd)
-        }
-      } catch {
-        // (a directory cannot be opened to be synced everywhere: Windows)
-      }
-    },
-    async list(prefix) {
-      const base = prefix.slice(0, prefix.lastIndexOf('/') + 1)
-      if (!existsSync(join(dir, base))) return []
-      return readdirSync(join(dir, base), { recursive: true, encoding: 'utf8' })
-        .map((p) => base + p.replaceAll('\\', '/'))
-        .filter((k) => k.startsWith(prefix) && /\.(json|jsonl|bin|ctx)$/.test(k))
-    },
-    async delete(key) {
-      rmSync(join(dir, key), { force: true })
-    },
-  }
-}
-
-function s3Store(bucket: string): BlobStore {
-  const s3 = new S3Client({ bucket })
-  return {
-    async get(key) {
-      try {
-        return new Uint8Array(await s3.file(key).arrayBuffer())
-      } catch (e) {
-        const err = e as { code?: string; message?: string }
-        if (err.code === 'NoSuchKey' || /NoSuchKey|not found/i.test(err.message ?? '')) return null
-        throw e
-      }
-    },
-    async put(key, data) {
-      await s3.write(key, data)
-    },
-    async list(prefix) {
-      const keys: string[] = []
-      let token: string | undefined
-      do {
-        const r = await s3.list({ prefix, continuationToken: token })
-        for (const c of r.contents ?? []) keys.push(c.key)
-        token = r.isTruncated ? r.nextContinuationToken : undefined
-      } while (token)
-      return keys
-    },
-    async delete(key) {
-      await s3.delete(key)
-    },
-  }
-}
 
 const store = new RoomStore(BUCKET ? s3Store(BUCKET) : DATA ? dirStore(DATA) : new MemoryBlobStore(), {
   prefix: process.env.PREFIX,
@@ -182,52 +115,130 @@ async function arbiter(room: string, seq: number): Promise<string | undefined> {
   }
 }
 
-const running = new Map<string, Promise<void>>()
-const again = new Set<string>()
+/**
+ * Rooms that have batches no stored snapshot holds: the last batch sequenced (or loaded) in each. What a stop owes a
+ * snapshot is read here, not off what is loaded: a room can leave memory with its last batch still being written.
+ */
+const owed = new Map<string, number>()
+const owe = (room: string, seq: number) => void owed.set(room, Math.max(seq, owed.get(room) ?? 0))
+/** a stored snapshot reaches `seq` */
+function settle(room: string, seq: number) {
+  if ((owed.get(room) ?? Infinity) <= seq) owed.delete(room)
+}
 
-/** takes a snapshot of a loaded room (one at a time per room) */
+const running = new Map<string, Promise<void>>()
+const wanted = new Set<string>()
+let stopping = false
+
+/**
+ * Takes a snapshot of a loaded room, one at a time per room. Asked while one is being taken (which may not hold what
+ * there is now), another follows: the promise is done when that one is, too.
+ */
 function snapshot(room: string): Promise<void> {
-  const cur = running.get(room)
-  if (cur) {
-    again.add(room)
-    return cur
+  wanted.add(room)
+  let p = running.get(room)
+  if (!p) {
+    p = (async () => {
+      try {
+        while (wanted.delete(room)) await take(room).catch((e) => console.error(`[snapshot] ${room}:`, e))
+      } finally {
+        running.delete(room)
+      }
+    })()
+    running.set(room, p)
   }
-  const p = (async () => {
-    const r = hub.rooms.get(room)
-    const head = await store.head(room)
-    if (!r || !head || r.published <= head.seq || r.start > head.seq) return
-    const t0 = performance.now()
-    // the batches the clients have, which are stored: not those still waiting to be
-    const { snap, file } = await materialize(room, head.epoch, head.seq, r.log.filter((b) => b.seq > head.seq && b.seq <= r.published), true)
-    const next = await store.save(room, head, { ...snap, sites: r.nextSite }, file)
-    if (next && hub.rooms.get(room) === r) hub.snapshot(room, snap)
-    if (next) console.log(`[snapshot] ${room} @${snap.seq} (${(file.length / 1024).toFixed(0)} KB, ${Math.round(performance.now() - t0)} ms)`)
-  })()
-    .catch((e) => console.error(`[snapshot] ${room}:`, e))
-    .finally(() => {
-      running.delete(room)
-      if (again.delete(room)) void snapshot(room)
-    })
-  running.set(room, p)
   return p
+}
+
+async function take(room: string) {
+  const head = await store.head(room)
+  // (a room that was never given a file: nothing of it is stored)
+  if (!head) return void owed.delete(room)
+  const r = hub.rooms.get(room)
+  if (!r) return
+  if (r.published <= head.seq) return settle(room, head.seq)
+  if (r.start > head.seq) return
+  const t0 = performance.now()
+  // the batches the clients have, which are stored: not those still waiting to be
+  const { snap, file } = await materialize(room, head.epoch, head.seq, r.log.filter((b) => b.seq > head.seq && b.seq <= r.published), true)
+  const next = await store.save(room, head, { ...snap, sites: r.nextSite }, file)
+  if (!next) return
+  if (hub.rooms.get(room) === r) hub.snapshot(room, snap)
+  settle(room, next.seq)
+  console.log(`[snapshot] ${room} @${snap.seq} (${(file.length / 1024).toFixed(0)} KB, ${Math.round(performance.now() - t0)} ms)`)
+}
+
+/** the last editor left: the room's snapshot, then out of memory, unless somebody came back meanwhile */
+async function retire(room: string) {
+  for (;;) {
+    // (batches still on their way to the store are not part of a snapshot yet: waited for, however long it takes)
+    await store.flush(room)
+    // (a batch is published a turn after it is stored)
+    await Bun.sleep(0)
+    const r = hub.rooms.get(room)
+    // (stopping: the rooms stay loaded until the stop has been through them)
+    if (stopping || !r || r.peers.size) return
+    if (r.unstored.length) {
+      await Bun.sleep(500)
+      continue
+    }
+    const seq = r.seq
+    await snapshot(room)
+    // (more came and whoever sent it left again while this one was taken: round again, for them)
+    if (stopping || hub.rooms.get(room) !== r || r.peers.size) return
+    if (r.seq === seq) return void hub.unload(room)
+  }
 }
 
 const latest = (room: string) => Math.max(0, ...(hub.rooms.get(room)?.snaps.keys() ?? []))
 
+/** what `[upgrade]` was last said about, by room: once for the same */
+const warned = new Map<string, string>()
+
+/** says so when this build is to apply batches that an older one made and no snapshot holds (see "Upgrading") */
+function warnOlder(room: string, loaded: RoomLog) {
+  const older = olderBatches(loaded)
+  if (!older || warned.get(room) === older.revs.join(', ')) return
+  warned.set(room, older.revs.join(', '))
+  console.warn(`[upgrade] ${room}: ${older.batches} batches past its snapshot were made by an older version (revision ${older.revs.join(', ')}) and are replayed by this one: see "Upgrading" in docs/collaboration.md`)
+}
+
+/** the same when the first client of a newer revision joins: older editors may have sent more since the room was loaded */
+function beforeJoin(raw: ClientMsg) {
+  const msg = checkClientMsg(raw)
+  if (msg?.t !== 'hello' || !msg.rev || msg.rev > OPS_REV) return
+  // (asked for first, so this runs before the hub lets the client in and moves the room to its revision)
+  void hub.room(msg.room).then(
+    (r) => {
+      if (msg.rev! > r.rev) warnOlder(r.id, { log: r.log, snapshot: { seq: latest(r.id), ctx: [] } })
+    },
+    () => {},
+  )
+}
+
 const hub = new CollabHub({
   // sent to the clients once stored (see HubOptions.onBatch)
   onBatch: (room, b) => {
+    // (before the store is asked: owed from the moment there is such a batch)
+    owe(room, b.seq)
     const stored = store.append(room, b)
     if (SNAPSHOT_EVERY > 0 && b.seq - latest(room) >= SNAPSHOT_EVERY) void stored.then(() => snapshot(room))
     return stored
   },
-  loadLog: (room) => store.load(room),
+  loadLog: async (room) => {
+    const log = await store.load(room)
+    if (log) {
+      warnOlder(room, log)
+      // (batches a server that was killed left past the snapshot are owed one, edited again or not)
+      const last = log.log.at(-1)?.seq ?? 0
+      if (last > (log.snapshot?.seq ?? 0)) owe(room, last)
+    }
+    return log
+  },
   // copies that disagree with no majority (two, one each) are settled by the room's own log, not by either of them
   arbiter,
   onIdle: (room) => {
-    void snapshot(room)
-      .then(() => store.flush(room))
-      .then(() => hub.unload(room))
+    if (!stopping) void retire(room).catch((e) => console.error(`[snapshot] ${room}:`, e))
   },
 })
 
@@ -281,6 +292,9 @@ async function downloadAt(room: string, head: RoomHead, seq: number): Promise<{ 
 
 // ---------------------------------------------------------------- http
 
+/** uploads being stored */
+const uploads = new Set<Promise<unknown>>()
+
 const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, PUT, OPTIONS',
@@ -289,10 +303,12 @@ const CORS = {
 }
 
 type WsData = { conn?: HubConnection }
+const sockets = new Set<ServerWebSocket<WsData>>()
 
 Bun.serve<WsData>({
   port: PORT,
   async fetch(req, server) {
+    if (stopping) return new Response('The server is stopping', { status: 503, headers: { 'Access-Control-Allow-Origin': '*' } })
     const url = new URL(req.url)
     if (url.pathname === '/collab') {
       if (server.upgrade(req, { data: {} })) return
@@ -306,10 +322,23 @@ Bun.serve<WsData>({
 
     if (what === 'file' && req.method === 'PUT') {
       const bytes = new Uint8Array(await req.arrayBuffer())
-      const name = decodeURIComponent(req.headers.get('x-file-name') ?? 'document')
+      let name: string
+      try {
+        name = decodeURIComponent(req.headers.get('x-file-name') ?? 'document')
+      } catch {
+        return new Response('X-File-Name has to be percent-encoded (encodeURIComponent)', { status: 400, headers: CORS })
+      }
       const type = req.headers.get('content-type') ?? 'application/octet-stream'
       hub.reset(room)
-      const head = await store.create(room, bytes, { name, type })
+      // (a stop waits for this: cut off, it would leave the old history as it is, without what it is owed)
+      const made = store.create(room, bytes, { name, type }).then((head) => {
+        // the old history is gone, and with it what was owed to it
+        owed.delete(room)
+        warned.delete(room)
+        return head
+      })
+      uploads.add(made)
+      const head = await made.finally(() => uploads.delete(made))
       return Response.json({ room, size: head.size, seq: 0 }, { headers: CORS })
     }
 
@@ -369,29 +398,102 @@ Bun.serve<WsData>({
   },
   websocket: {
     open(ws) {
+      if (stopping) return ws.close(1012, 'The server is stopping')
+      sockets.add(ws)
       ws.data.conn = hub.connect((msg) => ws.send(encode(msg)))
     },
     message(ws, data) {
-      if (typeof data !== 'string') return
+      if (typeof data !== 'string' || stopping) return
       // one connection's bad frame is that connection's: it must not end the process, and the rooms of everyone with it
       try {
-        ws.data.conn?.receive(decode<ClientMsg>(data))
+        const msg = decode<ClientMsg>(data)
+        beforeJoin(msg)
+        ws.data.conn?.receive(msg)
       } catch {
         ws.send(encode({ t: 'error', message: 'Malformed message' }))
       }
     },
     close(ws) {
+      sockets.delete(ws)
       ws.data.conn?.close()
     },
   },
 })
 
+// ---------------------------------------------------------------- stopping
+
+async function stop() {
+  stopping = true
+  // (rooms kept in memory end with the process: no snapshot of them is of use to anyone)
+  if (!DATA && !BUCKET) return 0
+  // no more edits: what was not sequenced by now stays with its author, who sends it again
+  for (const ws of sockets) {
+    ws.data.conn?.close()
+    ws.close(1012, 'The server is stopping')
+  }
+  const deadline = Date.now() + STOP_TIMEOUT * 1000
+  // (a few at a time: each opens its document on a worker)
+  let free = 4
+  const waiting: (() => void)[] = []
+  const work = async () => {
+    await Promise.allSettled(uploads)
+    await Promise.all(
+      [...owed.keys()].map(async (room) => {
+        try {
+          // (loaded again if its last editor had left and it was unloaded)
+          await hub.room(room)
+          // each room by itself: one the store does not answer for holds up no other. A write that failed is tried
+          // again for as long as there is time.
+          for (;;) {
+            await store.flush(room)
+            // (a batch is published, and so part of a snapshot, a turn after it is stored)
+            await Bun.sleep(0)
+            if (!hub.rooms.get(room)?.unstored.length || Date.now() >= deadline) break
+            await Bun.sleep(1000)
+          }
+          if (free) free--
+          else await new Promise<void>((next) => waiting.push(next))
+          try {
+            await snapshot(room)
+          } finally {
+            const next = waiting.shift()
+            if (next) next()
+            else free++
+          }
+        } catch (e) {
+          console.error(`[stop] ${room}:`, e)
+        }
+      }),
+    )
+  }
+  // STOP_TIMEOUT bounds all of it, and nothing after it asks the store: one that does not answer cannot hold the exit
+  await Promise.race([work(), Bun.sleep(STOP_TIMEOUT * 1000)])
+  let code = 0
+  for (const room of owed.keys()) {
+    const r = hub.rooms.get(room)
+    const unstored = r?.unstored.length ?? 0
+    // (not sent to anyone: its authors still hold it and send it again)
+    if (unstored) console.error(`[stop] ${room}: ${unstored} batches were not stored. Nobody was sent them: their authors still have them`)
+    // (a room out of memory had all of it stored)
+    if (!unstored || r!.published > latest(room)) console.error(`[stop] ${room}: no snapshot of its last batches, which stay in its log: see "Upgrading" in docs/collaboration.md`)
+    code = 1
+  }
+  if (uploads.size) {
+    console.error(`[stop] ${uploads.size} uploads were still being stored: their rooms have the file they had before`)
+    code = 1
+  }
+  return code
+}
+
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    // (what is not stored by then was not sent to anyone: its authors still hold it and send it again)
-    void store.flush().then(
-      () => process.exit(0),
-      () => process.exit(1),
+    if (stopping) process.exit(1)
+    void stop().then(
+      (code) => process.exit(code),
+      (e) => {
+        console.error('[stop]', e)
+        process.exit(1)
+      },
     )
   })
 }
