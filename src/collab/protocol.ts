@@ -122,7 +122,7 @@ export const OPS_REV = 48
 export const MARKDOWN_REV = 10
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 47
+export const HTML_REV = 48
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
