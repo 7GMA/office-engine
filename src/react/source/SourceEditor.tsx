@@ -52,7 +52,16 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   const leaving = useRef(false)
   const insert = (el: HTMLTextAreaElement, s: string) => {
     // execCommand keeps the native undo history; setRangeText where it is gone
-    if (!el.ownerDocument.execCommand?.('insertText', false, s)) {
+    const doc = el.ownerDocument
+    // (Chrome puts in the lines of an `insertText` one by one, in a time that grows with the square of their number: as
+    // HTML, which a textarea takes as the text it is, they go in at once)
+    const end = el.selectionStart + s.length
+    if (s.includes('\n') && doc.execCommand?.('insertHTML', false, s.replace(/&/g, '&amp;').replace(/</g, '&lt;'))) {
+      // (after a line break that ends the text, it leaves the caret before that)
+      el.setSelectionRange(end, end)
+      return
+    }
+    if (!doc.execCommand?.('insertText', false, s)) {
       el.setRangeText(s, el.selectionStart, el.selectionEnd, 'end')
       onChange(el.value)
     }

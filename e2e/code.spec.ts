@@ -266,6 +266,26 @@ describe('indenting in the source editor (#389)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('thousands of lines go in at once, as they are, in one step of undo', async () => {
+    const text = Array.from({ length: 3000 }, (_, i) => `${i % 7 ? '\t' : ''}if (a[${i}] < b && c > "d" &amp; '\u00a0') {}  <b>é\u{1f600}</b>`).join('\n') + '\n\n'
+    const { v, input, selected, key } = await edit(text, 'long.ts')
+    await input.focus()
+    await key('ControlOrMeta+a')
+    // (line by line this took many seconds; the drawing of the lines is not counted)
+    const took = await input.evaluate((e) => {
+      const t = performance.now()
+      e.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      return performance.now() - t
+    })
+    const moved = text.replace(/^(?=.)/gm, '\t')
+    expect(await input.inputValue()).toBe(moved)
+    expect(took).toBeLessThan(3000)
+    expect((await selected()).split('\n').length).toBeGreaterThanOrEqual(3000)
+    await key('ControlOrMeta+z')
+    expect(await input.inputValue()).toBe(text)
+    expect(v.errors).toEqual([])
+  })
+
   test("Tab at the caret types the file's own indentation; Shift+Tab takes it away, down to nothing", async () => {
     const { v, input, select, key } = await edit('a {\n    b\n}\n', 'x.ts')
     await select(12)
