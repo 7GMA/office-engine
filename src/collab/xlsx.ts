@@ -7,10 +7,11 @@
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
+import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
-import { changeOf, conflictsX, isStructural, readOptions, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
+import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
 // (`xlsx.import` is captured to be refused: see `intercept`)
@@ -44,8 +45,18 @@ interface Inverse {
 /** asked of a step that is so already, or gone: nothing to do, and nothing to say */
 class Nothing extends Error {}
 
-/** an operation of one's own, taken back by its record (`block`: it wrote its cells as one, see `XOp` revert) */
-type Own = { kind: 'op'; id: string; block?: true }
+/**
+ * an operation of one's own, taken back by its record (`block`: it wrote its cells as one, see `XOp` revert). `with`: the
+ * paste of cells cut, one step with the operation before it that cleared them where they were
+ */
+type Own = { kind: 'op'; id: string; block?: true; with?: string }
+
+/** cells cut and pasted: cleared where they were, then pasted (`refused`: why the first was not done, nor then the second) */
+interface Move {
+  clear: Extract<XOp, { t: 'sheet' }>
+  paste: Extract<XOp, { t: 'sheet' }>
+  refused?: unknown
+}
 
 type UndoEntry = Own | Inverse
 
@@ -99,6 +110,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private done = 0
   /** the step an op that inserts rows / columns, undoes that or redoes it belongs to, until it is let through (`vet`) */
   private steps = new Map<XOp, Inverse>()
+  /** cells being cut and pasted, by both operations that do it */
+  private moves = new WeakMap<XOp, Move>()
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
@@ -118,7 +131,8 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   private publishHistory() {
-    setLocalHistory(this.client, { undo: this.undoStack.length, redo: this.redoStack.length })
+    const count = (stack: UndoEntry[]) => stack.length - stack.filter((x) => x.kind === 'op' && x.with !== undefined && stack.some((y) => y.kind === 'op' && y.id === x.with)).length
+    setLocalHistory(this.client, { undo: count(this.undoStack), redo: count(this.redoStack) })
   }
 
   private get meta() {
@@ -177,6 +191,7 @@ export class XlsxCollab implements Adapter<XOp> {
         const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
         // (a cut says the name of its sheet: what it reads there, should others change the block meanwhile)
         const op = o.op === 'paste' && o.moved ? { ...o, from: { ...o.from, name: this.meta.sheets.find((x) => x.path === o.from.sheet)?.name } } : o
+        if (op.op === 'paste' && op.clears) return this.move(this.path(a[0]), op, name)
         return this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op, ...(name !== undefined ? { name } : {}) })
       }
       case 'xlsx.replace':
@@ -206,16 +221,49 @@ export class XlsxCollab implements Adapter<XOp> {
     }
   }
 
-  private local(op: XOp): Promise<unknown> {
+  /**
+   * Cells cut and pasted: an operation clears them where they are, the next pastes them (as the others know a cut), one
+   * after the other with nothing of ours between. They are one step of undo, and done both or not at all.
+   */
+  private async move(sheet: string, { clears: _, ...op }: Extract<SheetOp, { op: 'paste' }>, name?: string): Promise<unknown> {
+    const clear: Move['clear'] = { t: 'sheet', id: this.id(), sheet: op.from.sheet, op: { op: 'clear', range: cutFrom(op), hidden: true } }
+    const paste: Move['paste'] = { t: 'sheet', id: this.id(), sheet, op, ...(name !== undefined ? { name } : {}) }
+    const move: Move = { clear, paste }
+    this.moves.set(clear, move).set(paste, move)
+    const redo = this.redoStack
+    const cleared = this.local(clear).catch(() => null)
+    const pasted = this.local(paste, clear.id)
+    const { done } = this
+    try {
+      const res = await pasted
+      return res && withCleared(res as XlsxEditResult, (await cleared) as XlsxEditResult | null)
+    } catch (e) {
+      await cleared
+      if (this.undoStack.some((x) => x.kind === 'op' && x.id === clear.id)) {
+        // (refused once the cells were cleared: they are put back)
+        this.undoStack = this.undoStack.filter((x) => x.kind !== 'op' || x.id !== clear.id)
+        await this.submit!({ t: 'revert', id: this.id(), target: clear.id, which: 'prev', follows: true })
+      }
+      if (this.done === done) this.redoStack = redo
+      this.publishHistory()
+      throw e
+    }
+  }
+
+  private local(op: XOp, after?: string): Promise<unknown> {
     this.done++
     let entry: UndoEntry | undefined
     if (op.t === 'sheet' && (op.op.op === 'insertRows' || op.op.op === 'insertCols')) {
       const del: SheetOp = { op: op.op.op === 'insertRows' ? 'deleteRows' : 'deleteCols', at: op.op.at, n: op.op.n }
       entry = { kind: 'inverse', sheet: op.sheet, undo: del, redo: op.op, ids: [op.id], live: false, in: false }
       this.steps.set(op, entry)
-    } else if (!isStructural(op)) entry = { kind: 'op', id: op.id, ...(op.t === 'sheet' && (op.op.op === 'paste' || op.op.op === 'fill' || op.op.op === 'sort') ? { block: true as const } : {}) }
+    } else if (!isStructural(op)) entry = { kind: 'op', id: op.id, ...(op.t === 'sheet' && (op.op.op === 'paste' || op.op.op === 'fill' || op.op.op === 'sort') ? { block: true as const } : {}), ...(after !== undefined ? { with: after } : {}) }
     if (entry) this.undoStack.push(entry)
-    if (this.undoStack.length > 200) this.undoStack.shift()
+    if (this.undoStack.length > 200) {
+      const [gone, next] = this.undoStack.splice(0, 1).concat(this.undoStack[0])
+      // (cells cut go with their paste: taken back alone, it would leave them nowhere)
+      if (gone.kind === 'op' && next.kind === 'op' && next.with === gone.id) this.undoStack.shift()
+    }
     const redo = this.redoStack
     const cleared: UndoEntry[] = (this.redoStack = [])
     this.publishHistory()
@@ -251,11 +299,37 @@ export class XlsxCollab implements Adapter<XOp> {
       for (let e = this[stack].at(-1); e?.kind === 'op' && (await this.client.direct('collab.xlsx.lost', [e.id])).length; e = this[stack].at(-1)) this[stack] = this[stack].filter((x) => x !== e)
   }
 
+  /** the operation `id` of ours is too old to be taken back once the one after it was (counted by our ids, one at most for each record, see `MAX_RECS`) */
+  private aged(id: string): boolean {
+    const [site, n] = id.split('.')
+    const [now, at] = this.id().split('.')
+    return site === now && Number(at) - Number(n) > MAX_RECS - 2
+  }
+
   private history(from: UndoEntry[], to: UndoEntry[], which: 'prev' | 'next'): Promise<unknown> {
     const e = from.pop()
     if (!e) return Promise.resolve(null)
     to.push(e)
+    // cells cut and pasted: the clear and the paste, in the order each way takes them
+    const next = from.at(-1)
+    if (e.kind === 'op' && next?.kind === 'op' && (which === 'prev' ? e.with === next.id : next.with === e.id)) {
+      from.pop()
+      if (which === 'prev' && this.aged(next.id)) {
+        // (the room forgets the clear before the paste: with the paste alone taken back, the cells would be nowhere)
+        to.pop()
+        return this.history(from, to, which)
+      }
+      to.push(next)
+      this.publishHistory()
+      const both = [this.back(e, which, true), this.back(next, which, true)] as Promise<XlsxEditResult | null>[]
+      return Promise.all(which === 'prev' ? both : both.reverse()).then(([paste, clear]) => (paste ? withCleared(paste, clear) : clear))
+    }
     this.publishHistory()
+    return this.back(e, which)
+  }
+
+  /** takes `e` back, or makes it again. `paired`: one of two that are one step, so none before it is taken in its place */
+  private back(e: UndoEntry, which: 'prev' | 'next', paired = false): Promise<unknown> {
     if (e.kind === 'op') {
       const op: XOp = { t: 'revert', id: this.id(), target: e.id, which, follows: true, ...(e.block ? { block: true } : {}) }
       const done = this.done
@@ -266,7 +340,7 @@ export class XlsxCollab implements Adapter<XOp> {
         this.undoStack = this.undoStack.filter((x) => x !== e)
         this.redoStack = this.redoStack.filter((x) => x !== e)
         this.publishHistory()
-        if (this.done !== done) return r
+        if (paired || this.done !== done) return r
         return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
       })
     }
@@ -361,6 +435,28 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   async apply(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
+    const move = kind === 'local' ? this.moves.get(op) : undefined
+    if (!move) return this.write(op, kind)
+    if (op === move.paste) {
+      if (move.refused) throw move.refused
+      return this.write(op, kind)
+    }
+    try {
+      // (a paste that would be refused clears nothing. Over the very cells cut, that is known only once they are cleared)
+      const { clear, paste } = move
+      const [g, to] = [(clear.op as { range: Range }).range, (paste.op as { range: Range }).range]
+      const over = paste.sheet === clear.sheet && g.r0 <= to.r1 && g.r1 >= to.r0 && g.c0 <= to.c1 && g.c1 >= to.c0
+      if (!over) await this.client.direct('collab.xlsx.vet', paste)
+      const res = await this.write(op, kind)
+      if (op.renamed && paste.op.op === 'paste') paste.op = { ...paste.op, cells: clearedClip(paste.op.cells, paste.op.from, paste.op.from.name ?? '', op.renamed) }
+      return res
+    } catch (e) {
+      move.refused = e
+      throw e
+    }
+  }
+
+  private async write(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
     if (op.t === 'comment') return applyComment(this.client, op)
     // (a revert that follows structural changes always says what it takes back: one from the room without it is no
     // editor's, and each copy's own record would not be every copy's)

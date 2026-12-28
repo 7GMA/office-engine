@@ -40,7 +40,7 @@ import {
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, TABLE_FILTER } from './types'
-import { relocationBack } from './clip'
+import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
@@ -72,6 +72,8 @@ interface BookState {
 export interface Change {
   /** its number among the steps of undo made in this workbook */
   step?: number
+  /** the paste of cells cut: the step before it that cleared them where they were, taken back and made again with it */
+  with?: number
   sheet: number
   cells: CellChange[]
   range: Range
@@ -792,7 +794,9 @@ export class XlsxEditor {
 
   /** the steps undo and redo can take back now */
   get history(): { undo: number; redo: number } {
-    return { undo: this.undoStack.length, redo: this.redoStack.length }
+    // (a cut and paste is two of them)
+    const count = (stack: Change[]) => stack.length - stack.filter((x) => x.with !== undefined && stack.some((y) => y.step === x.with)).length
+    return { undo: count(this.undoStack), redo: count(this.redoStack) }
   }
   private styleEd?: StyleEditor
   private stylesPath?: string
@@ -1117,7 +1121,7 @@ export class XlsxEditor {
       const op = this.leavingOut(d, given)
       this.guardOp(d, op)
       this.denyCutOp(sheet, d, op)
-      if (op.op === 'paste') await this.denyBelow(d, op)
+      if (op.op === 'paste') await this.denyPaste(d, op)
     }
   }
 
@@ -1286,7 +1290,11 @@ export class XlsxEditor {
   private newStep(ch: Change) {
     ch.step = ++this.steps
     this.undoStack.push(ch)
-    if (this.undoStack.length > 200) this.undoStack.shift()
+    if (this.undoStack.length > 200) {
+      const gone = this.undoStack.shift()!
+      // (cells cut go with their paste: taken back alone, it would leave them nowhere)
+      if (this.undoStack[0].with === gone.step) this.undoStack.shift()
+    }
     this.redoStack = []
   }
 
@@ -2041,14 +2049,16 @@ export class XlsxEditor {
     const ch = this.undoStack.pop()
     if (!ch) return null
     this.redoStack.push(ch)
-    return { ...this.step(ch, 'prev'), undone: true }
+    const res: XlsxEditResult = { ...this.step(ch, 'prev'), undone: true }
+    return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undo()) : res
   }
 
   redo(): XlsxEditResult | null {
     const ch = this.redoStack.pop()
     if (!ch) return null
     this.undoStack.push(ch)
-    return this.step(ch, 'next')
+    const res = this.step(ch, 'next')
+    return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redo()!, res) : res
   }
 
   // ---------------------------------------------------------------- collaboration
@@ -2995,6 +3005,42 @@ export class XlsxEditor {
     return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells, ...(skip.length ? { rows } : {}) }
   }
 
+  /** what a paste is refused for besides what it would cut through */
+  private async denyPaste(d: SheetData, op: Extract<SheetOp, { op: 'paste' }>) {
+    const { r0, c0 } = op.range
+    const h = op.cells.length
+    const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
+    const last = h ? rowsFrom(r0, h, op.skip ?? [])[h - 1] : r0 - 1
+    if (last >= MAX_ROWS || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
+    // (cut, the block is one: it cannot go around the rows the filter hides)
+    if ((op.moved || op.kept) && h && w) await this.denyHidden(d, { r0, c0, r1: last, c1: c0 + w - 1 }, HIDDEN_PASTE)
+    await this.denyBelow(d, op)
+  }
+
+  /**
+   * Pastes cells that are still where they were cut (`clears`): they are cleared there first, and the two are one step
+   * of undo. A paste that is refused leaves everything as it was.
+   */
+  async pasteCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>): Promise<XlsxEditResult> {
+    await this.ready()
+    const { from } = op
+    const at = this.wb.sheets.findIndex((x) => x.path === from.sheet)
+    if (at < 0 || !op.cells.length) return this.sheetOp(sheet, op)
+    const redo = this.redoStack
+    const cleared = await this.sheetOp(at, { op: 'clear', range: cutFrom(op), hidden: true })
+    try {
+      const cells = cleared.renamed ? clearedClip(op.cells, from, this.wb.sheets[at].name, cleared.renamed) : op.cells
+      const res = await this.sheetOp(sheet, { ...op, cells })
+      // (cells with nothing in them were cleared by no step)
+      if (cleared.step !== undefined) this.undoStack[this.undoStack.length - 1].with = cleared.step as number
+      return withCleared(res, cleared)
+    } catch (e) {
+      if (cleared.step !== undefined) this.undo()
+      this.redoStack = redo
+      throw e
+    }
+  }
+
   /**
    * Writes copied cells with their top left at `at`, in one undo step: values as they were, formats, formulas.
    * A copied formula reads the cells at the same distance from it as before. Cells that were cut (`moved`: they
@@ -3008,12 +3054,9 @@ export class XlsxEditor {
     // (the rows of the block go to the rows from `r0` on, past those left out)
     const to = rowsFrom(r0, h, op.skip ?? [])
     const last = h ? to[h - 1] : r0 - 1
-    if (last >= MAX_ROWS || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
     if (h * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to paste at once (${(h * w).toLocaleString()})`)
     await this.wb.ensure(d, r0, last)
-    // (cut, the block is one: it cannot go around the rows the filter hides)
-    if ((op.moved || op.kept) && h && w) await this.denyHidden(d, { r0, c0, r1: last, c1: c0 + w - 1 }, HIDDEN_PASTE)
-    await this.denyBelow(d, op)
+    await this.denyPaste(d, op)
     const dr = op.kept ? 0 : r0 - op.from.r0
     const dc = op.kept ? 0 : c0 - op.from.c0
     const here = this.wb.sheets[sheet].name

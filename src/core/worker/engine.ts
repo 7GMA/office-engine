@@ -335,8 +335,10 @@ export class Engine {
         return this.xed().filterValues(args[0] as number, args[1] as number)
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
-      case 'xlsx.sheetOp':
-        return this.withHistory(this.xed().sheetOp(args[0] as number, args[1] as SheetOp))
+      case 'xlsx.sheetOp': {
+        const op = args[1] as SheetOp
+        return this.withHistory(op.op === 'paste' && op.moved && op.clears ? this.xed().pasteCut(args[0] as number, op) : this.xed().sheetOp(args[0] as number, op))
+      }
       case 'xlsx.replace':
         return this.withHistory(this.xed().replace(args[0] as number, args[1] as string, args[2] as string, args[3] as FindOptions, args[4] as { r: number; c: number } | undefined))
       case 'xlsx.bookOp':
