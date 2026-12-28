@@ -1021,7 +1021,11 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
       let name = link.anchor
       for (const [odf, word] of this.conv.bmNames) if (word === link.anchor) name = odf
       href = '#' + name
-    } else if (link.rid !== undefined) href = this.now.rels.get(link.rid)?.target
+    } else if (link.rid !== undefined) {
+      href = this.now.rels.get(link.rid)?.target
+      // (a relative one from inside the package, as the reader takes it)
+      if (href && !/^(?:[a-z][\w+.-]*:|[/#?])/i.test(href)) href = '../' + href
+    }
     return href === undefined ? undefined : `<text:a xlink:type="simple" xlink:href="${escAttr(href)}">`
   }
 

@@ -10,6 +10,7 @@ import type {
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
+import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
@@ -2231,8 +2232,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
-    const href = /^[a-z][\w+.-]*:/i.test(url.trim()) || url.startsWith('#') ? url.trim() : 'https://' + url.trim()
-    // (refused by the worker when following it could run code: javascript:, data:…)
+    const href = typedHref(url)
+    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
     const lk = await this.client.call('docx.link', href)
     const style: RunSet = { ...LINK_LOOK }
     if (collapsed(sel) && !inLink) {
