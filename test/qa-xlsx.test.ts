@@ -655,6 +655,19 @@ describe('xlsx: one decimal more or less', () => {
     // (a date became 0.0: the cell showed its serial number)
     for (const f of ['yyyy-mm-dd', 'h:mm', '[h]:mm:ss', 'm/d/yyyy h:mm']) expect([f, decimals(f, 1), decimals(f, -1)]).toEqual([f, f, f])
   })
+
+  test('a 0 in brackets, in quotes or after a backslash is no decimal place', async () => {
+    const { decimals } = await import('../src/react/xlsx/XlsxToolbar')
+    // (`[$€-407]` became `[$€-40.07]`)
+    expect(decimals('[$€-407] #,##0.00', 1)).toBe('[$€-407] #,##0.000')
+    expect(decimals('[$€-407] #,##0.00', -1)).toBe('[$€-407] #,##0.0')
+    expect(decimals('[$£-809]#,##0', 1)).toBe('[$£-809]#,##0.0')
+    expect(decimals('[Color10]#,##0.00', 1)).toBe('[Color10]#,##0.000')
+    expect(decimals('[>=100]0.0;0.00', 1)).toBe('[>=100]0.00;0.000')
+    expect(decimals('"Q0" 0.00', 1)).toBe('"Q0" 0.000')
+    expect(decimals('\\00.0', 1)).toBe('\\00.00')
+    expect(decimals('0.00;"0"', 1)).toBe('0.000;"0"')
+  })
 })
 
 describe('xlsx: formats a file names by number alone', () => {
