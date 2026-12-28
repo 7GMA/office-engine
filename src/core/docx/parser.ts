@@ -1223,9 +1223,16 @@ export class Converter {
       sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src, ...(fl ? { fl } : {}) })
       return
     }
-    const target = this.target(desc(el, 'imagedata')?.a['r:id'])
+    const data = desc(el, 'imagedata')
+    const target = this.target(data?.a['r:id'])
+    // (a fraction, or with `f` in 65536ths)
+    const cut = (v: string | undefined) => {
+      const n = v?.endsWith('f') ? Number(v.slice(0, -1)) / 65536 : Number(v ?? 0)
+      return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
+    }
+    const crop = ['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as [number, number, number, number]
     const tp = desc(el, 'textpath')
-    if (target && w && h) sink.push({ t: 'img', target, w, h, href, src, ...(fl ? { fl } : {}) })
+    if (target && w && h) sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop.some((v) => v) ? { crop } : {}) })
     else if (tp?.a.string && shape) {
       // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')

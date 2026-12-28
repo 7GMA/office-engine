@@ -77,8 +77,13 @@
  * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
  * - 34: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
  *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
+ * - 35: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ *   than before
+ * - 36: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
+ *   and embedded objects that were dropped), so an operation made against the old reading may not fit the new one; an
+ *   edit of a VML picture is written, and a replaced picture loses the old one's cut
  */
-export const OPS_REV = 34
+export const OPS_REV = 36
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
