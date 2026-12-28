@@ -8,7 +8,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { writeCfb } from './cfb-writer'
-import { cat, comment10, defaultMaster, filled, fixed, group, lined, oa, oaScheme, P, PptBuilder, progTag, rec, samplePpt, shape, TX, u16, u32 } from './ppt-builder'
+import { cat, comment10, defaultMaster, filled, fixed, group, lined, oa, oaScheme, P, png, PptBuilder, progTag, rec, samplePpt, shape, TX, u16, u32 } from './ppt-builder'
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/legacy/${name}`, import.meta.url)))
 
@@ -275,6 +275,18 @@ describe('PowerPoint 97-2003', () => {
     expect(bmp.subarray(14)).toEqual(dib)
     expect(await zip.bytes('ppt/media/image3.emf')).toEqual(emf)
     expect(await zip.text('[Content_Types].xml')).toContain('Extension="emf" ContentType="image/x-emf"')
+  })
+
+  test('a delayed picture whose FBSE gives its size as 0 is still shown', async () => {
+    const b = new PptBuilder()
+    b.master(defaultMaster())
+    const data = png(8, 8)
+    const pib = b.picture(data, 'png', true)
+    b.slide({ shapes: [shape({ spt: 75, at: [432, 432, 1000, 800], props: [[P.pib, pib]] })] })
+    const bytes = b.build()
+    const { slides } = await openPpt(bytes)
+    expect(slides[0].els.map((e) => e.t === 'pic' && e.target)).toEqual(['ppt/media/image1.png'])
+    expect(await (await pptx(bytes)).bytes('ppt/media/image1.png')).toEqual(data)
   })
 
   test('shapes: flips, rotated frames, connectors, shadows, picture fills, master shapes, hidden shapes', async () => {

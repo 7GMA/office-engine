@@ -291,10 +291,18 @@ export class BlipStore {
       const inner = Rec.at(e.buf, e.start + at, e.end)
       if (inner && inner.type >= BLIP_FIRST && inner.type <= BLIP_LAST) return blipOf(inner)
     }
-    const off = e.u32(28)
-    if (!this.pictures || !e.u32(20)) return undefined
-    const r = Rec.at(this.pictures, off)
-    return r && r.type >= BLIP_FIRST && r.type <= BLIP_LAST ? blipOf(r) : undefined
+    const size = e.u32(20)
+    const refs = e.u32(24)
+    const id = e.bytes(2, 16)
+    const used = refs > 0 || id.some((byte) => byte !== 0)
+    if (!this.pictures || (!size && !used)) return undefined
+    const r = Rec.at(this.pictures, e.u32(28))
+    if (!r || r.type < BLIP_FIRST || r.type > BLIP_LAST) return undefined
+    if (used) {
+      const first = r.bytes(0, 16)
+      for (let i = 0; i < 16; i++) if (first[i] !== id[i]) return undefined
+    }
+    return blipOf(r)
   }
 }
 
