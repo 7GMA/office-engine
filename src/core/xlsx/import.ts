@@ -11,9 +11,9 @@
 import { detectSeparator, fieldValue } from '../convert'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import type { ByteSource } from '../source'
-import type { ColInfo } from './types'
+import type { CellInput, ColInfo } from './types'
 import { joinCols } from './layout'
-import { MAX_COL, T_BOOL, T_NUM, T_STR, type SheetData } from './workbook'
+import { MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
 export interface DelimitedImport {
   /** the text's bytes (a File, a buffer, a URL) */
@@ -138,6 +138,53 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
       }
     }
   }
+}
+
+/** the name of the sheet a file is imported in: the one given, as it is, else the file's without its extension */
+export const importName = (source: ByteSource, name?: string): string => (name ?? (source.name ?? '').replace(/\.[^./\\]+$/, '')).trim()
+
+/** what a delimited text file puts in a sheet, as a shared session sends it (see `readFields`) */
+export interface FileFields {
+  /** the sheet's name */
+  name: string
+  /** the cells that hold something, each with what it is (`CellInput.read`), in parts that fit a message */
+  parts: CellInput[][]
+  cols: ColInfo[]
+}
+
+/** what the cells of a part take up in a message, at most about (a hub refuses messages past 16 MiB, or less) */
+const PART_BYTES = 4 << 20
+
+/**
+ * The cells `loadDelimited` makes of a file, for a shared session: the others have no file to stream, they are sent
+ * what this copy read in it. A file that fits no sheet is refused.
+ */
+export async function readFields(imp: DelimitedImport, name?: string): Promise<FileFields> {
+  const d = new SheetData()
+  // (all of them at once: there is no sheet to read the rest for later)
+  await loadDelimited(d, { ...imp, budget: Infinity }, { chunk: async () => {}, reset: () => {} })
+  if (d.maxRow >= MAX_ROWS) throw new Error(`The file has ${(d.maxRow + 1).toLocaleString('en-US')} rows: a sheet holds at most ${MAX_ROWS.toLocaleString('en-US')}, so it cannot be imported in a shared document. Nothing was added.`)
+  const parts: CellInput[][] = []
+  let size = Infinity
+  for (let r = 0; r <= d.maxRow; r++) {
+    const row = d.rows[r]
+    if (!row) continue
+    for (let k = 0; k < row.length; k += 4) {
+      const [c, t, v] = [row[k] as number, row[k + 1], row[k + 2]]
+      // (-0 is 0 to everybody, as it is once sent)
+      const cell: CellInput =
+        t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
+      // (its keys and numbers, and three bytes for a letter)
+      const bytes = 64 + cell.input.length * 3
+      if (size + bytes > PART_BYTES) {
+        parts.push([])
+        size = 0
+      }
+      parts[parts.length - 1].push(cell)
+      size += bytes
+    }
+  }
+  return { name: importName(imp.source, name), parts, cols: d.colInfo }
 }
 
 async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport): Promise<void> {

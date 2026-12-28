@@ -41,8 +41,11 @@ type Operation =
   /**
    * Each cell says what it was read as where it was typed (`CellInput.read`), and every replica applies that. `locale`
    * and `year` are what it was typed with: they decide nothing for a cell that carries its reading; a cell without one
-   * is read with `locale` as versions before did. `validate`, `around` (see `SetOptions`): to be checked here before it is shared, never sent */
-  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean; grow?: boolean }
+   * is read with `locale` as versions before did. `validate`, `around` (see `SetOptions`): to be checked here before it is shared, never sent.
+   * `ordered`: a part of a file imported. The copy that sends it applies it, as the others do, once the hub has ordered
+   * it: each part goes in a message of its own, and until then its cells follow the rows and columns others change.
+   */
+  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean; grow?: boolean; ordered?: true }
   /**
    * `patch.style`: a paint-format op names its format as content (see `XfSpec`); `patch.xf` is what versions before sent, an index of the sender's table.
    * `patch.skip` (as `skip` of `replace` and of a `clear`, `fill` or `paste`): the rows a filter hid where it was made, which every copy leaves as they are

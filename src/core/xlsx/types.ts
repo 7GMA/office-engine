@@ -412,6 +412,8 @@ export interface XlsxEditResult {
   layout?: SheetProgress
   /** sheet list changed */
   sheets?: SheetInfo[]
+  /** the path of the sheet added (`bookOp` add, `xlsx.import`) */
+  added?: string
   /** sheets whose formula values changed (cached rows are stale) */
   recalc?: number[]
   /** the sheet reaches further than before (a formula filled cells past its last row / column): its rows and columns now */

@@ -25,7 +25,7 @@ import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit 
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
-import { loadDelimited, type DelimitedImport } from './import'
+import { importName, loadDelimited, type DelimitedImport } from './import'
 import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
@@ -3902,6 +3902,7 @@ export class XlsxEditor {
     }
     let recalc: number[] | undefined
     let relocated: Relocation | undefined
+    let added: string | undefined
     let copied: { original: RNode; node: RNode; from: string; to: string } | undefined
     switch (op.op) {
       case 'add': {
@@ -3925,6 +3926,7 @@ export class XlsxEditor {
         sheetsEl.c.splice(at, 0, node)
         sheetsEl.self = false
         const info = { name, index: after + 1, path, hidden: false }
+        added = path
         const order = sheets.map((_, i) => i)
         sheets.push({ ...info, index: sheets.length })
         order.splice(after + 1, 0, sheets.length - 1)
@@ -4062,7 +4064,7 @@ export class XlsxEditor {
       this.wb.calc.invalidate()
       recalc = [...this.wb.calc.recalc([], [], true, true)]
     }
-    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
+    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(added ? { added } : {}), ...(recalc ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
   }
 
   /**
@@ -4242,9 +4244,9 @@ export class XlsxEditor {
    * when it is loaded, like a sheet's XML does. `name` defaults to the file's name.
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
-    const base = sheetName((name ?? imp.source.name ?? '').replace(/\.[^./\\]+$/, '')) || 'Imported'
+    const base = sheetName(importName(imp.source, name)) || 'Imported'
     const res = await this.bookOp({ op: 'add', name: base, after })
-    this.wb.loaders.set(this.wb.sheets[after + 1].path, (d, report) => loadDelimited(d, imp, report))
+    this.wb.loaders.set(res.added!, (d, report) => loadDelimited(d, imp, report))
     return res
   }
 
