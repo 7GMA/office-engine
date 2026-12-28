@@ -698,11 +698,20 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
   }
   /** a run's cache key: its text, and the directions it is measured with */
   const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}` : text)
+  // (how far the first line starts before its place, for a number that ends there or is centred on it)
+  let early = 0
   if (p.marker && p.marker.text) {
     add(segs, await once(p.marker, async () => {
       const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
       return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), base })
     }))
+    if (p.marker.jc) {
+      for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
+      // (the space of w:suff is after the number)
+      const last = segs[segs.length - 1]
+      if (!p.marker.tab && last?.k === 'text' && last.text.endsWith(' ')) early -= last.adv[last.text.length - 1]
+      if (p.marker.jc === 'center') early /= 2
+    }
   }
   const code = codeColors(p)
   let at = 0
@@ -779,7 +788,7 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
     empty,
     indL: (ps.indL ?? 0) * PX,
     indR: (ps.indR ?? 0) * PX,
-    indFirst: (ps.indFirst ?? 0) * PX,
+    indFirst: (ps.indFirst ?? 0) * PX - early,
     padL: (ps.bidi ? ps.indR ?? 0 : ps.indL ?? 0) * PX,
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
@@ -919,7 +928,8 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const rtl = !!m.p.ps.bidi
     const lead = rtl ? m.padL : indent
     const left = Math.max(r0.x, 0) + (r0.x <= 0 ? lead : Math.max(0, lead - r0.x))
-    const right = Math.min(r0.x + r0.w, width - (rtl ? indent : m.padR))
+    // (the first line of one can start outside the margin, as one of a left-to-right paragraph can: a number that ends at its place)
+    const right = Math.min(rtl && r0.x + r0.w >= width ? Infinity : r0.x + r0.w, width - (rtl ? indent : m.padR))
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left

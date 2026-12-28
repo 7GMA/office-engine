@@ -19,7 +19,7 @@ import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
-import { bareDocx, para, table, wordPart, type DocxParts } from './docx-builder'
+import { bareDocx, item, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
 import { buildFont } from './font-tables'
 
@@ -464,6 +464,37 @@ describe('lines on the page', () => {
     expect(ls[0].x).toBe(96 + 48)
     expect(item.x).toBe(96 + 96)
     expect(ls[1].x).toBe(96 + 96)
+  })
+
+  test('a list number ends at, or is centred on, its place when the level says so; the text is where it was (#207)', async () => {
+    // (from the text margin, px: where the number starts and ends, where the text starts)
+    const at = async (lvl: string, text = 'text') => {
+      const [page] = await layout(item(text), listParts(lvl))
+      const ts = texts(page.items).sort((a, b) => a.x - b.x)
+      const end = ts[0].x + ts[0].advances.reduce((a, b) => a + b, 0)
+      return [ts[0].x - 96, end - 96, ts.find((t) => t.text.includes(text))!.x - 96]
+    }
+    const level = (text: string, jc: string, more = '', ind = 'w:left="1440" w:hanging="720"') => `<w:numFmt w:val="decimal"/>${more}<w:lvlText w:val="${text}"/><w:lvlJc w:val="${jc}"/><w:pPr><w:ind ${ind}/></w:pPr>`
+    // the number's place is 48 px in, the text's 96 px; "1." is 32 px wide
+    expect(await at(level('%1.', 'left'))).toEqual([48, 80, 96])
+    expect(await at(level('%1.', 'right'))).toEqual([16, 48, 96])
+    expect(await at(level('%1.', 'end'))).toEqual([16, 48, 96])
+    expect(await at(level('%1.', 'center'))).toEqual([32, 64, 96])
+    // wider than the indent: the next default stop (48 px apart) when it starts there; it fits when it ends there
+    expect(await at(level('Art%1.', 'left'))).toEqual([48, 128, 144])
+    expect(await at(level('Art%1.', 'right'))).toEqual([-32, 48, 96])
+    // a space, or nothing, after it (w:suff)
+    expect((await at(level('%1.', 'right', '<w:suff w:val="space"/>')))[2]).toBe(56)
+    expect((await at(level('%1.', 'right', '<w:suff w:val="nothing"/>')))[2]).toBe(48)
+    // right-to-left: the same from the right margin, also for a number that goes past it (the text's right edge, the number's left)
+    const rtl = async (jc: string, ind: string) => {
+      const [page] = await layout(item('\u05d0\u05d1').replace('</w:pPr>', '<w:bidi/></w:pPr>'), listParts(level('Art%1.', jc, '', ind)))
+      const ts = texts(page.items).sort((a, b) => a.x - b.x)
+      return [816 - 96 - (ts[0].x + ts[0].advances.reduce((a, b) => a + b, 0)), 816 - 96 - ts[1].x]
+    }
+    expect((await rtl('right', 'w:left="1440" w:hanging="720"'))[1]).toBeCloseTo(48)
+    expect((await rtl('right', 'w:left="720" w:hanging="720"'))[1]).toBeCloseTo(0)
+    expect((await rtl('right', 'w:left="720" w:hanging="720"'))[0]).toBeCloseTo(48)
   })
 
   test('line spacing: single from the font, multiples, exact and at least', async () => {

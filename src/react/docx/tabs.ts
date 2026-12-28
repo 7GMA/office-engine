@@ -9,6 +9,7 @@
  * after every change. A slide's paragraphs with tabs are laid out the same way.
  */
 import { createElement, type ReactNode } from 'react'
+import type { ParaStyle } from '../../core/docx/types'
 
 const PX = 96 / 72
 
@@ -27,6 +28,9 @@ export function tabPieces(text: string, ptab?: { a: string; indent?: boolean; ld
 }
 /** where a tab goes without a stop set, in a document that does not say: the next half inch */
 const DEFAULT_STOP = 36 * PX
+
+/** the default tab stop of the document: the tab size of its paragraphs (a length) */
+const defaultStop = (size: string | undefined) => (/px$/.test(size ?? '') && parseFloat(size!) >= 1 ? parseFloat(size!) : DEFAULT_STOP)
 
 interface Stop {
   /** px from the text margin */
@@ -123,8 +127,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const width = pel.clientWidth
   const indL = px(cs.paddingLeft)
   const indR = px(cs.paddingRight)
-  // the default tab stop of the document: the tab size of its paragraphs (a length)
-  const every = /px$/.test(cs.tabSize ?? '') && px(cs.tabSize) >= 1 ? px(cs.tabSize) : DEFAULT_STOP
+  const every = defaultStop(cs.tabSize)
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
@@ -180,8 +183,57 @@ export function layoutParas(paras: Iterable<HTMLElement>) {
   }
 }
 
-/** lays out the tabs of every paragraph under `root` whose tabs are elements (`data-tabs`: see `ParaView`) */
+/** what `layoutMarkers` needs of a list item: "place of its number,hanging indent;stops" (pt), the indent being one of the stops */
+export function markAttr(ps: ParaStyle, hang: number): string {
+  const indL = ps.indL ?? 0
+  const stops = (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => t.pos)
+  if (hang) stops.push(indL)
+  return `${+(indL + (ps.indFirst ?? 0)).toFixed(2)},${hang};${stops.sort((a, b) => a - b).map((x) => +x.toFixed(2)).join(',')}`
+}
+
+/**
+ * The room the numbers of list items take (`data-mark`): up to the tab stop after them. That is the hanging indent, which
+ * the page has them at already, unless the number is wider or a stop is set before it. The numbers are all read before
+ * any is written: the page is laid out once for a list, however long.
+ */
+function layoutMarkers(root: ParentNode) {
+  const all = Array.from(root.querySelectorAll<HTMLElement>('.de-marker[data-mark]'))
+  const pel = all[0]?.parentElement
+  if (!pel) return
+  const range = pel.ownerDocument.createRange()
+  const scale = (pel.offsetWidth && pel.getBoundingClientRect().width / pel.offsetWidth) || 1
+  const every = defaultStop((pel.ownerDocument.defaultView ?? window).getComputedStyle(pel).tabSize)
+  const known = new Map<string, { at: number; hang: number; stops: number[] }>()
+  const read = (attr: string) => {
+    const [own, stops] = attr.split(';')
+    const [at, hang] = own.split(',').map(Number)
+    const v = { at: at * PX, hang, stops: stops ? stops.split(',').map((x) => Number(x) * PX) : [] }
+    known.set(attr, v)
+    return v
+  }
+  const takes = all.map((el): [room: string, half?: string] => {
+    const num = el.firstElementChild as HTMLElement | null
+    const jc = num?.dataset.jc
+    range.selectNodeContents(num ?? el)
+    const w = jc === 'right' ? 0 : range.getBoundingClientRect().width / scale / (jc ? 2 : 1)
+    const half = jc === 'center' ? `${w.toFixed(2)}px` : undefined
+    const attr = el.dataset.mark!
+    if (!attr) return ['', half]
+    const { at, hang, stops } = known.get(attr) ?? read(attr)
+    const x = at + w + 0.01
+    const to = stops.find((s) => s > x) ?? (Math.floor(x / every) + 1) * every
+    return [Math.abs(to - at - hang * PX) < 0.05 ? `${hang}pt` : `${(to - at).toFixed(2)}px`, half]
+  })
+  all.forEach((el, i) => {
+    const [room, half] = takes[i]
+    if (el.style.minWidth !== room) el.style.minWidth = room
+    if (half !== undefined) (el.firstElementChild as HTMLElement).style.width = half
+  })
+}
+
+/** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
+  layoutMarkers(root)
   for (const pel of root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')) layoutParas([pel])
 }
