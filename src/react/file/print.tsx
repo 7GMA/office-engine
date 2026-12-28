@@ -126,8 +126,18 @@ function fitText(host: HTMLElement) {
   }
   const cuts: [Text, string][] = []
   const clips: HTMLElement[] = []
+  const hashed: [HTMLElement, string][] = []
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
     const node = el.firstChild
+    if (node?.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).className === 'de-spread') {
+      // a number at the two edges of its cell (a format with a fill)
+      const box = node as HTMLElement
+      const parts = [box.firstElementChild!, box.lastElementChild!].map((x) => x.getBoundingClientRect().width)
+      const wide = parts[0] + parts[1]
+      const room = box.getBoundingClientRect().width
+      if (wide > room + 0.5) hashed.push([box, '#'.repeat(Math.max(1, Math.floor(room / (wide / Math.max(1, box.textContent!.length)))))])
+      continue
+    }
     if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
     const text = node as Text
     const s = text.data
@@ -164,6 +174,7 @@ function fitText(host: HTMLElement) {
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
   for (const el of clips) el.style.overflow = 'hidden'
+  for (const [el, s] of hashed) el.textContent = s
 }
 
 interface Mounted {

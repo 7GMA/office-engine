@@ -66,6 +66,12 @@ type Tok =
   /** the word `General` inside a longer section: the number in the General format, at that place */
   | { k: 'general' }
   | { k: 'elapsed'; v: 'h' | 'm' | 's'; n: number }
+  /** `*` and a character: repeated, it fills the width the cell has left */
+  | { k: 'fill'; v: string }
+
+/** before the character of a `fill`, in the text while it is put together (no character of a file: XML does not allow it) */
+const FILL = '\uffff'
+const withoutFills = (text: string) => text.replace(/\uffff./gsu, '')
 
 interface Section {
   toks: Tok[]
@@ -192,7 +198,11 @@ function parseSection(src: string): Section {
       lit(' ')
       i += 2
     } else if (c === '*') {
-      i += 2
+      // (a `*` with nothing after it fills nothing)
+      const ch = src.codePointAt(i + 1)
+      const v = ch === undefined ? '' : String.fromCodePoint(ch)
+      if (v) toks.push({ k: 'fill', v })
+      i += 1 + v.length
     } else if (c === '[') {
       const e = src.indexOf(']', i)
       const body = src.slice(i + 1, e < 0 ? undefined : e)
@@ -256,7 +266,7 @@ function parseSection(src: string): Section {
       toks.push({ k: 'date', v: src[i] === 'a' ? 'a/p' : 'A/P' })
       isDate = true
       i += 3
-    } else if (japanese() && !toks.length && /^ge(?![a-z0-9+-])/.test(lower.slice(i, i + 3))) {
+    } else if (japanese() && !toks.some((t) => t.k !== 'fill') && /^ge(?![a-z0-9+-])/.test(lower.slice(i, i + 3))) {
       // only where the section starts: further on a `g` or an `e` may be part of something else
       japaneseAt.push({ at: toks.push({ k: 'date', v: 'g' }) - 1, v: '' })
       japaneseAt.push({ at: toks.push({ k: 'date', v: 'e' }) - 1, v: src[i + 1] })
@@ -455,6 +465,7 @@ function formatNumber(v: number, sec: Section): string {
         }
       } else if (t.k === 'lit') out += t.v
       else if (t.k === 'pct') out += '%'
+      else if (t.k === 'fill') out += FILL + t.v
     }
     if (!placed) out += body
   } else {
@@ -475,6 +486,7 @@ function formatNumber(v: number, sec: Section): string {
         }
       } else if (t.k === 'lit') res = t.v + res
       else if (t.k === 'pct') res = '%' + res
+      else if (t.k === 'fill') res = FILL + t.v + res
     }
     out = res
   }
@@ -491,6 +503,7 @@ function formatNumber(v: number, sec: Section): string {
       while (i + 1 < toks.length && toks[i + 1].k === 'digit') i++
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
+    else if (t.k === 'fill') out += FILL + t.v
   }
   return out
 }
@@ -597,6 +610,7 @@ function formatFraction(val: number, sec: Section): string {
       if (fixedRest) out += fixedRest
     } else if (t.k === 'lit') out += t.v
     else if (t.k === 'pct') out += '%'
+    else if (t.k === 'fill') out += FILL + t.v
   }
   return out
 }
@@ -678,6 +692,7 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
       else if (t.k === 'comma') out += ','
       else if (t.k === 'pct') out += '%'
       else if (t.k === 'slash') out += '/'
+      else if (t.k === 'fill') out += FILL + t.v
       return
     }
     const tv = t.v
@@ -736,9 +751,14 @@ function formatDate(v: number, sec: Section, date1904: boolean): string {
   return out
 }
 
+/** [index in the text, character]: what stands before the index is at the left edge of the cell, what follows at the right */
+export type Fill = [number, string]
+
 export interface Formatted {
   text: string
   color?: string
+  /** where in `text` the format fills the width of the cell (`*`), and with which character */
+  fill?: Fill
   /** a date outside the serials Excel has (TEXT() gives #VALUE!; a cell shows ########) */
   invalid?: boolean
 }
@@ -748,6 +768,15 @@ export interface Formatted {
  * on what shows as zero (-0.004 as 0.00), and tells a date out of range.
  */
 export function formatValue(v: number, fmt: string | undefined, date1904 = false, forText = false): Formatted {
+  const f = formatted(v, fmt, date1904, forText)
+  const at = f.text.indexOf(FILL)
+  if (at < 0) return f
+  // (Excel fills at the first one of a section)
+  return { ...f, text: withoutFills(f.text), fill: [at, String.fromCodePoint(f.text.codePointAt(at + 1)!)] }
+}
+
+/** `formatValue`, the fills still in the text */
+function formatted(v: number, fmt: string | undefined, date1904: boolean, forText: boolean): Formatted {
   if (!fmt || /^\s*general\s*$/i.test(fmt)) return { text: formatGeneral(v) }
   const secs = compile(fmt)
   let sec = secs[0]
@@ -778,17 +807,18 @@ export function formatValue(v: number, fmt: string | undefined, date1904 = false
     return { text: formatDate(v, sec, date1904), color: sec.color }
   }
   const neg = val < 0
-  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(text)) ? '-' + text : text, color: sec.color })
+  const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
     const n = formatGeneral(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
-    return signed(sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
+    return signed(sec.toks.map((t) => (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : t.k === 'fill' ? FILL + t.v : '')).join(''))
   }
   if (!sec.hasDigits) {
     // pure literal / text section ("-" for zero etc.)
     // (a section of nothing but `@`s shows a number once: `@@`)
-    const once = sec.toks.every((t) => t.k === 'text')
-    const lit = sec.toks.map((t, i) => (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i) ? formatGeneral(val) : '')).join('')
+    const once = sec.toks.every((t) => t.k === 'text' || t.k === 'fill')
+    const first = sec.toks.findIndex((t) => t.k === 'text')
+    const lit = sec.toks.map((t, i) => (t.k === 'lit' ? t.v : t.k === 'pct' ? '%' : t.k === 'text' && !(once && i !== first) ? formatGeneral(val) : t.k === 'fill' ? FILL + t.v : '')).join('')
     if (sec.toks.some((t) => t.k === 'text') || lit) return { text: lit, color: sec.color }
     return { text: formatGeneral(v), color: sec.color }
   }

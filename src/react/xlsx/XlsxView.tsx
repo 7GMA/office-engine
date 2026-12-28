@@ -1621,13 +1621,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
     const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
-      const [c, value, si, kind, format, parts] = cell
+      const [c, value, si, kind, format, parts, , filled] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
       const look = store.look(sheet, r, c)
       const raw = look?.text ?? value
       const runs = look?.text === undefined ? parts : undefined
+      const fill = look?.text === undefined ? filled : look.fill
       // (a rule's font color goes over the one the number format gives)
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
       const css = (lookCss(styles[si], look) ?? {}) as Record<string, string | number>
@@ -1705,6 +1706,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (cells) cells.push(c)
         else painted.set(r, [c])
       }
+      // the number format fills the width between two parts of the text: one at each edge (a currency sign, its number)
+      // (a format of nothing but a fill, `**`, has no text and still shows)
+      const spread = fill && text === raw && (text || fill[1].trim()) && !rot && !shrink && !look?.hide ? fill : undefined
       return (
         <div
           key={`${r}:${c}`}
@@ -1720,7 +1724,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         >
           {look && (look.bar || look.icon) && condDecor(look, ch, textAlign as string | undefined, alignItems as string | undefined, str)}
           {/* (a value its bar or icon stands for is not seen, and still said) */}
-          {text && look?.hide ? <span className="de-cf-said">{text}</span> : text && (
+          {text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
+            <span className="de-spread">
+              <span>{text.slice(0, spread[0])}</span>
+              <span className="de-spread-gap" aria-hidden data-with={spread[1].trim() ? spread[1].repeat(Math.min(1000, Math.ceil(cw / 2))) : undefined} />
+              <span>{text.slice(spread[0])}</span>
+            </span>
+          ) : text && (
             <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>

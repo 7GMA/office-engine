@@ -10,7 +10,7 @@ import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat } from './numfmt'
+import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { expandShared, formulaAt } from './structure'
 import { filteredRow } from './filtered'
@@ -856,6 +856,10 @@ export function stylesPartOf(pkg: OpcPackage, rels: Rels): string | undefined {
   return relOfType(rels, 'styles')?.target ?? (pkg.has(DEFAULT_STYLES_PART) ? DEFAULT_STYLES_PART : undefined)
 }
 
+/** a number of column `c` with style `s`, as its format shows it */
+const numberCell = (c: number, s: number, f: Formatted): CellOut =>
+  f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
+
 /**
  * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format
  * (General), which keeps its digits (what is shown is rounded to the column's width), and a text another program
@@ -1327,7 +1331,7 @@ export class XlsxWorkbook {
         switch (t) {
           case T_NUM: {
             const f = formatValue(v as number, xf.numFmt, this.date1904)
-            cells.push(f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1])
+            cells.push(numberCell(c, s, f))
             break
           }
           case T_SST: {
@@ -1352,7 +1356,7 @@ export class XlsxWorkbook {
             if (serial === null) cells.push([c, (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, ''), s, 1])
             else {
               const f = formatValue(serial, xf.numFmt, this.date1904)
-              cells.push(f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1])
+              cells.push(numberCell(c, s, f))
             }
             break
           }
@@ -1364,7 +1368,7 @@ export class XlsxWorkbook {
         // however the file stores one. A shared formula's cells have their own text only once they are written out:
         // until then they are in `depOf`.
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
-        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = [c, '', s, out[3], out[4], undefined, 1]
+        if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
       }
       const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
