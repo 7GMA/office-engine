@@ -1,4 +1,6 @@
 import type { ColumnRename } from './formula/transform'
+import type { Fill } from './numfmt'
+
 export interface SheetInfo {
   name: string
   index: number
@@ -8,6 +10,12 @@ export interface SheetInfo {
 
 /** CSS-ish props for a cell format (cellXfs entry). Keys are React style keys. */
 export type CellCss = Record<string, string | number>
+
+/** a defined name or a table a formula can name, and what it stands for */
+export interface BookName {
+  name: string
+  of: string
+}
 
 export interface WorkbookMeta {
   sheets: SheetInfo[]
@@ -114,9 +122,10 @@ export interface TextRun {
 
 /**
  * [col, text, styleIndex, kind (0 text,1 number,2 center), color?, parts of a rich text?, held: 1 when the cell shows
- * nothing and is not empty, having a formula or a value that is not an empty text (text beside it stops at it)]
+ * nothing and is not empty, having a formula or a value that is not an empty text (text beside it stops at it), fill: where
+ * the number format fills the width of the cell]
  */
-export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?]
+export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?, Fill?]
 
 /** a data bar: where it runs in its cell (0 the left edge, 1 the right), and how it is painted */
 export interface CondBar {
@@ -134,9 +143,10 @@ export interface CondBar {
 /** what the conditional formats make of a place, over its own format */
 export interface CondLook {
   css?: CellCss
-  /** the text, when a rule's number format changes it, and the color that format gives it */
+  /** the text, when a rule's number format changes it, the color that format gives it and where it fills the width of the cell */
   text?: string
   color?: string
+  fill?: Fill
   bar?: CondBar
   /** icon `i` of the set `set`: the one of level `level` of the `of` levels of its rule */
   icon?: { set: string; i: number; level: number; of: number }
@@ -385,6 +395,8 @@ export interface XlsxEditResult {
    * none, so this, not a count of results, says what the history holds
    */
   history?: { undo: number; redo: number }
+  /** the step of undo the edit made, by a name that stays its own while others are made after it (see `widen`) */
+  step?: number | string
   /** a fill of mode `auto`: what it amounted to, `series` when at least one column (row) was continued, else `copy` */
   filled?: 'copy' | 'series'
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
@@ -440,6 +452,12 @@ export type SheetOp =
   | { op: 'hideRows' | 'hideCols'; a: number; b: number; hidden: boolean }
   | { op: 'gridlines'; show: boolean }
   | { op: 'colWidth'; c0: number; c1: number; px: number }
+  /**
+   * Columns widened for what an edit wrote. `joins`: the step of that edit (`XlsxEditResult.step`), which they become
+   * part of wherever it is by now (one Undo takes back both). Undone meanwhile, they stay as they are; so does a column
+   * whose width was set since.
+   */
+  | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
   | { op: 'freeze'; rows: number; cols: number }
   /**

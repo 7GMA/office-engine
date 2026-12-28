@@ -67,3 +67,31 @@ describe('a change next to half of an emoji', () => {
     expect(r.runs).toEqual([t('a', { b: true }), t('😀'), t('b', { b: true })])
   })
 })
+
+describe('text put in at the edge of a link (#220)', () => {
+  const link = (text: string, lk = 'r:1', more: object = {}): RRun => ({ t: 'text', text, href: 'https://a.b', lk, s: { color: '#0563c1', u: 'single' }, src: [0, 1], ...more })
+  const parts = (runs: RRun[]) => runs.map((r) => `${r.lk ? '[' : ''}${r.text}${r.lk ? ']' : ''}`).join('|')
+  test('after its end and before its start it is not in the link; inside, it is', () => {
+    const runs = [t('see '), link('here')]
+    expect(parts(insertText(runs, 8, ' now'))).toBe('see |[here]| now')
+    expect(parts(insertText(runs, 6, 'XX'))).toBe('see |[heXXre]')
+    expect(parts(insertText([link('here')], 0, 'go '))).toBe('go |[here]')
+    // between two links, in neither; between two runs of one, in it
+    expect(parts(insertText([link('a'), link('b', 'r:2')], 1, '-'))).toBe('[a]|-|[b]')
+    expect(parts(insertText([link('a', 'r:1', { s: { b: true } }), link('b')], 1, '-'))).toBe('[a-]|[b]')
+  })
+  test('it goes on with what was typed after the link before', () => {
+    const once = insertText([t('see '), link('here')], 8, ' n')
+    expect(parts(insertText(once, 10, 'ow'))).toBe('see |[here]| now')
+  })
+  test('it has the look of the text beside the link, and what the author set', () => {
+    const typed = insertText([t('see ', { color: '#112233', sz: 12 }), link('here', 'r:1', { s: { sz: 12, b: true, color: '#0563c1', u: 'single' }, d: { b: true } })], 8, '!').at(-1)!
+    expect(typed.s).toEqual({ color: '#112233', sz: 12, b: true, u: undefined })
+    expect(typed.d).toEqual({ b: true, link: null })
+    expect((insertText([link('here')], 4, '!', { s: { color: '#ff0000' }, d: { color: 'FF0000' } }).at(-1)!.s as { color: string }).color).toBe('#ff0000')
+  })
+  test('text typed over a part of the link stays in it', () => {
+    expect(parts(insertText([t('see '), link('he')], 6, 'llo', undefined, undefined, 'r:1'))).toBe('see |[hello]')
+    expect(parts(insertText([t('see ')], 4, 'there', undefined, undefined, 'r:1'))).toBe('see there')
+  })
+})

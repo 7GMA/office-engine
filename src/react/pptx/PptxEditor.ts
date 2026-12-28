@@ -2,7 +2,7 @@ import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { getSel, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { getSel, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { collapsed, formatRange, normalize, plen, runAt, sliceRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of a selection with fields or equations (see `copy`) */
@@ -60,10 +60,29 @@ export interface PptxFormat {
 
 const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: r.math, hl: r.hl })
 
+/** what the link of a run is to the editor (`lk`): text typed after it is not in it. The run of the file keeps the link itself */
+const linkOf = (r: TRun): { lk?: string } => {
+  const to = r.show ?? r.jump ?? r.href
+  return to === undefined ? {} : { lk: `${r.show ? 'show' : r.jump !== undefined ? 'slide' : 'url'}:${to}` }
+}
+
+/** the link of each run. A line break and an equation have none in the file: between two runs of one link they are in that link */
+function linksOf(runs: TRun[]): { lk?: string }[] {
+  const out = runs.map(linkOf)
+  let from = -1
+  runs.forEach((r, i) => {
+    if (r.br || (r.fld && out[i].lk === undefined)) return
+    if (from >= 0 && out[from].lk !== undefined && out[from].lk === out[i].lk) for (let k = from + 1; k < i; k++) out[k] = out[i]
+    from = i
+  })
+  return out
+}
+
 function toEdit(p: TPara): EPara {
+  const links = linksOf(p.runs)
   // (`rp`: runs that differ in the file, in anything, are not joined: a joined run is written as its first)
-  const runs: RRun[] = p.runs.map((r) =>
-    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src, ...(r.rp ? { rp: r.rp } : {}) },
+  const runs: RRun[] = p.runs.map((r, i) =>
+    r.fld ? { t: 'fld', text: r.text, s: styleOf(r), src: r.src, ...links[i] } : { t: 'text', text: r.br ? '\n' : r.text, s: styleOf(r), src: r.src, ...(r.rp ? { rp: r.rp } : {}), ...links[i] },
   )
   return { runs: normalize(runs), base: p, algn: p.algn, k: p.k }
 }
@@ -603,7 +622,7 @@ export class PptxEditor implements RichHost<EPara> {
     const [a] = ordered(this, sel)
     const p = this.para(a.pa)
     if (!p) return null
-    const run = runAt(p.runs, collapsed(sel) ? a.o : a.o + 1)
+    const run = collapsed(sel) ? lookTyped(this, a) : runAt(p.runs, a.o + 1)
     const set = collapsed(sel) ? this.pend?.s : undefined
     const s = { ...((run?.s ?? {}) as RunStyle), ...set }
     // The size is the one on screen, which the steps and a typed number start from. Not in a text read shrunk to fit its

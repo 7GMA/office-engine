@@ -1,13 +1,13 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
-import { closeFormula, formulaContext, isFormula, rangeText, type FormulaContext } from '../../core/xlsx/formula/assist'
+import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
-import { argSlot, commonFunctions, functionInfo, suggestFunctions, type FnInfo } from '../../core/xlsx/formula/catalog'
+import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
@@ -57,6 +57,8 @@ const HH = 22
 const MAX_SCROLL_PX = 12_000_000
 /** rows above and below the view fitted to their text with it, at least: they scroll in at their height */
 const FIT_MARGIN = 20
+/** rows of a pasted text looked at for numbers their column is too narrow for */
+const PASTED_ROWS = 20_000
 const NO_CELLS: CellOut[] = []
 
 /** a cached block whose rows changed in the worker: to read again (see `stale`) */
@@ -1097,7 +1099,11 @@ interface EditState {
   point?: { s: number; e: number; sheet: string; ar: number; ac: number; fr: number; fc: number }
   /** autocomplete dismissed (Escape) for the word starting here (0, where no word starts: the functions offered as the formula begins) */
   noSuggest?: number
+  /** the name taken from the list, and where: nothing more is offered for it as it stands */
+  chosen?: { s: number; text: string }
 }
+
+const NO_NAMES: BookName[] = []
 
 /** pointing a reference is possible at the caret */
 function canPoint(e: EditState, fc: FormulaContext | null): boolean {
@@ -1198,8 +1204,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const editRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLDivElement>(null)
   const fxRef = useRef<HTMLTextAreaElement>(null)
-  /** the function the keys are on in the list offered, for the text it was offered for (`key`) */
-  const [sugAt, setSugAt] = useState<{ key: string; idx: number } | null>(null)
+  /** the function the keys are on in the list offered, for the text it was offered for (`key`); `keyed`: the keys went there */
+  const [sugAt, setSugAt] = useState<{ key: string; idx: number; keyed: boolean } | null>(null)
+  /** the names a formula of the sheet can use, read when one is begun */
+  const [names, setNames] = useState<BookName[]>([])
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
   /** paint format: style index copied from the active cell, applied to the next selection */
   const [painter, setPainter] = useState<number | null>(null)
@@ -1235,7 +1243,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** the column a row of entries began in: Enter after Tab goes back to it */
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
-  const lastRun = useRef<Promise<void>>(Promise.resolve())
+  const lastRun = useRef<Promise<unknown>>(Promise.resolve())
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
   const [findOpts, setFindOpts] = useState<FindOptions>({})
   const [matches, setMatches] = useState<FindMatch[]>([])
@@ -1651,13 +1659,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
     const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
-      const [c, value, si, kind, format, parts] = cell
+      const [c, value, si, kind, format, parts, , filled] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
       const look = store.look(sheet, r, c)
       const raw = look?.text ?? value
       const runs = look?.text === undefined ? parts : undefined
+      const fill = look?.text === undefined ? filled : look.fill
       // (a rule's font color goes over the one the number format gives)
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
       const css = (lookCss(styles[si], look) ?? {}) as Record<string, string | number>
@@ -1735,6 +1744,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (cells) cells.push(c)
         else painted.set(r, [c])
       }
+      // the number format fills the width between two parts of the text: one at each edge (a currency sign, its number)
+      // (a format of nothing but a fill, `**`, has no text and still shows)
+      const spread = fill && text === raw && (text || fill[1].trim()) && !rot && !shrink && !look?.hide ? fill : undefined
       return (
         <div
           key={`${r}:${c}`}
@@ -1750,7 +1762,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         >
           {look && (look.bar || look.icon) && condDecor(look, ch, textAlign as string | undefined, alignItems as string | undefined, str)}
           {/* (a value its bar or icon stands for is not seen, and still said) */}
-          {text && look?.hide ? <span className="de-cf-said">{text}</span> : text && (
+          {text && look?.hide ? <span className="de-cf-said">{text}</span> : spread ? (
+            <span className="de-spread">
+              <span>{text.slice(0, spread[0])}</span>
+              <span className="de-spread-gap" aria-hidden data-with={spread[1].trim() ? spread[1].repeat(Math.min(1000, Math.ceil(cw / 2))) : undefined} />
+              <span>{text.slice(spread[0])}</span>
+            </span>
+          ) : text && (
             <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>
@@ -2282,7 +2300,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
   const write = async (e: EditState, cells: CellInput[], range: Range) => {
-    if (await run(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }))) return widen(range, e.sheet)
+    if (await runWide(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }), range, e.sheet)) return
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
     const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
@@ -2457,18 +2475,36 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
-  const word = fctx?.word && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
+  // (a reference pointed at is no word being typed: the arrows go on pointing, also at Q1 beside a name Q1_Sales)
+  const typing = fctx?.word && !pointActive && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
+  const word = typing && edit?.chosen?.s === typing.s && edit.chosen.text === typing.text ? undefined : typing
+  // (before a parenthesis only a function can stand; a reference typed, `=Q1` beside a name Q1_Sales, is one)
+  const offered = word?.call || word?.ref ? NO_NAMES : names
   // a formula that begins ("=" and nothing after it yet): the functions the reader enters most are offered
   const begun = !!edit && !!fctx && edit.noSuggest !== 0 && edit.caret === edit.caretEnd && edit.caret > 0 && !edit.value.slice(1).trim()
   // (TRUE and FALSE are values as they stand: no function is offered for them, Enter enters "=A1=TRUE")
-  const sugg: FnInfo[] = begun ? commonFunctions(recentFunctions(), 8) : word && !/^(true|false)$/i.test(word.text) ? suggestFunctions(word.text, 8) : []
+  const wordText = word?.text ?? ''
+  const sugg = useMemo<Suggestion[]>(() => (begun ? commonFunctions(recentFunctions(), 8) : /^(true|false)$/i.test(wordText) ? [] : suggestWords(wordText, offered, 8)), [begun, wordText, offered])
   const hint = !sugg.length && fctx?.call ? functionInfo(fctx.call.name) : undefined
   const sugKey = begun ? '=' : word ? `${word.s}:${word.text}` : ''
   // The function the keys are on: the first one of a name being typed. Of the functions offered as a formula begins,
   // none (-1) until Alt+Down goes into the list: the arrows still point at cells there, and Enter enters what is typed.
   const sugIdx = sugAt?.key === sugKey ? Math.min(sugAt.idx, sugg.length - 1) : begun ? -1 : 0
-  const setSugIdx = (idx: number) => setSugAt({ key: sugKey, idx })
+  /** Enter enters what is typed (`=Rate`, not a function it is the start of), but for a function the keys went to in the list */
+  const keyed = sugAt?.key === sugKey && sugAt.keyed
+  const setSugIdx = (idx: number, by?: 'keys') => setSugAt({ key: sugKey, idx, keyed: by === 'keys' || keyed })
   useEffect(() => setSugAt(null), [sugKey])
+
+  const naming = !!fctx
+  const nameSheet = edit?.sheet
+  useEffect(() => {
+    if (!naming || nameSheet === undefined) return
+    let live = true
+    client.call('xlsx.names', store.indexOf(nameSheet)).then((n) => live && setNames(n), () => {})
+    return () => {
+      live = false
+    }
+  }, [naming, nameSheet])
 
   const inputEl = (): HTMLTextAreaElement | null => (inCell ? editRef.current : fxRef.current)
 
@@ -2538,12 +2574,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
-  const accept = (f: FnInfo) => {
+  const accept = (f: Suggestion) => {
     // (a formula that begins has no word yet: the name goes in at the caret)
     const w = word ?? (begun && edit ? { s: edit.caret, e: edit.caret, call: false } : undefined)
     if (!w) return
     setEdit((p) => {
       if (!p) return p
+      if (f.of !== undefined) {
+        const at = w.s + f.name.length
+        return { ...p, value: p.value.slice(0, w.s) + f.name + p.value.slice(w.e), caret: at, caretEnd: at, sync: p.sync + 1, point: undefined, chosen: { s: w.s, text: f.name } }
+      }
       const noArgs = !f.args.length && !f.variadic
       const ins = f.name + (w.call ? '' : noArgs ? '()' : '(')
       const caret = w.s + f.name.length + (noArgs && !w.call ? 2 : 1)
@@ -2695,13 +2735,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     scrollIntoView(next.ar, next.ac)
   }
 
-  /** columns that show #### for the numbers written in `range` are widened, as Excel does (a width set by hand stays) */
-  const widen = async (range: Range, of = sid) => {
+  /** an edit that writes numbers, then the columns that show #### for them widened (a save waits for both); whether it was made */
+  const runWide = async (p: Promise<XlsxEditResult | null>, range: Range, of = sid, most?: number) => {
+    let step: XlsxEditResult['step']
+    if (!(await run(p.then((r) => ((step = r?.step), r))))) return false
+    await widen(range, step, of, most)
+    return true
+  }
+
+  /**
+   * columns that show #### for the numbers written in `range` (its first `most` rows) are widened, as Excel does (a
+   * width set by hand stays), as a part of the step `joins` that wrote them
+   */
+  const widen = async (range: Range, joins: XlsxEditResult['step'], of = sid, most = 1000) => {
     // it runs after the edit's result: the document may have been closed (another one opened) meanwhile
     if (!editable || of !== sid || client.closed) return
     const live = s
     const need = new Map<number, number>()
-    const rows = await rowsOf(range.r0, Math.min(range.r1, range.r0 + 999)).catch((e: Error) => {
+    const rows = await rowsOf(range.r0, Math.min(range.r1, range.r0 + most - 1)).catch((e: Error) => {
       if (client.closed) return null
       throw e
     })
@@ -2721,11 +2772,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         need.set(c, Math.max(need.get(c) ?? 0, w))
       }
     }
-    for (const [c, px] of need) {
-      if (client.closed) return
-      await sheetOp({ op: 'colWidth', c0: c, c1: c, px: Math.min(px, 400) })
-      s.autoW.set(c, s.colAxis.size(c))
-    }
+    if (client.closed || !need.size) return
+    const cols = [...need].map(([c, px]) => ({ c, px: Math.min(px, 400) }))
+    // (a protected sheet that keeps its widths takes what was written all the same: nothing to say)
+    await run(client.call('xlsx.sheetOp', place(), { op: 'widen', cols, joins }).catch(() => null))
+    // (one that has another width by now was set by hand meanwhile)
+    for (const { c, px } of cols) if (live.colAxis.size(c) === px) live.autoW.set(c, px)
   }
 
   /** a column as wide as its longest text (double click on its edge) */
@@ -2788,10 +2840,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fmt = (patch: FmtPatch) => fmtAt(fmtRange(), patch)
   /** `focus`: the grid takes the focus back (the built-in toolbar); a host's control keeps it */
   const fmtAt = (range: Range, patch: FmtPatch, focus = true) => {
-    const done = run(client.call('xlsx.format', place(), range, patch))
+    let step: XlsxEditResult['step']
+    const done = run(client.call('xlsx.format', place(), range, patch).then((r) => ((step = r?.step), r)))
     // Wrap text shows all of the text: the rows grow; a number format shows its numbers: the columns widen
     if (patch.wrap) void done.then((ok) => (ok ? fitRows(range, false) : undefined))
-    if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range) : undefined))
+    if (patch.numFmt !== undefined) void done.then((ok) => (ok ? widen(range, step) : undefined))
     if (focus) focusGrid()
     return done
   }
@@ -3082,8 +3135,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     lastRun.current = (async () => {
       // (a date that is refused gives the cell no date format: what it holds would read as a day)
       if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }])))) return
-      await run(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }))
-      await widen(at)
+      await runWide(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }), at)
     })()
   }
 
@@ -3365,7 +3417,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const l = listAt
     if (!l?.data || i < 0 || i >= l.data.inputs.length) return
     closeList()
-    lastRun.current = run(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 })).then((done) => (done ? widen({ r0: l.r, c0: l.c, r1: l.r, c1: l.c }) : undefined))
+    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: l.r, c: l.c, input: l.data.inputs[i] }], { year: 0 }), { r0: l.r, c0: l.c, r1: l.r, c1: l.c })
   }
   // (whole columns are given the list down to the last row; what it starts from is the rule of their first cell)
   const openRules = async () => {
@@ -3578,7 +3630,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const from = moved ? { sheet: moved.sheet, r0: moved.r0, c0: moved.c0 } : { sheet: clip.data.sheet, r0: range.r0, c0: range.c0, ...(rows ? { rows } : {}) }
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
       const carried = pending && pasteCut(pending, moved ?? dest, moved ? pending.name : meta.sheets[sheet].name)
-      const pasted = sheetOp({ op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) })
+      let step: XlsxEditResult['step']
+      const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(moved ? { moved: true } : pending ? { kept: true } : {}) }).then((r) => ((step = r?.step), r)))
+      // (their numbers may be too long for the columns they are in now)
+      lastRun.current = pasted.then((done) => (done ? widen({ ...dest, r1: goes[goes.length - 1] }, step, sid, PASTED_ROWS) : undefined))
       // moved once: pasted again, they are copied. A paste that is refused has moved nothing: they are still cut.
       if (clip.cut) {
         const used = (store.clip = { ...clip, cut: false })
@@ -3600,7 +3655,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           if (!m || (m.r0 === r && m.c0 === c)) cells.push({ r, c, input: rows[0][0] })
         }
       }
-      void run(client.call('xlsx.set', place(), cells, typed))
+      const all = { ...rect }
+      lastRun.current = runWide(client.call('xlsx.set', place(), cells, typed), all, sid, PASTED_ROWS)
       return
     }
     // (the lines of a text go to the rows shown, past those the filter hides)
@@ -3613,7 +3669,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // Lines that go past a hidden row: the worker refuses them where that would write over what is below the list. In the
     // same call, sent at once: a save, an undo or a key that follows comes after the paste.
     const around = goes[goes.length - 1] !== at.r + rows.length - 1
-    void run(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed))
+    // (then the columns of pasted dates and amounts are as wide as typed ones make them; a save waits for it)
+    const dest = { r0: at.r, c0: at.c, r1: goes[goes.length - 1], c1 }
+    lastRun.current = runWide(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed), dest, sid, PASTED_ROWS)
   }
   const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
   const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))
@@ -3734,15 +3792,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         // until then the arrows, Tab and Enter are the cell's
         if (e.key === 'ArrowDown' && e.altKey && !mod) {
           e.preventDefault()
-          setSugIdx(0)
+          setSugIdx(0, 'keys')
           return
         }
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const n = sugg.length
-        setSugIdx((sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+        setSugIdx((sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n, 'keys')
         return
-      } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.altKey && !e.shiftKey && !mod)) {
+      } else if (e.key === 'Tab' ? keyed || !word || !isBookName(word.text, offered) : e.key === 'Enter' && keyed && !e.altKey && !e.shiftKey && !mod) {
         e.preventDefault()
         accept(sugg[sugIdx])
         return
@@ -3825,9 +3883,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const on = i === sugIdx
           return (
             // (while the keys are not in the list, the pointer over it does not take them there: Enter still enters the cell)
-            <div key={f.name} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
+            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
               <span className="de-fsug-name">{f.name}</span>
-              <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>
+              {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
               {on && <div className="de-fsug-desc">{f.desc}</div>}
             </div>
           )
