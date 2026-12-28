@@ -10,7 +10,7 @@ import { BlobSource } from '../src/core/source'
 import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
-import { opBackspace, opEnter, opInsert, ordered } from '../src/react/edit/input'
+import { lookTyped, opBackspace, opEnter, opInsert, ordered } from '../src/react/edit/input'
 import { plen, type Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 
@@ -89,6 +89,15 @@ async function session(box: number, readBack: boolean) {
     // (in a box that shrinks its text the size is told as the file counts it, without the shrinking)
     const file = (drawn: number) => Math.round((drawn / (el.text!.fontScale ?? 1)) * 100) / 100
     if (whole && pending !== undefined) return file(pending)
+    // (text was deleted there: what is typed goes on in its look, #745. The size that is drawn at once typed)
+    const kept = whole ? lookTyped(editor, a) : undefined
+    if (kept?.text === '') {
+      const was = editor.paras
+      editor.paras = was.map((q) => (q === p ? { ...p, runs: [{ ...kept, text: 'x' }] } : q))
+      const { sz } = editor.text()!.paras[Number(a.pa)].runs[0]
+      editor.paras = was
+      return file(sz)
+    }
     // the text run before `at`, as `runAt` picks it
     let from = 0
     let i = -1

@@ -668,7 +668,9 @@ await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), 
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
 // byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
 // open(src, { language: 'python' }): a text file is source code in this language (as the `language` prop)
-// the worker also emits `warning` ({ text }) when a file opened but not whole: a CSV with more than 16,384 columns (the viewer shows it as a message)
+// the worker also emits `warning` ({ text }) when a file opened but not whole (a CSV with more than 16,384 columns, or with a quote
+// that is never closed) and when formulas show #VALUE! for want of rows of a paged sheet (the viewer shows it as a message).
+// `save` and `xlsx.text` reject while a sheet's load has failed: what they would write lacks the rows that did not arrive
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)

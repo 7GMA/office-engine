@@ -1,5 +1,5 @@
 /** Excel formula engine: parse, evaluate, rewrite (fill / insert-delete / rename) and dependency extraction. */
-export { ERROR_CODES, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula } from './types'
+export { ERROR_CODES, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns } from './types'
 export type { CellInfo, CellProvider, CellRef, ErrorCode, EvalContext, PivotInfo, PivotLine, RangeRef, TableInfo, Value } from './types'
 export { FormulaSyntaxError } from './lexer'
 export { parseFormula } from './parser'

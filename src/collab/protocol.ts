@@ -95,24 +95,18 @@
  * - 42: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
  * - 43: footnotes and endnotes are counted again after an edit (each copy counts them itself)
- * - 44: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
- *   the view as not scrolled
- * - 45: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
- *   copy reads the upload itself)
- * - 46: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
- *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
- * - 47: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
- *   chosen in another column
- * - 48: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
- *   itself)
- * - 49: footnotes and endnotes are counted again after an edit (each copy counts them itself)
- * - 50: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
- *   of the language it was made in)
- * - 51: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
- * - 52: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
+ * - 44: in a sheet longer than Excel's (a large text file) a whole column that is cleared, filled, sorted or
+ *   formatted runs to the last row, and the rows a filter hid there are named; a format of whole columns of a sheet
+ *   read by pages is that of all their rows; a range in a formula that ends past row 1,048,576 ends there, not with
+ *   the sheet; rows inserted or deleted there move the merges, row heights, filter and references past that row with
+ *   the rest; what a revert says of rows past it is taken, and follows rows
+ *   inserted and deleted meanwhile; in the state of a spreadsheet a cell a dynamic array filled
+ *   counts as the empty one it is elsewhere, and a format of whole columns makes the column's format before its cells'
+ * - 45: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
+ * - 46: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
  *   and a file converted has more definitions for the lists that count apart
  */
-export const OPS_REV = 52
+export const OPS_REV = 46
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

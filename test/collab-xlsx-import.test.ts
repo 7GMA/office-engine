@@ -374,6 +374,26 @@ describe('others at work while a file is imported', () => {
     expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
   }, 60_000)
 
+  test('in a sheet longer than Excel\'s, a row inserted moves what is typed in the last ones down: nothing is dropped', async () => {
+    const hub = new CollabHub()
+    const rows = 1_048_580
+    const file = () => new File(['x\n'.repeat(rows)], 'long.csv', { type: 'text/csv' })
+    const a = await open(hub, 'A', file(), undefined, 40)
+    const b = await open(hub, 'B', file(), undefined, 40)
+    await Promise.all([
+      a.client.call('xlsx.set', 0, [{ r: 1_048_575, c: 0, input: 'edge' }, { r: rows - 1, c: 1, input: 'last' }]),
+      b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 10, n: 1 } as never),
+    ])
+    await settle(a.collab, b.collab)
+    for (const x of [a, b]) {
+      const text = async (r: number) => (await x.client.call('xlsx.block', 0, r, r + 1)).rows.flatMap((row) => row.cells.map((c) => [c[0], c[1]]))
+      expect(await text(1_048_575)).toEqual([[0, 'x']])
+      expect(await text(1_048_576)).toEqual([[0, 'edge']])
+      expect(await text(rows)).toEqual([[0, 'x'], [1, 'last']])
+    }
+    expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  }, 60_000)
+
   test('the new sheet deleted meanwhile: the rest goes nowhere, and nothing else is written', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', sample(), undefined, 15)

@@ -382,9 +382,9 @@ export class Engine {
         return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
-        return this.withHistory(this.xed().undo())
+        return this.withHistory(this.xed().recompute(this.xed().undo()))
       case 'xlsx.redo':
-        return this.withHistory(this.xed().redo())
+        return this.withHistory(this.xed().recompute(this.xed().redo()))
       case 'collab.xlsx.apply':
         return this.xc().apply(args[0] as XOp, args[1] as ApplyKind | undefined)
       case 'collab.xlsx.vet':
@@ -649,7 +649,7 @@ export class Engine {
   }
 
   private xed(): XlsxEditor {
-    return (this.xlsxEd ??= new XlsxEditor(this.need(this.xlsx)))
+    return (this.xlsxEd ??= Object.assign(new XlsxEditor(this.need(this.xlsx)), { onWarning: (text: string) => this.emit('warning', { text }) }))
   }
 
   /** an edit's result with the undo / redo steps the workbook holds after it */
