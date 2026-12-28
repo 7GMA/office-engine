@@ -58,8 +58,10 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 30: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
+ *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
  */
-export const OPS_REV = 18
+export const OPS_REV = 30
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

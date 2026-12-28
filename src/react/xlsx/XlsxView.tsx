@@ -23,6 +23,7 @@ import { FindBar } from '../docx/FindBar'
 import { XlsxToolbar, type MergeMode } from './XlsxToolbar'
 import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
+import { sheetName } from '../../core/names'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { numberText } from '../../core/number-input'
@@ -648,7 +649,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     const index = store.indexOf(id)
     const old = meta.sheets[index]
     if (!old || raw === old.name) return
-    const name = cleanSheetName(raw)
+    const name = sheetName(raw)
     if (!name) return setNote(str.xlsx.sheetNameEmpty)
     if (meta.sheets.some((x) => x.index !== index && x.name.toLowerCase() === name.toLowerCase())) return setNote(str.xlsx.sheetNameTaken(name))
     const said: string[] = []
@@ -911,9 +912,6 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
 function alertError(e: unknown) {
   console.error('[office-engine]', e)
 }
-
-/** the name a sheet gets for `raw`: what the worker makes of it (31 characters, none of \ / ? * [ ] :, no apostrophe at the ends) */
-const cleanSheetName = (raw: string) => raw.trim().slice(0, 31).replace(/[\\/?*[\]:]/g, '_').replace(/^'|'$/g, '_').trim()
 
 export { ContextMenu, type MenuItem } from '../common/ContextMenu'
 

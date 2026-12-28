@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import { fileBase } from '../../core/names'
 import type { DocKind } from '../../core/opc'
 import type { FileKind } from '../../core/worker/protocol'
 import type { FileOps } from '../common/Slots'
@@ -162,7 +163,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       const [file] = await pickFiles('.csv,.tsv,.tab,.txt', false)
       if (!file || !opts.current.canImport) return
       if (!ops?.importText) throw new Error(t.common.stillLoading)
-      await ops.importText(file, file.name.replace(/\.[^.]+$/, '').slice(0, 31) || 'Imported')
+      await ops.importText(file, fileBase(file.name) || 'Imported')
       return
     }
     if (!c.kind || !c.canDownload) return
