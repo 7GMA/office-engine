@@ -466,6 +466,8 @@ export type SheetOp =
    * inside `src` is left as it is. `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per
    * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
    * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
+   * Undo goes back to) starts after it.
    */
   /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
   | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }
