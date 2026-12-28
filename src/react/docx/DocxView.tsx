@@ -591,7 +591,24 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   editor.defaultFont = meta?.font
   editor.defaultSz = meta?.sz
-  const cur = tops.length ? lowerIndex(tops, scrollY + size.h / 3) + 1 : 0
+  // the page in view: the one a third down the view. Over the last of the way (a view's height less that third, or all
+  // the way there is) the place looked at goes on down to the foot of the view, which is on the last page at the end:
+  // each page before it has its turn, a short one too. (A pixel of the way may be missing: scroll positions are rounded.)
+  const third = scrollY + size.h / 3
+  const below = (size.h * 2) / 3
+  const way = Math.min(maxLogicalY - 1, below)
+  const seen = way > 0 ? third + below * Math.max(0, 1 - Math.max(0, maxLogicalY - 1 - scrollY) / way) : third
+  // a page a host went to is the current one where that left the view, though the end of the document kept it from the
+  // top (its button for the page before would go nowhere). It is until the view moves, its size or the pages change
+  const [wentTo, setWentTo] = useState<{ n: number; top: number; y: number; h: number; z: number } | null>(null)
+  const went = wentTo && tops[wentTo.n - 1] === wentTo.top && wentTo.h === size.h && wentTo.z === z && Math.abs(scrollY - wentTo.y) <= 1
+  const wentThere = useRef(wentTo)
+  useIsoLayoutEffect(() => {
+    // (the pages drawn follow the scroll position a frame late: not there yet is not gone away)
+    if (went) wentThere.current = wentTo
+    else if (wentTo && (wentThere.current === wentTo || Math.abs(scroll.now() - wentTo.y) > 1 || tops[wentTo.n - 1] !== wentTo.top || wentTo.h !== size.h || wentTo.z !== z)) setWentTo(null)
+  })
+  const cur = !tops.length ? 0 : went ? wentTo.n : lowerIndex(tops, seen) + 1
   // word count (debounced, off the typing path)
   const [words, setWords] = useState(0)
   useEffect(() => {
@@ -1229,7 +1246,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (caretBi >= 0 && caretBi !== jumpBi) setJumpBi(-1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caretBi])
-  const curPage = pages[Math.max(0, cur - 1)]
+  const curPage = pages[Math.max(0, lowerIndex(tops, third))]
   const topBlock = curPage?.start ?? 0
   const jumped = curPage && jumpBi >= curPage.start && jumpBi < curPage.end ? jumpBi : -1
   const atBlock = Math.max(topBlock, caretBi, jumped)
@@ -1311,8 +1328,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     goto: (id) => gotoBlock(Number(id)),
     gotoPage: (n) => {
       dropJump()
-      const top = tops[Math.min(Math.max(1, n), tops.length) - 1]
-      if (top !== undefined) scrollToY(top - 16)
+      const at = Math.min(Math.max(1, n), tops.length)
+      const top = tops[at - 1]
+      if (top === undefined) return
+      scrollToY(top - 16)
+      setWentTo({ n: at, top, y: scroll.now(), h: size.h, z })
     },
     undo: () => {
       if (isEditing) editor.undo()
