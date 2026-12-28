@@ -12,7 +12,7 @@ export function gridOf(t: Table): { cells: GridCell[]; nCols: number; at: (ri: n
   const occ: boolean[][] = []
   const cells: GridCell[] = []
   t.rows.forEach((row, ri) => {
-    let g = 0
+    let g = row.before ?? 0
     row.cells.forEach((cell, ci) => {
       while (occ[ri]?.[g]) g++
       for (let r = ri; r < ri + Math.max(1, cell.rowSpan); r++) for (let k = g; k < g + Math.max(1, cell.colSpan); k++) (occ[r] ??= [])[k] = true
@@ -23,6 +23,53 @@ export function gridOf(t: Table): { cells: GridCell[]; nCols: number; at: (ri: n
   const nCols = Math.max(t.cols.length, ...cells.map((c) => c.g + c.cell.colSpan))
   const at = (ri: number, g: number) => cells.find((c) => ri >= c.ri && ri < c.ri + c.cell.rowSpan && g >= c.g && g < c.g + c.cell.colSpan)
   return { cells, nCols, at }
+}
+
+/** columns side by side: the first, and how many */
+export type Gap = [g: number, n: number]
+
+/** the columns of `[from, to)` that none of `over` covers */
+function openColumns(from: number, to: number, over: GridCell[]): Gap[] {
+  const out: Gap[] = []
+  for (let g = from; g < to; ) {
+    const c = over.find((x) => x.g <= g && g < x.g + x.cell.colSpan)
+    if (c) g = c.g + c.cell.colSpan
+    else {
+      const last = out[out.length - 1]
+      if (last && last[0] + last[1] === g) last[1]++
+      else out.push([g, 1])
+      g++
+    }
+  }
+  return out
+}
+
+/** the cells of rows before `ri` that go on in it */
+const overRow = (cells: GridCell[], ri: number) => cells.filter((c) => c.ri < ri && c.ri + c.cell.rowSpan > ri)
+
+/** for each row, the empty places before its first cell (`before`, less what merged cells from above cover) */
+export function gapsOf(t: Table): Gap[][] {
+  const most = t.rows.reduce((n, r) => Math.max(n, r.before ?? 0), 0)
+  if (!most) return t.rows.map(() => [])
+  // (one pass: per column, the row after the last that a merged cell covers. A table of thousands of rows is drawn with this)
+  const until = new Array<number>(most).fill(0)
+  return t.rows.map(({ before = 0, cells }, ri) => {
+    const gaps: Gap[] = []
+    for (let g = 0; g < before; g++) {
+      if (until[g] > ri) continue
+      const last = gaps[gaps.length - 1]
+      if (last && last[0] + last[1] === g) last[1]++
+      else gaps.push([g, 1])
+    }
+    let g = before
+    for (const c of cells) {
+      while (until[g] > ri) g++
+      if (g >= most) break
+      if (c.rowSpan > 1) for (let k = g; k < Math.min(most, g + c.colSpan); k++) until[k] = ri + c.rowSpan
+      g += Math.max(1, c.colSpan)
+    }
+    return gaps
+  })
 }
 
 export type NewPara = (template: TableCell) => Paragraph
@@ -41,28 +88,51 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   const target = below ? ri + 1 : ri
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   const newCells: TableCell[] = []
+  /** the columns the new row leaves out before its first cell */
+  let before = 0
+  /** holes the row at its side has further on: filled, for the new cells after them to stay in their columns */
+  let holes: Gap[] = []
   for (let g = 0; g < nCols; ) {
-    const above = at(below ? ri : ri, g)
+    const above = at(ri, g)
     if (!above) {
+      const last = holes[holes.length - 1]
+      if (last && last[0] + last[1] === g) last[1]++
+      else holes.push([g, 1])
       g++
       continue
     }
+    if (!newCells.length && holes.length) before = g
     const spansInto = above.ri < target && above.ri + above.cell.rowSpan > target
     if (spansInto) {
       const r = rows[above.ri]
       r.cells[above.ci] = { ...r.cells[above.ci], rowSpan: r.cells[above.ci].rowSpan + 1 }
-    } else newCells.push(blankCell(above.cell, mk, above.cell.colSpan))
+    } else {
+      if (newCells.length) for (const [, n] of holes) newCells.push(blankCell(above.cell, mk, n))
+      holes = []
+      newCells.push(blankCell(above.cell, mk, above.cell.colSpan))
+    }
     g += above.cell.colSpan
   }
   void cells
   const tplRow = t.rows[ri]
   // (a new row is not the deleted one it stands beside)
-  const row: TableRow = { ...tplRow, cells: newCells, del: undefined, made: true }
+  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, del: undefined, made: true }
   rows.splice(target, 0, row)
   return { ...t, rows }
 }
 
-export function deleteRow(t: Table, ri: number): Table | null {
+/**
+ * A cell like `tpl` was put at column `g` of `row`: among the columns the row leaves out, it starts there now, and the
+ * empty cells returned take what is left between it and the cells of the row (`over`: the merged cells from above).
+ */
+function fillBefore(row: TableRow, g: number, tpl: TableCell, over: GridCell[], mk: NewPara): TableCell[] {
+  const { before = 0 } = row
+  if (g >= before) return []
+  row.before = g
+  return openColumns(g + tpl.colSpan, before, over).map(([, n]) => blankCell(tpl, mk, n))
+}
+
+export function deleteRow(t: Table, ri: number, mk: NewPara): Table | null {
   if (t.rows.length <= 1) return null
   const { cells } = gridOf(t)
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
@@ -76,7 +146,8 @@ export function deleteRow(t: Table, ri: number): Table | null {
   const starts = cells.filter((c) => c.ri === ri && spanOf(c) > 1).sort((a, b) => b.g - a.g)
   for (const c of starts) {
     const before = cells.filter((x) => x.ri === next && x.g < c.g).length
-    rows[next].cells.splice(before, 0, { ...c.cell, rowSpan: spanOf(c) - 1 })
+    const cell = { ...c.cell, rowSpan: spanOf(c) - 1 }
+    rows[next].cells.splice(before, 0, cell, ...fillBefore(rows[next], c.g, cell, cells.filter((x) => x.ri < ri && x.ri + x.cell.rowSpan > next), mk))
   }
   rows.splice(ri, 1)
   return { ...t, rows }
@@ -87,13 +158,16 @@ export function insertCol(t: Table, g0: number, right: boolean, mk: NewPara): Ta
   const g = right ? g0 + 1 : g0
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   const total = t.cols.reduce((a, b) => a + b, 0)
-  t.rows.forEach((_, ri) => {
+  t.rows.forEach(({ before: left = 0 }, ri) => {
+    // (among the columns the row leaves out: one more of them)
+    if (g0 < left) rows[ri].before = left + 1
     const rowCells = cells.filter((c) => c.ri === ri)
     const crossing = cells.find((c) => c.ri <= ri && ri < c.ri + c.cell.rowSpan && c.g < g && c.g + c.cell.colSpan > g)
     if (crossing) {
       if (crossing.ri === ri) rows[ri].cells[crossing.ci] = { ...rows[ri].cells[crossing.ci], colSpan: crossing.cell.colSpan + 1 }
       return
     }
+    if (g0 < left) return
     const before = rowCells.filter((c) => c.g < g).length
     // (a row that merged cells from above cover whole has none of its own: made from the one beside the new column, or
     // the column would have a hole in that row)
@@ -115,7 +189,10 @@ export function deleteCol(t: Table, g: number): Table | null {
     if (c.cell.colSpan > 1) rows[c.ri].cells[c.ci] = { ...rows[c.ri].cells[c.ci], colSpan: c.cell.colSpan - 1 }
     else remove.add(`${c.ri}:${c.ci}`)
   }
-  rows.forEach((r, ri) => (r.cells = r.cells.filter((_, ci) => !remove.has(`${ri}:${ci}`))))
+  rows.forEach((r, ri) => {
+    r.cells = r.cells.filter((_, ci) => !remove.has(`${ri}:${ci}`))
+    if (r.before && g < r.before) r.before--
+  })
   // a row left without cells of its own goes: the merged cells over it cover that much less, else they would reach into
   // the rows after it, or past the last one
   rows.forEach((r, ri) => {
@@ -292,7 +369,7 @@ export function unmergeCell(t: Table, ri: number, ci: number, mk: NewPara): Tabl
   rows[ri].cells.splice(ci, 1, { ...gc.cell, colSpan: 1, rowSpan: 1 }, ...Array.from({ length: colSpan - 1 }, blank))
   for (let r = ri + 1; r < ri + rowSpan && r < rows.length; r++) {
     const at = cells.filter((c) => c.ri === r && c.g < gc.g).length
-    rows[r].cells.splice(at, 0, ...Array.from({ length: colSpan }, blank))
+    rows[r].cells.splice(at, 0, ...Array.from({ length: colSpan }, blank), ...fillBefore(rows[r], gc.g, gc.cell, overRow(cells, r).filter((x) => x !== gc), mk))
   }
   return { ...t, rows }
 }

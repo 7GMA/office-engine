@@ -1501,6 +1501,11 @@ describe('what a layout holds is bounded', () => {
     const small: Table = { t: 'tbl', cols: [100, 100, 100, 100], rows: [{ cells: [cell(2, 2), cell(1)] }, { cells: [cell(1), cell(1)] }] }
     const tb = await tableBox(fontEnv(), small, 1000, NO_FIELDS)
     expect(tb.rows[1].cells.map((c) => c.g)).toEqual([2, 3])
+    // a row that starts after the first column (w:gridBefore), and one whose columns left out are covered by that merge
+    const late = await tableBox(fontEnv(), { ...small, rows: [...small.rows, { before: 2, cells: [cell(1), cell(1)] }] }, 1000, NO_FIELDS)
+    expect(late.rows[2].cells.map((c) => [c.g, c.x, c.w])).toEqual([2, 3].map((g) => [g, late.rows[0].cells[0].w * (g / 2), late.rows[0].cells[1].w]))
+    const under = await tableBox(fontEnv(), { ...small, rows: [small.rows[0], { before: 1, cells: [cell(1)] }] }, 1000, NO_FIELDS)
+    expect(under.rows[1].cells.map((c) => c.g)).toEqual([2])
     // 25,000 rows of a cell 1,000 columns wide, every other one merged down 2 rows: while the last row is laid out (its
     // text asks for a font the host does not have) the live heap holds no rows × columns grid (that is 200 MB)
     let live = -1
@@ -1516,6 +1521,16 @@ describe('what a layout holds is bounded', () => {
     // (the cell below a merge starts after the columns it covers: none are left in the 1,000, so past the grid)
     expect(big.rows[0].cells[0].g).toBe(0)
     expect(big.rows[1].cells[0].g).toBe(1000)
+  })
+
+  test('a row that starts after the first column, and a damaged number of those left out (#213)', async () => {
+    const at = async (v: string) => {
+      const cells = (t: string) => t.split('').map((x) => `<w:tc>${para(x)}</w:tc>`).join('')
+      const [page] = await layout(`<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid><w:tr>${cells('abc')}</w:tr><w:tr><w:trPr><w:gridBefore w:val="${v}"/></w:trPr>${cells('f')}</w:tr></w:tbl>${para('')}`)
+      const x = (t: string) => texts(page.items).find((i) => i.text === t)!.x
+      return 'abc'.split('').find((t) => x(t) === x('f'))
+    }
+    for (const [v, under] of [['1', 'b'], ['2.7', 'c'], ['0.5', 'a'], ['-1', 'a'], ['1000', 'a']]) expect([v, await at(v)]).toEqual([v, under])
   })
 
   test('a long chain of keep-with-next paragraphs is laid out once, not once for each paragraph of it', async () => {
