@@ -58,8 +58,10 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 28: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
+ *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
  */
-export const OPS_REV = 18
+export const OPS_REV = 28
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

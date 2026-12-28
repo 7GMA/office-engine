@@ -23,6 +23,7 @@ import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
+import { overChar } from './toggle'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
@@ -910,7 +911,7 @@ export class Converter {
 
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), readRPr(rPr, this.theme))
+    const s = merge<RunStyle>(overChar(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
     if (autoColor(rPr)) delete s.color
     const { src, d, cm } = this.srcOf(r)
     const tc = this.tc
