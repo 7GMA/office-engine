@@ -47,6 +47,12 @@ export function isPdf(b: Uint8Array, named = false): boolean {
 /** a PDF by its name or type, for `isPdf` */
 export const namedPdf = (name: string | undefined, type: string | undefined) => /\.pdf$/i.test(name ?? '') || /^application\/(?:x-)?pdf\b/i.test(type ?? '')
 
+/**
+ * A ZIP file: `PK` and the numbers of an entry, of the end of an empty archive or of a part of a split one. `PK` alone
+ * begins texts too (`PK_ID,Name`).
+ */
+export const isZip = (b: Uint8Array) => b[0] === 0x50 && b[1] === 0x4b && ((b[2] === 3 && b[3] === 4) || (b[2] === 5 && b[3] === 6) || (b[2] === 7 && b[3] === 8))
+
 /** what a binary file is by its first bytes, as "a PDF file"; null when it is not a format known here */
 export function describeBinary(b: Uint8Array): string | null {
   if (at(b, 0, '%PDF')) return 'a PDF file'
@@ -88,7 +94,8 @@ export function unreadText(text: string): string | null {
  */
 export function notOffice(b: Uint8Array, size: number): string {
   if (!size) return 'The file is empty'
-  if (b[0] === 0x50 && b[1] === 0x4b) return 'The file is damaged: it is a ZIP archive that ends too soon (an incomplete download or copy?)'
+  // (cut within the four bytes)
+  if (isZip(b) || (b.length < 4 && b[0] === 0x50 && b[1] === 0x4b)) return 'The file is damaged: it is a ZIP archive that ends too soon (an incomplete download or copy?)'
   const text = /^(?:\uFEFF|\s)*<(?:!doctype\s+html|html|head|body|\?xml|[a-z][\w:-]*[\s>])/i.test(new TextDecoder().decode(b.subarray(0, 512)))
   const unread = unreadText(new TextDecoder().decode(b))
   if (unread) return unread

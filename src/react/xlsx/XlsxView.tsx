@@ -583,7 +583,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   /** the rows of a text file as cell edits of a new sheet (parsed here, sent through the session) */
   const importRows = async (file: Blob, name: string, sep?: string) => {
     const after = curId
-    const text = await file.text()
+    // (without the Ctrl+Z an old DOS program ends a file with)
+    const text = (await file.text()).replace(/\x1a+$/, '')
     const rows = parseCsv(text, sep ?? detectSeparator(text))
     const res = await client.call('xlsx.bookOp', { op: 'add', name, after: store.indexOf(after) })
     store.applied(res, meta)

@@ -157,14 +157,17 @@ describe('real-time collaboration', () => {
         onDirtyChange: (dirty: boolean) => void (dirty && window.__ctl.save().catch(() => {})),
       })
     })
-    const csv = Array.from({ length: 400 }, (_, i) => `row ${i + 1},${i}`).join('\n')
+    const csv = Array.from({ length: 400 }, (_, i) => `row ${i + 1},${i}`).join('\n') + '\n\x1a'
     await v.chooseFile(() => v.menu('Import CSV into new sheet…'), { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
     await v.waitShown('A2', 'row 2')
     await v.page.waitForFunction(() => !window.__ctl.snapshot().dirty, null, { timeout: 20_000 })
     const got = await v.page.evaluate(() => (window as unknown as { __got: string[] }).__got)
     const last = fromB64(got.at(-1)!)
     const { names } = await xlsxSheet(last)
-    expect((await xlsxSheet(last, names.indexOf('list'))).cell('A400')).toBe('row 400')
+    const list = await xlsxSheet(last, names.indexOf('list'))
+    expect(list.cell('A400')).toBe('row 400')
+    // (the Ctrl+Z at the end of the file is no row)
+    expect(list.cell('A401') ?? '').toBe('')
     expect(v.errors).toEqual([])
   })
 
