@@ -192,8 +192,9 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean; edit?: TextEdit }) {
+export const TextView = memo(function TextView({ text, flow, edit, bare }: { text: TextBody; flow?: boolean; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean }) {
   const str = useStrings()
+  const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
   const [l, t, r, b] = text.ins
   const style: CSSProperties = {
@@ -216,14 +217,15 @@ export const TextView = memo(function TextView({ text, flow, edit }: { text: Tex
   const colsStyle: CSSProperties | undefined = anchored
     ? { ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%' } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
-  if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={str.pptx.placeholder} />
+  // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
+  if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
       ref={edit?.root}
       className={anchored ? undefined : box + (edit ? ' de-txt-edit' : '')}
       style={anchored ? colsStyle : style}
-      data-placeholder={str.pptx.placeholder}
+      data-placeholder={prompt}
       contentEditable={edit ? true : undefined}
       suppressContentEditableWarning
       spellCheck={edit ? false : undefined}
@@ -471,7 +473,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
           )}
         </>
       )}
-      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} /> : el.text && <TextView text={el.text} />}
+      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} /> : el.text && <TextView text={el.text} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
     </div>
   )
 }
