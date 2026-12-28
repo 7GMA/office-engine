@@ -1,5 +1,5 @@
 /**
- * RC4 CryptoAPI encryption ([MS-OFFCRYPTO] 2.3.5), of .xls (and .doc and .ppt) files saved by Office XP and later:
+ * RC4 CryptoAPI encryption ([MS-OFFCRYPTO] 2.3.5), of .doc, .xls and .ppt files saved by Office XP and later:
  * the description of the encryption (EncryptionHeader, EncryptionVerifier), the check of a password against it, and
  * the cipher of each block of the file.
  *

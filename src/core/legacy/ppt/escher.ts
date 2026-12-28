@@ -255,8 +255,8 @@ export interface Blip {
   data: Uint8Array
 }
 
-const BLIP_FIRST = 0xf018
-const BLIP_LAST = 0xf117
+export const BLIP_FIRST = 0xf018
+export const BLIP_LAST = 0xf117
 
 /** The picture store: FBSE entries of the drawing group, their BLIPs embedded or in the Pictures stream. */
 export class BlipStore {

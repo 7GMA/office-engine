@@ -167,6 +167,19 @@ export function cryptoApiDoc(password: string, opts: CryptoApiOptions = {}) {
   return { info, encrypt }
 }
 
+/** The records of a .ppt ([MS-PPT] 2.3.7): an object, encrypted for its persist id, and a picture, field by field */
+export function cryptoApiPpt(password: string, opts: CryptoApiOptions = {}) {
+  const { info, cipher } = cryptoApi(password, opts)
+  const object = (id: number, record: Bytes) => cipher(id)(record)
+  const picture = (blip: Bytes) => {
+    const metafile = blip[2] <= 0x1c
+    const ends = [8, 24, ...(blip[0] & 0x10 ? [40] : [])]
+    ends.push(ends.at(-1)! + (metafile ? 34 : 1), blip.length)
+    return cat(...ends.map((end, i) => cipher(0)(blip.slice(ends[i - 1] ?? 0, end))))
+  }
+  return { info, object, picture }
+}
+
 /**
  * The data of a FILEPASS record (`filePass`), and the workbook stream encrypted for it (`encrypt`: a stream that has
  * this record right after BOF; [MS-XLS] 2.2.10).

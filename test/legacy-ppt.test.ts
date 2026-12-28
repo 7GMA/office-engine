@@ -184,8 +184,8 @@ describe('PowerPoint 97-2003', () => {
     const fail = (streams: Record<string, Uint8Array>) => new Engine(() => {}).open(new Blob([writeCfb(streams)]), { name: 'x.ppt' })
     const doc = Cfb.open(samplePpt()).stream('PowerPoint Document')!
     const user = (token: number) => rec(0x0ff6, cat(u32(0x14), u32(token), u32(0), u16(1), u16(0x03f4), [3, 0], u16(0), [65], u32(8)))
-    await expect(fail({ 'PowerPoint Document': doc, 'Current User': user(0xf3d1c4df) })).rejects.toThrow('Password-protected')
-    await expect(fail({ 'PowerPoint Document': doc, 'Current User': user(0xe391c05f), EncryptedSummary: new Uint8Array(8) })).rejects.toThrow('Password-protected')
+    await expect(fail({ 'PowerPoint Document': doc, 'Current User': user(0xf3d1c4df) })).rejects.toThrow('password-protected')
+    await expect(fail({ 'PowerPoint Document': doc, 'Current User': user(0xe391c05f), EncryptedSummary: new Uint8Array(8) })).rejects.toThrow('password-protected')
     // PowerPoint 95: a 4-byte size before the user name in Current User
     const user95 = cat(u32(4), [65, 66, 67, 68])
     await expect(fail({ 'PowerPoint Document': new Uint8Array(64), 'Current User': user95 })).rejects.toThrow('PowerPoint 95')

@@ -386,6 +386,8 @@ export class PptBuilder {
   size: [number, number] = [5760, 4320]
   /** keep only this slide (previews of one slide in viewers that show the first) */
   only?: number
+  /** an encryption: its description, and what encrypts an object and a picture; `token`: Current User says so */
+  crypt?: { info: Uint8Array; object: (id: number, record: Uint8Array) => Uint8Array; picture: (blip: Uint8Array) => Uint8Array; token?: boolean }
   /** incremental edits appended after the first save: persist id → new record */
   private edits: Map<number, Uint8Array>[] = []
 
@@ -531,36 +533,40 @@ export class PptBuilder {
     const parts: Uint8Array[] = []
     let off = 0
     const offsets = new Map<number, number>()
+    const cryptId = this.crypt ? ids.next : 0
+    const encrypted = (persist: number, body: Uint8Array) => this.crypt?.object(persist, body) ?? body
+    const ref = cryptId ? u32(cryptId) : new Uint8Array(0)
     const put = (persist: number, body: Uint8Array) => {
       if (persist) offsets.set(persist, off)
-      parts.push(body)
+      parts.push(persist && persist !== cryptId ? encrypted(persist, body) : body)
       off += body.length
     }
     put(1, doc)
     for (const sh of [...sheets, ...slides, ...notes]) put(sh.persist, sh.body)
     put(ids.notesMaster, notesMaster)
+    if (this.crypt) put(cryptId, rec(0x2f14, this.crypt.info, 0, 0xf))
     const dirAt = off
     const entries = [...offsets].sort((a, b) => a[0] - b[0])
     put(0, rec(0x1772, cat(u32(1 | (entries.length << 20)), ...entries.map(([, o]) => u32(o)))))
     let editAt = off
-    put(0, rec(0x0ff5, cat(u32(256), u16(0), u8(0), u8(3), u32(0), u32(dirAt), u32(1), u32(ids.next), u16(1), u16(0))))
+    put(0, rec(0x0ff5, cat(u32(256), u16(0), u8(0), u8(3), u32(0), u32(dirAt), u32(1), u32(ids.next), u16(1), u16(0), ref)))
     // incremental saves
     for (const e of this.edits) {
       const changed: [number, number][] = []
       for (const [persist, body] of e) {
         changed.push([persist, off])
-        put(0, body)
+        put(0, encrypted(persist, body))
       }
       const dir = off
       put(0, rec(0x1772, cat(...changed.flatMap(([p, o]) => [u32(p | (1 << 20)), u32(o)]))))
       const prev = editAt
       editAt = off
-      put(0, rec(0x0ff5, cat(u32(256), u16(0), u8(0), u8(3), u32(prev), u32(dir), u32(1), u32(ids.next), u16(1), u16(0))))
+      put(0, rec(0x0ff5, cat(u32(256), u16(0), u8(0), u8(3), u32(prev), u32(dir), u32(1), u32(ids.next), u16(1), u16(0), ref)))
     }
     const stream = cat(...parts)
     const user = 'Builder'
-    const currentUser = rec(0x0ff6, cat(u32(0x14), u32(0xe391c05f), u32(editAt), u16(user.length), u16(0x03f4), u8(3), u8(0), u16(0), [...user].map((c) => c.charCodeAt(0)), u32(8)))
-    return writeCfb({ 'Current User': currentUser, 'PowerPoint Document': stream, ...(this.blips.length ? { Pictures: cat(...this.blips) } : {}) })
+    const currentUser = rec(0x0ff6, cat(u32(0x14), u32(this.crypt?.token ? 0xf3d1c4df : 0xe391c05f), u32(editAt), u16(user.length), u16(0x03f4), u8(3), u8(0), u16(0), [...user].map((c) => c.charCodeAt(0)), u32(8)))
+    return writeCfb({ 'Current User': currentUser, 'PowerPoint Document': stream, ...(this.blips.length ? { Pictures: cat(...this.blips.map((b) => this.crypt?.picture(b) ?? b)) } : {}) })
   }
 }
 
