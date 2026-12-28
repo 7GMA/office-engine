@@ -1746,6 +1746,36 @@ describe('xlsx layout (QA 19/11/2026, N1-021, N1-023)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('#361: columns widen for pasted dates and amounts, as they do for typed ones', async () => {
+    const v = await open()
+    const paste = (text: string) =>
+      v.page.evaluate((t) => {
+        const d = new DataTransfer()
+        d.setData('text/plain', t)
+        document.activeElement!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }))
+      }, text)
+    await v.clickCell('K20')
+    await paste('12/31/2025\t$1,000.50\n01/15/2026\t$123,456,789.25')
+    await shownIs(v, 'K20', '12/31/2025')
+    await shownIs(v, 'L21', '$123,456,789.25')
+    await shownIs(v, 'L20', '$1,000.50')
+    // one Undo takes back the paste with the widths, one Redo brings back both
+    const wide = [await headSize(v, 'c', 'K'), await headSize(v, 'c', 'L')]
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await shownIs(v, 'K20', '')
+    expect(await headSize(v, 'c', 'K')).toBeLessThan(wide[0])
+    expect(await headSize(v, 'c', 'L')).toBeLessThan(wide[1])
+    await v.page.keyboard.press('ControlOrMeta+Shift+z')
+    await shownIs(v, 'L21', '$123,456,789.25')
+    expect([await headSize(v, 'c', 'K'), await headSize(v, 'c', 'L')]).toEqual(wide)
+    // one value over the cells selected
+    await v.clickCell('N20')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    await paste('$987,654,321.25')
+    await shownIs(v, 'N21', '$987,654,321.25')
+    expect(v.errors).toEqual([])
+  })
+
   test('N1-012: a number in a column of the default width is shown in what fits, in the font the browser has: never wider than its cell', async () => {
     const v = await open()
     const typed = ['1234567', '0.123456789', '123456789012', '-1234567.891', '0.000012345678']

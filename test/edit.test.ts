@@ -881,3 +881,54 @@ describe('xlsx workbook without a styles part', () => {
     expect((await re.cell(1, 0))[1]).toBe('next')
   })
 })
+
+describe('columns widened for what was just written (#361)', () => {
+  const open = async () => {
+    const o = await openXlsx(await book({ sheets: [{ name: 'S', rows: rows([['a']]) }] }))
+    const call = (m: string, ...a: unknown[]) => o.engine.call(m as never, a as never) as Promise<any>
+    const width = (res: any, c: number) => res.layout.colInfo.find((x: any) => x.min <= c && c <= x.max)?.w
+    const value = async (c: number) => (await o.cell(1, c))?.[1] ?? ''
+    return { call, width, value }
+  }
+  const wide = (c: number, px = 150) => ({ op: 'colWidth', c0: c, c1: c, px, joins: { r0: 1, c0: 1, r1: 1, c1: 2 } })
+
+  test('they go back with it in one Undo, and come back in one Redo', async () => {
+    const { call, width, value } = await open()
+    await call('xlsx.set', 0, [{ r: 1, c: 1, input: '$1,000.50' }, { r: 1, c: 2, input: '$2,000.50' }])
+    await call('xlsx.sheetOp', 0, wide(1))
+    expect((await call('xlsx.sheetOp', 0, wide(2, 170))).history).toEqual({ undo: 1, redo: 0 })
+    const back = await call('xlsx.undo')
+    expect([width(back, 1), width(back, 2), await value(1), await value(2)]).toEqual([undefined, undefined, '', ''])
+    const again = await call('xlsx.redo')
+    expect([width(again, 1), width(again, 2), await value(1)]).toEqual([150, 170, '$1,000.50'])
+  })
+
+  test('after that was undone they stay as they are, and it can still be redone', async () => {
+    const { call, width, value } = await open()
+    await call('xlsx.set', 0, [{ r: 1, c: 1, input: '$1,000.50' }])
+    await call('xlsx.undo')
+    const res = await call('xlsx.sheetOp', 0, wide(1))
+    expect([width(res, 1), res.history]).toEqual([undefined, { undo: 0, redo: 1 }])
+    await call('xlsx.redo')
+    expect(await value(1)).toBe('$1,000.50')
+  })
+
+  test('another edit made since keeps its own step', async () => {
+    const { call, width, value } = await open()
+    await call('xlsx.set', 0, [{ r: 1, c: 1, input: '$1,000.50' }])
+    await call('xlsx.set', 0, [{ r: 8, c: 5, input: 'later' }])
+    expect((await call('xlsx.sheetOp', 0, wide(1))).history.undo).toBe(3)
+    expect(width(await call('xlsx.undo'), 1)).toBe(undefined)
+    expect(await value(1)).toBe('$1,000.50')
+  })
+
+  test('a width set by hand stays a step of its own, before and after', async () => {
+    const { call, width } = await open()
+    const first = await call('xlsx.sheetOp', 0, wide(1, 90))
+    expect(first.history.undo).toBe(1)
+    await call('xlsx.sheetOp', 0, wide(1, 120))
+    await call('xlsx.set', 0, [{ r: 1, c: 1, input: '1' }])
+    expect((await call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 1, c1: 1, px: 200 })).history.undo).toBe(4)
+    expect(width(await call('xlsx.undo'), 1)).toBe(120)
+  })
+})

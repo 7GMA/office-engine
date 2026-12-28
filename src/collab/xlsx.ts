@@ -159,6 +159,14 @@ export class XlsxCollab implements Adapter<XOp> {
         return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
       case 'xlsx.sheetOp': {
         const o = a[1] as SheetOp
+        // (columns widened for what was just written: no step of one's own to undo, nor the end of what can be redone.
+        // Undone meanwhile: they stay as they are)
+        if (o.op === 'colWidth' && o.joins) {
+          if (this.redoStack.length) return Promise.resolve(null)
+          const { joins: _, ...op } = o
+          const wide: XOp = { t: 'sheet', id: this.id(), sheet: this.path(a[0]), op }
+          return this.submit(wide).then((r) => (this.idle.delete(wide), r))
+        }
         // (rows / columns moving: the name the sheet goes by here, for the formulas others type meanwhile)
         const name = STRUCTURAL.has(o.op) || (o.op === 'paste' && o.moved) ? this.meta.sheets[a[0]]?.name : undefined
         // (a cut says the name of its sheet: what it reads there, should others change the block meanwhile)

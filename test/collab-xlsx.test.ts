@@ -1424,3 +1424,25 @@ test('collab xlsx: a sort and a validation set at the same moment leave every co
     for (const x of [a, b]) x.client.destroy()
   }
 })
+
+test('columns widened for what was just written are no undo step of their own in a room, and reach the others (#361)', async () => {
+  const hub = new CollabHub()
+  const a = await open(hub, 'Ann', () => 0)
+  const b = await open(hub, 'Bo', () => 0)
+  const both = [a.collab, b.collab]
+  await settle(both)
+  await a.client.call('xlsx.set', 0, [{ r: 11, c: 9, input: '$1,000.50' }])
+  await a.client.call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 9, c1: 9, px: 150, joins: { r0: 11, c0: 9, r1: 11, c1: 9 } })
+  await settle(both)
+  expect(getLocalHistory(a.client)).toEqual({ undo: 1, redo: 0 })
+  expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  await a.client.call('xlsx.undo')
+  await settle(both)
+  for (const c of [a, b]) expect((await c.client.call('xlsx.cell', 0, 11, 9))?.value ?? '').toBe('')
+  expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 1 })
+  // (sent once it was undone: nothing to widen for, and it can still be redone)
+  expect(await a.client.call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 9, c1: 9, px: 300, joins: { r0: 11, c0: 9, r1: 11, c1: 9 } })).toBeNull()
+  expect(getLocalHistory(a.client)).toEqual({ undo: 0, redo: 1 })
+  expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  for (const c of [a, b]) (c.collab.close(), c.client.destroy())
+})

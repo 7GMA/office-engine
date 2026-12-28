@@ -1272,6 +1272,19 @@ export class XlsxEditor {
     this.redoStack = []
   }
 
+  /** the last step, a change of column widths, made part of the edit of the cells `at` before it (another edit made since is left alone) */
+  private joined(at: Range, res: XlsxEditResult): XlsxEditResult {
+    const [edit, wide] = this.undoStack.slice(-2)
+    if (!wide || edit.sheet !== wide.sheet || edit.full || edit.sort || !(edit.cells.length || edit.restyle)) return res
+    if (edit.range.r0 > at.r1 || at.r0 > edit.range.r1 || edit.range.c0 > at.c1 || at.c0 > edit.range.c1) return res
+    const cols = wide.lay?.cols ?? []
+    // (a column has one width before and one after in a step)
+    if (edit.lay?.cols?.some((a) => cols.some((b) => a.min <= b.max && b.min <= a.max))) return res
+    if (cols.length) edit.lay = { ...edit.lay, cols: [...(edit.lay?.cols ?? []), ...cols] }
+    this.undoStack.pop()
+    return res
+  }
+
   private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay']): XlsxEditResult {
     this.newStep({ sheet, cells, range, lay })
     return { sheet, range, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
@@ -2623,7 +2636,10 @@ export class XlsxEditor {
           d.dirtyView = true
         })
       case 'colWidth':
-        return lay(() => setColWidth(d, op.c0, op.c1, op.px))
+        if (!op.joins) return lay(() => setColWidth(d, op.c0, op.c1, op.px))
+        // (what they were widened for was undone meanwhile: they stay as they are, and it can still be redone)
+        if (this.redoStack.length) return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
+        return this.joined(op.joins, lay(() => setColWidth(d, op.c0, op.c1, op.px)))
       case 'rowHeight':
         return lay(() => setRowHeight(d, op.r0, op.r1, op.px))
       case 'freeze':

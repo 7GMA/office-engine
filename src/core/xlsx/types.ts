@@ -439,7 +439,8 @@ export type SheetOp =
   | { op: 'merge' | 'unmerge'; range: Range; mode?: 'all' | 'across' | 'down' }
   | { op: 'hideRows' | 'hideCols'; a: number; b: number; hidden: boolean }
   | { op: 'gridlines'; show: boolean }
-  | { op: 'colWidth'; c0: number; c1: number; px: number }
+  /** `joins`: the columns are widened for what the last step wrote in these cells, and go back with it (one Undo takes back both) */
+  | { op: 'colWidth'; c0: number; c1: number; px: number; joins?: Range }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
   | { op: 'freeze'; rows: number; cols: number }
   /**
