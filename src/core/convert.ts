@@ -253,6 +253,8 @@ export interface ImportImage {
 
 export interface ImportPara {
   runs: ImportRun[]
+  /** the look of its line where it holds no text */
+  mark?: RunSet
   /** heading level 1-6 */
   heading?: number
   list?: 'bullet' | 'number'
@@ -489,6 +491,7 @@ class BodyWriter {
       const step = list ? 0 : (p.indent ?? 0) * 720 + (p.quote ?? 0) * 360
       if (step) pPr += `<w:ind w:left="${step}"/>`
       if (p.align) pPr += `<w:jc w:val="${p.align}"/>`
+      if (p.mark) pPr += rPrXml(p.mark)
       let runs = ''
       if (p.image && this.rels) {
         this.media.push({ name: `diagram${this.media.length + 1}.svg`, data: p.image.svg })

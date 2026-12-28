@@ -15,6 +15,7 @@ import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, F
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
+import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
@@ -210,6 +211,13 @@ export interface Methods {
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
   'xlsx.vet'(sheet: number, ops: SheetOp[]): void
+  /**
+   * where Tab in the last cell of a table puts its new row: the row `at` (a row of the sheet to be inserted there first,
+   * when `insert`), in the columns `c0` to `c1`; null when the table takes no row
+   */
+  'xlsx.tableRow'(sheet: number, table: string): { at: number; insert: boolean; c0: number; c1: number } | null
+  /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
+  'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
@@ -235,7 +243,7 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   'pptx.slides'(op: SlideOp): PresentationMeta
   'pptx.image'(index: number, bytes: ArrayBuffer, ext: string): string

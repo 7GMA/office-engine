@@ -582,6 +582,8 @@ export const en = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     sheetLoading: 'The sheet is still loading — try again in a moment',
     cellGone: 'The cell you were typing in was deleted by someone else',
+    notUndone: 'Undo was not done',
+    notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,
     drawings: {
       chart: 'Chart',
