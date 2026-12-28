@@ -74,8 +74,10 @@
  *   again, and a duplicated one all its formulas
  * - 32: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
  *   of the language it was made in)
+ * - 33: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
+ *   the view as not scrolled
  */
-export const OPS_REV = 32
+export const OPS_REV = 33
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

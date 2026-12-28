@@ -156,6 +156,8 @@ const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-star
 export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
+  // (rows out of view above frozen ones are printed all the same)
+  l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
   let lastC = -1
   for (const [r, cells] of data) {

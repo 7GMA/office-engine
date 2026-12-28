@@ -24,6 +24,7 @@ import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
+import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
@@ -5147,9 +5148,9 @@ class RowPatcher {
       h = re.test(h) ? h.replace(re, () => this.colsXml()) : h + this.colsXml()
     }
     if (d.dirtyView || d.structural) {
-      const { rows, cols } = d.frozen
+      const { rows, cols, top = 0, left = 0 } = d.frozen
       const pane = rows || cols
-        ? `<${P}pane${cols ? ` xSplit="${cols}"` : ''}${rows ? ` ySplit="${rows}"` : ''} topLeftCell="${colName(cols)}${rows + 1}" activePane="${rows && cols ? 'bottomRight' : rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>`
+        ? `<${P}pane${cols ? ` xSplit="${cols - left}"` : ''}${rows ? ` ySplit="${rows - top}"` : ''} topLeftCell="${colName(cols)}${rows + 1}" activePane="${rows && cols ? 'bottomRight' : rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>`
         : ''
       const re = new RegExp(`<${P}sheetViews>[\\s\\S]*?<\\/${P}sheetViews>`)
       const m = re.exec(h)
@@ -5162,8 +5163,8 @@ class RowPatcher {
           // its panes, is the user's view and is not ours to take away).
           const old = kidOf(view, 'pane')
           const frozen = (n: RNode | undefined) => !!n && /^frozen/.test(getAttr(n, 'state') ?? '')
-          const was = frozen(old) ? { rows: Number(getAttr(old!, 'ySplit') ?? 0) || 0, cols: Number(getAttr(old!, 'xSplit') ?? 0) || 0 } : { rows: 0, cols: 0 }
-          if (was.rows !== rows || was.cols !== cols) {
+          const was = frozen(old) ? panesRead(getAttr(old!, 'ySplit'), getAttr(old!, 'xSplit'), getAttr(view, 'topLeftCell')) : { rows: 0, cols: 0 }
+          if (!samePanes(was, d.frozen)) {
             // (a selection that names a pane names one of the panes that were: with the panes changed it names none)
             const named = (c: RChild) => isNode(c) && local(c.q) === 'selection' && getAttr(c, 'pane') !== undefined && getAttr(c, 'pane') !== 'topLeft'
             const at = old ? view.c.indexOf(old) : 0
@@ -5171,6 +5172,9 @@ class RowPatcher {
             if (old && (frozen(old) || pane)) view.c.splice(at, 1)
             view.c = view.c.filter((c) => !named(c))
             if (pane) view.c.splice(Math.min(at, view.c.length), 0, pane)
+            // (where the view was scrolled to is the first row frozen: rows frozen from the sheet's start on are not seen
+            // from there, and the rows above it could not be reached)
+            if (pane) setAttr(view, 'topLeftCell', top || left ? `${colName(left)}${top + 1}` : undefined)
           }
           setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
           view.self = view.c.length === 0
