@@ -60,9 +60,11 @@ export function fontName(rf: XEl, theme: Theme): string | undefined {
 
 const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
-/** a run says itself that its color is automatic: not that of its styles */
-export const autoColor = (rPr: XEl | undefined): boolean => kid(rPr, 'color')?.a.val === 'auto'
-
+/*
+ * "None" is a value: a color `auto`, a highlight `none`, a shading that shows nothing, a border `nil`, a letter spacing
+ * of 0 win over what a style says. Read, such a property is there with the value undefined, so that `merge` puts it over
+ * the style's; who uses the result sees no property. A property the element says nothing of has no key.
+ */
 export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
   const s: RunStyle = {}
   if (!rPr) return s
@@ -76,13 +78,13 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'smallCaps': s.smallCaps = onOff(c); break
       case 'vanish': s.vanish = onOff(c); break
       case 'u': s.u = c.a.val ?? 'single'; break
-      case 'color': { const col = hexColor(c.a.val); if (col) s.color = col; break }
+      case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
       case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }
-      case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h) s.hl = h; break }
-      case 'shd': { const h = shading(c); if (h) s.shd = h; break }
+      case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
+      case 'shd': s.shd = shading(c); break
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
-      case 'spacing': { const v = num(c.a.val); if (v) s.spacing = v / 20; break }
+      case 'spacing': { const v = num(c.a.val); if (v !== undefined) s.spacing = v ? v / 20 : undefined; break }
     }
   }
   return s
@@ -158,16 +160,17 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         }
         break
       }
-      case 'shd': { const h = shading(c); if (h) ps.shd = h; break }
+      case 'shd': ps.shd = shading(c); break
       case 'pBdr': {
         const t = border(kid(c, 'top'))
         const b = border(kid(c, 'bottom'))
         const l = border(kid(c, 'left') ?? kid(c, 'start'))
         const r = border(kid(c, 'right') ?? kid(c, 'end'))
-        if (t) ps.bTop = t
-        if (b) ps.bBottom = b
-        if (l) ps.bLeft = l
-        if (r) ps.bRight = r
+        // (null: the side is said to have none)
+        if (t !== undefined) ps.bTop = t ?? undefined
+        if (b !== undefined) ps.bBottom = b ?? undefined
+        if (l !== undefined) ps.bLeft = l ?? undefined
+        if (r !== undefined) ps.bRight = r ?? undefined
         break
       }
       case 'keepNext': ps.keepNext = onOff(c); break
@@ -182,6 +185,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
   }
   return out
 }
+
+/**
+ * In a right-to-left paragraph (w:bidi) `left` and `right` of w:jc are the start and the end of the line: the right and
+ * the left side. `align` as the other of the two says it (the model has the sides of the page, the file start and end).
+ */
+export const mirrored = <A extends ParaStyle['align']>(align: A, bidi: boolean | undefined): A =>
+  (bidi && align === 'left' ? 'right' : bidi && align === 'right' ? 'left' : align) as A
 
 export const merge = <T extends object>(...parts: (T | undefined)[]): T => Object.assign({}, ...parts.filter(Boolean)) as T
 
@@ -225,6 +235,7 @@ export interface ResolvedParaStyle {
 
 export interface CondFormat {
   rs: RunStyle
+  /** there and undefined: no fill, over the table's or an earlier condition's */
   shd?: string
 }
 
@@ -293,6 +304,7 @@ export class StyleSheet {
   defaultTable?: string
   docRs: RunStyle = {}
   docPs: ParaStyle = {}
+  private docPPr?: XEl
   /** the language of the text (`w:lang` of the default run properties) */
   lang?: string
 
@@ -301,7 +313,8 @@ export class StyleSheet {
     const dd = kid(root, 'docDefaults')
     this.docRs = readRPr(path(dd, 'rPrDefault', 'rPr'), theme)
     this.lang = path(dd, 'rPrDefault', 'rPr', 'lang')?.a.val
-    this.docPs = readPPr(path(dd, 'pPrDefault', 'pPr')).ps
+    this.docPPr = path(dd, 'pPrDefault', 'pPr')
+    this.docPs = readPPr(this.docPPr).ps
     for (const s of kids(root, 'style')) {
       const def = readDef(s)
       if (!def) continue
@@ -344,6 +357,19 @@ export class StyleSheet {
     const base = this.defs.get(id)?.basedOn
     const r = base && base !== id && this.defs.has(base) ? this.para(base) : undefined
     return { ps: merge(this.docPs, r?.ps), rs: merge(this.docRs, r?.rs) }
+  }
+
+  /**
+   * Of the attributes `names` of the paragraph property `prop` (`ind`, `spacing`), those in force in paragraph style `id`
+   * (undefined: none) by what it, the styles it is based on and the document defaults say.
+   */
+  says(id: string | undefined, prop: string, names: readonly string[]): string[] {
+    const on = new Map<string, boolean>()
+    for (const pPr of [this.docPPr, ...this.chain(id).map((d) => kid(d.el, 'pPr'))]) {
+      const a = kid(pPr, prop)?.a
+      for (const name of names) if (a?.[name] !== undefined) on.set(name, !/^(0|false|off)$/.test(a[name]))
+    }
+    return names.filter((name) => on.get(name))
   }
 
   /** paragraph style `id` and every paragraph style based on it, directly or not */
@@ -432,16 +458,14 @@ export class StyleSheet {
       const tblPr = kid(d.el, 'tblPr')
       Object.assign(r.borders, readTableBorders(kid(tblPr, 'tblBorders')))
       Object.assign(r.cellMar, readMargins(kid(tblPr, 'tblCellMar')))
-      const shd = shading(path(d.el, 'tcPr', 'shd'))
-      if (shd) r.shd = shd
+      const shd = path(d.el, 'tcPr', 'shd')
+      if (shd) r.shd = shading(shd)
       for (const c of kids(d.el, 'tblStylePr')) {
         const type = c.a.type
         if (!type) continue
         const prev = r.cond[type] ?? { rs: {} }
-        r.cond[type] = {
-          rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)),
-          shd: shading(path(c, 'tcPr', 'shd')) ?? prev.shd,
-        }
+        const fill = path(c, 'tcPr', 'shd')
+        r.cond[type] = { ...prev, rs: merge(prev.rs, readRPr(kid(c, 'rPr'), this.theme)), ...(fill ? { shd: shading(fill) } : {}) }
       }
     }
     this.tblCache.set(key, r)

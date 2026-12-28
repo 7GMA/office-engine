@@ -314,7 +314,7 @@ function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string
   if (set.u && set.u !== 'none') x += `<w:u w:val="${set.u}"/>`
   const fill = hl ? undefined : officeHex(set.hl)
   if (fill) x += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`
-  if (set.va) x += `<w:vertAlign w:val="${set.va === 'sup' ? 'superscript' : 'subscript'}"/>`
+  if (set.va) x += `<w:vertAlign w:val="${set.va === 'sup' ? 'superscript' : set.va === 'sub' ? 'subscript' : 'baseline'}"/>`
   if (mk) x += `<oe:mdMark v="${escAttr(mk)}"/>`
   if (away) x += mdPicXml(away)
   return x ? `<w:rPr>${x}</w:rPr>` : ''

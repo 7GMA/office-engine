@@ -146,6 +146,8 @@ export interface Tab {
 export interface Pap {
   istd: number
   jc: number
+  /** `jc` is a side of the page (sprmPJc80 with no sprmPJc), not of the line */
+  jcPage?: boolean
   keep: boolean
   keepNext: boolean
   pbb: boolean
@@ -461,13 +463,15 @@ function chgTabs(tabs: Tab[], b: Bytes, p: number, close: boolean): Tab[] {
 
 /** Applies the paragraph sprms of a grpprl. */
 export function applyPap(a: Pap, g: Uint8Array): void {
+  // (Word writes both: sprmPJc80 for old readers, sprmPJc for how the line runs)
+  let ofLine = false
   eachSprm(g, (op, b, p) => {
     if (sgc(op) !== 1) return
     switch (op) {
       case 0x4600: a.istd = b.u16(p); break
       case 0x2602: a.ilvl = Math.max(0, Math.min(8, a.ilvl + ((b.u8(p) << 24) >> 24))); break
-      case 0x2403:
-      case 0x2461: a.jc = b.u8(p); break
+      case 0x2403: if (!ofLine) (a.jc = b.u8(p)), (a.jcPage = true); break
+      case 0x2461: a.jc = b.u8(p); a.jcPage = false; ofLine = true; break
       case 0x2405: a.keep = !!b.u8(p); break
       case 0x2406: a.keepNext = !!b.u8(p); break
       case 0x2407: a.pbb = !!b.u8(p); break

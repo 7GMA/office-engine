@@ -20,7 +20,7 @@ import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as com
 import { noGrid } from './table-fit'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark } from './parser'
-import { fontName, HIGHLIGHT, readPPr, readRPr } from './styles'
+import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import type {
   SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
@@ -327,7 +327,10 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     const f = set.font
     put('rFonts', f === null ? undefined : el(W + 'rFonts', { [W + 'ascii']: f, [W + 'hAnsi']: f, [W + 'eastAsia']: f, [W + 'cs']: f }))
   }
-  if ('hl' in set) {
+  if (set.hl === 'none') {
+    put('highlight', el(W + 'highlight', { [val]: 'none' }))
+    put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: 'auto' }))
+  } else if ('hl' in set) {
     const name = set.hl ? HL_NAME[set.hl.toLowerCase()] : undefined
     const fill = officeHex(set.hl)
     if (!set.hl || (!name && !fill)) {
@@ -336,7 +339,7 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     } else if (name) put('highlight', el(W + 'highlight', { [val]: name }))
     else put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
   }
-  if ('va' in set) put('vertAlign', set.va ? el(W + 'vertAlign', { [val]: set.va === 'sup' ? 'superscript' : 'subscript' }) : undefined)
+  if ('va' in set) put('vertAlign', set.va ? el(W + 'vertAlign', { [val]: set.va === 'sup' ? 'superscript' : set.va === 'sub' ? 'subscript' : 'baseline' }) : undefined)
 }
 
 /** of a run's own properties, what a link gave them (see `RunSet.link`); what the author set since (`set`) is applied after */
@@ -356,20 +359,38 @@ function dropLinkLook(rPr: RNode, set: RunSet, styleName: (id: string) => string
 }
 
 /**
+ * A length of w:ind or w:spacing can be said a second way (in characters, in lines, "auto"), which counts before the
+ * one in twips: the names of those attributes, by the length the editor sets.
+ */
+const SECOND_FORMS = {
+  before: ['beforeLines', 'beforeAutospacing'],
+  after: ['afterLines', 'afterAutospacing'],
+  left: ['leftChars', 'startChars'],
+} as const
+
+/**
+ * Takes the second forms of the length `key` off `node` (w:ind or w:spacing). `set`: it gets a length of its own, so a
+ * second form of its styles (`style`) is switched off as well (0 in characters or lines, autospacing off).
+ */
+function oneForm(doc: DocxDocument, node: RNode, key: keyof typeof SECOND_FORMS, set: boolean, style: string | undefined, W: string) {
+  const names: readonly string[] = SECOND_FORMS[key]
+  for (const name of names) setAttr(node, W + name, undefined)
+  if (set) for (const name of doc.styles.says(style, local(node.q), names)) setAttr(node, W + name, '0')
+}
+
+/**
  * Paragraph spacing attributes: a number sets one (pt; `line` counted as `rule` says: a multiple when 'auto'),
  * null removes it, undefined leaves it.
  */
-function putSpacing(pPr: RNode, W: string, v: { before?: number | null; after?: number | null; line?: number | null }, rule: NonNullable<ParaStyle['lineRule']> = 'auto') {
+function putSpacing(doc: DocxDocument, pPr: RNode, W: string, v: { before?: number | null; after?: number | null; line?: number | null }, style: string | undefined, rule: NonNullable<ParaStyle['lineRule']> = 'auto') {
   if (v.line === undefined && v.before === undefined && v.after === undefined) return
   const sp = clone(kidOf(pPr, 'spacing') ?? el(W + 'spacing'))
   const twips = (x: number | null) => (x === null ? undefined : String(Math.round(x * 20)))
-  if (v.before !== undefined) {
-    setAttr(sp, W + 'before', twips(v.before))
-    setAttr(sp, W + 'beforeAutospacing', undefined)
-  }
-  if (v.after !== undefined) {
-    setAttr(sp, W + 'after', twips(v.after))
-    setAttr(sp, W + 'afterAutospacing', undefined)
+  for (const k of ['before', 'after'] as const) {
+    const x = v[k]
+    if (x === undefined) continue
+    setAttr(sp, W + k, twips(x))
+    oneForm(doc, sp, k, x !== null, style, W)
   }
   if (v.line !== undefined) {
     setAttr(sp, W + 'line', v.line === null ? undefined : String(Math.round(v.line * (rule === 'auto' ? 240 : 20))))
@@ -378,7 +399,19 @@ function putSpacing(pPr: RNode, W: string, v: { before?: number | null; after?: 
   setOrdered(pPr, sp.a.trim() ? sp : undefined, 'spacing', PPR_ORDER)
 }
 
+/** `align` as the file says it, start and end of the line: see `mirrored` for that of a side of the page */
 const jcEl = (W: string, align: NonNullable<ParaStyle['align']>) => el(W + 'jc', { [W + 'val']: align === 'justify' ? 'both' : align })
+
+/** whether the paragraph with these properties is right-to-left, by itself, its list level or its style */
+function rightToLeft(doc: DocxDocument, pPr: RNode): boolean {
+  const own = kidOf(pPr, 'bidi')
+  if (own) return !/^(0|false|off)$/.test(getAttr(own, 'val', true) ?? '')
+  const style = doc.styles.para(readStyle(pPr))
+  const numPr = kidOf(pPr, 'numPr')
+  const [id, ilvl] = [kidOf(numPr, 'numId'), kidOf(numPr, 'ilvl')]
+  const num = id ? { numId: getAttr(id, 'val', true)!, ilvl: Number((ilvl && getAttr(ilvl, 'val', true)) ?? 0) } : style.numPr
+  return !!(num && doc.numbering.level(num.numId, num.ilvl)?.ps.bidi) || !!(style.ps.bidi ?? doc.styles.docPs.bidi)
+}
 
 function textContentXml(text: string, W: string): string {
   let out = ''
@@ -577,6 +610,8 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const from = resolvedLook(styles.inherited(id))
   const rPr = clone(kidOf(node, 'rPr') ?? el(W + 'rPr'))
   const pPr = clone(kidOf(node, 'pPr') ?? el(W + 'pPr'))
+  const basedOn = kidOf(node, 'basedOn')
+  const base = basedOn && getAttr(basedOn, 'val', true)
   const undo: StyleLook = {}
   const set: RunSet = {}
   const back: (keyof typeof RUN_ELS)[] = []
@@ -590,7 +625,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
     ;(undo as Record<string, unknown>)[k] = mine[k] ?? null
     if (k === 'line' && mine.lineRule) undo.lineRule = mine.lineRule
     if (k === 'align') setOrdered(pPr, keep ? jcEl(W, look.align!) : undefined, 'jc', PPR_ORDER)
-    else if (k === 'line' || k === 'before' || k === 'after') putSpacing(pPr, W, { [k]: keep ? look[k] : null }, look.lineRule ?? 'auto')
+    else if (k === 'line' || k === 'before' || k === 'after') putSpacing(doc, pPr, W, { [k]: keep ? look[k] : null }, base, look.lineRule ?? 'auto')
     else {
       ;(set as Record<string, unknown>)[k] = keep ? look[k] : null
       if (keep && lookValue(k, first) === want) back.push(k)
@@ -712,8 +747,9 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(pPr, node, l, PPR_ORDER)
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
-  if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, pd.align) : undefined)
-  putSpacing(pPr, W, pd)
+  // (the side of the page that was asked for)
+  if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, mirrored(pd.align, rightToLeft(doc, pPr))) : undefined)
+  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara)
   if (pd.pageBreak !== undefined) {
     // (turned off in so many words only where the style would turn it on)
     const off = pd.pageBreak === false && doc.styles.para(readStyle(pPr)).ps.pageBreakBefore
@@ -722,6 +758,7 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   if (pd.indL !== undefined) {
     const ind = clone(kidOf(pPr, 'ind') ?? el(W + 'ind'))
     setAttr(ind, W + 'start', undefined)
+    oneForm(doc, ind, 'left', true, readStyle(pPr) ?? doc.styles.defaultPara, W)
     setAttr(ind, W + 'left', String(Math.max(0, Math.round(pd.indL * 20))))
     put('ind', ind)
   }
@@ -1135,17 +1172,23 @@ const sameField = (instr: string, run: { kind: string; instr?: string }) =>
 const plainResult = (n: RNode): boolean =>
   kidsOf(n).every((c) => (local(c.q) === 'r' ? kidsOf(c).every((x) => FIELD_RESULT.has(local(x.q))) : (AROUND.has(local(c.q)) || local(c.q) === 'proofErr') && plainResult(c)))
 
-/** the `w:r` elements under `n` with `set` applied to their properties */
+/**
+ * `set` applied to the `w:rPr` of the runs under `n` (of a field, a note's reference, a symbol), and in an equation to
+ * that of its runs (`m:r`, after their `m:rPr`) and of the control characters it has properties for (`m:ctrlPr`)
+ */
 function formatRuns(n: RNode, set: RunSet, W: string) {
-  if (local(n.q) !== 'r') {
-    for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W)
-    return
+  const l = local(n.q)
+  // (not into a ctrlPr that holds its properties in a tracked change)
+  if (l === 'r' || (l === 'ctrlPr' && kidsOf(n).every((c) => local(c.q) === 'rPr'))) {
+    let rPr = kidsOf(n).find((c) => c.q === W + 'rPr')
+    if (!rPr) n.c.splice(n.c.findIndex((c) => isNode(c) && local(c.q) === 'rPr') + 1, 0, (rPr = el(W + 'rPr')))
+    applyRunSet(rPr, set, W)
+    rPr.self = false
+    n.self = false
+    // (ruby has runs of its own inside the run: its text and its annotation)
+    if (!kidOf(n, 'ruby')) return
   }
-  let rPr = kidOf(n, 'rPr')
-  if (!rPr) n.c.unshift((rPr = el(W + 'rPr')))
-  applyRunSet(rPr, set, W)
-  rPr.self = false
-  n.self = false
+  for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W)
 }
 
 const CONTROL_TAG = inTags(`<(\\/?)(?:[\\w.-]+:)?(sdtPr|AlternateContent|Choice|Fallback|id)(?=[\\s/>])((?:"[^"]*"|'[^']*'|[^"'>])*)>`)
@@ -1659,8 +1702,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
         const y = run.sym
         if (y && typeof y.char === 'string' && /^[0-9A-Fa-f]{1,4}$/.test(y.char) && (y.font === undefined || typeof y.font === 'string'))
           piece(undefined, run.lk, run.tc, () => {
-            body += runXml(baseRPr(undefined), `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
-            map.push({ cm: run.cm })
+            let rPr = baseRPr(undefined)
+            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            body += runXml(rPr, `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
+            map.push({ d: run.set, cm: run.cm })
           })
       } else if (run.obj === 'image') {
         piece(undefined, run.lk, run.tc, () => {
@@ -1684,8 +1729,14 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
         const m = run.math
         if (m && typeof m.tex === 'string' && (m.delim === '$' || m.delim === '$$'))
           piece(undefined, run.lk, run.tc, () => {
-            body += mathOmml({ tex: m.tex, delim: m.delim }, W, true)
-            map.push({ cm: run.cm })
+            let xml = mathOmml({ tex: m.tex, delim: m.delim }, W, true)
+            if (run.set) {
+              const [node] = parseRaw(xml) as [RNode]
+              formatRuns(node, run.set, W)
+              xml = serialize(node)
+            }
+            body += xml
+            map.push({ d: run.set, cm: run.cm })
           })
       } else {
         const src = origRun(doc, run.src)
@@ -1718,9 +1769,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 }
               }, DOCX_UNDERSTOOD)
             }
+            if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
-            map.push({ src: run.src, cm: run.cm })
+            map.push({ src: run.src, d: run.set, cm: run.cm })
           })
       }
       // (what cannot be written any more still ends or starts the ranges it was covered by)
@@ -3497,7 +3549,9 @@ const hfType = (k: HFKind) => (k === 'firstHeader' || k === 'firstFooter' ? 'fir
 /** a header / footer paragraph; {PAGE} / {NUMPAGES} become fields Word updates */
 function hfParaXml(doc: DocxDocument, k: HFKind, line: HFLine, carry: string[] = []): string {
   const style = isFooter(k) ? 'Footer' : 'Header'
-  const ppr = (doc.styles.has(style) ? `<w:pStyle w:val="${style}"/>` : '') + (line.align && line.align !== 'left' ? `<w:jc w:val="${line.align}"/>` : '')
+  // (the dialog's sides of the page; no alignment of its own is the start of the line)
+  const jc = line.align && mirrored(line.align, doc.styles.para(doc.styles.has(style) ? style : undefined).ps.bidi ?? doc.styles.docPs.bidi)
+  const ppr = (doc.styles.has(style) ? `<w:pStyle w:val="${style}"/>` : '') + (jc && jc !== 'left' ? `<w:jc w:val="${jc}"/>` : '')
   const rpr = (line.b ? '<w:b/>' : '') + (line.sz ? `<w:sz w:val="${Math.round(line.sz * 2)}"/><w:szCs w:val="${Math.round(line.sz * 2)}"/>` : '')
   const R = rpr ? `<w:rPr>${rpr}</w:rPr>` : ''
   let runs = ''

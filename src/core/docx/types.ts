@@ -50,7 +50,7 @@ export interface PTab {
 }
 
 export interface ParaStyle {
-  /** 'distribute' (w:jc distribute): every line stretched, the last one too */
+  /** the side of the page, in a right-to-left paragraph too. 'distribute' (w:jc distribute): every line stretched, the last one too */
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute'
   /** the tab stops set (w:tabs), by position; past the last one, and without any, a tab goes to the next half inch */
   tabs?: TabStop[]
@@ -100,12 +100,15 @@ export interface RunSet {
   i?: boolean | null
   u?: string | null
   strike?: boolean | null
+  /** 'auto': the automatic color, over a style's (null would leave the style's) */
   color?: string | null
   sz?: number | null
   /** raw font name */
   font?: string | null
+  /** 'none': no highlight and no shading, over a style's */
   hl?: string | null
-  va?: 'sup' | 'sub' | null
+  /** 'baseline': neither, also on text whose style raises or lowers it (null removes the run's own setting) */
+  va?: 'sup' | 'sub' | 'baseline' | null
   /**
    * null: the link was taken off this text, and what came with it goes from the run's own properties as the file has
    * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
@@ -201,7 +204,7 @@ export type Inline =
    * `result`: the text the file has for it (with its changes accepted). `other`: some of its runs are in a tracked change
    * that is not its own (`tc`); `sides`: what the result reads then with the changes accepted, and rejected
    */
-  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string] }
+  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; d?: RunSet; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string] }
   | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string }
   /** `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout */
   | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string }
@@ -211,9 +214,9 @@ export type Inline =
    */
   /**
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
-   * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has
+   * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -407,16 +410,16 @@ export interface ParaDirty {
 export type SpecRun =
   | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark; mk?: string }
   | ((
-      | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string }
+      | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string; set?: RunSet }
       | { obj: 'image'; rid: string; w: number; h: number; name?: string; alt?: string }
       /** a picture that is not in the document: written as its words (see docx/away.ts) */
       | { obj: 'away'; at: string; alt?: string; linked?: boolean; mk?: string }
       /** `src`: the field of the file it is, written back from it */
       | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; src?: SrcRef; set?: RunSet; other?: TrackMark; result?: string }
       /** a TeX formula with no source run (pasted): written as a new equation */
-      | { obj: 'math'; math: TexMath }
+      | { obj: 'math'; math: TexMath; set?: RunSet }
       /** a symbol character with no source run (pasted from another document): written as a new w:sym */
-      | { obj: 'sym'; sym: SymChar }
+      | { obj: 'sym'; sym: SymChar; set?: RunSet }
     ) & { lk?: string; cm?: string[]; tc?: TrackMark })
 
 export interface ParaSpec {
@@ -531,6 +534,7 @@ export interface StyleLook {
   sz?: number | null
   /** raw font name */
   font?: string | null
+  /** as a style says it: in a right-to-left paragraph 'left' is the start of the line, its right side */
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   /** line spacing: a multiple, or pt when `lineRule` says so */
   line?: number | null

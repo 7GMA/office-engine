@@ -111,8 +111,11 @@
  *   a linked cell becomes the link
  * - 48: a paragraph of a document keeps the tracked change of its mark (Enter and joins with Track changes on), which is
  *   written and put together with other changes
+ * - 49: in a document, a format goes on symbols, note marks, equations and fields too; Automatic color, No highlight
+ *   and superscript or subscript turned off are written as such; a right-to-left paragraph saves left and right as the other of start and end; an indent or space
+ *   that is set takes the place of one given in characters, lines or as automatic
  */
-export const OPS_REV = 48
+export const OPS_REV = 49
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

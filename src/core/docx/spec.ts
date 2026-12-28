@@ -11,19 +11,21 @@ export function inlineSpec(x: Inline): SpecRun {
   if (x.t === 'text') return { text: x.text, src: x.src, set: x.d && Object.keys(x.d).length ? x.d : undefined, lk: x.lk, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}), ...(x.mk ? { mk: x.mk } : {}) }
   // what every kind of object carries: the link it is in and the tracked change it is part of
   const wear = { ...(x.lk ? { lk: x.lk } : {}), ...(x.tc ? { tc: x.tc } : {}) }
+  // (a field, a note's mark, a symbol, an equation: formatted as text is)
+  const set = (x.t === 'field' || x.t === 'ref') && x.d && Object.keys(x.d).length ? { set: x.d } : {}
   switch (x.t) {
     case 'field':
-      return { obj: 'field', kind: x.kind, ...(x.instr ? { instr: x.instr } : {}), ...(x.src ? { src: x.src } : {}), ...(x.other ? { other: x.other } : {}), ...(x.result !== undefined ? { result: x.result } : {}), ...wear }
+      return { ...set, obj: 'field', kind: x.kind, ...(x.instr ? { instr: x.instr } : {}), ...(x.src ? { src: x.src } : {}), ...(x.other ? { other: x.other } : {}), ...(x.result !== undefined ? { result: x.result } : {}), ...wear }
     case 'img':
       if (x.away !== undefined) return { obj: 'away', at: x.away, ...(x.alt ? { alt: x.alt } : {}), ...(x.href ? { linked: true } : {}), ...(x.mk ? { mk: x.mk } : {}), cm: x.cm?.length ? x.cm : undefined, ...wear }
       if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, cm: x.cm?.length ? x.cm : undefined, ...wear }
       return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, cm: x.cm?.length ? x.cm : undefined, ...wear } : { text: '' }
     default:
-      if (x.src) return { obj: 'copy', src: x.src, ...wear }
+      if (x.src) return { obj: 'copy', src: x.src, ...set, ...wear }
       // a pasted formula: made from its TeX
-      if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...wear }
+      if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...set, ...wear }
       // a pasted symbol character (its source run is another document's): written as a w:sym again, with its font
-      return x.t === 'ref' && x.sym ? { obj: 'sym', sym: x.sym, ...wear } : { text: '' }
+      return x.t === 'ref' && x.sym ? { obj: 'sym', sym: x.sym, ...set, ...wear } : { text: '' }
   }
 }
 

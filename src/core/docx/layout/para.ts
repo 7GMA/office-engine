@@ -772,7 +772,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           break
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
-        const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
+        const math = !!x.math || !!x.eq
         const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
@@ -1164,10 +1164,8 @@ const cmp = (a: Pos, b: Pos) => a.s - b.s || a.i - b.i
  */
 export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[]) {
   const rtl = !!m.p.ps.bidi
-  const a0 = m.p.ps.align ?? 'left'
-  // (left and right are the start and the end of the paragraph, as Word reads them: in a right-to-left paragraph the
-  // start is at the right, which is where one of no alignment of its own begins)
-  const align = rtl ? (a0 === 'left' ? 'right' : a0 === 'right' ? 'left' : a0) : a0
+  // (one of no alignment of its own begins at its start: in a right-to-left paragraph that is the right)
+  const align = m.p.ps.align ?? (rtl ? 'right' : 'left')
   const extra = Math.max(0, ln.w - ln.inked)
   let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' ? extra : 0)
   const baseline = y0 + ln.top + ln.base

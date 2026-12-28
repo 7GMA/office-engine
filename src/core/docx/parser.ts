@@ -21,7 +21,7 @@ import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
   border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
-  autoColor,
+  mirrored,
 } from './styles'
 import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
@@ -654,6 +654,8 @@ export class Converter {
       if (tabs.length) ps.tabs = tabs
       else delete ps.tabs
     }
+    // (only now: the alignment may be a style's, and the direction the paragraph's)
+    if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
     const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
@@ -830,6 +832,12 @@ export class Converter {
     return cur.pid !== undefined ? { src: [cur.pid, k], cm: this.marks() } : { cm: this.marks() }
   }
 
+  /** what an object that takes a format has of `srcOf`: where it is from, and the formatting the user gave it */
+  private objOf(e: XEl): { src?: SrcRef; d?: RunSet } {
+    const { src, d } = this.srcOf(e)
+    return { ...(src ? { src } : {}), ...(d ? { d } : {}) }
+  }
+
   private inlines(children: XEl[], base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
     for (const c of children) {
       switch (c.n) {
@@ -853,7 +861,6 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
-          if (autoColor(kid(r, 'rPr'))) delete s.color
           if (kind) {
             // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
             const prev = this.tc
@@ -873,7 +880,7 @@ export class Converter {
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
             const late = LATE_FIELD.test(c.a.instr ?? '') ? (c.a.instr ?? '').trim().slice(0, 200) : undefined
-            if (text) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}), ...(late ? { fld: late } : {}) })
+            if (text) sink.push({ t: 'ref', text, s, ...this.objOf(c), ...(this.tc ? { tc: this.tc } : {}), ...(late ? { fld: late } : {}) })
             else sink.push({ t: 'shape', w: 0, h: 0, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}) })
           } else this.inlines(c.c, base, href, lk, sink)
           break
@@ -921,11 +928,12 @@ export class Converter {
         case 'oMath':
         case 'oMathPara': {
           const text = ommlText(c)
-          const s = { ...base, i: true, font: '"Cambria Math", "STIX Two Math", serif' }
+          // (the runs of an equation say their look each for itself: it is shown as the first says)
+          const s = { ...kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
           // a formula of a Markdown file (ours): its TeX comes along, to be drawn and saved as it was written
           const math = mathOf(c.a)
           // an equation is one object: it is written back as it was, not as the flat text shown here
-          if (this.cur) sink.push({ t: 'ref', text, s, ...pick(this.srcOf(c), 'src'), ...(this.tc ? { tc: this.tc } : {}), ...(math ? { math } : {}) })
+          if (this.cur) sink.push({ t: 'ref', text, s, eq: true, ...this.objOf(c), ...(this.tc ? { tc: this.tc } : {}), ...(math ? { math } : {}) })
           else if (text) sink.push({ t: 'text', text, s })
           break
         }
@@ -936,7 +944,6 @@ export class Converter {
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
     const rPr = kid(r, 'rPr')
     const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
-    if (autoColor(rPr)) delete s.color
     const { src, d, cm } = this.srcOf(r)
     const tc = this.tc
     const made = this.made
@@ -952,7 +959,7 @@ export class Converter {
     if (r.c.some((c) => c.n === 'ruby')) {
       // ruby: the base text is shown, the run with its annotation stays whole
       const text = textOfRuns(kid(r, 'ruby')!.c.find((c) => c.n === 'rubyBase') ?? r)
-      sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(tc ? { tc } : {}) })
+      sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
     // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
@@ -967,7 +974,7 @@ export class Converter {
       // several tabs in the run: what kind each is, in their order (null: a tab to the next stop)
       const all = pt ? r.c.filter((c) => c.n === 'ptab' || c.n === 'tab') : []
       const tabs = all.length > 1 ? all.map((c) => (c.n === 'ptab' ? absTab(c) : null)) : undefined
-      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
+      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
@@ -1009,14 +1016,14 @@ export class Converter {
             if (link) f.href = /\\l/.test(f.instr) ? '#' + link[1] : link[1]
             settle(f, this.fields[this.fields.length - 2])
             if (f.kind && !inInstr(this.fields.length - 1)) {
-              sink.push({ t: 'field', kind: f.kind, ...fieldInstr(instrOf(f)), s, src })
+              sink.push({ t: 'field', kind: f.kind, ...fieldInstr(instrOf(f)), s, src, ...(d ? { d } : {}) })
               f.made = sink.last()
             }
           } else if (type === 'end') {
             if (f && f.phase === 'instr') {
               const kind = f.paged ? fieldKind(instrOf(f)) : undefined
               if (kind && !inInstr(this.fields.length - 1)) {
-                sink.push({ t: 'field', kind, ...fieldInstr(instrOf(f)), s, src })
+                sink.push({ t: 'field', kind, ...fieldInstr(instrOf(f)), s, src, ...(d ? { d } : {}) })
                 f.made = sink.last()
               }
             }
@@ -1078,7 +1085,7 @@ export class Converter {
           // a space is as wide as that of the symbol font)
           const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
           const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
-          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
+          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
@@ -1096,7 +1103,7 @@ export class Converter {
           break
         case 'footnoteReference':
         case 'endnoteReference':
-          sink.push({ t: 'ref', ...this.noteRef(c, r), s: { ...s, va: 'sup' }, src: objSrc(c) })
+          sink.push({ t: 'ref', ...this.noteRef(c, r), s: { ...s, va: 'sup' }, src: objSrc(c), ...(d ? { d } : {}) })
           break
         case 'footnoteRef':
         case 'endnoteRef': {
@@ -1330,10 +1337,11 @@ export class Converter {
         for (const k of conds) {
           const cf = ts.cond[k]
           if (!cf) continue
-          if (cf.shd) shd = cf.shd
+          if ('shd' in cf) shd = cf.shd
           crs = merge(crs, cf.rs)
         }
-        shd = shading(kid(tcPr, 'shd')) ?? shd
+        const own = kid(tcPr, 'shd')
+        if (own) shd = shading(own)
         const prev = this.tableLayer
         this.tableLayer = { ps: ts.ps, rs: merge(ts.rs, crs) }
         const blocks: Block[] = []
