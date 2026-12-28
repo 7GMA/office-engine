@@ -216,9 +216,9 @@ describe('protection no password typed here opens', () => {
     for (const [what, file] of Object.entries(files)) for (const pw of [undefined, 'x']) expect(await failure(decryptPackage(file, pw)), what).toEqual(NO_CODE)
   })
 
-  test('.ppt with a password says what it said, with a password given too', async () => {
+  test('.ppt with an encryption not described says that it is protected, with a password given too', async () => {
     const ppt = writeCfb({ 'PowerPoint Document': small(100), 'Current User': small(40), EncryptedSummary: new Uint8Array(8) })
-    for (const password of [undefined, 'x']) expect(await failure(new Engine(() => {}).open(ppt, { name: 'a.ppt', password }))).toEqual({ code: undefined, message: 'Password-protected PowerPoint presentations are not supported' })
+    for (const password of [undefined, 'x']) expect(await failure(new Engine(() => {}).open(ppt, { name: 'a.ppt', password }))).toEqual({ code: undefined, message: PASSWORD_MESSAGE })
   })
 })
 

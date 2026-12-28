@@ -3,12 +3,15 @@
  * UserEditAtom of the "PowerPoint Document" stream; the chain of edits gives the persist directory (persist id →
  * stream offset, the latest edit wins), which locates the DocumentContainer, the slides, masters and notes.
  */
+import { PASSWORD_MESSAGE } from '../../filetype'
 import { savedDate, type Cfb } from '../cfb'
 import { Rec, RT } from './records'
 import { ppt9 } from './text'
 
-const ENCRYPTED_TOKEN = 0xf3d1c4df
-const MAX_EDITS = 10000
+export const MAX_EDITS = 10000
+
+/** where the presentation is: PowerPoint 95 files saved with a PowerPoint 97 copy keep it in a storage */
+export const storageOf = (cfb: Cfb) => (cfb.has('PP97_DUALSTORAGE/PowerPoint Document') ? 'PP97_DUALSTORAGE/' : '')
 
 /** a slide, master or notes page listed in the document */
 export interface SlideRef {
@@ -68,9 +71,7 @@ export class PptDocument {
   private cryptRef = 0
 
   constructor(cfb: Cfb) {
-    if (cfb.has('EncryptedSummary')) throw new Error('Password-protected PowerPoint presentations are not supported')
-    // PowerPoint 95 files saved with a PowerPoint 97 copy keep it in a storage
-    const base = cfb.has('PP97_DUALSTORAGE/PowerPoint Document') ? 'PP97_DUALSTORAGE/' : ''
+    const base = storageOf(cfb)
     const stream = cfb.stream(base + 'PowerPoint Document')
     if (!stream) throw new Error('Not a PowerPoint presentation')
     this.stream = stream
@@ -132,9 +133,7 @@ export class PptDocument {
       throw new Error('PowerPoint 95 and older presentations are not supported')
     }
     if (cu && cu.length >= 28) {
-      const atom = Rec.at(cu, 0)
-      if (atom?.u32(4) === ENCRYPTED_TOKEN) throw new Error('Password-protected PowerPoint presentations are not supported')
-      edit = atom?.u32(8) ?? -1
+      edit = Rec.at(cu, 0)?.u32(8) ?? -1
     }
     let docId = this.walkEdits(edit)
     // the stream's top-level records: edits and persist directories (a broken edit chain leaves some out)
@@ -181,7 +180,7 @@ export class PptDocument {
       if (!prev) break
       off = prev
     }
-    if (this.cryptRef && this.get(this.cryptRef)?.type === RT.CryptSession10Container) throw new Error('Password-protected PowerPoint presentations are not supported')
+    if (this.cryptRef && this.get(this.cryptRef)?.type === RT.CryptSession10Container) throw new Error(PASSWORD_MESSAGE)
     return docId !== undefined && this.persist.has(docId) ? docId : undefined
   }
 

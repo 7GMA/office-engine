@@ -12,6 +12,7 @@ import { docToDocx } from './doc'
 import { decryptDoc } from './doc/decrypt'
 import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
 import { pptToPptx } from './ppt'
+import { decryptPpt } from './ppt/decrypt'
 import { rtfToDocx } from './rtf'
 import { biffToXlsx, xlsStream } from './xls'
 import { decryptXls } from './xls/decrypt'
@@ -97,7 +98,7 @@ export const NATIVE_ODF = false
 
 /**
  * Converts a compound file: a Word, Excel or PowerPoint 97-2003 file (also 95 and older where supported).
- * `password` opens an encrypted document or workbook (`PasswordError` without the right one).
+ * `password` opens an encrypted one (`PasswordError` without the right one).
  */
 export async function convertCfb(bytes: Uint8Array, password?: string): Promise<Converted> {
   let cfb: Cfb
@@ -112,7 +113,10 @@ export async function convertCfb(bytes: Uint8Array, password?: string): Promise<
     return { file: await docToDocx(cfb), format: 'doc', ...(encrypted ? { encrypted } : {}) }
   }
   if (cfb.has('Workbook') || cfb.has('Book')) return convertBiff(xlsStream(cfb), password)
-  if (cfb.has('PowerPoint Document')) return { file: await pptToPptx(cfb), format: 'ppt' }
+  if (cfb.has('PowerPoint Document')) {
+    const encrypted = decryptPpt(cfb, password)
+    return { file: await pptToPptx(cfb), format: 'ppt', ...(encrypted ? { encrypted } : {}) }
+  }
   if (cfb.has('PP40')) throw new Error('PowerPoint 95 and older presentations are not supported')
   if (cfb.has('VisioDocument')) throw new Error('Visio 2003-2010 drawings (.vsd) are not supported: save the drawing as .vsdx')
   throw new Error('Not a Word, Excel or PowerPoint file (an OLE compound file without a document stream)')
