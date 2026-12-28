@@ -792,6 +792,19 @@ describe('tables', () => {
     expect(cells).toEqual([['H0', 'H1', 'r0', 'r1'], ['H0', 'H1', 'r2', 'r3', 'r4']])
   })
 
+  test('w:tblHeader with a value that turns it off is no header row, and a table of header rows only is split like any other (#664)', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => [`r${i}`])
+    const all = rows.map(([t]) => t)
+    const cells = (pages: Page[]) => pages.map((p) => texts(p.items).map((t) => t.text).filter((t) => t !== 'Intro'))
+    for (const trPr of ['<w:tblHeader w:val="0"/>', '<w:tblHeader w:val="false"/>', '<w:tblHeader w:val="off"/>', '<w:tblHeader/>', '<w:tblHeader w:val="1"/>']) {
+      const pages = cells(await layout(para('Intro') + table(rows, { trPr: () => trPr })))
+      expect(pages).toEqual([all.slice(0, 53), all.slice(53)])
+    }
+    // the first row only: not shown again
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '' : '<w:tblHeader w:val="0"/>') })))[1][0]).toBe('r54')
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '<w:tblHeader w:val="0"/>' : '<w:tblHeader w:val="on"/>') })))[1].slice(0, 2)).toEqual(['r0', 'r54'])
+  })
+
   test('header rows taller than the page: the table still ends, every row once', async () => {
     const tall = Array.from({ length: 60 }, (_, i) => `T${i}`).join('\n')
     const rows = [[tall], [tall], ['a'], ['b']]

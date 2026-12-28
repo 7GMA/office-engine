@@ -264,8 +264,8 @@ function readDef(s: XEl): StyleDef | undefined {
     isDefault: s.a.default === '1' || s.a.default === 'true',
     name: kid(s, 'name')?.a.val ?? id,
     next: kid(s, 'next')?.a.val,
-    quick: !!kid(s, 'qFormat'),
-    hidden: !!kid(s, 'semiHidden') || !!kid(s, 'hidden'),
+    quick: !!onOff(kid(s, 'qFormat')),
+    hidden: !!onOff(kid(s, 'semiHidden')) || !!onOff(kid(s, 'hidden')),
   }
 }
 
