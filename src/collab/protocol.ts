@@ -58,8 +58,10 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 29: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
+ *   copy reads the upload itself)
  */
-export const OPS_REV = 18
+export const OPS_REV = 29
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
