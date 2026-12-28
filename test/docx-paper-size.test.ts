@@ -64,6 +64,9 @@ describe('another paper size leaves each section portrait or landscape (#758)', 
     expect(letter.shown).toEqual(['792x612', '792x612', '792x612'])
     expect((await d.set(letter.undo)).shown).toEqual(turned.shown)
     expect((await d.set(turned.undo)).shown).toEqual(d.asFile)
+    // chosen again in the dialog, not undone: the author's own layout is back as well
+    await d.set(turn(A4))
+    expect((await d.set(A4)).shown).toEqual(['595x842', '842x595', '595x842'])
     // paper and direction in one change
     expect((await d.set(turn(LETTER))).shown).toEqual(letter.shown)
     expect((await (await open([P, P, L])).set(LETTER)).shown).toEqual(['612x792', '612x792', '612x792'])
