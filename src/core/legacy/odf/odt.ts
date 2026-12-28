@@ -704,7 +704,8 @@ export class OdtConverter implements DrawHost, TableHost {
 
   link(href: string): { rid?: string; anchor?: string } {
     if (href.startsWith('#')) return { anchor: this.bmName(decodeURIComponentSafe(href.slice(1))) }
-    return { rid: this.part.rel('hyperlink', safeUri(href), true) }
+    // (a relative address counts from inside the package: `../plan.odt` is a file next to the document)
+    return { rid: this.part.rel('hyperlink', safeUri(this.pkg.flat ? href : href.replace(/^\.\.\//, '')), true) }
   }
 
   private bmName(name: string): string {
@@ -791,7 +792,7 @@ export class OdtConverter implements DrawHost, TableHost {
       this.part = savedPart
       this.bmOpen = savedOpen
     }
-    const mark = `<w:r>${rPrXml({ va: 'superscript' }, styleOf(conf['text:citation-style-name']))}<w:${cls}Ref/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>`
+    const mark = `<w:r>${rPrXml({ va: 'superscript' }, styleOf(conf['text:citation-style-name']))}${label ? `<w:t>${escText(label)}</w:t>` : `<w:${cls}Ref/>`}</w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>`
     list.push(`<w:${cls} w:id="${id}">${endWithParagraph(prependRuns(xml || '<w:p/>', mark))}</w:${cls}>`)
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(

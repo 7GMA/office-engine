@@ -5,7 +5,7 @@
  */
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { mdPicXml } from '../convert'
-import { safeHref } from '../url'
+import { anchorName, safeHref } from '../url'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
@@ -2310,10 +2310,12 @@ export async function addImage(doc: DocxDocument, bytes: Uint8Array, ext: string
   return { rid, path }
 }
 
-/** External hyperlink relationship; returns the run link key ('r:rIdN'). */
+/** The run link key of a link to `url`: an external relationship ('r:rIdN'), or a place in the document ('a:name'). */
 export async function addLink(doc: DocxDocument, url: string): Promise<string> {
   // the file is read by other programs: a link that runs code (javascript:, data:…) is not written into it
-  if (!safeHref(url)) throw new Error('This link cannot be used: a document takes web, mail and phone links')
+  if (!safeHref(url)) throw new Error('This link cannot be used: a document takes web, mail and phone links, and files by a relative path')
+  const place = anchorName(url)
+  if (place) return 'a:' + place
   const rid = await doc.pkg.addRel(doc.mainPath, HYPERLINK_REL, url, true)
   doc.rels = await doc.pkg.rels(doc.mainPath)
   return 'r:' + rid

@@ -19,7 +19,7 @@ import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
-import { bareDocx, para, table, wordPart, type DocxParts } from './docx-builder'
+import { bareDocx, item, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
 import { buildFont } from './font-tables'
 
@@ -464,6 +464,50 @@ describe('lines on the page', () => {
     expect(ls[0].x).toBe(96 + 48)
     expect(item.x).toBe(96 + 96)
     expect(ls[1].x).toBe(96 + 96)
+  })
+
+  test('a list number ends at, or is centred on, its place when the level says so; the text is where it was (#207)', async () => {
+    // (from the text margin, px: where the number starts and ends, where the text starts)
+    const at = async (lvl: string, text = 'text') => {
+      const [page] = await layout(item(text), listParts(lvl))
+      const ts = texts(page.items).sort((a, b) => a.x - b.x)
+      const end = ts[0].x + ts[0].advances.reduce((a, b) => a + b, 0)
+      return [ts[0].x - 96, end - 96, ts.find((t) => t.text.includes(text))!.x - 96]
+    }
+    const level = (text: string, jc: string, more = '', ind = 'w:left="1440" w:hanging="720"') => `<w:numFmt w:val="decimal"/>${more}<w:lvlText w:val="${text}"/><w:lvlJc w:val="${jc}"/><w:pPr><w:ind ${ind}/></w:pPr>`
+    // the number's place is 48 px in, the text's 96 px; "1." is 32 px wide
+    expect(await at(level('%1.', 'left'))).toEqual([48, 80, 96])
+    expect(await at(level('%1.', 'right'))).toEqual([16, 48, 96])
+    expect(await at(level('%1.', 'end'))).toEqual([16, 48, 96])
+    expect(await at(level('%1.', 'center'))).toEqual([32, 64, 96])
+    // wider than the indent: the next default stop (48 px apart) when it starts there; it fits when it ends there
+    expect(await at(level('Art%1.', 'left'))).toEqual([48, 128, 144])
+    expect(await at(level('Art%1.', 'right'))).toEqual([-32, 48, 96])
+    // a space, or nothing, after it (w:suff)
+    expect((await at(level('%1.', 'right', '<w:suff w:val="space"/>')))[2]).toBe(56)
+    expect((await at(level('%1.', 'right', '<w:suff w:val="nothing"/>')))[2]).toBe(48)
+    // right-to-left: the same from the right margin, also for a number that goes past it (the text's right edge, the number's left)
+    const rtl = async (jc: string, ind: string) => {
+      const [page] = await layout(item('\u05d0\u05d1').replace('</w:pPr>', '<w:bidi/></w:pPr>'), listParts(level('Art%1.', jc, '', ind)))
+      const ts = texts(page.items).sort((a, b) => a.x - b.x)
+      return [816 - 96 - (ts[0].x + ts[0].advances.reduce((a, b) => a + b, 0)), 816 - 96 - ts[1].x]
+    }
+    expect((await rtl('right', 'w:left="1440" w:hanging="720"'))[1]).toBeCloseTo(48)
+    expect((await rtl('right', 'w:left="720" w:hanging="720"'))[1]).toBeCloseTo(0)
+    expect((await rtl('right', 'w:left="720" w:hanging="720"'))[0]).toBeCloseTo(48)
+  })
+
+  test('the text after a list number ends at a right stop, is centred on a centre one, has its point at a decimal one (as in the view, #207)', async () => {
+    const at = async (kind: string, text: string) => {
+      const [page] = await layout(item(text), listParts(`<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="${kind}" w:pos="4000"/></w:tabs><w:ind w:firstLine="720"/></w:pPr>`))
+      const t = texts(page.items).find((x) => x.text.includes(text))!
+      return [t.x - 96, t.x - 96 + t.advances.reduce((a, b) => a + b, 0)]
+    }
+    const stop = (200 * 96) / 72
+    expect((await at('right', 'ab'))[1]).toBeCloseTo(stop)
+    const [a, b] = await at('center', 'ab')
+    expect((a + b) / 2).toBeCloseTo(stop)
+    expect((await at('decimal', '1.5'))[0]).toBeCloseTo(stop - 16)
   })
 
   test('line spacing: single from the font, multiples, exact and at least', async () => {
@@ -1225,6 +1269,35 @@ describe('notes, floats, pictures', () => {
     const body = `<w:p><w:r><w:t>one</w:t></w:r>${ref(5)}</w:p><w:p><w:r><w:t>two</w:t></w:r>${ref(3)}</w:p>`
     const [page] = await layout(body, { files: { 'word/endnotes.xml': xml }, rels: `<Relationship Id="rN" Type="${R}/endnotes" Target="endnotes.xml"/>` })
     expect(lines(page).map((l) => l.text)).toEqual(['onei', 'twoii', 'i five', 'ii three'])
+  })
+
+  test('a note with a mark of its own: the mark alone, in the text and at the foot; the numbers go on without it (#314)', async () => {
+    const t = (x: string) => `<w:r><w:t xml:space="preserve">${x}</w:t></w:r>`
+    const ref = (id: number, own = '', on = '1') => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference${own ? ` w:customMarkFollows="${on}"` : ''} w:id="${id}"/>${own ? `<w:t>${own}</w:t>` : ''}</w:r>`
+    const note = (id: number, mark: string, text: string) => `<w:footnote w:id="${id}"><w:p><w:r>${mark}</w:r>${t(` ${text}`)}</w:p></w:footnote>`
+    // (the last as a converted file had it: the number's place in a note that has a mark)
+    const xml = wordPart('footnotes', note(1, '<w:footnoteRef/>', 'first') + note(2, '<w:t>*</w:t>', 'starred') + note(3, '<w:footnoteRef/>', 'second') + note(4, '<w:footnoteRef/>', 'lettered'))
+    const parts = { files: { 'word/footnotes.xml': xml }, rels: `<Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>` }
+    const [page] = await layout(`<w:p>${t('A')}${ref(1)}${t(' B')}${ref(2, '*')}${t(' C')}${ref(3)}${t(' D')}${ref(4, 'a', 'true')}</w:p>`, parts)
+    const ls = lines(page).map((l) => l.text)
+    expect(ls).toEqual(['A1 B* C2 Da', '1 first', '* starred', '2 second', 'a lettered'])
+    // the mark in a run of its own, or a symbol: the note is at the foot all the same
+    const apart = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`
+    expect(lines((await layout(`<w:p>${t('A')}${apart}${t('*')}${ref(1)}</w:p>`, parts))[0]).map((l) => l.text)).toEqual(['A*1', '* starred', '1 first'])
+    const sym = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:sym w:font="Test Em" w:char="F02A"/></w:r>`
+    expect(lines((await layout(`<w:p>${t('A')}${sym}${ref(1)}</w:p>`, parts))[0]).map((l) => l.text)).toEqual(['A*1', '* starred', '1 first'])
+    // (off: the number, and the text after it)
+    expect(lines((await layout(`<w:p>${t('A')}${ref(1, 'x', '0')}</w:p>`, parts))[0])[0].text).toBe('A1x')
+    // the mark stays with its word at the end of a line (ten characters wide), its note on the page of the mark
+    const narrow = { ...parts, sectPr: sect(2880 + 2400, 2880 + 480 * 2) }
+    const cut = await layout(para('one\ntwo') + `<w:p>${t('abcd efghi')}${ref(2, '*')}</w:p>`, narrow)
+    const at = cut.findIndex((p) => pageText(p).includes('efghi*'))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(cut.map((p) => pageText(p).includes('starred'))).toEqual(cut.map((_, i) => i === at))
+    // in a right-to-left paragraph too
+    const heb = '\u05d0\u05d1'
+    const [rtl] = await layout(`<w:p><w:pPr><w:bidi/></w:pPr>${t(heb)}${ref(2, '*')}${t(heb)}</w:p>`, parts)
+    expect(pageText(rtl)).toContain('starred')
   })
 
   test('footnotes are numbered by their references too, however footnotes.xml lists them', async () => {

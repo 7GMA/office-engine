@@ -205,7 +205,7 @@ export const shiftFrozen = (n: number, at: number, delta: number): number => (n 
 function shiftedLast(last: number, at: number, delta: number, limit: number): number {
   const end = at - delta
   const to = delta > 0 ? (last >= at ? last + delta : last) : last >= end ? last + delta : Math.min(last, at - 1)
-  return Math.min(limit - 1, Math.max(-1, to))
+  return Math.min(last >= limit ? Infinity : limit - 1, Math.max(-1, to))
 }
 
 /**
@@ -219,9 +219,10 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.shifts.push({ axis, at, delta })
   const end = at - delta
   if (axis === 'row') {
+    const overLimit = d.rows.length > MAX_ROWS || d.maxRow >= MAX_ROWS
     if (delta > 0) d.rows.splice(at, 0, ...new Array<undefined>(delta).fill(undefined))
     else d.rows.splice(at, -delta)
-    if (d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
+    if (delta > 0 && !overLimit && d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
     d.maxRow = shiftedLast(d.maxRow, at, delta, MAX_ROWS)
     const attrs = new RowAttrMap()
     for (const [r, v] of d.rowAttrs) {
