@@ -13,7 +13,7 @@ import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_
 import type { ByteSource } from '../source'
 import type { ColInfo } from './types'
 import { joinCols } from './layout'
-import { MAX_COL, T_BOOL, T_NUM, T_STR, type SheetData } from './workbook'
+import { followColumns, MAX_COL, T_BOOL, T_NUM, T_STR, type SheetData } from './workbook'
 
 export interface DelimitedImport {
   /** the text's bytes (a File, a buffer, a URL) */
@@ -46,6 +46,8 @@ export type SheetLoader = (d: SheetData, report: LoadReport) => Promise<void>
 export const RESIDENT_CELLS = 12_000_000
 /** rows per page read from the file */
 export const PAGE_ROWS = 1024
+/** pages that can always be read, whatever the pages with edits hold: what a view, a save or an export take at a time */
+const FREE_PAGES = 4
 /** rows read before the header (column widths) is reported, when the file has that many */
 const HEADER_ROWS = 5000
 /** texts this short are shared between the cells holding the same one */
@@ -169,6 +171,15 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     }
   }
   const reader = src.stream(enc.skip, total - enc.skip).getReader()
+  /** a guessed encoding is checked against every byte, also those of the rows that stay in the file */
+  const check = (b: Uint8Array, offset: number, more = true): void => {
+    if (!enc.strict) return
+    try {
+      decoder.decode(b, { stream: more })
+    } catch {
+      throw new BadEncoding(offset)
+    }
+  }
   const pool = new Map<string, string>()
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
   const queue = new ByteQueue(enc.skip)
@@ -214,6 +225,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     } else if (value) {
       scanner.scan(value, loaded - value.length)
       if (!d.pages) queue.push(value)
+      else check(value, loaded - value.length)
     }
     if (done) scanner.end(total)
     if (!d.pages) {
@@ -227,6 +239,8 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       if (stop < 0 && parser!.cells > budget) stop = Math.ceil(parser!.r / page)
       if (stop >= 0 && queue.start >= limit && !(done && scanner.starts.length <= stop + 1)) {
         // from here on the rows stay in the file: the pages read so far are the first ones in memory
+        const at = queue.start
+        check(queue.take(loaded), at)
         queue.clear()
         d.pages = new RowPages(d, page, budget, scanner.starts, readPage)
         d.pages.adopt(stop)
@@ -246,7 +260,10 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       await report.chunk()
     }
   }
+  // (a character the file ends in the middle of)
+  if (d.pages) check(new Uint8Array(0), total, false)
   parser!.end()
+  if (scanner!.unclosed) imp.onWarning?.(quoteWarning(scanner!.unclosed))
   if (parser!.widest) imp.onWarning?.(columnsWarning(parser!.widest))
   else if (d.pages && scanner!.maxFields > MAX_COL) imp.onWarning?.(columnsWarning(scanner!.maxFields))
   if (!header) d.colInfo = joinCols(parser!.header())
@@ -255,6 +272,10 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   d.structural = true
   d.dirtyCols = true
 }
+
+/** said when the text ends inside quotes: everything from the quote on is one field, and that row is the one to correct */
+const quoteWarning = (row: number) =>
+  `A quote in row ${row.toLocaleString('en-US')} of the file is never closed: everything after it is in one cell. Correct that row and open the file again.`
 
 /** said when a file has more columns than a sheet can hold: the rest are not in the document (and not in what is saved) */
 const columnsWarning = (n: number) =>
@@ -320,6 +341,8 @@ class RowScanner {
   /** the last row with something in it */
   lastContent = -1
   maxFields = 0
+  /** the row (from 1) holding a quote the text ends inside of; 0: every quote is closed */
+  unclosed = 0
   /** byte offset of each page's first row; one more, the end, once the scan is done */
   readonly starts: number[] = []
   /** the start of the row after the last complete one: parsing can go this far */
@@ -433,6 +456,7 @@ class RowScanner {
       this.pendingQuote = false
       this.quoted = false
     }
+    if (this.quoted) this.unclosed = this.rows + 1
     if (this.inRow && (this.fields > 1 || !this.fieldEmpty)) this.endRow(at)
     else if (this.startedPage) this.starts.pop()
     this.inRow = false
@@ -440,6 +464,9 @@ class RowScanner {
     this.starts.push(at)
   }
 }
+
+/** the length of the longest line of a text (a loop: a field can have more lines than a call takes arguments) */
+export const longestLine = (text: string): number => text.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
 
 /** RFC 4180 state machine fed the text in pieces (a quote or CR ending a piece waits for the next one) */
 class Parser {
@@ -563,7 +590,7 @@ class Parser {
     const w = this.widths
     if (w && v.length > (w[c] ?? 0)) {
       // a multi-line text is as wide as its longest line
-      const len = v.includes('\n') ? Math.max(...v.split('\n').map((l) => l.length)) : v.length
+      const len = v.includes('\n') ? longestLine(v) : v.length
       if (len > (w[c] ?? 0)) w[c] = len
     }
   }
@@ -601,9 +628,26 @@ class Parser {
 }
 
 /**
+ * The pages that work under way has brought into memory: they stay there until it is done (`release`), whatever is
+ * read meanwhile. An edit makes several calls before it writes, and a view reads rows between any two of them.
+ */
+export class PageLease {
+  private kept: (() => void)[] = []
+
+  add(release: () => void): void {
+    this.kept.push(release)
+  }
+
+  release(): void {
+    for (const release of this.kept.splice(0)) release()
+  }
+}
+
+/**
  * The rows of a sheet too large for memory, by pages: the pages in memory are in `d.rows` like any row, the others
  * are read from the file when `ensure`d, the least recently used ones leaving when the cells in memory pass the budget.
- * Pages with edits are pinned: they never leave (the file does not have their rows).
+ * Pages with edits are pinned: they never leave (the file does not have their rows). An edit that would pin so much
+ * that the rest could not be read is refused before it is made; `FREE_PAGES` pages can always be read besides.
  */
 export class RowPages {
   /** cells in memory, over the pages here */
@@ -613,9 +657,13 @@ export class RowPages {
   /** page → its cells, in order of use (the first is the least recently used) */
   private resident = new Map<number, number>()
   private pinned = new Set<number>()
+  /** pages wanted by work under way (page → by how many): they do not leave */
+  private held = new Map<number, number>()
   private loading = new Map<number, Promise<void>>()
   private readPages = 0
   private readCells = 0
+  /** the rows the file has something in: a page that starts past them holds edits only, and is in memory */
+  private fileRows = Infinity
 
   constructor(
     private d: SheetData,
@@ -644,16 +692,23 @@ export class RowPages {
 
   finish(): void {
     this.complete = true
+    this.fileRows = this.d.maxRow + 1
   }
 
-  /** row `r` is in memory (rows past the file's are: they are only ever edits) */
+  /** whether the file has rows of page `p`, to be read from it when the page is not in memory */
+  private inFile(p: number): boolean {
+    return p * this.size < (this.complete ? this.fileRows : this.d.maxRow + 1)
+  }
+
+  /** row `r` is in memory (rows of pages past the file's are: they are only ever edits) */
   has(r: number): boolean {
-    return r > this.d.maxRow || this.resident.has(this.pageOf(r))
+    const p = this.pageOf(r)
+    return this.resident.has(p) || !this.inFile(p)
   }
 
-  /** the row's page never leaves memory (an edit went in) */
+  /** the row's page never leaves memory (an edit went in, in a row of the file or one added past them) */
   pin(r: number): void {
-    if (r <= this.d.maxRow) this.pinned.add(this.pageOf(r))
+    this.pinned.add(this.pageOf(r))
   }
 
   /** the first `n` pages, read while the file streamed in, are in memory */
@@ -682,40 +737,84 @@ export class RowPages {
     return this.readPages ? Math.max(1, this.readCells / this.readPages) : (this.d.maxCol + 1) * this.size
   }
 
+  /** `ensureAll` of one run of rows */
+  ensure(r0: number, r1: number): Promise<void> {
+    return this.ensureAll([[r0, r1]])
+  }
+
+  private hold(pages: Set<number>, by: 1 | -1): void {
+    for (const p of pages) {
+      const n = (this.held.get(p) ?? 0) + by
+      if (n) this.held.set(p, n)
+      else this.held.delete(p)
+    }
+  }
+
   /**
-   * Rows [r0, r1] in memory (r1 clipped to what can be read), the least recently used other pages leaving once the
-   * cells pass the budget. Throws when the rows cannot all be held.
+   * The rows of all the runs `spans` ([first, last]) in memory at once, the least recently used other pages leaving
+   * once the cells pass the budget. `edited`: the runs an edit is about to write, whose pages will be pinned. Throws,
+   * before anything is read, when the rows cannot all be held, or the edit would leave no room to read the rest.
+   * None of them leaves while the others are read, nor after that for as long as `lease` is held.
    */
-  async ensure(r0: number, r1: number): Promise<void> {
-    const last = Math.min(r1, this.scanned - 1)
-    if (last < r0) return
-    const p0 = this.pageOf(Math.max(0, r0))
-    const p1 = this.pageOf(last)
+  async ensureAll(spans: [number, number][], edited: [number, number][] = [], lease?: PageLease): Promise<void> {
+    const per = this.perPage()
+    const fit = (cells: number) => Math.max(this.size, Math.floor(Math.max(0, cells) / per) * this.size).toLocaleString()
+    const rows = () => (this.d.maxRow + 1).toLocaleString()
+    const cost = (p: number) => this.resident.get(p) ?? per
+    const fresh = new Set<number>()
+    for (const [r0, r1] of edited) for (let p = this.pageOf(Math.max(0, r0)); p <= this.pageOf(r1); p++) if (!this.pinned.has(p)) fresh.add(p)
+    if (fresh.size) {
+      let held = 0
+      for (const p of this.pinned) held += cost(p)
+      const room = this.budget - Math.min(FREE_PAGES * per, this.budget / 4)
+      let after = held
+      for (const p of fresh) after += cost(p)
+      if (after > room) throw new Error(`Edited rows stay in memory, and a sheet of ${rows()} rows has no room for this many more (about ${fit(room - held)} more rows)`)
+    }
+    // the pages the file has, of the rows that can be read now (those past them are in memory as they are)
+    const end = this.complete ? Math.ceil(this.fileRows / this.size) : this.starts.length - 1
+    const want = new Set<number>()
+    for (const [r0, r1] of [...spans, ...edited]) for (let p = this.pageOf(Math.max(0, r0)); p < end && p <= this.pageOf(r1); p++) want.add(p)
+    // (from here on, before anything is waited for: those in memory must not leave while the others are read)
+    this.hold(want, 1)
+    try {
+      await this.bring(want)
+    } catch (e) {
+      this.hold(want, -1)
+      throw e
+    }
+    if (lease) lease.add(() => this.hold(want, -1))
+    else this.hold(want, -1)
+  }
+
+  /** the pages `want`, which are held, in memory */
+  private async bring(want: Set<number>): Promise<void> {
+    const per = this.perPage()
+    const fit = (cells: number) => Math.max(this.size, Math.floor(Math.max(0, cells) / per) * this.size).toLocaleString()
+    const rows = () => (this.d.maxRow + 1).toLocaleString()
+    const cost = (p: number) => this.resident.get(p) ?? per
     const need: number[] = []
     let keep = 0
-    for (let p = p0; p <= p1; p++) {
+    for (const p of want) {
       const c = this.resident.get(p)
       if (c === undefined) need.push(p)
       else keep += c
     }
     if (need.length) {
       let pinnedOutside = 0
-      for (const p of this.pinned) if (p < p0 || p > p1) pinnedOutside += this.resident.get(p) ?? 0
-      const per = this.perPage()
-      if (keep + pinnedOutside + need.length * per > this.budget) {
-        const fit = Math.max(this.size, Math.floor(((this.budget - pinnedOutside) / per) * this.size))
-        throw new Error(`More rows at once than a sheet of ${(this.d.maxRow + 1).toLocaleString()} rows can hold in memory (about ${fit.toLocaleString()} rows)`)
-      }
+      for (const p of this.pinned) if (!want.has(p)) pinnedOutside += cost(p)
+      if (want.size > FREE_PAGES && keep + pinnedOutside + need.length * per > this.budget)
+        throw new Error(`More rows at once than a sheet of ${rows()} rows can hold in memory (about ${fit(this.budget - pinnedOutside)} rows)`)
       for (let i = 0; i < need.length; i += 4) await Promise.all(need.slice(i, i + 4).map((p) => this.load(p)))
     }
-    for (let p = p0; p <= p1; p++) this.touch(p)
-    this.evict(p0, p1)
+    for (const p of want) this.touch(p)
+    this.evict(want)
   }
 
   private load(p: number): Promise<void> {
     let job = this.loading.get(p)
     if (!job) {
-      job = this.read(p)
+      job = this.fromFile(p)
         .then((rows) => this.install(p, rows))
         .finally(() => this.loading.delete(p))
       this.loading.set(p, job)
@@ -746,11 +845,11 @@ export class RowPages {
     this.resident.set(p, c)
   }
 
-  /** the least recently used pages outside [keep0, keep1] leave until the cells are within the budget */
-  private evict(keep0: number, keep1: number): void {
+  /** the least recently used pages not in `keep` leave until the cells are within the budget */
+  private evict(keep: Set<number>): void {
     if (this.cells <= this.budget) return
     for (const [p, c] of this.resident) {
-      if (this.pinned.has(p) || (p >= keep0 && p <= keep1)) continue
+      if (this.pinned.has(p) || keep.has(p) || this.held.has(p)) continue
       const end = (p + 1) * this.size
       for (let r = p * this.size; r < end; r++) if (this.d.rows[r] !== undefined) delete this.d.rows[r]
       this.resident.delete(p)
@@ -761,12 +860,19 @@ export class RowPages {
 
   /** the rows of page `p` for a look (a search, the save) without keeping them: those in memory, else read */
   async peek(p: number): Promise<(unknown[] | undefined)[]> {
-    if (this.resident.has(p) || p * this.size > this.d.maxRow) {
+    if (this.resident.has(p) || !this.inFile(p)) {
       const base = p * this.size
       const out: (unknown[] | undefined)[] = []
       for (let k = 0; k < this.size; k++) out.push(this.d.rows[base + k])
       return out
     }
-    return this.read(p)
+    return this.fromFile(p)
+  }
+
+  /** the rows of page `p` as the file has them, in their columns' formats */
+  private async fromFile(p: number): Promise<(unknown[] | undefined)[]> {
+    const rows = await this.read(p)
+    followColumns(rows, [], this.d.colInfo)
+    return rows
   }
 }

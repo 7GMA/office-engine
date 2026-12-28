@@ -158,7 +158,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
       let cells = ''
       row.forEach((v, c) => {
         cells += cellXml(colName(c) + (r + 1), v, decimalComma)
-        const len = Math.max(...v.split('\n').map((l) => l.length))
+        const len = v.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
         if (len > (widths[c] ?? 0)) widths[c] = len
       })
       if (cells) data += `<row r="${r + 1}">${cells}</row>`

@@ -95,8 +95,15 @@
  * - 42: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
  * - 43: footnotes and endnotes are counted again after an edit (each copy counts them itself)
+ * - 44: in a sheet longer than Excel's (a large text file) a whole column that is cleared, filled, sorted or
+ *   formatted runs to the last row, and the rows a filter hid there are named; a format of whole columns of a sheet
+ *   read by pages is that of all their rows; a range in a formula that ends past row 1,048,576 ends there, not with
+ *   the sheet; rows inserted or deleted there move the merges, row heights, filter and references past that row with
+ *   the rest; what a revert says of rows past it is taken, and follows rows
+ *   inserted and deleted meanwhile; in the state of a spreadsheet a cell a dynamic array filled
+ *   counts as the empty one it is elsewhere, and a format of whole columns makes the column's format before its cells'
  */
-export const OPS_REV = 43
+export const OPS_REV = 44
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
