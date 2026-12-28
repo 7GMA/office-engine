@@ -132,3 +132,5 @@ curl -F files=@deck.pptx http://localhost:3000/forms/libreoffice/convert -o deck
 ## License
 
 [MIT](LICENSE) © p10node
+
+The definitions of the preset shapes ([presets.ts](src/core/pptx/presets.ts)) are generated from ECMA-376's own table and are © Ecma International, under [its copyright notice](src/core/pptx/presets.ts), which the builds carry in `THIRD_PARTY_LICENSES.txt`.

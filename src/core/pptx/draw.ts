@@ -12,7 +12,7 @@ import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle }
 import { dict } from '../dict'
 import { openHref } from '../url'
 import { symbolShown } from '../symbol'
-import { LINE_GEOMS, pictureOutline, shapeParts } from './geometry'
+import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts, subpaths } from './geometry'
 import { compoundLines, isCompound } from './lines'
 import { LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
 import { pictureShadow, png, type PictureShadow } from './shadow'
@@ -233,15 +233,13 @@ class SlideDrawer {
     const shapeItems: DrawItem[] = []
     // (a custom outline is in the file's own size: grown with the box when it grows to its text)
     const custom = el.path !== undefined && box.h !== el.box.h && el.box.h > 0
-    const parts = shapeParts(el, box.w, box.h).map((p) => {
-      const d = parsePath(p.d)
-      return { ...p, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
-    })
-    // the line's head is on the first path that is outlined, its tail on the last
-    const lined = parts.filter((p) => p.stroke !== false)
-    for (const p of parts) {
+    const outlines = shapeParts(el, box.w, box.h)
+    const ends = lineEnds(outlines, el)
+    for (const own of outlines) {
+      const d = parsePath(own.d)
+      const p = { ...own, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
       if (!isLine && el.fill && p.fill !== 'none') for (const item of await this.fill(pathFill(el.fill, p.fill), p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
-      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, p === lined[0], p === lined[lined.length - 1]))) shapeItems.push(item)
+      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail))) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
     // (a shape of no fill nor outline casts its text's shadow in PowerPoint: not drawn, as text drawn twice would be
@@ -307,7 +305,7 @@ class SlideDrawer {
       const c = parseColor(s.c)
       if (c) {
         const d = outline ? transformPath(parsePath(outline.line), flip) : rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w)
-        items.push(...(isCompound(s.cmpd) ? strokeItems(d, s) : [{ t: 'path' as const, d, stroke: { paint: { t: 'color' as const, color: c }, width: s.w } }]))
+        items.push(...(isCompound(s.cmpd) ? strokeItems(d, { ...s, head: undefined, tail: undefined }) : [{ t: 'path' as const, d, stroke: { paint: { t: 'color' as const, color: c }, width: s.w } }]))
       }
     }
     return [{ t: 'group', transform: boxMatrix(box), items }]
@@ -634,11 +632,10 @@ function strokeItems(d: Seg[], s: Stroke): DrawItem[] {
   if (dash?.length && dash.some((v) => v > 0)) stroke.dash = dash
   const ends: DrawItem[] = []
   let line = d
-  const pts = d.filter((x): x is Exclude<Seg, { k: 'Z' }> => x.k !== 'Z')
-  // (a closed outline has no ends)
-  if (pts.length >= 2 && !d.some((x) => x.k === 'Z') && (s.head || s.tail)) {
-    line = d.map((x) => ({ ...x }))
-    const segs = line.filter((x): x is Exclude<Seg, { k: 'Z' }> => x.k !== 'Z')
+  // the head on the start of the first subpath, the tail on the end of the last, where they are open (./geometry.ts)
+  const subs = s.head || s.tail ? subpaths(d).map((x) => ({ closed: x.closed, segs: x.segs.map((p) => ({ ...p })) })) : []
+  if (subs.length) {
+    line = subs.flatMap((x) => x.segs)
     const end = (kind: string, wSize: EndSize | undefined, lSize: EndSize | undefined, at: Exclude<Seg, { k: 'Z' }>, from: { x: number; y: number }, back: (dx: number, dy: number) => void) => {
       const len = Math.hypot(at.x - from.x, at.y - from.y)
       if (!len) return
@@ -652,23 +649,28 @@ function strokeItems(d: Seg[], s: Stroke): DrawItem[] {
       const cut = Math.min(shape.inset, len / 2)
       if (cut > 0) back(-ux * cut, -uy * cut)
     }
-    const last = segs[segs.length - 1]
-    const before = last.k === 'C' ? { x: last.x2, y: last.y2 } : segs[segs.length - 2]
-    const first = segs[0]
-    const second = segs[1].k === 'C' ? { x: segs[1].x1, y: segs[1].y1 } : segs[1]
-    if (s.tail)
+    const tail = subs[subs.length - 1]
+    if (s.tail && !tail.closed) {
+      const segs = tail.segs as Exclude<Seg, { k: 'Z' }>[]
+      const last = segs[segs.length - 1]
+      const before = last.k === 'C' ? { x: last.x2, y: last.y2 } : segs[segs.length - 2]
       end(s.tail, s.tailW, s.tailLen, last, before, (dx, dy) => {
         last.x += dx
         last.y += dy
         if (last.k === 'C') (last.x2 += dx), (last.y2 += dy)
       })
-    if (s.head)
+    }
+    if (s.head && !subs[0].closed) {
+      const segs = subs[0].segs as Exclude<Seg, { k: 'Z' }>[]
+      const first = segs[0]
+      const second = segs[1].k === 'C' ? { x: segs[1].x1, y: segs[1].y1 } : segs[1]
       end(s.head, s.headW, s.headLen, first, second, (dx, dy) => {
         first.x += dx
         first.y += dy
         const nx = segs[1]
         if (nx.k === 'C') (nx.x1 += dx), (nx.y1 += dy)
       })
+    }
   }
   if (!isCompound(s.cmpd)) return [{ t: 'path', d: line, stroke }, ...ends]
   return [...compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: { ...stroke, width: l.w } })), ...ends]

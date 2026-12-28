@@ -1,4 +1,4 @@
-import { memo, useId, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, useId, useMemo, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
 import type { Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, TPara, TRun } from '../../core/pptx/types'
@@ -12,7 +12,7 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { useStrings } from '../strings'
-import { LINE_GEOMS, pictureOutline, shapeParts } from '../../core/pptx/geometry'
+import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { getSel } from '../edit/input'
@@ -373,7 +373,7 @@ function boxShadow(el: Extract<SlideEl, { t: 'shape' }>): CSSProperties | undefi
       : el.geom === 'ellipse'
         ? '50%'
         : el.geom === 'roundRect'
-          ? Math.min(ss * ((el.adj?.adj ?? 16667) / 100000), box.w / 2, box.h / 2)
+          ? Math.max(0, Math.min(ss * ((el.adj?.adj ?? 16667) / 100000), ss / 2))
           : undefined
   if (r === undefined) return undefined
   const f = (n: number) => +n.toFixed(2)
@@ -408,7 +408,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const { box, fill } = el
   const isLine = LINE_GEOMS.has(el.geom)
   const url = useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, live)
-  const parts = shapeParts(el, box.w, box.h)
+  // (worked out from guides: not again while the shape is as it was, as when something else on its slide is dragged)
+  const parts = useMemo(() => shapeParts(el, box.w, box.h), [el, box.w, box.h])
   const flip = flipPath(box)
   const isRect = !isLine && !el.path && (el.geom === 'rect' || el.geom === 'flowChartProcess')
   // one color is painted by the SVG (which can name a url() too); what is more than a color, by a box of CSS under it
@@ -419,8 +420,9 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const w = Math.max(box.w, 1)
   const h = Math.max(box.h, 1)
   const boxed = !isLine ? boxShadow(el) : undefined
-  // the line's head is on the first path that is outlined, its tail on the last
   const lined = parts.filter((p) => p.stroke !== false)
+  // (worked out only for a line that has ends: it reads the paths)
+  const ends = el.stroke?.head || el.stroke?.tail ? lineEnds(parts, el) : {}
   return (
     <div className="de-el" style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined}>
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
@@ -458,8 +460,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                     strokeWidth={line?.w}
                     strokeDasharray={line?.dash}
                     strokeLinejoin="round"
-                    markerStart={line?.head && p === lined[0] ? `url(#h${id})` : undefined}
-                    markerEnd={line?.tail && p === lined[lined.length - 1] ? `url(#t${id})` : undefined}
+                    markerStart={line?.head && p === ends.head ? `url(#h${id})` : undefined}
+                    markerEnd={line?.tail && p === ends.tail ? `url(#t${id})` : undefined}
                   />
                 )
               })}

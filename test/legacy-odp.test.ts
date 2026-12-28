@@ -179,7 +179,7 @@ describe('OpenDocument presentation fixtures', () => {
     expect(byText(slides[2], 'Rounded').text!.paras[0].runs[0]).toMatchObject({ color: '#ffffff', b: true, sz: 20 })
     expect(byText(slides[2], 'Oval').stroke).toMatchObject({ c: '#14532d' })
     // the arrow's path from its equations: the shaft at a quarter of the height
-    expect(byText(slides[2], 'Arrow').path).toStartWith('M0.00 28.35 L141.73 28.35')
+    expect(byText(slides[2], 'Arrow').path).toStartWith('M0 28.35 L141.73 28.35')
     const star = s3[5]
     expect(star.box.rot).toBe(330)
     expect(byText(slides[2], 'colored bold').text!.paras[0].runs[1]).toMatchObject({ text: 'colored bold text', color: '#dc2626', b: true })
@@ -291,9 +291,9 @@ describe('OpenDocument presentation conversion', () => {
     near(ell.box.y + ell.box.h / 2, px(10 - 2))
     expect(s[1].box.rot).toBe(45)
     expect(s[1].path).toContain('C')
-    expect(s[2].path).toMatch(/^M0\.00 0\.00 L75\.59 0\.00 L37\.80 75\.59 Z/)
+    expect(s[2].path).toMatch(/^M0 0 L75\.59 0 L37\.8 75\.59 Z/)
     expect(s[3].fill).toEqual({ t: 'none' })
-    expect(s[4].path).toContain('C0.00 75.59 75.59 75.59 75.59 0.00')
+    expect(s[4].path).toContain('C0 75.59 75.59 75.59 75.59 0')
     expect(s[5].box).toMatchObject({ x: px(1), y: px(5), flipV: true })
     expect(s[5].stroke).toMatchObject({ head: 'oval', tail: 'triangle' })
     expect(s[5].stroke!.dash).toBeDefined()

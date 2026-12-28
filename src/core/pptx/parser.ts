@@ -5,7 +5,7 @@ import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
-import type { GeomPath, PathFill } from './geometry'
+import { adjValues, geomDef, geomPaths, type GeomPath } from './geometry'
 import { patternMix } from './paint'
 import { ommlText } from '../math/linear'
 import { ommlMathml } from '../math/omml-mathml'
@@ -15,7 +15,7 @@ import { hash128, hexOf } from '../hash'
 import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
-import { EMU_PER_PX, emuToPx } from '../units'
+import { emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
@@ -1684,16 +1684,7 @@ class SlideRenderer {
     for (let i = chain.length - 1; i >= 0; i--) {
       const pg = path(chain[i], 'spPr', 'prstGeom')
       if (pg) {
-        let adj: Record<string, number> | undefined
-        const gds = kids(kid(pg, 'avLst'), 'gd')
-        if (gds.length) {
-          adj = {}
-          for (const g of gds) {
-            const m = /val\s+(-?\d+)/.exec(g.a.fmla ?? '')
-            if (m) adj[g.a.name] = Number(m[1])
-          }
-        }
-        return { geom: pg.a.prst ?? 'rect', adj }
+        return { geom: pg.a.prst ?? 'rect', adj: adjValues(kid(pg, 'avLst')) }
       }
       const cg = path(chain[i], 'spPr', 'custGeom')
       if (cg) {
@@ -1984,64 +1975,6 @@ function defaultTableLook(theme: Theme, firstRow: boolean, bandRow: boolean) {
 
 /** custGeom: one SVG path (box-local px) for each `a:path`, with its own size, fill and outline. */
 function customPaths(cg: XEl, box: Box): GeomPath[] | undefined {
-  const out: GeomPath[] = []
-  for (const p of kids(kid(cg, 'pathLst'), 'path')) {
-    let d = ''
-    // a path without its own size is in the shape's EMU (it was taken as 1 × 1: the drawing 9525 times too large)
-    const pw = num(p.a.w) || box.w * EMU_PER_PX || 1
-    const ph = num(p.a.h) || box.h * EMU_PER_PX || 1
-    const sx = box.w / pw
-    const sy = box.h / ph
-    const pt = (el: XEl | undefined) => `${(num(el?.a.x, 0)! * sx).toFixed(2)} ${(num(el?.a.y, 0)! * sy).toFixed(2)}`
-    let cx = 0
-    let cy = 0
-    for (const c of p.c) {
-      const pts = kids(c, 'pt')
-      switch (c.n) {
-        case 'moveTo':
-          d += `M${pt(pts[0])} `
-          cx = num(pts[0]?.a.x, 0)! * sx
-          cy = num(pts[0]?.a.y, 0)! * sy
-          break
-        case 'lnTo':
-          d += `L${pt(pts[0])} `
-          cx = num(pts[0]?.a.x, 0)! * sx
-          cy = num(pts[0]?.a.y, 0)! * sy
-          break
-        case 'cubicBezTo':
-          d += `C${pts.map(pt).join(' ')} `
-          cx = num(pts[2]?.a.x, 0)! * sx
-          cy = num(pts[2]?.a.y, 0)! * sy
-          break
-        case 'quadBezTo':
-          d += `Q${pts.map(pt).join(' ')} `
-          cx = num(pts[1]?.a.x, 0)! * sx
-          cy = num(pts[1]?.a.y, 0)! * sy
-          break
-        case 'arcTo': {
-          const wR = num(c.a.wR, 0)! * sx
-          const hR = num(c.a.hR, 0)! * sy
-          const st = (num(c.a.stAng, 0)! / 60000) * (Math.PI / 180)
-          const sw = (num(c.a.swAng, 0)! / 60000) * (Math.PI / 180)
-          const ccx = cx - wR * Math.cos(st)
-          const ccy = cy - hR * Math.sin(st)
-          const ex = ccx + wR * Math.cos(st + sw)
-          const ey = ccy + hR * Math.sin(st + sw)
-          d += `A${wR.toFixed(2)} ${hR.toFixed(2)} 0 ${Math.abs(sw) > Math.PI ? 1 : 0} ${sw > 0 ? 1 : 0} ${ex.toFixed(2)} ${ey.toFixed(2)} `
-          cx = ex
-          cy = ey
-          break
-        }
-        case 'close':
-          d += 'Z '
-          break
-      }
-    }
-    if (!d) continue
-    const fill = PATH_FILLS.has(p.a.fill) ? (p.a.fill as PathFill) : undefined
-    out.push({ d: d.trim(), ...(fill ? { fill } : {}), ...(p.a.stroke === '0' || p.a.stroke === 'false' ? { stroke: false } : {}) })
-  }
+  const out = geomPaths(geomDef(cg), box.w, box.h)
   return out.length ? out : undefined
 }
-
-const PATH_FILLS = new Set(['none', 'lighten', 'lightenLess', 'darken', 'darkenLess'])

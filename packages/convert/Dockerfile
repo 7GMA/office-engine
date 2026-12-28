@@ -11,7 +11,7 @@ COPY package.json bun.lock bunfig.toml tsconfig.json LICENSE ./
 RUN bun install --frozen-lockfile
 COPY src src
 COPY packages packages
-COPY scripts/build-packages.ts scripts/
+COPY scripts/build-packages.ts scripts/third-party-licenses.ts scripts/
 RUN bun scripts/build-packages.ts convert
 
 # the package has no dependency: the runtime image is Node and the bundle

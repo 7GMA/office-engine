@@ -13,7 +13,7 @@ import { rectPath } from '../src/core/draw/path'
 import type { DrawItem, Page } from '../src/core/draw/types'
 import { writePdf } from '../src/core/pdf/writer'
 import { lineEnd, notesPage, slidePage, slideShare } from '../src/core/pptx/draw'
-import { geomPath } from '../src/core/pptx/geometry'
+import { shapeParts } from '../src/core/pptx/geometry'
 import { pictureShadow } from '../src/core/pptx/shadow'
 import { decodePng } from '../src/core/draw/image'
 import { parsePath } from '../src/core/draw/path'
@@ -326,27 +326,28 @@ describe('slides drawn', () => {
   })
 
   test('presets that were rectangles: an arc is open (its line ends drawn), a pie and a chord closed, brackets and braces', async () => {
+    /** a preset's outline: the path of it that is stroked and no other */
+    const outline = (geom: string, w: number, h: number, adj?: Record<string, number>) => shapeParts({ geom, adj }, w, h).filter((p) => p.stroke !== false).map((p) => p.d).join(' ')
     // a quarter from the top (270°) to the right (0°) of a circle of 100
-    const arc = parsePath(geomPath('arc', 100, 100, undefined))
+    const arc = parsePath(outline('arc', 100, 100))
     expect(arc[0]).toEqual({ k: 'M', x: 50, y: 0 })
     expect(arc.at(-1)).toMatchObject({ x: 100, y: 50 })
     expect(arc.some((s) => s.k === 'Z')).toBe(false)
     // an ellipse's angles are seen from its centre: 45° on a 200 × 100 ellipse is on the diagonal
-    const chord = parsePath(geomPath('chord', 200, 100, { adj1: 2700000, adj2: 5400000 }))
+    const chord = parsePath(outline('chord', 200, 100, { adj1: 2700000, adj2: 5400000 }))
     expect((chord[0] as { x: number }).x - 100).toBeCloseTo((chord[0] as { y: number }).y - 50, 1)
-    expect(geomPath('pie', 100, 100, undefined)).toMatch(/^M50 50 L100 50 A50 50 0 1 1 50 0 Z$/)
-    expect(geomPath('frame', 100, 100, undefined)).toContain('M12.5 12.5')
+    expect(outline('pie', 100, 100)).toMatch(/^M100 50 A50 50 0 1 1 50 0 L50 50 Z$/)
+    expect(outline('frame', 100, 100)).toContain('M12.5 12.5')
     // an arc filled: its pie, under its open outline
     const filledArc = await slidePage(slide([{ t: 'shape', box: { x: 0, y: 0, w: 100, h: 100 }, geom: 'arc', fill: { t: 'solid', c: '#ff0000' }, stroke: { c: '#000000', w: 1 } }]), opts)
     const [, pie, line] = flat(filledArc.items).filter((i): i is Path => i.t === 'path')
-    expect(pie.d[0]).toEqual({ k: 'M', x: 50, y: 50 })
+    expect(pie.d.some((s) => s.k === 'L' && s.x === 50 && s.y === 50)).toBe(true)
     expect(pie.fill).toBeDefined()
     expect(line.d.some((s) => s.k === 'Z')).toBe(false)
-    for (const g of ['leftBracket', 'rightBracket', 'leftBrace', 'rightBrace', 'bracketPair', 'blockArc']) expect([g, geomPath(g, 40, 100, undefined)]).not.toEqual([g, geomPath('rect', 40, 100, undefined)])
+    for (const g of ['leftBracket', 'rightBracket', 'leftBrace', 'rightBrace', 'bracketPair', 'blockArc']) expect([g, outline(g, 40, 100)]).not.toEqual([g, outline('rect', 40, 100)])
     // a right brace is a left one mirrored
-    const left = parsePath(geomPath('leftBrace', 40, 100, undefined)).filter((s): s is Extract<typeof s, { x: number }> => 'x' in s)
-    const right = parsePath(geomPath('rightBrace', 40, 100, undefined)).filter((s): s is Extract<typeof s, { x: number }> => 'x' in s)
-    expect(right.map((s) => [+(40 - s.x).toFixed(1), +s.y.toFixed(1)])).toEqual(left.map((s) => [+s.x.toFixed(1), +s.y.toFixed(1)]))
+    const points = (d: string, x: (v: number) => number) => parsePath(d).flatMap((s) => ('x' in s ? [`${x(s.x).toFixed(1)} ${s.y.toFixed(1)}`] : [])).sort()
+    expect(points(outline('rightBrace', 40, 100), (x) => 40 - x)).toEqual(points(outline('leftBrace', 40, 100), (x) => x))
   })
 
   test('a transparent picture casts the shadow of what it shows, blurred; an opaque one that of its frame', async () => {

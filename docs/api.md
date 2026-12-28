@@ -786,7 +786,7 @@ const svg = pageToSvg((await fromPortable({ pages, fonts }))[0])
 engine.pdfBackend = async (pages, info) => myPdfLibrary.write(pages, info.title) // Uint8Array or Blob
 ```
 
-- **Not yet**: preset shapes beyond the common ones (about 65 of PowerPoint's 187 are drawn as they are, the rest as their box), pattern fills as patterns (their two colors mixed as much as the pattern covers them), soft edges, glows, reflections and inner shadows, 3-D effects, text effects (WordArt outlines, text shadows), SmartArt and OLE objects (drawn from their fallback picture where the file has one), shape-level links, comments.
+- **Not yet**: the smaller text rectangle many preset shapes have (text takes the shape's whole box), pattern fills as patterns (their two colors mixed as much as the pattern covers them), soft edges, glows, reflections and inner shadows, 3-D effects, text effects (WordArt outlines, text shadows), SmartArt and OLE objects (drawn from their fallback picture where the file has one), shape-level links, comments.
 
 **Documents** are laid out by the library, not by the browser (#30's `exact` layout, used for the PDF only: the view still lays its text out with the DOM), so pages break in the same places on every machine with the same fonts:
 
