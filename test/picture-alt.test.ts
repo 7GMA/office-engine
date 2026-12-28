@@ -1,7 +1,7 @@
 /** a picture of a message or a web page that is not loaded: its alternative text stands for it, in its link (#275) */
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph } from '../src/core/docx/types'
-import { htmlToParas } from '../src/core/html'
+import { ENDS_TEXT, htmlToParas, SKIP } from '../src/core/html'
 import { mergeSource } from '../src/core/plainmerge'
 import { Engine } from '../src/core/worker/engine'
 import { docxBodyHtml } from '../src/react/file/text'
@@ -44,6 +44,24 @@ describe('a mail message', () => {
     expect(await mail(`${START}<p>${['width="10"', 'width="100%"', 'style="width:1.5em"', 'width="1%"'].map((p, i) => `<img src="https://t.invalid/p.gif" ${p} alt="${i}">`).join('')}</p>`)).toEqual(['[0][1][2][3]'])
   })
 
+  test('the size of the style holds, not that of the attribute', async () => {
+    const pics = ['width="1" style="width:200px"', 'width="1" height="1" style="width:100%;height:auto"', 'width="200" style="width:1px"', 'height="90" style="height:0"']
+    expect(await mail(`${START}<p>a${pics.map((p, i) => `<img src="https://t.invalid/p.gif" ${p} alt="${i}">`).join('')}</p>`)).toEqual(['a[0][1]'])
+  })
+
+  test('nothing for a picture in something that is not shown', async () => {
+    const pic = (n: number) => `<img src="https://t.invalid/p.gif" alt="${n}">`
+    const hidden = ['style="display:none"', 'style="DISPLAY : none !important"', 'hidden', 'style="visibility:hidden"', 'style="opacity:0"', 'style="max-height:0;overflow:hidden"', 'style="height:0px;overflow:hidden;mso-hide:all"', 'style="max-width:0.0em;overflow-x:hidden"']
+    for (const how of hidden) {
+      expect((await mail(`${START}<div ${how}><p><b>${pic(1)}</b></p></div><p>${pic(2)}</p>`)).join('')).toBe('[2]')
+      expect((await mail(`${START}<table border="1"><tr ${how}><td>x${pic(1)}</td></tr><tr><td ${how}>y${pic(1)}</td><td>${pic(2)}</td></tr></table>`)).filter(Boolean).join()).toBe('x,y,[2]')
+      expect((await mail(`${START}<table ${how}><tr><td>x${pic(1)}</td></tr></table>`)).filter(Boolean).join()).toBe('x')
+    }
+    // (letters of no size, a box as high as what is in it, a height of 0 that cuts nothing off: these are shown)
+    const shown = ['style="font-size:0;line-height:0"', 'style="height:auto;overflow:hidden"', 'style="height:0"', 'style="max-height:0.5em;overflow:hidden"', 'style="display:block"', 'style="opacity:0.5"', 'style="mso-hide:all"', 'style="width:100%;overflow:hidden"']
+    for (const how of shown) expect(await mail(`${START}<div ${how}>${pic(1)}</div>`)).toEqual(['[1]'])
+  })
+
   test('a picture the message carries is shown as before; one it lacks, or that cannot be drawn, is its words', async () => {
     const html = `${START}<p><img src="${PNG}" alt="Logo"><img src="cid:gone" alt="Signature"><a href="https://e.invalid/"><img src="data:image/png;base64,AAAA" alt="Broken"></a></p>`
     expect(await mail(html)).toEqual(['<img>[Signature][Broken]→https://e.invalid/'])
@@ -79,6 +97,47 @@ describe('an HTML file', () => {
     expect(out).toContain('Bye [Acme]!')
     expect(out).toContain('<img src="btn.png" alt="Go on">')
   })
+})
+
+describe('an HTML file edited in its last paragraph', () => {
+  // every element of HTML, those of old pages too, and one of no meaning
+  const ELEMENTS =
+    'a abbr acronym address applet article aside audio b bdi bdo big blink blockquote body button canvas caption center cite code data datalist dd del details dfn dialog dir div dl dt em fieldset figcaption figure font footer form frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe ins kbd label legend li listing main map mark marquee menu meter nav nobr noembed noframes noscript object ol optgroup option output p picture plaintext pre progress q ruby s samp script search section select slot small span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr tt u ul var video xmp x-custom'.split(' ')
+  const shapes: Record<string, (t: string, x: string) => string> = {
+    'alone, with text after it': (t, x) => `<${t}>${x}</${t}>\nWelcome`,
+    'after text': (t, x) => `Welcome\n<${t}>${x}</${t}>`,
+    'in a sentence': (t, x) => `Hi <${t}>${x}</${t}> there`,
+    'empty, in a sentence': (t) => `Hi <${t}></${t}> there`,
+    'in a paragraph that is not ended': (t, x) => `<p>Hi <${t}>${x}</${t}> there`,
+    'in a box': (t, x) => `<div>Hi <${t}>${x}</${t}> there</div>`,
+    'around a paragraph and text': (t, x) => `<${t}>one<p>two</p>${x}</${t}>three`,
+  }
+  const edited = async (body: string) => {
+    const src = `<!doctype html>\n<head>\n<title>T</title><style>p { color: red }</style></head>\n<body class="k">\n${body}\n<p id="z">LAST</p>\n</body>\n`
+    const blocks = await blocksOf(src, 'a.html')
+    const last = paras(blocks).at(-1)!.runs[0] as { text: string }
+    last.text += '!'
+    const out = mergeSource(src, blocks, (bs) => docxBodyHtml(bs))
+    const [before, after] = src.split('<p id="z">LAST</p>')
+    return out?.startsWith(before) && out.endsWith(after) && out.slice(before.length, -after.length).includes('LAST!') ? 'kept' : out
+  }
+
+  test('keeps the rest of its source as it is, whatever elements it has: the reader ends a paragraph where the source is cut', async () => {
+    for (const t of [...ENDS_TEXT, ...SKIP]) expect(ELEMENTS.concat('meta', 'link')).toContain(t.toLowerCase())
+    const lost: string[] = []
+    for (const t of ELEMENTS) for (const [name, of] of Object.entries(shapes)) for (const x of ['<img src="l.png" alt="Acme">', 'Acme']) if ((await edited(of(t, x))) !== 'kept') lost.push(`${t} ${name}: ${x}`)
+    expect(lost).toEqual([])
+  })
+
+  test('also with ends that nothing opened, a head that is not ended, and scripts between', async () => {
+    for (const body of ['<center><img src="logo.png" alt="Acme"></center>\nWelcome', 'a</div>b', 'a</center></nav>b', '<div><nav>a</div>b</nav>c', 'a<script>x()</script>b<style>i{}</style>\n<div>c</div>', 'a<template><p>no</p></template>', '<form>a<center>b</center>c</form>d', '<ul>a<li>b</ul>c']) expect([body, await edited(body)]).toEqual([body, 'kept'])
+  })
+})
+
+test('an element that ends a paragraph makes none in an item or a heading that has no text yet', () => {
+  const read = (html: string) => htmlToParas(html, false).map((p) => [p.heading ?? p.list ?? '', p.runs.map((r) => (r.t === 'text' ? r.text : '')).join('')].join(':'))
+  expect(read('<ul><li>\n<center>a</center></li><li><nav></nav>b</li></ul><h1> <center>c</center></h1>')).toEqual(['bullet:a', 'bullet:b', '1:c'])
+  expect(read('a<center>b</center>c<hr>d<ul>e<li>f</li></ul>g')).toEqual([':a', ':b', ':c', ':d', ':e', 'bullet:f', ':g'])
 })
 
 test('a picture pasted from a page is left out, as before', () => {

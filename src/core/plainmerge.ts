@@ -7,6 +7,7 @@
  */
 import type { Block, Inline, Paragraph, TexMath } from './docx/types'
 import type { ImportPara } from './convert'
+import { ENDS_P, ENDS_TEXT, HEAD_CONTENT, RAW, SKIP, VOID } from './html'
 import { htmlParas } from './plain'
 import { matchItems } from './textfile'
 
@@ -110,13 +111,12 @@ function blockSig(b: Block): string {
 
 // ---------------------------------------------------------------- chunks
 
-const BLOCKS = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE', 'HR', 'HEAD', 'SCRIPT', 'STYLE', 'MAIN', 'NAV', 'ASIDE', 'FORM', 'FIELDSET', 'DETAILS', 'ADDRESS', 'CENTER', 'NOSCRIPT', 'TEMPLATE', 'BODY', 'HTML'])
 const CONTAINERS = new Set(['DIV', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'CENTER', 'BODY', 'HTML'])
-const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
-const RAW = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'TITLE', 'XMP', 'IFRAME', 'NOEMBED', 'NOFRAMES', 'NOSCRIPT'])
-const ENDS_P = new Set(['ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'DL', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HR', 'MAIN', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'UL'])
 
-/** an HTML file cut at its top-level blocks (every character belongs to a chunk); `descend`: containers (div, section…) are cut inside */
+/**
+ * An HTML file cut at its top-level blocks (every character belongs to a chunk), where the reader ends a paragraph and
+ * nowhere else: by its own lists of elements. `descend`: containers (div, section…) are cut inside
+ */
 function htmlChunks(src: string, descend: boolean): string[] {
   const n = src.length
   const cuts = new Set<number>()
@@ -124,17 +124,27 @@ function htmlChunks(src: string, descend: boolean): string[] {
   const wrap: string[] = []
   // an inline run (text, <b>, <a>, <br>…) at the top level, its first character's position
   let run = -1
+  // elements with nothing to show at the end of such a run (a script): a part of it when text goes on after them
+  let tail = -1
   let i = 0
   const closeRun = (at: number) => {
     if (run >= 0) cuts.add(at)
-    run = -1
+    if (tail >= 0) cuts.add(tail)
+    run = tail = -1
   }
   while (i < n) {
     const lt = src.indexOf('<', i)
     const textEnd = lt < 0 ? n : lt
-    if (textEnd > i && !stack.length && run < 0 && /\S/.test(src.slice(i, textEnd))) {
-      cuts.add(i + (src.slice(i, textEnd).length - src.slice(i, textEnd).trimStart().length))
-      run = i
+    if (textEnd > i && /\S/.test(src.slice(i, textEnd))) {
+      // (text ends a head whose end tag was left out)
+      if (stack.length === 1 && stack[0] === 'HEAD') stack.pop()
+      if (!stack.length) {
+        tail = -1
+        if (run < 0) {
+          cuts.add(i + (src.slice(i, textEnd).length - src.slice(i, textEnd).trimStart().length))
+          run = i
+        }
+      }
     }
     if (lt < 0) break
     i = lt
@@ -171,12 +181,9 @@ function htmlChunks(src: string, descend: boolean): string[] {
         stack.length = k
         // (an inline element that ends inside a run of text does not end the run: "<a>Home</a> | <a>About</a>" is one paragraph)
         if (!stack.length && run < 0) cuts.add(tagEnd)
-      } else if (!stack.length && descend && wrap[wrap.length - 1] === tag) {
-        wrap.pop()
-        closeRun(i)
-        cuts.add(i)
-        cuts.add(tagEnd)
-      } else if (!stack.length && BLOCKS.has(tag)) {
+      } else if (!stack.length && wrap.includes(tag)) {
+        // (the end of what no start tag opened is passed over, as the reader does)
+        wrap.length = wrap.lastIndexOf(tag)
         closeRun(i)
         cuts.add(i)
         cuts.add(tagEnd)
@@ -188,8 +195,17 @@ function htmlChunks(src: string, descend: boolean): string[] {
       stack.pop()
       if (!stack.length) cuts.add(i)
     }
-    if (!stack.length) {
-      if (BLOCKS.has(tag)) {
+    if (stack.length === 1 && stack[0] === 'HEAD' && !HEAD_CONTENT.has(tag)) {
+      stack.pop()
+      if (run < 0) cuts.add(i)
+    }
+    const top = !stack.length
+    const unseen = SKIP.has(tag)
+    if (top) {
+      if (unseen) {
+        if (run < 0) cuts.add(i)
+        else if (tail < 0) tail = i
+      } else if (ENDS_TEXT.has(tag)) {
         closeRun(i)
         cuts.add(i)
         if (descend && CONTAINERS.has(tag)) {
@@ -198,9 +214,12 @@ function htmlChunks(src: string, descend: boolean): string[] {
           i = tagEnd
           continue
         }
-      } else if (run < 0) {
-        cuts.add(i)
-        run = i
+      } else {
+        tail = -1
+        if (run < 0) {
+          cuts.add(i)
+          run = i
+        }
       }
     }
     if (RAW.has(tag)) {
@@ -208,13 +227,14 @@ function htmlChunks(src: string, descend: boolean): string[] {
       close.lastIndex = tagEnd
       const e = close.exec(src)
       i = e ? src.indexOf('>', e.index) + 1 || n : n
-      if (!stack.length && BLOCKS.has(tag)) cuts.add(i)
+      if (top && unseen && run < 0) cuts.add(i)
       continue
     }
     if (!VOID.has(tag)) stack.push(tag)
-    else if (!stack.length && BLOCKS.has(tag)) cuts.add(tagEnd)
+    else if (top && (ENDS_TEXT.has(tag) || (unseen && run < 0))) cuts.add(tagEnd)
     i = tagEnd
   }
+  closeRun(n)
   const at = [...cuts].filter((c) => c > 0 && c < n).sort((a, b) => a - b)
   const out: string[] = []
   let from = 0
