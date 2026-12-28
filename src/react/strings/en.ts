@@ -584,6 +584,7 @@ export const en = {
     freezeSel: 'Freeze up to current cell',
     hideGridlines: 'Hide gridlines',
     showGridlines: 'Show gridlines',
+    notAllLoaded: (n: number, locale: string | undefined = undefined) => `The sheet did not load completely (${n.toLocaleString(locale)} rows arrived): open the file again to print or export all of it`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     sheetLoading: 'The sheet is still loading — try again in a moment',
     cellGone: 'The cell you were typing in was deleted by someone else',

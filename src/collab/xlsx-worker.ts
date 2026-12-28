@@ -5,6 +5,7 @@
 import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
 import type { BookOp, CellInput, ClipCell, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
+import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns } from '../core/xlsx/filtered'
 import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
@@ -151,7 +152,7 @@ export class XlsxCollabWorker {
   /** the rows `op` leaves as they are by this copy's filter (undefined: it is no edit that leaves any out) */
   private async skipOf(op: XOp): Promise<SkipRows | undefined> {
     const rows = (r0: number, r1: number): SheetOp => ({ op: 'clear', range: { r0, c0: 0, r1, c1: 0 } })
-    const of = op.t === 'fmt' ? (isRuns(op.patch.skip) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
+    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
     // (an edit of a sheet that is gone does nothing: see `run`)
     const sheet = of && 'sheet' in op ? this.wb.sheets.findIndex((s) => s.path === op.sheet) : -1
     return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
@@ -230,6 +231,9 @@ export class XlsxCollabWorker {
       this.paths = undefined
       // (the name the sheet was given, as it came out)
       if (found?.to !== undefined && op.t === 'book' && op.op.op === 'rename') found.to = this.wb.sheets[this.index(op.op.path)].name
+      // (where the sheet's rows end now, for what was recorded to follow them: not said of one that ends where Excel's do)
+      const rows = found && op.t === 'sheet' ? this.wb.sheetsData.get(this.index(op.sheet))?.rowLimit : undefined
+      if (rows === MAX_TEXT_ROWS) found!.rows = rows
       if (found) carried = { ...carried, did: found }
       const change = changeOf({ ...op, did: found, renamed: ch?.renamed })
       if (change) this.changes.push(change)
@@ -395,7 +399,7 @@ export class XlsxCollabWorker {
     const marks = r.marks
     r.marks = undefined
     this.forget(id, r)
-    const res = this.ed.revertRecord(r.ch, marks)
+    const res = await this.ed.recompute(this.ed.revertRecord(r.ch, marks))
     // (what a rebase takes back is no action of anyone's: nothing is to be said of it)
     this.wb.calc.forgetCircles()
     if (r.styles) await this.ed.styleTruncate(r.styles)
@@ -559,9 +563,9 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
         const f = d.formulas.get(key)
         const t = row[k + 1] as number
         const st = styleOf(row[k + 3] as number)
-        const empty = t === T_EMPTY || row[k + 2] === ''
-        // (a value a dynamic array formula spilled is not the cell's own)
-        if (f === undefined && d.dynamic.size && wb.calc.spilledAt(s.index, key)) continue
+        // (a value a dynamic array formula spilled is not the cell's own: the cell counts as the empty one it is for a
+        // copy that could not fill it, one reading the sheet by pages that did not have the rows at hand)
+        const empty = t === T_EMPTY || row[k + 2] === '' || (f === undefined && !!d.dynamic.size && wb.calc.spilledAt(s.index, key))
         if (f === undefined && empty && st[0] === plain[0] && st[1] === plain[1]) continue
         h.tag('c')
         h.num(r)

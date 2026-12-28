@@ -23,6 +23,8 @@ export interface SheetLayout {
   colStyles?: [number, number, number][]
   gridLines: boolean
   done: boolean
+  /** why the sheet did not load completely */
+  error?: string
 }
 
 const CHUNK = 2000
@@ -156,6 +158,8 @@ const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-star
 /** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
 export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
+  // (the rows that did not arrive would be gone from the file made, without a word)
+  if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
   let lastR = -1
   let lastC = -1

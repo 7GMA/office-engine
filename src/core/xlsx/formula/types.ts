@@ -190,6 +190,12 @@ export const MAX_ROW = 1048575
 export const MAX_REF_ROW = 268435455
 export const MAX_COL = 16383
 
+/**
+ * Whether a range is whole columns (`A:A`, which `A1:A1048576` is too, as in Excel), and so runs on to the end of a
+ * sheet read from a text file longer than Excel's. A range that merely ends at or past row 1,048,576 is not.
+ */
+export const wholeColumns = (g: { r0: number; r1: number }): boolean => g.r0 === 0 && g.r1 === MAX_ROW
+
 export const ERR = {
   DIV0: new FormulaError('#DIV/0!'),
   VALUE: new FormulaError('#VALUE!'),

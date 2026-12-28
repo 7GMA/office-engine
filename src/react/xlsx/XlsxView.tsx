@@ -3948,7 +3948,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     const R = table.range
     let r0 = picked.r0 === picked.r1 ? R.r0 : Math.max(picked.r0, R.r0)
-    const r1 = picked.r0 === picked.r1 ? R.r1 : Math.min(picked.r1, R.r1)
+    // (a whole column goes on past Excel's last row in a large text file)
+    const r1 = picked.r0 === picked.r1 || (picked.r0 === 0 && picked.r1 >= MAX_ROW) ? R.r1 : Math.min(picked.r1, R.r1)
     if (r0 === R.r0 && (table.header || (table.unsure && head === 'keep'))) r0++
     // (nor is a table's header sorted, where the rows were found without it)
     while (table.headerRows?.includes(r0)) r0++

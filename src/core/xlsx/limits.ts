@@ -1,6 +1,8 @@
 /** OOXML worksheet limits. Imported CSV row counts and the generic view axes may exceed these. */
 export const MAX_COL = 16_384
 export const MAX_ROWS = 1_048_576
+/** past the rows of any text file: what bounds a row of a sheet longer than Excel's (see `SheetData.rowLimit`) */
+export const MAX_TEXT_ROWS = 2 ** 31
 export const MAX_ROW_HEIGHT_PT = 409.5
 export const MAX_COL_WIDTH = 255
 

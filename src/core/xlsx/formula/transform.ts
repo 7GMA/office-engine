@@ -103,14 +103,16 @@ export interface ShiftOp {
   at: number
   /** >0 insert count, <0 delete count */
   delta: number
+  /** the `rowLimit` of the sheet that moved, where it is not Excel's: a reference moved past the last of Excel's stays one */
+  rows?: number
 }
 
 /** a reference after rows / columns moved: null when all it read is gone, undefined when it reads as before */
-function shiftRef(ref: RefAddr, axis: 'row' | 'col', at: number, delta: number): RefAddr | null | undefined {
+function shiftRef(ref: RefAddr, axis: 'row' | 'col', at: number, delta: number, long: boolean): RefAddr | null | undefined {
   if (axis === 'row' ? ref.kind === 'cols' : ref.kind === 'rows') return undefined
   const a: RefAddr = { ...ref }
   if (axis === 'row') {
-    const s = shiftSpan(a.r0, a.r1, at, delta, a.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)
+    const s = shiftSpan(a.r0, a.r1, at, delta, long || a.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)
     if (!s) return null
     ;[a.r0, a.r1] = s
   } else {
@@ -131,7 +133,7 @@ export function shiftFormula(text: string, op: ShiftOp): string {
   }
   return rewrite(text, (t) => {
     if (t.t !== 'ref' || !affects(t.ref.sheet)) return undefined
-    const a = shiftRef(t.ref, op.axis, op.at, op.delta)
+    const a = shiftRef(t.ref, op.axis, op.at, op.delta, (op.rows ?? 0) > MAX_ROW + 1)
     return a === undefined ? undefined : a === null ? refError(t) : fmtRef(a, t.sheetText)
   })
 }
@@ -341,7 +343,7 @@ export function renameSheetInFormula(text: string, oldName: string, newName: str
 
 /** a change of rows, columns or sheets as references follow it: sheets by `path`, called `name` when it was made */
 export type RefChange =
-  | { kind: 'shift'; path: string; name: string; axis: 'row' | 'col'; at: number; n: number }
+  | { kind: 'shift'; path: string; name: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   | { kind: 'rename'; name: string; to: string }
   | { kind: 'drop'; name: string; order: readonly string[] }
 
@@ -398,7 +400,7 @@ export function followFormulas(formulas: readonly { text: string; home: string }
       const a = p.ref
       if (c.kind === 'shift') {
         if (!a || !c.n || (p.key === undefined ? p.home !== c.path : p.key !== name)) continue
-        const to = shiftRef(a, c.axis, c.at, c.n)
+        const to = shiftRef(a, c.axis, c.at, c.n, (c.rows ?? 0) > MAX_ROW + 1)
         if (to === undefined) continue
         if (to) [p.ref, p.now] = [to, fmtRef(to, p.sheetText)]
         else {

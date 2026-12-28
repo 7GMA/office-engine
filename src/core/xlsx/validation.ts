@@ -37,18 +37,18 @@ export const LIST_REFUSED = 'This cell takes a value of its list only.'
 /** characters the typed values of a list take at most, commas included (Excel's limit for the formula of a validation) */
 export const LIST_TEXT_MAX = 255
 
-const CELLS = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-z]{1,3})\$?(\d{1,7}))?$/
+const CELLS = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
 const on = (v: string | undefined) => v === '1' || v === 'true'
 
 /** the ranges of a `sqref` (`A1 B2:C9`) that are cells of a sheet */
-export function parseSqref(text: string): Range[] {
+export function parseSqref(text: string, rows = MAX_ROWS): Range[] {
   const out: Range[] = []
   for (const part of text.trim().split(/\s+/)) {
     const m = CELLS.exec(part)
     if (!m) continue
     const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
     const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
-    if (r0 < 0 || c0 < 0 || r1 < r0 || c1 < c0 || r1 >= MAX_ROWS || c1 >= MAX_COL) continue
+    if (r0 < 0 || c0 < 0 || r1 < r0 || c1 < c0 || r1 >= rows || c1 >= MAX_COL) continue
     out.push({ r0, c0, r1, c1 })
   }
   return out
@@ -135,7 +135,7 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
   const out: DataValidation[] = []
   for (const v of list) {
     const sqref = shiftSqref(sqrefOf(v.ranges), [s])
-    const ranges = sqref ? parseSqref(sqref) : []
+    const ranges = sqref ? parseSqref(sqref, s.rows) : []
     if (!ranges.length) continue
     // (its first cell deleted, its formulas are those of the first one left)
     const from = gone ? (withoutRange([v], gone)[0] ?? v) : v

@@ -75,8 +75,15 @@
  * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
  *   those cells out of them, where it left them and put its own beside them
  * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
+ * - 34: in a sheet longer than Excel's (a large text file) a whole column that is cleared, filled, sorted or
+ *   formatted runs to the last row, and the rows a filter hid there are named; a format of whole columns of a sheet
+ *   read by pages is that of all their rows; a range in a formula that ends past row 1,048,576 ends there, not with
+ *   the sheet; rows inserted or deleted there move the merges, row heights, filter and references past that row with
+ *   the rest; what a revert says of rows past it is taken, and follows rows
+ *   inserted and deleted meanwhile; in the state of a spreadsheet a cell a dynamic array filled
+ *   counts as the empty one it is elsewhere, and a format of whole columns makes the column's format before its cells'
  */
-export const OPS_REV = 33
+export const OPS_REV = 34
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -10,7 +10,7 @@ import { sameSheet, type RefAddr } from './refs'
 import { SUMS_OF_ARRAYS } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
-import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, type CellProvider, type EvalContext, type Value } from './types'
+import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
 import { ArrayV, LambdaV, RangeV, RefsV, toNum, UnionV, type Val } from './values'
 
 /** a name of LET or a parameter of LAMBDA, and what it stands for (undefined: an argument left out) */
@@ -489,8 +489,12 @@ export class Evaluator implements Ev {
     if ((r1 >= MAX_ROW || c1 === MAX_COL) && this.provider.bounds) {
       const b = this.provider.bounds(rg.sheet)
       const ext = this.wholeExtent()
-      // a whole column is all the rows the sheet has: more than Excel's when it was read from a large text file
-      if (r1 >= MAX_ROW) r1 = Math.max(rg.r0, Math.max(b.rows, ext.rows) - 1)
+      // A whole column is all the rows the sheet has: more than Excel's when it was read from a large text file. A range
+      // that only ends that far down ends where it says, or with the sheet.
+      if (r1 >= MAX_ROW) {
+        const last = Math.max(b.rows, ext.rows) - 1
+        r1 = Math.max(rg.r0, wholeColumns(rg) ? last : Math.min(r1, last))
+      }
       if (c1 === MAX_COL) c1 = Math.max(rg.c0, Math.min(c1, Math.max(b.cols, ext.cols) - 1))
     }
     return { r1, c1 }
