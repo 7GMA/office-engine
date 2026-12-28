@@ -547,10 +547,10 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   // Layout cleanup removes this listener before a replacement document can receive late dirty state.
   useLayoutEffect(() => store.onEdit(() => viewer.setDirty(true)), [store, viewer.setDirty])
   /** the shown grid's: writes the cell being typed in and waits for its last edit (set by the grid as it renders) */
-  const flushGrid = useRef<() => Promise<void>>(() => Promise.resolve())
+  const flushGrid = useRef<(keepTyped?: boolean) => Promise<void>>(() => Promise.resolve())
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
-    flush: () => flushGrid.current(),
+    flush: (keepTyped) => flushGrid.current(keepTyped),
     printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
@@ -606,7 +606,11 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     const cells: CellInput[] = []
     rows.forEach((row, r) => row.forEach((input, c) => input !== '' && cells.push({ r, c, input })))
     // (the fields of a file, not typing: `SetOptions.year`)
-    if (cells.length) store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 }), meta)
+    if (cells.length) {
+      store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 }), meta)
+      // (a save may have come since the sheet was added: it has the sheet without its rows)
+      viewer.setDirty(true)
+    }
     bump()
   }
   // (the sheet a rename, a menu or a question is about, by id: the list may change while it is open)
@@ -760,6 +764,24 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     setEdit(null)
     if (edit.value !== edit.initial) setNote(str.xlsx.sheetGone(edit.value))
   })
+  // what is typed and not yet written to the cell is work that leaving the page or another file would lose
+  const draft = !!edit && edit.value !== edit.initial
+  useEffect(() => {
+    viewer.setTyping(draft)
+    return () => viewer.setTyping(false)
+  }, [draft, viewer.setTyping])
+  /** the field a sheet's name is typed in */
+  const nameField = useRef<HTMLInputElement | null>(null)
+  // read-only from now on: a name typed is taken, and what was opened to edit goes (a command of it would still edit)
+  useEffect(() => {
+    if (viewer.editable) return
+    // (the field is gone by now, its value is not)
+    if (renaming !== null && nameField.current) renameSheet(renaming, nameField.current.value)
+    nameField.current = null
+    setTabMenu(null)
+    setDeleting(null)
+    setRenaming(null)
+  }, [viewer.editable])
   /** set while switching sheets during a formula edit: blur must not commit */
   const hold = useRef(false)
   const keepEditing = !!edit && isFormula(edit.value) && canPoint(edit, formulaContext(edit.value, edit.caret))
@@ -805,9 +827,12 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         )}
         {meta.sheets.filter((s) => !s.hidden).map((s) => {
           const id = store.idOf(s.index)
-          return renaming === id ? (
+          return renaming === id && viewer.editable ? (
             <input
               key={id}
+              ref={(el) => {
+                if (el) nameField.current = el
+              }}
               className="de-tab-input"
               autoFocus
               defaultValue={s.name}
@@ -853,7 +878,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? formatNumber(str, stats.sum / stats.numericCount, { useGrouping: true, maximumFractionDigits: 6 }) : '—') : '…'}</span>
         </div>
       </div>
-      {tabMenu && store.indexOf(tabMenu.id) >= 0 && (
+      {viewer.editable && tabMenu && store.indexOf(tabMenu.id) >= 0 && (
         <ContextMenu
           x={tabMenu.x}
           y={tabMenu.y}
@@ -868,7 +893,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           ]}
         />
       )}
-      {deleting !== null && store.indexOf(deleting) >= 0 && (
+      {viewer.editable && deleting !== null && store.indexOf(deleting) >= 0 && (
         <ConfirmDialog
           title={str.xlsx.deleteSheetTitle(meta.sheets[store.indexOf(deleting)]?.name ?? '')}
           message={str.xlsx.deleteSheetNote}
@@ -900,7 +925,7 @@ interface GridProps {
   setEdit: React.Dispatch<React.SetStateAction<EditState | null>>
   hold: MutableRefObject<boolean>
   /** set to what writes the cell being typed in and waits for the last edit sent, before the document is saved */
-  flush: MutableRefObject<() => Promise<void>>
+  flush: MutableRefObject<(keepTyped?: boolean) => Promise<void>>
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
   /** the shown selection (merged cells included), for the status figures beside the tabs */
@@ -1246,6 +1271,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
   const lastRun = useRef<Promise<unknown>>(Promise.resolve())
+  /** an emptied cell whose write waits to hear whether it held something: Undo and Redo come after it */
+  const asking = useRef<EditState['held'] | null>(null)
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
   const [findOpts, setFindOpts] = useState<FindOptions>({})
   const [matches, setMatches] = useState<FindMatch[]>([])
@@ -2300,12 +2327,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
   const write = async (e: EditState, cells: CellInput[], range: Range) => {
-    if (e.held && cells.length === 1 && !cells[0].input && !(await e.held)) return
+    if (e.held && cells.length === 1 && !cells[0].input) {
+      asking.current = e.held
+      const held = await e.held
+      if (asking.current === e.held) asking.current = null
+      if (!held) return
+    }
     if (await runWide(client.call('xlsx.set', store.indexOf(e.sheet), cells, { ...typed, validate: true }), range, e.sheet)) return
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing elsewhere by now, or gone to another sheet or out of the grid: not called back)
     const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
-    if (!no || e.refused === e.value || editNow.current || sid !== e.sheet || !at || !scrollRef.current!.contains(at)) return
+    if (!no || !editableNow.current || e.refused === e.value || editNow.current || sid !== e.sheet || !at || !scrollRef.current!.contains(at)) return
     // (the block it was typed in is selected again, that cell the active one)
     if (cells.length === 1) setSel(sel)
     setEdit({ ...e, refused: e.value, caret: e.value.length, caretEnd: e.value.length, sync: e.sync + 1 })
@@ -2341,8 +2373,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   // before a save: the cell being typed in is written (as Enter would) and the edits sent are waited for
-  flush.current = async () => {
-    commit()
+  flush.current = async (keepTyped) => {
+    if (!keepTyped) commit()
     await lastRun.current
   }
 
@@ -2852,6 +2884,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** undo or redo, then to the cells it changed, on their sheet: nobody takes back what they do not see (as Excel does) */
   const step = async (kind: 'undo' | 'redo') => {
     const grid = scrollRef.current?.closest('.de-xlsx')
+    if (asking.current) await asking.current
     if (!(await run(client.call(`xlsx.${kind}`), kind))) return
     const res = lastEdit.current
     if (!res || meta.sheets[res.sheet]?.hidden) return
@@ -4023,6 +4056,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  const editableNow = useRef(editable)
+  editableNow.current = editable
+  // read-only from now on: what was typed while editing was allowed is written, as when its field is left (a value
+  // that is refused is dropped, and why is said); the menus and dialogs that edit go, and do not come back with edit mode
+  useEffect(() => {
+    if (editable) return
+    commit()
+    setCtx(null)
+    setFillMenu(null)
+    setRuleFor(null)
+    setFilterAt(null)
+    setListAt(null)
+  }, [editable])
+
   // the list of a filter column: a card under its header cell
   let filterCard: ReactNode = null
   const fcol = filterAt && s.filter && filterAt.col >= s.filter.range.c0 && filterAt.col <= s.filter.range.c1 ? filterAt.col : undefined
@@ -4030,7 +4077,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   useEffect(() => {
     if (filterAt && fcol === undefined) setFilterAt(null)
   }, [filterAt, fcol])
-  if (fcol !== undefined && s.filter) {
+  if (editable && fcol !== undefined && s.filter) {
     const b = cellBox(s.filter.range.r0, fcol)
     const w = Math.max(160, Math.min(FILTER_CARD_W, size.w - HW - 8))
     const left = Math.max(HW, Math.min(b.x, size.w - w - 8))
@@ -4112,6 +4159,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       <div
         ref={scrollRef}
         className="de-grid"
+        data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
         onScroll={(e) => onScrolled(e.currentTarget)}
@@ -4318,7 +4366,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           }
         />
       )}
-      {ruleFor && (
+      {editable && ruleFor && (
         <ValidationDialog
           cells={`${colName(ruleFor.range.c0)}${ruleFor.range.r0 + 1}${ruleFor.range.r0 === ruleFor.range.r1 && ruleFor.range.c0 === ruleFor.range.c1 ? '' : `:${colName(ruleFor.range.c1)}${ruleFor.range.r1 + 1}`}`}
           had={ruleFor.had}
@@ -4330,8 +4378,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         />
       )}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
-      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems()} onClose={() => setCtx(null)} />}
-      {fillMenu && fillTag && (
+      {editable && ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems()} onClose={() => setCtx(null)} />}
+      {editable && fillMenu && fillTag && (
         <ContextMenu
           x={fillMenu.x}
           y={fillMenu.y}

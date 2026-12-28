@@ -627,6 +627,23 @@ class SheetHandler implements SaxHandler {
     }
   }
 
+  /** the columns with a format (1), known once the rows begin */
+  private colStyled?: Uint8Array
+  /**
+   * An empty cell of column `c` without a format says something: its row or its column has one, which shows without the
+   * cell. The one of the column counts under a row whose own format is the plain one too: the cell may be sorted into
+   * another row.
+   */
+  private dressed(c: number): boolean {
+    const x = this.d.rowAttrs.get(this.row)?.x
+    if (x && (x.customFormat === '1' || x.customFormat === 'true') && Number(x.s ?? 0)) return true
+    if (!this.colStyled) {
+      this.colStyled = new Uint8Array(MAX_COL)
+      for (const ci of this.d.colInfo) if (Number(ci.x?.style ?? 0)) this.colStyled.fill(1, ci.min, ci.max + 1)
+    }
+    return this.colStyled[c] === 1
+  }
+
   close(name: string): void {
     // (an element that closed itself, `<b/>`, was written so: its end comes right after its start)
     if (this.inIs && name !== 'is') this.isRaw += this.isSelf ? '' : `</${name}>`
@@ -713,7 +730,7 @@ class SheetHandler implements SaxHandler {
             this.d.uncached.push(this.row * MAX_COL + c)
             cells.push(c, T_EMPTY, '', this.cStyle)
             this.keepXtra(key, T_EMPTY, '')
-          } else if (this.cStyle) cells.push(c, T_EMPTY, '', this.cStyle)
+          } else if (this.cStyle || this.dressed(c)) cells.push(c, T_EMPTY, '', this.cStyle)
           return
         }
         let type = T_NUM
