@@ -5,7 +5,8 @@ import type { Printable } from '../file/print'
 import { edgeBorder, facingBorder, lineOf, type BorderLine, type Side } from '../../core/xlsx/borders'
 import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
-import { fitNumber, fontPx } from './fit'
+import { fitCell, fontPx } from './fit'
+import { indentOf } from '../../core/xlsx/fit'
 import { fontOf } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
 import { cssColor, cssPaint } from '../../core/color'
@@ -199,7 +200,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   }
 
   const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
-  const basePx = fontPx(meta.baseFont.fontSize, 14.67)
+  const base = meta.baseFont as Record<string, string>
+  const basePx = fontPx(base.fontSize, 14.67)
   const tables: ReactNode[][] = []
   let trs: ReactNode[] = []
   let inMerge = 0
@@ -223,16 +225,18 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit: _shrink, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
-      const text = look?.hide ? '' : kind === 1 && raw ? fitNumber(raw, w - 6 - taken, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: 0, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit }) : undefined
+      const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
       let content: ReactNode = text
-      if (fill && !look?.hide && text === raw && (text || fill[1].trim()))
+      if (fitted?.squeeze) content = <span style={{ whiteSpace: 'pre', ...(shrinkToFit ? { fontSize: `${fitted.squeeze}em` } : { display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }) }}>{text}</span>
+      if (fill && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
           <span className="de-spread">
             <span>{text.slice(0, fill[0])}</span>

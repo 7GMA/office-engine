@@ -261,19 +261,26 @@ describe('fonts the host supplies', () => {
     expect(v.errors).toEqual([])
   })
 
-  /** a number shown in a font 2 em a digit: what fits of it in its column is a few characters */
+  /** a number in a font 2 em a digit, which its column has room for by the file: drawn narrower, to end inside its cell */
   const fitted = async (v: Viewer) => {
-    for (let i = 0; i < 100; i++) {
-      const t = await v.shown('A1')
-      if (t.length <= 5) return t
-      await v.page.waitForTimeout(150)
-    }
-    return v.shown('A1')
+    // (in the browser's own font it takes most of its width, or all of it)
+    await v.page.waitForFunction(() => {
+      const el = [...document.querySelectorAll('.de-cell *')].find((x) => /scaleX/.test((x as HTMLElement).style.transform)) as HTMLElement | undefined
+      return !!el && parseFloat(el.style.transform.slice(7)) < 0.6
+    })
+    expect(await v.shown('A1')).toBe('3.141592654')
+    return v.page.evaluate(() => {
+      const cell = [...document.querySelectorAll('.de-cell')].find((x) => x.textContent === '3.141592654')!
+      const text = document.createRange()
+      text.selectNodeContents(cell)
+      const [t, c] = [text.getBoundingClientRect(), cell.getBoundingClientRect()]
+      return t.left >= c.left - 0.5 && t.right <= c.right + 0.5
+    })
   }
 
   test('xlsx: a number is fitted to its column again when the declared font arrives', async () => {
     const { v, requested } = await open({ src: 'gen/pi.xlsx', fonts: JSON.stringify([{ family: 'Calibri', src: '/gen/calibri.ttf' }]) }, { 'calibri.ttf': { delay: 800 } })
-    expect(await fitted(v)).toMatch(/^3\.\d{0,3}$/)
+    expect(await fitted(v)).toBe(true)
     expect(requested).toEqual(['pi.xlsx', 'calibri.ttf'])
     expect(v.errors).toEqual([])
   })
@@ -293,7 +300,7 @@ describe('fonts the host supplies', () => {
         },
       },
     )
-    expect(await fitted(v)).toMatch(/^3\.\d{0,3}$/)
+    expect(await fitted(v)).toBe(true)
     expect(s.requested).toEqual(['pi.xlsx', 'css-calibri.ttf'])
     expect(v.errors).toEqual([])
   })

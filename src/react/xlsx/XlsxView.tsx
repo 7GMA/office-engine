@@ -33,7 +33,8 @@ import { ListCard, ValidationDialog } from './Validation'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
-import { fitNumber, fontPx, forgetWidths } from './fit'
+import { fitCell, fontPx, forgetWidths } from './fit'
+import { indentOf, tiltsOut } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, centersAcross, crossedColumns, firstFrom, mayRunOver, mergedSpans, textRoom, textStart } from '../../core/xlsx/textrun'
@@ -1080,12 +1081,17 @@ interface GridProps {
   onSelection: (r: Range) => void
 }
 
-/** text rotation (OOXML degrees, + = counter-clockwise, 255 = stacked) */
-function rotated(rot: number): CSSProperties {
+/**
+ * text rotation (OOXML degrees, + = counter-clockwise, 255 = stacked). Tilted text of `width` px, `line` px high, takes
+ * the room in its cell that it has turned: turned about the middle of its line alone, half of it would hang out
+ */
+function rotated(rot: number, width: () => number, line: number): CSSProperties {
   if (rot === 255) return { writingMode: 'vertical-rl', textOrientation: 'upright', whiteSpace: 'nowrap' }
   if (rot === 90) return { writingMode: 'vertical-rl', transform: 'rotate(180deg)', whiteSpace: 'nowrap' }
   if (rot === -90) return { writingMode: 'vertical-rl', whiteSpace: 'nowrap' }
-  return { display: 'inline-block', transform: `rotate(${-rot}deg)`, whiteSpace: 'nowrap' }
+  const a = (Math.abs(rot) * Math.PI) / 180
+  const [sin, cos, w] = [Math.sin(a), Math.cos(a), width()]
+  return { display: 'inline-block', flex: 'none', transform: `rotate(${-rot}deg)`, whiteSpace: 'nowrap', margin: `${(w * sin + line * cos - line) / 2}px ${(w * cos + line * sin - w) / 2}px` }
 }
 
 /**
@@ -1817,8 +1823,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return pane.el
   }
 
-  function fittedNumber(raw: string, width: number, css: Record<string, string | number>) {
-    return fitNumber(raw, width - 6, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
+  function fittedNumber(raw: string, w: number, h: number, css: Record<string, string | number>, format: string | undefined) {
+    const base = meta.baseFont as Record<string, string>
+    return fitCell(raw, { w: w - indentOf(css), h, format, px: fontPx(css.fontSize, basePx), font: fontOf(css, base, basePx), baseFont: fontOf({}, base, basePx), rot: Number(css.textRotate ?? 0), out: tiltsOut(css) })
   }
 
   function cellLayers(rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number, painted: Map<number, number[]>): ReactNode[] {
@@ -1854,20 +1861,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const css = (lookCss(styles[si], look) ?? {}) as Record<string, string | number>
       // (the room an icon takes from the text)
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
-      let text = raw
-      if (kind === 1 && raw) text = fittedNumber(raw, cw - taken, css)
-      text = shownText(text, css)
       const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
+      // (one shrunk to its cell is shown whole; what a rule writes has its own number format)
+      const fitted = kind === 1 && raw && (rot || !shrinkToFit) ? fittedNumber(raw, cw - taken, ch, css, look?.text === undefined ? meta.formats[si] : '0') : undefined
+      const text = shownText(fitted?.text ?? raw, css)
       const justify = (textAlign && JUSTIFY[textAlign as string]) || (kind === 1 ? 'flex-end' : kind === 2 ? 'center' : 'flex-start')
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
+      const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
       if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
         const x = colAxis.pos(c)
         const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
         const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
         const padR = padding(css, 'borderRight', 'paddingRight') + (parseBorder(css.borderRight)?.w ?? 0)
-        const tw = lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
+        const tw = textW()
         if (tw > cw - padL - padR + 0.5 || span > cw) {
           const shift = (span - cw) / 2
           const x0 = colAxis.pos(room.left)
@@ -1908,9 +1916,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (tilt) Object.assign(style, { overflow: 'visible', clipPath: 'inset(0 -4000px 0 0)' })
       // shrink to fit: the text scaled down until it fits the cell
       let shrink: CSSProperties | undefined
-      if (shrinkToFit && text && !rot && !whiteSpace) {
+      const scaled = (by: string): CSSProperties => ({ transform: by, transformOrigin: justify === 'flex-end' ? 'right center' : justify === 'center' ? 'center' : 'left center', whiteSpace: 'nowrap', flex: 'none' })
+      // (the spaces a number format leaves at an end are part of its width)
+      if (fitted?.squeeze) shrink = { ...scaled(`scaleX(${fitted.squeeze})`), whiteSpace: 'pre' }
+      else if (shrinkToFit && text && !rot && !whiteSpace) {
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
-        if (w > cw - 6 - taken) shrink = { transform: `scale(${Math.max(0.2, (cw - 6 - taken) / w)})`, transformOrigin: justify === 'flex-end' ? 'right center' : justify === 'center' ? 'center' : 'left center', whiteSpace: 'nowrap', flex: 'none' }
+        if (w > cw - 6 - taken) shrink = scaled(`scale(${Math.max(0.2, (cw - 6 - taken) / w)})`)
       }
       // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
       // the flex box, it would show its start
@@ -1951,7 +1962,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               <span>{text.slice(spread[0])}</span>
             </span>
           ) : text && (
-            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
+            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>
           )}
@@ -3163,12 +3174,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const size = live.colAxis.size(c)
         if (c < range.c0 || c > range.c1 || kind !== 1 || !text || (meta.formats[si] ?? 'General') === 'General' || (size !== live.colAxis.def && live.autoW.get(c) !== size)) continue
         const css = (styles[si] ?? {}) as Record<string, string | number>
-        const px = fontPx(css.fontSize, basePx)
-        const font = fontOf(css, meta.baseFont as Record<string, string>, basePx)
-        if (fitNumber(text, live.colAxis.size(c) - 6, px, font) === text) continue
+        // (turned or shrunk, it is not the width that shows it)
+        if (css.textRotate || css.shrinkToFit) continue
+        const whole = (w: number) => fittedNumber(text, w, live.rowAxis.def, css, meta.formats[si]).text === text
+        if (whole(size)) continue
         // as wide as the text, and as wide as the grid needs to show it whole (it decides, by its own measure, between the number and ####)
         let w = Math.ceil(textWidth(text, css, meta.baseFont as Record<string, string>, basePx)) + 12
-        while (w < 400 && fitNumber(text, w - 6, px, font) !== text) w += 6
+        while (w < 400 && !whole(w)) w += 6
         need.set(c, Math.max(need.get(c) ?? 0, w))
       }
     }
@@ -3180,18 +3192,25 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const { c, px } of cols) if (live.colAxis.size(c) === px) live.autoW.set(c, px)
   }
 
-  /** a column as wide as its longest text (double click on its edge) */
+  /** the width of a column for its longest text (double click on its edge); undefined: it holds only headings merged across */
   const fitCol = async (c: number) => {
     let best = 0
+    // (a heading merged across columns has them all, as in Excel)
+    const across = s.merges.filter((m) => m.c1 > m.c0 && m.c0 <= c && c <= m.c1)
+    let left = false
     const total = Math.min(s.rows, 20_000)
     for (let r0 = 0; r0 < total; r0 += BLOCK * 8) {
-      for (const cells of (await rowsOf(r0, Math.min(total - 1, r0 + BLOCK * 8 - 1))).values()) {
+      for (const [r, cells] of await rowsOf(r0, Math.min(total - 1, r0 + BLOCK * 8 - 1))) {
         const cell = cells.find((x) => x[0] === c)
+        if (cell?.[1] && across.some((m) => m.r0 <= r && r <= m.r1)) {
+          left = true
+          continue
+        }
         const css = (cell && styles[cell[2]]) as Record<string, string | number> | undefined
         if (cell?.[1] && css?.whiteSpace !== 'pre-wrap') best = Math.max(best, textWidth(oneLine(cell[1]), css ?? {}, meta.baseFont as Record<string, string>, basePx))
       }
     }
-    return best ? Math.min(600, Math.ceil(best) + 12) : colAxis.def
+    return best ? Math.min(600, Math.ceil(best) + 12) : left ? undefined : colAxis.def
   }
 
   /**
@@ -3659,7 +3678,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const i = Number(col ?? grip.dataset.gripRow)
     if (col !== undefined) {
       const full = rect.r0 === 0 && rect.r1 >= s.rows - 1 && i >= rect.c0 && i <= rect.c1
-      for (let c = full ? rect.c0 : i; c <= (full ? Math.min(rect.c1, rect.c0 + 199) : i); c++) await sheetOp({ op: 'colWidth', c0: c, c1: c, px: await fitCol(c) })
+      for (let c = full ? rect.c0 : i; c <= (full ? Math.min(rect.c1, rect.c0 + 199) : i); c++) {
+        const px = await fitCol(c)
+        if (px !== undefined) await sheetOp({ op: 'colWidth', c0: c, c1: c, px })
+      }
     } else {
       const full = rect.c0 === 0 && rect.c1 >= s.cols - 1 && i >= rect.r0 && i <= rect.r1
       await fitRows({ r0: full ? rect.r0 : i, c0: 0, r1: full ? rect.r1 : i, c1: 0 }, true)
@@ -4723,7 +4745,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             const look = store.look(sheet, act.r, act.c)
             const css = (lookCss(styles[cell[2]], look) ?? {}) as Record<string, string | number>
             const taken = look?.icon && !look.hide ? ICON_ROOM : 0
-            return fittedNumber(look?.text ?? cell[1], w - taken, css)
+            if (css.shrinkToFit && !css.textRotate) return look?.text ?? cell[1]
+            const h = actM ? rowAxis.pos(actM.r1 + 1) - rowAxis.pos(actM.r0) : rowAxis.size(act.r)
+            return fittedNumber(look?.text ?? cell[1], w - taken, h, css, meta.formats[cell[2]]).text
           }}
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}
