@@ -9,7 +9,7 @@ import { FontBook } from '../src/core/font'
 import { patternCover, patternSvg } from '../src/core/pattern'
 import { parsePath } from '../src/core/draw/path'
 import { insidePath, slidePage } from '../src/core/pptx/draw'
-import { geomPath, LINE_GEOMS, shapeParts } from '../src/core/pptx/geometry'
+import { LINE_GEOMS, pictureOutline, presetNames, shapeParts } from '../src/core/pptx/geometry'
 import { pathFill, pictureLevels } from '../src/core/pptx/paint'
 import type { SlideEl, SlideModel } from '../src/core/pptx/types'
 import { Engine } from '../src/core/worker/engine'
@@ -275,7 +275,7 @@ describe('pictures', () => {
     expect(await pixels(2)).toEqual([[0, 54, 0], [0, 255, 0], [255, 128]])
     expect(await pixels(3)).toEqual([[0, 0, 0], [255, 255, 255], [255, 128]])
     const clip = of(5).find((i) => i.t === 'group' && i.clip) as Extract<DrawItem, { t: 'group' }>
-    expect(clip.clip!.filter((s) => s.k !== 'Z').map((s) => [(s as { x: number }).x, (s as { y: number }).y])).toEqual([[50, 0], [100, 100], [0, 100]])
+    expect(clip.clip!.filter((s) => s.k !== 'Z').map((s) => [(s as { x: number }).x, (s as { y: number }).y])).toEqual([[0, 100], [50, 0], [100, 100]])
     expect(paths([pics[6]]).map((p) => p.blend)).toEqual(['color'])
     expect(paths([pics[7]]).map((p) => p.blend)).toEqual([])
     expect(warnings.filter((w) => w.includes('recolored'))).toHaveLength(1)
@@ -352,12 +352,16 @@ describe('pattern fills', () => {
 const covered = (areas: string[], w: number, h: number, x: number, y: number) => areas.some((d) => insidePath(parsePath(d), w, h)(x / w, y / h))
 
 describe('the area of a preset', () => {
-  const names = [...new Set([...readFileSync(`${import.meta.dir}/../src/core/pptx/geometry.ts`, 'utf8').split('export function geomPath')[1].matchAll(/case '(\w+)':/g)].map((m) => m[1]))]
-  // what has a real hole in its middle
-  const HOLES = ['donut', 'frame', 'blockArc']
+  const names = presetNames()
+  // what has a real hole in its middle, or nothing there
+  const HOLES = [
+    'bentArrow', 'bentUpArrow', 'blockArc', 'circularArrow', 'cornerTabs', 'curvedDownArrow', 'curvedLeftArrow', 'curvedRightArrow',
+    'curvedUpArrow', 'diagStripe', 'donut', 'frame', 'halfFrame', 'leftCircularArrow', 'leftRightCircularArrow', 'leftUpArrow', 'mathEqual',
+    'moon', 'plaqueTabs', 'squareTabs', 'swooshArrow', 'uturnArrow',
+  ]
 
   test('the middle of every preset is filled, but for those with a hole there: no line of decoration cuts one', () => {
-    expect(names.length).toBeGreaterThan(60)
+    expect(names.length).toBe(187)
     const empty = names.filter((g) => {
       if (LINE_GEOMS.has(g)) return false
       const areas = shapeParts({ geom: g }, 200, 100).filter((p) => p.fill !== 'none').map((p) => p.d)
@@ -379,10 +383,11 @@ describe('the area of a preset', () => {
     // the lid over it, lighter
     expect(fills(items)).toContainEqual({ r: 149, g: 179, b: 215, a: 1 })
     const clips = flat(items).flatMap((i) => (i.t === 'group' && i.clip && i.clip.length < 30 && i.clipRule === 'evenodd' ? [i.clip] : []))
-    expect(clips).toHaveLength(1)
-    expect(insidePath(clips[0], 100, 100)(0.5, 0.19)).toBe(true)
+    // (the body and the lid on it)
+    expect(clips).toHaveLength(2)
+    expect(clips.some((c) => insidePath(c, 100, 100)(0.5, 0.19))).toBe(true)
     // the line along the picture still draws the front edge of the lid
-    expect(geomPath('can', 100, 100, undefined).split('M')).toHaveLength(3)
+    expect(pictureOutline({ geom: 'can' }, 100, 100)!.line).toContain('M100 12.5 A50 12.5 0 0 1 0 12.5')
   })
 
   test('a picture cut to several paths is cut to what they enclose together', async () => {

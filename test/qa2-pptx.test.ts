@@ -466,26 +466,27 @@ describe('groups that are turned, links to slides, sections', () => {
 
 describe('preset shapes', () => {
   test('a star has its inner radius from adj (a 50000th of the outer one), and the preset default without it', async () => {
-    const { geomPath } = await import('../src/core/pptx/geometry')
+    const { shapeParts } = await import('../src/core/pptx/geometry')
     /** the distance from the centre of a 200 × 200 star to its second point (the first inner one) */
     const inner = (geom: string, adj?: Record<string, number>) => {
-      const nums = geomPath(geom, 200, 200, adj).match(/-?\d+(\.\d+)?/g)!.map(Number)
+      const nums = shapeParts({ geom, adj }, 200, 200)[0].d.match(/-?\d+(\.\d+)?/g)!.map(Number)
       return Math.round(Math.hypot(nums[2] - 100, nums[3] - 100))
     }
-    // (star4 was 0.38 of the outer radius, star8 0.6, star12 0.7, whatever adj said)
+    // (the defaults are the standard's: 12500, 37500 and 37500; star5's outer radius is not the box's)
     expect(inner('star4')).toBe(25)
-    expect(inner('star5')).toBe(38)
-    expect(inner('star8')).toBe(77)
+    expect(inner('star8')).toBe(75)
     expect(inner('star12')).toBe(75)
     expect(inner('star4', { adj: 25000 })).toBe(50)
   })
 
   test('round1Rect rounds its top right corner only; round2SameRect its top ones, the bottom ones with adj2', async () => {
-    const { geomPath } = await import('../src/core/pptx/geometry')
-    expect((geomPath('round1Rect', 100, 60, undefined).match(/A/g) ?? []).length).toBe(1)
-    expect(geomPath('round1Rect', 100, 60, undefined)).toMatch(/^M0 0 H/)
-    expect((geomPath('round2SameRect', 100, 60, undefined).match(/A/g) ?? []).length).toBe(2)
-    expect((geomPath('round2SameRect', 100, 60, { adj1: 16667, adj2: 20000 }).match(/A/g) ?? []).length).toBe(4)
+    const { shapeParts } = await import('../src/core/pptx/geometry')
+    /** the corners that are round: the arcs of a radius */
+    const round = (geom: string, adj?: Record<string, number>) => (shapeParts({ geom, adj }, 100, 60)[0].d.match(/A(?!0 )/g) ?? []).length
+    expect(round('round1Rect')).toBe(1)
+    expect(shapeParts({ geom: 'round1Rect' }, 100, 60)[0].d).toMatch(/^M0 0 L89\.9998 0 A10\.0002 10\.0002 /)
+    expect(round('round2SameRect')).toBe(2)
+    expect(round('round2SameRect', { adj1: 16667, adj2: 20000 })).toBe(4)
   })
 })
 
@@ -507,8 +508,8 @@ describe('custom geometry', () => {
     const emu = await pathOf('', '<a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="952500" y="476250"/></a:lnTo><a:close/>')
     const own = await pathOf(' w="10" h="5"', '<a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="5"/></a:lnTo><a:close/>')
     // (it was 9525 times larger: 952500 px)
-    expect(emu).toContain('100.00 50.00')
-    expect(own).toContain('100.00 50.00')
+    expect(emu).toContain('L100 50')
+    expect(own).toContain('L100 50')
   })
 })
 

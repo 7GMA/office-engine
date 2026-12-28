@@ -3,6 +3,7 @@
  * (draw:enhanced-geometry: preset names, or the path with its equations as a DrawingML custom geometry),
  * SVG paths, polygons and ellipse segments.
  */
+import { ellipseParam } from '../../pptx/geometry'
 import { children, toPt, type ONode } from './common'
 import { emu } from './odp-style'
 import { dict } from '../../dict'
@@ -569,12 +570,8 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
         // Office Open XML arcTo: radii, start angle and sweep (degrees, clockwise), from the current point
         const [wr, hr, st, sw] = p
         if (!wr || !hr) break
-        const param = (a: number) => Math.atan2(wr * Math.sin(a * deg), hr * Math.cos(a * deg))
-        const t0 = param(st)
-        let dt = param(st + sw) - t0
-        if (Math.abs(sw) >= 360) dt = Math.sign(sw) * 2 * Math.PI
-        else if (sw > 0 && dt < 0) dt += 2 * Math.PI
-        else if (sw < 0 && dt > 0) dt -= 2 * Math.PI
+        const t0 = ellipseParam(wr, hr, st * deg)
+        const dt = ellipseParam(wr, hr, (st + Math.max(-360, Math.min(360, sw))) * deg) - t0
         const cx = b.x - wr * Math.cos(t0)
         const cy = b.y - hr * Math.sin(t0)
         b.arc(cx, cy, Math.abs(wr), Math.abs(hr), t0, dt, false)

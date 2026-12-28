@@ -249,6 +249,8 @@ export interface Float {
 /** a drawing shape of no text (a rectangle, a line, an arrow): its preset outline, fill and line, drawn by the PDF layout */
 export interface ShapeGeo {
   prst: string
+  /** the preset's adjust values, where the file sets them */
+  adj?: Record<string, number>
   /** '#rrggbb'; none when absent */
   fill?: string
   line?: string

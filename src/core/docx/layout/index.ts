@@ -6,7 +6,8 @@
 import type { FontBook } from '../../font/book'
 import { imageLoader } from '../../draw/image'
 import { parseColor, parsePath, rectPath } from '../../draw/path'
-import { geomPath, LINE_GEOMS } from '../../pptx/geometry'
+import { shapeParts } from '../../pptx/geometry'
+import { pathFill } from '../../pptx/paint'
 import { svgItems } from '../../draw/svg-in'
 import { textLine } from '../../draw/text'
 import { checkTimeZone, inTimeZone } from '../../draw/zone'
@@ -157,12 +158,16 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
   if (x.wm && w && h) return wordArt(env, x.wm, w, h)
   if (x.geo && (w || h)) {
     const g = x.geo
-    const d = parsePath(geomPath(g.prst, w, h, undefined))
-    const fill = !LINE_GEOMS.has(g.prst) && g.fill ? parseColor(g.fill) : null
+    const fill = g.fill ? parseColor(g.fill) : null
     const line = g.line ? parseColor(g.line) : null
     if (!fill && !line) return { w, h, draw: () => {} }
     const sx = g.flipH ? -1 : 1
     const sy = g.flipV ? -1 : 1
+    // each path of the shape: in the shape's fill (lighter or darker, or none) and outlined or not, as it says
+    const items = shapeParts({ geom: g.prst, adj: g.adj }, w, h).map((p): DrawItem => {
+      const shade = fill && p.fill !== 'none' ? parseColor((pathFill({ t: 'solid', c: g.fill! }, p.fill) as { c: string }).c) : null
+      return { t: 'path', d: parsePath(p.d), rule: 'evenodd', ...(shade ? { fill: { t: 'color', color: shade } } : {}), ...(line && p.stroke !== false ? { stroke: { paint: { t: 'color', color: line }, width: Math.max(0.5, (g.lw ?? 0.75) * PX) } } : {}) }
+    })
     return {
       w,
       h,
@@ -170,7 +175,7 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
         void out.push({
           t: 'group',
           transform: [sx, 0, 0, sy, x0 + (g.flipH ? w : 0), y0 + (g.flipV ? h : 0)],
-          items: [{ t: 'path', d, ...(fill ? { fill: { t: 'color', color: fill } } : {}), ...(line ? { stroke: { paint: { t: 'color', color: line }, width: Math.max(0.5, (g.lw ?? 0.75) * PX) } } : {}) }],
+          items,
         }),
     }
   }

@@ -1,4 +1,12 @@
-/** SVG paths for common DrawingML preset geometries (box-local px). Unknown presets fall back to a rectangle. */
+/**
+ * The outlines of DrawingML shapes, box-local px: one evaluator for a custom geometry (`a:custGeom`) and for the
+ * preset shapes, whose definitions are the standard's own (./presets.ts).
+ */
+import { parsePath } from '../draw/path'
+import type { Seg } from '../draw/types'
+import type { XEl } from '../xml'
+import { PRESETS } from './presets'
+
 type Adj = Record<string, number> | undefined
 
 /** how one path of a shape is painted: not filled, or in the shape's fill made lighter or darker */
@@ -11,306 +19,411 @@ export interface GeomPath {
   stroke?: false
 }
 
-const f = (n: number) => +n.toFixed(2)
-const poly = (pts: [number, number][]) => 'M' + pts.map(([x, y]) => `${f(x)} ${f(y)}`).join(' L') + ' Z'
-const a = (adj: Adj, name: string, def: number) => (adj?.[name] ?? def) / 100000
+// ---------------------------------------------------------------- definitions
 
-function ellipse(w: number, h: number) {
-  const rx = w / 2
-  const ry = h / 2
-  return `M0 ${f(ry)} A${f(rx)} ${f(ry)} 0 1 0 ${f(w)} ${f(ry)} A${f(rx)} ${f(ry)} 0 1 0 0 ${f(ry)} Z`
+/** a number, or the name of a guide */
+type Val = number | string
+type Guide = [name: string, op: string, ...args: Val[]]
+interface PathDef {
+  /** the path's own coordinate space; without it, the shape's EMU */
+  w?: number
+  h?: number
+  fill?: PathFill
+  stroke?: false
+  /** `M x y`, `L x y`, `Q x1 y1 x y`, `C x1 y1 x2 y2 x y`, `A wR hR stAng swAng`, `Z` */
+  cmds: Val[]
+}
+/** a geometry as ECMA-376 writes it (`CT_CustomGeometry2D`, but for its handles) */
+export interface GeomDef {
+  av: Guide[]
+  gd: Guide[]
+  /** the text rectangle: left, top, right, bottom */
+  rect?: Val[]
+  /** connection sites: the angle a connector leaves at, and where */
+  cxn: [ang: Val, x: Val, y: Val][]
+  paths: PathDef[]
 }
 
-function roundRect(w: number, h: number, r: number) {
-  r = Math.min(r, w / 2, h / 2)
-  return `M${f(r)} 0 H${f(w - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w)} ${f(r)} V${f(h - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w - r)} ${f(h)} H${f(r)} A${f(r)} ${f(r)} 0 0 1 0 ${f(h - r)} V${f(r)} A${f(r)} ${f(r)} 0 0 1 ${f(r)} 0 Z`
-}
+const val = (s: string): Val => (s !== '' && Number.isFinite(Number(s)) ? Number(s) : s)
+const PATH_FILLS = new Set(['none', 'lighten', 'lightenLess', 'darken', 'darkenLess'])
+const COMMANDS: Record<string, string> = { moveTo: 'M', lnTo: 'L', quadBezTo: 'Q', cubicBezTo: 'C', arcTo: 'A', close: 'Z' }
+const POINTS: Record<string, number> = { M: 1, L: 1, Q: 2, C: 3 }
 
-function regular(w: number, h: number, n: number, rot = -Math.PI / 2) {
-  const pts: [number, number][] = []
-  for (let i = 0; i < n; i++) {
-    const t = rot + (i * 2 * Math.PI) / n
-    pts.push([w / 2 + (w / 2) * Math.cos(t), h / 2 + (h / 2) * Math.sin(t)])
+const kid = (el: XEl | undefined, name: string) => el?.c.find((c) => c.n === name)
+
+/** the adjust values a shape's own `a:avLst` (under `a:prstGeom`) says */
+export function adjValues(avLst: XEl | undefined): Record<string, number> | undefined {
+  let adj: Record<string, number> | undefined
+  for (const g of avLst?.c ?? []) {
+    const m = g.n === 'gd' ? /val\s+(-?\d+)/.exec(g.a.fmla ?? '') : null
+    if (m) (adj ??= {})[g.a.name] = Number(m[1])
   }
-  return poly(pts)
+  return adj
 }
 
-function star(w: number, h: number, n: number, inner: number) {
-  const pts: [number, number][] = []
-  for (let i = 0; i < n * 2; i++) {
-    const t = -Math.PI / 2 + (i * Math.PI) / n
-    const r = i % 2 ? inner : 1
-    pts.push([w / 2 + (w / 2) * r * Math.cos(t), h / 2 + (h / 2) * r * Math.sin(t)])
+/** the definition an `a:custGeom` (or one shape of the standard's table) writes */
+export function geomDef(el: XEl): GeomDef {
+  const guides = (list: string): Guide[] =>
+    (kid(el, list)?.c ?? [])
+      .filter((g) => g.n === 'gd')
+      .map((g) => {
+        const [op = 'val', ...args] = (g.a.fmla ?? '').trim().split(/\s+/)
+        return [g.a.name ?? '', op, ...args.map(val)]
+      })
+  const rect = kid(el, 'rect')
+  const paths = (kid(el, 'pathLst')?.c ?? [])
+    .filter((p) => p.n === 'path')
+    .map((p): PathDef => {
+      const cmds: Val[] = []
+      for (const c of p.c) {
+        if (!Object.hasOwn(COMMANDS, c.n)) continue
+        const cmd = COMMANDS[c.n]
+        cmds.push(cmd)
+        if (cmd === 'A') cmds.push(val(c.a.wR ?? '0'), val(c.a.hR ?? '0'), val(c.a.stAng ?? '0'), val(c.a.swAng ?? '0'))
+        else {
+          const pts = c.c.filter((pt) => pt.n === 'pt')
+          for (let i = 0; i < (POINTS[cmd] ?? 0); i++) cmds.push(val(pts[i]?.a.x ?? '0'), val(pts[i]?.a.y ?? '0'))
+        }
+      }
+      const w = Number(p.a.w)
+      const h = Number(p.a.h)
+      return {
+        ...(w > 0 ? { w } : {}),
+        ...(h > 0 ? { h } : {}),
+        ...(PATH_FILLS.has(p.a.fill) ? { fill: p.a.fill as PathFill } : {}),
+        ...(p.a.stroke === '0' || p.a.stroke === 'false' ? { stroke: false as const } : {}),
+        cmds,
+      }
+    })
+  return {
+    av: guides('avLst'),
+    gd: guides('gdLst'),
+    ...(rect ? { rect: [rect.a.l, rect.a.t, rect.a.r, rect.a.b].map((s) => val(s ?? '0')) } : {}),
+    cxn: (kid(el, 'cxnLst')?.c ?? [])
+      .filter((c) => c.n === 'cxn')
+      .map((c) => [val(c.a.ang ?? '0'), val(kid(c, 'pos')?.a.x ?? '0'), val(kid(c, 'pos')?.a.y ?? '0')]),
+    paths,
   }
-  return poly(pts)
+}
+
+/** a definition in the compact text of ./presets.ts: `av|gd|rect|cxn|path|path…` */
+export function packDef(def: GeomDef): string {
+  const guides = (list: Guide[]) => list.map((g) => g.join(' ')).join(';')
+  const paths = def.paths.map((p) => `${p.w ?? ''} ${p.h ?? ''} ${p.fill ?? ''} ${p.stroke === false ? 0 : ''}:${p.cmds.join(' ')}`)
+  return [guides(def.av), guides(def.gd), def.rect?.join(' ') ?? '', def.cxn.map((c) => c.join(' ')).join(';'), ...paths].join('|')
+}
+
+export function unpackDef(text: string): GeomDef {
+  const [av, gd, rect, cxn, ...paths] = text.split('|')
+  const guides = (s: string): Guide[] =>
+    s
+      ? s.split(';').map((g) => {
+          const [name, op, ...args] = g.split(' ')
+          return [name, op, ...args.map(val)]
+        })
+      : []
+  return {
+    av: guides(av),
+    gd: guides(gd),
+    ...(rect ? { rect: rect.split(' ').map(val) } : {}),
+    cxn: cxn ? cxn.split(';').map((c) => c.split(' ').map(val) as GeomDef['cxn'][number]) : [],
+    paths: paths.map((p) => {
+      const at = p.indexOf(':')
+      const [w, h, fill, stroke] = p.slice(0, at).split(' ')
+      return {
+        ...(w ? { w: Number(w) } : {}),
+        ...(h ? { h: Number(h) } : {}),
+        ...(fill ? { fill: fill as PathFill } : {}),
+        ...(stroke ? { stroke: false as const } : {}),
+        cmds: p
+          .slice(at + 1)
+          .split(' ')
+          .map(val),
+      }
+    }),
+  }
+}
+
+// ---------------------------------------------------------------- what the standard's table lacks or gets wrong
+
+/**
+ * `upArrow` is a shape of the standard (ST_ShapeType) that its table has no definition of: this one is our own, the
+ * table's `downArrow` upside down.
+ */
+const UP_ARROW = [
+  'adj1 val 50000;adj2 val 50000',
+  'maxAdj2 */ 100000 h ss;a1 pin 0 adj1 100000;a2 pin 0 adj2 maxAdj2;dy1 */ ss a2 100000;y1 +- t dy1 0;' +
+    'dx1 */ w a1 200000;x1 +- hc 0 dx1;x2 +- hc dx1 0;dy2 */ x1 dy1 wd2;y2 +- y1 0 dy2',
+  'x1 y2 x2 b',
+  '3cd4 hc t;cd2 l y1;cd4 hc b;0 r y1',
+  '   :M l y1 L hc t L r y1 L x2 y1 L x2 b L x1 b L x1 y1 Z',
+].join('|')
+
+/**
+ * Shapes whose lines the table paints before the box that then hides them; the standard's picture of each (§20.1.10.55,
+ * "normative image") shows the lines: what is filled is painted first.
+ */
+const LINES_LAST = new Set(['chartPlus', 'chartStar', 'chartX'])
+
+/** the presets' definitions, each read when first drawn */
+const defs = new Map<string, GeomDef>()
+function presetDef(name: string): GeomDef | undefined {
+  let def = defs.get(name)
+  if (def) return def
+  const text = Object.hasOwn(PRESETS, name) ? PRESETS[name] : name === 'upArrow' ? UP_ARROW : undefined
+  if (text === undefined) return undefined
+  def = unpackDef(text)
+  if (LINES_LAST.has(name)) def.paths.sort((a, b) => Number(a.fill === 'none') - Number(b.fill === 'none'))
+  defs.set(name, def)
+  return def
+}
+
+// ---------------------------------------------------------------- evaluation
+
+const EMU_PER_PX = 9525
+/** 60000ths of a degree in radians */
+const RAD = Math.PI / 10_800_000
+const TURN = 21_600_000
+/** no adjust value of a file, and no point of a path, is farther than this */
+const MAX_ADJ = 2 ** 31
+const MAX_PX = 1e7
+
+/** the guides every shape has (ECMA-376 Part 1, 20.1.9): from its size, and the angles */
+const BUILTIN = new Map<string, (w: number, h: number) => number>([
+  ['w', (w) => w],
+  ['h', (_, h) => h],
+  ['l', () => 0],
+  ['t', () => 0],
+  ['r', (w) => w],
+  ['b', (_, h) => h],
+  ['hc', (w) => w / 2],
+  ['vc', (_, h) => h / 2],
+  ['ss', (w, h) => Math.min(w, h)],
+  ['ls', (w, h) => Math.max(w, h)],
+])
+for (const n of [2, 3, 4, 5, 6, 8, 10, 12, 16, 32]) {
+  BUILTIN.set(`wd${n}`, (w) => w / n)
+  BUILTIN.set(`hd${n}`, (_, h) => h / n)
+  BUILTIN.set(`ssd${n}`, (w, h) => Math.min(w, h) / n)
+}
+for (const [m, n] of [[1, 2], [1, 4], [1, 8], [3, 4], [3, 8], [5, 8], [7, 8]]) BUILTIN.set(`${m > 1 ? m : ''}cd${n}`, () => (TURN * m) / n)
+
+/** the formulas of a guide (ECMA-376 Part 1, 20.1.9.11): all seventeen */
+const OPS = new Map<string, (x: number, y: number, z: number) => number>([
+  ['val', (x) => x],
+  ['*/', (x, y, z) => (x * y) / z],
+  ['+-', (x, y, z) => x + y - z],
+  ['+/', (x, y, z) => (x + y) / z],
+  ['?:', (x, y, z) => (x > 0 ? y : z)],
+  ['abs', Math.abs],
+  ['sqrt', Math.sqrt],
+  ['max', (x, y) => Math.max(x, y)],
+  ['min', (x, y) => Math.min(x, y)],
+  ['pin', (x, y, z) => (y < x ? x : y > z ? z : y)],
+  ['mod', (x, y, z) => Math.hypot(x, y, z)],
+  ['at2', (x, y) => Math.atan2(y, x) / RAD],
+  ['sin', (x, y) => x * Math.sin(y * RAD)],
+  ['cos', (x, y) => x * Math.cos(y * RAD)],
+  ['tan', (x, y) => x * Math.tan(y * RAD)],
+  ['cat2', (x, y, z) => x * Math.cos(Math.atan2(z, y))],
+  ['sat2', (x, y, z) => x * Math.sin(Math.atan2(z, y))],
+])
+
+/** a geometry's guides worked out for a shape of w × h px: what a name or a number stands for */
+function guideValues(def: GeomDef, w: number, h: number, adj: Adj): (v: Val | undefined) => number {
+  const W = w * EMU_PER_PX
+  const H = h * EMU_PER_PX
+  const env = new Map<string, number>()
+  const value = (v: Val | undefined): number => (typeof v === 'number' ? v : v === undefined ? 0 : (env.get(v) ?? BUILTIN.get(v)?.(W, H) ?? 0))
+  // (a division by zero, a root of less than nothing: 0, so that no path holds what is not a number)
+  const set = ([name, op, x, y, z]: Guide) => {
+    const r = OPS.get(op)?.(value(x), value(y), value(z)) ?? 0
+    env.set(name, Number.isFinite(r) ? r : 0)
+  }
+  for (const g of def.av) {
+    const own = adj && Object.hasOwn(adj, g[0]) ? adj[g[0]] : undefined
+    if (own !== undefined && !Number.isNaN(own)) env.set(g[0], Math.max(-MAX_ADJ, Math.min(MAX_ADJ, own)))
+    else set(g)
+  }
+  for (const g of def.gd) set(g)
+  return value
+}
+
+const f = (n: number, decimals = 2) => (Number.isFinite(n) ? +Math.max(-MAX_PX, Math.min(MAX_PX, n)).toFixed(decimals) : 0)
+/**
+ * The decimals of an arc's radii and of the points it runs between: path data gives an arc by its ends, and near half a
+ * turn a rounding of them moves its center by the root of it (two decimals: by pixels)
+ */
+const ARC = 6
+
+/**
+ * The ellipse's own parameter (radians) of the point seen from its centre at the angle `a`: DrawingML's angles are in
+ * the shape's proportions. Grows with `a`, turns and all.
+ */
+export function ellipseParam(rx: number, ry: number, a: number): number {
+  if (!rx || !ry) return a
+  const d = Math.atan2(Math.abs(rx) * Math.sin(a), Math.abs(ry) * Math.cos(a)) - a
+  return a + d - 2 * Math.PI * Math.round(d / (2 * Math.PI))
+}
+
+/** the paths of a geometry for a shape of w × h px, `adj` over its adjust values; a path of no command is left out */
+export function geomPaths(def: GeomDef, w: number, h: number, adj?: Adj): GeomPath[] {
+  const value = guideValues(def, w, h, adj)
+  const out: GeomPath[] = []
+  for (const p of def.paths) {
+    const sx = w / (p.w || w * EMU_PER_PX || 1)
+    const sy = h / (p.h || h * EMU_PER_PX || 1)
+    const { cmds } = p
+    let d = ''
+    // the pen and the start of its subpath, in the path's own space
+    let cx = 0
+    let cy = 0
+    let x0 = 0
+    let y0 = 0
+    for (let i = 0; i < cmds.length; ) {
+      const cmd = cmds[i++] as string
+      // (path data starts with a move)
+      if (!d && cmd !== 'M') d = 'M0 0 '
+      if (cmd === 'Z') {
+        d += 'Z '
+        cx = x0
+        cy = y0
+      } else if (cmd === 'A') {
+        const wr = Math.abs(value(cmds[i]))
+        const hr = Math.abs(value(cmds[i + 1]))
+        const st = (value(cmds[i + 2]) % TURN) * RAD
+        const sw = Math.max(-TURN, Math.min(TURN, value(cmds[i + 3]))) * RAD
+        i += 4
+        const t0 = ellipseParam(wr, hr, st)
+        const dt = ellipseParam(wr, hr, st + sw) - t0
+        const mx = cx - wr * Math.cos(t0)
+        const my = cy - hr * Math.sin(t0)
+        // (all but a whole turn is two halves: an SVG arc whose ends meet draws nothing)
+        const n = Math.abs(dt) > 2 * Math.PI - 0.02 ? 2 : 1
+        for (let k = 1; k <= n; k++) {
+          cx = mx + wr * Math.cos(t0 + (dt * k) / n)
+          cy = my + hr * Math.sin(t0 + (dt * k) / n)
+          d += `A${f(wr * sx, ARC)} ${f(hr * sy, ARC)} 0 ${Math.abs(dt / n) > Math.PI + 1e-6 ? 1 : 0} ${dt > 0 ? 1 : 0} ${f(cx * sx, ARC)} ${f(cy * sy, ARC)} `
+        }
+      } else {
+        d += cmd
+        const count = POINTS[cmd] ?? 0
+        for (let k = 0; k < count; k++) {
+          cx = value(cmds[i++])
+          cy = value(cmds[i++])
+          // (where an arc starts)
+          const decimals = k === count - 1 && cmds[i] === 'A' ? ARC : 2
+          d += `${k ? ' ' : ''}${f(cx * sx, decimals)} ${f(cy * sy, decimals)}`
+        }
+        d += ' '
+        if (cmd === 'M') {
+          x0 = cx
+          y0 = cy
+        }
+      }
+    }
+    if (d) out.push({ d: d.slice(0, -1), ...(p.fill ? { fill: p.fill } : {}), ...(p.stroke === false ? { stroke: false } : {}) })
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- shapes
+
+/** connectors: never filled, whatever their definition's paths say */
+export const LINE_GEOMS = new Set([
+  'line', 'lineInv', 'straightConnector1', 'bentConnector2', 'bentConnector3', 'bentConnector4', 'bentConnector5',
+  'curvedConnector2', 'curvedConnector3', 'curvedConnector4', 'curvedConnector5',
+])
+
+export const presetNames = (): string[] => [...new Set([...Object.keys(PRESETS), 'upArrow'])]
+
+/**
+ * A preset's text rectangle (the whole box where the standard says none) and its connection sites, box-local px,
+ * each site with the angle (degrees clockwise) a connector leaves it at; null for a name the standard does not have.
+ * (Nothing lays out or routes by these yet: text takes the whole box.)
+ */
+export function presetFrame(geom: string, w: number, h: number, adj?: Adj) {
+  const def = presetDef(geom)
+  if (!def) return null
+  const value = guideValues(def, w, h, adj)
+  const px = (v: Val) => f(value(v) / EMU_PER_PX)
+  const [l, t, r, b] = def.rect?.map(px) ?? [0, 0, w, h]
+  return { text: { x: l, y: t, w: f(r - l), h: f(b - t) }, sites: def.cxn.map(([ang, x, y]) => ({ x: px(x), y: px(y), ang: f(value(ang) / 60000) })) }
 }
 
 /**
- * The point at `deg` on the ellipse of radii rx, ry about (cx, cy), the angle as DrawingML gives it: as seen from the
- * centre (not the ellipse's own parameter), clockwise from the right
+ * What a shape is painted from, in the order it is painted: a custom geometry's own paths, or the preset's (a custom
+ * geometry that has no path: its box). A name the standard does not have (a typo, a later standard's shape) has its box
+ * as an outline and no fill: what lies under it stays in sight, and its line and text are where they belong.
  */
-function onEllipse(cx: number, cy: number, rx: number, ry: number, deg: number): [number, number] {
-  const th = (deg * Math.PI) / 180
-  const t = Math.atan2(rx * Math.sin(th), ry * Math.cos(th))
-  return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]
-}
-
-/** an angle of the file (60000ths of a degree) as degrees 0-360 */
-const ang = (adj: Adj, name: string, def: number) => ((((adj?.[name] ?? def) / 60000) % 360) + 360) % 360
-
-/**
- * An arc of the ellipse inscribed in w × h (less `inset` all round) from `st` clockwise to `en` (degrees): its start as
- * a move (`move`) or a line, and the arc (the other way round with `back`)
- */
-function arcPath(w: number, h: number, st: number, en: number, move: boolean, inset = 0, back = false): string {
-  const rx = Math.max(0, w / 2 - inset)
-  const ry = Math.max(0, h / 2 - inset)
-  let sweep = en - st
-  if (sweep <= 0) sweep += 360
-  const [x0, y0] = onEllipse(w / 2, h / 2, rx, ry, back ? en : st)
-  const [x1, y1] = onEllipse(w / 2, h / 2, rx, ry, back ? st : en)
-  const head = `${move ? 'M' : 'L'}${f(x0)} ${f(y0)}`
-  // (a whole turn is two halves: an SVG arc whose ends meet draws nothing)
-  if (sweep >= 359.99) {
-    const [xm, ym] = onEllipse(w / 2, h / 2, rx, ry, (back ? en : st) + (back ? -180 : 180))
-    return `${head} A${f(rx)} ${f(ry)} 0 0 ${back ? 0 : 1} ${f(xm)} ${f(ym)} A${f(rx)} ${f(ry)} 0 0 ${back ? 0 : 1} ${f(x1)} ${f(y1)}`
-  }
-  return `${head} A${f(rx)} ${f(ry)} 0 ${sweep > 180 ? 1 : 0} ${back ? 0 : 1} ${f(x1)} ${f(y1)}`
-}
-
-/** a brace `{` in a box w × h: curls `r` high, its point at `mid` down (mirrored for `}`) */
-function brace(w: number, h: number, r: number, mid: number, right: boolean): string {
-  const X = (x: number) => f(right ? w - x : x)
-  const sw = (cw: boolean) => ((cw ? 1 : 0) ^ (right ? 1 : 0))
-  const rx = f(w / 2)
-  const ry = f(r)
-  return `M${X(w)} ${f(h)} A${rx} ${ry} 0 0 ${sw(true)} ${X(w / 2)} ${f(h - r)} V${f(mid + r)} A${rx} ${ry} 0 0 ${sw(false)} ${X(0)} ${f(mid)} A${rx} ${ry} 0 0 ${sw(false)} ${X(w / 2)} ${f(mid - r)} V${f(r)} A${rx} ${ry} 0 0 ${sw(true)} ${X(w)} 0`
-}
-
-/** a bracket `[` with round corners `r` high (mirrored for `]`) */
-function bracket(w: number, h: number, r: number, right: boolean): string {
-  const X = (x: number) => f(right ? w - x : x)
-  const sw = right ? 0 : 1
-  return `M${X(w)} ${f(h)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(0)} ${f(h - r)} V${f(r)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(w)} 0`
-}
-
-/** a cylinder's side and ends, as one outline: its area */
-const canBody = (w: number, h: number, ry: number) => `M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 1 ${f(w)} ${f(ry)} V${f(h - ry)} A${f(w / 2)} ${f(ry)} 0 0 1 0 ${f(h - ry)} Z`
-/** half the height of a cylinder's lid */
-const canLid = (w: number, h: number, adj: Adj) => (Math.min(w, h) * a(adj, 'adj', 25000)) / 2
-
-/**
- * The area a preset fills, where it is not its outline (closed by a straight line, as brackets and braces are): an arc
- * fills its pie, a pair of brackets the rounded box between them, a cylinder its body (the front edge of its lid is a
- * line, which as part of the area would cut a hole); null otherwise
- */
-export function geomFillPath(geom: string, w: number, h: number, adj: Adj): string | null {
-  if (geom === 'arc') return `M${f(w / 2)} ${f(h / 2)} ` + arcPath(w, h, ang(adj, 'adj1', 16200000), ang(adj, 'adj2', 0), false) + ' Z'
-  if (geom === 'can' || geom === 'flowChartMagneticDisk') return canBody(w, h, canLid(w, h, adj))
-  if (geom === 'bracketPair') return roundRect(w, h, Math.min(w / 2, h / 2, Math.min(w, h) * a(adj, 'adj', 16667)))
-  return null
-}
-
-export const LINE_GEOMS = new Set(['line', 'straightConnector1', 'bentConnector2', 'bentConnector3', 'bentConnector4', 'curvedConnector3', 'curvedConnector2', 'curvedConnector4'])
-
-export function geomPath(geom: string, w: number, h: number, adj: Adj): string {
-  const ss = Math.min(w, h)
-  switch (geom) {
-    case 'ellipse':
-    case 'flowChartConnector':
-    case 'cloud':
-      return ellipse(w, h)
-    case 'roundRect':
-    case 'flowChartAlternateProcess':
-      return roundRect(w, h, ss * a(adj, 'adj', 16667))
-    case 'flowChartTerminator':
-      return roundRect(w, h, h / 2)
-    case 'triangle': {
-      const x = w * a(adj, 'adj', 50000)
-      return poly([[x, 0], [w, h], [0, h]])
-    }
-    case 'rtTriangle':
-      return poly([[0, 0], [w, h], [0, h]])
-    case 'diamond':
-    case 'flowChartDecision':
-      return poly([[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]])
-    case 'parallelogram':
-    case 'flowChartInputOutput': {
-      const o = ss * a(adj, 'adj', 25000)
-      return poly([[o, 0], [w, 0], [w - o, h], [0, h]])
-    }
-    case 'trapezoid': {
-      const o = ss * a(adj, 'adj', 25000)
-      return poly([[o, 0], [w - o, 0], [w, h], [0, h]])
-    }
-    case 'pentagon':
-      return regular(w, h, 5)
-    case 'hexagon': {
-      const o = ss * a(adj, 'adj', 25000)
-      return poly([[o, 0], [w - o, 0], [w, h / 2], [w - o, h], [o, h], [0, h / 2]])
-    }
-    case 'heptagon':
-      return regular(w, h, 7)
-    case 'octagon': {
-      const o = ss * a(adj, 'adj', 29289)
-      return poly([[o, 0], [w - o, 0], [w, o], [w, h - o], [w - o, h], [o, h], [0, h - o], [0, o]])
-    }
-    case 'decagon':
-      return regular(w, h, 10)
-    case 'dodecagon':
-      return regular(w, h, 12)
-    // the inner radius, from the shape's `adj` (a 50000th of the outer one), the defaults of the presets
-    case 'star4':
-    case 'star5':
-    case 'star6':
-    case 'star7':
-    case 'star8':
-    case 'star10':
-    case 'star12':
-    case 'star16':
-    case 'star24':
-    case 'star32': {
-      const n = Number(geom.slice(4))
-      const def = ({ 4: 12500, 5: 19098, 6: 28868, 7: 34601, 8: 38250, 10: 42533 } as Record<number, number>)[n] ?? 37500
-      return star(w, h, n, Math.min(1, 2 * a(adj, 'adj', def)))
-    }
-    case 'homePlate': {
-      const o = ss * a(adj, 'adj', 50000)
-      return poly([[0, 0], [w - o, 0], [w, h / 2], [w - o, h], [0, h]])
-    }
-    case 'chevron': {
-      const o = ss * a(adj, 'adj', 50000)
-      return poly([[0, 0], [w - o, 0], [w, h / 2], [w - o, h], [0, h], [o, h / 2]])
-    }
-    case 'rightArrow':
-    case 'leftArrow': {
-      const t = h * a(adj, 'adj1', 50000)
-      const hl = ss * a(adj, 'adj2', 50000)
-      const y0 = (h - t) / 2
-      const pts: [number, number][] = [[0, y0], [w - hl, y0], [w - hl, 0], [w, h / 2], [w - hl, h], [w - hl, y0 + t], [0, y0 + t]]
-      return poly(geom === 'leftArrow' ? pts.map(([x, y]) => [w - x, y]) : pts)
-    }
-    case 'upArrow':
-    case 'downArrow': {
-      const t = w * a(adj, 'adj1', 50000)
-      const hl = ss * a(adj, 'adj2', 50000)
-      const x0 = (w - t) / 2
-      const pts: [number, number][] = [[x0, h], [x0, hl], [0, hl], [w / 2, 0], [w, hl], [x0 + t, hl], [x0 + t, h]]
-      return poly(geom === 'downArrow' ? pts.map(([x, y]) => [x, h - y]) : pts)
-    }
-    case 'leftRightArrow': {
-      const t = h * a(adj, 'adj1', 50000)
-      const hl = ss * a(adj, 'adj2', 50000)
-      const y0 = (h - t) / 2
-      return poly([[0, h / 2], [hl, 0], [hl, y0], [w - hl, y0], [w - hl, 0], [w, h / 2], [w - hl, h], [w - hl, y0 + t], [hl, y0 + t], [hl, h]])
-    }
-    case 'plus':
-    case 'mathPlus': {
-      const o = ss * a(adj, 'adj', 25000)
-      return poly([[o, 0], [w - o, 0], [w - o, o], [w, o], [w, h - o], [w - o, h - o], [w - o, h], [o, h], [o, h - o], [0, h - o], [0, o], [o, o]])
-    }
-    case 'snip1Rect': {
-      const o = ss * a(adj, 'adj', 16667)
-      return poly([[0, 0], [w - o, 0], [w, o], [w, h], [0, h]])
-    }
-    case 'snip2SameRect': {
-      const o = ss * a(adj, 'adj1', 16667)
-      return poly([[o, 0], [w - o, 0], [w, o], [w, h], [0, h], [0, o]])
-    }
-    case 'round1Rect': {
-      // the top right corner only
-      const r = Math.min(ss / 2, ss * a(adj, 'adj', 16667))
-      return `M0 0 H${f(w - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w)} ${f(r)} V${f(h)} H0 Z`
-    }
-    case 'round2SameRect': {
-      // the two top corners (adj1), the two bottom ones (adj2, none by default)
-      const r = Math.min(ss / 2, ss * a(adj, 'adj1', 16667))
-      const q = Math.min(ss / 2, ss * a(adj, 'adj2', 0))
-      return (
-        `M${f(r)} 0 H${f(w - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w)} ${f(r)} V${f(h - q)}` +
-        (q ? ` A${f(q)} ${f(q)} 0 0 1 ${f(w - q)} ${f(h)} H${f(q)} A${f(q)} ${f(q)} 0 0 1 0 ${f(h - q)}` : ` H0`) +
-        ` V${f(r)} A${f(r)} ${f(r)} 0 0 1 ${f(r)} 0 Z`
-      )
-    }
-    case 'can':
-    case 'flowChartMagneticDisk': {
-      const ry = canLid(w, h, adj)
-      return `${canBody(w, h, ry)} M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 0 ${f(w)} ${f(ry)}`
-    }
-    case 'donut': {
-      const t = ss * a(adj, 'adj', 25000)
-      return ellipse(w, h) + ` M${f(t)} ${f(h / 2)} A${f(w / 2 - t)} ${f(h / 2 - t)} 0 1 1 ${f(w - t)} ${f(h / 2)} A${f(w / 2 - t)} ${f(h / 2 - t)} 0 1 1 ${f(t)} ${f(h / 2)} Z`
-    }
-    case 'heart':
-      return `M${f(w / 2)} ${f(h * 0.25)} C${f(w / 2)} 0 0 0 0 ${f(h * 0.3)} C0 ${f(h * 0.6)} ${f(w / 2)} ${f(h * 0.8)} ${f(w / 2)} ${f(h)} C${f(w / 2)} ${f(h * 0.8)} ${f(w)} ${f(h * 0.6)} ${f(w)} ${f(h * 0.3)} C${f(w)} 0 ${f(w / 2)} 0 ${f(w / 2)} ${f(h * 0.25)} Z`
-    case 'wedgeRectCallout':
-    case 'wedgeRoundRectCallout': {
-      const tx = w / 2 + w * a(adj, 'adj1', -20833)
-      const ty = h / 2 + h * a(adj, 'adj2', 62500)
-      return poly([[0, 0], [w, 0], [w, h], [w * 0.58, h], [tx, ty], [w * 0.42, h], [0, h]])
-    }
-    case 'arc':
-      // (open: its line ends are drawn)
-      return arcPath(w, h, ang(adj, 'adj1', 16200000), ang(adj, 'adj2', 0), true)
-    case 'pie':
-      return `M${f(w / 2)} ${f(h / 2)} ` + arcPath(w, h, ang(adj, 'adj1', 0), ang(adj, 'adj2', 16200000), false) + ' Z'
-    case 'chord':
-      return arcPath(w, h, ang(adj, 'adj1', 2700000), ang(adj, 'adj2', 16200000), true) + ' Z'
-    case 'blockArc': {
-      const st = ang(adj, 'adj1', 10800000)
-      const en = ang(adj, 'adj2', 0)
-      const t = ss * Math.min(0.5, a(adj, 'adj3', 25000))
-      return arcPath(w, h, st, en, true) + ' ' + arcPath(w, h, st, en, false, t, true) + ' Z'
-    }
-    case 'frame': {
-      const t = ss * Math.min(0.5, a(adj, 'adj1', 12500))
-      return `M0 0 H${f(w)} V${f(h)} H0 Z M${f(t)} ${f(t)} V${f(h - t)} H${f(w - t)} V${f(t)} Z`
-    }
-    case 'leftBracket':
-    case 'rightBracket':
-      return bracket(w, h, Math.min(h / 2, ss * a(adj, 'adj', 8333)), geom === 'rightBracket')
-    case 'bracketPair': {
-      const r = Math.min(w / 2, h / 2, ss * a(adj, 'adj', 16667))
-      return `M${f(r)} ${f(h)} A${f(r)} ${f(r)} 0 0 1 0 ${f(h - r)} V${f(r)} A${f(r)} ${f(r)} 0 0 1 ${f(r)} 0 M${f(w - r)} 0 A${f(r)} ${f(r)} 0 0 1 ${f(w)} ${f(r)} V${f(h - r)} A${f(r)} ${f(r)} 0 0 1 ${f(w - r)} ${f(h)}`
-    }
-    case 'leftBrace':
-    case 'rightBrace': {
-      const mid = h * Math.min(1, Math.max(0, a(adj, 'adj2', 50000)))
-      const r = Math.min(ss * a(adj, 'adj1', 8333), mid / 2, (h - mid) / 2)
-      return brace(w, h, r, mid, geom === 'rightBrace')
-    }
-    case 'line':
-    case 'straightConnector1':
-      return `M0 0 L${f(w)} ${f(h)}`
-    case 'bentConnector2':
-      return `M0 0 H${f(w)} V${f(h)}`
-    case 'bentConnector3': {
-      const x = w * a(adj, 'adj1', 50000)
-      return `M0 0 H${f(x)} V${f(h)} H${f(w)}`
-    }
-    case 'bentConnector4':
-      return `M0 0 H${f(w / 2)} V${f(h)} H${f(w)}`
-    case 'curvedConnector2':
-    case 'curvedConnector3':
-    case 'curvedConnector4':
-      return `M0 0 C${f(w / 2)} 0 ${f(w / 2)} ${f(h)} ${f(w)} ${f(h)}`
-    default:
-      return `M0 0 H${f(w)} V${f(h)} H0 Z`
-  }
-}
-
-/** what a shape is painted from, in the order it is painted: a custom geometry's own paths, or the preset's */
-export function shapeParts({ geom, adj, path, paths }: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): GeomPath[] {
+export function shapeParts({ geom = 'rect', adj, path, paths }: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): GeomPath[] {
   if (paths) return paths
   if (path !== undefined) return [{ d: path }]
-  geom ??= 'rect'
-  const d = geomPath(geom, w, h, adj)
-  if (LINE_GEOMS.has(geom)) return [{ d, fill: 'none' }]
-  const area = geomFillPath(geom, w, h, adj)
-  if (!area) return [{ d }]
-  // a `can`'s lid is lighter than its body, as ECMA-376's definition of the preset has it (`flowChartMagneticDisk`'s is not)
-  const lid: GeomPath[] = geom === 'can' ? [{ d: ellipse(w, 2 * canLid(w, h, adj)), fill: 'lighten', stroke: false }] : []
-  return [{ d: area, stroke: false }, ...lid, { d, fill: 'none' }]
+  const def = presetDef(geom)
+  // (`custom` is the parser's name for a custom geometry)
+  if (!def) return [{ d: `M0 0 L${f(w)} 0 L${f(w)} ${f(h)} L0 ${f(h)} Z`, ...(geom === 'custom' ? {} : { fill: 'none' }) }]
+  const parts = geomPaths(def, w, h, adj)
+  return LINE_GEOMS.has(geom) ? parts.map((p) => ({ ...p, fill: 'none' })) : parts
+}
+
+const same = (a: Seg, b: Seg) => a.k !== 'Z' && b.k !== 'Z' && Math.abs(a.x - b.x) < 0.05 && Math.abs(a.y - b.y) < 0.05
+
+/**
+ * Path data as its subpaths, each from a move of its own (what follows a `Z` starts where the closed one did), without
+ * lines of no length (a callout's elbow put on its end), which have no direction for a line's end to point in.
+ */
+export function subpaths(d: Seg[]): { segs: Seg[]; closed: boolean }[] {
+  const out: { segs: Seg[]; closed: boolean }[] = []
+  let start = { x: 0, y: 0 }
+  let open: (typeof out)[number] | undefined
+  for (const s of d) {
+    if (s.k === 'M') {
+      start = s
+      out.push((open = { segs: [s], closed: false }))
+    } else if (s.k === 'Z') {
+      if (open) {
+        open.segs.push(s)
+        open.closed = true
+        open = undefined
+      }
+    } else {
+      if (!open) out.push((open = { segs: [{ k: 'M', x: start.x, y: start.y }], closed: false }))
+      if (s.k === 'L' && same(s, open.segs[open.segs.length - 1])) continue
+      open.segs.push(s)
+    }
+  }
+  // (a move to where nothing is drawn is no subpath)
+  return out.filter((s) => s.segs.length > 1)
+}
+
+/** whether a path has an end to put a line's head on (its first subpath is open) and its tail on (its last is) */
+export function openEnds(d: Seg[]): { head: boolean; tail: boolean } {
+  const subs = subpaths(d)
+  return { head: subs.length > 0 && !subs[0].closed, tail: subs.length > 0 && !subs[subs.length - 1].closed }
+}
+
+/** whether every subpath is a line with two ends of its own: open, and neither end a point the path is at twice */
+function looseLines(subs: ReturnType<typeof subpaths>): boolean {
+  const points = subs.flatMap((s) => s.segs)
+  const once = (at: Seg) => points.filter((p) => same(p, at)).length === 1
+  return subs.every((s) => !s.closed && once(s.segs[0]) && once(s.segs[s.segs.length - 1]))
+}
+
+/**
+ * The paths that carry a shape's line head and tail.
+ * A custom geometry: the first outlined path if its first subpath is open, the last one if its last subpath is.
+ * A preset (but a connector, which always has its ends): the line it draws last, if that is one: a callout's leader,
+ * an arc, a brace, a pair of brackets. A preset whose last outline is closed, comes back to itself (a cylinder, a
+ * folded corner, a curved arrow) or is strokes of detail on another outline (a cloud) has no line ends.
+ */
+export function lineEnds(parts: GeomPath[], { geom = 'rect', path, paths }: { geom?: string; path?: string; paths?: GeomPath[] }): { head?: GeomPath; tail?: GeomPath } {
+  const lined = parts.filter((p) => p.stroke !== false)
+  if (!lined.length) return {}
+  const first = lined[0]
+  const last = lined[lined.length - 1]
+  if (path !== undefined || paths || LINE_GEOMS.has(geom)) return { head: openEnds(parsePath(first.d)).head ? first : undefined, tail: openEnds(parsePath(last.d)).tail ? last : undefined }
+  const subs = subpaths(parsePath(last.d))
+  return (subs.length === 1 || lined.length === 1) && looseLines(subs) ? { head: last, tail: last } : {}
 }
 
 /** more areas than this are cut as one outline: a PDF draws the picture once for each */
@@ -325,9 +438,8 @@ export function pictureOutline(el: { geom?: string; adj?: Adj; path?: string; pa
   const g = el.geom ?? 'rect'
   if (g === 'rect' || LINE_GEOMS.has(g)) return null
   const parts = shapeParts(el, w, h)
-  // (a preset's area is one: what else it fills, a lid, lies on it. The paths that enclose nothing to fill cut
-  // nothing: a picture is not cut away whole by them)
-  let areas = el.path === undefined ? [geomFillPath(g, w, h, el.adj) ?? geomPath(g, w, h, el.adj)] : parts.filter((p) => p.fill !== 'none').map((p) => p.d)
+  // (the paths that enclose nothing to fill cut nothing: a picture is not cut away whole by them)
+  let areas = parts.filter((p) => p.fill !== 'none').map((p) => p.d)
   if (!areas.length) return null
   if (areas.length > MAX_CUT_AREAS) areas = [areas.join(' ')]
   return { areas, line: parts.filter((p) => p.stroke !== false).map((p) => p.d).join(' ') }

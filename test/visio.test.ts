@@ -83,7 +83,7 @@ describe('visio: the sample drawing', () => {
     // its own colors over the master's
     expect(under(s, 'Back-order')).toMatchObject({ fill: { c: '#fee2e2' }, stroke: { c: '#b91c1c' } })
     // a diamond: four lines; a stadium: two lines and two half circles (ArcTo), bowing outwards
-    expect(under(s, 'In stock?').path).toBe('M0.00 52.80 L81.60 105.60 L163.20 52.80 L81.60 0.00 L0.00 52.80 Z')
+    expect(under(s, 'In stock?').path).toBe('M0 52.8 L81.6 105.6 L163.2 52.8 L81.6 0 L0 52.8 Z')
     const start = under(s, 'Start')
     box(start, 1.4 - 0.75, 8.5 - 5.6 - 0.3, 1.5, 0.6)
     expect(start.path!.match(/C/g)).toHaveLength(4)
@@ -104,7 +104,7 @@ describe('visio: the sample drawing', () => {
     expect(no.stroke).toMatchObject({ c: '#b91c1c' })
     expect(no.stroke!.dash).toBeTruthy()
     box(no, 6.1, 8.5 - 5.05, 0, 5.05 - 3.875)
-    expect(no.path).toBe('M0.00 0.00 L0.00 112.80')
+    expect(no.path).toBe('M0 0 L0 112.8')
     expect(links[0].stroke!.dash).toBeUndefined()
 
     // the label: at the middle of its connector, level (the connector's turn is taken back by TxtAngle)
@@ -146,8 +146,8 @@ describe('visio: the sample drawing', () => {
     // the group's own frame and title behind its members; the mirrored member's path is mirrored, its text is not
     const order = texts(s)
     expect(order.indexOf('Group')).toBeLessThan(order.indexOf('A'))
-    expect(under(s, 'A').path).toBe('M0.00 76.80 L124.80 38.40 L0.00 0.00 L0.00 76.80 Z')
-    expect(under(s, 'B').path).toBe('M124.80 76.80 L0.00 38.40 L124.80 0.00 L124.80 76.80 Z')
+    expect(under(s, 'A').path).toBe('M0 76.8 L124.8 38.4 L0 0 L0 76.8 Z')
+    expect(under(s, 'B').path).toBe('M124.8 76.8 L0 38.4 L124.8 0 L124.8 76.8 Z')
     box(under(s, 'B'), 0.5 + 2.65 - 0.65, 8.5 - (4.3 - 0.9 + 0.7 + 0.4), 1.3, 0.8)
     expect(byText(s, 'B').box).not.toHaveProperty('flipH')
     expect(byText(s, 'B').box.rot).toBeUndefined()
@@ -162,8 +162,8 @@ describe('visio: the sample drawing', () => {
     const curve = shapes(s).find((e) => e.stroke?.c === '#be123c')!
     expect(curve.stroke).toMatchObject({ head: 'oval', tail: 'triangle' })
     near(curve.stroke!.w, px(2 / 72))
-    expect(curve.path!.startsWith('M0.00 96.00 L')).toBe(true)
-    expect(curve.path!.endsWith('L249.60 0.00')).toBe(true)
+    expect(curve.path!.startsWith('M0 96 L')).toBe(true)
+    expect(curve.path!.endsWith('L249.6 0')).toBe(true)
 
     const notes = byText(s, 'Notes\nShapes keep their fills, lines and text\nThe page is Page-2, drawn 2 June 2026\nMasters, groups and themes are followed')
     expect(notes.text!.anchor).toBe('t')
@@ -428,7 +428,7 @@ describe('visio: what a shape inherits', () => {
     )
     expect(texts(slides[0])).toEqual(['shown', 'member'])
     // the diagonal only: the NoShow rectangle is not there
-    expect(under(slides[0], 'shown').path).toBe('M0.00 96.00 L96.00 0.00')
+    expect(under(slides[0], 'shown').path).toBe('M0 96 L96 0')
     // the hidden text's shape is still outlined
     expect(shapes(slides[0]).at(-1)).toMatchObject({ fill: { t: 'none' }, stroke: { c: '#000000' } })
     expect(shapes(slides[0]).at(-1)!.text).toBeUndefined()
