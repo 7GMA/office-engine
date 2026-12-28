@@ -50,7 +50,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
         if (s && s.width > 0) {
           stroke = `${paint(s.paint, 'stroke')} stroke-width="${n(s.width)}"${s.dash?.length ? ` stroke-dasharray="${s.dash.map(n).join(' ')}"` : ''}${s.cap && s.cap !== 'butt' ? ` stroke-linecap="${s.cap}"` : ''}${s.join && s.join !== 'miter' ? ` stroke-linejoin="${s.join}"` : ''}`
         }
-        return `<path d="${pathData(it.d)}"${fill}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${stroke}/>`
+        return `<path d="${pathData(it.d)}"${it.blend ? ` style="mix-blend-mode:${it.blend}"` : ''}${fill}${it.rule === 'evenodd' ? ' fill-rule="evenodd"' : ''}${stroke}/>`
       }
       case 'text': {
         // each glyph's first character at the glyph's place

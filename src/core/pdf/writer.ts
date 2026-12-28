@@ -474,6 +474,18 @@ class PdfWriter {
 
   private alphaRefs = new Map<string, number>()
 
+  /** the `Color` blend mode, made current */
+  private blend(ctx: Ctx) {
+    let ref = this.alphaRefs.get('GColor')
+    if (ref === undefined) {
+      ref = this.alloc()
+      this.set(ref, '<</Type/ExtGState/BM/Color>>')
+      this.alphaRefs.set('GColor', ref)
+    }
+    ctx.res.add(`G GColor ${ref}`)
+    ctx.ops.push('/GColor gs')
+  }
+
   /** a shading object of the gradient's colors, or (`alpha`) of its stops' alphas as gray */
   private shadingObject(p: Exclude<Paint, { t: 'color' }>, alpha: boolean): number {
     const ref = this.alloc()
@@ -525,6 +537,13 @@ class PdfWriter {
 
   private async path(it: Extract<DrawItem, { t: 'path' }>, ctx: Ctx) {
     if (!it.d.length) return
+    if (it.blend) {
+      ctx.ops.push('q')
+      this.blend(ctx)
+      await this.path({ ...it, blend: undefined }, ctx)
+      ctx.ops.push('Q')
+      return
+    }
     const ops = pathOps(it.d)
     const evenodd = it.rule === 'evenodd'
     const fill = it.fill && settled(it.fill)

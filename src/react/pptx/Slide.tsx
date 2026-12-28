@@ -6,7 +6,9 @@ import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
 import { useStrings } from '../strings'
-import { geomFillPath, geomPath, LINE_GEOMS } from '../../core/pptx/geometry'
+import { LINE_GEOMS, pictureOutline, shapeParts } from '../../core/pptx/geometry'
+import { LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
+import { patternSvg } from '../../core/pattern'
 import { getSel } from '../edit/input'
 
 /**
@@ -32,13 +34,22 @@ function boxStyle(b: Box): CSSProperties {
  * A fill as CSS. `background` loads what a url() in it names, so a color or gradient of the model (read from the
  * file, or sent by a peer) is only used when it is exactly that: see `cssColor`.
  */
-function useFillCss(client: DocumentClient, fill: Fill | undefined, enabled: boolean): CSSProperties | undefined {
-  const url = useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, enabled)
+function fillCss(fill: Fill | undefined, url: string | null | undefined): CSSProperties | undefined {
   if (!fill) return undefined
   switch (fill.t) {
     case 'solid': {
       const c = cssColor(fill.c)
-      return c ? { background: c } : undefined
+      if (!c) return undefined
+      if (!fill.patt) return { background: c }
+      const bg = cssColor(fill.patt.bg)
+      if (!bg) return { background: c }
+      return {
+        // (the two colors mixed, under the tiles: what shows where a host's content policy lets no data: picture in)
+        ...(opaque(c) && opaque(bg) ? { backgroundColor: patternMix(c, bg, fill.patt.prst) } : {}),
+        backgroundImage: `url("data:image/svg+xml,${encodeURIComponent(patternSvg(fill.patt.prst, c, bg))}")`,
+        backgroundSize: '8px 8px',
+        backgroundRepeat: 'repeat',
+      }
     }
     case 'grad': {
       const css = cssPaint(fill.css)
@@ -51,6 +62,10 @@ function useFillCss(client: DocumentClient, fill: Fill | undefined, enabled: boo
     default:
       return undefined
   }
+}
+
+function useFillCss(client: DocumentClient, fill: Fill | undefined, enabled: boolean): CSSProperties | undefined {
+  return fillCss(fill, useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, enabled))
 }
 
 function runStyle(r: TRun): CSSProperties {
@@ -265,24 +280,30 @@ export interface SlideEditing {
   edit: TextEdit
 }
 
+/** path data quoted into a CSS value: numbers and commands, nothing that could end the quote */
+const clipPathOf = (d: string | null) => (d !== null && /^[\sA-Za-z0-9.,+-]*$/.test(d) ? `path(evenodd, "${d}")` : undefined)
+
+const flipCss = (b: Box) => (b.flipH || b.flipV ? `scale(${b.flipH ? -1 : 1}, ${b.flipV ? -1 : 1})` : undefined)
+
 function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'shape' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   const id = useId().replace(/:/g, '')
-  const { box } = el
+  const { box, fill } = el
   const isLine = LINE_GEOMS.has(el.geom)
-  const fillCss = useFillCss(client, el.fill, live)
-  const d = el.path ?? geomPath(el.geom, box.w, box.h, el.adj)
-  // (an open preset whose area is not its outline closed: an arc fills its pie)
-  const fillD = el.path ? null : geomFillPath(el.geom, box.w, box.h, el.adj)
+  const url = useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, live)
+  const parts = shapeParts(el, box.w, box.h)
   const flipped = box.flipH || box.flipV
   const flip = flipped ? `translate(${box.flipH ? box.w : 0} ${box.flipV ? box.h : 0}) scale(${box.flipH ? -1 : 1} ${box.flipV ? -1 : 1})` : undefined
   const isRect = !isLine && !el.path && (el.geom === 'rect' || el.geom === 'flowChartProcess')
-  // an SVG fill / stroke can name a url() too
-  const solid = !isLine && el.fill?.t === 'solid' ? cssColor(el.fill.c) : undefined
-  const css = !isLine && fillCss && el.fill?.t !== 'solid' ? fillCss : undefined
+  // one color is painted by the SVG (which can name a url() too); what is more than a color, by a box of CSS under it
+  const plain = !isLine && fill?.t === 'solid' && !fill.patt
+  const solid = plain ? cssColor(fill.c) : undefined
+  const css = !isLine && !plain ? fillCss(fill, url) : undefined
   const s = el.stroke
   const w = Math.max(box.w, 1)
   const h = Math.max(box.h, 1)
   const boxed = !isLine ? boxShadow(el) : undefined
+  // the line's head is on the first path that is outlined, its tail on the last
+  const lined = parts.filter((p) => p.stroke !== false)
   return (
     <div className="de-el" style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined}>
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
@@ -290,18 +311,12 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
         <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }) }} />
       ) : (
         <>
-          {css && (
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                ...css,
-                // quoted into the value: path data and nothing that could end the quote
-                clipPath: isRect || !/^[\sA-Za-z0-9.,+-]*$/.test(fillD ?? d) ? undefined : `path("${fillD ?? d}")`,
-                transform: flipped ? `scale(${box.flipH ? -1 : 1}, ${box.flipV ? -1 : 1})` : undefined,
-              }}
-            />
-          )}
+          {css &&
+            parts.map((p, i) =>
+              p.fill === 'none' ? null : (
+                <div key={i} style={{ position: 'absolute', inset: 0, ...(p.fill ? fillCss(pathFill(fill!, p.fill), url) : css), clipPath: isRect ? undefined : clipPathOf(p.d), transform: flipCss(box) }} />
+              ),
+            )}
           {(solid || s) && (
             <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
               {s && (s.head || s.tail) && (
@@ -310,19 +325,26 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                   {s.tail && <Marker id={`t${id}`} s={s} end="tail" />}
                 </defs>
               )}
-              {fillD && solid && <path d={fillD} transform={flip} fill={solid} fillRule="evenodd" stroke="none" />}
-              <path
-                d={d}
-                transform={flip}
-                fill={fillD ? 'none' : (solid ?? 'none')}
-                fillRule="evenodd"
-                stroke={cssColor(s?.c) ?? 'none'}
-                strokeWidth={s?.w}
-                strokeDasharray={s?.dash}
-                strokeLinejoin="round"
-                markerStart={s?.head ? `url(#h${id})` : undefined}
-                markerEnd={s?.tail ? `url(#t${id})` : undefined}
-              />
+              {parts.map((p, i) => {
+                const paint = solid && p.fill !== 'none' ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
+                const line = p.stroke === false ? undefined : s
+                if (!paint && !line) return null
+                return (
+                  <path
+                    key={i}
+                    d={p.d}
+                    transform={flip}
+                    fill={paint ?? 'none'}
+                    fillRule="evenodd"
+                    stroke={cssColor(line?.c) ?? 'none'}
+                    strokeWidth={line?.w}
+                    strokeDasharray={line?.dash}
+                    strokeLinejoin="round"
+                    markerStart={line?.head && p === lined[0] ? `url(#h${id})` : undefined}
+                    markerEnd={line?.tail && p === lined[lined.length - 1] ? `url(#t${id})` : undefined}
+                  />
+                )
+              })}
             </svg>
           )}
         </>
@@ -346,14 +368,18 @@ function ChartView({ el }: { el: Extract<SlideEl, { t: 'chart' }> }) {
 function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; client: DocumentClient; live: boolean }) {
   const url = useMediaUrl(client, el.target, live)
   const str = useStrings()
+  // (one for this copy of the picture: several viewers, and thumbnails, are on one page)
+  const id = `fx${useId().replace(/:/g, '')}`
   const { box } = el
-  const style: CSSProperties = { ...boxStyle(box), overflow: 'hidden', ...shadowCss(el.shadow) }
+  const outline = pictureOutline(el, box.w, box.h)
+  const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
-  if (el.geom === 'ellipse') style.borderRadius = '50%'
-  else if (el.geom === 'roundRect') style.borderRadius = Math.min(box.w, box.h) * 0.1667
-  if (el.stroke) style.outline = `${el.stroke.w}px solid ${cssColor(el.stroke.c) ?? 'transparent'}`
+  // a rectangle's line is a CSS outline; a shape's runs along it
+  const line = el.stroke && cssColor(el.stroke.c)
+  if (el.stroke && !outline) style.outline = `${el.stroke.w}px solid ${line ?? 'transparent'}`
   let img: CSSProperties = { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }
-  const flip = box.flipH || box.flipV ? `scale(${box.flipH ? -1 : 1}, ${box.flipV ? -1 : 1})` : undefined
+  // (a cut picture is flipped with its outline, by the box that cuts it)
+  const flip = outline ? undefined : flipCss(box)
   if (el.crop) {
     const [l, t, r, b] = el.crop
     const sw = box.w / Math.max(0.01, 1 - l - r)
@@ -362,15 +388,51 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
     img = { position: 'absolute', left: -l * sw, top: -t * sh, width: sw, height: sh, ...(flip ? { transformOrigin: `${l * sw + box.w / 2}px ${t * sh + box.h / 2}px` } : {}) }
   }
   if (flip) img.transform = flip
+  const levels = pictureLevels(el.fx)
+  if (levels) img.filter = `url(#${id})`
+  if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
+  const shown = url && url !== 'unsupported' ? <img src={url} alt="" style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top}>
-      {url && url !== 'unsupported' ? (
-        <img src={url} alt="" style={img} draggable={false} />
-      ) : url === 'unsupported' ? (
+      {levels && (
+        <svg width="0" height="0" aria-hidden style={{ position: 'absolute' }}>
+          <filter id={id} colorInterpolationFilters="sRGB">
+            {levels.gray && <feColorMatrix type="matrix" values={`${`${LUMA.join(' ')} 0 0 `.repeat(3)}0 0 0 1 0`} />}
+            {levels.levels.map((l, i) => (
+              <feComponentTransfer key={i}>
+                <feFuncR type="linear" slope={l.slope[0]} intercept={l.intercept[0]} />
+                <feFuncG type="linear" slope={l.slope[1]} intercept={l.intercept[1]} />
+                <feFuncB type="linear" slope={l.slope[2]} intercept={l.intercept[2]} />
+              </feComponentTransfer>
+            ))}
+          </filter>
+        </svg>
+      )}
+      {/* several areas cut to their union, which only an SVG clip path says */}
+      {outline && outline.areas.length > 1 && (
+        <svg width="0" height="0" aria-hidden style={{ position: 'absolute' }}>
+          <clipPath id={`${id}c`} clipPathUnits="userSpaceOnUse">
+            {outline.areas.map((d, i) => (
+              <path key={i} d={d} clipRule="evenodd" />
+            ))}
+          </clipPath>
+        </svg>
+      )}
+      {outline ? (
+        <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline.areas[0]), transform: flipCss(box) }}>{shown}</div>
+      ) : (
+        shown
+      )}
+      {outline && line && (
+        <svg width={Math.max(box.w, 1)} height={Math.max(box.h, 1)} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
+          <path d={outline.line} transform={box.flipH || box.flipV ? `translate(${box.flipH ? box.w : 0} ${box.flipV ? box.h : 0}) scale(${box.flipH ? -1 : 1} ${box.flipV ? -1 : 1})` : undefined} fill="none" stroke={line} strokeWidth={el.stroke!.w} strokeDasharray={el.stroke!.dash} strokeLinejoin="round" />
+        </svg>
+      )}
+      {url === 'unsupported' && (
         <div className="de-ph" style={{ width: '100%', height: '100%' }}>
           {str.pptx.imageOf(el.target?.split('.').pop()?.toUpperCase() ?? '')}
         </div>
-      ) : null}
+      )}
       {el.video && <div className="de-ph" style={{ position: 'absolute', right: 8, bottom: 8, padding: '2px 6px', border: 0, background: 'var(--de-tip-bg, rgba(0,0,0,.6))', color: 'var(--de-tip-ink, #fff)' }}>▶ {str.pptx.media}</div>}
     </div>
   )

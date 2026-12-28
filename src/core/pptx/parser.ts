@@ -1,10 +1,12 @@
-import { colorOf, officeHex, type ColorCtx } from '../color'
+import { COLOR_TAGS, colorOf, drawingColor, officeHex, type ColorCtx } from '../color'
 import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
+import type { GeomPath, PathFill } from './geometry'
+import { patternMix } from './paint'
 import { ommlText } from '../math/linear'
 import { hash128, hexOf } from '../hash'
 import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
@@ -13,7 +15,7 @@ import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
@@ -466,17 +468,32 @@ export class PptxPresentation {
     return this.tableStyles
   }
 
-  /** a slide as it is shown at `now` (what its automatic dates say) */
-  async slide(index: number, now = new Date()): Promise<SlideModel> {
+  /**
+   * Whether the shape or picture `top` of slide `index` takes the color of its line from the file, its own or what it
+   * inherits. Asked of the file, hidden or not, not of what is painted: it decides what an operation writes, which
+   * every copy of a room must decide alike.
+   */
+  async lineColored(index: number, top: number): Promise<boolean> {
     const info = this.meta.slides[index]
-    if (!info) throw new Error(`No slide #${index}`)
-    const slide = await this.part(info.path)
+    return !!info && (await this.renderer(index, await this.part(info.path), new Date())).lineColored(top)
+  }
+
+  private async renderer(index: number, slide: Part, now: Date): Promise<SlideRenderer> {
     const lRel = relOfType(slide.rels, 'slideLayout')
     const layout = lRel ? await this.layout(lRel.target) : undefined
     const master = layout?.master
     const theme = master?.theme ?? parseTheme(undefined)
     const clrMap = clrMapOf(slide.root, layout?.clrMap ?? master?.clrMap ?? {})
-    const r = new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
+    return new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
+  }
+
+  /** a slide as it is shown at `now` (what its automatic dates say) */
+  async slide(index: number, now = new Date()): Promise<SlideModel> {
+    const info = this.meta.slides[index]
+    if (!info) throw new Error(`No slide #${index}`)
+    const slide = await this.part(info.path)
+    const r = await this.renderer(index, slide, now)
+    const { layout, master, theme } = r
     const els: SlideEl[] = []
     const showSlideMaster = slide.root.a.showMasterSp !== '0'
     if (master && showSlideMaster && layout?.root.a.showMasterSp !== '0') r.walk(master, master.spTree, identity, els, true)
@@ -508,7 +525,8 @@ export class PptxPresentation {
       ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
       ...(r.frames.length ? { frames: r.frames } : {}),
       hidden: slide.root.a.show === '0' || slide.root.a.show === 'false',
-      title: r.title,
+      // (a hidden title is not drawn, and still names its slide: authors hide one for the outline's sake)
+      title: r.title ?? (titleOf(slide.spTree, now) || undefined),
       notes: await this.notesOf(slide.rels, now),
     }
   }
@@ -1089,9 +1107,9 @@ class SlideRenderer {
   constructor(
     private pres: PptxPresentation,
     private slide: Part,
-    private layout: Layout | undefined,
-    private master: Master | undefined,
-    private theme: Theme,
+    readonly layout: Layout | undefined,
+    readonly master: Master | undefined,
+    readonly theme: Theme,
     private clrMap: Record<string, string>,
     private index: number,
     private tableStyles: Map<string, XEl>,
@@ -1112,12 +1130,15 @@ class SlideRenderer {
 
   // ---- fills & lines --------------------------------------------------------
 
-  fill(parent: XEl | undefined, rels: Rels, phClr?: string): Fill | undefined {
+  /** `grp`: the fill of the group the element is in, what `a:grpFill` stands for */
+  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: Fill): Fill | undefined {
     if (!parent) return undefined
     for (const c of parent.c) {
       switch (c.n) {
         case 'noFill':
           return { t: 'none' }
+        case 'grpFill':
+          return grp ?? { t: 'none' }
         case 'solidFill': {
           const col = colorOf(c, this.cc(phClr))
           return col ? { t: 'solid', c: col } : undefined
@@ -1233,7 +1254,13 @@ class SlideRenderer {
     return { ...(href !== undefined ? { href } : {}), ...(jump !== undefined ? { jump } : {}), ...(show ? { show } : {}) }
   }
 
-  private stroke(ln: XEl | undefined, lnRef: XEl | undefined): Stroke | undefined {
+  /** a fill as the one color a line can have: a pattern's colors mixed, a gradient's first stop */
+  private lineColor(fill: Fill | undefined): string | undefined {
+    if (fill?.t === 'solid') return fill.patt ? patternMix(fill.c, fill.patt.bg, fill.patt.prst) : fill.c
+    return fill?.t === 'grad' ? /#[0-9a-f]{6}|rgba\([\d.,]+\)/i.exec(fill.css)?.[0] : undefined
+  }
+
+  private stroke(ln: XEl | undefined, lnRef: XEl | undefined, grp?: Fill): Stroke | undefined {
     const refIdx = num(lnRef?.a.idx, 0)!
     const refLn = refIdx ? this.theme.lineStyles[refIdx - 1] : undefined
     const refColor = lnRef ? colorOf(lnRef, this.cc()) : undefined
@@ -1242,6 +1269,12 @@ class SlideRenderer {
     if (!color && ln) {
       const gs = path(ln, 'gradFill', 'gsLst', 'gs')
       if (gs) color = colorOf(gs, this.cc(refColor))
+    }
+    if (!color && ln && kid(ln, 'pattFill')) color = this.lineColor(this.fill(ln, new Map(), refColor))
+    // the group's fill as the line's: with none there, no line (not the style's)
+    if (ln && kid(ln, 'grpFill')) {
+      color = this.lineColor(grp)
+      if (!color) return undefined
     }
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
     if (!color) return undefined
@@ -1265,6 +1298,18 @@ class SlideRenderer {
       if (size(tailEnd!.a.len)) s.tailLen = size(tailEnd!.a.len)
     }
     return s
+  }
+
+  lineColored(top: number): boolean {
+    const find = (tree: XEl | undefined): XEl | undefined => tree?.c.find((c) => Number(kid(c.c[0], 'cNvPr')?.a.id) === top)
+    const el = find(this.slide.spTree)
+    if (!el) return false
+    const { chain } = this.inheritChain(el, this.slide)
+    const ln = lineOf(chain)
+    // (a solid or gradient color; a pattern's or the group's is not counted, as operations have not counted it)
+    if (!ln || kid(ln, 'noFill') || !this.boxOf(chain, ['spPr', 'xfrm'], identity)) return false
+    const cc = this.cc(colorOf(path(el, 'style', 'lnRef'), this.cc()))
+    return !!(colorOf(kid(ln, 'solidFill'), cc) ?? colorOf(path(ln, 'gradFill', 'gsLst', 'gs'), cc))
   }
 
   background(): Fill | undefined {
@@ -1363,12 +1408,16 @@ class SlideRenderer {
     return out
   }
 
-  private levels(sources: (XEl | undefined)[]): Levels {
+  private levels(sources: (XEl | RunProps | undefined)[]): Levels {
     const out: Levels = []
     for (let l = 1; l <= 9; l++) {
       let cur: LvlProps = { r: {} }
       for (const src of sources) {
         if (!src) continue
+        if (!('c' in src)) {
+          cur = { ...cur, r: { ...cur.r, ...src } }
+          continue
+        }
         cur = this.readLvl(kid(src, 'defPPr'), cur)
         cur = this.readLvl(kid(src, `lvl${l}pPr`), cur)
       }
@@ -1378,7 +1427,9 @@ class SlideRenderer {
   }
 
   private textBody(
-    txBody: XEl | undefined, chain: XEl[], ph: { type: string } | undefined, styleFont?: XEl, part?: Part, sid?: number, cell?: [number, number],
+    txBody: XEl | undefined, chain: XEl[], ph: { type: string } | undefined,
+    /** what a shape's style or a table's says of its text: over what is inherited, under what the text says itself */
+    look?: RunProps, part?: Part, sid?: number, cell?: [number, number],
   ): TextBody | undefined {
     if (!txBody) return undefined
     const paras = kids(txBody, 'p')
@@ -1391,17 +1442,8 @@ class SlideRenderer {
       const t = masterType(ph.type)
       base = t === 'title' ? m?.title : t === 'body' ? m?.body : m?.other
     }
-    const sources: (XEl | undefined)[] = ph ? [base] : [m?.other, this.pres.defaults]
-    if (styleFont) {
-      const col = colorOf(styleFont, this.cc())
-      const fnt = styleFont.a.idx === 'major' ? this.theme.major : styleFont.a.idx === 'minor' ? this.theme.minor : undefined
-      const synthetic: XEl = { n: 'lstStyle', a: {}, c: [], t: '' }
-      const defRPr: XEl = { n: 'defRPr', a: {}, c: [], t: '' }
-      if (col) defRPr.c.push({ n: 'solidFill', a: {}, c: [{ n: 'srgbClr', a: { val: col.replace('#', '').slice(0, 6) }, c: [], t: '' }], t: '' })
-      if (fnt) defRPr.c.push({ n: 'latin', a: { typeface: fnt }, c: [], t: '' })
-      synthetic.c.push({ n: 'defPPr', a: {}, c: [defRPr], t: '' })
-      sources.push(synthetic)
-    }
+    const sources: (XEl | RunProps | undefined)[] = ph ? [base] : [m?.other, this.pres.defaults]
+    sources.push(look)
     for (const sp of chain) sources.push(path(sp, 'txBody', 'lstStyle'))
     const lv = this.levels(sources)
 
@@ -1436,6 +1478,8 @@ class SlideRenderer {
       const L = this.readLvl(pPr, lv[lvl])
       const runs: TRun[] = []
       let j = 0
+      // (the bullet follows the text's color where the first run is a link that states or inherits one)
+      let lead: string | undefined
       for (const c of readItems(p)) {
         const src: [number, number] | undefined = gm ? gm[pi]?.runs[j++] : [pi, j++]
         if (c.n === 'r' || c.n === 'fld') {
@@ -1445,13 +1489,17 @@ class SlideRenderer {
           const { href, jump, show } = this.actionOf(click, rels) ?? {}
           // (a link, to an address or a slide, looks like one)
           const link = !!(click?.a['r:id'] && rels.get(click.a['r:id'])) || jump !== undefined || !!show
+          // (a link may say to keep the text's color: `hlinkClr val="tx"`, in any of its extensions)
+          const asText = kids(kid(click, 'extLst'), 'ext').some((e) => kid(e, 'hlinkClr')?.a.val === 'tx')
+          if (link && !runs.length) lead = rp.color
           runs.push({
             text,
             sz: (rp.sz ?? 18) * fontScale,
             // (a link, to an address or a slide, is underlined in the theme's link color unless its run says otherwise; a
             // jump to the next or previous slide has no relationship)
             b: rp.b, i: rp.i, u: rp.u || link, strike: rp.strike,
-            color: rp.color ?? (link ? this.theme.colors.hlink : undefined),
+            // (a link's color is over what is inherited, a style's included: only the run's own color is over it)
+            color: link && !asText ? (this.readRun(kid(c, 'rPr')).color ?? this.theme.colors.hlink) : rp.color,
             font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src, ...sigOfProps(kid(c, 'rPr')),
             ...(jump !== undefined ? { jump } : {}),
             ...(show ? { show } : {}),
@@ -1477,7 +1525,7 @@ class SlideRenderer {
       let marker: TPara['bullet']
       if (L.bu && L.bu.kind !== 'none') {
         const sz = firstSz * (L.buSzPct ?? 1)
-        const color = L.buClr ?? runs[0]?.color ?? L.r.color
+        const color = L.buClr ?? lead ?? runs[0]?.color ?? L.r.color
         marker = numbered !== undefined ? { text: numbered, sz, color } : { text: L.bu.char ?? '•', sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
@@ -1530,10 +1578,13 @@ class SlideRenderer {
     return { chain, ph }
   }
 
-  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false): void {
+  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: Fill): void {
     if (!tree) return
     for (const c of tree.c) {
       if (skipPh && (c.n === 'sp' || c.n === 'pic') && phOf(c)) continue
+      // a hidden object (of a group: with all it holds) is in no view and no export; the file keeps it
+      const hidden = kid(c.c[0], 'cNvPr')?.a.hidden
+      if (hidden === '1' || hidden === 'true') continue
       const idAttr = kid(c.c[0], 'cNvPr')?.a.id
       const myTop = top ?? (part === this.slide && idAttr ? Number(idAttr) : undefined)
       const start = out.length
@@ -1543,13 +1594,13 @@ class SlideRenderer {
         switch (c.n) {
           case 'sp':
           case 'cxnSp':
-            this.shape(c, part, xf, out, inAction || !!action)
+            this.shape(c, part, xf, out, inAction || !!action, grp)
             break
           case 'pic':
-            this.pic(c, part, xf, out)
+            this.pic(c, part, xf, out, grp)
             break
           case 'grpSp':
-            this.group(c, part, xf, out, skipPh, myTop, inAction || !!action)
+            this.group(c, part, xf, out, skipPh, myTop, inAction || !!action, grp)
             break
           case 'graphicFrame':
             if (part === this.slide && top === undefined && myTop !== undefined) this.frames.push(myTop)
@@ -1573,24 +1624,12 @@ class SlideRenderer {
     return undefined
   }
 
-  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean) {
-    const { chain, ph } = this.inheritChain(el, part)
-    const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
-    if (!box) return
-    const style = kid(el, 'style')
-    let fill: Fill | undefined
-    // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels)
-    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), part.rels)
-    const ln = lineOf(chain)
-    const stroke = this.stroke(ln, kid(style, 'lnRef'))
-    let geom = 'rect'
-    let adj: Record<string, number> | undefined
-    let pathD: string | undefined
+  /** the outline of a shape or picture: the last of its chain that says one */
+  private geometry(chain: XEl[], box: Box): { geom: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[] } {
     for (let i = chain.length - 1; i >= 0; i--) {
       const pg = path(chain[i], 'spPr', 'prstGeom')
       if (pg) {
-        geom = pg.a.prst ?? 'rect'
+        let adj: Record<string, number> | undefined
         const gds = kids(kid(pg, 'avLst'), 'gd')
         if (gds.length) {
           adj = {}
@@ -1599,19 +1638,37 @@ class SlideRenderer {
             if (m) adj[g.a.name] = Number(m[1])
           }
         }
-        break
+        return { geom: pg.a.prst ?? 'rect', adj }
       }
       const cg = path(chain[i], 'spPr', 'custGeom')
       if (cg) {
-        geom = 'custom'
-        pathD = customPath(cg, box)
-        break
+        const paths = customPaths(cg, box)
+        const plain = paths?.length === 1 && !paths[0].fill && paths[0].stroke === undefined
+        return { geom: 'custom', ...(paths ? { path: paths.map((p) => p.d).join(' '), ...(plain ? {} : { paths }) } : {}) }
       }
     }
+    return { geom: 'rect' }
+  }
+
+  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: Fill) {
+    const { chain, ph } = this.inheritChain(el, part)
+    const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
+    if (!box) return
+    const style = kid(el, 'style')
+    let fill: Fill | undefined
+    // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
+    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp)
+    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), part.rels)
+    const ln = lineOf(chain)
+    const stroke = this.stroke(ln, kid(style, 'lnRef'), grp)
+    let { geom, adj, path: pathD, paths } = this.geometry(chain, box)
     if (el.n === 'cxnSp' && geom === 'rect') geom = 'line'
     const idAttr = path(el, 'nvSpPr', 'cNvPr')?.a.id
     const sid = part === this.slide && el.n === 'sp' && idAttr ? Number(idAttr) : undefined
-    const text = el.n === 'sp' ? this.textBody(kid(el, 'txBody'), chain, ph, kid(style, 'fontRef'), part, sid) : undefined
+    const fontRef = kid(style, 'fontRef')
+    const face = fontRef?.a.idx === 'major' ? this.theme.major : fontRef?.a.idx === 'minor' ? this.theme.minor : undefined
+    const look: RunProps | undefined = fontRef && { ...some('color', colorOf(fontRef, this.cc())), ...some('font', this.font(face)) }
+    const text = el.n === 'sp' ? this.textBody(kid(el, 'txBody'), chain, ph, look, part, sid) : undefined
     // the slide's own title placeholder names the slide (outline, slide list)
     if (text && part === this.slide && this.title === undefined && (ph?.type === 'title' || ph?.type === 'ctrTitle')) {
       const t = plainTitle(text.paras.map((p) => p.runs.map((r) => r.br ? ' ' : r.text).join('')))
@@ -1621,10 +1678,10 @@ class SlideRenderer {
     const unseen = (!fill || fill.t === 'none') && !stroke && !text
     if (unseen && !clicked) return
     const shadow = this.shadow(chain, kid(style, 'effectRef'), box.rot)
-    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, sid, ...(shadow ? { shadow } : {}), ...(unseen ? { unseen } : {}) })
+    out.push({ t: 'shape', box, geom, adj, fill, stroke, text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(unseen ? { unseen } : {}) })
   }
 
-  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
+  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: Fill) {
     const { chain } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
@@ -1636,25 +1693,55 @@ class SlideRenderer {
       ? [num(sr.a.l, 0)! / 100000, num(sr.a.t, 0)! / 100000, num(sr.a.r, 0)! / 100000, num(sr.a.b, 0)! / 100000]
       : undefined
     const video = !!kid(nvPr(el), 'videoFile') || !!kid(nvPr(el), 'audioFile')
+    const fx = this.effects(kid(bf, 'blip'))
+    const { geom, adj, path: pathD, paths } = this.geometry(chain, box)
     out.push({
       t: 'pic',
       box,
       target: rel && !rel.external ? rel.target : undefined,
       crop: crop && crop.some((v) => v !== 0) ? crop : undefined,
-      stroke: this.stroke(lineOf(chain), path(el, 'style', 'lnRef')),
-      geom: path(el, 'spPr', 'prstGeom')?.a.prst,
+      stroke: this.stroke(lineOf(chain), path(el, 'style', 'lnRef'), grp),
+      geom,
+      ...(adj ? { adj } : {}),
+      ...(pathD ? { path: pathD } : {}),
+      ...(paths ? { paths } : {}),
+      ...(fx ? { fx } : {}),
       video,
       ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box.rot)),
     })
   }
 
-  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean) {
+  /** the effects of a picture's `a:blip`: transparency and recoloring */
+  private effects(blip: XEl | undefined): PicFx | undefined {
+    const fx: PicFx = {}
+    const part = (v: string | undefined, def: number, min = 0) => Math.max(min, Math.min(1, num(v, def)! / 100000))
+    for (const c of blip?.c ?? []) {
+      if (c.n === 'alphaModFix') {
+        const alpha = part(c.a.amt, 100000)
+        if (alpha < 1) fx.alpha = alpha
+      } else if (c.n === 'grayscl') fx.gray = true
+      else if (c.n === 'biLevel') fx.biLevel = part(c.a.thresh, 50000)
+      else if (c.n === 'lum') {
+        const bright = part(c.a.bright, 0, -1)
+        const contrast = part(c.a.contrast, 0, -1)
+        if (bright || contrast) fx.lum = { bright, contrast }
+      } else if (c.n === 'duotone') {
+        const [a, b] = c.c.filter((x) => COLOR_TAGS.has(x.n)).map((x) => drawingColor(x, this.cc()))
+        if (a && b) fx.duotone = [a, b]
+      }
+    }
+    return Object.keys(fx).length ? fx : undefined
+  }
+
+  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: Fill) {
+    // what `a:grpFill` means inside: the group's own fill, which may itself be that of the group around it
+    const grp = this.fill(kid(el, 'grpSpPr'), part.rels, undefined, outer) ?? { t: 'none' as const }
     const x = path(el, 'grpSpPr', 'xfrm')
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
-    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction)
+    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction, grp)
     const ox = emuToPx(num(off.a.x, 0))
     const oy = emuToPx(num(off.a.y, 0))
     const cx = emuToPx(num(chOff?.a.x, 0))
@@ -1677,7 +1764,7 @@ class SlideRenderer {
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
-    this.walk(part, el, local, out, skipPh, top, inAction)
+    this.walk(part, el, local, out, skipPh, top, inAction, grp)
   }
 
   private frame(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
@@ -1735,6 +1822,12 @@ class SlideRenderer {
       if (flag('lastCol') && ci === nCols - 1) add('lastCol')
       if (flag('lastRow') && ri === nRows - 1) add('lastRow')
       if (flag('firstRow') && ri === 0) add('firstRow')
+      // the corner cells, over the row and the column they are in
+      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(at)
+      corner('lastRow', 'lastCol', 'seCell')
+      corner('lastRow', 'firstCol', 'swCell')
+      corner('firstRow', 'lastCol', 'neCell')
+      corner('firstRow', 'firstCol', 'nwCell')
       return out
     }
 
@@ -1744,8 +1837,8 @@ class SlideRenderer {
       const cells: TCell[] = kids(tr, 'tc').map((tc, ci) => {
         const tcPr = kid(tc, 'tcPr')
         let fill: Fill | undefined
-        let bold: boolean | undefined
-        let color: string | undefined
+        // what the table style says of the cell's text
+        const look: RunProps = {}
         const bord: Record<string, Stroke | undefined> = dict({})
         for (const sp of parts(ri, ci)) {
           const tcStyle = kid(sp, 'tcStyle')
@@ -1758,16 +1851,16 @@ class SlideRenderer {
           }
           const tx = kid(sp, 'tcTxStyle')
           if (tx) {
-            if (tx.a.b) bold = tx.a.b === 'on'
+            if (tx.a.b === 'on' || tx.a.b === 'off') look.b = tx.a.b === 'on'
+            if (tx.a.i === 'on' || tx.a.i === 'off') look.i = tx.a.i === 'on'
             const c = colorOf(tx, this.cc()) ?? colorOf(kid(tx, 'fontRef'), this.cc())
-            if (c) color = c
+            if (c) look.color = c
           }
         }
         if (fallback) {
           const fb = fallback(ri)
           fill = fb.fill
-          if (fb.color) color = fb.color
-          if (fb.bold) bold = true
+          Object.assign(look, fb.look)
           bord.insideH = bord.insideV = { c: '#ffffff', w: 1 }
         }
         const own = this.fill(tcPr, part.rels)
@@ -1779,20 +1872,14 @@ class SlideRenderer {
         }
         const textEl = kid(tc, 'txBody')
         // the text of a cell of the slide's own table is editable, so an empty one has a body too
-        let text = this.textBody(textEl, textEl ? [tc] : [], undefined, undefined, part, sid, [ri, ci])
-        if (!text && sid !== undefined && !(tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true')) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, undefined, part, sid, [ri, ci])
+        let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
+        if (!text && sid !== undefined && !(tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true')) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
           text.ins = [
             emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marT, 45720)),
             emuToPx(num(tcPr?.a.marR, 91440)), emuToPx(num(tcPr?.a.marB, 45720)),
           ]
           text.anchor = tcPr?.a.anchor === 'ctr' ? 'ctr' : tcPr?.a.anchor === 'b' ? 'b' : 't'
-          if (bold !== undefined || color) {
-            for (const p of text.paras) for (const r of p.runs) {
-              if (bold && r.b === undefined) r.b = true
-              if (color && !r.color) r.color = color
-            }
-          }
         } else text = undefined
         return {
           text,
@@ -1812,28 +1899,25 @@ class SlideRenderer {
   }
 }
 
+/** `v` under `key`, or nothing at all: what is not said does not hide what is inherited */
+const some = <K extends string>(key: K, v: string | undefined) => (v ? ({ [key]: v } as Record<K, string>) : {})
+
 /** Approximation of PowerPoint's default "Medium Style 2 – Accent 1" when the style isn't embedded. */
 function defaultTableLook(theme: Theme, firstRow: boolean, bandRow: boolean) {
   const accent = theme.colors.accent1 ?? '#4472c4'
-  return (ri: number): { fill?: Fill; color?: string; bold?: boolean } => {
-    if (firstRow && ri === 0) return { fill: { t: 'solid', c: accent }, color: '#ffffff', bold: true }
+  const tinted = (val: string) => drawingColor({ n: 'srgbClr', a: { val: accent.slice(1) }, c: [{ n: 'tint', a: { val }, c: [], t: '' }], t: '' }, {}) ?? accent
+  return (ri: number): { fill: Fill; look?: RunProps } => {
+    if (firstRow && ri === 0) return { fill: { t: 'solid', c: accent }, look: { color: '#ffffff', b: true } }
     const bi = ri - (firstRow ? 1 : 0)
-    const tint = bandRow && bi % 2 === 0 ? 0.6 : 0.8
-    return { fill: { t: 'solid', c: mix(accent, '#ffffff', tint) } }
+    return { fill: { t: 'solid', c: tinted(bandRow && bi % 2 === 0 ? '40000' : '20000') } }
   }
 }
 
-function mix(a: string, b: string, t: number): string {
-  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16))
-  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16))
-  return '#' + pa.map((v, i) => Math.round(v + (pb[i] - v) * t).toString(16).padStart(2, '0')).join('')
-}
-
-/** custGeom → SVG path in box-local px coordinates. */
-function customPath(cg: XEl, box: Box): string | undefined {
-  const paths = kids(kid(cg, 'pathLst'), 'path')
-  let d = ''
-  for (const p of paths) {
+/** custGeom: one SVG path (box-local px) for each `a:path`, with its own size, fill and outline. */
+function customPaths(cg: XEl, box: Box): GeomPath[] | undefined {
+  const out: GeomPath[] = []
+  for (const p of kids(kid(cg, 'pathLst'), 'path')) {
+    let d = ''
     // a path without its own size is in the shape's EMU (it was taken as 1 × 1: the drawing 9525 times too large)
     const pw = num(p.a.w) || box.w * EMU_PER_PX || 1
     const ph = num(p.a.h) || box.h * EMU_PER_PX || 1
@@ -1884,6 +1968,11 @@ function customPath(cg: XEl, box: Box): string | undefined {
           break
       }
     }
+    if (!d) continue
+    const fill = PATH_FILLS.has(p.a.fill) ? (p.a.fill as PathFill) : undefined
+    out.push({ d: d.trim(), ...(fill ? { fill } : {}), ...(p.a.stroke === '0' || p.a.stroke === 'false' ? { stroke: false } : {}) })
   }
-  return d.trim() || undefined
+  return out.length ? out : undefined
 }
+
+const PATH_FILLS = new Set(['none', 'lighten', 'lightenLess', 'darken', 'darkenLess'])

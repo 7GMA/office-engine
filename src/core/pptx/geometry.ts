@@ -1,6 +1,16 @@
 /** SVG paths for common DrawingML preset geometries (box-local px). Unknown presets fall back to a rectangle. */
 type Adj = Record<string, number> | undefined
 
+/** how one path of a shape is painted: not filled, or in the shape's fill made lighter or darker */
+export type PathFill = 'none' | 'lighten' | 'lightenLess' | 'darken' | 'darkenLess'
+
+/** one path of a shape's outline, box-local px: its fill (the shape's unless said) and whether it is outlined */
+export interface GeomPath {
+  d: string
+  fill?: PathFill
+  stroke?: false
+}
+
 const f = (n: number) => +n.toFixed(2)
 const poly = (pts: [number, number][]) => 'M' + pts.map(([x, y]) => `${f(x)} ${f(y)}`).join(' L') + ' Z'
 const a = (adj: Adj, name: string, def: number) => (adj?.[name] ?? def) / 100000
@@ -84,12 +94,19 @@ function bracket(w: number, h: number, r: number, right: boolean): string {
   return `M${X(w)} ${f(h)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(0)} ${f(h - r)} V${f(r)} A${f(w)} ${f(r)} 0 0 ${sw} ${X(w)} 0`
 }
 
+/** a cylinder's side and ends, as one outline: its area */
+const canBody = (w: number, h: number, ry: number) => `M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 1 ${f(w)} ${f(ry)} V${f(h - ry)} A${f(w / 2)} ${f(ry)} 0 0 1 0 ${f(h - ry)} Z`
+/** half the height of a cylinder's lid */
+const canLid = (w: number, h: number, adj: Adj) => (Math.min(w, h) * a(adj, 'adj', 25000)) / 2
+
 /**
- * The area an open preset fills, where it is not the outline closed by a straight line (as its own fill path is for
- * brackets and braces): an arc fills its pie, a pair of brackets the rounded box between them; null otherwise
+ * The area a preset fills, where it is not its outline (closed by a straight line, as brackets and braces are): an arc
+ * fills its pie, a pair of brackets the rounded box between them, a cylinder its body (the front edge of its lid is a
+ * line, which as part of the area would cut a hole); null otherwise
  */
 export function geomFillPath(geom: string, w: number, h: number, adj: Adj): string | null {
   if (geom === 'arc') return `M${f(w / 2)} ${f(h / 2)} ` + arcPath(w, h, ang(adj, 'adj1', 16200000), ang(adj, 'adj2', 0), false) + ' Z'
+  if (geom === 'can' || geom === 'flowChartMagneticDisk') return canBody(w, h, canLid(w, h, adj))
   if (geom === 'bracketPair') return roundRect(w, h, Math.min(w / 2, h / 2, Math.min(w, h) * a(adj, 'adj', 16667)))
   return null
 }
@@ -217,8 +234,8 @@ export function geomPath(geom: string, w: number, h: number, adj: Adj): string {
     }
     case 'can':
     case 'flowChartMagneticDisk': {
-      const ry = ss * a(adj, 'adj', 25000) / 2
-      return `M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 1 ${f(w)} ${f(ry)} V${f(h - ry)} A${f(w / 2)} ${f(ry)} 0 0 1 0 ${f(h - ry)} Z M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 0 ${f(w)} ${f(ry)}`
+      const ry = canLid(w, h, adj)
+      return `${canBody(w, h, ry)} M0 ${f(ry)} A${f(w / 2)} ${f(ry)} 0 0 0 ${f(w)} ${f(ry)}`
     }
     case 'donut': {
       const t = ss * a(adj, 'adj', 25000)
@@ -280,4 +297,38 @@ export function geomPath(geom: string, w: number, h: number, adj: Adj): string {
     default:
       return `M0 0 H${f(w)} V${f(h)} H0 Z`
   }
+}
+
+/** what a shape is painted from, in the order it is painted: a custom geometry's own paths, or the preset's */
+export function shapeParts({ geom, adj, path, paths }: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): GeomPath[] {
+  if (paths) return paths
+  if (path !== undefined) return [{ d: path }]
+  geom ??= 'rect'
+  const d = geomPath(geom, w, h, adj)
+  if (LINE_GEOMS.has(geom)) return [{ d, fill: 'none' }]
+  const area = geomFillPath(geom, w, h, adj)
+  if (!area) return [{ d }]
+  // a `can`'s lid is lighter than its body, as ECMA-376's definition of the preset has it (`flowChartMagneticDisk`'s is not)
+  const lid: GeomPath[] = geom === 'can' ? [{ d: ellipse(w, 2 * canLid(w, h, adj)), fill: 'lighten', stroke: false }] : []
+  return [{ d: area, stroke: false }, ...lid, { d, fill: 'none' }]
+}
+
+/** more areas than this are cut as one outline: a PDF draws the picture once for each */
+const MAX_CUT_AREAS = 64
+
+/**
+ * The outline a picture is cut to, box-local px before its flips; null for its plain rectangle. It is cut to the union
+ * of `areas`, each filled by itself (even-odd), as the paths of a shape are painted; `line` is what its outline runs
+ * along.
+ */
+export function pictureOutline(el: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): { areas: string[]; line: string } | null {
+  const g = el.geom ?? 'rect'
+  if (g === 'rect' || LINE_GEOMS.has(g)) return null
+  const parts = shapeParts(el, w, h)
+  // (a preset's area is one: what else it fills, a lid, lies on it. The paths that enclose nothing to fill cut
+  // nothing: a picture is not cut away whole by them)
+  let areas = el.path === undefined ? [geomFillPath(g, w, h, el.adj) ?? geomPath(g, w, h, el.adj)] : parts.filter((p) => p.fill !== 'none').map((p) => p.d)
+  if (!areas.length) return null
+  if (areas.length > MAX_CUT_AREAS) areas = [areas.join(' ')]
+  return { areas, line: parts.filter((p) => p.stroke !== false).map((p) => p.d).join(' ') }
 }

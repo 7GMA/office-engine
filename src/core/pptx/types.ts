@@ -1,4 +1,5 @@
 import type { ChartModel } from '../xlsx/chart'
+import type { GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
 export type Fill =
@@ -8,6 +9,19 @@ export type Fill =
   /** `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from */
   | { t: 'img'; target: string; tile?: boolean; tiling?: Tiling }
   | { t: 'none' }
+
+/** how a picture's colors are changed (the effects of its `a:blip`) */
+export interface PicFx {
+  /** opacity, 0-1 */
+  alpha?: number
+  gray?: boolean
+  /** the colors its darkest and its lightest become, in gray between them */
+  duotone?: [string, string]
+  /** black and white: what is lighter than this (0-1) is white */
+  biLevel?: number
+  /** brightness and contrast, -1 to 1 */
+  lum?: { bright: number; contrast: number }
+}
 
 export interface Tiling {
   tx: number
@@ -138,10 +152,15 @@ export interface TextBody {
 
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */
 export type SlideEl = (
-  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; sid?: number; shadow?: Shadow
+  /**
+   * `path`: a custom geometry's outline (a preset's comes from `geom` and `adj`); `paths`: its paths one by one, where
+   * they are not all one plain path: each is painted by itself, filled and outlined as it says
+   */
+  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow
       /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
       unseen?: boolean }
-  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; video?: boolean; shadow?: Shadow }
+  /** `geom`, `adj`, `paths`: the outline the picture is cut to */
+  | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
   | { t: 'table'; box: Box; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
