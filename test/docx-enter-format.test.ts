@@ -207,22 +207,24 @@ describe('a paragraph emptied', () => {
   })
 })
 
-test('the number of a list item has the format its text ends in, once Enter is pressed; plain text beside it stays plain', async () => {
+test('the number of an item has the format picked before its text is typed; Enter goes on in that of the text, and leaves the item as it is', async () => {
   const e = await editor(await bareDocx(para('x')))
   opDelete(e.ed, e.select('0', 0, 1))
   e.select('0', 0)
   e.ed.setList('number')
   await e.settle()
-  e.type('small ')
   e.ed.setSize(24)
   e.type('big')
+  const sizes = (x: typeof e) => x.st.blocks.map((b) => (b as Paragraph).marker?.s.sz)
+  expect(sizes(await e.reopened())).toEqual([24])
+  e.ed.setSize(36)
+  e.type(' bigger')
   e.enter()
   await e.settle()
   e.type('next')
   const again = await e.reopened()
-  const marks = again.st.blocks.map((b) => (b as Paragraph).marker?.s.sz)
-  expect(marks).toEqual([24, 24])
-  expect(again.looks()).toEqual(['small |big<24>', 'next<24>'])
+  expect(sizes(again)).toEqual([24, 36])
+  expect(again.looks()).toEqual(['big<24>| bigger<36>', 'next<36>'])
   e.enter()
   e.enter()
   await e.settle()
@@ -263,6 +265,48 @@ describe('a mark with a look of its own beside plain text of the file', () => {
         while (e.ed.canUndo) e.ed.undo()
         expect(marks((await e.reopened()).xml)).toEqual([RED, ''])
       })
+
+  // (as most documents have it: the text says its size or font, the number its colour)
+  for (const list of [true, false])
+    for (const wait of [true, false])
+      test(`${list ? 'the number' : 'the mark'} of a new paragraph has the look of the text over its own; the one there stays, and what is typed goes by the text${wait ? '' : ' (typed at once)'}`, async () => {
+        const FONT = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>'
+        for (const [rPr, look, mark] of [
+          ['<w:sz w:val="24"/>', '<12>', '<w:b/><w:color w:val="C00000"/><w:sz w:val="24"/>'],
+          [FONT, '<Courier>', FONT + '<w:b/><w:color w:val="C00000"/>'],
+          ['<w:color w:val="0000FF"/>', '<#0000ff>', '<w:b/><w:color w:val="0000FF"/>'],
+          ['<w:b w:val="0"/>', '', '<w:b w:val="0"/><w:color w:val="C00000"/>'],
+        ]) {
+          const e = await open(own('item', { list, rPr }) + para('last'))
+          e.select('0', 4)
+          e.enter()
+          if (wait) await e.settle()
+          expect(e.ed.state()!.b).toBe(false)
+          e.type('two')
+          e.enter()
+          if (wait) await e.settle()
+          e.type('three')
+          const again = await e.reopened()
+          expect(marks(again.xml)).toEqual([RED, `<w:rPr>${mark}</w:rPr>`, `<w:rPr>${mark}</w:rPr>`, ''])
+          expect(e.looks()).toEqual(['item' + look, 'two' + look, 'three' + look, 'last'])
+          expect(again.looks()).toEqual(e.looks())
+          while (e.ed.canUndo) e.ed.undo()
+          expect(marks((await e.reopened()).xml)).toEqual([RED, ''])
+        }
+      })
+
+  test('what the character style of the text says goes over the mark too', async () => {
+    const parts = { styles: '<w:style w:type="character" w:styleId="Sea"><w:name w:val="Sea"/><w:rPr><w:color w:val="0000FF"/></w:rPr></w:style>' }
+    const e = await editor(await bareDocx(own('item', { list: false, rPr: '<w:rStyle w:val="Sea"/>' }), parts))
+    e.select('0', 4)
+    e.enter()
+    await e.settle()
+    expect(e.ed.state()).toMatchObject({ b: false, color: '#0000ff' })
+    e.type('two')
+    const again = await e.reopened()
+    expect(marks(again.xml)).toEqual([RED, '<w:rPr><w:rStyle w:val="Sea"/><w:b/></w:rPr>'])
+    expect(again.looks()).toEqual(['item<#0000ff>', 'two<#0000ff>'])
+  })
 
   test('stays where all of the text is deleted and typed again', async () => {
     const e = await open(own('item', { list: false }))
@@ -311,7 +355,8 @@ describe('a mark with a look of its own beside plain text of the file', () => {
           out.push(marks(xml).join('|') + e.looks().join('|'))
         }
         expect(out[1]).toBe(out[0])
-        expect(out[0]).toContain(rPr ? '<w:rPr><w:i/></w:rPr>' : RED)
+        expect(out[0]).toContain(rPr ? '<w:rPr><w:b/><w:i/><w:color w:val="C00000"/></w:rPr>' : RED)
+        expect(out[0]).toStartWith(RED + '|')
       }
   })
 })

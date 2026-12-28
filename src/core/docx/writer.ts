@@ -1314,11 +1314,11 @@ function withSect(doc: DocxDocument, p: RNode, from: number | undefined, at: Sco
   return { ...p, c: own ? p.c.map((c) => (c === own ? pPr : c)) : [pPr, ...p.c] }
 }
 
-/** a paragraph as it is written. `plain`: its mark has a look that text typed in it, while it is empty, does not take (see `ParaDirty.mark`) */
+/** a paragraph as it is written. `typed`: the look (`w:rPr`) of text typed in it while it is empty, where that is not all of its mark's (see `ParaDirty.mark`) */
 interface Written {
   xml: string
   map: GenRun[]
-  plain?: boolean
+  typed?: string
 }
 
 /**
@@ -1444,19 +1444,24 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
   const mark = spec.pd?.mark
-  /** the text the mark goes with has no look of its own, and the mark has: it stays as it is, beside that text */
-  let plain = false
+  let typed: string | undefined
   if (mark) {
     const own = baseRPr(mark.src) ?? el(W + 'rPr')
     if (mark.set?.link === null) dropLinkLook(own, mark.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
     if (mark.set) applyRunSet(own, mark.set, W)
     removeKids(own, (l) => l === 'rPrChange' || l === 'mdMark' || l === 'src')
-    plain = !mark.bare && noLook(own) && !noLook(markRPr)
-    // (what is tracked of the mark is no part of its look, and stays)
-    const tracked = kidsOf(markRPr).filter((c) => PARA_CHANGES.has(local(c.q)))
-    const last = tracked.filter((c) => local(c.q) === 'rPrChange')
-    own.c = [...tracked.filter((c) => !last.includes(c)), ...own.c, ...last]
-    if (!plain) setOrdered(pPr, own.c.length ? own : undefined, 'rPr', PPR_ORDER)
+    typed = serialize(own)
+    // the look of the text goes over that of the mark: a number that is red stays so beside text that only has a size.
+    // (Text that says nothing of its look leaves the mark as it is; what is tracked of the mark is no part of its look)
+    if (mark.bare || !noLook(own)) {
+      const look = markRPr ? clone(markRPr) : el(W + 'rPr')
+      if (mark.bare) removeKids(look, (l) => !PARA_CHANGES.has(l))
+      const style = kidOf(own, 'rStyle')
+      const named = doc.styles.char(style && getAttr(style, 'val', true))
+      for (const k in named) for (const l of RUN_ELS[k as keyof typeof RUN_ELS] ?? []) removeKids(look, (x) => x === l)
+      for (const c of kidsOf(own)) setOrdered(look, c, local(c.q), RPR_ORDER)
+      setOrdered(pPr, look.c.length ? look : undefined, 'rPr', PPR_ORDER)
+    }
   }
   /** the tracked change of format in `rPr`, written from the run `src` of the file, has an id of its own each time but the first */
   const ownFormatChange = (rPr: RNode | undefined, src: SrcRef | undefined) => {
@@ -1775,7 +1780,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   let attrs = tpl?.a ?? ''
   if (spec.pid !== spec.from) attrs = attrs.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
   const ppr = pPr.c.length ? serialize(pPr) : ''
-  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(plain ? { plain } : {}) }
+  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(typed ? { typed } : {}) }
 }
 
 /**
@@ -1919,9 +1924,9 @@ export async function convertParas(doc: DocxDocument, specs: ParaSpec[], bare = 
   if (!doc.ready) throw new Error('Document is still loading')
   const out: Block[][] = []
   for (const spec of specs) {
-    const { xml, map, file, plain } = await paraXml(doc, spec)
+    const { xml, map, file, typed } = await paraXml(doc, spec)
     const inBoxes = boxParas(doc, spec, file)
-    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : doc.info.get(spec.from)?.layer, undefined, file, inBoxes.map((b) => b.id), plain)
+    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : doc.info.get(spec.from)?.layer, undefined, file, inBoxes.map((b) => b.id), typed)
     markBoxes(doc, blocks, inBoxes)
     const paras = blocks.filter((b): b is Paragraph => b.t === 'p')
     for (const p of paras) {
@@ -2232,7 +2237,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const x = await paraXml(doc, spec)
     keepPara(doc, spec.pid, x)
     const inBoxes = boxParas(doc, spec, x.file)
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.plain)
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.typed)
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
@@ -3253,14 +3258,14 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   }
   const want = new Set(op.want)
   const blocks: Record<number, Block[]> = {}
-  for (const { spec, xml, map, file, plain } of paras) {
+  for (const { spec, xml, map, file, typed } of paras) {
     made(doc, spec)
     const prev = doc.info.get(spec.pid)
     const tpl = doc.info.get(spec.from) ?? prev
     const inBoxes = boxes.get(spec.pid)!
     if (convertsBoxes(doc, spec.pid, inBoxes, want.has(spec.pid))) want.add(spec.pid)
     if (!tpl || (prev?.xml === xml && !want.has(spec.pid))) continue
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, tpl.layer, prev?.marker, file, inBoxes.map((b) => b.id), plain)
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, tpl.layer, prev?.marker, file, inBoxes.map((b) => b.id), typed)
     // (never an edit's anchor: the place kept is only there to have one)
     const { item, ord } = prev ?? tpl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst, xml })

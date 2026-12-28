@@ -553,8 +553,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     // (a format picked with nothing typed in it yet goes along)
     if (!right.length && this.pend) b.caret = { t: 'text', text: '', ...b.caret, s: { ...(b.caret as { s?: RunStyle })?.s, ...this.pend.s }, d: { ...(b.caret as { d?: RunSet })?.d, ...this.pend.d } } as Inline
-    // the number or bullet of a list has the look of its paragraph's mark: with Enter that is the one the text ends in
-    if (!right.length && left.length && !p.pb && !this.tracking && listOf(p)) a.pd = marked({ ...a, caret: this.lookIn(p, plen(left)) }).pd
     // The page break before the paragraph stays with its first half, at the start of a paragraph too: what is on its page
     // stays there. The second half is written from the same paragraph of the file, or has the style that sets the break.
     // (Said of every one: whether there is a break to keep away is the engine's to know. A style picked a moment ago
@@ -647,6 +645,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const c = this.container(pas[0])!
     const at = c.at
     if (opts.history !== false) next = next.map((p, i) => (p.caret && !p.runs.length && emptiedBy(before, p) && !(i === 0 && samePara(c.list[at - 1], p)) && !(i === next.length - 1 && samePara(c.list[at + pas.length], before[before.length - 1])) ? marked(p) : p))
+    // an empty item typed in with a format just picked: its number or bullet has the look of the mark, which gets it too
+    const [p] = next
+    if (opts.label === 'type' && opts.history !== false && !this.tracking && pas.length === 1 && next.length === 1 && !p.pb && !before[0].runs.length && p.runs.length && listOf(p))
+      next = [{ ...p, pd: marked({ ...p, caret: this.lookIn(p, 0) }).pd }]
     const ends = c.cell ? undefined : this.endsAt(at - 1, at)
     const list = this.splice(pas[0], pas.length, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
