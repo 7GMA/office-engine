@@ -1,6 +1,6 @@
 # Real-time collaboration
 
-Everyone who opens the same base file in the same room edits it together, like Google Docs: changes appear live, collaborators show up as avatars and their position is drawn in their color (DOCX caret and selection, XLSX selected range, PPTX selected shape). Edits made while offline sync on reconnect.
+Everyone who opens the same base file in the same room edits it together, like Google Docs: changes appear live, collaborators show up as avatars and their position is drawn in their color (DOCX caret and selection, XLSX selected range, PPTX selected shape). Edits made while offline sync on reconnect, as long as the page stays open: they are kept in memory only, so a reload or a closed tab loses them. The status says *keep this page open*, and the browser asks before the page is left while the room has not acknowledged a change (`warnBeforeLeaving`).
 
 ```bash
 bun run collab   # reference hub on :8787 (DATA=./collab-data or S3_BUCKET=… persists rooms)

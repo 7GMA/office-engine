@@ -334,7 +334,7 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
 
   private read(p: RNode, says: Sayer): Para {
     const pPr = kidOf(p, 'pPr')
-    const atoms = this.relinked(atomsOf(p).filter((a) => a.t !== 'comment' || a.at === 'ref' || !this.isPoint(a.num)))
+    const atoms = this.relinked(this.unmarked(atomsOf(p)).filter((a) => a.t !== 'comment' || a.at === 'ref' || !this.isPoint(a.num)))
     const props = propsOf(pPr)
     const mark = propsOf(kidOf(pPr, 'rPr'))
     const style = attrsOf(props.get('pStyle')).val ?? 'Normal'
@@ -343,6 +343,30 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     // (the look of a paragraph's mark says something where there is no text)
     const bare = atoms.some((a) => a.t !== 'point' && a.t !== 'bookmark') ? '' : propsKey(mark)
     return { atoms, props, mark, num: this.numOfPr(props), key: [style, propsKey(own), bare, ...keys].join('\n') }
+  }
+
+  /**
+   * A note's own mark, which stands after its reference in an edited paragraph: the note is written with it, it is no
+   * text. (In more than one piece where a part of it was given another look.)
+   */
+  private unmarked(atoms: Atom[]): Atom[] {
+    const out: Atom[] = []
+    let left = ''
+    for (const a of atoms) {
+      if (a.t === 'obj') {
+        const note = kidOf(a.node, 't') ? undefined : this.rec.nodes[a.id]
+        left = (note?.name === 'text:note' && child(note, 'text:note-citation')?.attrs['text:label']) || ''
+      } else if (a.t === 'text' && left) {
+        let n = 0
+        while (n < left.length && a.s[n] === left[n]) n++
+        // (the mark goes on in the next piece only where this one is all mark)
+        left = n === a.s.length ? left.slice(n) : ''
+        if (n < a.s.length) out.push(n ? { ...a, s: a.s.slice(n) } : a)
+        continue
+      } else if (a.t === 'field' || a.t === 'break') left = ''
+      out.push(a)
+    }
+    return out
   }
 
   /** page numbers in the link they are in: the editor does not tell it of them (none: what else was in it is not now) */
@@ -1021,7 +1045,11 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
       let name = link.anchor
       for (const [odf, word] of this.conv.bmNames) if (word === link.anchor) name = odf
       href = '#' + name
-    } else if (link.rid !== undefined) href = this.now.rels.get(link.rid)?.target
+    } else if (link.rid !== undefined) {
+      href = this.now.rels.get(link.rid)?.target
+      // (a relative one from inside the package, as the reader takes it)
+      if (href && !/^(?:[a-z][\w+.-]*:|[/#?])/i.test(href)) href = '../' + href
+    }
     return href === undefined ? undefined : `<text:a xlink:type="simple" xlink:href="${escAttr(href)}">`
   }
 

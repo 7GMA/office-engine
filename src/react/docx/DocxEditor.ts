@@ -10,8 +10,9 @@ import type {
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
+import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
@@ -149,6 +150,9 @@ export interface FormatState {
   canUndo: boolean
   canRedo: boolean
 }
+
+type Marks = Pick<FormatState, 'b' | 'i' | 'u' | 'strike' | 'va'>
+const marksOf = (s: RunStyle): Marks => ({ b: !!s.b, i: !!s.i, u: !!s.u && s.u !== 'none', strike: !!s.strike, va: s.va })
 
 const path = (pa: string) => pa.split('.').map(Number)
 
@@ -1830,6 +1834,31 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
+  /**
+   * The notes with a mark of their own (`own`): their references show nothing, the mark is the text after. It is what the
+   * file had there where that still stands, else (the mark was edited) the text of its run or runs up to a space.
+   */
+  noteMarks(p: Paragraph): NoteMark[] {
+    const out: NoteMark[] = []
+    let at = 0
+    p.runs.forEach((r, i) => {
+      const o = at
+      at += plen([r as RRun])
+      if (r.t !== 'ref' || r.own === undefined) return
+      let text = ''
+      const live: boolean[] = []
+      for (let k = i + 1; k < p.runs.length; k++) {
+        const x = p.runs[k]
+        if (x.t !== 'text' || (x.s.va !== 'sup' && !(r.src && x.src?.[0] === r.src[0] && x.src[1] === r.src[1]))) break
+        text += x.text
+        for (let n = x.text.length; n > 0; n--) live.push(x.tc?.k !== 'del')
+      }
+      const mark = r.own && text.startsWith(r.own) ? r.own : /^\S*/.exec(text)![0]
+      if (mark) out.push({ at: o, end: o + 1 + mark.length, live: live.slice(0, mark.length).flatMap((on, k) => (on ? [o + 1 + k] : [])) })
+    })
+    return out
+  }
+
   /** ArrowRight after the last character of a table leaves it, as ArrowDown does */
   arrow(sel: Sel, dir: 1 | -1): boolean {
     if (dir !== 1 || !sel.a.pa.includes('.')) return false
@@ -2228,8 +2257,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
-    const href = /^[a-z][\w+.-]*:/i.test(url.trim()) || url.startsWith('#') ? url.trim() : 'https://' + url.trim()
-    // (refused by the worker when following it could run code: javascript:, data:…)
+    const href = typedHref(url)
+    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
     const lk = await this.client.call('docx.link', href)
     const style: RunSet = { ...LINK_LOOK }
     if (collapsed(sel) && !inLink) {
@@ -2711,6 +2740,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         a = span.a
         b = span.b
       }
+      // (a selected mark is taken with its note's reference, which is not seen before it)
+      for (const m of this.noteMarks(p)) {
+        if (b > a && a === m.at + 1) a--
+        if (b === m.at + 1) b--
+      }
       done += changeSpans({ ...p, runs: sliceRunsOf(p, a, b) }).filter((x) => !x.brk).length
       return { ...p, runs: resolveRuns(p.runs, a, b, accept), edited: true }
     })
@@ -3080,7 +3114,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.onPainter?.(false)
       return
     }
-    const st = this.state()
+    // (of a selection, what its first character has)
+    const sel = this.input.sel()
+    const s = sel && ordered(this, sel)[0]
+    const st = this.state(s && !collapsed(sel) ? { a: s, f: { ...s, o: s.o + 1 } } : sel)
     if (!st) return
     this.painter = {
       b: st.b,
@@ -3115,6 +3152,35 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- toolbar state
 
+  /**
+   * The marks that all of the text selected has: the buttons shown pressed, and what the next press takes off (a
+   * selection that has a mark in part gets it whole, as in Word). Null: no text is selected, or not text alone (a
+   * table between, which no format goes across).
+   */
+  private sharedMarks(sel: Sel): Marks | null {
+    const [s, e] = ordered(this, sel)
+    const [a, b] = [this.container(s.pa), this.container(e.pa)]
+    if (!a || a.list !== b?.list) return null
+    let all: Marks | null = null
+    // (read for each selection, a long one too: no list of its paragraphs is made, and it ends where nothing is shared)
+    for (let i = a.at; i <= b.at; i++) {
+      const p = a.list[i]
+      if (p?.t !== 'p' || p.pid === undefined || p.ro) return null
+      const [from, to] = [i > a.at ? 0 : s.o, i < b.at ? Infinity : e.o]
+      let o = 0
+      for (const x of p.runs) {
+        const at = o
+        o += rlen(x as RRun)
+        // (an object takes no format, see `formatRange`)
+        if (x.t !== 'text' || o <= from || at >= to) continue
+        const m = marksOf(x.s)
+        all = all ? { b: all.b && m.b, i: all.i && m.i, u: all.u && m.u, strike: all.strike && m.strike, va: all.va === m.va ? m.va : undefined } : m
+        if (!all.b && !all.i && !all.u && !all.strike && !all.va) return all
+      }
+    }
+    return all
+  }
+
   state(sel = this.input.sel(), { pendingList = false } = {}): FormatState | null {
     if (!sel) return null
     const [s] = ordered(this, sel)
@@ -3134,7 +3200,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
-      va: rs.va,
       link: (run as { href?: string } | undefined)?.href,
       inTable: s.pa.includes('.'),
       cells: this.cellState(sel),
@@ -3146,10 +3211,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
-      b: !!rs.b,
-      i: !!rs.i,
-      u: !!rs.u && rs.u !== 'none',
-      strike: !!rs.strike,
+      ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),
       color: rs.color,
       hl: rs.hl ?? rs.shd,
       sz: rs.sz ?? p.markSz ?? this.defaultSz,

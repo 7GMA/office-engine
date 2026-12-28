@@ -41,6 +41,9 @@ interface Piece {
   synthetic?: { bold?: boolean; italic?: boolean }
 }
 
+/** no width, and no line ends at it (U+2060) */
+const JOINER = '\u2060'
+
 /** a run of text in one style, measured */
 export interface TextSeg {
   k: 'text'
@@ -691,6 +694,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
       p.runs.forEach((x, ri) => {
         if (x.t === 'text') parts.push([ri, (x.fld ? (late.get(ri) ?? x.text) : x.text).replace(/\u00ad/g, '')])
         else if (x.t === 'field') parts.push([ri, fieldText(x, f)])
+        else if (x.t === 'ref' && x.note && !x.text) parts.push([ri, JOINER])
         else if (x.t === 'ref') parts.push([ri, x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text])
         // (a picture or box; one that floats takes no room in the line)
         else if (!x.fl) parts.push([ri, '\uFFFC'])
@@ -703,11 +707,20 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
   }
   /** a run's cache key: its text, and the directions it is measured with */
   const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}` : text)
+  // (how far the first line starts before its place, for a number that ends there or is centred on it)
+  let early = 0
   if (p.marker && p.marker.text) {
     add(segs, await once(p.marker, async () => {
       const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
       return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), base })
     }))
+    if (p.marker.jc) {
+      for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
+      // (the space of w:suff is after the number)
+      const last = segs[segs.length - 1]
+      if (!p.marker.tab && last?.k === 'text' && last.text.endsWith(' ')) early -= last.adv[last.text.length - 1]
+      if (p.marker.jc === 'center') early /= 2
+    }
   }
   const code = codeColors(p)
   let at = 0
@@ -744,6 +757,12 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
         const measure = () => measureText(env, text, x.s, { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
+        if (!text && x.note) {
+          const look = runLook(env, x.s)
+          const d = dirs.get(ri)?.[0]
+          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+        }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
       }
@@ -784,7 +803,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
     empty,
     indL: (ps.indL ?? 0) * PX,
     indR: (ps.indR ?? 0) * PX,
-    indFirst: (ps.indFirst ?? 0) * PX,
+    indFirst: (ps.indFirst ?? 0) * PX - early,
     padL: (ps.bidi ? ps.indR ?? 0 : ps.indL ?? 0) * PX,
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
@@ -925,7 +944,8 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const rtl = !!m.p.ps.bidi
     const lead = rtl ? m.padL : indent
     const left = Math.max(r0.x, 0) + (r0.x <= 0 ? lead : Math.max(0, lead - r0.x))
-    const right = Math.min(r0.x + r0.w, width - (rtl ? indent : m.padR))
+    // (the first line of one can start outside the margin, as one of a left-to-right paragraph can: a number that ends at its place)
+    const right = Math.min(rtl && r0.x + r0.w >= width ? Infinity : r0.x + r0.w, width - (rtl ? indent : m.padR))
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left

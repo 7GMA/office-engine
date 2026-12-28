@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DocSource } from '../core/source'
-import type { DocumentClient, OpenOptions } from '../core/worker/client'
+import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
-import { ViewerContext, type FileOps, type ViewerApi } from './common/Slots'
+import { ViewerContext, type DropPictures, type FileOps, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
 import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
@@ -23,12 +23,12 @@ import { isTextEntry, useIsoLayoutEffect, useLatest, useSize } from './common/ho
 import { useThemeRoot, type Theme } from './theme'
 import { SourceEditor } from './source/SourceEditor'
 import { CodeView } from './source/CodeView'
-import { LANGUAGE_EXT, LANGUAGE_NAME, languageOf } from '../core/syntax'
+import { LANGUAGE_EXT, LANGUAGE_NAME, languageOf, languageOfName } from '../core/syntax'
 import { PictureView } from './picture/PictureView'
 import { PdfView } from './pdf/PdfView'
 import type { PdfJsSource } from './pdf/source'
 import { PptxView } from './pptx/PptxView'
-import { openAsking, useDocument, type AskPassword } from './useDocument'
+import { openAsking, openedFrom, useDocument, type AskPassword } from './useDocument'
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
@@ -116,8 +116,17 @@ export interface DocViewerProps {
   onClose?: () => void
   /** Receives the saved file instead of downloading it. */
   onSave?: (file: Blob, name: string) => void | Promise<void>
-  /** Called when the document gets / loses unsaved changes. */
+  /**
+   * Called when the document gets / loses unsaved changes; with true once more after a save during which it was edited,
+   * so that a host may save each time it is told true.
+   */
   onDirtyChange?: (dirty: boolean) => void
+  /**
+   * The browser asks before the page is left (reload, close, another address) while there is work that would be lost:
+   * unsaved changes of a document that can be saved, or changes a room has not acknowledged. Default true; false for a
+   * host that asks itself.
+   */
+  warnBeforeLeaving?: boolean
   /**
    * Real-time collaboration: everyone opening the same base document (`src`) with the same `room`
    * edits it together through the hub at `transport` (see src/collab).
@@ -201,6 +210,9 @@ function codeDocx(text: string, language: string): Promise<Blob> {
   return parasToDocx([{ runs: code ? [{ text: code }] : [], code: language }])
 }
 
+/** `name`, with the extension of `fmt` where it says another format: what a preview of the edited source is opened as */
+const asFormat = (name: string, fmt: PlainFormat) => (PLAIN_EXT[extOf(unpackedName(name) ?? name)] === fmt ? name : `${name}.${PLAIN_FILE[fmt].ext}`)
+
 /** a key per opened client: a view is built again for each (the edited source's previews have one name) */
 const clientIds = new WeakMap<object, number>()
 let nextClientId = 0
@@ -250,7 +262,17 @@ function Viewer(props: DocViewerProps) {
     setRenamed(null)
   }, [src])
   const loadName = opened ? opened.name : name
-  // the name is part of what is loaded: Rename only changes what is shown and saved
+  // the name is a label, of the document open too; a new one from the host takes the place of File → Rename's
+  // (a preview of the edited source is the same document: the host's name goes on to it)
+  const hostName = useRef(name)
+  useEffect(() => {
+    if (hostName.current === name) return
+    hostName.current = name
+    if (opened && !opened.live) return
+    setRenamed(null)
+    const fmt = opened && PLAIN_EXT[extOf(unpackedName(opened.name) ?? opened.name)]
+    if (opened && fmt && name) setOpened({ ...opened, name: asFormat(name, fmt) })
+  }, [name, opened])
   // a preview of the edited source keeps the one shown until it is ready
   // (the host's language hint is for its own file, not one opened from the File menu)
   // (a mail message's header is written in the viewer's language)
@@ -285,9 +307,34 @@ function Viewer(props: DocViewerProps) {
   )
   /** an error as the user reads it: a protected file's in the viewer's language (`onError` gets the error itself) */
   const errorText = (e: Error) => (e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e.message)
-  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, !!opened?.live, askPassword)
-  // Save ownership follows the document, including a source change before its client is ready.
-  const saveSession = useMemo(() => ({ live: true, saving: false, revision: 0 }), [client, src, opened])
+  const hint = opened ? undefined : props.language
+  // an open file is read again for another language only if it was never edited (see `useDocument`)
+  const untouched = useRef((): boolean => true)
+  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, !!opened?.live, askPassword, () => untouched.current())
+  // Save ownership follows the document, including a source change before its client is ready. A preview of the edited
+  // source replaces the client, not the document: what was edited and saved of it stays, a save under way goes on.
+  const owned = useRef({ client, src, opened })
+  if (!opened?.live || owned.current.src !== src) owned.current = { client, src, opened }
+  /** a save under way: the edits it read the document with (unknown until it has), and what it comes to */
+  type Running = { read?: number; done: Promise<void> }
+  const saveSession = useMemo(
+    () => ({
+      live: true,
+      /** counts the edits of the document: in it, in its source, in a comment */
+      revision: 0,
+      /** the revision the last save that stored the document read: unsaved means the two differ */
+      stored: 0,
+      /** the revision of the last edit made outside a room, which one joined later does not hold */
+      local: 0,
+      /** counts the edits of its source: a preview is built from one of them */
+      source: 0,
+      running: null as Running | null,
+      next: null as Promise<void> | null,
+      /** what was being typed when the last waiting call was made, on its way into the document */
+      held: undefined as Promise<unknown> | undefined,
+    }),
+    [owned.current.client, owned.current.src, owned.current.opened],
+  )
   useEffect(() => {
     saveSession.live = true
     setSaving(false)
@@ -297,6 +344,7 @@ function Viewer(props: DocViewerProps) {
   }, [saveSession])
   const viewCtl = useMemo(() => ctl.createView(), [ctl, client])
   const docName = renamed ?? loadName
+  const clientName = loadName || client?.name
   // a PDF file: shown as it is, view only (nothing in it is edited, commented on or shared live)
   const isPdf = client?.kind === 'pdf'
   // an OpenDocument text file that is saved as one (a room joined with it open reports that it cannot be shared)
@@ -308,7 +356,8 @@ function Viewer(props: DocViewerProps) {
   const isPicture = srcFormat === 'svg'
   // a source file: its code, colored, edited as text (with collaboration: read only, the session shares the document)
   const isCode = srcFormat === 'code'
-  const codeLang = client?.info?.language ?? ''
+  // (the host's hint, as it is now: the file opened as code under another is colored and named by it)
+  const codeLang = isCode && hint?.trim() ? languageOf(hint.trim()) ?? hint.trim().toLowerCase() : client?.info?.language ?? ''
   // converted from another format (Apple Pages, Keynote, Numbers, Microsoft Visio, a mail message): view only
   const readOnly = !!client?.info?.from || isPicture || isPdf || (isCode && !!props.collab)
   // with collaboration, editing waits for the shared history (offline edits sync on reconnect)
@@ -327,6 +376,13 @@ function Viewer(props: DocViewerProps) {
   const lastEdit = useRef<'doc' | 'source' | null>(null)
   const fileOps = useRef<FileOps | null>(null)
   const [code, setCode] = useState<string | null>(null)
+  /** `code` as of now, for what reads it before the next render */
+  const codeNow = useRef(code)
+  const setSource = useCallback((text: string | null) => setCode((codeNow.current = text)), [])
+  /** which edit of the source each preview was built from */
+  const [builtFrom] = useState(() => new WeakMap<object, number>())
+  /** whether the document shown is not the one of the source as it is now: its preview is still to come */
+  const previewStale = () => !!client && saveSession.source !== (builtFrom.get(openedFrom.get(client) as object) ?? 0)
   const sourceEdited = useRef(false)
   /** the file whose text is saved, as it was opened: what is saved of it is written over these bytes */
   const textFile = useRef<Promise<TextFile | null> | null>(null)
@@ -338,13 +394,16 @@ function Viewer(props: DocViewerProps) {
     textFile.current.catch(() => {})
     saidUtf8.current = false
   }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** previews read to their end: one still being read cannot be saved yet */
+  const [whole] = useState(() => new WeakSet<DocumentClient>())
+  useEffect(() => client?.on('docx:done', (d) => !d.error && whole.add(client)), [client, whole])
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(reloadTimer.current), [])
   // another document (not a preview of the edited source): its own source
   useEffect(() => {
     if (opened?.live) return
     clearTimeout(reloadTimer.current)
-    setCode(null)
+    setSource(null)
     sourceEdited.current = false
     lastEdit.current = null
   }, [src, opened])
@@ -356,6 +415,7 @@ function Viewer(props: DocViewerProps) {
     if (code !== null && !stale) return
     let live = true
     const ops = fileOps.current
+    const at = saveSession.revision
     // the source the document was built from: what was not edited is kept from it
     const built =
       stale && ops
@@ -369,8 +429,9 @@ function Viewer(props: DocViewerProps) {
       .then(
         (t) => {
           if (!live) return
-          if (stale) lastEdit.current = null
-          setCode(t ?? '')
+          // (edited meanwhile: still to be built from the document)
+          if (stale && saveSession.revision === at) lastEdit.current = null
+          setSource(t ?? '')
         },
         () => {},
       )
@@ -450,36 +511,36 @@ function Viewer(props: DocViewerProps) {
     if (error) onErrorRef.current?.(error)
   }, [error, onErrorRef])
 
-  // a converted file (CSV → xlsx…) starts unsaved
-  const openedDirty = useRef(false)
+  /** the room's session, while the document is in one */
+  const room = useRef(collab.collab?.session)
+  room.current = collab.collab?.session
   // The host is told of a change once, from where it happened (an effect, an event): not from inside a state updater,
   // which React runs while rendering (twice in StrictMode), where a host that sets its own state is in the wrong.
   const dirtyNow = useRef(false)
   const onDirtyRef = useRef(onDirtyChange)
   onDirtyRef.current = onDirtyChange
-  const changeDirty = useCallback((d: boolean) => {
+  /** says whether the document has unsaved changes, where that changed: nothing sets it, the revisions tell */
+  const publish = useCallback(() => {
+    const d = saveSession.revision !== saveSession.stored
     if (dirtyNow.current === d) return
     dirtyNow.current = d
     setDirtyState(d)
     onDirtyRef.current?.(d)
-  }, [])
-  useEffect(() => {
-    // (the host is told too: a new document is not unsaved)
-    changeDirty(!!client && openedDirty.current)
-    if (client) openedDirty.current = false
-  }, [client, changeDirty])
+  }, [saveSession])
+  // (another document: the host is told it is not unsaved)
+  useEffect(publish, [publish])
   /** counts the edits, over every document shown: one made while another file is opened is seen by it */
   const edits = useRef(0)
+  /** an edit: called once what it changed is where a save reads it, or goes before the save does */
   const setDirty = useCallback(
     (d: boolean) => {
-      if (!saveSession.live) return
-      if (d) {
-        saveSession.revision++
-        edits.current++
-      }
-      changeDirty(d)
+      if (!d || !saveSession.live) return
+      saveSession.revision++
+      edits.current++
+      if (!room.current) saveSession.local = saveSession.revision
+      publish()
     },
-    [changeDirty, saveSession],
+    [publish, saveSession],
   )
   // a comment is part of the file: unsaved like an edit, in every editor
   useEffect(() => {
@@ -489,28 +550,71 @@ function Viewer(props: DocViewerProps) {
       cmCtl.onWrite = null
     }
   }, [cmCtl, setDirty])
-  const baseName = cleanName(renamed ?? (client?.name || docName || 'document')).replace(/\.[^.]+$/, '')
+  // ---- work that is stored nowhere else ----
+  // a cell being typed in is not an edit of the document yet, and is lost like one; so is a slide's text not yet written
+  const [, setTypingState] = useState(false)
+  const typingNow = useRef(false)
+  const setTyping = useCallback((typing: boolean) => setTypingState((typingNow.current = typing)), [])
+  /** renders again as the room's operations are acknowledged, or wait */
+  const [, setUnsent] = useState(0)
+  useEffect(() => {
+    const session = collab.collab?.session
+    setUnsent(session?.pending ?? 0)
+    return session?.on('pending', setUnsent)
+  }, [collab.collab])
+  /**
+   * Whether there is work that would be lost with the document, as of now: the one answer to it, for all that could take
+   * the document away. In a room what the room has acknowledged is stored, whether or not it was saved as a file here.
+   */
+  const holdsWork = () => {
+    const unsaved = saveSession.revision !== saveSession.stored
+    return typingNow.current || (room.current ? room.current.pending > 0 || saveSession.local > saveSession.stored : unsaved)
+  }
+  untouched.current = () => !saveSession.revision && !typingNow.current
+  const codeFile = isCode ? cleanName(unpackedName(clientName ?? '') ?? clientName ?? '') : ''
+  // (`Dockerfile` has no extension, nor has `.gitignore`: it is all its name, and what is typed for it is too)
+  const bareName = isCode && (/(?:^|[/\\])\.[^./\\]+$/.test(codeFile) || (!extOf(codeFile) && !!languageOfName(codeFile)))
+  const baseName = bareName && renamed === null ? codeFile : cleanName(renamed ?? (clientName || docName || 'document')).replace(/\.[^.]+$/, '')
   // the Office file as it is saved: a workbook with macros stays an .xlsm, a template an .xltx (named otherwise, Excel refuses it)
   const officeExt = client ? (client.info?.ext ? `.${client.info.ext}` : EXT[client.kind]) : ''
   const fileName = baseName + officeExt
   // what Save writes: the Office file, or a Markdown / HTML / SVG / source file in its own format (a source file keeps its extension)
-  const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? ''] ?? codeLang
-  const codeExt = isCode ? extOf(cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '')) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
-  const saveExt = isCode ? `.${codeExt}` : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
+  const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? codeLang] ?? codeLang
+  const codeExt = isCode ? extOf(codeFile) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
+  const saveExt = isCode ? (bareName ? '' : `.${codeExt}`) : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
   const saveName = baseName + saveExt
-  /** the text of a file saved in its own format: the source as edited, or built from the edited document */
-  const sourceText = useCallback(async (): Promise<string> => {
+  /** the text of a file saved in its own format: the source as edited, or built from the edited document; `reading`: called as it is read */
+  const sourceText = useCallback(async (reading?: () => void): Promise<string> => {
     if (!client) return ''
     // (in a room too when nothing was typed here: the document holds the others' edits, which the file does not)
     const built = lastEdit.current === 'doc' || (!!props.collab && lastEdit.current !== 'source')
     if (rebuilds && built && fileOps.current) {
-      const text = (await fileOps.current.text(saveFormat === 'html' ? 'html' : 'md', (saveFormat === 'markdown' ? null : code) ?? ((await client.call('plain.source')) as string | null) ?? undefined)) as string
-      lastEdit.current = null
-      setCode(text)
+      const base = (saveFormat === 'markdown' ? null : codeNow.current) ?? ((await client.call('plain.source')) as string | null) ?? undefined
+      // (the document is read as the call is made)
+      const at = saveSession.revision
+      reading?.()
+      const text = (await fileOps.current.text(saveFormat === 'html' ? 'html' : 'md', base)) as string
+      // (edited meanwhile: still to be built from the document)
+      if (saveSession.revision === at) lastEdit.current = null
+      setSource(text)
       return text
     }
-    return code ?? ((await client.call('plain.source')) as string | null) ?? ''
-  }, [client, rebuilds, saveFormat, code, props.collab])
+    reading?.()
+    return codeNow.current ?? ((await client.call('plain.source')) as string | null) ?? ''
+  }, [client, rebuilds, saveFormat, props.collab, saveSession, setSource])
+  /** the Word document of the source as it is now, for when its preview is still to come (the source is read at once) */
+  const fromSource = async () => {
+    const fmt = srcFormat!
+    const text = new Blob([codeNow.current!], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` })
+    const built = await DocumentClient.open(text, { name: asFormat(clientName || `document.${PLAIN_FILE[fmt].ext}`, fmt), worker })
+    try {
+      // (it is read to its end before it can be written)
+      await built.call('docx.start')
+      return await built.call('save')
+    } finally {
+      built.destroy()
+    }
+  }
   /**
    * The text as a file: in the encoding, byte order mark and line breaks of the one opened (see core/textfile.ts).
    * `said` tells of one that could not stay in its encoding, once the file is where it goes.
@@ -540,42 +644,95 @@ function Viewer(props: DocViewerProps) {
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */
   const [toldUnprotected] = useState(() => new WeakSet<DocumentClient>())
-  const saveFile = useCallback(async (original = false) => {
-    if (!client || !saveSession.live || saveSession.saving || !(original ? allowDownload : canSave)) return
-    saveSession.saving = true
-    setSaving(true)
+  /** builds the file and hands it over: rejects when it was not stored */
+  const writeFile = async (original: boolean, run: Running, keepTyped: boolean) => {
+    // (not an error of the document shown: nothing is said of it)
+    const closed = () => new Error('The document was closed before it was saved')
     try {
-      await fileOps.current?.flush?.()
-      if (!saveSession.live) return
-      const revision = saveSession.revision
+      await fileOps.current?.flush?.(keepTyped)
+      if (!saveSession.live) throw closed()
+      // the revision the file holds: noted again by what is read only after something else (see `sourceText`)
+      let revision = 0
+      const reading = () => {
+        revision = saveSession.revision
+        // (a download of the original is no save of what was edited)
+        if (!original) run.read = revision
+      }
+      reading()
       // a source file as a Word document: its code as it is now, one code paragraph
       const { blob, said }: { blob: Blob; said?: () => void } =
         original && isCode
-          ? { blob: await codeDocx(await sourceText(), codeLang) }
+          ? { blob: await codeDocx(await sourceText(reading), codeLang) }
           : !original && saveFormat
-            ? await textBlob(await sourceText(), PLAIN_FILE[saveFormat].mime)
-            : { blob: await client.call('save') }
-      if (!saveSession.live) return
+            ? await textBlob(await sourceText(reading), PLAIN_FILE[saveFormat].mime)
+            : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save')) }
+      if (!saveSession.live) throw closed()
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
-      if (saveSession.live && saveSession.revision === revision && (!original || !onSave)) setDirty(false)
+      if (saveSession.live && (!original || !onSave)) {
+        saveSession.stored = Math.max(saveSession.stored, revision)
+        publish()
+      }
       if (saveSession.live) said?.()
       // said once for each document: a host may save after every change
-      if (saveSession.live && client.info?.encrypted && !toldUnprotected.has(client)) {
-        toldUnprotected.add(client)
+      if (saveSession.live && client!.info?.encrypted && !toldUnprotected.has(client!)) {
+        toldUnprotected.add(client!)
         setToast(tRef.current.password.savedWithout)
       }
     } catch (e) {
-      if (!saveSession.live) return
-      onError?.(e as Error)
-      console.error('[office-engine] save failed', e)
-      setToast((e as Error).message)
-    } finally {
-      saveSession.saving = false
-      if (saveSession.live) setSaving(false)
+      if (saveSession.live) {
+        onError?.(e as Error)
+        console.error('[office-engine] save failed', e)
+        setToast((e as Error).message)
+      }
+      throw e
     }
-  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, textBlob, setDirty, onError, isCode, codeLang, tRef, toldUnprotected])
-  const save = useCallback(() => saveFile(), [saveFile])
+  }
+  const startSave = (original: boolean, keepTyped = false) => {
+    const run: Running = { done: Promise.resolve() }
+    saveSession.running = run
+    setSaving(true)
+    run.done = writeFile(original, run, keepTyped)
+      .finally(() => {
+        saveSession.running = null
+        if (saveSession.live) setSaving(false)
+      })
+      .then(() => {
+        // (edited while it ran: still unsaved, which a host that saves when told so has to hear again)
+        if (saveSession.live && dirtyNow.current && run.read !== undefined && run.read !== saveSession.revision) onDirtyRef.current?.(true)
+      })
+    return run.done
+  }
+  /** what is being typed, written: it is then an edit like any other (`keepTyped`: it is left where it is typed) */
+  const written = (keepTyped?: boolean) => Promise.resolve(fileOps.current?.flush?.(keepTyped)).catch(() => {})
+  /**
+   * Settles when the work held now is stored, and rejects when it was not. A call while a save runs waits for it; if
+   * there were edits since that save read the document, one more save follows, shared by all who waited. What is being
+   * typed at the call is part of the work held then; what is typed later is not, and stays where it is typed.
+   */
+  const saveFile = (original = false, keepTyped = false): Promise<void> => {
+    const { running } = saveSession
+    const lost = (why: string) => Promise.reject(new Error(`${why}: the changes are not saved`))
+    // nothing is open: nothing is held (a preview that failed leaves the source edited, and no document)
+    if (!client || !saveSession.live) return saveSession.live && holdsWork() ? lost('No document is open') : Promise.resolve()
+    if (original) return !running && allowDownload ? startSave(true) : Promise.resolve()
+    if (!canSave) return holdsWork() ? lost('Saving is not allowed') : Promise.resolve()
+    if (!running) return startSave(false, keepTyped)
+    if (typingNow.current && !keepTyped) saveSession.held = written()
+    return (saveSession.next ??= running.done
+      .catch(() => {})
+      .then(() => saveSession.held)
+      .then(() => {
+        saveSession.next = null
+        if (running.read === saveSession.revision) return running.done
+        if (!saveSession.live) throw new Error('The document was closed before it was saved')
+        // (the latest: a preview of the edited source may have replaced the client since)
+        return saveLatest.current(false, true)
+      }))
+  }
+  const saveLatest = useLatest(saveFile)
+  /** the viewer's own buttons and keys: a failure is said by the toast and the `error` event, not thrown at the page */
+  const save = useCallback(() => saveLatest.current().catch(() => {}), [saveLatest])
   // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
   const setDocDirty = useCallback(
     (d: boolean) => {
@@ -587,18 +744,22 @@ function Viewer(props: DocViewerProps) {
   const selectAll = useRef<(() => void) | null>(null)
   const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
-  const docEditable = editing && canEdit && !codeShown && !isCode
+  // (and not while the document shown is older than the source: the preview to come would take the edit away)
+  const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
+  /** set by a view that pictures can be dropped on (see useDropPictures) */
+  const pictures = useRef<DropPictures | null>(null)
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping],
   )
 
   const editSource = (text: string) => {
-    setCode(text)
-    // (each time: saved since the last one, the source is unsaved again)
-    setDirty(true)
+    setSource(text)
+    saveSession.source++
     sourceEdited.current = true
     lastEdit.current = 'source'
+    // (each time: saved since the last one, the source is unsaved again. Last: a host may save as it is told)
+    setDirty(true)
     clearTimeout(reloadTimer.current)
     const fmt = srcFormat
     if (!fmt) return
@@ -606,20 +767,21 @@ function Viewer(props: DocViewerProps) {
       const sc = mainRef.current?.querySelector<HTMLElement>('.de-scroll')
       restoreScroll.current = sc && sc.scrollHeight > sc.clientHeight ? sc.scrollTop / (sc.scrollHeight - sc.clientHeight) : null
       // the same name: the same format, title and saved name
-      let n = client?.name || loadName || `document.${PLAIN_FILE[fmt].ext}`
-      if (PLAIN_EXT[extOf(unpackedName(n) ?? n)] !== fmt) n += `.${PLAIN_FILE[fmt].ext}`
-      openedDirty.current = true
-      setOpened({ src: new Blob([text], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` }), name: n, converted: true, live: true })
+      const n = asFormat(clientName || `document.${PLAIN_FILE[fmt].ext}`, fmt)
+      const preview = new Blob([text], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` })
+      // (the same document, shown anew: neither an edit of it nor a save)
+      builtFrom.set(preview, saveSession.source)
+      setOpened({ src: preview, name: n, converted: true, live: true })
     }, 350)
   }
   // a source file's code as shown and edited: in LF, as a textarea holds it (saved in the file's own line breaks)
   const shownCode = useMemo(() => (isCode && code !== null ? code.replace(/\r\n?/g, '\n') : null), [isCode, code])
   /** an edit of a source file's code: what is saved (nothing is built from it) */
   const editCode = (text: string) => {
-    setCode(text)
+    setSource(text)
     setDirty(true)
   }
-  const sourceName = () => `${(renamed ?? client?.name ?? docName ?? 'document').replace(/\.[^.]+$/, '')}.${PLAIN_FILE[srcFormat ?? 'text'].ext}`
+  const sourceName = () => `${(renamed ?? clientName ?? docName ?? 'document').replace(/\.[^.]+$/, '')}.${PLAIN_FILE[srcFormat ?? 'text'].ext}`
   const dragSplit = (e: React.PointerEvent<HTMLDivElement>) => {
     const body = bodyRef.current
     if (!body) return
@@ -657,6 +819,21 @@ function Viewer(props: DocViewerProps) {
     }
     await save()
   }
+  // ---- leaving the page ----
+  // listened for only while there is something to lose: a listener that is always there keeps the page out of the
+  // browser's back / forward cache
+  const leaving = (props.warnBeforeLeaving ?? true) && (canSave || !!collab.collab) && holdsWork()
+  useEffect(() => {
+    if (!leaving) return
+    const win = rootRef.current?.ownerDocument.defaultView ?? window
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      // (what browsers before `preventDefault` sufficed ask by)
+      e.returnValue = ''
+    }
+    win.addEventListener('beforeunload', ask)
+    return () => win.removeEventListener('beforeunload', ask)
+  }, [leaving])
   // captureSelectAll: Ctrl/⌘+A from the rest of the page too (the viewer's own keys are handled in onKeyDown below)
   useEffect(() => {
     const root = rootRef.current
@@ -733,11 +910,16 @@ function Viewer(props: DocViewerProps) {
   const [confirm, setConfirm] = useState<{ message: string; run: () => void } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [details, setDetails] = useState(false)
-  /** replaces the document, after confirmation when there are unsaved changes */
-  const replace = (message: string, run: () => void) => (dirty ? setConfirm({ message, run }) : run())
+  const holdsWorkNow = useLatest(holdsWork)
+  /** replaces the document, after confirmation when work would be lost */
+  const replace = (message: string, run: () => void) => {
+    const of = saveSession
+    void written().then(() => {
+      // (the host put another document there meanwhile)
+      if (of.live) holdsWorkNow.current() ? setConfirm({ message, run }) : run()
+    })
+  }
   const show = useCallback((doc: Imported, edit = false) => {
-    // a file shown as it is, converted or not, has no changes: only the preview of a source being edited is unsaved
-    openedDirty.current = !!doc.live
     setRenamed(null)
     setOpened(doc)
     if (edit) setEditing(true)
@@ -752,6 +934,33 @@ function Viewer(props: DocViewerProps) {
   }, [src, opened])
   useEffect(() => () => trial.current?.abort(), [])
   const canOpen = allowOpen && !props.collab
+  /** a file dropped replaces the document only where the reader can do that by the File menu */
+  const canDropOpen = toolbar && fileMenu && canOpen && allowEdit
+  /** File → Open, also for a file dropped */
+  const openFile = (file: File) =>
+    replace(t.bar.replaceOpen(file.name), () => {
+      // The document stays in use until the file is open (a password may be asked for, and take its time to check):
+      // edits made meanwhile are not those that were agreed to be lost, so they are asked about too.
+      const agreed = edits.current
+      const showUnlessEdited = (doc: Imported) =>
+        holdsWorkNow.current() && (edits.current !== agreed || typingNow.current) ? setConfirm({ message: t.bar.replaceOpen(file.name), run: () => show(doc) }) : show(doc)
+      importFile(file, t.file.unsupported)
+        .then(async (doc) => {
+          // Unsaved changes go with the document shown: not for a file that does not open (a damaged one, a
+          // protected one), of which the error would be all that is left. It is opened once to see, then shown.
+          if (!holdsWorkNow.current()) return showUnlessEdited(doc)
+          trial.current?.abort()
+          const { signal } = (trial.current = new AbortController())
+          try {
+            const { client, password } = await openAsking(doc.src, { name: doc.name, worker, nativeOdf: props.nativeOdf, signal }, askPassword)
+            client.destroy()
+            if (!signal.aborted) showUnlessEdited({ ...doc, password })
+          } catch (e) {
+            if (!signal.aborted) throw e
+          }
+        })
+        .catch((e: Error) => setToast(errorText(e)))
+    })
   const fileActions = useFileActions({
     kind: client?.kind,
     ext: officeExt,
@@ -766,32 +975,9 @@ function Viewer(props: DocViewerProps) {
         const blank = kind === 'docx' ? parasToDocx([]) : kind === 'xlsx' ? rowsToXlsx([], 'Sheet1') : blankPptx()
         blank.then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
       }),
-    open: (file) =>
-      replace(t.bar.replaceOpen(file.name), () => {
-        // The document stays in use until the file is open (a password may be asked for, and take its time to check):
-        // edits made meanwhile are not those that were agreed to be lost, so they are asked about too.
-        const agreed = edits.current
-        const showUnlessEdited = (doc: Imported) =>
-          dirtyNow.current && edits.current !== agreed ? setConfirm({ message: t.bar.replaceOpen(file.name), run: () => show(doc) }) : show(doc)
-        importFile(file, t.file.unsupported)
-          .then(async (doc) => {
-            // Unsaved changes go with the document shown: not for a file that does not open (a damaged one, a
-            // protected one), of which the error would be all that is left. It is opened once to see, then shown.
-            if (!dirty) return showUnlessEdited(doc)
-            trial.current?.abort()
-            const { signal } = (trial.current = new AbortController())
-            try {
-              const { client, password } = await openAsking(doc.src, { name: doc.name, worker, nativeOdf: props.nativeOdf, signal }, askPassword)
-              client.destroy()
-              if (!signal.aborted) showUnlessEdited({ ...doc, password })
-            } catch (e) {
-              if (!signal.aborted) throw e
-            }
-          })
-          .catch((e: Error) => setToast(errorText(e)))
-      }),
+    open: openFile,
     save,
-    downloadOriginal: () => saveFile(true),
+    downloadOriginal: () => saveFile(true).catch(() => {}),
     office: nativeOdt
       ? async () => {
           await fileOps.current?.flush?.()
@@ -816,6 +1002,72 @@ function Viewer(props: DocViewerProps) {
     extra: props.fileMenuItems ?? [],
     notify: setToast,
   })
+  // ---- files dragged onto the viewer ----
+  // a file the viewer does not take, the browser opens in place of the page, with what was unsaved in it
+  const onFileDrag = (e: DragEvent) => {
+    const data = e.dataTransfer
+    const root = rootRef.current
+    // (the host took it, or what is dragged is no file: text and HTML are left to the editor)
+    if (!root || !data || e.defaultPrevented || !Array.from(data.types).includes('Files') || !e.composedPath().includes(root)) return
+    const target = e.composedPath()[0] as HTMLInputElement
+    if (target.tagName === 'INPUT' && target.type === 'file') return
+    e.preventDefault()
+    // (an SVG file is a picture and a file that opens: a picture, to a document being edited)
+    const isPicture = (type: string) => type.startsWith('image/')
+    const opens = (type: string) => !isPicture(type) || (type === 'image/svg+xml' && !docEditable)
+    // (under a dialog nothing is done; a picture goes only where it is dropped on the pages, a slide or the grid)
+    const dialog = !!root.querySelector('.de-dialog-back, [aria-modal="true"]')
+    const onDocument = e.composedPath().some((el) => (el as Element).hasAttribute?.('data-drop'))
+    const canDrop = canDropOpen && !dialog
+    const sheetPictures = docEditable && client?.kind === 'xlsx'
+    const takesPictures = !dialog && onDocument && docEditable && (sheetPictures || !!pictures.current)
+    if (e.type === 'dragover') {
+      const items = Array.from(data.items).filter((i) => i.kind === 'file')
+      data.dropEffect = items.some((i) => (takesPictures && isPicture(i.type)) || (canDrop && opens(i.type))) ? 'copy' : 'none'
+      return
+    }
+    const files = Array.from(data.files)
+    const dropped = takesPictures ? files.filter((f) => isPicture(f.type)) : []
+    if (dropped.length) {
+      if (sheetPictures) return setToast(t.file.dropSheet)
+      if (dropped.length < files.length) setToast(t.file.dropPicturesOnly)
+      pictures.current!(dropped, { x: e.clientX, y: e.clientY }).catch((err: Error) => setToast(err.message))
+      return
+    }
+    const file = files.find((f) => opens(f.type))
+    if (!file || !canDrop) return
+    if (files.length > 1) setToast(t.file.dropOne(file.name))
+    openFile(file)
+  }
+  const fileDrag = useLatest(onFileDrag)
+  // on the window, as the events come up: a host that handles a drop, or stops it, on anything inside the window has
+  // done so by then. (A listener of its own on the window added after this one runs after it, and is too late to.)
+  useEffect(() => {
+    const doc = rootRef.current?.ownerDocument
+    const win = doc?.defaultView
+    if (!doc || !win) return
+    // a drag begun in this page is not a file from outside (a picture moved in the document has 'Files' too)
+    let within = false
+    const begun = () => (within = true)
+    // (no pointer moves during a drag: one that does says it is over, also where `dragend` never came)
+    const over = () => (within = false)
+    const on = (e: DragEvent) => {
+      if (!within) fileDrag.current(e)
+    }
+    doc.addEventListener('dragstart', begun, true)
+    doc.addEventListener('dragend', over, true)
+    doc.addEventListener('pointermove', over, true)
+    win.addEventListener('dragover', on)
+    win.addEventListener('drop', on)
+    return () => {
+      doc.removeEventListener('dragstart', begun, true)
+      doc.removeEventListener('dragend', over, true)
+      doc.removeEventListener('pointermove', over, true)
+      win.removeEventListener('dragover', on)
+      win.removeEventListener('drop', on)
+    }
+  }, [fileDrag])
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.defaultPrevented || !cmd(e) || e.altKey || e.shiftKey) return
     const k = keyOf(e)
@@ -851,15 +1103,16 @@ function Viewer(props: DocViewerProps) {
 
   const pct = progress && progress.total > 0 ? Math.min(100, (progress.loaded / progress.total) * 100) : 0
   const busy = loading || (!!progress && pct < 100)
-  const title = cleanName(renamed ?? client?.name ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
+  // (a source file is shown as a document: it is not called one)
+  const title = isCode && renamed !== null ? saveName : cleanName(renamed ?? clientName ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
 
   // ---- controller: the viewer's part of the state, and its commands ----
   const editAllowed = !readOnly && !codeShown
   useEffect(() => {
     ctl.update({ kind: client?.kind ?? null, loading: busy, editing: docEditable, canEdit: !!client && editAllowed && canEdit, dirty, saving })
   }, [ctl, client, busy, docEditable, editAllowed, canEdit, dirty, saving])
-  const commands = useRef({ editAllowed, save, fileActions, cmCtl })
-  commands.current = { editAllowed, save, fileActions, cmCtl }
+  const commands = useRef({ editAllowed, save: saveFile, fileActions, cmCtl })
+  commands.current = { editAllowed, save: () => saveFile(), fileActions, cmCtl }
   useIsoLayoutEffect(() => {
     return ctl.attachViewer({
       setEditing: (on) => {
@@ -973,7 +1226,7 @@ function Viewer(props: DocViewerProps) {
           {client && canSave && ((editing && !readOnly) || dirty) && (
             // a click leaves the focus in the document (as the toolbar's buttons do), so Ctrl/⌘+Z goes on undoing there;
             // aria-disabled, not disabled, while it saves: a disabled button loses the focus to the page, out of the viewer
-            // (a second save is refused by saveFile itself)
+            // (a second click waits for the save that runs: see saveFile)
             <button
               type="button"
               className={dirty ? 'de-mode de-save-dirty' : 'de-mode'}
@@ -1062,7 +1315,8 @@ function Viewer(props: DocViewerProps) {
             initial: baseName,
             ok: t.bar.renameOk,
             onOk: (v) => {
-              const next = v.trim().replace(/[\\/:*?"<>|]+/g, ' ').replace(new RegExp(`(\\${officeExt}|\\${saveExt})$`, 'i'), '')
+              const typed = v.trim().replace(/[\\/:*?"<>|]+/g, ' ')
+              const next = bareName ? typed : typed.replace(new RegExp(`(\\${officeExt}|\\${saveExt})$`, 'i'), '')
               if (!next) return
               setRenamed(next + officeExt)
               props.onRename?.(next + saveExt)

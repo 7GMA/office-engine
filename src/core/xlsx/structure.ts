@@ -6,7 +6,7 @@ import { shiftFormula, translateFormula, translator } from './formula'
 import type { ColInfo, Merge, Range, RowAttrs } from './types'
 import type { Shift } from './follow'
 import type { CellXtra } from './cellxtra'
-import { MAX_COL, MAX_ROWS, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
+import { colAt, MAX_COL, MAX_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
 
@@ -70,7 +70,7 @@ export function restore(d: SheetData, s: Snapshot) {
   d.shifts = s.shifts.slice()
   d.merges = s.merges.map((m) => ({ ...m }))
   d.colInfo = joinCols(s.colInfo.map((c) => ({ ...c })))
-  d.rowAttrs = new Map([...s.rowAttrs].map(([k, v]) => [k, { ...v }]))
+  d.rowAttrs = new RowAttrMap([...s.rowAttrs].map(([k, v]) => [k, { ...v }]))
   d.autoRowH = new Map(s.autoRowH)
   d.maxRow = s.maxRow
   d.maxCol = s.maxCol
@@ -205,7 +205,7 @@ export const shiftFrozen = (n: number, at: number, delta: number): number => (n 
 function shiftedLast(last: number, at: number, delta: number, limit: number): number {
   const end = at - delta
   const to = delta > 0 ? (last >= at ? last + delta : last) : last >= end ? last + delta : Math.min(last, at - 1)
-  return Math.min(limit - 1, Math.max(-1, to))
+  return Math.min(last >= limit ? Infinity : limit - 1, Math.max(-1, to))
 }
 
 /**
@@ -219,11 +219,12 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.shifts.push({ axis, at, delta })
   const end = at - delta
   if (axis === 'row') {
+    const overLimit = d.rows.length > MAX_ROWS || d.maxRow >= MAX_ROWS
     if (delta > 0) d.rows.splice(at, 0, ...new Array<undefined>(delta).fill(undefined))
     else d.rows.splice(at, -delta)
-    if (d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
+    if (delta > 0 && !overLimit && d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
     d.maxRow = shiftedLast(d.maxRow, at, delta, MAX_ROWS)
-    const attrs = new Map<number, RowAttrs>()
+    const attrs = new RowAttrMap()
     for (const [r, v] of d.rowAttrs) {
       if (delta < 0 && r >= at && r < end) continue
       const to = r >= at ? r + delta : r
@@ -340,6 +341,81 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.dirtyMerges = true
   d.dirtyView = true
   return edits
+}
+
+/** how many cells an insert gives a format at once: rows / columns past that many are inserted bare (their height, width and own format they get) */
+const DRESSED_MAX = 500_000
+
+/** the format of a cell the row does not hold: the row's own, else the column's */
+export function defaultStyle(d: SheetData, r: number, colStyle: string | undefined): number {
+  const x = d.rowAttrs.get(r)?.x
+  if (x && (x.customFormat === '1' || x.customFormat === 'true')) return Number(x.s ?? 0) || 0
+  return Number(colStyle ?? 0) || 0
+}
+
+/**
+ * Rows / columns just inserted at `at` (`shiftSheet`) take the formats of the row above / the column to their left, and
+ * its height / width, as in Excel; hidden they are not. A cell is put in only where its format is another one than its
+ * row and column give it: whole rows and columns cost none. Under the header row of a table the row takes the height and
+ * the format of the row below, the first one of its data, and so do the cells in the columns of the table. `tables`: those of the sheet, where they were before the insert.
+ */
+export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: number, tables: readonly (Range & { headers: number })[]) {
+  if (at < 1) return
+  const end = Math.min(at + n, axis === 'row' ? MAX_ROWS : MAX_COL)
+  const colStyle = (c: number) => d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style
+  if (axis === 'row') {
+    const heads = tables.filter((t) => t.headers && t.r0 === at - 1 && t.r1 >= at)
+    const like = d.rowAttrs.get(heads.length ? end : at - 1)
+    const x = like?.x?.customFormat === '1' || like?.x?.customFormat === 'true' ? { s: like.x.s ?? '0', customFormat: '1' } : undefined
+    // (a height Excel measured for what that row holds is not that of an empty one)
+    const ht = like?.auto ? undefined : like?.ht
+    const cells: unknown[] = []
+    const plain = (c: number) => defaultStyle(d, at, colStyle(c))
+    if (x || ht !== undefined) d.rowAttrs.set(at, { ...(ht !== undefined && { ht }), ...(x && { x }) })
+    const styles = new Map<number, number>()
+    const row = d.rows[at - 1]
+    if (row) for (let k = 0; k < row.length; k += 4) styles.set(row[k] as number, row[k + 3] as number)
+    for (const t of heads) {
+      const data = d.rows[end] ?? []
+      for (let c = t.c0; c <= t.c1; c++) {
+        const k = colAt(data, c)
+        styles.set(c, data[k] === c ? (data[k + 3] as number) : defaultStyle(d, end, colStyle(c)))
+      }
+    }
+    for (const [c, st] of [...styles].sort((a, b) => a[0] - b[0])) if (st !== plain(c)) cells.push(c, T_EMPTY, '', st)
+    const attrs = d.rowAttrs.get(at)
+    const last = Math.min(end, at + Math.max(1, Math.floor(DRESSED_MAX / Math.max(1, cells.length >> 2))))
+    // (the rows are one, held as those of a snapshot are: what changes one of them copies it first)
+    if (cells.length) (d.held ??= new WeakSet()).add(cells)
+    if (attrs) for (let r = at + 1; r < end; r++) d.rowAttrs.set(r, { ...attrs })
+    if (cells.length) for (let r = at; r < last; r++) d.rows[r] = cells
+    if (cells.length) d.maxRow = Math.max(d.maxRow, last - 1)
+    return
+  }
+  // (columns inserted within a run of columns alike are of it already)
+  const left = d.colInfo.find((ci) => ci.min <= at - 1 && at - 1 <= ci.max)
+  if (left && left.max < at) {
+    const w = left.w || left.prevW || d.defaultColW
+    if (w !== d.defaultColW || left.x?.style) d.colInfo = joinCols([...d.colInfo, { min: at, max: end - 1, w, ...(left.x?.style && { x: { style: left.x.style } }) }])
+  }
+  const style = colStyle(at)
+  const found: [number, number][] = []
+  for (let r = 0; r < d.rows.length; r++) {
+    const row = d.rows[r]
+    if (!row) continue
+    const k = colAt(row, at - 1)
+    if (row[k] === at - 1 && row[k + 3] !== defaultStyle(d, r, style)) found.push([r, row[k + 3] as number])
+  }
+  if (!found.length) return
+  const last = Math.min(end, at + Math.max(1, Math.floor(DRESSED_MAX / found.length)))
+  for (const [r, st] of found) {
+    const row = d.rows[r]!
+    const cells: unknown[] = []
+    for (let c = at; c < last; c++) cells.push(c, T_EMPTY, '', st)
+    const k = colAt(row, at)
+    d.rows[r] = row.slice(0, k).concat(cells, row.slice(k))
+  }
+  d.maxCol = Math.max(d.maxCol, last - 1)
 }
 
 /**

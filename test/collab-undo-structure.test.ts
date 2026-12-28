@@ -126,6 +126,12 @@ const CHANGES: Record<string, (b: Copy) => Promise<unknown>> = {
   'another sheet deleted': (b) => bookOp(b, { op: 'delete', index: 2 }),
 }
 
+/** what a change took of the formats Ann had set by then, and keeps: a row inserted has those of the row above it, a column those of the one to its left */
+const TAKEN: Record<string, (b: Copy) => Promise<unknown>> = {
+  'rows inside': (b) => b.client.call('xlsx.format', 0, { r0: 2, c0: 0, r1: 2, c1: 1 }, { b: true }),
+  'a column inside': (b) => b.client.call('xlsx.format', 0, { r0: 1, c0: 2, r1: 4, c1: 2 }, { b: true }),
+}
+
 /** Ann's edits: values, formulas reading what moves, formats and layout */
 const EDITS: ((a: Copy) => Promise<unknown>)[] = [
   (a) => set(a, 0, [1, 1, '30'], [3, 0, 'melon']),
@@ -154,6 +160,7 @@ describe('collab xlsx: undo stays through changes of rows, columns and sheets (#
       // (what the change alone gives)
       const alone = await room()
       await change(alone.b)
+      await TAKEN[name]?.(alone.b)
       await settle(alone.all)
 
       const { a, b, all } = await room()
