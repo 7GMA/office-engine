@@ -778,7 +778,7 @@ export class OdtConverter implements DrawHost, TableHost {
       // Word has no notes in notes, headers or text boxes: the citation stays
       const t = label ?? textContent(cit ?? '').trim()
       this.within(n, runs, true, () => {
-        const x = rPrXml(sup(rc.rp), rc.rStyle)
+        const x = rPrXml(sup(this.sty.direct(rc)), rc.rStyle)
         if (t) runs.text(t, this.around ? markRPr(x, this.around) : x)
       })
       return
@@ -807,7 +807,7 @@ export class OdtConverter implements DrawHost, TableHost {
     list.push(`<w:${cls} w:id="${id}">${endWithParagraph(prependRuns(xml || '<w:p/>', mark))}</w:${cls}>`)
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(
-      `<w:r${own}>${rPrXml(sup(bodyStyle ? {} : rc.rp), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
+      `<w:r${own}>${rPrXml(sup(bodyStyle ? {} : this.sty.direct(rc)), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
     )
   }
 
