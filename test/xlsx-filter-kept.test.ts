@@ -1,5 +1,13 @@
 /** Rows hidden by a filter criterion that is not set here (a comparison, dates, a top 10, a color) when another column's changes (#615) */
 import { describe, expect, test } from 'bun:test'
+import { startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { xlsxDigest } from '../src/collab/xlsx-worker'
+import { openSource } from '../src/core/source'
+import { DocumentClient } from '../src/core/worker/client'
+import type { XlsxEditor } from '../src/core/xlsx/editor'
+import { ZipArchive } from '../src/core/zip'
 import { criterionTest, dateGroup, limits, type Criterion } from '../src/core/xlsx/criteria'
 import { book, openBook, rows, type Opened } from './xlsx-builder'
 
@@ -104,4 +112,40 @@ describe('what a criterion asks', () => {
     expect([at(limits('dynamicFilter', { type: 'thisMonth', val: '46023', maxVal: '46054' }), 46053.9), at(limits('dynamicFilter', { type: 'thisMonth', val: '46023', maxVal: '46054' }), 46054)]).toEqual([true, false])
     expect([at(limits('dynamicFilter', { type: 'Q1' }), 46054), at(limits('dynamicFilter', { type: 'M1' }), 46054), limits('dynamicFilter', { type: 'today' })]).toEqual([true, false, undefined])
   })
+})
+
+test('in a room both have the same rows: values chosen on one side, a row deleted on the other, then all of them again', async () => {
+  const hub = new CollabHub()
+  const xml = rows(LIST).replace('<row r="2">', '<row r="2" hidden="1">').replace('<row r="4">', '<row r="4" hidden="1">')
+  const file = await book({ sheets: [{ name: 'S', rows: xml, tail: `<autoFilter ref="A1:B6"><filterColumn colId="0">${TEN}</filterColumn></autoFilter>` }] })
+  const join = async (name: string) => {
+    const client = await DocumentClient.open(file, { worker: false })
+    await client.call('xlsx.load', 0)
+    await Bun.sleep(30)
+    const ed = (client as unknown as { engine: { xed(): XlsxEditor } }).engine.xed()
+    return { client, ed, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 20), room: 'x', user: { name } }) }
+  }
+  const [a, b] = [await join('A'), await join('B')]
+  const same = async (says: number[]) => {
+    for (let i = 0; i < 300; i++) {
+      await Bun.sleep(10)
+      await Promise.all([a, b].map((c) => c.collab.session.idle()))
+      if ([a, b].every((c) => c.collab.pending === 0 && c.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) break
+    }
+    expect(await xlsxDigest(a.ed)).toBe(await xlsxDigest(b.ed))
+    for (const c of [a, b]) {
+      const zip = await ZipArchive.open(await openSource(await c.client.call('save')))
+      const sheet = new TextDecoder().decode(await zip.bytes('xl/worksheets/sheet1.xml'))
+      expect([...sheet.matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => +m[1])).toEqual(says)
+    }
+  }
+  await same([2, 4])
+  await Promise.all([a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['Rome'] }), b.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 1, n: 1 })])
+  await same([3, 4])
+  await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: null })
+  await same([3])
+  for (const c of [a, b]) {
+    c.collab.close()
+    c.client.destroy()
+  }
 })
