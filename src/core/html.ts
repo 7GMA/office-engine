@@ -289,7 +289,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
-        if (!pre) text = text.replace(/[\s ]+/g, (m) => (m.includes(' ') && m.length === 1 ? ' ' : ' '))
+        // (only these collapse in HTML: a no-break space, or a wide one of Chinese or Japanese text, is kept)
+        if (!pre) text = text.replace(/[ \t\r\n\f]+/g, ' ')
         if (!text || (!pre && !cur && !text.trim())) continue
         ;(cur ?? para()).runs.push(toRun(text, c))
         continue

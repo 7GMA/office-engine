@@ -463,6 +463,11 @@ describe('HTML without a DOM', () => {
     expect(p.slice(3, 5).map((x) => x.list)).toEqual(['bullet', 'bullet'])
   })
 
+  test('white space: spaces, tabs and line ends collapse; no-break and wide spaces stay as many as they are', () => {
+    const p = htmlToParas('<p>a&nbsp;&nbsp;&nbsp;b</p><p>&nbsp;&nbsp;c \t\r\n d</p><p>\u3000\u3000e</p><p>f &nbsp; g</p>')
+    expect(p.map(textOf)).toEqual(['a\u00a0\u00a0\u00a0b', '\u00a0\u00a0c d', '\u3000\u3000e', 'f \u00a0 g'])
+  })
+
   test('inline styles, links, and no script links', () => {
     const p = htmlToParas(
       '<p><b>b</b><span style="font-weight:700; color: #FF0000; font-size:12pt">s</span><a href="https://x.y?a=1&amp;b=2">l</a>' +
