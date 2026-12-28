@@ -64,9 +64,12 @@ export function colKey(p: ColProps | null): string {
   return p ? JSON.stringify([p.w, p.prevW, stable(p.x)]) : ''
 }
 
+/** a key that is the same for two rows that say the same (also of what hides them, which no file says: `kept`) */
 export function rowKey(a: RowAttrs | null | undefined): string {
-  return a ? JSON.stringify([a.ht, a.auto, a.hidden, stable(a.x)]) : ''
+  return a ? JSON.stringify([a.ht, a.auto, a.hidden, a.kept, stable(a.x)]) : ''
 }
+
+const withKept = ({ kept: _k, ...a }: RowAttrs, kept?: boolean): RowAttrs => (kept ? { ...a, kept } : a)
 
 const mergeKey = (m: Merge) => `${m.r0},${m.c0},${m.r1},${m.c1}`
 
@@ -255,8 +258,14 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
   if (delta.rows) {
     const rows: NonNullable<LayoutDelta['rows']> = []
     for (const { r, before, after } of delta.rows) {
-      const [left, to] = next ? [before, after] : [after, before]
+      let [left, to] = next ? [before, after] : [after, before]
       const cur = d.rowAttrs.get(r) ?? null
+      // What hides the row (`kept`) is asked about only when the step changed it: a filter may note it later of a row this
+      // step hid, which is still the row it hid. A row that stays hidden keeps what is noted of it by now.
+      if (left && !left.kept === !to?.kept && !left.kept !== !cur?.kept) {
+        left = withKept(left, cur?.kept)
+        to = to && withKept(to, to.hidden && cur?.kept)
+      }
       if (rowKey(cur) === rowKey(left) && rowKey(cur) !== rowKey(to)) rows.push({ r, before: cloneRow(cur), after: cloneRow(to) })
     }
     if (rows.length) out.rows = rows

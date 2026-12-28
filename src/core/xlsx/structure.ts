@@ -456,7 +456,7 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
     for (const [r, a] of d.rowAttrs) {
       if (r < r0 || r > r1 || !a.hidden) continue
-      const { hidden: _h, ...rest } = a
+      const { hidden: _h, kept: _k, ...rest } = a
       if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
       else d.rowAttrs.delete(r)
     }

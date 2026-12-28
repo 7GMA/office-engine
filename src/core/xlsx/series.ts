@@ -159,7 +159,7 @@ export function monthSeries(serials: number[]): ((k: number) => number | null) |
   if (serials.length < 2) return null
   const time = serials[0] - Math.floor(serials[0])
   if (serials.some((n) => n < 1 || Math.abs(n - Math.floor(n) - time) > 1e-6)) return null
-  const days = serials.map(serialToYmd)
+  const days = serials.map((n) => serialToYmd(n))
   const month = days.map((p) => p.y * 12 + p.m - 1)
   const step = month[1] - month[0]
   if (!step || month.some((m, i) => i > 1 && m - month[i - 1] !== step)) return null
