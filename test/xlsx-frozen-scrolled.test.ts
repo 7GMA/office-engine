@@ -1,6 +1,16 @@
 /** Rows frozen in a sheet that was saved scrolled down (`<sheetView topLeftCell>`): written, read, moved (#626) */
 import { describe, expect, test } from 'bun:test'
+import { startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { xlsxDigest } from '../src/collab/xlsx-worker'
+import { FontBook } from '../src/core/font/book'
+import { openSource } from '../src/core/source'
+import { DocumentClient } from '../src/core/worker/client'
+import { workbookPages } from '../src/core/xlsx/draw'
+import type { XlsxEditor } from '../src/core/xlsx/editor'
 import { panesRead, shiftPanes } from '../src/core/xlsx/panes'
+import { ZipArchive } from '../src/core/zip'
 import { Axis } from '../src/react/xlsx/axis'
 import { book, openBook, rows } from './xlsx-builder'
 
@@ -58,6 +68,47 @@ describe('a file with rows frozen from another row on', () => {
     const res = (await op(o, { op: 'freeze', rows: 0, cols: 0 })) as { layout: { frozen: unknown } }
     expect(res.layout.frozen).toEqual({ rows: 0, cols: 0 })
     expect(await viewOf(o)).not.toContain('<pane')
+  })
+  test('in a room both have the same after rows put in and deleted at the same time, undo and another freeze', async () => {
+    const hub = new CollabHub()
+    const file = await book({ sheets: [{ name: 'S', head: `<sheetViews>${pane}</sheetViews>`, rows: rows(items) }] })
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(file, { worker: false })
+      await client.call('xlsx.load', 0)
+      await Bun.sleep(30)
+      const ed = (client as unknown as { engine: { xed(): XlsxEditor } }).engine.xed()
+      return { client, ed, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 20), room: 'x', user: { name } }) }
+    }
+    const [a, b] = [await join('A'), await join('B')]
+    const same = async (says: string) => {
+      for (let i = 0; i < 300; i++) {
+        await Bun.sleep(10)
+        await Promise.all([a, b].map((c) => c.collab.session.idle()))
+        if ([a, b].every((c) => c.collab.pending === 0 && c.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) break
+      }
+      expect(await xlsxDigest(a.ed)).toBe(await xlsxDigest(b.ed))
+      for (const c of [a, b]) {
+        const zip = await ZipArchive.open(await openSource(await c.client.call('save')))
+        expect(new TextDecoder().decode(await zip.bytes('xl/worksheets/sheet1.xml'))).toContain(says)
+      }
+    }
+    await same('topLeftCell="A20"><pane ySplit="1" topLeftCell="A21"')
+    await Promise.all([a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 4, n: 3 }), b.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 10, n: 2 })])
+    await same('topLeftCell="A21"><pane ySplit="1" topLeftCell="A22"')
+    await a.client.call('xlsx.undo')
+    await same('topLeftCell="A18"><pane ySplit="1" topLeftCell="A19"')
+    await b.client.call('xlsx.sheetOp', 0, { op: 'freeze', rows: 1, cols: 0 })
+    await same('workbookViewId="0"><pane ySplit="1" topLeftCell="A2"')
+    for (const c of [a, b]) {
+      c.collab.close()
+      c.client.destroy()
+    }
+  })
+  test('the PDF has the rows out of view as well', async () => {
+    const o = await open(pane)
+    const { pages } = await workbookPages((o.engine as unknown as { xlsx: Parameters<typeof workbookPages>[0] }).xlsx, [0], { fonts: new FontBook([]), part: async () => null, date: new Date(0), file: 'book.xlsx', onWarning: () => {} })
+    const text = JSON.stringify(pages)
+    for (const it of ['Item 1"', 'Item 19"', 'Item 20"', 'Item 60"']) expect(text).toContain(it)
   })
 })
 

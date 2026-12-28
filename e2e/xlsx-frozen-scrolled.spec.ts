@@ -30,7 +30,7 @@ test('row 20 is frozen, the sheet goes on under it; the rows above are back once
   // Ctrl+Home and the arrows do not leave what can be seen; a click is on the cell under it
   await v.clickCell('B42')
   await v.page.waitForFunction(() => (document.querySelector('.de-fx-input') as HTMLTextAreaElement).value === '42')
-  await v.page.keyboard.press('Control+Home')
+  await v.page.keyboard.press('ControlOrMeta+Home')
   await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
   await v.page.keyboard.press('ArrowUp')
   await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
@@ -41,5 +41,29 @@ test('row 20 is frozen, the sheet goes on under it; the rows above are back once
   await v.page.locator('.de-grid').evaluate((el) => void (el.scrollTop = 0))
   await v.page.waitForFunction(() => document.querySelector('[data-row="0"]'))
   expect(await heads(v)).toEqual([1, 2, 3, 4])
+  expect(v.errors).toEqual([])
+})
+
+test('printed: the rows out of view as well', async () => {
+  const v = await open('<sheetView workbookViewId="0" topLeftCell="A20"><pane ySplit="1" topLeftCell="A21" activePane="bottomLeft" state="frozen"/></sheetView>')
+  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
+  await v.page.evaluate(() => {
+    ;(window as any).__printed = null
+    new MutationObserver((ms) => {
+      for (const m of ms)
+        for (const n of m.addedNodes) {
+          if ((n as HTMLElement).tagName !== 'IFRAME') continue
+          const w = (n as HTMLIFrameElement).contentWindow!
+          w.print = () => {
+            ;(window as any).__printed = '<!doctype html>' + w.document.documentElement.outerHTML
+          }
+          w.document.execCommand = () => false
+        }
+    }).observe(document.body, { childList: true })
+  })
+  await v.page.keyboard.press('ControlOrMeta+p')
+  await v.page.waitForFunction(() => (window as any).__printed, null, { timeout: 30_000 })
+  const printed = await v.page.evaluate(() => (window as any).__printed as string)
+  for (const it of ['Item 1<', 'Item 19<', 'Item 20<', 'Item 80<']) expect(printed).toContain(it)
   expect(v.errors).toEqual([])
 })
