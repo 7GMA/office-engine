@@ -33,10 +33,23 @@ export function seriesNames(tag: string | undefined): string[][] | undefined {
 const undotted = (name: string) => name.replace(/\.$/, '')
 const mod = (n: number, by: number) => ((n % by) + by) % by
 
-/** a name → the lists it is in, and its place there; the lists an operation brings (a peer's, a host's: checked) before the English ones */
+/** one letter of an alphabet: what people write for themselves (Y, N, a grade). A Chinese or Korean character is a word */
+const LETTER = /^[\p{Lu}\p{Ll}\p{Script=Arabic}\p{Script=Hebrew}]$/u
+
+/**
+ * Not the name of a day or a month: what reads as a number (`11`, the short month of Lithuanian and Bulgarian), as a
+ * label with one (`P1`, `M11`, unlike `Tháng 11` or `11月`), or as a single letter (the short days of Estonian).
+ */
+const noName = (key: string): boolean => !/\p{L}/u.test(key) || (/\d$/.test(key) && (key.match(/\p{L}/gu)?.length ?? 0) < 3) || LETTER.test(key)
+
+/** a name → the lists it is in, and its place there; the lists an operation brings (a language's, a peer's, a host's: checked) before the English ones */
 export type NameIndex = Map<string, { list: string[]; i: number }[]>
 export function nameIndex(given: unknown): NameIndex {
-  const ok = (l: unknown): l is string[] => Array.isArray(l) && l.length > 1 && l.length <= 12 && l.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 40) && new Set(l).size === l.length
+  const ok = (l: unknown): l is string[] => {
+    if (!Array.isArray(l) || l.length < 2 || l.length > 12 || !l.every((x) => typeof x === 'string' && x.length > 0 && x.length <= 40)) return false
+    const keys = l.map((x: string) => undotted(x).toLowerCase())
+    return new Set(keys).size === l.length && !keys.some(noName)
+  }
   const out: NameIndex = new Map()
   for (const list of [...(Array.isArray(given) ? given.slice(0, 8).filter(ok) : []), ...ENGLISH])
     list.forEach((name, i) => {
@@ -75,11 +88,17 @@ const QUARTERS = [
   /^(?<a>)(?<q>[1-4])(?<b>q(?:tr)?)(?:(?<c>[ /.'’_-]{0,3})(?<y>\d{4}|\d\d))?$/i,
 ]
 
+/** two digits after a dot, a hyphen or an underscore number a question or a part (`Q1.01`, `Q1-10`): a year has four there, or says it is one (`Q1-FY26`, `Q1-'26`) */
+const partNumber = (g: Record<string, string | undefined>) => {
+  const between = (g.b ?? '') + (g.c ?? '')
+  return g.y?.length === 2 && /[._-]/.test(between) && !/['’]|[fc]y/i.test((g.a ?? '') + between)
+}
+
 /** quarters: after the fourth the first, of the next year when they say one */
 function quarters(texts: string[]): Next | null {
   for (const re of QUARTERS) {
     const first = re.exec(texts[0])?.groups
-    if (!first) continue
+    if (!first || partNumber(first)) continue
     const { a, b = '', c = '', y } = first
     const at: number[] = []
     for (const t of texts) {
@@ -132,7 +151,8 @@ export function textSeries(texts: string[], names: NameIndex): Next | null {
 const lastDay = () => ymdToSerial(9999, 12, 31)
 
 /**
- * Dates the same number of months apart, all on the same day of the month or all on the last one: the serial `k`
+ * Dates the same number of months apart, all on the same day of the month (which they keep: 28 Feb of two years, then
+ * 28 Feb of a leap year), or else all on the last one: the serial `k`
  * steps after the last (null past the days there are). null: no such dates. In the date system set (`setDate1904`).
  */
 export function monthSeries(serials: number[]): ((k: number) => number | null) | null {
@@ -143,8 +163,8 @@ export function monthSeries(serials: number[]): ((k: number) => number | null) |
   const month = days.map((p) => p.y * 12 + p.m - 1)
   const step = month[1] - month[0]
   if (!step || month.some((m, i) => i > 1 && m - month[i - 1] !== step)) return null
-  const ends = days.every((p) => p.d === daysInMonth(p.y, p.m))
-  if (!ends && days.some((p) => p.d !== days[0].d)) return null
+  const ends = days.some((p) => p.d !== days[0].d)
+  if (ends && days.some((p) => p.d !== daysInMonth(p.y, p.m))) return null
   return (k) => {
     const m = month[month.length - 1] + step * k
     const [y, of] = [Math.floor(m / 12), mod(m, 12) + 1]

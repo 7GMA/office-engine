@@ -62,6 +62,15 @@ describe('the drag of the fill handle goes on with', () => {
     expect((await filled(['Q1 item 3'], 3)).join()).toBe('Q1 item 3,Q1 item 4,Q1 item 5')
   })
 
+  test('two digits after a dot, a hyphen or an underscore number a part; a year has four there', async () => {
+    for (const [a, b, c] of [
+      ['Q1.01', 'Q1.02', 'Q1.03'], ['Q1-10', 'Q1-11', 'Q1-12'], ['Q4_09', 'Q4_10', 'Q4_11'], ['Q1 - 10', 'Q1 - 11', 'Q1 - 12'], ['10-Q4', '10-Q5', '10-Q6'], ['10.Q4', '10.Q5', '10.Q6'], ['4Q-10', '4Q-11', '4Q-12'],
+      ['Q4.2026', 'Q1.2027', 'Q2.2027'], ['Q4-2026', 'Q1-2027', 'Q2-2027'], ['2026_Q4', '2027_Q1', '2027_Q2'], ['4Q-2026', '1Q-2027', '2Q-2027'],
+      ['Q4 26', 'Q1 27', 'Q2 27'], ['Q4/26', 'Q1/27', 'Q2/27'], ['Q4-FY26', 'Q1-FY27', 'Q2-FY27'], ['FY26-Q4', 'FY27-Q1', 'FY27-Q2'], ["Q4-'26", "Q1-'27", "Q2-'27"], ['26Q4', '27Q1', '27Q2'],
+    ]) expect((await filled([a], 3)).join()).toBe([a, b, c].join())
+    expect((await filled(['Q1.01', 'Q1.03'], 4)).join()).toBe('Q1.01,Q1.03,Q1.05,Q1.07')
+  })
+
   test('ordinals with the letters of their number', async () => {
     expect((await filled(['9th'], 6)).join()).toBe('9th,10th,11th,12th,13th,14th')
     expect((await filled(['20TH'], 5)).join()).toBe('20TH,21ST,22ND,23RD,24TH')
@@ -75,8 +84,16 @@ describe('dates whole months apart', () => {
     expect((await filled([day(2026, 1, 15), day(2026, 2, 15)], 4)).join()).toBe('15 Jan 2026,15 Feb 2026,15 Mar 2026,15 Apr 2026')
     expect((await filled([day(2025, 12, 30), day(2026, 1, 30)], 4)).join()).toBe('30 Dec 2025,30 Jan 2026,28 Feb 2026,30 Mar 2026')
     expect((await filled([day(2023, 3, 1), day(2024, 3, 1)], 4)).join()).toBe('1 Mar 2023,1 Mar 2024,1 Mar 2025,1 Mar 2026')
-    expect((await filled([day(2026, 6, 30), day(2026, 9, 30)], 4)).join()).toBe('30 Jun 2026,30 Sep 2026,31 Dec 2026,31 Mar 2027')
+    expect((await filled([day(2026, 6, 30), day(2026, 9, 30)], 4)).join()).toBe('30 Jun 2026,30 Sep 2026,30 Dec 2026,30 Mar 2027')
     expect((await filled([day(2026, 3, 31), day(2026, 2, 28)], 4)).join()).toBe('31 Mar 2026,28 Feb 2026,31 Jan 2026,31 Dec 2025')
+  })
+
+  test('the same day in every cell is kept, also where it is the last of its months; else the last days go on', async () => {
+    expect((await filled([day(2026, 2, 28), day(2027, 2, 28)], 4)).join()).toBe('28 Feb 2026,28 Feb 2027,28 Feb 2028,28 Feb 2029')
+    expect((await filled([day(2026, 4, 30), day(2026, 6, 30)], 4)).join()).toBe('30 Apr 2026,30 Jun 2026,30 Aug 2026,30 Oct 2026')
+    expect((await filled([day(2024, 2, 29), day(2025, 2, 28)], 5)).join()).toBe('29 Feb 2024,28 Feb 2025,28 Feb 2026,28 Feb 2027,29 Feb 2028')
+    expect((await filled([day(2026, 1, 31), day(2026, 3, 31)], 5)).join()).toBe('31 Jan 2026,31 Mar 2026,31 May 2026,31 Jul 2026,30 Sep 2026')
+    expect((await filled([day(2026, 6, 30), day(2026, 9, 30), day(2026, 12, 31)], 5)).join()).toBe('30 Jun 2026,30 Sep 2026,31 Dec 2026,31 Mar 2027,30 Jun 2027')
   })
 
   test('other dates go on by days, plain numbers by their difference', async () => {
@@ -107,9 +124,25 @@ describe('the names of a language', () => {
     expect((await filled(['Montag'], 3)).join()).toBe('Montag,Montag,Montag')
     expect((await filled(['Montag'], 3, { names: seriesNames('de-DE') })).join()).toBe('Montag,Dienstag,Mittwoch')
     expect((await filled(['Monday'], 3, { names: seriesNames('de-DE') })).join()).toBe('Monday,Tuesday,Wednesday')
-    expect((await filled(['x.', 'y'], 3, { names: [['x.', 'y', 'z.']] })).join()).toBe('x.,y,z.')
-    expect((await filled(['x'], 3, { names: [['x.', 'y', 'z.']] })).join()).toBe('x,y,z')
+    expect((await filled(['xa.', 'ya'], 3, { names: [['xa.', 'ya', 'za.']] })).join()).toBe('xa.,ya,za.')
+    expect((await filled(['xa'], 3, { names: [['xa.', 'ya', 'za.']] })).join()).toBe('xa,ya,za')
     expect([seriesNames('en-GB'), seriesNames(undefined), seriesNames('no_tag!')]).toEqual([undefined, undefined, undefined])
+  })
+
+  test('names that are numbers, labels with a number or single letters are none, whoever sends them', async () => {
+    const digits = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0'))
+    for (const names of [seriesNames('lt-LT'), seriesNames('bg-BG'), [digits], [digits.map((x) => x + '.')], [digits.map((x) => '٠' + x)]]) {
+      expect((await filled(['11'], 4, { names })).join()).toBe('11,12,13,14')
+      expect((await filled(['11', '12'], 4, { names })).join()).toBe('11,12,13,14')
+    }
+    expect((await filled(['P6'], 3, { names: [['LP', 'P1', 'P2', 'P3', 'P4', 'P5', 'P6']] })).join()).toBe('P6,P7,P8')
+    for (const names of [seriesNames('et'), seriesNames('hu'), [['K', 'N']], [['b.', 'c.', 'n.']]]) expect((await filled(['N'], 3, { names })).join()).toBe('N,N,N')
+    expect((await filled(['x'], 3, { names: [['x', 'X.', 'y']] })).join()).toBe('x,x,x')
+    // (the long names of these languages go on, and names that say a number and more)
+    expect((await filled([seriesNames('lt')![3][11]], 2, { names: seriesNames('lt') })).join()).toBe([seriesNames('lt')![3][11], seriesNames('lt')![3][0]].join())
+    expect((await filled(['Tháng 12'], 2, { names: [Array.from({ length: 12 }, (_, i) => `Tháng ${i + 1}`)] })).join()).toBe('Tháng 12,Tháng 1')
+    expect((await filled(['12月'], 2, { names: [Array.from({ length: 12 }, (_, i) => `${i + 1}月`)] })).join()).toBe('12月,1月')
+    expect((await filled(['日'], 3, { names: [['日', '月', '火', '水', '木', '金', '土']] })).join()).toBe('日,月,火')
   })
 
   test('lists that are none are passed over, whoever sends them', async () => {
