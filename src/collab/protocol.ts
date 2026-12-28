@@ -169,7 +169,11 @@ export interface Snapshot<Op = unknown> {
    * keep (see `docxInit`). `[]` is a snapshot of that kind too, at which nothing changed.
    */
   init?: Op[]
-  /** with `init`: the fingerprint (`Adapter.digest`) of the file they apply to, as a copy holds it once opened */
+  /**
+   * The fingerprint (`Adapter.digest`) of the room's base file, as a copy holds it once opened: with `init`, that of the
+   * file it applies to. A client says by it whether changes it made before the first batch are of this room (see
+   * `UnsentHead.file`).
+   */
   origin?: string
   /** the highest revision among the batches it holds (`Batch.rev`; none: 0): a client of a lower one cannot join the room */
   rev?: number
@@ -253,3 +257,8 @@ export type HubMsg =
   | { t: 'error'; message: string }
 
 export const PEER_COLORS = ['#1a73e8', '#e8710a', '#188038', '#d93025', '#9334e6', '#c5221f', '#007b83', '#b06000', '#3f51b5', '#e52592']
+
+/** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
+export const TOO_OLD = 'Operation is too old to merge; reopen the document'
+export const MALFORMED = 'Malformed message'
+export const REFUSED_OPS: readonly string[] = [TOO_OLD, MALFORMED]

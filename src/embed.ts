@@ -54,14 +54,15 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * file-menu / open / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
- * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at).
+ * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
+ * changes the room does not have yet are not kept on the device).
  * Properties: `file` (File/Blob/ArrayBuffer) for local data; `icons` (map or resolver, as DocViewer's `icons`);
  * `fonts` (as DocViewer's `fonts`, bytes too; over the attribute); `strings` (texts replacing the optional enclosing table or English).
  * `controller` (ViewerController) for state and commands; `headless` displays the document alone; `pdfjs` (as
  * DocViewer's `pdfjs`: the module, a function importing it, `{ module, assets }`; over the attribute).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
   private viewer?: MountedViewer
   private _file?: Blob | ArrayBuffer
   private _icons?: Icons
@@ -164,6 +165,7 @@ export class OfficeViewerElement extends ElementBase {
               room: this.getAttribute('room')!,
               base: Number(this.getAttribute('base')) || 0,
               user: { name: this.getAttribute('user') || 'Guest' },
+              keepUnsent: this.getAttribute('keep-unsent') !== 'false',
             }
           : undefined,
       comments:

@@ -461,6 +461,7 @@ Comment text is plain (lines kept); formatting inside comments read from a file 
 - PPTX: only the edited paragraphs (`a:p`) are regenerated; the others of the same text keep their XML
 - Unchanged ZIP entries are copied as-is (no recompression)
 - A part written as other programs write XML (single quotes, blanks in tags, comments, UTF-16, other namespace prefixes, rows without their numbers) is saved as one Office reads: a part that is changed is written in UTF-8, and in a spreadsheet or a presentation in Office's way of writing tags; a save without an edit changes nothing. A sheet whose rows cannot be found fails the save with a message rather than lose them
+- In a shared document, changes made while offline are kept on the device until the room has them, over a reload or a closed tab too ([what is kept](collaboration.md#changes-kept-on-the-device))
 
 | Operation                              | File                                  | Time           |
 |----------------------------------------|---------------------------------------|----------------|
