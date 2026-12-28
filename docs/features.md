@@ -287,7 +287,7 @@ Diagram sources open as a document holding the drawing (an SVG picture, editable
 
 ### DOCX
 
-- **Typing**: type/delete/Enter, paste (keeps formatting when pasting from Word/Google Docs/web), IME input (e.g. Vietnamese)
+- **Typing**: type/delete/Enter, paste (keeps formatting when pasting from Word/Google Docs/web), IME input (e.g. Vietnamese). Enter at the end of formatted text goes on in that format (a format picked but not typed in yet included; not in the link or comment the text is in), and a paragraph of which all the text is deleted keeps the format its text began with; both are saved with the empty paragraph. In a list the number or bullet takes the format its item ends in when Enter is pressed there (not while changes are tracked). After a heading whose style names another one for the next paragraph, that style alone decides
 - **Text formatting**: B/I/U/S, superscript/subscript, font, size, color, highlight, paint format. A selection that is bold in part gets bold whole, one that is bold whole loses it (the same for I, U, S, superscript and subscript); the button is pressed when all of the selected text has it
 - **Styles**: Normal, Title, Subtitle, Heading 1–6 always available (created in the file when missing; Ctrl/⌘+Alt+0…6), update a style to match the selection (right-click → Update style to match: font, size, color, B/I/U/S, alignment and spacing go into the style, every paragraph of it follows; written to that file's own styles only), document outline panel
 - **Paragraphs**: alignment (left, center, right, justify, distribute: Word's scattered text, its last line stretched too), line spacing, bullet/number list, indent, page break

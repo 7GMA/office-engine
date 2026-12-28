@@ -1,0 +1,282 @@
+/** Enter at the end of formatted text goes on in the format, and a paragraph emptied keeps it (#343) */
+import { afterEach, describe, expect, test } from 'bun:test'
+import type { Block, Paragraph, StyleInfo } from '../src/core/docx/types'
+import { DocumentClient } from '../src/core/worker/client'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
+import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
+import { plen, type RRun, type Sel } from '../src/react/edit/rich'
+import { bareDocx, para } from './docx-builder'
+
+const clients: DocumentClient[] = []
+afterEach(() => {
+  for (const client of clients.splice(0)) client.destroy()
+})
+
+async function editor(src: Blob) {
+  const client = await DocumentClient.open(src, { worker: false })
+  clients.push(client)
+  const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
+  client.on('docx:blocks', (blocks) => st.blocks.push(...blocks))
+  await client.call('docx.start')
+  const ed = new DocxEditor(client, st, () => {})
+  let at: Sel | null = null
+  ed.input.sel = () => at
+  ed.input.readSel = () => null
+  const select = (pa: string, o: number, to = o) => (at = ed.input.lastSel = { a: { pa, o }, f: { pa, o: to } })
+  /** the worker has answered: what was typed is as the file has it */
+  const settle = async () => {
+    while (ed.busy) await Bun.sleep(1)
+  }
+  const len = (pa: string) => plen(ed.para(pa)!.runs as RRun[])
+  /** types at the caret; where that is then */
+  const type = (text: string) => {
+    const { pa, o } = at!.a
+    opInsert(ed, at!, text)
+    select(pa, o + text.length)
+  }
+  const enter = () => {
+    const [dir, i] = [at!.a.pa.replace(/\d+$/, ''), Number(at!.a.pa.split('.').pop())]
+    opEnter(ed, at!)
+    select(`${dir}${i + 1}`, 0)
+  }
+  const looks = () => st.blocks.filter((b): b is Paragraph => b.t === 'p').map(lookOf)
+  const reopened = async () => {
+    await settle()
+    const file = await client.call('save')
+    const xml = await (await ZipArchive.open(new BlobSource(file))).text('word/document.xml')
+    return { file, xml, ...(await editor(file)) }
+  }
+  return { client, ed, st, select, settle, len, type, enter, looks, reopened }
+}
+
+/** the text of a paragraph, each run with what is set on it */
+const lookOf = (p: Paragraph) =>
+  p.runs.map((r) => (r.t !== 'text' ? '*' : `${r.text}${[r.s.b && 'b', r.s.i && 'i', r.s.u && r.s.u !== 'none' && 'u', r.s.sz && r.s.sz !== 11 && r.s.sz, r.s.color, r.s.font?.includes('Courier') && 'Courier', r.href && 'link', r.cm && 'cm'].filter(Boolean).map((x) => `<${x}>`).join('')}`)).join('|')
+const run = (text: string, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`
+const p = (...runs: string[]) => `<w:p>${runs.join('')}</w:p>`
+const RICH = '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/><w:b/><w:color w:val="C00000"/><w:sz w:val="40"/>'
+const LOOK = '<b><20><#c00000><Courier>'
+
+describe('Enter at the end of formatted text', () => {
+  for (const wait of [false, true]) {
+    const when = wait ? 'after the engine answered' : 'typed on at once'
+    test(`goes on in the format of the file's text and of text formatted here (${when})`, async () => {
+      const e = await editor(await bareDocx(p(run('plain '), run('rich', RICH)) + para('last')))
+      e.select('0', 10)
+      e.enter()
+      if (wait) await e.settle()
+      expect(e.ed.state()).toMatchObject({ b: true, sz: 20, color: '#c00000' })
+      e.type('next')
+      e.ed.toggle('i')
+      e.type(' it')
+      e.enter()
+      if (wait) await e.settle()
+      e.type('third')
+      await e.settle()
+      const want = ['plain |rich' + LOOK, 'next' + LOOK + '| it<b><i>' + LOOK.slice(3), 'third<b><i>' + LOOK.slice(3), 'last']
+      expect(e.looks()).toEqual(want)
+      expect((await e.reopened()).looks()).toEqual(want)
+      while (e.ed.canUndo) e.ed.undo()
+      expect(e.looks()).toEqual(['plain |rich' + LOOK, 'last'])
+      while (e.ed.canRedo) e.ed.redo()
+      expect((await e.reopened()).looks()).toEqual(want)
+    })
+  }
+
+  test('a format picked with nothing typed in it goes along, one taken off stays off', async () => {
+    const e = await editor(await bareDocx(p(run('bold', '<w:b/>'))))
+    e.select('0', 4)
+    e.ed.toggle('b')
+    e.ed.toggle('i')
+    e.enter()
+    await e.settle()
+    e.type('it')
+    expect(e.looks()).toEqual(['bold<b>', 'it<i>'])
+    expect((await e.reopened()).looks()).toEqual(['bold<b>', 'it<i>'])
+  })
+
+  test('the empty paragraph has the format in the file, and is typed in after opening it again', async () => {
+    const e = await editor(await bareDocx(p(run('rich', RICH))))
+    e.select('0', 4)
+    e.enter()
+    const again = await e.reopened()
+    expect(again.xml).toMatch(/<w:p><w:pPr><w:rPr><w:rFonts [^>]*Courier New[^>]*\/><w:b\/><w:color w:val="C00000"\/><w:sz w:val="40"\/><\/w:rPr><\/w:pPr><\/w:p>/)
+    again.select('1', 0)
+    expect(again.ed.state()).toMatchObject({ b: true, sz: 20 })
+    again.type('x')
+    // (shown so before the engine answers)
+    expect(again.looks()).toEqual(['rich' + LOOK, 'x' + LOOK])
+    expect((await again.reopened()).looks()).toEqual(['rich' + LOOK, 'x' + LOOK])
+  })
+
+  test('plain text goes on plain where the mark of its paragraph is not, before other text and after it', async () => {
+    const e = await editor(await bareDocx(`<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>${run('plain')}</w:p>`))
+    e.select('0', 5)
+    e.enter()
+    await e.settle()
+    e.type('next')
+    expect((await e.reopened()).looks()).toEqual(['plain', 'next'])
+  })
+
+  test('a link, a comment and a tracked change stay where they are', async () => {
+    const link = '<w:hyperlink w:anchor="a"><w:r><w:rPr><w:b/><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr><w:t>link</w:t></w:r></w:hyperlink>'
+    const ins = `<w:ins w:id="7" w:author="Ann" w:date="2024-01-01T00:00:00Z">${run('new', '<w:b/>')}</w:ins>`
+    const e = await editor(await bareDocx(p(run('to ', '<w:b/>'), link) + p(ins) + p(run('noted', '<w:b/>'))))
+    e.select('2', 5)
+    expect(e.ed.markComment('A0000001', e.ed.commentRange(e.select('2', 0, 5))!)).toBe(true)
+    e.select('2', 5)
+    e.enter()
+    await e.settle()
+    e.type('c')
+    expect(e.looks().slice(2)).toEqual(['noted<b><cm>', 'c<b>'])
+    e.select('1', 3)
+    e.enter()
+    e.select('0', 7)
+    e.enter()
+    await e.settle()
+    e.type('a')
+    e.select('3', 0)
+    e.type('b')
+    const again = await e.reopened()
+    expect(again.looks()[1]).toBe('a<b>')
+    expect(again.looks()[3]).toBe('b<b>')
+    expect(again.xml.match(/<w:ins /g)?.length).toBe(1)
+  })
+
+  test('of a heading: the next paragraph is as its own style says', async () => {
+    const styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:next w:val="Normal"/><w:rPr><w:sz w:val="32"/></w:rPr></w:style>'
+    const head = `<w:p><w:pPr><w:pStyle w:val="H1"/><w:rPr><w:color w:val="C00000"/></w:rPr></w:pPr>${run('Head', '<w:color w:val="C00000"/>')}</w:p>`
+    for (const wait of [false, true]) {
+      const e = await editor(await bareDocx(head, { styles }))
+      e.ed.styles = [{ id: 'H1', name: 'heading 1', next: 'Normal' }] as StyleInfo[]
+      e.select('0', 4)
+      e.enter()
+      if (wait) await e.settle()
+      e.type('text')
+      await e.settle()
+      expect(e.looks()).toEqual(['Head<16><#c00000>', 'text'])
+      expect((await e.reopened()).looks()).toEqual(['Head<16><#c00000>', 'text'])
+      // (within the heading it stays one)
+      e.select('0', 2)
+      e.enter()
+      expect((await e.reopened()).looks()).toEqual(['He<16><#c00000>', 'ad<16><#c00000>', 'text'])
+    }
+  })
+})
+
+describe('a paragraph emptied', () => {
+  for (const wait of [false, true])
+    test(`keeps the format of its text${wait ? ' (after the engine answered)' : ''}; undo brings the text back`, async () => {
+      const e = await editor(await bareDocx(p(run('ab', RICH), run('cd')) + para('last')))
+      e.select('0', 4)
+      for (let o = 4; o; o--) {
+        opBackspace(e.ed, e.select('0', o))
+        if (wait) await e.settle()
+      }
+      e.select('0', 0)
+      expect(e.ed.state()).toMatchObject({ b: true, sz: 20 })
+      e.type('new')
+      expect((await e.reopened()).looks()).toEqual(['new' + LOOK, 'last'])
+      while (e.ed.canUndo) e.ed.undo()
+      expect((await e.reopened()).looks()).toEqual(['ab' + LOOK + '|cd', 'last'])
+    })
+
+  test('typing over all of it, over several paragraphs too, takes the format it starts with', async () => {
+    const e = await editor(await bareDocx(p(run('ab', RICH), run('cd')) + p(run('ef', '<w:i/>'))))
+    opInsert(e.ed, e.select('0', 0, 4), 'x')
+    await e.settle()
+    expect(e.looks()).toEqual(['x' + LOOK, 'ef<i>'])
+    e.ed.undo()
+    await e.settle()
+    opDelete(e.ed, (e.select('0', 0), { a: { pa: '0', o: 0 }, f: { pa: '1', o: 2 } }))
+    await e.settle()
+    e.select('0', 0)
+    e.type('y')
+    expect((await e.reopened()).looks()).toEqual(['y' + LOOK])
+  })
+
+  test('text without a format leaves none, and nothing is written for it', async () => {
+    const e = await editor(await bareDocx(para('ab')))
+    e.select('0', 2)
+    e.enter()
+    e.type('c')
+    opBackspace(e.ed, e.select('1', 1))
+    expect((await e.reopened()).xml).not.toContain('<w:rPr>')
+  })
+})
+
+test('the number of a list item has the format its text ends in, once Enter is pressed; plain text beside it stays plain', async () => {
+  const e = await editor(await bareDocx(para('x')))
+  opDelete(e.ed, e.select('0', 0, 1))
+  e.select('0', 0)
+  e.ed.setList('number')
+  await e.settle()
+  e.type('small ')
+  e.ed.setSize(24)
+  e.type('big')
+  e.enter()
+  await e.settle()
+  e.type('next')
+  const again = await e.reopened()
+  const marks = again.st.blocks.map((b) => (b as Paragraph).marker?.s.sz)
+  expect(marks).toEqual([24, 24])
+  expect(again.looks()).toEqual(['small |big<24>', 'next<24>'])
+  e.enter()
+  e.enter()
+  await e.settle()
+  expect(e.ed.para('2')!.lst).toBeUndefined()
+})
+
+test('in a table cell, and with changes tracked', async () => {
+  const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p(run('rich', RICH))}</w:tc></w:tr></w:tbl>`
+  const e = await editor(await bareDocx(cell + p(run('bold', '<w:b/>'))))
+  e.select('0.0.0.0', 4)
+  e.enter()
+  await e.settle()
+  e.type('next')
+  e.ed.tracking = true
+  e.select('1', 4)
+  e.enter()
+  await e.settle()
+  e.type('x')
+  // (all of it deleted: it is still there, and what is typed beside it has its look)
+  opDelete(e.ed, e.select('1', 0, 4))
+  const again = await e.reopened()
+  const t = again.st.blocks[0] as Extract<Block, { t: 'tbl' }>
+  expect(t.rows[0].cells[0].blocks.map((b) => lookOf(b as Paragraph))).toEqual(['rich' + LOOK, 'next' + LOOK])
+  expect(again.looks()).toEqual(['bold<b>', 'x<b>'])
+  expect((again.st.blocks[2] as Paragraph).runs[0]).toMatchObject({ tc: { k: 'ins' } })
+})
+
+test('random edits: what the editor shows is what the saved file has', async () => {
+  let seed = 7
+  const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  for (let round = 0; round < 60; round++) {
+    const e = await editor(await bareDocx(p(run('one', RICH), run(' two')) + `<w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr></w:p>` + p(run('three', '<w:b/>'))))
+    const steps: string[] = []
+    for (let k = 0; k < 14; k++) {
+      const pa = String(rnd(e.st.blocks.length))
+      const n = e.len(pa)
+      const o = rnd(3) ? n : rnd(n + 1)
+      e.select(pa, o)
+      const what = rnd(7)
+      steps.push(`${what}@${pa}:${o}`)
+      if (what < 2) e.enter()
+      else if (what === 2) e.type('t' + k)
+      else if (what === 3 && n) opDelete(e.ed, e.select(pa, 0, n))
+      else if (what === 4) (e.ed.toggle(rnd(2) ? 'b' : 'i'), e.type('f' + k))
+      else if (what === 5 && n) opBackspace(e.ed, e.select(pa, n))
+      else if (what === 6) rnd(2) ? e.ed.undo() : e.ed.redo()
+      if (rnd(2)) await e.settle()
+    }
+    await e.settle()
+    // (an empty paragraph too: what is typed there)
+    e.st.blocks.forEach((b, i) => !(b as Paragraph).runs.length && opInsert(e.ed, e.select(String(i), 0), 'z'))
+    const shown = e.looks()
+    await e.settle()
+    expect([steps, e.looks()]).toEqual([steps, shown])
+    expect([steps, (await e.reopened()).looks()]).toEqual([steps, shown])
+  }
+})

@@ -705,7 +705,7 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
 }
 
 /** whether a paragraph's changes may reach the list it is in (nearly every paragraph made by an Enter says it has no page break) */
-const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak')
+const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak' && k !== 'mark')
 
 async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: string) {
   const val = W + 'val'
@@ -1428,12 +1428,24 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
     // looks (and the default of text typed into an empty paragraph), not a property of the runs, which Word never takes from
     // it ("Marks" in a paragraph whose mark is bold stays plain). Only text with no source run (just typed, a field made
     // here) starts from the mark's.
-    const r = own ?? (src ? undefined : markRPr)
+    const r = own ?? (src || spec.pd?.mark?.bare ? undefined : markRPr)
     if (!r) return undefined
     const c = clone(r)
     // a format change of the run's own properties is the file's (someone else's, to review); the paragraph mark's is not the run's
     removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
+  }
+  const mark = spec.pd?.mark
+  if (mark) {
+    const own = baseRPr(mark.src) ?? el(W + 'rPr')
+    if (mark.set?.link === null) dropLinkLook(own, mark.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
+    if (mark.set) applyRunSet(own, mark.set, W)
+    removeKids(own, (l) => l === 'rPrChange' || l === 'mdMark' || l === 'src')
+    // (what is tracked of the mark is no part of its look, and stays)
+    const tracked = kidsOf(markRPr).filter((c) => PARA_CHANGES.has(local(c.q)))
+    const last = tracked.filter((c) => local(c.q) === 'rPrChange')
+    own.c = [...tracked.filter((c) => !last.includes(c)), ...own.c, ...last]
+    setOrdered(pPr, own.c.length ? own : undefined, 'rPr', PPR_ORDER)
   }
   /** the tracked change of format in `rPr`, written from the run `src` of the file, has an id of its own each time but the first */
   const ownFormatChange = (rPr: RNode | undefined, src: SrcRef | undefined) => {

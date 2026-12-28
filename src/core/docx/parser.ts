@@ -751,6 +751,8 @@ export class Converter {
     }
     this.inlines(el.c, base, undefined, undefined, sink)
     stand(cur.runs.length)
+    // an empty line of which the mark has a look of its own: what is typed there is written with it, and shown so at once
+    if (pid !== undefined && kid(pPr, 'rPr')?.c.length) for (const part of parts) if (!part.runs.length) part.caret = { t: 'text', text: '', s: markRs }
     // (one not met among the runs, in a text box say, stands at the paragraph's start)
     for (const part of parts) {
       const here = bm.filter((name) => (stands.get(name)?.part ?? parts[0]) === part)
