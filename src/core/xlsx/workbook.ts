@@ -30,6 +30,7 @@ import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
 import { totalsFor, type TotalAt } from './totals'
+import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
@@ -958,6 +959,32 @@ async function readDynamicCm(pkg: OpcPackage, rels: Rels): Promise<Set<number>> 
   return out
 }
 
+/** what table part `part` (its root `t`) says of its table, on the sheet named `sheet`; undefined when it describes none */
+export function tableInfo(t: XEl, sheet: string, part: string): TableInfo | undefined {
+  const ref = t.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
+  const name = t.a.displayName ?? t.a.name
+  if (!ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) return undefined
+  const listed = kid(t, 'autoFilter')?.a.ref
+  const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
+  const info = kid(t, 'tableStyleInfo')
+  const on = (v: string | undefined) => v === '1' || v === 'true'
+  const look = info?.a.name
+    ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
+    : undefined
+  return {
+    name,
+    sheet,
+    ...ref,
+    headers: t.a.headerRowCount === '0' ? 0 : 1,
+    totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
+    columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
+    ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
+    ...(look ? { look } : {}),
+    part,
+    ...((t.a.tableType ?? 'worksheet') !== 'worksheet' ? { bound: true } : {}),
+  }
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1080,27 +1107,8 @@ export class XlsxWorkbook {
         for (const r of rels?.values() ?? []) {
           if (!r.type.endsWith('/table') || r.external || !this.pkg.has(r.target)) continue
           const t = await this.pkg.xml(r.target, false).catch(() => undefined)
-          const ref = t?.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
-          const name = t?.a.displayName ?? t?.a.name
-          if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
-          const listed = kid(t, 'autoFilter')?.a.ref
-          const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
-          const info = kid(t, 'tableStyleInfo')
-          const on = (v: string | undefined) => v === '1' || v === 'true'
-          const look = info?.a.name
-            ? { name: info.a.name, firstColumn: on(info.a.showFirstColumn), lastColumn: on(info.a.showLastColumn), rowStripes: on(info.a.showRowStripes), columnStripes: on(info.a.showColumnStripes) }
-            : undefined
-          out.push({
-            name,
-            sheet: sheet.name,
-            ...ref,
-            headers: t.a.headerRowCount === '0' ? 0 : 1,
-            totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
-            columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
-            ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
-            ...(look ? { look } : {}),
-            part: r.target,
-          })
+          const info = t && tableInfo(t, sheet.name, r.target)
+          if (info) out.push(info)
         }
         return out
       }),
@@ -1127,6 +1135,14 @@ export class XlsxWorkbook {
       this.listed = { of: this.tables, by }
     }
     return this.listed.by.get(this.sheets[index]?.name ?? '') ?? []
+  }
+
+  /** the last data cell of each table of a sheet that takes a new row from Tab there (none where the sheet is protected) */
+  tableEnds(index: number): TableEnd[] {
+    const d = this.sheetsData.get(index)
+    const on = this.sheets[index]?.name
+    if (!d || d.protection || d.pages) return []
+    return this.tables.filter((t) => t.sheet === on && !t.bound && t.r1 - t.totals >= t.r0 + t.headers).map((t) => ({ table: t.name, r: t.r1 - t.totals, c: t.c1, c0: t.c0, ...(t.totals ? { totals: true } : {}) }))
   }
 
   /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
@@ -1355,6 +1371,7 @@ export class XlsxWorkbook {
       p.merges = d.merges
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
+      p.tableEnds = this.tableEnds(sheet)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
