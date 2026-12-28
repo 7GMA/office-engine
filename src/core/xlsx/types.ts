@@ -54,6 +54,17 @@ export interface RowAttrs {
   x?: Record<string, string>
 }
 
+/** the table around a selection (`xlsx.region`) */
+export interface Region {
+  range: Range
+  /** its first row is a header */
+  header: boolean
+  /** no telling: what the first row shows, all of it words over words */
+  unsure?: string[]
+  /** the header rows of tables among its columns */
+  headerRows?: number[]
+}
+
 export interface Merge {
   r0: number
   c0: number
@@ -404,6 +415,8 @@ export type Relocation =
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
 export interface XlsxEditResult {
+  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides) */
+  replaced?: { cells: number; left: number }
   /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */

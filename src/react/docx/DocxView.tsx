@@ -21,6 +21,7 @@ import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type Comme
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
 import { FindBar, type Match } from './FindBar'
+import { findLive } from './track'
 import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
@@ -771,7 +772,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const collectMatches = (q: string, max: number): Match[] => {
     const out: Match[] = []
     const scan = (p: Paragraph, pa: string, bi: number) => {
-      for (const [a, b] of findAll(runsText(p.runs as RRun[]), q, max - out.length)) out.push({ pa, a, b, bi })
+      // (edited, text marked as deleted is no longer part of the text: a replacement would be put into it. Where the
+      // document is only read, what the page shows is found)
+      const found = isEditing ? findLive(p.runs, q, max - out.length) : findAll(runsText(p.runs as RRun[]), q, max - out.length)
+      for (const [a, b] of found) out.push({ pa, a, b, bi })
     }
     st.blocks.forEach((b, bi) => {
       if (editable(b)) scan(b, String(bi), bi)
@@ -784,7 +788,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const found = useMemo<Match[]>(
     () => (find.open && find.q ? collectMatches(find.q, MAX_SHOWN_MATCHES + 1) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [find.q, find.open, version],
+    [find.q, find.open, version, isEditing],
   )
   const moreMatches = found.length > MAX_SHOWN_MATCHES
   const matches = useMemo(() => (moreMatches ? found.slice(0, MAX_SHOWN_MATCHES) : found), [found, moreMatches])
@@ -835,7 +839,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     showRanges('de-find-cur', curR)
   })
 
-  const replaceMatch = (m: Match, text: string) => opInsert(editor, { a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, text)
+  const replaceMatch = (m: Match, text: string) => editor.replaceText(m.pa, m.a, m.b, text)
   /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
   const fromBar = (apply: () => void) => {
     const sel = editor.input.sel() ?? editor.all()

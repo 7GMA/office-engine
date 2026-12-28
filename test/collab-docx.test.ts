@@ -13,6 +13,7 @@ import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
 import { wordDocx } from './comments-builder'
+import { bareDocx, para } from './docx-builder'
 import { idsTwice } from './collab-fuzz-docx'
 import { genParagraph } from '../src/core/docx/writer'
 import { paraSpec } from '../src/core/docx/spec'
@@ -1094,6 +1095,24 @@ describe('collab docx table formatting', () => {
 })
 
 describe('collab docx page setup', () => {
+  test('another paper size leaves a landscape section landscape in every copy and for a late joiner (#758)', async () => {
+    const hub = new CollabHub()
+    const src = await bareDocx(para('tall', '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>') + para('wide', '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>') + para('end'), { sectPr: '<w:pgSz w:w="11906" w:h="16838"/>' })
+    const a = await open(hub, 'Ann', () => 3, src)
+    const b = await open(hub, 'Bob', () => 5, src)
+    await settle([a.collab, b.collab])
+    const sizes = async (x: typeof a) => [...(await (await ZipArchive.open(new BlobSource(await x.client.call('save')))).text('word/document.xml')).matchAll(/<w:pgSz w:w="(\d+)" w:h="(\d+)"/g)].map((m) => `${m[1]}x${m[2]}`)
+    await a.editor.setPage({ w: 612, h: 792 })
+    await settle([a.collab, b.collab])
+    const c = await open(hub, 'Cid', () => 0, src)
+    await settle([a.collab, b.collab, c.collab])
+    for (const x of [a, b, c]) expect(await sizes(x)).toEqual(['12240x15840', '15840x12240', '12240x15840'])
+    a.editor.undo()
+    await settle([a.collab, b.collab, c.collab])
+    for (const x of [a, b, c]) expect(await sizes(x)).toEqual(['11906x16838', '16838x11906', '11906x16838'])
+    for (const x of [a, b, c]) x.client.destroy()
+  })
+
   test('a page setup change reaches the other editor, its file and a late joiner; undo goes back for everyone', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'Ann', () => 3)

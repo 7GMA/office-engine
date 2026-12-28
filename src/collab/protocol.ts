@@ -74,8 +74,7 @@
  *   again, and a duplicated one all its formulas
  * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
  *   those cells out of them, where it left them and put its own beside them
- * - 33: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
- *   of the language it was made in)
+ * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
  * - 34: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
  *   the view as not scrolled
  * - 35: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
@@ -87,8 +86,10 @@
  * - 38: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
  * - 39: footnotes and endnotes are counted again after an edit (each copy counts them itself)
+ * - 40: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
+ *   of the language it was made in)
  */
-export const OPS_REV = 39
+export const OPS_REV = 40
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

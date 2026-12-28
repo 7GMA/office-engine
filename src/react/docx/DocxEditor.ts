@@ -21,7 +21,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from '
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, linkOf, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -3232,6 +3232,22 @@ export class DocxEditor implements RichHost<Paragraph> {
   insertText(text: string) {
     const sel = this.input.sel()
     if (sel) opInsert(this, sel, text)
+  }
+
+  /** Puts `text` in place of [a, b) of a paragraph (Find and Replace). What is marked as deleted in there is no part of what is replaced: it stays, after the new text. */
+  replaceText(pa: string, a: number, b: number, text: string) {
+    const p = this.para(pa)
+    if (!p) return
+    const sel = { a: { pa, o: a }, f: { pa, o: b } }
+    // (the edit is made here, wherever the caret is: what a tracked change takes in is told by that, and Undo selects it)
+    this.input.lastSel = sel
+    const runs = p.runs as RRun[]
+    const gone = sliceRuns(runs, a, b).filter((r) => (r as Inline).tc?.k === 'del')
+    // (suggesting: nothing of it goes, and the new text is put beside it)
+    if (!gone.length || this.tracking) return opInsert(this, sel, text)
+    const rest = normalize([...splitRuns(runs, a)[0], ...gone, ...splitRuns(runs, b)[1]])
+    const at = { pa, o: a + text.length }
+    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b)))], { a: at, f: at }, { label: 'type', keep: [a, plen(runs) - b], want: true })
   }
 
   // ---------------------------------------------------------------- paint format

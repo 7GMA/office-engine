@@ -72,12 +72,23 @@ export function PromptDialog({ spec, onClose }: { spec: PromptSpec; onClose: () 
   )
 }
 
-/** Yes / no question (no window.confirm: works in sandboxed / embedded pages). */
-export function ConfirmDialog(props: { title: string; message: ReactNode; ok: string; onOk: () => void; onClose: () => void }) {
+/** Yes / no question, or one with two answers (`other`) (no window.confirm: works in sandboxed / embedded pages). */
+export function ConfirmDialog(props: { title: string; message: ReactNode; ok: string; onOk: () => void; onClose: () => void; other?: { label: string; run: () => void } }) {
   const t = useStrings()
   const Dialog = useHostUI().Dialog ?? DefaultDialog
   const actions: DialogAction[] = [
     { label: t.common.cancel, onClick: props.onClose },
+    ...(props.other
+      ? [
+          {
+            label: props.other.label,
+            onClick: () => {
+              props.onClose()
+              props.other!.run()
+            },
+          },
+        ]
+      : []),
     {
       label: props.ok,
       primary: true,
