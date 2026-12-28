@@ -364,7 +364,7 @@ export class Engine {
       case 'collab.docx.places':
         return docxPlaces(this.need(this.docx))
       case 'xlsx.block':
-        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number)
+        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true)
       case 'xlsx.cell':
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':

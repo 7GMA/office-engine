@@ -6,7 +6,7 @@ import { shiftFormula, translateFormula, translator } from './formula'
 import type { ColInfo, Merge, Range, RowAttrs } from './types'
 import type { Shift } from './follow'
 import type { CellXtra } from './cellxtra'
-import { MAX_COL, MAX_ROWS, T_EMPTY, type FilterCol, type SheetData } from './workbook'
+import { MAX_COL, MAX_ROWS, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
 
@@ -60,6 +60,7 @@ export function snapshot(d: SheetData): Snapshot {
 }
 
 export function restore(d: SheetData, s: Snapshot) {
+  wrote(d)
   // (the rows of the snapshot themselves: they are held, a change copies them)
   d.rows = s.rows.slice()
   d.formulas = new Map(s.formulas)
@@ -189,6 +190,7 @@ function shiftedLast(last: number, at: number, delta: number, limit: number): nu
  */
 export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col', at: number, delta: number, others: { name: string; d: SheetData }[]): FormulaEdit[] {
   materializeShared(d)
+  wrote(d)
   d.shifts.push({ axis, at, delta })
   const end = at - delta
   if (axis === 'row') {

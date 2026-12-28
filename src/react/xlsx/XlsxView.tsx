@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
@@ -70,6 +71,8 @@ interface CachedBlock {
   own: Map<number, number>
   /** the rows that are not fitted to their text (`RowOut.fixed`) */
   fixed: Set<number>
+  /** what the conditional formats make of the places of its rows */
+  cf?: Looks
   /** `BlockOut.setRows` */
   setRows?: boolean
   complete: boolean
@@ -104,6 +107,9 @@ class SheetState {
   colStyles: [number, number, number][] = []
   frozen = { rows: 0, cols: 0 }
   gridLines = true
+  /** the sheet has conditional formats (`BlockOut.cond`); some of them give borders */
+  cond = false
+  condBorders = false
   blocks = new Map<number, CachedBlock>()
   inflight = new Set<number>()
   /** how many edits changed rows here: a block asked for before one holds the rows of before it */
@@ -312,6 +318,7 @@ class XlsxStore {
       s.blocks.clear()
       this.edits++
     }
+    if (p.recalc || p.restyled) this.restyle(p.restyled ? s : undefined)
     s.rows = Math.max(s.rows, p.rows)
     s.cols = Math.max(s.cols, p.cols)
     if (p.merges) s.merges = p.merges
@@ -347,7 +354,10 @@ class XlsxStore {
           }
           // (asked before an edit that came meanwhile: these are the rows of before it, to read once more)
           const old = edits !== s.edits
-          blocks.set(b, { rows, own, fixed, setRows: res.setRows, complete: res.complete && !old, rowsAt, ...(old ? { stale: true } : {}) })
+          const cf = looksOf(res.rows)
+          if (res.cond) s.cond = true
+          s.condBorders ||= hasBorders(cf)
+          blocks.set(b, { rows, own, fixed, cf, setRows: res.setRows, complete: res.complete && !old, rowsAt, ...(old ? { stale: true } : {}) })
           if (blocks.size > 400) {
             const firstKey = blocks.keys().next().value as number
             blocks.delete(firstKey)
@@ -374,6 +384,19 @@ class XlsxStore {
     this.emit()
   }
 
+  /**
+   * An edit may change the look of any cell of a sheet with conditional formats (the largest of a range, a value now
+   * there twice, a formula of a rule that reads another sheet): what is kept of such sheets is read again, shown as it
+   * is meanwhile. `also`: a sheet that has just got them.
+   */
+  private restyle(also?: SheetState) {
+    for (const s of this.sheets.values()) {
+      if (!s.cond && s !== also) continue
+      s.edits++
+      for (const b of s.blocks.values()) outdate(b)
+    }
+  }
+
   /** applies an edit result: new styles, layout, sheet list + refetch of touched rows */
   applied(res: XlsxEditResult | null, meta: WorkbookMeta) {
     if (!res) return
@@ -391,6 +414,7 @@ class XlsxStore {
       this.emit()
       return
     }
+    this.restyle()
     for (const i of res.recalc ?? []) {
       const x = this.sheets.get(i)
       if (!x) continue
@@ -428,6 +452,11 @@ class XlsxStore {
 
   row(sheet: number, r: number): CellOut[] | undefined {
     return this.sheets.get(sheet)?.blocks.get(Math.floor(r / BLOCK))?.rows.get(r)
+  }
+
+  /** what the conditional formats make of a place */
+  look(sheet: number, r: number, c: number) {
+    return lookAt(this.sheets.get(sheet)?.blocks.get(Math.floor(r / BLOCK))?.cf?.get(r), c)
   }
 
   /**
@@ -1526,7 +1555,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const m of near)
       for (let r = Math.max(m.r0, rows[0]); r <= Math.min(m.r1, rows[rows.length - 1]); r++)
         for (let c = Math.max(m.c0, cols[0]); c <= Math.min(m.c1, cols[cols.length - 1]); c++) merged.set(r * 16384 + c, m)
-    const own = (r: number, c: number, side: Side) => parseBorder(styles[styleAt(r, c)]?.[side])
+    const own = (r: number, c: number, side: Side) => parseBorder(store.look(sheet, r, c)?.css?.[side] ?? styles[styleAt(r, c)]?.[side])
     return borderLines(rows, cols, (r) => rowAxis.pos(r), (c) => colAxis.pos(c), (r, c, side, next) => {
       // (nothing across a freeze line that does not show beside this pane: `paneSide`)
       if (r < Math.max(0, rowSide[0]) || r > rowSide[1] || c < Math.max(0, colSide[0]) || c > colSide[1]) return undefined
@@ -1582,20 +1611,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // `room`: the columns a text may run over, from the one after the cell that stops it on the left to the one before
     // that on the right
     const cellEl = (r: number, cell: CellOut, wOverride?: number, hOverride?: number, room?: { left: number; right: number }, merged?: Merge) => {
-      const [c, raw, si, kind, color, runs] = cell
+      const [c, value, si, kind, format, parts] = cell
       const cw = wOverride ?? colAxis.size(c)
       const ch = hOverride ?? rowAxis.size(r)
       if (!cw || !ch) return null
-      const css = (styles[si] ?? {}) as Record<string, string | number>
+      const look = store.look(sheet, r, c)
+      const raw = look?.text ?? value
+      const runs = look?.text === undefined ? parts : undefined
+      // (a rule's font color goes over the one the number format gives)
+      const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
+      const css = (lookCss(styles[si], look) ?? {}) as Record<string, string | number>
+      // (the room an icon takes from the text)
+      const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       let text = raw
-      if (kind === 1 && raw) text = fitNumber(raw, cw - 6, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
+      if (kind === 1 && raw) text = fitNumber(raw, cw - 6 - taken, fontPx(css.fontSize, basePx), fontOf(css, meta.baseFont as Record<string, string>, basePx))
       text = shownText(text, css)
       const { textAlign, textRotate, alignItems, whiteSpace, shrinkToFit } = css
       const rot = Number(textRotate ?? 0)
       const justify = (textAlign && JUSTIFY[textAlign as string]) || (kind === 1 ? 'flex-end' : kind === 2 ? 'center' : 'flex-start')
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
-      if (text && room && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
+      if (text && room && !taken && !look?.hide && (room.left < c || room.right > c) && mayRunOver(css, kind)) {
         const x = colAxis.pos(c)
         const span = centersAcross(css, kind) ? colAxis.pos(acrossEnd(c, room.right, (cc) => styles[styleAt(r, cc)]) + 1) - x : cw
         const padL = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0)
@@ -1630,6 +1666,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         textAlign: (textAlign as CSSProperties['textAlign']) ?? undefined,
       }
       if (color) style.color = cssColor(color)
+      if (taken) style.paddingLeft = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
       // (a word wider than its cell breaks, as on the printed page)
       if (whiteSpace) Object.assign(style, { whiteSpace, overflowWrap: 'break-word' })
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
@@ -1642,7 +1679,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       let shrink: CSSProperties | undefined
       if (shrinkToFit && text && !rot && !whiteSpace) {
         const w = textWidth(text, css, meta.baseFont as Record<string, string>, basePx)
-        if (w > cw - 6) shrink = { transform: `scale(${Math.max(0.2, (cw - 6) / w)})`, transformOrigin: justify === 'flex-end' ? 'right center' : justify === 'center' ? 'center' : 'left center', whiteSpace: 'nowrap', flex: 'none' }
+        if (w > cw - 6 - taken) shrink = { transform: `scale(${Math.max(0.2, (cw - 6 - taken) / w)})`, transformOrigin: justify === 'flex-end' ? 'right center' : justify === 'center' ? 'center' : 'left center', whiteSpace: 'nowrap', flex: 'none' }
       }
       // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
       // the flex box, it would show its start
@@ -1671,7 +1708,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           aria-rowspan={merged && merged.r1 - r + 1}
           aria-colspan={merged && merged.c1 - c + 1}
         >
-          {text && (
+          {look && (look.bar || look.icon) && condDecor(look, ch, textAlign as string | undefined, alignItems as string | undefined, str)}
+          {/* (a value its bar or icon stands for is not seen, and still said) */}
+          {text && look?.hide ? <span className="de-cf-said">{text}</span> : text && (
             <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (shrink ?? anchored)}>
               {runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
             </span>
@@ -1686,16 +1725,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // the places without a cell in rows / columns that have a format of their own show it (a fill, borders)
     const block = (r: number) => s.blocks.get(Math.floor(r / BLOCK))
-    if (s.colStyles.length || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
+    if (s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
       for (let r = rr0; r <= rr1; r++) {
         const own = block(r)?.own.get(r)
-        if (!own && !s.colStyles.length) continue
+        if (!own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
         const row = store.row(sheet, r)
         const has = row?.length ? new Set(row.map((x) => x[0])) : undefined
         for (let c = cc0; c <= cc1; c++) {
           if (has?.has(c) || covered.has(r * 16384 + c)) continue
           const st = own || store.placeStyle(sheet, r, c)
-          if (st && shows(styles[st])) out.push(cellEl(r, [c, '', st, 0]))
+          if ((st && shows(styles[st])) || store.look(sheet, r, c)) out.push(cellEl(r, [c, '', st, 0]))
         }
       }
     }
@@ -1745,7 +1784,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       out.unshift(...lines)
     }
-    if (bordered) for (const line of edges(rr0, rr1, cc0, cc1, rowSide, colSide, ox, oy)) out.push(borderEl(line, ox, oy))
+    if (bordered || s.condBorders) for (const line of edges(rr0, rr1, cc0, cc1, rowSide, colSide, ox, oy)) out.push(borderEl(line, ox, oy))
     return out
   }
 

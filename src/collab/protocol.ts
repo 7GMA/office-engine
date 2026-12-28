@@ -36,8 +36,10 @@
  * - 7: in a presentation a duplicated slide takes its speaker notes, and a duplicated chart or diagram parts of its own;
  *   a shape inside `mc:AlternateContent` is moved, deleted and edited; a table or chart is not turned; a line's weight
  *   or dash writes no colour of its own; an equation is an item of a text, as a field is, and text operations carry it
+ * - 8: rows or columns deleted through the first cell of a conditional format write its formulas for the first cell
+ *   left, where they became `#REF!`
  */
-export const OPS_REV = 7
+export const OPS_REV = 8
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

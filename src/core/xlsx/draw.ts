@@ -16,6 +16,8 @@ import type { DrawItem, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/typ
 import { safeHref } from '../url'
 import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
+import { condItems, ICON as ICON_DRAWN } from './cond-draw'
+import { EMPTY_COLS } from './condfmt'
 import { readSheetDrawings, type SheetDrawing } from './drawings'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
@@ -26,7 +28,7 @@ import { formulaAt } from './structure'
 import { givenBorder, parseBorder, sharedBorder, type BorderLine, type Side } from './borders'
 import { acrossEnd, centersAcross, crossedColumns, mayRunOver, mergedSpans, occupied, stopsOf, textRoom, textStart, type Span } from './textrun'
 import { stripFunctionPrefixes } from './formula/transform'
-import type { CellCss, CellLink, CellOut, Merge, TextRun } from './types'
+import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
 import { colName, type SheetData, type XlsxWorkbook } from './workbook'
 
 export interface SheetDrawOptions {
@@ -365,6 +367,9 @@ export class SheetDrawer {
   private colAxis: SizeAxis
   private colStyles = new Map<number, number>()
   private rowCache = new Map<number, Row>()
+  /** the bars and icons of conditional formats, by cell; and the formats made for the looks, by what they are made of */
+  private looks = new Map<number, CondLook>()
+  private lookStyles = new Map<string, number>()
   private heights = new Map<string, number>()
   private merges: Merge[]
   private mergeIdx?: MergeIndex
@@ -487,7 +492,7 @@ export class SheetDrawer {
       if (from < 0) return
       for (let a = from; a <= to; a += 2000) {
         const b = Math.min(to, a + 1999)
-        const block = await this.wb.block(this.sheet, a, b + 1)
+        const block = await this.wb.block(this.sheet, a, b + 1, 'whole')
         for (let r = a; r <= b; r++) this.rowCache.set(r, { cells: new Map(), filled: [] })
         for (const row of block.rows) {
           const cells = new Map<number, CellOut>()
@@ -497,6 +502,7 @@ export class SheetDrawer {
             // (an error printed as nothing is still a value, as is a formula's empty text: text does not run over them)
             if (occupied(c)) filled.push(c[0])
           }
+          if (row.cf) this.applyLooks(row, cells)
           this.rowCache.set(row.r, { cells, filled, ...(row.s ? { s: row.s } : {}) })
         }
       }
@@ -510,6 +516,26 @@ export class SheetDrawer {
       if (from < 0) from = r
     }
     await flush(r1)
+  }
+
+  /**
+   * Puts what the conditional formats make of a row on its cells, each with a format of its own made for it: fills,
+   * fonts and borders are then drawn as any. What stops text (`filled`) is as without them.
+   */
+  private applyLooks(row: RowOut, cells: Map<number, CellOut>) {
+    const edge = Math.min(MAX_COL - 1, Math.max(0, this.d.maxCol) + EMPTY_COLS)
+    for (const [c0, c1, look] of row.cf!) {
+      for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
+        const had = cells.get(c)
+        const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs] = had ?? []
+        const key = `${si}|${JSON.stringify(look.css ?? {})}`
+        let style = this.lookStyles.get(key)
+        if (style === undefined) this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+        const shown = look.hide ? '' : (look.text ?? text)
+        cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, had?.[6]])
+        if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
+      }
+    }
   }
 
   private row(r: number): Row {
@@ -1081,7 +1107,8 @@ export class SheetDrawer {
       const h = Y(m.r1 + 1) - y
       if (w <= 0 || h <= 0) continue
       fills.push(...this.fill(css, x, y, w, h))
-      if (cell && cell[1] !== '') texts.push(...(await this.cellText(cell, css, x, y, w, h, null)).items)
+      const inset = await this.decorate(texts, key(m.r0, m.c0), css, x, y, w, h)
+      if (cell && cell[1] !== '') texts.push(...(await this.cellText(cell, css, x + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
       const sideOf = (r: number, c: number, side: Side) => {
@@ -1119,6 +1146,7 @@ export class SheetDrawer {
         const x = X(c)
         const w = this.colAxis.size(c)
         fills.push(...this.fill(css, x, y, w, h))
+        await this.decorate(texts, key(r, c), css, x, y, w, h)
         // (what a neighbour gives is looked for only where the cell has a border to give)
         const side = (v: string | number | undefined, at: () => BorderLine | undefined, first: boolean) => {
           const own = parseBorder(v)
@@ -1163,7 +1191,9 @@ export class SheetDrawer {
         }
         // centred across the selection: over this cell and the empty ones after it set the same way
         const span = centersAcross(css, cell[3]) ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)]) + 1) - X(c) : undefined
-        const { items, reach } = await this.cellText(cell, css, X(c), y, w, h, { x0: X(left), x1: X(right + 1) }, covers, span)
+        // (text beside an icon stays in the room the icon leaves)
+        const inset = own ? this.inset(key(r, c)) : 0
+        const { items, reach } = await this.cellText(cell, css, X(c) + inset, y, w - inset, h, inset ? null : { x0: X(left), x1: X(right + 1) }, covers, span)
         texts.push(...items)
         if (grid && reach) {
           let set = hiddenLines.get(r)
@@ -1219,6 +1249,19 @@ export class SheetDrawer {
     }
     room.left -= spent + links.length
     return [...fills, ...lines, ...texts, ...borders, ...links]
+  }
+
+  /** the room the icon of a cell takes from its text */
+  private inset(key: number): number {
+    const look = this.looks.get(key)
+    return look?.icon && !look.hide && !this.setup.blackAndWhite ? ICON_DRAWN + 2 : 0
+  }
+
+  /** draws the bar and the icon of the cell into `out` (before its text); returns the room the icon takes */
+  private async decorate(out: DrawItem[], key: number, css: CellCss, x: number, y: number, w: number, h: number): Promise<number> {
+    const look = this.looks.get(key)
+    if (look && !this.setup.blackAndWhite) out.push(...(await condItems(look, css, x, y, w, h, this.opts.fonts)))
+    return this.inset(key)
   }
 
   private fill(css: CellCss, x: number, y: number, w: number, h: number): DrawItem[] {

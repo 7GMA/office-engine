@@ -503,6 +503,8 @@ export const en = {
     validationStrict: 'Reject other values',
     validationRemove: 'Remove validation',
     validationOther: 'These cells have a validation of another kind (set in Excel). OK replaces it with the list.',
+    /** what an icon of a conditional format says, beside its value */
+    iconLevel: (level: number, of: number) => `Icon: level ${level} of ${of}`,
     listOpen: 'Choose from the list',
     listEmpty: 'The list has no values',
     /** a value typed that the list does not take, where the file has no message for it */

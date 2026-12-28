@@ -24,6 +24,8 @@ import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { rowKeepsHeight } from './rowfit'
+import { addLooks, mayHaveRules } from './condfmt'
+import type { TailOf } from './follow'
 import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
@@ -129,7 +131,22 @@ export function sheetFilter(d: SheetData): SheetFilter | null {
 /** the save marks of a sheet that are flags (bits of `SheetData.marks`) */
 const F = { structural: 1, dirtyCols: 2, dirtyMerges: 4, dirtyView: 8, dirtyFilter: 16, formulaChanged: 32, dirtyValidations: 64 } as const
 
+/**
+ * Notes a write into the cells of column `c` (none: any of the sheet's), so that what was found over a range of them
+ * (conditional formats) is found anew.
+ */
+export function wrote(d: SheetData, c?: number) {
+  if (c === undefined) d.reshaped = ++d.writes
+  else d.written.set(c, ++d.writes)
+}
+
 export class SheetData implements MarkHolder {
+  /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
+  writes = 0
+  readonly written = new Map<number, number>()
+  reshaped = 0
+  /** the sheet's XML has conditional formats, or extensions, which may hold some */
+  ruled = false
   /** while collaborating: what is told of the save marks set on this sheet (see `MarkTracker`) */
   log?: MarkTracker
   /** the save marks that are flags (see the accessors below) */
@@ -212,6 +229,9 @@ export class SheetData implements MarkHolder {
   sharedExpanded = false
   /** rows / columns inserted and deleted since the sheet was read, in order: what points at its cells in its XML follows when it is written */
   shifts: Shift[] = []
+  /** those told how far the sheet is read, while it is (`loadSheet`), and whether its header has been told */
+  hearing: { emit: (p: SheetProgress) => void; onBytes?: (phase: string, loaded: number, total: number) => void }[] = []
+  headed = false
   /** formula cells stored without a cached value (to compute after load) */
   uncached: number[] = []
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
@@ -578,8 +598,10 @@ class SheetHandler implements SaxHandler {
         if (!this.dv) return true
         this.capture = name === 'formula1' ? 4 : 5
         return
+      // (read when asked for, from what follows the rows: `condfmt.ts`)
       case 'extLst':
       case 'conditionalFormatting':
+        this.d.ruled = true
         return true
     }
   }
@@ -894,6 +916,8 @@ export class XlsxWorkbook {
    */
   followLog: RefChange[] = []
   followRev = 0
+  /** what follows the rows of a sheet and the changes it follows, as the editor keeps them (set by it) */
+  tailSource?: (s: { path: string; name: string }) => Promise<TailOf>
   readonly followSince = new Map<string, number>()
   /** the comments (read in `open`) */
   comments = new XlsxComments()
@@ -1049,17 +1073,33 @@ export class XlsxWorkbook {
   loadSheet(index: number, emit: (p: SheetProgress) => void, onBytes?: (phase: string, loaded: number, total: number) => void): Promise<void> {
     const existing = this.sheetsData.get(index)
     if (existing) {
-      if (existing.loading && !existing.done) return existing.loading.then(() => emit(this.snapshot(index, existing, rowSizesOf(existing), true)))
+      if (existing.loading && !existing.done) {
+        // (one who asks while it is read sees it grow as the first does: a sheet may be read for another's sake)
+        existing.hearing.push({ emit, onBytes })
+        const path = this.sheets[index]?.path
+        // (where the sheet is now: sheets may be moved while it is read)
+        const now = () => this.snapshot(this.sheets.findIndex((s) => s.path === path), existing, rowSizesOf(existing), true)
+        if (existing.headed) emit(now())
+        return existing.loading.then(() => emit(now()))
+      }
       emit(this.snapshot(index, existing, rowSizesOf(existing), true))
       return existing.loading ?? Promise.resolve()
     }
     const d = new SheetData()
     this.sheetsData.set(index, d)
+    d.hearing.push({ emit, onBytes })
+    const path = this.sheets[index]?.path
+    const tell = (p: SheetProgress) => {
+      // (where the sheet is now: sheets may be moved while it is read)
+      const sheet = this.sheets.findIndex((s) => s.path === path)
+      for (const x of d.hearing) x.emit({ ...p, sheet })
+    }
+    const bytes = (phase: string, loaded: number, total: number) => d.hearing.forEach((x) => x.onBytes?.(phase, loaded, total))
     d.loading = (async () => {
       const info = this.sheets[index]
       if (!info) throw new Error(`No sheet #${index}`)
       try {
-        await this.loadSst((l, t) => onBytes?.('strings', l, t))
+        await this.loadSst((l, t) => bytes('strings', l, t))
         let sentHeader = false
         let last = 0
         let stale = false
@@ -1067,13 +1107,13 @@ export class XlsxWorkbook {
         const report = async (ready: boolean, sizes: () => [number, number][]) => {
           const now = Date.now()
           if (!sentHeader && ready) {
-            sentHeader = true
-            emit(this.snapshot(index, d, sizes(), true))
+            sentHeader = d.headed = true
+            tell(this.snapshot(index, d, sizes(), true))
             last = now
             await new Promise((r) => setTimeout(r, 0))
           } else if (now - last > 150) {
             last = now
-            emit(this.snapshot(index, d, sizes(), false))
+            tell(this.snapshot(index, d, sizes(), false))
             await new Promise((r) => setTimeout(r, 0))
           }
         }
@@ -1086,12 +1126,12 @@ export class XlsxWorkbook {
             reset: () => {
               stale = true
             },
-            bytes: (l, t) => onBytes?.('sheet', l, t),
+            bytes: (l, t) => bytes('sheet', l, t),
           }
           await loader(d, rep)
         } else {
           const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm))
-          await parseXmlStream(await this.pkg.stream(info.path, (l, t) => onBytes?.('sheet', l, t)), h, {
+          await parseXmlStream(await this.pkg.stream(info.path, (l, t) => bytes('sheet', l, t)), h, {
             onChunk: () => report(h.headerReady, () => h.newSizes.splice(0)),
           })
           sizes = h.newSizes.splice(0)
@@ -1099,7 +1139,8 @@ export class XlsxWorkbook {
         // (one form of the columns, whatever runs the file cut them in: see `joinCols`)
         d.colInfo = joinCols(d.colInfo)
         d.done = true
-        emit({ ...this.snapshot(index, d, sizes, !sentHeader), merges: d.merges, ...(stale ? { recalc: true } : {}) })
+        tell({ ...this.snapshot(index, d, sizes, !sentHeader), merges: d.merges, ...(stale ? { recalc: true } : {}) })
+        d.hearing = []
         // files written by libraries often omit cached formula results, or hold zeros and say to compute: they are computed
         if (d.uncached.length || d.clock || (this.fullCalc && (d.formulas.size || d.depOf.size))) {
           void this.computeStale().then(() => {
@@ -1111,7 +1152,8 @@ export class XlsxWorkbook {
       } catch (e) {
         d.done = true
         d.error = (e as Error).message
-        emit({ ...this.snapshot(index, d, [], true), error: d.error })
+        tell({ ...this.snapshot(index, d, [], true), error: d.error })
+        d.hearing = []
       }
     })()
     return d.loading
@@ -1120,6 +1162,39 @@ export class XlsxWorkbook {
   private stale?: Promise<void>
   /** told the values of a sheet changed after it was read (computed in the background): the views read its cells again */
   onValues?: (p: SheetProgress) => void
+
+  /** whether values are being computed after reading sheets (`computeStale`) */
+  get computing(): boolean {
+    return !!this.stale
+  }
+
+  /** whether the cells of a sheet hold the values they will: none of its formulas is yet to be computed */
+  finalValues(d: SheetData): boolean {
+    return !this.fullCalc && !d.uncached.length && !(d.clock && !d.calculated)
+  }
+
+  private restyling = new Set<SheetData>()
+
+  /**
+   * A look of the sheet `d` waits for the sheets `need` and for values being computed: once they are in, `onValues`
+   * says the sheet is to be read again.
+   */
+  restyleLater(d: SheetData, need: number[]) {
+    if (this.restyling.has(d)) return
+    this.restyling.add(d)
+    void (async () => {
+      try {
+        await Promise.all(need.map((i) => this.loadSheet(i, () => {})))
+        await this.settled()
+        // (after the reply to the block that asked)
+        await new Promise((r) => setTimeout(r, 0))
+      } finally {
+        this.restyling.delete(d)
+      }
+      const now = [...this.sheetsData].find(([, x]) => x === d)?.[0]
+      if (now !== undefined) this.onValues?.({ ...this.snapshot(now, d, [], false), restyled: true })
+    })().catch((e: Error) => console.warn('[office-engine] conditional formats not shown:', e.message))
+  }
 
   /**
    * Computes the formulas the file gives no value for (all of them when it says to compute on load). In one pass
@@ -1184,6 +1259,8 @@ export class XlsxWorkbook {
     if (d.done) {
       p.merges = d.merges
       p.filter = sheetFilter(d)
+      // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
+      if (d.ruled) p.restyled = true
     }
     if (d.error) p.error = d.error
     return p
@@ -1194,8 +1271,8 @@ export class XlsxWorkbook {
     if (d.pages) await d.pages.ensure(Math.max(0, r0), r1)
   }
 
-  /** Formatted cells for rows [r0, r1). */
-  async block(sheet: number, r0: number, r1: number): Promise<BlockOut> {
+  /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats make of them (`RowOut.cf`). */
+  async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false): Promise<BlockOut> {
     const d = this.sheetsData.get(sheet)
     const rows: RowOut[] = []
     if (!d) return { sheet, r0, r1, rows, complete: false }
@@ -1265,7 +1342,8 @@ export class XlsxWorkbook {
     }
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
-    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}) }
+    const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole'))
+    return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled ? { cond: true } : {}) }
   }
 
   /**

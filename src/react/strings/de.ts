@@ -485,6 +485,7 @@ export const de: Strings = {
     validationStrict: 'Andere Werte ablehnen',
     validationRemove: 'Überprüfung entfernen',
     validationOther: 'Diese Zellen haben eine Überprüfung anderer Art (in Excel gesetzt). OK ersetzt sie durch die Liste.',
+    iconLevel: (level: number, of: number) => `Symbol: Stufe ${level} von ${of}`,
     listOpen: 'Aus der Liste wählen',
     listEmpty: 'Die Liste hat keine Werte',
     listRefused: 'Diese Zelle nimmt nur einen Wert aus ihrer Liste an.',

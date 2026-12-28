@@ -3,6 +3,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
 import type { Printable } from '../file/print'
 import type { Axis } from './axis'
+import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitNumber, fontPx } from './fit'
 import { fontOf } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
@@ -28,13 +29,17 @@ const TABLE_ROWS = 100
 const PORTRAIT_W = 700
 const LANDSCAPE_W = 960
 
-async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<Map<number, CellOut[]>> {
+async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<{ data: Map<number, CellOut[]>; looks: Looks }> {
   const out = new Map<number, CellOut[]>()
+  const looks: Looks = new Map()
   for (let r0 = 0; r0 < rows; r0 += CHUNK) {
-    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK))
-    for (const row of b.rows) out.set(row.r, row.cells)
+    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true)
+    for (const row of b.rows) {
+      out.set(row.r, row.cells)
+      if (row.cf) looks.set(row.r, row.cf)
+    }
   }
-  return out
+  return { data: out, looks }
 }
 
 
@@ -44,7 +49,7 @@ const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-star
 /** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
 export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
-  const data = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
+  const { data, looks } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
   let lastR = -1
   let lastC = -1
   for (const [r, cells] of data) {
@@ -99,11 +104,15 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (covered.has(key(r, c))) return
       const cell = cells.get(c)
       const m = anchors.get(key(r, c))
-      const [, raw = '', si = 0, kind = 0, color] = cell ?? []
-      const { textAlign, textRotate: _rot, shrinkToFit: _shrink, centerAcross: _across, alignItems, whiteSpace, ...rest } = (meta.styles[si] ?? {}) as Record<string, string | number>
+      const [, value = '', si = 0, kind = 0, format] = cell ?? []
+      const look = lookAt(looks.get(r), c)
+      const raw = look?.text ?? value
+      const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
+      const { textAlign, textRotate: _rot, shrinkToFit: _shrink, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
-      const text = kind === 1 && raw ? fitNumber(raw, w - 6, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
+      const text = look?.hide ? '' : kind === 1 && raw ? fitNumber(raw, w - 6 - taken, fontPx(rest.fontSize, basePx), fontOf(rest, meta.baseFont as Record<string, string>, basePx)) : whiteSpace ? raw : oneLine(raw)
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
@@ -116,6 +125,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
       if (color) style.color = cssColor(color)
+      const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
+      if (decor) style.position = 'relative'
+      if (taken) style.paddingLeft = taken + 2
       tds.push(
         <td
           key={c}
@@ -124,7 +136,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
-          {text}
+          {decor}
+          {decor && text ? <span style={{ position: 'relative' }}>{text}</span> : text}
         </td>,
       )
     })

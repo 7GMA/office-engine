@@ -164,7 +164,8 @@ export interface Methods {
   save(as?: 'docx'): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
-  'xlsx.block'(sheet: number, r0: number, r1: number): BlockOut
+  /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
+  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** count and sum of the cells in a range, for the sheet's status bar */
   'xlsx.stats'(sheet: number, range: Range): RangeStats

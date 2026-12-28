@@ -72,6 +72,8 @@ export interface SheetProgress {
   error?: string
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
+  /** the sheet has conditional formats, read now that it is all in: cached rows are read again */
+  restyled?: boolean
 }
 
 /** the filter of a sheet: its cells (the first row is the header row) and the columns that have a criterion */
@@ -114,6 +116,35 @@ export interface TextRun {
  */
 export type CellOut = [number, string, number, number, string?, TextRun[]?, 1?]
 
+/** a data bar: where it runs in its cell (0 the left edge, 1 the right), and how it is painted */
+export interface CondBar {
+  from: number
+  to: number
+  color: string
+  /** a gradient that fades toward this side; none: a solid bar */
+  fade?: 'left' | 'right'
+  border?: string
+  /** where the axis between negative and positive values is */
+  axis?: number
+  axisColor?: string
+}
+
+/** what the conditional formats make of a place, over its own format */
+export interface CondLook {
+  css?: CellCss
+  /** the text, when a rule's number format changes it, and the color that format gives it */
+  text?: string
+  color?: string
+  bar?: CondBar
+  /** icon `i` of the set `set`: the one of level `level` of the `of` levels of its rule */
+  icon?: { set: string; i: number; level: number; of: number }
+  /** a bar or an icon that stands for the value: the text is not shown */
+  hide?: boolean
+}
+
+/** the look of the columns c0 to c1 of a row */
+export type CondRun = [c0: number, c1: number, look: CondLook]
+
 export interface RowOut {
   r: number
   cells: CellOut[]
@@ -121,6 +152,8 @@ export interface RowOut {
   s?: number
   /** the row's height is the file's, or it is hidden: the view does not fit it to its text (`rowfit.ts`) */
   fixed?: boolean
+  /** what the conditional formats make of its places, in column order (a row may have nothing else) */
+  cf?: CondRun[]
 }
 
 export interface BlockOut {
@@ -131,6 +164,8 @@ export interface BlockOut {
   complete: boolean
   /** the sheet's default row height was set by hand: its rows are not fitted to wrapped text (`rowfit.ts`) */
   setRows?: boolean
+  /** the sheet has conditional formats: any edit may change the look of any of its cells */
+  cond?: boolean
 }
 
 export interface CellDetail {

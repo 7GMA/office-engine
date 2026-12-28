@@ -5,7 +5,7 @@
  * The other kinds (whole numbers, dates, text lengths, custom formulas) are not enforced.
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
-import { anchoredAt, lost, outside, shiftSqref, type Rewrite, type Shift } from './follow'
+import { anchoredAt, lost, outside, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
 import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
@@ -125,8 +125,7 @@ const meet = (g: Range, range: Range) => g.r1 >= range.r0 && g.r0 <= range.r1 &&
 
 /** the validations after rows / columns moved: each on the cells it has left (none: it is gone), its formulas reading the cells where they are */
 export function shiftValidations(list: DataValidation[], sheetName: string, s: Shift): DataValidation[] {
-  const gone: Range | undefined =
-    s.delta >= 0 ? undefined : s.axis === 'row' ? { r0: s.at, c0: 0, r1: s.at - s.delta - 1, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: MAX_ROWS - 1, c1: s.at - s.delta - 1 }
+  const gone = deletedBy(s)
   const out: DataValidation[] = []
   for (const v of list) {
     const sqref = shiftSqref(sqrefOf(v.ranges), [s])
