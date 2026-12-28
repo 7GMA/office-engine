@@ -76,13 +76,25 @@ describe('xls: password', () => {
     expect((await convertCfb(xorFile('VelvetSweatshop'))).encrypted).toBeUndefined()
   })
 
-  test('XOR obfuscation of a workbook with a white picture, about as many bytes of it as there are zeros, or far more', async () => {
-    for (const size of [1000, 2000, 4000, 8000]) {
-      const white = Array.from({ length: size / 1000 }, () => rec(0x007f, new Uint8Array(size).fill(0xff)))
-      const given = { ...book, sheets: book.sheets.map((s) => ({ ...s, records: [...s.records!, ...white] })) }
-      // (as the specification has the 16th byte, and another)
-      for (const last of [undefined, 0xa2]) expect(await parts((await convertCfb(xorFile('secret 1', { last, given }), 'secret 1')).file)).toEqual(await plain())
+  test('XOR obfuscation of a workbook with pictures: white, of 4 bytes a pixel, compressed', async () => {
+    let seed = 1
+    const pictures: Record<string, (i: number) => number> = {
+      white: () => 255,
+      'white, the 4th byte 0': (i) => (i % 4 === 3 ? 0 : 255),
+      'blue, the 4th byte 255': (i) => [200, 90, 30, 255][i % 4],
+      // (any byte as frequent as another)
+      compressed: () => (seed = (seed * 48271) % 0x7fffffff) >>> 23,
     }
+    for (const [name, byte] of Object.entries(pictures))
+      for (const type of [0x007f, 0x00eb])
+        // (`shift`: the place in the stream goes by it)
+        for (const shift of [0, 1, 2, 3]) {
+          const data = Array.from({ length: 5 }, () => Uint8Array.from({ length: 8000 }, (_, i) => byte(i)))
+          const records = [rec(0x005c, new Uint8Array(shift)), ...data.map((d, i) => rec(i ? 0x003c : type, d))]
+          const given = { ...book, sheets: book.sheets.map((s) => ({ ...s, records: [...s.records!, ...records] })) }
+          // (as the specification has the 16th byte, and another)
+          for (const last of [undefined, 0xa2]) expect([name, await parts((await convertCfb(xorFile('secret 1', { last, given }), 'secret 1')).file)]).toEqual([name, await plain()])
+        }
   })
 
   test('without the password, or with another, the error says so', async () => {
