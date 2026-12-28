@@ -4,6 +4,7 @@
  * deleting rows or columns and sheet-list changes wait for the hub's order. Undo / redo only
  * touch the local user's own operations (shared as `revert` operations).
  */
+import { fieldValue } from '../core/convert'
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
@@ -151,12 +152,20 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'comments.set':
         return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })
       case 'xlsx.set': {
+        const opts = a[2] as SetOptions | undefined
         // (the locale goes with the op: each replica, and a server replaying the log, reads the numbers as typed)
-        const locale = inputLocale((a[2] as SetOptions | undefined)?.locale)
+        const locale = inputLocale(opts?.locale)
         // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
-        const year = (a[2] as SetOptions | undefined)?.year ?? new Date().getFullYear()
-        const written = this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells: (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c), ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...((a[2] as SetOptions | undefined)?.validate ? { validate: true } : {}), ...((a[2] as SetOptions | undefined)?.around ? { around: true } : {}), ...((a[2] as SetOptions | undefined)?.grow ? { grow: true } : {}) })
-        const table = (a[2] as SetOptions | undefined)?.addRow
+        const year = opts?.year ?? new Date().getFullYear()
+        const csv = opts?.csvSeparator
+        // Only the session supplies readings. A file's fields already have a meaning, even text like 007 or =1+2.
+        const cells = (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }): CellInput => {
+          if (csv === undefined) return c
+          const value = fieldValue(c.input, csv === ';')
+          return { ...c, read: value === null ? ['s'] : typeof value === 'number' ? ['n', value, ''] : ['b', value] }
+        })
+        const written = this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells, ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...(opts?.validate ? { validate: true } : {}), ...(opts?.around ? { around: true } : {}), ...(opts?.grow ? { grow: true } : {}) })
+        const table = opts?.addRow
         return table === undefined ? written : written.then((res) => this.addRow(a[0], table, res as XlsxEditResult))
       }
       case 'xlsx.addRow':

@@ -6,6 +6,7 @@ import type { TotalAt } from '../../core/xlsx/totals'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
+import { readText } from '../../core/textfile'
 import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
 import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
@@ -670,8 +671,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   /** the rows of a text file as cell edits of a new sheet (parsed here, sent through the session) */
   const importRows = async (file: Blob, name: string, sep?: string) => {
     const after = curId
-    const text = await file.text()
-    const rows = parseCsv(text, sep ?? detectSeparator(text))
+    const { text } = readText(new Uint8Array(await file.arrayBuffer()), file.type)
+    const separator = sep ?? detectSeparator(text)
+    const rows = parseCsv(text, separator)
     const res = await client.call('xlsx.bookOp', { op: 'add', name, after: store.indexOf(after) })
     store.applied(res, meta)
     historyCleared()
@@ -693,9 +695,8 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     })
     const cells: CellInput[] = []
     rows.forEach((row, r) => row.forEach((input, c) => input !== '' && cells.push({ r, c, input })))
-    // (the fields of a file, not typing: `SetOptions.year`)
     if (cells.length) {
-      store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0 }), meta)
+      store.applied(await client.call('xlsx.set', store.indexOf(id), cells, { year: 0, csvSeparator: separator }), meta)
       // (a save may have come since the sheet was added: it has the sheet without its rows)
       viewer.setDirty(true)
     }
