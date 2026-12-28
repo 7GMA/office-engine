@@ -15,6 +15,7 @@ import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
+import { panesRead } from './panes'
 import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
@@ -32,7 +33,8 @@ import { addTableLooks } from './table-look'
 import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import { dateGroup, limits, type Criterion } from './criteria'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -120,11 +122,11 @@ export function ownRow(d: SheetData, r: number): unknown[] | undefined {
 
 /**
  * The criterion of a filter column. `shown`: the values (as the cells show them, '' for blank cells) whose rows are
- * shown. `kept`: a criterion of a kind that is not evaluated here (custom, top 10, dynamic, color, icon, dates by
- * group), by the `colId` its element has in the file: it is written back as read. `bare`: that element holds no
- * criterion (it only hides the column's button).
+ * shown. `kept`: a criterion of a kind that is not set here (custom, top 10, dynamic, color, icon, dates by group), by
+ * the `colId` its element has in the file: it is written back as read. `test`: what it asks of a cell, where that can
+ * be told (not of a color or an icon). `bare`: that element holds no criterion (it only hides the column's button).
  */
-export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean }
+export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean; test?: Criterion }
 
 /** the filter of a sheet as the view shows it: its cells, the columns with a criterion */
 export function sheetFilter(d: SheetData): SheetFilter | null {
@@ -299,7 +301,7 @@ export class SheetData implements MarkHolder {
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
-  frozen = { rows: 0, cols: 0 }
+  frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
   page?: PageRaw
@@ -402,9 +404,11 @@ class SheetHandler implements SaxHandler {
   private xdt?: Record<string, string>
   /** inside the sheet's <autoFilter>; the <filterColumn> being read */
   private inFilter = false
-  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean }
+  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean; test?: Criterion; dates?: (number[] | undefined)[] }
   newSizes: [number, number][] = []
   headerReady = false
+  /** the first cell in view (`<sheetView topLeftCell>`) */
+  private topLeft?: string
   private rowHasHt = false
   private rowMaxPt = 0
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
@@ -474,14 +478,30 @@ class SheetHandler implements SaxHandler {
       case 'filter':
         if (this.fcol && a.val !== undefined) this.fcol.shown.push(a.val)
         return true
-      // criteria that are not evaluated: their column keeps them as they are in the file
+      // criteria that are not set here: their column keeps them as they are in the file
       case 'dateGroupItem':
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        ;(this.fcol.dates ??= []).push(dateGroup(a))
+        return true
       case 'customFilters':
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        this.fcol.test = { custom: [], and: a.and === '1' || a.and === 'true' }
+        return
+      case 'customFilter': {
+        const test = this.fcol?.test
+        if (test && 'custom' in test) test.custom.push({ op: a.operator ?? 'equal', val: a.val ?? '' })
+        return true
+      }
       case 'top10':
       case 'dynamicFilter':
       case 'colorFilter':
       case 'iconFilter':
-        if (this.fcol) this.fcol.any = this.fcol.other = true
+        if (!this.fcol) return true
+        this.fcol.any = this.fcol.other = true
+        // (what a color or an icon asks is not looked at)
+        if (name === 'top10' || name === 'dynamicFilter') this.fcol.test = limits(name, a)
         return true
       // (the filter of a custom view is the view's, not the sheet's)
       case 'customSheetViews':
@@ -571,7 +591,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
-          this.d.frozen = { rows: ooxmlInt(a.ySplit, 0, MAX_ROWS - 1) ?? 0, cols: ooxmlInt(a.xSplit, 0, MAX_COL - 1) ?? 0 }
+          this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
         }
         return
       // how the sheet is printed (pagesetup.ts reads it)
@@ -610,6 +630,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'sheetView':
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
+        this.topLeft = a.topLeftCell
         return
       case 'sheetData':
         this.headerReady = true
@@ -726,7 +747,10 @@ class SheetHandler implements SaxHandler {
         const rg = this.d.filter
         this.fcol = undefined
         if (!f || !rg || rg.c0 + f.id > rg.c1) return
-        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id } : f.any ? { shown: f.blank ? [...f.shown, ''] : f.shown } : { kept: f.id, bare: true })
+        const values = f.blank ? [...f.shown, ''] : f.shown
+        // (a group of dates that cannot be read: nothing is known of the others either)
+        const test: Criterion | undefined = !f.dates ? (f.test && 'custom' in f.test && !f.test.custom.length ? undefined : f.test) : f.dates.every((x) => !!x) ? { dates: f.dates as number[][], shown: values } : undefined
+        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id, ...(test ? { test } : {}) } : f.any ? { shown: values } : { kept: f.id, bare: true })
         return
       }
       case 'autoFilter':

@@ -3,7 +3,8 @@
  * merges, sizes. Formulas (this sheet and others pointing at it) are shifted.
  */
 import { shiftFormula, translateFormula, translator } from './formula'
-import type { ColInfo, Merge, Range, RowAttrs } from './types'
+import type { ColInfo, FrozenPanes, Merge, Range, RowAttrs } from './types'
+import { shiftPanes } from './panes'
 import type { Shift } from './follow'
 import type { CellXtra } from './cellxtra'
 import { colAt, MAX_COL, MAX_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
@@ -24,7 +25,7 @@ export interface Snapshot {
   autoRowH: Map<number, number>
   maxRow: number
   maxCol: number
-  frozen: { rows: number; cols: number }
+  frozen: FrozenPanes
   validations: DataValidation[]
   filter?: Merge
   filterCols: Map<number, FilterCol>
@@ -197,9 +198,6 @@ export function shiftCols<T extends { min: number; max: number }>(list: T[], at:
   return cols
 }
 
-/** how many rows / columns stay frozen after some moved */
-export const shiftFrozen = (n: number, at: number, delta: number): number => (n > at ? Math.max(0, n + (delta > 0 ? delta : Math.max(delta, at - n))) : n)
-
 /**
  * The last row / column in use after a shift. One inside the rows deleted is gone with them: the last is then the
  * row before them (not `last + delta`, which left the rows from there to the deleted ones out of every whole-column
@@ -346,8 +344,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   }
   for (const e of edits) setFormula(e.d, e.key, e.next)
   d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < MAX_ROWS && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, MAX_ROWS - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
-  const side = axis === 'row' ? 'rows' : 'cols'
-  if (d.frozen[side] > at) d.frozen = { ...d.frozen, [side]: shiftFrozen(d.frozen[side], at, delta) }
+  d.frozen = shiftPanes(d.frozen, axis, at, delta)
   if (d.validations.length) {
     d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta })
     d.dirtyValidations = true
@@ -475,7 +472,7 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
     for (const [r, a] of d.rowAttrs) {
       if (r < r0 || r > r1 || !a.hidden) continue
-      const { hidden: _h, ...rest } = a
+      const { hidden: _h, kept: _k, ...rest } = a
       if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
       else d.rowAttrs.delete(r)
     }

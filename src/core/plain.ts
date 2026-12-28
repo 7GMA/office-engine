@@ -13,10 +13,13 @@ import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
+import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
-import { describeBinary, unreadText } from './filetype'
+import { utf8Stats } from './encoding'
+import { describeBinary, isZip, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
+import { endOfText, heldText } from './markdown/control'
 import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -124,13 +127,7 @@ export const PLAIN_KIND: Record<PlainFormat, 'xlsx' | 'docx'> = {
   code: 'docx',
 }
 
-export const extOf = (name?: string) => /\.([^./\\]+)$/.exec(name ?? '')?.[1].toLowerCase() ?? ''
-
-/** the name of the file inside a gzip-compressed one: x.svgz → x.svg, x.csv.gz → x.csv; null for other names */
-export function unpackedName(name = ''): string | null {
-  const ext = extOf(name)
-  return ext === 'svgz' ? name.slice(0, -1) : ext === 'gz' ? name.slice(0, -3) : null
-}
+export { extOf, unpackedName }
 
 /** A gzip-compressed source (.svgz, .csv.gz) unpacked whole into memory; any other source as it is. Past `limit` unpacked bytes it fails. */
 export async function ungzipped(source: ByteSource, limit = Infinity): Promise<ByteSource> {
@@ -141,12 +138,26 @@ export async function ungzipped(source: ByteSource, limit = Infinity): Promise<B
 /** false for a name that says Office / iWork package: no need to look at its bytes */
 export const mayBePlain = (name?: string) => !PACKAGE_EXT.has(extOf(name))
 
-/** no control characters a text file would not have (UTF-16 has a byte order mark) */
-function isText(b: Uint8Array): boolean {
+/**
+ * No control characters a text file would not have (UTF-16 has a byte order mark). `named`: its name or type says it is
+ * text, so some are allowed: the separators in a scanned barcode, the Ctrl+Z an old DOS program ends a file with. A NUL,
+ * or many of them, still say it is something else.
+ */
+function isText(b: Uint8Array, named = false): boolean {
   if ((b[0] === 0xff && b[1] === 0xfe) || (b[0] === 0xfe && b[1] === 0xff)) return true
   if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return false // %PDF
-  for (const x of b) if (x < 9 || (x > 13 && x < 32 && x !== 27) || x === 0x7f) return false
-  return true
+  // (DOS programs fill up the last block of a file with it)
+  let end = b.length
+  while (named && end && b[end - 1] === 0x1a) end--
+  let odd = 0
+  for (let i = 0; i < end; i++) {
+    const x = b[i]
+    if (!(x < 9 || (x > 13 && x < 32 && x !== 27) || x === 0x7f)) continue
+    if (!named || !x) return false
+    odd++
+  }
+  // (one in five: a barcode of short fields. Compressed or encrypted bytes have one in ten, but are no UTF-8 either)
+  return odd < 3 || odd * (utf8Stats(b).bad > 3 ? 20 : 5) <= end
 }
 
 /** the text of a file, in the encoding `readText` reads it in */
@@ -230,7 +241,7 @@ function sniff(text: string, whole: boolean, other = false): PlainFormat {
  */
 export function plainFormat(name: string | undefined, type: string | undefined, head: Uint8Array, whole: boolean, language?: string): PlainFormat | null {
   // ZIP (a package, whatever its name says); OLE: legacy binary Office or encrypted, the ZIP reader says so
-  if ((head[0] === 0x50 && head[1] === 0x4b) || (head[0] === 0xd0 && head[1] === 0xcf)) return null
+  if (isZip(head) || (head[0] === 0xd0 && head[1] === 0xcf)) return null
   const ext = extOf(name)
   if (PACKAGE_EXT.has(ext)) {
     // .doc / .xls that is HTML, CSV, TSV, MHTML or plain text: read as what it is; XML 2003 and the like say what they are
@@ -251,7 +262,8 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (code && inner) return 'code'
     throw new Error(`${name ? `“${name}”` : 'The file'} is a gzip file: only gzip-compressed CSV / text / Markdown / HTML / SVG and diagram files open (.svgz, .csv.gz…)`)
   }
-  if (!isText(head)) {
+  const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
+  if (!isText(head, !!byExt || code || !!mime)) {
     if (byExt) {
       const what = describeBinary(head)
       throw new Error(`“${name}” is ${what ? `${what}, not a text file` : 'not a text file'}`)
@@ -259,7 +271,6 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     return null
   }
   if (byExt) return byExt
-  const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
   if (code && (!mime || mime === 'text') && !isExcelMime(type)) return 'code'
   if (!head.length) return null
   // a diagram or an SVG served as plain text
@@ -344,7 +355,7 @@ function markdownDocument({ units }: SourceUnits): ImportPara[] {
 
 /** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
 export function markdownParas(md: string): ImportPara[] {
-  return markdownDocument(unitsOfSource(md))
+  return markdownDocument(unitsOfSource(heldText(md).text))
 }
 
 const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
@@ -412,17 +423,18 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
     case 'csv':
     case 'tsv': {
       const sep = format === 'tsv' ? '\t' : detectSeparator(text)
-      return rowsToXlsx(parseCsv(text, sep), (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1', sep === ';')
+      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';')
     }
     case 'text':
-      return parasToDocx(textToParas(text))
+      // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
+      return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
       return parasToDocx(markdownParas(text))
     case 'html':
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)
         if (sheets.length === 1 && !sheets[0].name) {
-          sheets[0] = { ...sheets[0], name: (unpackedName(name) ?? name).replace(/\.[^./\\]+$/, '') || 'Sheet1' }
+          sheets[0] = { ...sheets[0], name: fileBase(name) || 'Sheet1' }
         }
         return sheetsToXlsx(sheets)
       }

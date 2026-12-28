@@ -37,9 +37,10 @@ export interface DateParts {
   dow: number
 }
 
-export function serialToYmd(serial: number): DateParts {
+/** `in1904`: the date system, where no evaluation is in progress (a filter, say) */
+export function serialToYmd(serial: number, in1904 = date1904): DateParts {
   const n = Math.floor(serial)
-  if (date1904) {
+  if (in1904) {
     const dt = new Date(EPOCH_1904 + n * MS_DAY)
     return { y: dt.getUTCFullYear(), m: dt.getUTCMonth() + 1, d: dt.getUTCDate(), dow: (((n + 5) % 7) + 7) % 7 }
   }

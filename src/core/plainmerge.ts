@@ -59,6 +59,10 @@ interface Unit {
   chars: Ch[]
 }
 
+/** a character XML cannot hold is not in the document */
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/
+const withoutControls = (text: string) => (CONTROL.test(text) ? text.replace(new RegExp(CONTROL, 'g'), '') : text)
+
 const color = (c: string | undefined) => (!c || c === 'auto' || c === 'none' ? '' : c.replace('#', '').toLowerCase())
 const family = (css: string) => css.split(',')[0].replace(/["']/g, '').trim().toLowerCase()
 const families = new Map<string, string>()
@@ -67,7 +71,7 @@ const familyOf = (name: string) => families.get(name) ?? families.set(name, fami
 /** the look of what the reader set on a run (`d`), in a paragraph of heading level `h` */
 function lookSet(d: Ctx | NonNullable<ImportPara['runs'][number]['set']>, href: string | undefined, h: number): Look {
   const base = h ? headingRun(h) : undefined
-  const to = safeHref(href) ? href! : ''
+  const to = safeHref(href) ? withoutControls(href!) : ''
   const font = 'fontName' in d && d.fontName ? d.fontName : (d as { font?: string }).font
   return {
     b: d.b ?? !!base?.b,
@@ -120,9 +124,6 @@ function keyed(): (c: Ch) => string {
 }
 
 const unitKey = (u: Unit) => `${u.h}${u.list}${u.al}${u.ind}\u0001${u.chars.map(keyed()).join('')}`
-
-/** what of a paragraph the reader takes: the characters XML cannot hold are not in the document */
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/
 
 /** one object for each character and look: a large file has millions of characters */
 const looks = new Map<string, { look: Look; chars: Map<string, Ch> }>()
@@ -633,7 +634,7 @@ class Writer {
     let chain = best
     // another address for a link of the file: that link, with it
     chain = chain.map((el) => {
-      if (el.tagName !== 'A' || !want.href || el.getAttribute('href') === null || safeHref(el.getAttribute('href')!.trim()) === want.href) return el
+      if (el.tagName !== 'A' || !want.href || el.getAttribute('href') === null || withoutControls(safeHref(el.getAttribute('href')!.trim()) ?? '') === want.href) return el
       // (the tag's attributes are walked: one may hold what looks like another)
       const attrs = this.without(el).slice(2, -1).replace(ATTR_NAME, (m, n: string) => (n.toLowerCase() === 'href' ? `${n}="${escAttr(want.href)}"` : m))
       return this.make('a', attrs)
