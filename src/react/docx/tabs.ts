@@ -94,9 +94,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
 /** the text between the tab `from` and the tab `to` (the end of the paragraph without one), up to a line break */
 function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined): string {
   const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
-  walker.currentNode = from.lastChild ?? from
+  walker.currentNode = from
   let out = ''
-  for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) if (n.nodeType === 3) out += n.nodeValue
+  for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) if (n.nodeType === 3 && !from.contains(n)) out += n.nodeValue
   return out.split('\n', 1)[0]
 }
 
