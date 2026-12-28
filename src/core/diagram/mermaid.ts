@@ -150,19 +150,32 @@ const merge = (a: NodeStyle | undefined, b: NodeStyle): NodeStyle => {
   return out
 }
 
+/** the label of a link: |text|, |"a text with | in it"| */
+const PIPED = /\|(?:\s*"[^"]*"\s*|[^|]*)\|/y
+
 /** splits at `sep` outside quotes and brackets */
-function splitTop(s: string, sep: string): string[] {
+function splitTop(s: string, sep: string, pipes = false): string[] {
   const out: string[] = []
   let depth = 0
   let q = ''
   let cur = ''
-  for (const ch of s) {
+  // (`pipes`: the label of a link, |…|, is one thing too; a pipe no other one follows is a character)
+  let label = -1
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (i < label) {
+      cur += ch
+      continue
+    }
     if (q) {
       if (ch === q) q = ''
     } else if (ch === '"' || ch === '`') q = ch
     else if ('([{'.includes(ch)) depth++
     else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1)
-    else if (ch === sep && !depth) {
+    else if (pipes && ch === '|' && !depth) {
+      PIPED.lastIndex = i
+      if (PIPED.test(s)) label = PIPED.lastIndex
+    } else if (ch === sep && !depth) {
       out.push(cur)
       cur = ''
       continue
@@ -207,7 +220,28 @@ interface FlowCtx {
   defs: Map<string, NodeStyle>
 }
 
-const ID = /^[\p{L}\p{N}_$]+(?:-[\p{L}\p{N}_$]+)*/u
+/**
+ * What a node id is made of, as mermaid's own lexer has it: no white space, bracket or quote, and nothing that begins
+ * an arrow (`--`, `-.`, `->`, `==`), a class (`:::`) or a comment (`%%`). `src/a-b.ts` and `com.example.Foo` are ids.
+ */
+const ID_PART = String.raw`(?:[\p{L}\p{M}\p{N}_$!#'*+,.?\\/&\x60]|:(?!::)|%(?!%)|-(?=[^>.-]))`
+const ID = new RegExp(`^${ID_PART}+`, 'u')
+/** `click a.js "https://…"`: a node is named; an arrow or a list (`click & b --> c`) after the word, and the word is the id of one */
+const CLICK = new RegExp(String.raw`^(?:click|callback|link)\s+(?!&\s)${ID_PART}`, 'u')
+/** the text of a link and the arrow after it, once begun: `text -->`; what follows is a node */
+const linkText = (begin: string, end: string) => new RegExp(String.raw`^\s*([<ox]?)${begin}("[^"]*"|.+?)\s*(${end})([>ox]?)(?=[\s"]|${ID_PART}|$)`, 'u')
+const LINK_TEXTS = [
+  // -- text -->, == text ==>, -. text .->: ended by an arrow of its own kind, so `-- a == b -->` is one link
+  // (a quoted text may hold any of them, and |)
+  linkText(String.raw`--\s+`, '-{2,}'),
+  linkText(String.raw`==\s+`, '={2,}'),
+  linkText(String.raw`-\.\s+`, String.raw`\.+-`),
+  // --text-->, ==text==>, -.text.->: ended by an arrow of its kind that is one for certain, as `A--B--C` are two links.
+  // (--x and --o begin an arrow, not a text)
+  linkText('--(?![->xo])', '-{3,}|--(?=[>xo])'),
+  linkText('==(?![=>xo])', '={3,}|==(?=[>xo])'),
+  linkText(String.raw`-\.(?![-.])`, String.raw`\.+-`),
+]
 
 /** reads a node at `i`: id, shape and text, `:::class`, `@{…}`; returns its id and the next index */
 function readNode(s: string, i: number, ctx: FlowCtx): [string, number] | null {
@@ -256,7 +290,8 @@ function readNode(s: string, i: number, ctx: FlowCtx): [string, number] | null {
       break
     }
   }
-  const cls = /^:::([\w-]+)/.exec(s.slice(i))
+  // (`A:::done-->B`: the arrow is none of its name)
+  const cls = /^:::(\w+(?:-\w+)*)/.exec(s.slice(i))
   if (cls) {
     ctx.classes.set(id, [...(ctx.classes.get(id) ?? []), cls[1]])
     i += cls[0].length
@@ -277,24 +312,23 @@ function readEdge(s: string, i: number): [Omit<GEdge, 'from' | 'to'> & { id?: st
   const idm = /^\s*([\p{L}\p{N}_-]+)@(?=[-=.~<ox])/u.exec(s.slice(i))
   if (idm) i += idm[0].length
   const rest = s.slice(i)
-  // text form: -- text -->, == text ==>, -. text .-> (a quoted text may hold -- or |)
-  let m = /^\s*([<ox]?)(--|==|-\.)\s+("[^"]*")\s*(-{2,}|={2,}|\.+-)([>ox]?)(?=[\s\p{L}\p{N}_$"]|$)/u.exec(rest) ?? /^\s*([<ox]?)(--|==|-\.)\s+(.+?)\s*(-{2,}|={2,}|\.+-)([>ox]?)(?=[\s\p{L}\p{N}_$"]|$)/u.exec(rest)
+  let m: RegExpExecArray | null = null
+  for (const re of LINK_TEXTS) if ((m = re.exec(rest))) break
   let text: string | undefined
   let tail = ''
   let run = ''
   let head = ''
-  let dotted = false
   if (m) {
-    ;[, tail, , text, run, head] = m
-    dotted = m[2] === '-.'
+    ;[, tail, text, run, head] = m
   } else {
     m = /^\s*(~{3,})/.exec(rest)
     if (m) return [{ line: 'hidden', minlen: 1 }, i + m[0].length]
-    m = /^\s*([<ox]?)(-{2,}|={2,}|-\.+-)([>ox]?)(?![-=.])/.exec(rest)
+    // (after a `>` whatever a name begins with may follow: `A-->-b`)
+    m = /^\s*([<ox]?)(-{2,}|={2,}|-\.+-)(>|[ox]?(?![-=]))/.exec(rest)
     if (!m) return null
     ;[, tail, run, head] = m
-    dotted = run.includes('.')
   }
+  const dotted = run.includes('.')
   let len = m[0].length
   const pipe = /^\s*\|(?:\s*("[^"]*")\s*|([^|]*))\|/.exec(rest.slice(len))
   if (pipe) {
@@ -329,9 +363,9 @@ function flowchart(head: string, body0: string[], nums0: number[], title?: strin
   const ctx: FlowCtx = { b, clusters: [], classes: new Map(), defs: new Map() }
   const linkStyles: [string, NodeStyle][] = []
   const edgeIds = new Set<string>()
-  const statements = body.flatMap((l, k) => splitTop(l, ';').map((t) => ({ st: t.trim(), line: nums[k] }))).filter((x) => x.st)
+  const statements = body.flatMap((l, k) => splitTop(l, ';', true).map((t) => ({ st: t.trim(), line: nums[k] }))).filter((x) => x.st)
   // a header written on one line: "graph LR; A --> B"
-  const inline = splitTop(head, ';').slice(1).map((t) => ({ st: t.trim(), line: (nums0[0] ?? 2) - 1 })).filter((x) => x.st)
+  const inline = splitTop(head, ';', true).slice(1).map((t) => ({ st: t.trim(), line: (nums0[0] ?? 2) - 1 })).filter((x) => x.st)
   let inDescr = false
   for (const { st, line } of [...inline, ...statements]) {
     let m: RegExpExecArray | null
@@ -390,7 +424,7 @@ function flowchart(head: string, body0: string[], nums0: number[], title?: strin
       continue
     }
     // (statements that are not drawn: by their keyword and what follows it, a node that is called `link` is a node)
-    if (/^(?:accTitle\s*:|accDescr\b\s*[:{]|(?:click|callback|link)\s+[\w"'])/.test(st)) continue
+    if (/^(?:accTitle\s*:|accDescr\b\s*[:{]|(?:click|callback|link)\s+["'])/.test(st) || CLICK.test(st)) continue
     // chain: nodes (& nodes) (edge nodes)*
     let i = 0
     let prev: string[] = []

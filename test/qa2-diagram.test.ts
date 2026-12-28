@@ -179,7 +179,7 @@ describe('N3-008 syntax errors are reported', () => {
     failsWith('mermaid', 'graph TD\nA --> B\nA[unclosed --> B', /line 3/)
     failsWith('mermaid', 'graph TD\nA -->|unterminated B', /line 2/)
     failsWith('mermaid', 'graph TD\nA -->', /line 2/)
-    failsWith('mermaid', 'graph TD\nA --> B\n%% a comment\n???', /line 4/)
+    failsWith('mermaid', 'graph TD\nA --> B\n%% a comment\n)?(', /line 4/)
   })
   test('Mermaid flowchart: valid syntax stays valid', () => {
     const ok = [
