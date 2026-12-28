@@ -17,6 +17,25 @@ export function trailsAscii(cp: number): boolean {
   return DBCS.has(cp) || cp === 10001 || cp === 10002 || cp === 10003 || cp === 10008 || cp === 54936
 }
 
+/** whether byte `c` starts a double-byte character of code page `cp` */
+export function isLeadByte(cp: number, c: number): boolean {
+  if (c < 0x81 || c > 0xfe || !trailsAscii(cp)) return false
+  if (cp === 932 || cp === 10001) return c <= 0x9f || (c >= 0xe0 && c <= 0xfc)
+  if (cp === 1361) return (c >= 0x84 && c <= 0xd3) || (c >= 0xd8 && c <= 0xde) || (c >= 0xe0 && c <= 0xf9)
+  return true
+}
+
+/**
+ * The code page that a font name of old Windows tells ("Arial Cyr", "Arial CE", "Arial (Vietnamese)": each font was
+ * listed once per alphabet) and the name of the font itself.
+ */
+export function namedAlphabet(name: string): { name: string; cpg: number } | undefined {
+  const m = /^(.*\S) (?:(Cyr|CE|Greek|Tur|Baltic)|\((Hebrew|Arabic|Vietnamese)\))$/.exec(name)
+  return m ? { name: m[1], cpg: ALPHABET_CP[m[2] ?? m[3]] } : undefined
+}
+
+const ALPHABET_CP: Record<string, number> = { Cyr: 1251, CE: 1250, Greek: 1253, Tur: 1254, Hebrew: 1255, Arabic: 1256, Baltic: 1257, Vietnamese: 1258 }
+
 /** the code page of a font's \fcharset, given the document's code page */
 export function charsetCp(charset: number | undefined, ansi: number): number {
   if (charset === undefined) return ansi

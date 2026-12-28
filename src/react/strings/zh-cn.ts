@@ -572,6 +572,8 @@ export const zhCn: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
     cellGone: '正在编辑的单元格已被其他人删除',
+    notUndone: '撤销未执行',
+    notEntered: (text: string) => `未录入：${text}`,
     sheetGone: (text: string) => `正在编辑的工作表已被其他人删除。未输入的内容：${text}`,
     drawings: {
       chart: '图表',

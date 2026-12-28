@@ -6,6 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
+import { columnWidths } from '../table-fit'
 import { over, type Env, type FieldValues } from './env'
 import { breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Room } from './para'
 
@@ -339,11 +340,12 @@ function cssBorder(v: string | undefined): Border | undefined {
 
 /** Lays a table out in a column `width` px wide. */
 export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1): Promise<TBox> {
-  let nCols = t.cols.length
+  const grid = columnWidths(t, width / PX)
+  let nCols = grid.length
   for (const r of t.rows) nCols = Math.max(nCols, r.cells.reduce((a, c) => a + Math.max(1, c.colSpan), r.before ?? 0))
   // (a crafted span does not make the grid larger than Word's 63 columns allow by much)
-  nCols = Math.min(nCols, Math.max(t.cols.length, 1000))
-  let cols = t.cols.map((w) => w * PX)
+  nCols = Math.min(nCols, Math.max(grid.length, 1000))
+  let cols = grid.map((w) => w * PX)
   if (cols.length < nCols || cols.reduce((a, b) => a + b, 0) <= 0) {
     // no grid: the cells' own widths, else the width shared out
     const known = cols.reduce((a, b) => a + b, 0)

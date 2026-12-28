@@ -308,25 +308,32 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       if (!el || !count) return
       const k = Math.max(0, Math.min(count - 1, i))
       el.scrollTop = layout.tops[k] - PAD + y
+      // (said at once: a page's size read just now would put the old place back before the scroll is heard of)
+      anchor.current = { index: k, frac: (y - PAD) / ((sizes.current[k] ?? first).h * s + GAP) }
     },
-    [scrollRef, count, layout],
+    [scrollRef, count, layout, first, s],
   )
   const goDest = useCallback(
     async (d: Dest | null | undefined) => {
       const at = await destPage(d).catch(() => null)
       if (!at) return
       const { index, dest } = at
-      // /XYZ left top zoom: the top of the place, else the top of the page
+      // /XYZ left top zoom: the place, else the top of the page. How far down it is, a page turned on its side (/Rotate
+      // 90 or 270) has from `left`: without that one it is gone to its top
       const kind = (dest[1] as { name?: string } | undefined)?.name
+      const left = kind === 'XYZ' || kind === 'FitV' || kind === 'FitBV' ? dest[2] : null
       const top = kind === 'XYZ' ? dest[3] : kind === 'FitH' || kind === 'FitBH' ? dest[2] : null
       let y = 0
-      if (typeof top === 'number') {
+      if (typeof top === 'number' || typeof left === 'number') {
         const page = await doc.getPage(index + 1)
-        y = Math.max(0, page.getViewport({ scale: layoutRef.current.s }).convertToViewportPoint(0, top)[1] - 8)
+        const own = page.getViewport({ scale: 1 })
+        // (its size, which the place in view is kept by, may not have been read yet)
+        onSize(index, own.width, own.height)
+        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.s - 8)
       }
       goPage(index, y)
     },
-    [doc, destPage, goPage, layoutRef],
+    [doc, destPage, goPage, onSize, layoutRef],
   )
   const runAction = useCallback(
     (action: string) => {

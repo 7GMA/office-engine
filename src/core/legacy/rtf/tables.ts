@@ -21,6 +21,9 @@ export interface CellDef {
   pad: Pad
   noWrap?: boolean
   dir?: string
+  /** \clwWidth and its unit (\clftsWidth: 2 fiftieths of a percent, 3 twips) */
+  width?: number
+  fts?: number
 }
 
 export interface RowDef {
@@ -37,6 +40,9 @@ export interface RowDef {
   pad: Pad
   cells: CellDef[]
   auto?: boolean
+  /** \trwWidth and its unit (\trftsWidth) */
+  width?: number
+  fts?: number
 }
 
 export const newRow = (): RowDef => ({ left: 0, brdr: {}, pad: {}, cells: [] })
@@ -49,6 +55,8 @@ export class TableLevel {
   cells: string[] = []
   /** blocks of the current cell */
   cur: string[] = []
+  /** where in `cur` the paragraphs without \intbl begin that nothing of the row has followed yet */
+  loose?: number
   /** the last row definition seen (rows without one of their own repeat it) */
   def?: RowDef
 }
@@ -59,7 +67,7 @@ function cellBody(x: string): string {
   return x.endsWith('</w:tbl>') ? x + '<w:p/>' : x
 }
 
-const SIDE_TAG: [Side, string][] = [['t', 'top'], ['l', 'left'], ['b', 'bottom'], ['r', 'right']]
+const SIDE_TAG: [Side, string][] = [['t', 'top'], ['l', 'left'], ['b', 'bottom'], ['r', 'right'], ['tl2br', 'tl2br'], ['tr2bl', 'tr2bl']]
 
 function padXml(tag: string, p: Pad): string {
   let x = ''
@@ -70,8 +78,33 @@ function padXml(tag: string, p: Pad): string {
   return x ? `<w:${tag}>${x}</w:${tag}>` : ''
 }
 
+const unit = (width: number | undefined, fts: number | undefined, of: number) => (width && width > 0 ? (fts === 3 ? width : fts === 2 ? (of * width) / 5000 : 0) : 0)
+
+/**
+ * A row whose cells all end at the same place (iText writes \cellx0 for each): the right edges from the widths of the
+ * table and of its cells, or undefined for a row with edges of its own.
+ */
+function sharedEdges(def: RowDef, textWidth: number): number[] | undefined {
+  const { cells, left } = def
+  if (!cells.length || cells.some((c) => c.x !== cells[0].x) || (cells.length === 1 && cells[0].x > left)) return undefined
+  const total = Math.max(cells.length * 15, Math.min(31680, unit(def.width, def.fts, textWidth) || textWidth))
+  const given = cells.map((c) => unit(c.width, c.fts, total))
+  const unknown = given.filter((w) => !w).length
+  const share = unknown ? Math.max(15, (total - given.reduce((a, b) => a + b, 0)) / unknown) : 0
+  const scale = total / given.reduce((a, w) => a + (w || share), 0)
+  let x = 0
+  let prev = left
+  return given.map((w) => {
+    x += (w || share) * scale
+    return (prev = Math.max(prev + 1, left + Math.round(x)))
+  })
+}
+
 /** The table's XML ('' when it has no cells). Cells and rows still open are closed. */
-export function tableXml(t: Tables, lvl: TableLevel): string {
+export function tableXml(t: Tables, lvl: TableLevel, textWidth: number): string {
+  // paragraphs without \intbl that no cell or row end followed stand after the table
+  const after = lvl.loose === undefined ? '' : lvl.cur.splice(lvl.loose).join('')
+  lvl.loose = undefined
   if (lvl.cur.length) {
     lvl.cells.push(lvl.cur.join(''))
     lvl.cur = []
@@ -81,14 +114,14 @@ export function tableXml(t: Tables, lvl: TableLevel): string {
     lvl.cells = []
   }
   const rows = lvl.rows.filter((r) => r.cells.length)
-  if (!rows.length) return ''
+  if (!rows.length) return after
 
   // each row's cell boundaries (as many as it has cells: missing ones get the width of the last one)
   const bounds = rows.map(({ def, cells }) => {
     const n = Math.max(cells.length, def.cells.length)
-    const xs: number[] = []
-    let prev = def.left
-    for (let k = 0; k < n; k++) {
+    const xs: number[] = sharedEdges(def, textWidth) ?? []
+    let prev = xs[xs.length - 1] ?? def.left
+    for (let k = xs.length; k < n; k++) {
       const d = def.cells[k]
       const last = k ? xs[k - 1] - (k > 1 ? xs[k - 2] : def.left) : 1440
       const x = d ? Math.max(d.x, prev + 15) : prev + Math.max(360, last)
@@ -168,5 +201,5 @@ export function tableXml(t: Tables, lvl: TableLevel): string {
     }
     x += '</w:tr>'
   })
-  return x + '</w:tbl>'
+  return x + '</w:tbl>' + after
 }

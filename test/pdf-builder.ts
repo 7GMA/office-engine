@@ -74,3 +74,33 @@ export async function longPdf(count: number): Promise<Uint8Array> {
   for (let i = 1; i <= count; i++) pages.push(await page([para([text(`Page ${i} of ${count}`, 28, { bold: true })]), para([text(`Text of page ${i}.`)])], `Page ${i}`))
   return writePdf(pages, { title: `${count} pages` })
 }
+
+/**
+ * A file of `pages` pages of 595 × 842 pt with a bookmark and, on the first page, a link to `dest` (`/XYZ 100 700 null`,
+ * what comes after the page) on page `on`, turned by its `/Rotate`. The word "Target" stands at `at`, as it is read
+ * once turned.
+ */
+export function destPdf({ dest, rotate = 0, on = 2, pages = 3, at = [100, 700] }: { dest: string; rotate?: number; on?: number; pages?: number; at?: [number, number] }): Uint8Array {
+  const kid = (i: number) => 6 + i * 2
+  const m = { 90: '0 1 -1 0', 180: '-1 0 0 -1', 270: '0 -1 1 0' }[rotate] ?? '1 0 0 1'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>',
+    `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${kid(i)} 0 R`).join(' ')}] /Count ${pages} >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /First 5 0 R /Last 5 0 R /Count 1 >>',
+    `<< /Title (To the target) /Parent 4 0 R /Dest [${kid(on - 1)} 0 R ${dest}] >>`,
+  ]
+  for (let i = 0; i < pages; i++) {
+    const mine = i === on - 1
+    const text = `BT /F1 20 Tf ${mine ? `${m} ${at.join(' ')} Tm (Target) Tj` : `100 700 Td (Page ${i + 1}) Tj`} ET`
+    const link = i ? '' : ` /Annots [<< /Type /Annot /Subtype /Link /Rect [90 690 200 725] /Border [0 0 0] /Dest [${kid(on - 1)} 0 R ${dest}] >>]`
+    objects.push(`<< /Type /Page /Parent 2 0 R${mine && rotate ? ` /Rotate ${rotate}` : ''} /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${kid(i) + 1} 0 R${link} >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
+  }
+  let out = '%PDF-1.4\n'
+  const at0 = objects.map((b, i) => {
+    const o = out.length
+    out += `${i + 1} 0 obj\n${b}\nendobj\n`
+    return `${String(o).padStart(10, '0')} 00000 n \n`
+  })
+  return new TextEncoder().encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at0.join('')}trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`)
+}

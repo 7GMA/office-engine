@@ -1,5 +1,6 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
+import type { TextSize } from '../../core/pptx/fit'
 import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getSel, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -236,9 +237,11 @@ export class PptxEditor implements RichHost<EPara> {
   private pend: { s: Partial<RunStyle>; d: PRunSet; at: { pa: string; o: number } } | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private changedSinceCommit = false
-  private commits: { slide: number; sid: number; cell?: [number, number]; paras: EPara[]; specs: PParaSpec[]; failed?: number; step: boolean }[] = []
+  private commits: { slide: number; sid: number; cell?: [number, number]; paras: EPara[]; specs: PParaSpec[]; size?: TextSize; failed?: number; step: boolean }[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
+  /** the text as the edit began, and the size of its box: undone to it, the box is that size again */
+  private first?: { paras: EPara[]; size?: TextSize }
   /** says of clipboard data that it was copied from the text now edited */
   private clip = ''
   private committing?: Promise<void>
@@ -272,13 +275,14 @@ export class PptxEditor implements RichHost<EPara> {
     return this.sid >= 0
   }
 
-  begin(slide: number, sid: number, body: TextBody, cell?: [number, number]) {
+  begin(slide: number, sid: number, body: TextBody, cell?: [number, number], box?: TextSize) {
     this.end()
     this.slide = slide
     this.sid = sid
     this.cell = cell
     this.body = body
     this.paras = (body.paras.length ? body.paras : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
+    this.first = { paras: this.paras, size: box && { w: box.w, h: box.h } }
     this.history = []
     this.future = []
     this.pend = null
@@ -469,7 +473,7 @@ export class PptxEditor implements RichHost<EPara> {
           r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
         ),
       }))
-      this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, paras: this.paras, specs, step: this.step })
+      this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.textSize(), step: this.step })
       this.step = false
     }
     if (!this.committing) {
@@ -481,12 +485,27 @@ export class PptxEditor implements RichHost<EPara> {
     return this.committing
   }
 
+  /** what the text takes as drawn, for a box that grows to it (measured in a copy, which no box holds in) */
+  private textSize(): TextSize | undefined {
+    const { body } = this
+    if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
+    if (this.paras === this.first?.paras) return this.first.size
+    const box = this.input.root?.closest<HTMLElement>('.de-txt')
+    if (!box?.isConnected || !box.parentElement) return undefined
+    const copy = box.cloneNode(true) as HTMLElement
+    Object.assign(copy.style, { visibility: 'hidden', boxSizing: 'border-box', inset: '0 auto auto 0', width: body.wrap ? '100%' : 'max-content', height: 'auto' })
+    box.parentElement.appendChild(copy)
+    const { width, height } = getComputedStyle(copy)
+    copy.remove()
+    return { ...(body.wrap ? {} : { w: parseFloat(width) }), h: parseFloat(height) }
+  }
+
   private async drainCommits() {
     while (this.commits.length) {
       const c = this.commits[0]
       let model: SlideModel
       try {
-        model = await this.client.call('pptx.setText', c.slide, c.sid, c.specs, c.cell, c.step)
+        model = await this.client.call('pptx.setText', c.slide, c.sid, c.specs, c.cell, c.step, c.size)
       } catch (e) {
         // Retain a failed snapshot for retry, including after the active shape changes: but not for ever. An edit the
         // worker refuses every time would fail every save from here on, the edits made after it never written.

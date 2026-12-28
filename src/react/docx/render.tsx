@@ -2,6 +2,7 @@ import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { columnWidths } from '../../core/docx/table-fit'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -317,8 +318,8 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
     case 'ref':
       if (x.math) return <MathView attrs={obj} math={x.math} sz={x.s.sz} />
       return (
-        // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it)
-        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={runCss(x.s)}>
+        // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
+        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s)}>
           {tabs ? tabPieces(x.text, x.ptab) : x.text}
         </span>
       )
@@ -418,6 +419,18 @@ function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editabl
 }
 
 /**
+ * A paragraph whose last character is a line break ends in an empty line. The browser draws none, and takes the end of
+ * the paragraph and the start of the next one for one place: an input method then writes over both (#603).
+ */
+function endsInBreak(p: Paragraph): boolean {
+  for (let i = p.runs.length - 1; i >= 0; i--) {
+    const x = p.runs[i]
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram) return x.t === 'text' && x.text.endsWith('\n')
+  }
+  return false
+}
+
+/**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
@@ -487,6 +500,11 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
         ) : (
           '\u200B'
         ))}
+      {last && endsInBreak(p) && (
+        <span data-o={o} data-empty="" style={{ fontSize: pt(p.markSz), fontFamily: p.markFont }}>
+          {'\u200B'}
+        </span>
+      )}
     </Tag>
   )
 }
@@ -522,8 +540,12 @@ const gapsCached = (t: Table) => {
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
 function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number }) {
-  const total = t.cols.reduce((a, b) => a + b, 0)
-  const style: CSSProperties = { width: total ? `${total}pt` : '100%' }
+  const { fit } = t
+  const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = fit?.cols ?? t.cols
+  const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
   if (t.align === 'center') style.margin = '0 auto'
   else if (t.align === 'right') style.marginLeft = 'auto'
   else if (t.indL) style.marginLeft = `${t.indL}pt`
@@ -592,12 +614,15 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     if (!tbl || !resize) return
     e.preventDefault()
     e.stopPropagation()
-    const ptPerPx = total / tbl.getBoundingClientRect().width
+    // (the widths of `fit`, in points of the page: its width there is not that on the screen, which is zoomed)
+    const wide = fit ? parseFloat(getComputedStyle(tbl).width) * 0.75 : total
+    const from = fit ? columnWidths(t, wide / (fit.pct ?? 1)) : t.cols
+    const ptPerPx = wide / tbl.getBoundingClientRect().width
     const x0 = e.clientX
     const handle = e.currentTarget
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
-      const cols = [...t.cols]
+      const cols = [...from]
       const d = dx * ptPerPx
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
@@ -621,17 +646,18 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   }
   let edge = 0
   const handles = resize
-    ? t.cols.map((w, i) => {
+    ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${edge}pt - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
-    <table className="de-tbl" style={style}>
+    // (with handles it is in a box as wide as it: a share of the text is that box's)
+    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
-          {t.cols.map((w, i) => (
-            <col key={i} style={{ width: `${w}pt` }} />
+          {shown.map((w, i) => (
+            <col key={i} style={{ width: css(w) }} />
           ))}
         </colgroup>
       )}
