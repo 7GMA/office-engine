@@ -1139,6 +1139,22 @@ export function dropTableParts(s: TailOf, ids: Set<string>): SectionEdit[] {
   return changes.length ? [{ path: s.path, name: 'tableParts', prefix, changes, ...(holder?.a ? { holder: holder.a } : {}) }] : []
 }
 
+/** the conditional formats of the sheet of `s` with their cells (`sqref`) as `fn` says */
+export function resizeRules(s: TailOf, fn: (sqref: string) => string): SectionEdit[] {
+  const nodes = tailNow(s)
+  if (!nodes) return []
+  const changes: SectionEdit['changes'] = []
+  entriesOf(nodes, 'conditionalFormatting').forEach((n, i) => {
+    const sqref = getAttr(n, 'sqref')
+    if (sqref === undefined || fn(sqref) === sqref) return
+    const next = clone(n)
+    setAttr(next, 'sqref', fn(sqref))
+    changes.push([i, serialize([n]), [serialize([next])]])
+  })
+  const prefix = prefixOf(/<\/((?:[\w.-]+:)?worksheet)\s*>\s*$/.exec(s.tail)?.[1] ?? '')
+  return changes.length ? [{ path: s.path, name: 'conditionalFormatting', prefix, changes }] : []
+}
+
 // ---------------------------------------------------------------- the other parts
 
 /** rewrites the text of every `<c:f>` (the cells a chart draws) of a chart part */

@@ -207,6 +207,13 @@ export interface Methods {
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
   'xlsx.vet'(sheet: number, ops: SheetOp[]): void
+  /**
+   * where Tab in the last cell of a table puts its new row: the row `at` (a row of the sheet to be inserted there first,
+   * when `insert`), in the columns `c0` to `c1`; null when the table takes no row
+   */
+  'xlsx.tableRow'(sheet: number, table: string): { at: number; insert: boolean; c0: number; c1: number } | null
+  /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
+  'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
   'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */

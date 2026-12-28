@@ -651,6 +651,10 @@ await doc.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 3, r1: 1048
 await doc.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 1, c0: 1, r1: 99, c1: 1 }, rule: { values: ['Red', 'Green'] } }) // B2:B100 take a value of a list (`rule: { source: 'Lists!$A$1:$A$9' }`: held by cells; `strict: false`: others too; `rule: null` takes the validation off)
 await doc.call('xlsx.listValues', 0, 1, 1) // { values, inputs, capped? }: the list of B2 as shown, and what `xlsx.set` takes for each
 await doc.call('xlsx.set', 0, [{ r: 1, c: 1, input: 'Pink' }], { validate: true }) // as typed by a person: fails with the message of the list that does not take it (without `validate` every value goes in)
+await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '5' }], { grow: true }) // as a person enters it: a table beside takes it in, a formula in an empty column of one fills it (a step of Undo of its own; `paste` takes `grow: true` too)
+await doc.call('xlsx.sheetOp', 0, { op: 'table', table: 'Table1', down: [4, 4] }) // the table takes in these rows under it (`right`: columns right of it), as far as they touch it and hold something (the first new row may be empty)
+await doc.call('xlsx.addRow', 0, 'Table1') // the row Tab in its last cell adds (`addedRow`), or null where it takes none
+await doc.call('xlsx.set', 0, [{ r: 3, c: 1, input: '2' }], { validate: true, addRow: 'Table1' }) // the entry, and then that row: nothing follows a refused entry; `rowRefused` where the entry is made and the row could not be
 await doc.call('xlsx.set', 0, cells, { around: true }) // lines of a pasted text laid over the rows a filter shows: fails where they would reach cells below the filter's range that hold something
 await doc.call('xlsx.sheetOp', 0, { op: 'filter', range: { r0: 0, c0: 0, r1: 99, c1: 3 } })       // the sheet's filter over A1:D100 (row 1 is its header); `range: null` takes it off
 await doc.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['Red', ''] })               // column B shows the rows of "Red" and of blank cells; `shown: null` clears it
