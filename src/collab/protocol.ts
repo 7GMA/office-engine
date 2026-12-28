@@ -105,8 +105,12 @@
  * - 45: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
  * - 46: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
  *   and a file converted has more definitions for the lists that count apart
+ * - 47: what a cell holds goes with it: a copied cell carries its rich text, picture, link and one-cell array mark, a
+ *   paste or a fill replaces those of the target, and empties what the empty end of the copied block is pasted on
+ *   (`size`); a sort takes pictures and runs with their rows; a cleared cell loses its link, and an address typed over
+ *   a linked cell becomes the link
  */
-export const OPS_REV = 46
+export const OPS_REV = 47
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

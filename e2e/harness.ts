@@ -336,7 +336,8 @@ export class Viewer {
             const cell = el.closest('.de-cell')
             if (cell) return (cell as HTMLElement).innerText === text
           }
-          return false
+          // (an empty cell is not drawn)
+          return text === ''
         },
         { ...p, text },
         { timeout: 10_000 },

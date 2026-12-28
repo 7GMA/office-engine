@@ -3,7 +3,7 @@ import { columnRenamer, renameSheetInFormula, shiftFormula, translateFormula } f
 import type { CellInput, ClipCell, FindOptions, Range, Relocation, SetOptions, SheetOp, SkipRows } from '../core/xlsx/types'
 import { MAX_COL, MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns, rowsFrom } from '../core/xlsx/filtered'
-import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
+import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
@@ -232,11 +232,9 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     const to = isRuns(op.op.skip, MAX_TEXT_ROWS) && !op.op.moved && !op.op.kept ? rowsFrom(r0, op.op.cells.length, op.op.skip) : undefined
     const cells = op.op.cells.map((row, i) =>
       row.map((cell, j): ClipCell => {
-        if (!cell || cell[3] === undefined) return cell
-        const f = fn(cell[3], to?.[i] ?? r0 + i, c0 + j)
-        if (f === cell[3]) return cell
-        changed = true
-        return [cell[0], cell[1], cell[2], f]
+        const out = mappedClip(cell, (f) => fn(f, to?.[i] ?? r0 + i, c0 + j))
+        if (out !== cell) changed = true
+        return out
       }),
     )
     return changed ? { ...op, op: { ...op.op, cells } } : op
@@ -335,7 +333,7 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
     const cells = pasteCut(at, at.at, at.name)
     const { sheet, r0, c0 } = at.at
     // (the same op where nothing of it changed: nothing to apply again then)
-    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3]))) return o
+    if (range === op.range && sheet === cut.sheet && r0 === op.from.r0 && c0 === op.from.c0 && cells.every((row, i) => row.every((x, j) => x?.[3] === op.cells[i][j]?.[3] && x?.[5]?.link?.at === op.cells[i][j]?.[5]?.link?.at))) return o
     return { ...o, op: { ...op, range, cells, from: { ...op.from, sheet, r0, c0, ...(op.from.name !== undefined ? { name: at.name } : {}) } } }
   }
   const { moved: _, ...plain } = op
@@ -485,11 +483,10 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
 function cutRange(o: Extract<XOp, { t: 'sheet' }>): { sheet: string; range: Range; dr: number; dc: number } | undefined {
   const op = o.op
   if (op.op !== 'paste' || !op.moved || !op.from) return undefined
-  const h = op.cells.length
-  const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
-  if (!h || !w) return undefined
-  const { r0, c0 } = op.from
-  return { sheet: op.from.sheet, range: { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 }, dr: op.range.r0 - r0, dc: op.range.c0 - c0 }
+  // (the cells carried: what is past them, `size` or not, was not taken)
+  const range = cutFrom(op)
+  if (range.r1 < range.r0 || range.c1 < range.c0) return undefined
+  return { sheet: op.from.sheet, range, dr: op.range.r0 - range.r0, dc: op.range.c0 - range.c0 }
 }
 
 /** where cell `at` went with the cells of the cut and paste `o` (undefined: it was not among them) */
@@ -593,13 +590,15 @@ export function footprints(op: XOp): Foot[] {
       if (o.op === 'paste') {
         // the cells it writes are those it carries, wherever its `range` says (a host may give a corner only); a cut one
         // also clears nothing itself, but its source is part of it, and the formulas it rewrites are told apart in `conflictsX`
-        const h = o.cells.length
-        const w = Math.max(0, ...o.cells.map((row) => row.length))
+        // (with the empty cells past those it carries: what they are pasted on goes too)
+        const { h, w } = blockSize(o.cells, o.size, o.range.r0, o.range.c0, MAX_TEXT_ROWS)
         // (and past its rows where it goes around the ones a filter hid)
-        const last = isRuns(o.skip, MAX_TEXT_ROWS) && o.skip.length && h ? rowsFrom(o.range.r0, h, o.skip)[h - 1] : o.range.r0 + h - 1
+        const last = isRuns(o.skip, MAX_TEXT_ROWS) && o.skip.length && h ? lineRow(o.range.r0, h - 1, o.skip, MAX_TEXT_ROWS) : o.range.r0 + h - 1
         const dest: Range = { r0: o.range.r0, c0: o.range.c0, r1: Math.max(o.range.r1, last), c1: Math.max(o.range.c1, o.range.c0 + w - 1) }
         const out: Foot[] = [{ sheet: op.sheet, range: dest }]
-        if (o.moved && o.from) out.push({ sheet: o.from.sheet, range: { r0: o.from.r0, c0: o.from.c0, r1: o.from.r0 + Math.max(h, 1) - 1, c1: o.from.c0 + Math.max(w, 1) - 1 } })
+        // (the cells cleared where they were: those carried, see `cutFrom`)
+        const g = o.moved && o.from ? cutFrom(o) : undefined
+        if (g) out.push({ sheet: o.from.sheet, range: { ...g, r1: Math.max(g.r0, g.r1), c1: Math.max(g.c0, g.c1) } })
         return out
       }
       // (it reads its key column, which may lie outside the cells it moves)
