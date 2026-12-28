@@ -1201,6 +1201,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-present [data-act] > .de-el[data-unseen] { pointer-events: auto; }
 .de-present[data-awake] [data-act] > .de-el, .de-present[data-awake] span[data-act] { cursor: pointer; }
 .de-present .de-slide { box-shadow: none; }
+/* (a hidden slide that was asked for is shown as any other: pale is its mark in the editor) */
+.de-present .de-hidden-slide { opacity: 1; }
 .de-present-blank { position: absolute; inset: 0; background: var(--de-present-bg); }
 /* (white as a page is) */
 .de-present-blank[data-blank='white'] { background: var(--de-page); }
