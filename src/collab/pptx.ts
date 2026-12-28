@@ -41,6 +41,8 @@ export class PptxCollab implements Adapter<POp> {
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
   private redoStack: string[] = []
+  /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
+  private done = 0
   /** this client's image relationships (slide path + id: an id names a relationship of one slide) → image key and part */
   private ridKey = new Map<string, { key: string; media?: string }>()
   private offLocal: () => void
@@ -102,6 +104,9 @@ export class PptxCollab implements Adapter<POp> {
         })
       }
       case 'pptx.slides':
+        // (something new done: what was undone before it is not made again)
+        this.done++
+        this.redoStack = []
         return this.submit({ t: 'slides', id: this.id(), op: this.pslide(a[0]) }).then((r) => (r as PptxCollabResult | null)?.meta ?? this.meta)
       case 'pptx.undo':
         return this.history(a[0] ? this.redoStack : this.undoStack, a[0] ? this.undoStack : this.redoStack, a[0] ? 'next' : 'prev')
@@ -128,17 +133,27 @@ export class PptxCollab implements Adapter<POp> {
   }
 
   private local(op: POp): Promise<unknown> {
+    this.done++
     this.undoStack.push(op.id)
     if (this.undoStack.length > 200) this.undoStack.shift()
     this.redoStack = []
     return this.submit!(op)
   }
 
-  private async history(from: string[], to: string[], which: 'prev' | 'next') {
+  private async history(from: string[], to: string[], which: 'prev' | 'next'): Promise<unknown> {
     const target = from.pop()
     if (!target) return null
     to.push(target)
-    const r = (await this.submit!({ t: 'revert', id: this.id(), target, which })) as PptxCollabResult
+    const op: POp = { t: 'revert', id: this.id(), target, which, follows: true }
+    const done = this.done
+    const r = (await this.submit!(op)) as PptxCollabResult
+    // (nothing of it is here to take back: the step is left, and the one before it taken)
+    if (op.rec === null) {
+      this.undoStack = this.undoStack.filter((id) => id !== target)
+      this.redoStack = this.redoStack.filter((id) => id !== target)
+      if (this.done !== done) return null
+      return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
+    }
     return r.model && r.slide !== undefined ? { index: r.slide, model: r.model } : null
   }
 
@@ -172,6 +187,9 @@ export class PptxCollab implements Adapter<POp> {
   }
 
   async apply(op: POp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
+    // (a revert that follows structural changes always says what it takes back: one from the room without it is no
+    // editor's, and each copy's own record would not be every copy's)
+    if (kind !== 'local' && op.t === 'revert' && op.follows && op.rec === undefined) op.rec = null
     if (op.t === 'comment') {
       // a thread on a slide that is gone, a reply to a thread that is gone (a slide's deletion takes its comments): not
       // brought back, the same on every replica whichever of the two it applied first
@@ -192,8 +210,12 @@ export class PptxCollab implements Adapter<POp> {
     }
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
     if (op.t === 'slides') {
-      this.undoStack = []
-      this.redoStack = []
+      // (only what was done to a slide that is deleted goes: the rest is still to be taken back)
+      if (res.gone) {
+        const gone = new Set(res.gone)
+        this.undoStack = this.undoStack.filter((id) => !gone.has(id))
+        this.redoStack = this.redoStack.filter((id) => !gone.has(id))
+      }
       if (res.meta) Object.assign(this.meta, res.meta)
     }
     if (kind !== 'local') this.client.notify('collab:pptx', res)

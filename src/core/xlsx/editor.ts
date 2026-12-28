@@ -151,7 +151,7 @@ export interface XRec {
 }
 
 /** numbers as runs of equal steps: [first, step, count, …] */
-function packRuns(xs: ArrayLike<number>): number[] {
+export function packRuns(xs: ArrayLike<number>): number[] {
   const out: number[] = []
   for (let i = 0; i < xs.length; ) {
     const step = i + 1 < xs.length ? xs[i + 1] - xs[i] : 0
@@ -165,7 +165,7 @@ function packRuns(xs: ArrayLike<number>): number[] {
 }
 
 /** the numbers `packRuns` packed (undefined: not runs, or more than `max` numbers) */
-function unpackRuns(p: unknown, max: number): number[] | undefined {
+export function unpackRuns(p: unknown, max: number): number[] | undefined {
   if (!Array.isArray(p) || p.length % 3) return undefined
   const out: number[] = []
   for (let i = 0; i < p.length; i += 3) {
@@ -193,6 +193,8 @@ const MAX_CELLS_MADE = 200_000
 
 /** cells an edit may touch at once (each is kept for Undo) */
 const MAX_CELLS_AT_ONCE = 2_000_000
+/** the cells whose formats one record may say changed (`XRec.restyle`, which is in runs: a few numbers may say many) */
+export const MAX_RESTYLED = MAX_CELLS_AT_ONCE * 2
 
 /** the cell a copied one is pasted as: its value checked (the cells of a paste may come from anywhere), with format `st` */
 function clipEntry(cell: NonNullable<ClipCell>, st: number): Entry | null {
@@ -2149,9 +2151,10 @@ export class XlsxEditor {
    * no record of it (they joined since, from a snapshot). Undefined for a change that says more than cells, layout,
    * rules and comments (rows or columns that moved: nothing takes those back this way).
    */
-  async portable(ch: Change): Promise<XRec | undefined> {
+  async portable(ch: Change, paths?: readonly string[]): Promise<XRec | undefined> {
     if (ch.full) return undefined
-    const path = (i: number) => this.wb.sheets[i]?.path
+    // (`paths`: the sheets' parts in the order they were in when the change was recorded, which it names them by)
+    const path = (i: number) => (paths ? paths[i] : this.wb.sheets[i]?.path)
     const sheet = path(ch.sheet)
     if (sheet === undefined) return undefined
     const ed = await this.styles()
@@ -2327,7 +2330,7 @@ export class XlsxEditor {
       }
     }
     if (x.restyle) {
-      const keys = unpackRuns(x.restyle.keys, MAX_CELLS_AT_ONCE * 2)
+      const keys = unpackRuns(x.restyle.keys, MAX_RESTYLED)
       const was = keys && unpackRuns(x.restyle.before, keys.length)
       const now = keys && unpackRuns(x.restyle.after, keys.length)
       if (!keys || !was || !now || was.length !== keys.length || now.length !== keys.length || !keys.every((k) => int(k, CELLS))) return undefined

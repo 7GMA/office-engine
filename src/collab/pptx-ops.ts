@@ -44,8 +44,9 @@ export type POp =
   /**
    * Puts the slide touched by op `target` back to its state before (`prev`) / after (`next`) it. `rec`: what `target`
    * changed, said by the copy that takes it back (null: it holds no record of it, and nothing is taken back anywhere).
+   * `follows`: it was made by an editor whose undo stays through slide list changes (from revision 12).
    */
-  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: PRec | null }
+  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: PRec | null; follows?: true }
 
 /** the largest shape id (`cNvPr@id` is an xsd:unsignedInt; tools that read it as a signed 32-bit integer stop here) */
 const MAX_SHAPE_ID = 0x7fffffff
@@ -64,8 +65,34 @@ export function newShapeId(): number {
   return a[0] & MAX_SHAPE_ID
 }
 
+/** whether `x` (it comes from the room) has the shape of a record: told by the operation alone, so every copy answers alike */
+export function readableRec(x: unknown): x is PRec {
+  const str = (v: unknown) => typeof v === 'string'
+  const strOrNull = (v: unknown) => v === null || str(v)
+  // (`every` passes over the holes of a sparse list, which the codec carries: see each entry)
+  const list = (v: unknown, is: (v: unknown) => boolean) => Array.isArray(v) && Array.from(v).every(is)
+  const sides = (v: unknown, is: (v: unknown) => boolean) => !!v && typeof v === 'object' && is((v as { before?: unknown }).before) && is((v as { after?: unknown }).after)
+  const r = x as Partial<PRec> | null
+  return (
+    !!r &&
+    typeof r === 'object' &&
+    str(r.path) &&
+    list(r.shapes, (s) => Array.isArray(s) && str(s[0]) && strOrNull(s[1]) && strOrNull(s[2])) &&
+    (!r.order || sides(r.order, (l) => list(l, str))) &&
+    (!r.bg || sides(r.bg, strOrNull))
+  )
+}
+
+/**
+ * Whether a record holds a shape or a background that jumps to a slide (a link, a zoom): with a slide deleted it may
+ * name one that is no more, and putting it back would leave the file naming nothing.
+ */
+export const jumps = (rec: PRec): boolean => [...rec.shapes.flatMap(([, before, after]) => [before, after]), rec.bg?.before, rec.bg?.after].some((x) => !!x && /hlinksldjump|sldZm|sectionZm|summaryZm/.test(x))
+
 export function transformP(op: POp, prior: POp): POp | null {
   if (prior.t === 'slides' && prior.op.op === 'delete') {
+    // what was done to the slide is gone with it, taking it back too (a slide added since may have its file name)
+    if (op.t === 'revert' && op.follows && op.rec != null && (!readableRec(op.rec) || op.rec.path === prior.op.path || jumps(op.rec))) return null
     if ('slide' in op && op.slide === prior.op.path) return null
     // a comment on the deleted slide: deleting the slide took its comments, one set at the same time would bring one back
     // (in the replicas that applied the deletion first it was left in the list, with no slide to be written to)

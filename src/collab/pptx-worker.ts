@@ -10,7 +10,7 @@ import { relOfType } from '../core/opc'
 import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
 import { isNode, kidOf, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../core/raw'
-import type { POp, PRec } from './pptx-ops'
+import { jumps, readableRec, type POp, type PRec } from './pptx-ops'
 
 /** a slide taken apart into what operations change one by one */
 interface Frame {
@@ -40,6 +40,8 @@ interface Rec {
   /** the drawing order, when the operation changed it (an insert, a delete, a reorder) */
   order?: Pair<string[]>
   bg?: Pair<string | null>
+  /** how many slide list operations there were when it was made (see `epoch`) */
+  epoch?: number
   /** what it noted as deleted from the slide (see `core/pptx/prune`): a rollback forgets it, an undo does not */
   noted?: string[]
   /** the relationships it made for parts it copied (a duplicated chart): a rollback takes them and the parts away */
@@ -56,6 +58,8 @@ export interface PptxCollabResult {
   rid?: string
   /** the part that holds the image (image ops) */
   media?: string
+  /** operations a shared undo can take nothing of back any more: what they changed was on a slide now deleted */
+  gone?: string[]
 }
 
 /** what `apply` hands back for the operation that is shared: what it did here, as content (see `POp`) */
@@ -66,31 +70,25 @@ export interface PCarried {
   rec?: PRec
 }
 
-const str = (x: unknown): x is string => typeof x === 'string'
-const strs = (x: unknown): x is string[] => Array.isArray(x) && x.every(str)
 /** one element as XML, or none (null): what a record says a shape or a background was */
-const strOrNull = (x: unknown): x is string | null => {
+const element = (x: string | null) => {
   if (x === null) return true
-  if (typeof x !== 'string') return false
   const nodes = parseRaw(x).filter((n) => isNode(n) || n.trim())
   return nodes.length === 1 && isNode(nodes[0])
 }
 
 /** what one operation changed, as an operation carries it; undefined when `x` (it comes from the room) is not that */
 function recOf(x: PRec, id: number, op: string): Rec | undefined {
-  if (!x || typeof x !== 'object' || !str(x.path) || !Array.isArray(x.shapes)) return undefined
+  if (!readableRec(x)) return undefined
   const shapes = new Map<string, Pair<string | null>>()
-  for (const s of x.shapes) {
-    if (!Array.isArray(s) || !str(s[0]) || !strOrNull(s[1]) || !strOrNull(s[2])) return undefined
-    shapes.set(s[0], { before: s[1], after: s[2] })
+  for (const [key, before, after] of x.shapes) {
+    if (!element(before) || !element(after)) return undefined
+    shapes.set(key, { before, after })
   }
   const rec: Rec = { id, path: x.path, op, shapes }
-  if (x.order) {
-    if (!strs(x.order.before) || !strs(x.order.after)) return undefined
-    rec.order = { before: x.order.before, after: x.order.after }
-  }
+  if (x.order) rec.order = { before: x.order.before, after: x.order.after }
   if (x.bg) {
-    if (!strOrNull(x.bg.before) || !strOrNull(x.bg.after)) return undefined
+    if (!element(x.bg.before) || !element(x.bg.after)) return undefined
     rec.bg = { before: x.bg.before, after: x.bg.after }
   }
   return rec
@@ -158,6 +156,8 @@ export class PptxCollabWorker {
   /** the records of each site, in the order of the counters in their operations' ids */
   private sites = new Map<string, { n: number; rec: Rec }[]>()
   private seq = 0
+  /** how many slide list operations were applied: an operation from before revision 12 takes back nothing made before one */
+  private epoch = 0
   /**
    * image key → its media part. Not a relationship id: that names a relationship of one slide, and a picture inserted
    * on a slide refers to its image through a relationship of that slide (looked up, or made, when it is inserted).
@@ -303,6 +303,14 @@ export class PptxCollabWorker {
     if (this.byOp.get(rec.op) === rec) this.byOp.delete(rec.op)
   }
 
+  /** drops a record altogether: it no longer counts among its site's last ones either */
+  private forget(r: Rec) {
+    const list = this.sites.get(idParts(r.op)?.site ?? '')
+    const k = list ? list.findIndex((x) => x.rec === r) : -1
+    if (k >= 0) list!.splice(k, 1)
+    this.drop(r)
+  }
+
   /** the record of the operation `op`, when it is among the last `maxRecs` of its site's (a rule on the records there are, not on when they were made) */
   private find(op: string): Rec | undefined {
     const rec = this.byOp.get(op)
@@ -347,11 +355,19 @@ export class PptxCollabWorker {
       pres.undoStack = []
       pres.redoStack = []
       await this.originals()
-      // slide parts and indexes changed: older records would restore stale slides
-      this.recs.clear()
-      this.byOp.clear()
-      this.sites.clear()
-      return { res: { meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }, rec: null }
+      // Records name their slides by part and their shapes by id: a slide added, moved, hidden or duplicated changes
+      // nothing in them. A slide deleted takes its own with it (the next slide added may get its file name), and those
+      // that could put a jump to it back.
+      this.epoch++
+      const gone: string[] = []
+      if (o.op === 'delete') {
+        for (const rec of [...this.byOp.values()]) {
+          if (rec.path !== o.path && !jumps(wireOf(rec))) continue
+          this.forget(rec)
+          gone.push(rec.op)
+        }
+      }
+      return { res: { meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) }, ...(gone.length ? { gone } : {}) }, rec: null }
     }
     // comments are set through the engine (main-thread adapter)
     if (op.t === 'comment') return { res: {}, rec: null }
@@ -363,7 +379,7 @@ export class PptxCollabWorker {
       // of it. The copy that takes it back says it, from its own record; an operation from before that names one only.
       if (op.rec === undefined) {
         const own = this.find(op.target)
-        if (own) carried = { rec: wireOf(own) }
+        if (own && (op.follows || own.epoch === this.epoch)) carried = { rec: wireOf(own) }
       }
       const said = op.rec ?? carried?.rec
       target = said ? recOf(said, 0, op.target) : undefined
@@ -406,6 +422,7 @@ export class PptxCollabWorker {
     pres.undoStack = []
     pres.redoStack = []
     const rec = diffFrames(before, await this.capture(path), { id: ++this.seq, path, op: op.id })
+    rec.epoch = this.epoch
     const noted = pres.deleted.get(path)
     if (noted && noted.size > had) rec.noted = [...noted].slice(had)
     if (made.length) rec.made = made
@@ -417,10 +434,7 @@ export class PptxCollabWorker {
   async revert(id: number): Promise<PptxCollabResult> {
     const r = this.recs.get(id)
     if (!r) return {}
-    const list = this.sites.get(idParts(r.op)?.site ?? '')
-    const k = list ? list.findIndex((x) => x.rec === r) : -1
-    if (k >= 0) list!.splice(k, 1)
-    this.drop(r)
+    this.forget(r)
     for (const k of r.noted ?? []) this.pres.deleted.get(r.path)?.delete(k)
     await this.restore(r, 'before')
     // applied again, it copies to the same names, as on a copy that never rolled it back

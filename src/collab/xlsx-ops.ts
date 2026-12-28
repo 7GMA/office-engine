@@ -6,6 +6,9 @@ import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
+import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
+
+export { shiftIdx, shiftSpan }
 
 /** sheets are addressed by part path: indexes move when sheets are added / reordered */
 export type PBookOp =
@@ -20,7 +23,19 @@ export type PBookOp =
  * `renamed`: the operation wrote header cells of tables where it was made, which name these columns (`from` as `to`:
  * the name stayed). Formulas typed meanwhile elsewhere still say the old names (see `transformX`).
  */
-export type XOp = Operation & { renamed?: HeaderRename[] }
+export type XOp = Operation & { renamed?: HeaderRename[]; did?: Did }
+
+/**
+ * What a change of the sheet list or of rows / columns found where it was applied, and does not say itself: the name the
+ * sheet went by (`to`: a rename, the one it has now; `order` and `tables`: a sheet deleted, the sheets' names before and
+ * the tables it held). Written on the operation by every copy that applies it (see `changeOf`).
+ */
+export interface Did {
+  name: string
+  to?: string
+  order?: string[]
+  tables?: string[]
+}
 
 type Operation =
   /**
@@ -56,8 +71,11 @@ type Operation =
    * snapshot) holds no record of it, and does what the others do. Null: the copy that takes it back holds no record
    * of it, and nothing is taken back anywhere. Without it (an operation from before it was sent) each copy looks its
    * own record up.
+   * `follows`: `rec` is moved past rows, columns and sheets changed meanwhile (see `followRecord`). One without it (from
+   * before revision 12) is dropped by them, as it was then. `block`: `target` wrote its cells as one block (a paste, a
+   * fill, a sort).
    */
-  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null }
+  | { t: 'revert'; id: string; target: string; which: 'prev' | 'next'; rec?: XRec | null; follows?: true; block?: true }
   /** a comment set / deleted; a thread's cell moves with inserted / deleted rows and columns */
   | (CommentOp & { id: string })
 
@@ -67,36 +85,12 @@ export const isStructural = (o: XOp) => o.t === 'book' || (o.t === 'sheet' && ST
 
 // ---------------------------------------------------------------- index shifting
 
-/** index after `n` items were inserted (n > 0) or deleted (n < 0) at `at`; null when deleted */
-export function shiftIdx(x: number, at: number, n: number): number | null {
-  if (n >= 0) return x >= at ? x + n : x
-  const d = -n
-  return x < at ? x : x < at + d ? null : x - d
-}
-
 /**
  * where an insert at `at` goes after `n` items were inserted (n > 0) or deleted (n < 0) at `p`: an insert at the same place
  * goes after the one before it, one into deleted items goes where they were
  */
 export function shiftInsert(at: number, p: number, n: number): number {
   return n >= 0 ? (at >= p ? at + n : at) : at < p ? at : at < p - n ? p : at + n
-}
-
-/** inclusive span [a, b] after an insert / delete; null when entirely deleted */
-export function shiftSpan(a: number, b: number, at: number, n: number): [number, number] | null {
-  if (n >= 0) return [a >= at ? a + n : a, b >= at ? b + n : b]
-  const d = -n
-  if (b < at) return [a, b]
-  if (a >= at + d) return [a - d, b - d]
-  const na = a < at ? a : at
-  const nb = b < at + d ? at - 1 : b - d
-  return nb < na ? null : [na, nb]
-}
-
-function shiftRange(r: Range, axis: 'row' | 'col', at: number, n: number): Range | null {
-  const s = axis === 'row' ? shiftSpan(r.r0, r.r1, at, n) : shiftSpan(r.c0, r.c1, at, n)
-  if (!s) return null
-  return axis === 'row' ? { ...r, r0: s[0], r1: s[1] } : { ...r, c0: s[0], c1: s[1] }
 }
 
 /** the rows left out, where they are after rows were inserted or deleted; the same list when none of them moved */
@@ -323,7 +317,7 @@ function followCutOf(o: Extract<XOp, { t: 'sheet' }>, op: Extract<SheetOp, { op:
 function renamesOf(op: XOp): HeaderRename[] {
   const text = (v: unknown) => v === null || typeof v === 'string'
   const known = (x: HeaderRename) => !!x && typeof x.table === 'string' && text(x.from) && text(x.to) && typeof x.sheet === 'string' && !!x.area && [x.area.r0, x.area.c0, x.area.r1, x.area.c1].every(Number.isInteger)
-  return Array.isArray(op.renamed) && op.renamed.every(known) ? op.renamed : []
+  return Array.isArray(op.renamed) && Array.from(op.renamed).every(known) ? op.renamed : []
 }
 
 /**
@@ -342,6 +336,38 @@ function overColumns(op: XOp, renamed: HeaderRename[], seen?: boolean): XOp {
   return { ...next, renamed: own.map((x) => ({ ...x, from: became.get(`${x.table}\n${x.from}`) ?? x.from })) }
 }
 
+/** the structural change `op` made, as what was recorded before it follows it (undefined: it moved nothing, or did nothing) */
+export function changeOf(op: XOp): SheetChange | undefined {
+  const did = op.did
+  const names = (v: unknown): v is string[] => Array.isArray(v) && Array.from(v).every((x) => typeof x === 'string')
+  // (every copy writes it on the operation it applies; what a peer sent in its place is not that)
+  if (!did || typeof did.name !== 'string') return undefined
+  if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
+    const o = op.op as { op: string; at: number; n: number }
+    if (!Number.isInteger(o.at) || !Number.isInteger(o.n)) return undefined
+    return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op) }
+  }
+  if (op.t !== 'book') return undefined
+  if (op.op.op === 'rename' && typeof did.to === 'string') return { kind: 'rename', path: op.op.path, name: did.name, to: did.to }
+  if (op.op.op === 'delete' && names(did.order) && names(did.tables)) return { kind: 'drop', path: op.op.path, name: did.name, order: did.order, tables: did.tables }
+  return undefined
+}
+
+/**
+ * An operation taking another back, after a change of rows, columns or sheets made at the same moment: what it takes
+ * back is where that change put it. A block written as one (a paste, a fill, a sort), cut through by the change, is not:
+ * its cells may be where the block went in whole rather than where its record would move to, and it is left.
+ */
+function transformRevert(op: Extract<XOp, { t: 'revert' }>, prior: XOp): XOp | null {
+  if (!op.follows) return null
+  const change = changeOf(prior)
+  if (!change || op.rec === undefined || op.rec === null) return op
+  if (!readableRecord(op.rec)) return null
+  if (op.block && change.kind === 'shift' && change.path === op.rec.sheet && cuts(op.rec.range, change.axis, change.at, change.n)) return null
+  const rec = followRecord(op.rec, change)
+  return rec && { ...op, rec }
+}
+
 /** `op` adjusted to apply after `prior` (deterministic) */
 export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
   if (op.t === 'comment') return transformComment(op, prior)
@@ -351,9 +377,7 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
     const { at, n } = prior.op as { at: number; n: number }
     return { ...rest, op: { ...op.op, at, n } as SheetOp }
   }
-  // rows, columns or sheets moved under what the operation to take back changed: it is out of reach (every copy
-  // forgets its records then, and what this one says of it names cells that are elsewhere now)
-  if (op.t === 'revert' && isStructural(prior)) return null
+  if (op.t === 'revert' && isStructural(prior)) return transformRevert(op, prior)
   if (prior.renamed) op = overColumns(op, renamesOf(prior), seen)
   // The rows a filter hid where it was made are not those of both filters, nor of the rows sorted: every replica works them
   // out from the cells.
