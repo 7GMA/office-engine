@@ -288,7 +288,7 @@ Diagram sources open as a document holding the drawing (an SVG picture, editable
 ### DOCX
 
 - **Typing**: type/delete/Enter, paste (keeps formatting when pasting from Word/Google Docs/web), IME input (e.g. Vietnamese)
-- **Text formatting**: B/I/U/S, superscript/subscript, font, size, color, highlight, paint format
+- **Text formatting**: B/I/U/S, superscript/subscript, font, size, color, highlight, paint format. A selection that is bold in part gets bold whole, one that is bold whole loses it (the same for I, U, S, superscript and subscript); the button is pressed when all of the selected text has it
 - **Styles**: Normal, Title, Subtitle, Heading 1–6 always available (created in the file when missing; Ctrl/⌘+Alt+0…6), update a style to match the selection (right-click → Update style to match: font, size, color, B/I/U/S, alignment and spacing go into the style, every paragraph of it follows; written to that file's own styles only), document outline panel
 - **Paragraphs**: alignment (left, center, right, justify, distribute: Word's scattered text, its last line stretched too), line spacing, bullet/number list, indent, page break
 - **Images**: insert (file picker/paste/drag & drop), click to select with 8 resize handles, original size, fit width, replace, alt text, download
