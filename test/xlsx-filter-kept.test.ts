@@ -6,6 +6,9 @@ import { MemoryTransport } from '../src/collab/transport'
 import { xlsxDigest } from '../src/collab/xlsx-worker'
 import { openSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
+import { restoreDelta } from '../src/core/xlsx/layout'
+import type { RowAttrs } from '../src/core/xlsx/types'
+import type { SheetData } from '../src/core/xlsx/workbook'
 import type { XlsxEditor } from '../src/core/xlsx/editor'
 import { ZipArchive } from '../src/core/zip'
 import { criterionTest, dateGroup, limits, type Criterion } from '../src/core/xlsx/criteria'
@@ -146,10 +149,12 @@ describe('what a criterion asks', () => {
   })
 })
 
-test('in a room both have the same rows: values chosen on one side, a row deleted on the other, then all of them again', async () => {
+/** the list open for two people, with `criterion` on its first column that hides the rows `out` */
+async function room(criterion: string, out: number[]) {
   const hub = new CollabHub()
-  const xml = rows(LIST).replace('<row r="2">', '<row r="2" hidden="1">').replace('<row r="4">', '<row r="4" hidden="1">')
-  const file = await book({ sheets: [{ name: 'S', rows: xml, tail: `<autoFilter ref="A1:B6"><filterColumn colId="0">${TEN}</filterColumn></autoFilter>` }] })
+  let xml = rows(LIST)
+  for (const r of out) xml = xml.replace(`<row r="${r}">`, `<row r="${r}" hidden="1">`)
+  const file = await book({ sheets: [{ name: 'S', rows: xml, tail: `<autoFilter ref="A1:B6"><filterColumn colId="0">${criterion}</filterColumn></autoFilter>` }] })
   const join = async (name: string) => {
     const client = await DocumentClient.open(file, { worker: false })
     await client.call('xlsx.load', 0)
@@ -171,13 +176,76 @@ test('in a room both have the same rows: values chosen on one side, a row delete
       expect([...sheet.matchAll(/<row r="(\d+)"[^>]*hidden="1"/g)].map((m) => +m[1])).toEqual(says)
     }
   }
+  const close = () => {
+    for (const c of [a, b]) {
+      c.collab.close()
+      c.client.destroy()
+    }
+  }
+  return { a, b, same, close }
+}
+
+test('in a room both have the same rows: values chosen on one side, a row deleted on the other, then all of them again', async () => {
+  const { a, b, same, close } = await room(TEN, [2, 4])
   await same([2, 4])
   await Promise.all([a.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: ['Rome'] }), b.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 1, n: 1 })])
   await same([3, 4])
   await b.client.call('xlsx.sheetOp', 0, { op: 'filterBy', col: 1, shown: null })
   await same([3])
-  for (const c of [a, b]) {
-    c.collab.close()
-    c.client.destroy()
+  close()
+})
+
+describe('in a room: a step of one, and what a filter of the other notes of the same row later (review of #926)', () => {
+  const start = async () => {
+    const r = await room('<colorFilter dxfId="0"/>', [2])
+    await r.same([2])
+    const op = (c: typeof r.a, x: unknown) => c.client.call('xlsx.sheetOp', 0, x as never)
+    return { ...r, op, all: () => op(r.b, { op: 'filterBy', col: 1, shown: null }) }
   }
+  test('a row hidden by hand, all cities chosen by the other: Undo shows it, Redo hides it, for both', async () => {
+    const { a, b, same, close, op, all } = await start()
+    await op(a, { op: 'hideRows', a: 2, b: 2, hidden: true })
+    await same([2, 3])
+    await all()
+    await same([2, 3])
+    await a.client.call('xlsx.undo')
+    await same([2])
+    await a.client.call('xlsx.redo')
+    await same([2, 3])
+    await a.client.call('xlsx.undo')
+    await same([2])
+    // (the choice of the other undone after it: nothing of the row comes back)
+    await b.client.call('xlsx.undo')
+    await same([2])
+    close()
+  })
+  test('the other way round: the choice undone first, then the hidden row', async () => {
+    const { a, b, same, close, op, all } = await start()
+    await op(a, { op: 'hideRows', a: 2, b: 2, hidden: true })
+    await same([2, 3])
+    await all()
+    await same([2, 3])
+    await b.client.call('xlsx.undo')
+    await same([2, 3])
+    await a.client.call('xlsx.undo')
+    await same([2])
+    close()
+  })
+  test('a row that stays hidden keeps what is noted of it; a step that changed that is undone only where it is as left', () => {
+    const undo = (cur: RowAttrs | null, before: RowAttrs | null, after: RowAttrs | null, which: 'prev' | 'next' = 'prev') =>
+      restoreDelta({ rowAttrs: new Map(cur ? [[2, cur]] : []) } as SheetData, { rows: [{ r: 2, before, after }] }, which)?.rows?.[0].after
+    const [h, k] = [{ hidden: true }, { hidden: true, kept: true }]
+    // a height given while the row was hidden
+    expect(undo({ ...k, ht: 40 }, h, { ...h, ht: 40 })).toEqual(k)
+    expect(undo({ ...h, ht: 40 }, k, { ...k, ht: 40 })).toEqual(h)
+    expect(undo(k, h, { ...h, ht: 40 }, 'next')).toEqual({ ...k, ht: 40 })
+    // hidden by the step: shown, whatever is noted
+    expect(undo(k, null, h)).toBeNull()
+    expect(undo(k, { ht: 40 }, h)).toEqual({ ht: 40 })
+    // the note is the step's own
+    expect(undo(k, h, k)).toEqual(h)
+    expect(undo(h, h, k)).toBeUndefined()
+    // another height by now is somebody else's
+    expect(undo({ ...k, ht: 50 }, h, { ...h, ht: 40 })).toBeUndefined()
+  })
 })
