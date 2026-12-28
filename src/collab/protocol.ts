@@ -66,6 +66,8 @@
  * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
  *   converts the upload itself)
  * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
+ * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 30: a text of several lines gives its row no height under what the largest font of the row needs
  * - 34: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
  */
 export const OPS_REV = 34

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy, RenderTask, TextLayer } from 'pdfjs-dist'
 import type { DocumentClient } from '../../core/worker/client'
 import { PromptDialog, type PromptSpec } from '../common/Dialog'
-import { useLatest, useScroll, useSize } from '../common/hooks'
+import { isTextEntry, useLatest, useScroll, useSize } from '../common/hooks'
 import { useFileOps, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
@@ -268,12 +268,17 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
   const to = pageAt(scroll.y + size.h * (1 + AHEAD))
 
   // ---- the place in view, kept when the layout changes (zoom, a page's own size) ----
-  const anchor = useRef<{ index: number; frac: number } | null>(null)
+  /** `end`: the end of the file, at the bottom of the view */
+  const anchor = useRef<{ index: number; frac: number; end?: boolean } | null>(null)
+  /** where the view was put last. It stays the place meant until the reader scrolls away from it: a page's size read meanwhile moves what is around it, not the view */
+  const put = useRef(-1)
   const layoutRef = useLatest({ layout, pageAt, s })
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const on = () => {
+      if (Math.abs(el.scrollTop - put.current) < 1.5) return
+      put.current = -1
       const { layout, pageAt, s } = layoutRef.current
       const i = pageAt(el.scrollTop)
       const h = (sizes.current[i] ?? first).h * s + GAP
@@ -287,7 +292,8 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
     const a = anchor.current
     if (!el || !a) return
     const h = sizeOf(a.index).h * s + GAP
-    el.scrollTop = layout.tops[a.index] + a.frac * h
+    el.scrollTop = a.end ? el.scrollHeight : layout.tops[a.index] + a.frac * h
+    if (put.current >= 0) put.current = el.scrollTop
   }, [layout]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- going to a page, a place in the file ----
@@ -310,9 +316,22 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       el.scrollTop = layout.tops[k] - PAD + y
       // (said at once: a page's size read just now would put the old place back before the scroll is heard of)
       anchor.current = { index: k, frac: (y - PAD) / ((sizes.current[k] ?? first).h * s + GAP) }
+      put.current = el.scrollTop
     },
     [scrollRef, count, layout, first, s],
   )
+  /** End and Home: a scroll of the browser's own goes to the end known when the key is pressed, and stops at the first page size read on its way */
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const el = scrollRef.current
+    const to = e.key === 'End' || (e.metaKey && e.key === 'ArrowDown') ? 'end' : e.key === 'Home' || (e.metaKey && e.key === 'ArrowUp') ? 'start' : null
+    // (with Shift they are of the text selected)
+    if (!el || !to || e.shiftKey || e.altKey || e.defaultPrevented || isTextEntry(e.target)) return
+    e.preventDefault()
+    if (to === 'start') return goPage(0)
+    el.scrollTop = el.scrollHeight
+    anchor.current = { index: count - 1, frac: 0, end: true }
+    put.current = el.scrollTop
+  }
   const goDest = useCallback(
     async (d: Dest | null | undefined) => {
       const at = await destPage(d).catch(() => null)
@@ -470,7 +489,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} style={{ outline: 'none' }} data-testid="de-pdf">
+      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
           {pages}
         </div>
