@@ -426,7 +426,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const el = modelOf(index)?.els.find((e) => (cell ? e.t === 'table' : e.t === 'shape') && 'sid' in e && e.sid === sid)
     const text = el?.t === 'table' ? (cell ? el.rows[cell[0]]?.cells[cell[1]]?.text : undefined) : el?.t === 'shape' ? el.text : undefined
     if (!el || !text) return
-    editor.begin(index, sid, text, cell)
+    editor.begin(index, sid, text, cell, el.box)
     caretAt.current = { x, y }
     bump()
   }
@@ -548,7 +548,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (m && kind === 'text') {
       const el = m.els[m.els.length - 1]
       if (el?.t === 'shape' && el.sid !== undefined && el.text) {
-        editor.begin(slide, el.sid, el.text)
+        editor.begin(slide, el.sid, el.text, undefined, el.box)
         // the keyboard goes into the new box, its sample text selected: what is typed next replaces it
         const k = editor.paras.length - 1
         editor.pendingSel = { a: { pa: '0', o: 0 }, f: { pa: String(k), o: plen(editor.paras[k].runs) } }
