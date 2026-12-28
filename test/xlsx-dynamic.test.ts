@@ -413,3 +413,223 @@ describe('names, tables, 3-D references', () => {
     expect(await shown(o, ['C1', 'C2', 'C3', 'C4'])).toEqual(['5', '5', '7', '7'])
   })
 })
+
+/** A1:A3 ab cd ef, B1:B3 1.5 2.5 3.5, C1:C3 10 20 30 */
+const three = () => rows([['ab', 1.5, 10], ['cd', 2.5, 20], ['ef', 3.5, 30]])
+/** whether the saved cell is written as a dynamic array formula, or as a plain one */
+const marked = (xml: string, ref: string) => {
+  const c = cellXml(xml, ref)
+  expect([ref, c]).toEqual([ref, expect.stringContaining('<f')])
+  expect([ref, / cm="/.test(c)]).toEqual([ref, / t="array"/.test(c)])
+  return / cm="/.test(c)
+}
+/** types each formula in its own cell of column H and on; what each shows */
+const typed = async (o: Opened, formulas: string[], col = 'H') => {
+  for (const [i, f] of formulas.entries()) await o.set(0, `${col}${i + 5}`, f)
+  return shown(o, formulas.map((_, i) => `${col}${i + 5}`))
+}
+const column = (n: number, col = 'H') => Array.from({ length: n }, (_, i) => `${col}${i + 5}`)
+/** the table Sales (Item, Qty: a 2, b 3, c 5) on A1:B4 */
+const tables = () =>
+  book({
+    sheets: [{ name: 'S', rows: rows([['Item', 'Qty'], ['a', 2], ['b', 3], ['c', 5]]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+    parts: {
+      'xl/tables/table1.xml':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Sales" displayName="Sales" ref="A1:B4" totalsRowShown="0"><autoFilter ref="A1:B4"/><tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/></tableColumns></table>',
+      'xl/worksheets/_rels/sheet1.xml.rels':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+    },
+    types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+  })
+
+describe('a formula that works on an array is saved as an array formula', () => {
+  test('where a range or an array meets a place for one value', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: three() }] }))
+    const formulas = [
+      '=SUM(LEN(A1:A3))', '=SUM(IF(B1:B3>2,C1:C3))', '=INDEX(C1:C3,MATCH(1,(A1:A3="cd")*(B1:B3=2.5),0))', '=MAX((A1:A3="cd")*C1:C3)',
+      '=SUM(COUNTIF(A1:A3,A1:A3))', '=SUM(ROW(A1:A3))', '=SUMPRODUCT(IF(B1:B3>2,C1:C3))', '=AND(B1:B3>0)', '=SUM(IFERROR(C1:C3,0))', '=SUM(A1:A3*{1})',
+    ]
+    expect(await typed(o, formulas)).toEqual(['6', '50', '20', '20', '3', '6', '50', 'TRUE', '60', '#VALUE!'])
+    const xml = await (await o.save()).text(SHEET)
+    for (const ref of column(formulas.length)) expect([ref, marked(xml, ref)]).toEqual([ref, true])
+    expect(cellXml(xml, 'H5')).toContain('<f t="array" ref="H5">SUM(LEN(A1:A3))</f><v>6</v>')
+  })
+
+  test('one that needs no mark is written plain', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: three() }] }))
+    const formulas = [
+      '=SUM(C1:C3)', '=SUMPRODUCT(B1:B3,C1:C3)', '=INDEX(C1:C3,2)', '=C1+1', '=SUMPRODUCT((A1:A3="cd")*C1:C3)', '=SUMPRODUCT(LEN(A1:A3))',
+      '=LOOKUP(2,1/(A1:A3<>""),C1:C3)', '=INDEX(C1:C3,MATCH(1,INDEX((A1:A3="cd")*(B1:B3=2.5),0),0))', '=SUMPRODUCT(LOOKUP(B1:B3,{0,2,3},{1,10,100}))',
+      '=AGGREGATE(15,6,C1:C3/(B1:B3>2),1)', '=VLOOKUP("cd",A1:C3,3,0)', '=SUM(LEN({"a","bb"}))', '=IFERROR(SUM(C1:C3),0)', '=IF(C1>0,SUM(C1:C3),0)',
+    ]
+    expect(await typed(o, formulas)).toEqual(['60', '170', '20', '11', '20', '6', '30', '20', '111', '20', '20', '3', '60', '60'])
+    const xml = await (await o.save()).text(SHEET)
+    for (const ref of column(formulas.length)) expect([ref, marked(xml, ref)]).toEqual([ref, false])
+  })
+
+  test('one that fills its own cell alone is sorted with its row, and keeps its mark', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[2, 'bb'], [1, 'a']]) }] }))
+    await o.set(0, 'C1', '=SUM(LEN(A1:B1))')
+    await o.set(0, 'C2', '=SUM(LEN(A2:B2))')
+    await o.set(0, 'D1', '=SUM(LEN(B1:C1))')
+    await o.set(0, 'D2', '=SUM(LEN(B2:C2))')
+    const marks = async () => {
+      const xml = await (await o.save()).text(SHEET)
+      return ['C1', 'D1', 'C2', 'D2'].map((ref) => marked(xml, ref))
+    }
+    const before = await shown(o, ['D1', 'D2'])
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 0, c0: 0, r1: 1, c1: 3 }, col: 0 }])
+    expect(await shown(o, ['A1', 'D1', 'D2'])).toEqual(['1', before[1], before[0]])
+    expect(await marks()).toEqual([true, true, true, true])
+    await o.engine.call('xlsx.undo', [])
+    expect(await shown(o, ['A1', 'D1', 'D2'])).toEqual(['2', ...before])
+    expect(await marks()).toEqual([true, true, true, true])
+  })
+
+  test('a marked formula is refused a sort by what it fills now, not by what its text could give', async () => {
+    const three = () => book({ names: '<definedName name="Rate">S!$H$1</definedName><definedName name="Lookup">S!$F$1:$F$3</definedName>', sheets: [{ name: 'S', rows: rows([[2, 3, null, null, null, 1, 10, 5], [1, 4, null, null, null, 2, 20], [3, 5, null, null, null, 3, 30]]) }] })
+    const sort = (o: Opened) => o.engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 0, c0: 0, r1: 2, c1: 2 }, col: 0 }])
+    // one value in each row
+    for (const f of ['=IF(AND(A1:B1>0),Rate,0)', '=IF(OR(A1:B1>2),A1*Rate,0)', '=INDEX(Lookup,MATCH(1,(F$1:F$3=A1)*(G$1:G$3>0),0))', '=SUM(LEN(A1:B1))*Rate', '=SUM(LEN(A1:B1))+INDEX(F1:F3,A1)', '=IF(AND(A1:B1>0),$H$1,0)', '=OFFSET($A$1,0,0,1,$F$1)']) {
+      const o = await openBook(await three())
+      for (let r = 1; r <= 3; r++) await o.set(0, 'C' + r, f.replace(/\b([AB])1\b/g, `$1${r}`))
+      await sort(o)
+      expect([f, await shown(o, ['A1', 'A2', 'A3'])]).toEqual([f, ['1', '2', '3']])
+    }
+    // several cells filled, or wanted and blocked
+    for (const typed of ['', 'x']) {
+      const o = await openBook(await three())
+      await o.set(0, 'D1', typed)
+      await o.set(0, 'C1', '=OFFSET($A$1,0,0,1,2)')
+      await expect(sort(o)).rejects.toThrow(/dynamic array/)
+    }
+  })
+
+  test('a column of the formula\'s own row of a table is one value', async () => {
+    const o = await openBook(await tables())
+    await o.set(0, 'D2', '=Sales[@Qty]*10')
+    await o.set(0, 'D3', '=[@Qty]+1')
+    const xml = await (await o.save()).text(SHEET)
+    expect([marked(xml, 'D2'), marked(xml, 'D3')]).toEqual([false, false])
+  })
+
+  test('what a file holds comes back as it was, marked or not', async () => {
+    const d = (r: number, array: string) => `<c r="D${r}"><f${array}>SUM(LEN(A1:A3))</f><v>6</v></c>`
+    const sheet = `<row r="1"><c r="A1" t="inlineStr"><is><t>ab</t></is></c>${d(1, ' t="array" ref="D1"')}</row><row r="2">${d(2, '')}</row>`
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: sheet }] }))
+    await o.set(0, 'A1', 'abc')
+    const xml = await (await o.save()).text(SHEET)
+    expect(cellXml(xml, 'D1')).toBe('<c r="D1"><f t="array" ref="D1">SUM(LEN(A1:A3))</f><v>3</v></c>')
+    expect(cellXml(xml, 'D2')).toStartWith('<c r="D2"><f>SUM(LEN(A1:A3))</f>')
+  })
+
+  test('a formula of a file without the mark keeps the one value of its row in the functions that work on arrays now', async () => {
+    const f = (text: string) => ({ f: text })
+    const second = [
+      'cd', 2.5, 20, f('SUM(LOOKUP(A1:A3,A1:A3,C1:C3))'), f('SUM(IFS(B1:B3>2,1,TRUE,0))'), f('SUM(INDEX(C1:C3,B1:B3))'), f('SUM(SWITCH(A1:A3,"cd",1,2))'),
+      f('SUM(OFFSET(C1,B1:B3,0))'), f('SUMPRODUCT(LOOKUP(B1:B3,{0,2,3},{1,10,100}))'),
+      // (a definition is read as an array formula, whoever names it)
+      f('SUM(Found)'),
+    ]
+    const names = '<definedName name="Found">LOOKUP(S!$A$1:$A$3,S!$A$1:$A$3,S!$C$1:$C$3)</definedName>'
+    const o = await openBook(await book({ names, sheets: [{ name: 'S', rows: rows([['ab', 1.5, 10], second, ['ef', 3.5, 30]]) }] }))
+    // (row 2: LOOKUP of "cd", SWITCH of "cd"; inside SUMPRODUCT the old formula language works on the arrays too.
+    // IFS takes the first of the array `B1:B3>2` computes.)
+    expect(await shown(o, ['D2', 'E2', 'F2', 'G2', 'H2', 'I2', 'J2'])).toEqual(['20', '0', '20', '1', '30', '111', '60'])
+  })
+})
+
+describe('IFS, SWITCH, LOOKUP and INDEX over arrays', () => {
+  test('each element', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: three() }] }))
+    expect(await typed(o, [
+      '=SUM(IFS(B1:B3>2,1,TRUE,0))', '=SUMPRODUCT(IFS(B1:B3>2,C1:C3,TRUE,0))', '=SUM(SWITCH(A1:A3,"ab",1,2))', '=SUMPRODUCT(LOOKUP(B1:B3,{0,2,3},{1,10,100}))',
+      '=SUM(LOOKUP(A1:A3,A1:A3,C1:C3))', '=SUM(INDEX(B1:C3,0,{1,2}))', '=SUM(INDEX(C1:C3,{1,3}))', '=SUM(INDEX(B1:C3,{1;2},{1,2}))',
+      // some elements match no test
+      '=SUM(IFERROR(IFS(B1:B3>2,1),100))', '=SUM(SWITCH("cd",A1:A3,C1:C3,0))', '=SUM(IFS(FALSE,1,B1:B3>2,C1:C3,TRUE,B1:B3))',
+    ])).toEqual(['2', '50', '5', '111', '60', '67.5', '40', '34', '102', '20', '51.5'])
+    await o.set(0, 'E1', '=LOOKUP(A1:A3,A1:A3,C1:C3)')
+    expect(await shown(o, ['E1', 'E2', 'E3'])).toEqual(['10', '20', '30'])
+    await o.set(0, 'F1', '=INDEX(B1:C3,{3;1},0)')
+    expect(await shown(o, ['F1', 'G1', 'F2', 'G2'])).toEqual(['3.5', '30', '1.5', '10'])
+  })
+
+  test('a branch not taken is not computed where nothing is an array', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: three() }] }))
+    expect(await typed(o, ['=IFS(TRUE,1,1/0,2)', '=IFS(FALSE,1/0,TRUE,3)', '=SWITCH(1,1,2,1/0,3)', '=SWITCH(2,1,1/0,2,5,1/0)', '=LET(f,LAMBDA(g,n,IFS(n<1,0,TRUE,g(g,n-1))),f(f,5))'])).toEqual(['1', '3', '2', '5', '0'])
+  })
+})
+
+describe('OFFSET with arrays of offsets', () => {
+  const list = () => book({ sheets: [{ name: 'S', rows: rows([['k', 'n'], ['a', 1], ['b', 2], ['a', 3]]) }] })
+
+  test('one reference for each, which SUBTOTAL, N, COUNTIF, SUMIF and ROWS work on', async () => {
+    const o = await openBook(await list())
+    expect(await typed(o, [
+      '=SUMPRODUCT(SUBTOTAL(109,OFFSET(B2,ROW(B2:B4)-ROW(B2),0))*(A2:A4="a"))', '=SUMPRODUCT(SUBTOTAL(109,OFFSET(B2,ROW(B2:B4)-ROW(B2),0)),B2:B4)',
+      '=SUM(N(OFFSET(B2,{0,1,2},0)))', '=SUMPRODUCT(COUNTIF(OFFSET(B2,ROW(B2:B4)-ROW(B2),0),">1"))', '=SUM(SUMIF(OFFSET(B2,{0,1},0,2),">1"))',
+      '=SUM(ROWS(OFFSET(B2,0,0,{1,2,3})))', '=SUM(SUBTOTAL(9,OFFSET(B2,0,0,{1,2,3})))', '=SUM(SUM(OFFSET(B2,{0,1,2},0)))',
+      // one of them off the sheet
+      '=SUM(IFERROR(N(OFFSET(B2,{-5,0},0)),100))',
+    ])).toEqual(['4', '14', '6', '2', '7', '6', '10', '6', '101'])
+  })
+
+  test('an area stays an area, a reference used as a value is #VALUE!, an error stays itself', async () => {
+    const o = await openBook(await list())
+    expect(await typed(o, ['=SUM(OFFSET(B2,0,0,3))', '=ROWS(OFFSET(B2,0,0,3))', '=COLUMN(OFFSET(B2,0,1))', '=SUM(B2:OFFSET(B2,2,0))', '=OFFSET(#REF!,1,0)', '=SUM(OFFSET(B2,{0,1},0)*2)', '=SUBTOTAL(9,OFFSET(#REF!,1,0))', '=OFFSET(1,1,0)']))
+      .toEqual(['6', '3', '3', '6', '#REF!', '#VALUE!', '#REF!', '#VALUE!'])
+    await o.set(0, 'B3', '20')
+    expect(await shown(o, ['H5', 'H8'])).toEqual(['24', '24'])
+  })
+})
+
+describe('INDIRECT reads any reference', () => {
+  const names = '<definedName name="Fruit">S!$B$1:$B$2</definedName><definedName name="Alias">Fruit</definedName><definedName name="Rate">0.5</definedName>' +
+    '<definedName name="Grown">OFFSET(S!$B$1,0,0,2,1)</definedName><definedName name="Own" localSheetId="1">T!$A$1</definedName>'
+  const fruit = () => book({
+    names,
+    sheets: [
+      { name: 'S', rows: rows([['Fruit', 'apple'], [null, 'pear']]), tail: '<dataValidations count="1"><dataValidation type="list" sqref="D1"><formula1>INDIRECT($A$1)</formula1></dataValidation></dataValidations>' },
+      { name: 'T', rows: rows([[7]]) },
+    ],
+  })
+
+  test('a name, a name of a sheet, a 3-D reference, R1C1, and what is none', async () => {
+    const o = await openBook(await fruit())
+    await o.load(1)
+    expect(await typed(o, [
+      '=ROWS(INDIRECT("Fruit"))', '=INDEX(INDIRECT(A1),2)', '=COUNTA(INDIRECT(A1))', '=COUNTA(INDIRECT("Alias"))', '=COUNTA(INDIRECT("S!Fruit",FALSE))', '=INDIRECT("T!Own")', "=SUM(INDIRECT(\"'S:T'!A1\"))", '=COUNT(INDIRECT("S:T!A1"))',
+      '=INDIRECT("R1C2",FALSE)', '=COUNTA(INDIRECT("S!B1:S!B2"))',
+      // not references: a constant, a name that computes, a name of another sheet, A1 text read as R1C1, a formula
+      '=INDIRECT("Rate")', '=SUM(INDIRECT("Grown"))', '=INDIRECT("Own")', '=INDIRECT("B1",FALSE)', '=INDIRECT("B1+1")', '=INDIRECT("SUM(B1)")', '=INDIRECT("Nope")', '=INDIRECT("Nope!Fruit")', '=INDIRECT("=B1")', '=INDIRECT("A1,B1")',
+      // no parentheses, operators or calls
+      '=INDIRECT("(A1)")', '=INDIRECT("(Fruit)")', '=INDIRECT("B1:B1 A1:B2")', '=INDIRECT("+A1")', '=INDIRECT("A1#")', '=INDIRECT("A1:Fruit")',
+    ])).toEqual(['2', 'pear', '2', '2', '2', '7', '7', '1', 'apple', '2', ...Array(16).fill('#REF!')])
+    expect(((await o.engine.call('xlsx.listValues', [0, 0, 3])) as any).values).toEqual(['apple', 'pear'])
+  })
+
+  test('a table column', async () => {
+    const o = await openBook(await tables())
+    expect(await typed(o, ['=SUM(INDIRECT("Sales[Qty]"))', '=ROWS(INDIRECT("Sales"))', '=SUM(INDIRECT("Sales[Nope]"))', '=SUM(INDIRECT("Nope[Qty]"))'])).toEqual(['10', '3', '#REF!', '#REF!'])
+    await o.set(0, 'B2', '7')
+    expect(await shown(o, ['H5'])).toEqual(['15'])
+    await o.set(0, 'B1', 'Count')
+    expect(await shown(o, ['H5'])).toEqual(['#REF!'])
+    await o.engine.call('xlsx.undo', [])
+    expect(await shown(o, ['H5'])).toEqual(['15'])
+  })
+
+  test('follows the cells it reads and the renaming of what it names', async () => {
+    const o = await openBook(await fruit())
+    await o.load(1)
+    await o.set(0, 'E1', '=INDEX(INDIRECT("Fruit"),1)')
+    await o.set(0, 'E2', '=INDIRECT("T!A1")')
+    await o.set(0, 'B1', 'fig')
+    await o.set(1, 'A1', '8')
+    expect(await shown(o, ['E1', 'E2'])).toEqual(['fig', '8'])
+    await o.engine.call('xlsx.bookOp', [{ op: 'rename', index: 1, name: 'U' }])
+    expect(await shown(o, ['E1', 'E2'])).toEqual(['fig', '#REF!'])
+    await o.engine.call('xlsx.bookOp', [{ op: 'rename', index: 1, name: 'T' }])
+    expect(await shown(o, ['E2'])).toEqual(['8'])
+  })
+})

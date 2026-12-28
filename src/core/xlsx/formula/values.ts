@@ -36,6 +36,14 @@ export class UnionV {
 }
 
 /**
+ * A reference for each element of an array: what OFFSET gives when its offsets or sizes are arrays. A function that
+ * takes a reference works on each (SUBTOTAL, N, COUNTIF…); where a value is taken it is #VALUE!.
+ */
+export class RefsV {
+  constructor(readonly data: (RangeV | FormulaError)[][]) {}
+}
+
+/**
  * A function as a value: what LAMBDA makes, and a function named without being called (`BYROW(rows, SUM)`). An
  * argument left out is undefined (ISOMITTED).
  */
@@ -48,7 +56,7 @@ export class LambdaV {
   ) {}
 }
 
-export type Val = Value | RangeV | ArrayV | UnionV | LambdaV
+export type Val = Value | RangeV | ArrayV | UnionV | RefsV | LambdaV
 
 export const isErr = (v: unknown): v is FormulaError => v instanceof FormulaError
 

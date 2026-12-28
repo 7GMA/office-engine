@@ -86,7 +86,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `pdfjs`            | `PdfJsSource`                                                | –         | pdf.js, to show PDF files: a module URL, an `import()` function or the module; loaded when a PDF opens. See [PDF files](#pdf-files)                          |
 | `onRename`         | `(name) => void`                                             | –         | File → Rename result (extension included)                                                                                                                    |
 | `onClose`          | `() => void`                                                 | –         | Adds File → Close                                                                                                                                            |
-| `onSave`           | `(blob, name) => void`                                       | download  | Receives saved file (downloads by default): the Office file, or a Markdown / HTML / SVG / source file (an `.odt` with `nativeOdf`) as itself                |
+| `onSave`           | `(blob, name) => void`                                       | download  | Receives saved file (downloads by default): the Office file, or a Markdown / HTML / SVG / source file (an `.odt` with `nativeOdf`) as itself, `blob.type` naming its `charset`                |
 | `onDirtyChange`    | `(dirty) => void`                                            | –         | Whether there are unsaved changes                                                                                                                            |
 | `collab`           | `CollabOptions`                                              | –         | Real-time collaboration, see [collaboration](collaboration.md)                                                                                               |
 | `comments`         | `CommentOptions \| false`                                    | `{}`      | Comments (see below); `false` hides them                                                                                                                     |
@@ -647,7 +647,7 @@ await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet aft
 await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), the values as shown
 // open(src, { residentCells: 12_000_000 }): cells of a CSV / TSV kept in memory; the other rows are read from the file as they are shown
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
-// byte order mark, the declared charset, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
+// byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
 // open(src, { language: 'python' }): a text file is source code in this language (as the `language` prop)
 // the worker also emits `warning` ({ text }) when a file opened but not whole: a CSV with more than 16,384 columns (the viewer shows it as a message)
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
@@ -657,6 +657,7 @@ const blob = await doc.call('save')        // edited file
 const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as
 await doc.call('plain.source')             // text of a Markdown / HTML / diagram / source file (null for other files)
 await doc.call('plain.original')           // a source file's bytes as opened (null for other files)
+await doc.call('plain.file')               // { bytes, form: { encoding, bom, html } }: what a text is written over, in the form of the file (null when plain.source is)
 doc.destroy()
 
 // syntax colors, DOM-free (the tokenizer of the code view, the Markdown code blocks and @p10node/markdown)
@@ -788,7 +789,7 @@ const svg = pageToSvg((await fromPortable({ pages, fonts }))[0])
 engine.pdfBackend = async (pages, info) => myPdfLibrary.write(pages, info.title) // Uint8Array or Blob
 ```
 
-- **Not yet**: the smaller text rectangle many preset shapes have (text takes the shape's whole box), pattern fills as patterns (their two colors mixed as much as the pattern covers them), soft edges, glows, reflections and inner shadows, 3-D effects, text effects (WordArt outlines, text shadows), SmartArt and OLE objects (drawn from their fallback picture where the file has one), shape-level links, comments.
+- **Not yet**: the smaller text rectangle many preset shapes have (text takes the shape's whole box), pattern fills as patterns (their two colors mixed as much as the pattern covers them), soft edges, glows, reflections and inner shadows, 3-D effects, text effects (WordArt outlines, text shadows), SmartArt without a saved drawing, and OLE objects (drawn from their fallback picture where the file has one), shape-level links, comments.
 
 **Documents** are laid out by the library, not by the browser (#30's `exact` layout, used for the PDF only: the view still lays its text out with the DOM), so pages break in the same places on every machine with the same fonts:
 

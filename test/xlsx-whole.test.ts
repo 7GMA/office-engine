@@ -196,6 +196,24 @@ describe('replace passes over results', () => {
     expect(await o.engine.call('xlsx.replace', [0, '=', '', { formulas: true }])).toBeNull()
   })
 
+  test('in formulas finds and replaces what is typed, not the prefixes a file gives newer functions', async () => {
+    const o = await open({ sheets: [{ name: 'Data', rows: rows([[{ f: '_xlfn.IFS(B1>1,2,TRUE,3)', v: 3 }, 1], [{ f: 'IFS(B1>1,2,TRUE,3)', v: 3 }], [{ f: 'IFS(B1>1,2,TRUE,3)+0', v: 3 }]]) }] })
+    await set(o, [[3, 0, '=IFS(B1>1,2,TRUE,3)']])
+    const found = async (q: string) => ((await o.engine.call('xlsx.find', [0, q, { formulas: true }])) as { r: number }[]).map((m) => m.r)
+    expect([await found('=IFS('), await found('_xlfn')]).toEqual([[0, 1, 2, 3], []])
+    await o.engine.call('xlsx.replace', [0, 'IFS(B1>1,', 'IFS(B1>0,', { formulas: true }])
+    expect([await found('=IFS(B1>0,'), await found('B1>1')]).toEqual([[0, 1, 2, 3], []])
+    expect((await data(o)).match(/<f>_xlfn\.IFS\(B1&gt;0,2,TRUE,3\)(?:\+0)?<\/f><v>2<\/v>/g)).toHaveLength(4)
+  })
+
+  test('in formulas keeps the prefix of a function it does not know', async () => {
+    const o = await open({ sheets: [{ name: 'Data', rows: rows([[1, 2, { f: '_xlfn.ECMA.CEILING(A1,1)', v: 1 }, { f: '_xludf.MYFN(A1)', v: 1 }]]) }] })
+    await o.engine.call('xlsx.replace', [0, 'A1', 'B1', { formulas: true }])
+    const saved = await data(o)
+    expect(saved).toContain('>_xlfn.ECMA.CEILING(B1,1)</f>')
+    expect(saved).toContain('>_xludf.MYFN(B1)</f>')
+  })
+
   test('of a pivot table, and replaces elsewhere', async () => {
     const o = await parts()
     await o.engine.call('xlsx.replace', [0, 'o', '0'])

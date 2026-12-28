@@ -35,19 +35,45 @@ function down(e: PointerEvent) {
   dragging = [...layers].some((l) => target && l.contains(target))
 }
 
-/** the runs of text of a layer, with their boxes */
-function runs(layer: HTMLElement): { text: Text; r: DOMRect }[] {
-  const out: { text: Text; r: DOMRect }[] = []
+type Box = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'height'>
+
+/** how far clockwise the text of a layer is turned on the screen: by the page's /Rotate and by itself, as most of it is */
+function turnOf(layer: HTMLElement): number {
+  const page = Number(layer.dataset.mainRotation) || 0
+  const by = [0, 0, 0, 0]
+  for (const span of layer.querySelectorAll('span')) {
+    // (pdf.js gives a run its own angle in its transform; a scanned page is often turned with its text turned back)
+    const own = Number(/rotate\((-?[\d.]+)deg\)/.exec(span.style.transform)?.[1] ?? 0)
+    if (span.childElementCount === 0) by[(((Math.round((page + own) / 90) % 4) + 4) % 4)] += span.textContent!.length
+  }
+  return by.indexOf(Math.max(...by)) * 90
+}
+
+/**
+ * A box of the screen as it is with the text turned back (it is turned clockwise by `deg`), about the screen's origin:
+ * the lines run from left to right there, one below the other, whichever way they are on the screen.
+ */
+function unturned(r: Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>, deg: number): Box {
+  const [left, top, right, bottom] =
+    deg === 90 ? [r.top, -r.right, r.bottom, -r.left] : deg === 180 ? [-r.right, -r.bottom, -r.left, -r.top] : deg === 270 ? [-r.bottom, r.left, -r.top, r.right] : [r.left, r.top, r.right, r.bottom]
+  return { left, top, right, bottom, height: bottom - top }
+}
+
+/** the runs of text of a layer, with their boxes as they are with the text turned back */
+function runs(layer: HTMLElement, deg: number): { text: Text; r: Box }[] {
+  const out: { text: Text; r: Box }[] = []
   for (const span of layer.querySelectorAll('span')) {
     const t = span.firstChild
-    if (t?.nodeType === Node.TEXT_NODE && (t as Text).length && span.childNodes.length === 1) out.push({ text: t as Text, r: span.getBoundingClientRect() })
+    if (t?.nodeType === Node.TEXT_NODE && (t as Text).length && span.childNodes.length === 1) out.push({ text: t as Text, r: unturned(span.getBoundingClientRect(), deg) })
   }
   return out
 }
 
 /** where the selection goes for a pointer at x, y over a gap of the layer (or past its text) */
-function placeAt(layer: HTMLElement, x: number, y: number): [Text, number] | null {
-  const all = runs(layer)
+function placeAt(layer: HTMLElement, px: number, py: number): [Text, number] | null {
+  const deg = turnOf(layer)
+  const { left: x, top: y } = unturned({ left: px, top: py, right: px, bottom: py }, deg)
+  const all = runs(layer, deg)
   if (!all.length) return null
   // beside runs on the pointer's line: the end of the last one to its left, else the start of the first
   const line = all.filter(({ r }) => r.top <= y && y <= r.bottom)

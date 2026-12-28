@@ -200,3 +200,70 @@ describe('a PDF file', () => {
     expect(await v.title()).toBe('sample.pdf')
   })
 })
+
+/** a page of two lines of text, turned by its /Rotate; `upright`: the text is turned back, as on a scanned page */
+function turnedPdf(deg: number, upright = false): Uint8Array {
+  // (a point of the page as shown, from its bottom left, on the page before the turn)
+  const m = deg === 90 ? '0 1 -1 0 410 90' : deg === 180 ? '-1 0 0 -1 410 120' : deg === 270 ? '0 -1 1 0 90 510' : '1 0 0 1 90 480'
+  const text = 'BT /F1 22 Tf ' + (upright ? `${m} Tm` : '90 480 Td') + ' 34 TL (Invoice for Northwind) Tj T* (Total due in January) Tj T* ET'
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    `<< /Type /Page /Parent 2 0 R /Rotate ${deg} /MediaBox [0 0 500 600] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>`,
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let out = '%PDF-1.4\n'
+  const at = objects.map((b, i) => {
+    const o = out.length
+    out += `${i + 1} 0 obj\n${b}\nendobj\n`
+    return `${String(o).padStart(10, '0')} 00000 n \n`
+  })
+  const xref = out.length
+  return new TextEncoder().encode(`${out}xref\n0 6\n0000000000 65535 f \n${at.join('')}trailer << /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`)
+}
+
+describe('a PDF page turned by its /Rotate (#391)', () => {
+  for (const deg of [0, 90, 180, 270])
+    test(`${deg}°: its text is selected where it is drawn, along its lines`, async () => {
+      const v = await viewer({ src: 'gen/turned.pdf', name: 'turned.pdf' }, { viewport: { width: 760, height: 1000 }, setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body: Buffer.from(turnedPdf(deg)) })) })
+      await v.page.locator('.textLayer span').first().waitFor()
+      const page = (await v.page.locator('.de-pdf-page').first().boundingBox())!
+      const k = page.width / (deg % 180 ? 600 : 500)
+      // a point of the page before the turn, from its top left, on the screen
+      const at = (x: number, y: number) => {
+        const [px, py] = deg === 90 ? [600 - y, x] : deg === 180 ? [500 - x, 600 - y] : deg === 270 ? [y, 500 - x] : [x, y]
+        return { x: page.x + px * k, y: page.y + py * k }
+      }
+      // (the baselines are 120 and 154 from the top)
+      const box = await run(v, 1, 'Invoice')
+      const mid = at(195, 114)
+      expect(Math.abs(box.x + box.width / 2 - mid.x)).toBeLessThan(25)
+      expect(Math.abs(box.y + box.height / 2 - mid.y)).toBeLessThan(25)
+      await drag(v, at(91, 113), at(450, 113))
+      expect(await selection(v)).toBe('Invoice for Northwind')
+      await v.page.evaluate(() => getSelection()!.removeAllRanges())
+      // to the gap below the lines: to the end of the last
+      await drag(v, at(91, 113), at(150, 300))
+      expect((await selection(v)).split('\n')).toEqual(['Invoice for Northwind', 'Total due in January'])
+      expect(v.errors).toEqual([])
+    })
+
+  for (const deg of [90, 180, 270])
+    test(`${deg}°, its text turned back to be read upright (a scan, a wide table): selected as on a page not turned`, async () => {
+      const v = await viewer({ src: 'gen/turned.pdf', name: 'turned.pdf' }, { viewport: { width: 760, height: 1000 }, setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body: Buffer.from(turnedPdf(deg, true)) })) })
+      await v.page.locator('.textLayer span').first().waitFor()
+      const [one, two] = [await run(v, 1, 'Invoice'), await run(v, 1, 'Total')]
+      // (upright on the screen, one below the other)
+      expect(one.width).toBeGreaterThan(one.height * 4)
+      expect(two.y).toBeGreaterThan(one.y + one.height / 2)
+      const start = { x: one.x + 1, y: one.y + one.height / 2 }
+      // to the right of the line it began on, then below the last
+      await drag(v, start, { x: one.x + one.width + 40, y: start.y })
+      expect(await selection(v)).toBe('Invoice for Northwind')
+      await v.page.evaluate(() => getSelection()!.removeAllRanges())
+      await drag(v, start, { x: two.x + 40, y: two.y + two.height + 60 })
+      expect((await selection(v)).split('\n')).toEqual(['Invoice for Northwind', 'Total due in January'])
+      expect(v.errors).toEqual([])
+    })
+})

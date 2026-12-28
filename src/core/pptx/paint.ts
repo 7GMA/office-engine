@@ -79,3 +79,14 @@ const rgbaHex = (c: string) => {
   const m = /^rgba\((\d+),(\d+),(\d+),/.exec(c)
   return m ? rgbToHex([Number(m[1]), Number(m[2]), Number(m[3])]) : c
 }
+
+/**
+ * Where a diagram's drawing stands in its frame: at its own size where the frame has the size it was laid out for, else
+ * scaled to fit, its proportions kept (text is not stretched), and centred.
+ */
+export function fitDiagram(el: { box: { w: number; h: number }; w: number; h: number }): { x: number; y: number; k: number } {
+  const k = el.w > 0 && el.h > 0 ? Math.min(el.box.w / el.w, el.box.h / el.h) : 1
+  // (a frame read back from whole EMU is the size it was)
+  if (Math.abs(k - 1) < 1e-6) return { x: 0, y: 0, k: 1 }
+  return { x: (el.box.w - el.w * k) / 2, y: (el.box.h - el.h * k) / 2, k }
+}

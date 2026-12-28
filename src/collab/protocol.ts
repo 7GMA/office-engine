@@ -47,8 +47,14 @@
  *   written without an empty date; an operation on a deleted sheet does nothing to the one that took its name
  * - 12: a shared undo of a spreadsheet or a presentation follows the rows, columns and sheets or slides changed since
  *   (`revert` says `follows`)
+ * - 13: the first resize of a diagram notes on its frame the size its saved drawing was laid out for
+ * - 14: a formula typed that works on an array where one value goes is a dynamic array formula; `IFS`, `SWITCH`,
+ *   `LOOKUP`, `INDEX` and `OFFSET` work on each element of an array; `INDIRECT` reads names and structured
+ *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
+ *   where it is made, and empties and fills again what one has filled wherever it is applied
+ * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
  */
-export const OPS_REV = 12
+export const OPS_REV = 15
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

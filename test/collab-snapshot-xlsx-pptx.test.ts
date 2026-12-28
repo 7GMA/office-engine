@@ -8,12 +8,14 @@ import { describe, expect, test } from 'bun:test'
 import { compact, startCollab, type Collab } from '../src/collab'
 import { decode, encode } from '../src/collab/codec'
 import { CollabHub } from '../src/collab/hub'
-import type { Snapshot } from '../src/collab/protocol'
+import type { Batch, Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
+import type { XOp } from '../src/collab/xlsx-ops'
 import type { DocComment } from '../src/core/comments'
 import type { PParaSpec, SlideModel, TextBody } from '../src/core/pptx/types'
 import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
+import { stripFunctionPrefixes } from '../src/core/xlsx/formula'
 import { ZipArchive } from '../src/core/zip'
 import { baseOf, prepareOf, type Format } from './collab-fuzz-lib'
 import { book, rows } from './xlsx-builder'
@@ -197,6 +199,44 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     await settle([a, b, j])
     expect([await cell(j, 0, 1, 0), await cell(j, 1, 0, 0)]).toEqual(['cherry', 'w'])
     await same([a, b, j])
+  })
+
+  test('holds a formula as the others do, whose names a file writes in another way than they were typed', async () => {
+    const typed = ['=XLOOKUP("k",A1:A3,B1:B3)', '=ifs(B1>1,"x",TRUE,"y")', '=LET(n,2,n*B1)', '=SEQUENCE(2)', '=@B1:B3', '=T[@Qty]*2', '=SUM(T[@[Qty]:[Unit price]])', '=SUM(B1:B3)']
+    const hub = new CollabHub()
+    const file = await book({
+      sheets: [{ name: 'S', rows: rows([['Item', 'Qty', 'Unit price'], ['k', 3, 2], ['a', 1, 4]]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+      parts: {
+        'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:C3"><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="3" name="Unit price"/></tableColumns></table>',
+        'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+      },
+    })
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    const shown = (c: Copy) => Promise.all(typed.map(async (_, i) => (await c.client.call('xlsx.cell', 0, 1, 5 + 2 * i))?.formula))
+    for (const [i, input] of typed.entries()) await a.client.call('xlsx.set', 0, [{ r: 1, c: 5 + 2 * i, input }])
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    for (const c of [a, b, j]) expect(await shown(c)).toEqual(typed)
+    for (const _ of typed) await a.client.call('xlsx.undo')
+    await settle([a, b, j])
+    // (the file Joe opened keeps the part that marks dynamic array formulas, with none left)
+    expect(new Set(await Promise.all([a, b, j].map((c) => c.client.direct('collab.digest')))).size).toBe(1)
+    expect(await shown(j)).toEqual(typed.map(() => undefined))
+    // an undo of an older version says the formulas as they were typed
+    const log = decode<Batch[]>(encode(hub.rooms.get('r')!.log))
+    let told = 0
+    for (const batch of log) for (const op of batch.ops as XOp[]) if (op.t === 'revert') for (const c of op.rec!.cells) if (c.nextF) {
+      const f = stripFunctionPrefixes(c.nextF)
+      if (f !== c.nextF) told++
+      Object.assign(c, { nextF: f, next: ['=' + c.nextF, '=' + f].includes(String(c.next?.[1])) ? [c.next![0], '=' + f, c.next![2]] : c.next })
+    }
+    expect(told).toBe(typed.length - 1)
+    const old = await DocumentClient.open(s.file, { worker: false })
+    await compact(old, { from: s.snap, batches: log.slice(log.findIndex((x) => x.seq > s.snap.seq)) })
+    expect(await shown({ client: old } as Copy)).toEqual(typed.map(() => undefined))
   })
 
   test('holds the comments the others hold, and writes them as they do', async () => {

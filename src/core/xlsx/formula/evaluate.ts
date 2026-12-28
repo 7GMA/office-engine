@@ -1,16 +1,17 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
 import { getDate1904, setDate1904 } from './dates'
-import { guard, pick, type Ev } from './fn'
+import { eachRef, guard, pick, type Ev } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
-import { FormulaSyntaxError, stripFnPrefix } from './lexer'
+import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
 import { binop } from './ops'
-import { parseFormula, type Ast } from './parser'
+import { INTERSECT, parseFormula, type Ast } from './parser'
 import { sameSheet, type RefAddr } from './refs'
+import { SUMS_OF_ARRAYS } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
 import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, type CellProvider, type EvalContext, type Value } from './types'
-import { ArrayV, LambdaV, RangeV, toNum, UnionV, type Val } from './values'
+import { ArrayV, LambdaV, RangeV, RefsV, toNum, UnionV, type Val } from './values'
 
 /** a name of LET or a parameter of LAMBDA, and what it stands for (undefined: an argument left out) */
 interface Scope {
@@ -60,6 +61,9 @@ export class Evaluator implements Ev {
   readonly r: number
   readonly c: number
   private readonly strict: boolean
+  private legacy: boolean
+  /** sums of arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
+  private arrays = 0
   /** the formula being evaluated: its last operation is the one that rounds noise to zero */
   private root: Ast | undefined
   /** the larger extent of the sheets the whole columns / rows of the formula are on (see `clip`) */
@@ -76,6 +80,17 @@ export class Evaluator implements Ev {
     this.r = ctx.r
     this.c = ctx.c
     this.strict = !!ctx.strict
+    this.legacy = !!ctx.legacy
+  }
+
+  intersects(): boolean {
+    return this.legacy && !this.arrays
+  }
+
+  single(v: Val, top: boolean): Operand {
+    // (the older language: one value of a range or of an array alike)
+    if (this.intersects()) return this.scalar(v)
+    return v instanceof RangeV && top ? this.intersect(v) : this.operand(v, false)
   }
 
   /** what the engine cannot compute: #NAME?, or the evaluation stopped (`EvalContext.strict`) */
@@ -162,9 +177,13 @@ export class Evaluator implements Ev {
       this.scope = saved
       throw ERR.NUM
     }
+    // (Excel works on arrays in a definition, whatever the formula naming it is: see `intersects`)
+    const legacy = this.legacy
+    this.legacy = false
     try {
       return f()
     } finally {
+      this.legacy = legacy
       this.calls--
       this.scope = saved
     }
@@ -197,6 +216,65 @@ export class Evaluator implements Ev {
     if (rg === 'row') return ERR.VALUE
     if (!rg) return ERR.REF
     return new RangeV(tb.sheet, rg.r0, rg.c0, rg.r1, rg.c1)
+  }
+
+  /**
+   * INDIRECT: the reference a text is, resolved as one of a formula is. The text is cells (`A1`, `A1:B2`, a 3-D
+   * reference), a name or a table reference, and nothing besides: no parentheses, operators or calls.
+   */
+  reference(text: string, a1: boolean): Val {
+    const cells = a1 ? parseRefText(text) : null
+    if (cells) {
+      if (cells.r0 < 0 || cells.c0 < 0 || cells.r1 > MAX_ROW || cells.c1 > MAX_COL) throw ERR.REF
+      return this.read({ type: 'ref', ref: cells })
+    }
+    let toks: Token[]
+    try {
+      toks = tokenize(text.trim()).filter((t) => t.t !== 'ws')
+    } catch {
+      throw ERR.REF
+    }
+    const t = toks.length === 1 ? toks[0] : undefined
+    const name: Ast | undefined = t?.t === 'name' ? { type: 'name', name: t.v, ...(t.sheet === undefined ? {} : { sheet: t.sheet }) } : undefined
+    if (!name || !this.refers(name, a1, 0)) throw ERR.REF
+    return this.read(name)
+  }
+
+  private read(ast: Ast): Val {
+    const v = this.apart(() => this.evaluate(ast, false))
+    if (!(v instanceof RangeV || v instanceof UnionV)) throw ERR.REF
+    return v
+  }
+
+  /**
+   * Whether a formula is a reference as written: cells, a table or its columns, a name defined as one of these (a
+   * name that computes, `OFFSET(…)`, is not: as in Excel). Cells written A1 are none for R1C1 text (`a1` false).
+   */
+  private refers(a: Ast, a1: boolean, depth: number): boolean {
+    switch (a.type) {
+      case 'ref':
+        return a1
+      case 'range':
+        return this.refers(a.left, a1, depth) && this.refers(a.right, a1, depth)
+      // (several areas: what a name may stand for)
+      case 'union':
+        return depth > 0 && a.items.every((x) => this.refers(x, a1, depth))
+      case 'call':
+        return a.name === INTERSECT && a.args.every((x) => this.refers(x, a1, depth))
+      case 'name': {
+        if (a.sheet !== undefined && !this.hasSheet(a.sheet)) return false
+        if (a.sheet === undefined && a.name.includes('[')) {
+          const ref = parseStructured(a.name)
+          return !!ref && !!this.provider.table?.(ref.table, this.sheet, this.r, this.c)
+        }
+        const def = this.provider.name?.(a.name, a.sheet ?? this.sheet, a.sheet !== undefined)
+        // (A1 text in a definition is what it is, however the text naming it is read)
+        if (def) return depth < 8 && this.refers(def, true, depth + 1)
+        return a.sheet === undefined && !!this.provider.table?.(a.name, this.sheet, this.r, this.c)
+      }
+      default:
+        return false
+    }
   }
 
   /** a function of the engine as a value (`BYROW(rows, SUM)`) */
@@ -272,11 +350,15 @@ export class Evaluator implements Ev {
       let scope = closure
       for (let i = 0; i < params.length; i++) scope = { name: params[i].name, value: args[i], parent: scope }
       const saved = this.scope
+      const legacy = this.legacy
       this.scope = scope
+      // (LAMBDA is of the newer language alone: its body works on arrays)
+      this.legacy = false
       try {
         return this.evaluate(body, false)
       } finally {
         this.scope = saved
+        this.legacy = legacy
       }
     }, need, params.length)
   }
@@ -336,9 +418,30 @@ export class Evaluator implements Ev {
     }
     const def = FUNCTIONS[name]
     if (args.length < def.min || args.length > def.max) return ERR.VALUE
-    if (def.kind === 'lazy') return guard(() => def.fn(args, this, top))
-    const vals = args.map((a) => this.evaluate(a, def.scalarArgs && top))
-    return guard(() => def.fn(vals, this, top))
+    if (def.kind === 'lazy') {
+      // (IF and the like do not hand down the work on arrays of what they are in: see `spills`)
+      const arrays = this.arrays
+      this.arrays = 0
+      try {
+        return guard(() => def.fn(args, this, top))
+      } finally {
+        this.arrays = arrays
+      }
+    }
+    let refs = false
+    const summed = SUMS_OF_ARRAYS.has(name)
+    if (summed) this.arrays++
+    let vals: Val[]
+    try {
+      vals = args.map((a) => {
+        const v = this.evaluate(a, def.scalarArgs && top)
+        if (v instanceof RefsV) refs = true
+        return v
+      })
+    } finally {
+      if (summed) this.arrays--
+    }
+    return guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
   }
 
   hasSheet(name: string): boolean {
@@ -459,7 +562,7 @@ export class Evaluator implements Ev {
       return out
     }
     if (v instanceof ArrayV) return v.data
-    if (v instanceof UnionV) throw ERR.VALUE
+    if (v instanceof UnionV || v instanceof RefsV) throw ERR.VALUE
     if (v instanceof LambdaV) throw ERR.CALC
     return [[v]]
   }
@@ -475,7 +578,7 @@ export class Evaluator implements Ev {
   scalar(v: Val): Value {
     if (v instanceof RangeV) return this.intersect(v)
     if (v instanceof ArrayV) return v.data[0][0]
-    if (v instanceof UnionV) return ERR.VALUE
+    if (v instanceof UnionV || v instanceof RefsV) return ERR.VALUE
     if (v instanceof LambdaV) return ERR.CALC
     return v
   }
@@ -486,7 +589,7 @@ export class Evaluator implements Ev {
       return top ? this.intersect(v) : this.toArray(v)
     }
     if (v instanceof ArrayV) return v.h === 1 && v.w === 1 ? v.data[0][0] : v.data
-    if (v instanceof UnionV) return ERR.VALUE
+    if (v instanceof UnionV || v instanceof RefsV) return ERR.VALUE
     if (v instanceof LambdaV) return ERR.CALC
     return v
   }
@@ -509,7 +612,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, true)
-    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : v instanceof UnionV ? ERR.VALUE : v instanceof LambdaV ? ERR.CALC : v)
+    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
@@ -529,7 +632,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, false)
-    const data = v instanceof UnionV ? [[ERR.VALUE as Value]] : ev.toArray(v)
+    const data = v instanceof UnionV || v instanceof RefsV ? [[ERR.VALUE as Value]] : ev.toArray(v)
     return fill((i, j) => settle(pick(data, i, j)))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
@@ -550,7 +653,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, false)
-    if (v instanceof UnionV) return [[ERR.VALUE]]
+    if (v instanceof UnionV || v instanceof RefsV) return [[ERR.VALUE]]
     const data = ev.toArray(v)
     if (!data.length || !data[0].length) return [[ERR.CALC]]
     return data.map((row) => row.map(settle))
