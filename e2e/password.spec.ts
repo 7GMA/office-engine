@@ -294,12 +294,12 @@ describe('a protected file and the document shown', () => {
     await v.page.evaluate(() => window.__hook('locked/sales.xlsx', {}))
     await v.waitEvent('hook', 2)
     expect(await v.events('hook')).toMatchObject([{ kind: 'xlsx' }, { code: 'password-required' }])
-    // one typed in place of the host's wrong one is used again, however often the file is opened again
-    for (const [n, typed] of [[1, PASSWORD], [2], [3]] as const) {
-      await v.page.evaluate(([n, typed]) => window.__hook('locked/sales.xlsx', { password: 'wrong', headers: { 'X-Token': String(n) } }, typed), [n, typed] as const)
-      await v.waitEvent('hook', 2 + n)
-    }
-    expect((await v.events('hook')).slice(2)).toMatchObject([{ kind: 'xlsx' }, { kind: 'xlsx' }, { kind: 'xlsx' }])
+    // one is typed in place of the host's wrong one; other headers for the file that is open read nothing again (#421)
+    await v.page.evaluate((typed) => window.__hook('locked/sales.xlsx', { password: 'wrong' }, typed), PASSWORD)
+    await v.waitEvent('hook', 3)
+    await v.page.evaluate((typed) => window.__hook('locked/sales.xlsx', { password: 'wrong', headers: { 'X-Token': '2' } }, typed), PASSWORD)
+    await v.page.waitForTimeout(400)
+    expect((await v.events('hook')).slice(2)).toMatchObject([{ kind: 'xlsx' }])
   })
 
   test('another file passed while it asks: the question goes with the file', async () => {
@@ -318,18 +318,19 @@ describe('a protected file and the document shown', () => {
     expect(await v.events('error')).toEqual([])
   })
 
-  test('the same file opened again (other headers) does not ask again; as bytes, it can be opened again', async () => {
+  test('other headers read the open file no second time, nothing is asked again; bytes can be tried twice', async () => {
     const v = await locked('plan.docx')
     await enter(v, PASSWORD)
     await v.ready('docx')
     await v.page.evaluate(() => window.__setProps({ headers: { 'X-Token': '2' } }))
-    await v.waitEvent('load', 2)
+    await v.page.waitForTimeout(400)
+    expect(await v.events('load')).toHaveLength(1)
     expect(await dialog(v).count()).toBe(0)
     // an ArrayBuffer moves to the worker that reads it: the second try needs it too
     await v.page.evaluate(async () => window.__setProps({ src: await (await fetch('locked/deck.pptx')).arrayBuffer(), name: 'deck.pptx' }))
     await dialog(v).waitFor()
     await enter(v, PASSWORD)
-    await v.waitEvent('load', 3)
+    await v.waitEvent('load', 2)
     await v.ready('pptx')
     expect(await v.events('error')).toEqual([])
   })

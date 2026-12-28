@@ -21,6 +21,16 @@ export interface ReplaceOpts {
   want?: boolean
 }
 
+/**
+ * A note whose mark is text: its reference is at `at` and shows nothing, the mark is [at + 1, end). `live`: the places of
+ * its letters that are not marked as deleted
+ */
+export interface NoteMark {
+  at: number
+  end: number
+  live: number[]
+}
+
 export interface RichHost<P extends RichPara = RichPara> {
   para(pa: string): P | undefined
   /** inclusive list of paragraph addresses from a to b in one container, or null */
@@ -53,6 +63,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   keepsLines?(p: P): boolean
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
   leaveLines?(pa: string, p: P): boolean
+  /** the notes with a mark of their own in a paragraph: whoever edits has the reference and the mark for one (see `markWhole`) */
+  noteMarks?(p: P): NoteMark[]
   /** ArrowRight / ArrowLeft with a caret that may have to leave a container (a table); true when handled */
   arrow?(sel: Sel, dir: 1 | -1): boolean
   /** copy / cut: puts the selection on the clipboard from the model; true when handled (the browser's own copy is skipped) */
@@ -119,13 +131,35 @@ interface Plan<P extends RichPara> {
   keep?: [head: number, tail: number]
 }
 
+/** a place between a note's reference and its mark is the one before both: what is put in there would be read as the mark */
+const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (host.noteMarks?.(p).some((m) => m.at + 1 === o) ? o - 1 : o)
+
+/**
+ * The range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen).
+ * What is left of a mark is what is not marked as deleted already.
+ */
+function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
+  if (from === to) return [from, to]
+  let [a, b] = [from, to]
+  for (const m of host.noteMarks?.(p) ?? []) {
+    if (b <= m.at || a >= m.end) continue
+    // (a key at the reference: the letter after it is meant)
+    if (a === m.at && b === a + 1) b = Math.min(m.end, nextBoundary(runsText(p.runs), b))
+    if (!m.live.some((o) => o < a || o >= b)) a = Math.min(a, m.at)
+    else if (b === m.at + 1) b = m.at
+    else if (a === m.at) a++
+  }
+  return [a, b]
+}
+
 /** Removes the selected content (in memory); null when the selection spans containers. */
 function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | null {
   const [s, e] = ordered(host, sel)
   if (s.pa === e.pa) {
     const p = host.para(s.pa)
     if (!p) return null
-    return { pas: [s.pa], paras: [host.withRuns(p, deleteRange(p.runs, s.o, e.o))], at: s, keep: [s.o, plen(p.runs) - e.o] }
+    const [a, b] = markWhole(host, p, s.o, e.o)
+    return { pas: [s.pa], paras: [host.withRuns(p, deleteRange(p.runs, a, b))], at: { pa: s.pa, o: a }, keep: [a, plen(p.runs) - b] }
   }
   const list = host.span(s.pa, e.pa)
   if (!list) {
@@ -135,8 +169,10 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   }
   const first = host.para(list[0])!
   const last = host.para(list[list.length - 1])!
-  const runs = normalize([...splitRuns(first.runs, s.o)[0], ...splitRuns(last.runs, e.o)[1]])
-  return { pas: list, paras: [host.join(first, last, runs)], at: s, keep: [s.o, plen(last.runs) - e.o] }
+  const [o] = markWhole(host, first, s.o, plen(first.runs))
+  const [, end] = markWhole(host, last, 0, e.o)
+  const runs = normalize([...splitRuns(first.runs, o)[0], ...splitRuns(last.runs, end)[1]])
+  return { pas: list, paras: [host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end] }
 }
 
 export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
@@ -204,7 +240,7 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
 function planAt(host: RichHost, sel: Sel): Plan<RichPara> | null {
   if (!collapsed(sel)) return planDelete(host, sel)
   const p = host.para(sel.a.pa)
-  return p ? { pas: [sel.a.pa], paras: [p], at: sel.a } : null
+  return p ? { pas: [sel.a.pa], paras: [p], at: { pa: sel.a.pa, o: beforeMark(host, p, sel.a.o) } } : null
 }
 
 /**
@@ -270,10 +306,7 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
-  const plan = collapsed(sel) ? (() => {
-    const p = host.para(sel.a.pa)
-    return p ? { pas: [sel.a.pa], paras: [p], at: sel.a } : null
-  })() : planDelete(host, sel)
+  const plan = planAt(host, sel)
   if (!plan) return
   const p = plan.paras[0]
   // Enter in an empty paragraph of a list ends the list (Word, Docs)
@@ -305,8 +338,12 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
       const m = /(\S+\s*|\s+)$/.exec(text.slice(0, o))
       if (m) from = o - m[0].length
     }
-    const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, from, o))], caret({ pa, o: from }), { label: 'delete', keep: [from, plen(p.runs) - o] })
-    mend(host, now ? now.f : { pa, o: from }, linkOver(p.runs, from, o))
+    // (after a note's reference and before its mark: what is seen before the caret is what is before both)
+    const at = beforeMark(host, p, o)
+    if (at < o && !word) return opBackspace(host, caret({ pa, o: at }))
+    const [a, b] = markWhole(host, p, from, o)
+    const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, plen(p.runs) - b] })
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b))
     return
   }
   if (host.backspaceAtStart?.(pa, p)) return
@@ -330,8 +367,9 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
       const m = /^(\s*\S+|\s+)/.exec(text.slice(o))
       if (m) to = o + m[0].length
     }
-    const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, o, to))], caret({ pa, o }), { label: 'delete', keep: [o, len - to] })
-    mend(host, now ? now.f : { pa, o }, linkOver(p.runs, o, to))
+    const [a, b] = markWhole(host, p, o, to)
+    const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, len - b] })
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b))
     return
   }
   const next = host.next(pa)
@@ -411,6 +449,28 @@ export function paraRanges(root: HTMLElement, pa: string, a: number, b: number):
     out.push(r)
   }
   return out
+}
+
+/** The text position at a point of the window, else the end of the paragraph nearest in height: where something dropped there goes. */
+export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null {
+  const scope = root.getRootNode()
+  const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
+  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
+  const range = at ? null : doc.caretRangeFromPoint?.(x, y)
+  const node = at?.offsetNode ?? range?.startContainer
+  if (node && root.contains(node)) {
+    const pos = posFromDom(root, node, at?.offset ?? range?.startOffset ?? 0)
+    if (pos) return pos
+  }
+  // no text there (between pages, beside them, on a header): the end of the paragraph nearest in height
+  let best: HTMLElement | null = null
+  let least = Infinity
+  for (const p of root.querySelectorAll<HTMLElement>('[data-pa]')) {
+    const r = p.getBoundingClientRect()
+    const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+    if (d < least) [best, least] = [p, d]
+  }
+  return best && posFromDom(root, best, best.childNodes.length)
 }
 
 export function posFromDom(root: HTMLElement, node: Node, offset: number): Pos | null {
