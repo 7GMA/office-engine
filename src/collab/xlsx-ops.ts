@@ -6,7 +6,7 @@ import { carryCut, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
 import type { CommentOp } from './comments'
-import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
+import { cuts, followRecord, limit, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
 /**
  * Records kept per site (the ones a shared undo can still name). Undo and redo take the last 200 ops of the one who
@@ -449,7 +449,8 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
       const cells: CellInput[] = []
       for (const c of op.cells) {
         const x = shiftIdx(axis === 'row' ? c.r : c.c, p.at, n)
-        if (x !== null) cells.push(axis === 'row' ? { ...c, r: x } : { ...c, c: x })
+        // (pushed past the end of the sheet: dropped, as the insert drops what is there)
+        if (x !== null && x < limit(axis)) cells.push(axis === 'row' ? { ...c, r: x } : { ...c, c: x })
       }
       return cells.length ? { ...op, cells } : null
     }

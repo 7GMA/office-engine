@@ -13,7 +13,7 @@ import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_
 import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols } from './layout'
-import { MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
+import { colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
 export interface DelimitedImport {
   /** the text's bytes (a File, a buffer, a URL) */
@@ -154,6 +154,8 @@ export interface FileFields {
 
 /** what the cells of a part take up in a message, at most about (a hub refuses messages past 16 MiB, or less) */
 const PART_BYTES = 4 << 20
+/** what one cell may take up in it, which cannot be cut in two (Excel holds 32,767 characters in one) */
+const CELL_BYTES = 8 << 20
 
 /**
  * The cells `loadDelimited` makes of a file, for a shared session: the others have no file to stream, they are sent
@@ -176,6 +178,9 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
         t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
       // (its keys and numbers, and three bytes for a letter)
       const bytes = 64 + cell.input.length * 3
+      // (a control character is written as six)
+      if (bytes > CELL_BYTES / 2 && new TextEncoder().encode(JSON.stringify(cell.input)).length > CELL_BYTES)
+        throw new Error(`Cell ${colName(c)}${r + 1} of the file holds ${cell.input.length.toLocaleString('en-US')} characters: too many to import it in a shared document. Nothing was added.`)
       if (size + bytes > PART_BYTES) {
         parts.push([])
         size = 0

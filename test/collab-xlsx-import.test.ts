@@ -266,6 +266,28 @@ describe('the size of a file imported in a room', () => {
     expect(hub.rooms.get('x')!.log).toEqual([])
   }, 60_000)
 
+  test('a cell too large for a message is refused before a sheet is added; one just under it arrives', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'A')
+    const b = await open(hub, 'B')
+    const had = a.client.info.xlsx!.sheets.map((s) => s.name)
+    const file = (letter: string, n: number) => new Blob([`name,body\nfirst,ok\nsecond,${letter.repeat(n)}\nthird,last`])
+    // (letters of one byte and of three, and a character JSON writes as six)
+    for (const [letter, n] of [['x', 16 * MiB], ['\u1ec7', 3 * MiB], ['\u0001', 1.5 * MiB]] as const)
+      await expect(importInRoom(a.client, file(letter, n))).rejects.toThrow(`Cell B3 of the file holds ${n.toLocaleString('en-US')} characters`)
+    await settle(a.collab, b.collab)
+    expect(a.client.info.xlsx!.sheets.map((s) => s.name)).toEqual(had)
+    expect(hub.rooms.get('x')!.log).toEqual([])
+    await importInRoom(a.client, file('x', 7.9 * MiB))
+    await settle(a.collab, b.collab)
+    for (const x of [a, b]) {
+      const { cells } = await model(x.client)
+      expect((cells['2,1'][1] as string).length).toBe(Math.floor(7.9 * MiB))
+      expect(cells['3,1'][1]).toBe('last')
+    }
+    expect(messages(hub).largest).toBeLessThan(9 * MiB)
+  }, 60_000)
+
   test('past a number of widths, each an operation, neighbouring columns share one', async () => {
     const wide = (n: number) => new Blob([Array.from({ length: n }, (_, i) => 'w'.repeat(10 + (i % 2) * 8 + (i >= 4000 ? 8 : 0))).join(',')])
     const hub = new CollabHub()
@@ -333,6 +355,25 @@ describe('others at work while a file is imported', () => {
       expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
     }, 60_000)
 
+  test.each([
+    ['a row', { op: 'insertRows', at: 10, n: 1 }, () => 'a,b,c\n'.repeat(25_000) + '\n'.repeat(1_048_576 - 25_001) + 'last'],
+    ['a column', { op: 'insertCols', at: 1, n: 1 }, () => 'a,b,c\n'.repeat(25_000) + ','.repeat(16_383) + 'last'],
+  ])('%s inserted pushes the last one off the sheet, as it does one that is in: none is past the end', async (_, op, text) => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'A', sample(), undefined, 15)
+    const b = await open(hub, 'B')
+    const done = after(hub, b, 1, () => b.client.call('xlsx.sheetOp', 1, op as never))
+    await Promise.all([importInRoom(a.client, new Blob([text()])), done])
+    await settle(a.collab, b.collab)
+    for (const x of [a, b]) {
+      const { cells } = await model(x.client)
+      const held = Object.entries(cells).filter(([, v]) => v[1] !== '')
+      expect(held.length).toBe(75_000)
+      expect(held.filter(([k, v]) => v[1] === 'last' || Number(k.split(',')[0]) >= 1_048_576 || Number(k.split(',')[1]) >= 16_384)).toEqual([])
+    }
+    expect(await a.client.direct('collab.digest')).toBe(await b.client.direct('collab.digest'))
+  }, 60_000)
+
   test('the new sheet deleted meanwhile: the rest goes nowhere, and nothing else is written', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', sample(), undefined, 15)
@@ -398,16 +439,19 @@ describe('others at work while a file is imported', () => {
         const out: unknown[] = []
         for (const n of ['Sales', 'Data']) {
           await c.call('xlsx.load', at(n))
-          out.push((await c.call('xlsx.block', at(n), 0, 50)).rows)
+          const read = async () => (await c.call('xlsx.block', at(n), 0, 50)).rows
+          let rows = await read()
+          // (what the formulas of the sample come to is there a moment after the cells: E3 is one)
+          for (let i = 0; n === 'Sales' && i < 500 && !rows.find((r) => r.r === 2)?.cells.find((x) => x[0] === 4)?.[1]; i++) {
+            await sleep(10)
+            rows = await read()
+          }
+          out.push(rows)
         }
         return out
       }
-      // (what the formulas of the sample come to is there a moment after the cells)
-      let before = await others(b.client)
-      for (let i = 0; i < 500 && JSON.stringify(before).includes('"text":""'); i++) {
-        await sleep(10)
-        before = await others(b.client)
-      }
+      const before = await others(b.client)
+      expect(JSON.stringify(before)).toContain('4,134.00')
       const direct = a.client.direct.bind(a.client)
       a.client.direct = (async (method: string, ...args: unknown[]) => {
         const res = await (direct as (...x: unknown[]) => Promise<unknown>)(method, ...args)
