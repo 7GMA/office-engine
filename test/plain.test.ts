@@ -114,6 +114,13 @@ describe('plain sources open as Office files', () => {
     expect((await paras(bad.engine, bad.events)).map(textOf)).toEqual(['SVG picture not drawn: no <svg> element', 'hello'])
   })
 
+  test('a gzip-compressed file that does not unpack is said to be damaged', async () => {
+    const packed = Bun.gzipSync(enc('a line of text\n'.repeat(2000)))
+    const crc = packed.slice()
+    crc[crc.length - 8] ^= 0xff
+    for (const bytes of [packed.slice(0, packed.length >> 1), crc]) await expect(open(bytes, 'a.txt.gz')).rejects.toThrow(/^The file is damaged: it is a gzip file that does not unpack/)
+  })
+
   test('gzip-compressed plain files: .svgz, .csv.gz; other gzip files say so', async () => {
     const gz = (s: string) => Bun.gzipSync(enc(s))
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>'

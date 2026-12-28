@@ -257,9 +257,9 @@ export class OpcPackage {
   }
 
   /** Decompressed stream of the current version of a part (edited parts included). */
-  async stream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
+  async stream(path: string, onRaw?: (consumed: number, total: number) => void, limit?: number): Promise<ReadableStream<Uint8Array>> {
     const ch = this.changes.get(normalize(path))
-    if (!ch) return this.zip.stream(path, onRaw)
+    if (!ch) return this.zip.stream(path, onRaw, limit)
     if (ch.data === null) throw new Error(`Missing part: ${path}`)
     if (typeof ch.data === 'function') return ch.data()
     const bytes = typeof ch.data === 'string' ? new TextEncoder().encode(ch.data) : ch.data
@@ -291,10 +291,10 @@ export class OpcPackage {
 
   /**
    * Refuses a main part that is not XML: a tool that wrote something else there leaves a blank document, and the
-   * garbage would be saved back as the document.
+   * garbage would be saved back as the document. Refuses one announced larger than `limit` too, before anything is shown.
    */
-  async assertXml(path: string): Promise<void> {
-    const reader = (await this.stream(path)).getReader()
+  async assertXml(path: string, limit?: number): Promise<void> {
+    const reader = (await this.stream(path, undefined, limit)).getReader()
     const first = await reader.read()
     await reader.cancel().catch(() => {})
     const b = first.value ?? new Uint8Array(0)
