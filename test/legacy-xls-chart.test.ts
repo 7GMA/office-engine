@@ -86,6 +86,13 @@ describe('xls: charts', () => {
     expect(g.series.map((s) => s.values)).toEqual([[20, 30, 40], [3, 4, 5]])
   })
 
+  test('a number format longer than Excel allows is left out', async () => {
+    const body = chart([series(EAST), axes(0, catAxis(), valAxis(undefined, undefined, rec(0x104e, u16(200))), group(bar()))])
+    const axis = async (code: string) => /<c:valAx>.*?<c:numFmt ([^>]*)\/>/.exec(await (await parts(book([placed(body, AT)], { formats: [[200, code]] }))).text('xl/charts/chart1.xml'))![1]
+    expect(await axis('0'.repeat(255))).toBe(`formatCode="${'0'.repeat(255)}" sourceLinked="0"`)
+    expect(await axis('0'.repeat(256))).toBe('formatCode="General" sourceLinked="1"')
+  })
+
   test('the chart, its drawing and the comments are parts of the package, in the order a worksheet has them', async () => {
     const note = cat(rec(0x005d, u16(0x15), u16(18), u16(0x19), u16(9), new Array(14).fill(0)), rec(0x001c, u16(0), u16(0), u16(0), u16(9), str16('Ann')))
     const x = await parts(book([placed(simple(), AT), note]))

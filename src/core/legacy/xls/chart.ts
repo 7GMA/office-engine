@@ -329,7 +329,9 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
       ? cf & 2 ? val('crosses', 'max') : cats && u16(cats, 0) > 1 ? val('crossesAt', u16(cats, 0)) : val('crosses', 'autoZero')
       : rf & 0x80 ? val('crosses', 'max') : rf & 0x10 ? val('crosses', 'autoZero') : num('crossesAt', 4)
     const fmt = kid(ax, C.IFmt)
-    const code = fmt && env.format(u16(fmt.b, 0))
+    const format = fmt && env.format(u16(fmt.b, 0))
+    // Excel's limit; a longer one, written into every chart that names it, would make a small file huge
+    const code = format && format.length <= 255 ? format : undefined
     const lineShape = own ? `<c:spPr>${lineXml(own, '')}</c:spPr>` : ''
     const skip = (tag: string, n: number) => (n > 1 ? val(tag, n) : '')
     return (
