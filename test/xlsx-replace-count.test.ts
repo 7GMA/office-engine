@@ -19,9 +19,15 @@ test('cells changed, not places in them; one of a cell alone says nothing', asyn
 })
 
 test('left as they are: results of formulas, rows the filter hides; not those that say it already', async () => {
-  const o = await open([['Pet', 'Copy'], ['cat', { f: 'A2', v: 'cat' }], ['Cat', { f: 'A3', v: 'Cat' }], ['CAT', 'dog']], '<autoFilter ref="A1:B4"><filterColumn colId="1"><filters><filter val="cat"/></filters></filterColumn></autoFilter>', 4)
+  const o = await open([['Pet', 'Copy'], ['cat', { f: '"cat"', v: 'cat' }], ['Cat', { f: '"Cat"', v: 'Cat' }], ['CAT', 'dog']], '<autoFilter ref="A1:B4"><filterColumn colId="1"><filters><filter val="cat"/></filters></filterColumn></autoFilter>', 4)
   expect(await replace(o, 'cat', 'cat')).toEqual({ cells: 1, left: 3 })
   expect(await o.shown(0, 2, 0)).toBe('cat')
   // in formulas: what they show is not looked at
-  expect(await replace(o, 'A2', 'A3', { formulas: true })).toEqual({ cells: 1, left: 0 })
+  expect(await replace(o, '"Cat"', '"cow"', { formulas: true, matchCase: true })).toEqual({ cells: 1, left: 0 })
+})
+
+test('a formula that shows the new text with the cell it reads is not left; one that joins letters is', async () => {
+  const o = await open([['cat', { f: 'A1&" 1"', v: 'cat 1' }], ['ca', { f: 'A2&"t"', v: 'cat' }]])
+  expect(await replace(o, 'cat', 'ox')).toEqual({ cells: 1, left: 1 })
+  expect([await o.shown(0, 0, 1), await o.shown(0, 1, 1)]).toEqual(['ox 1', 'cat'])
 })

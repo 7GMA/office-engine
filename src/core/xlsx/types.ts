@@ -59,6 +59,16 @@ export interface Merge {
   c1: number
 }
 
+/** the last data cell (r, c) of a table, and its first column: Tab there adds a row and goes to its first cell */
+export interface TableEnd {
+  table: string
+  r: number
+  c: number
+  c0: number
+  /** a totals row is under it */
+  totals?: boolean
+}
+
 export interface SheetProgress {
   sheet: number
   /** number of rows known so far (max row index + 1) */
@@ -79,6 +89,8 @@ export interface SheetProgress {
   filter?: SheetFilter | null
   /** only when done: the cells of the filters of the tables on the sheet (their first rows are the header rows) */
   tableFilters?: Merge[]
+  /** only when done: where Tab adds a row to a table of the sheet */
+  tableEnds?: TableEnd[]
   error?: string
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
@@ -304,6 +316,16 @@ export interface SetOptions {
    * the call fails with the message for it (as a `paste` sheet operation does).
    */
   around?: boolean
+  /**
+   * The inputs are what a person entered: a table beside them takes them in, and a formula typed into an empty column
+   * of one fills it, as Excel does (a step of Undo of its own). A `paste` sheet operation says it by its own `grow`.
+   */
+  grow?: boolean
+  /**
+   * The entry was finished with `Tab` in the last cell of the table of this name: once it is written (not when it is
+   * refused), the table gets a new row, as `xlsx.addRow` gives it, and the result says which (`addedRow`).
+   */
+  addRow?: string
 }
 
 export type BorderKind = 'all' | 'outer' | 'inner' | 'none' | 'top' | 'bottom' | 'left' | 'right'
@@ -368,6 +390,10 @@ export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 export interface XlsxEditResult {
   /** *Replace all*: how many cells were changed, and how many hold the text and were left as they are (results of formulas, dates, rows the filter hides) */
   replaced?: { cells: number; left: number }
+  /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
+  rowRefused?: boolean
+  /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */
+  addedRow?: number
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
@@ -488,7 +514,7 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
@@ -515,6 +541,14 @@ export type SheetOp =
    * where someone typed in one of them at the same moment.
    */
   | { op: 'filterBy'; col: number; shown: string[] | null; hidden?: [number, number][] }
+  /**
+   * A table grows: it takes in the rows `down` (from, to) under it and the columns `right` of it, those that touch it
+   * where it is applied; the rows it gets get the formats of the row above and the formulas of its calculated columns,
+   * as do the data rows `rows` (from, to). `calc`:
+   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells. Made where a cell was typed
+   * (`SetOptions.grow`, `grow` of a `paste`), and applied as it says everywhere.
+   */
+  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string } }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }
