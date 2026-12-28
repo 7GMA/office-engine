@@ -33,6 +33,8 @@ interface Cell {
   colSpan: number
   rowSpan: number
   items: Item[]
+  /** the cell of the document */
+  of: TableCell
 }
 
 /**
@@ -44,7 +46,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   let code = null as Extract<Item, { t: 'code' }> | null
   for (const b of blocks) {
     if (b.t === 'tbl') {
-      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true) })))
+      const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
       if (rows.length) out.push({ t: 'tbl', rows })
     }
     if (b.t !== 'p') {
@@ -737,7 +739,10 @@ const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 const markerText = (label: string, ctx: HtmlCtx) => (ctx.as === 'clipboard' ? `<span style="mso-list:Ignore">${hEsc(label)} </span>` : `${hEsc(label)} `)
 
 function htmlCell(c: Cell, ctx: HtmlCtx): string {
-  const span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
+  let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
+  // (another program has no style sheet for them: the cell says its fill and its lines)
+  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
+  if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
   /** the paragraphs that show something, and the empty lines between them */
   const shown = (all: { p: Paragraph; h: string }[]) => {
@@ -751,7 +756,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
     return `<td${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</td>`
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
-  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}>${htmlBlocks(c.items, ctx)}</td>`
+  if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
   const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
@@ -759,11 +764,13 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
   const dir = same(dirOf)
   const own = texts.map(({ p }) => `${dir === undefined ? dirOf(p, ctx) : ''}${align === undefined ? styleAttr(alignCss(p, ctx)) : ''}`)
   const inner = texts.map(({ p, h }, i) => {
+    // (its paragraphs stay apart when they are pasted)
+    if (ctx.as === 'clipboard' && texts.length > 1) return `<p${dir === undefined ? dirOf(p, ctx) : ''}${styleAttr(['margin:0', align === undefined ? alignCss(p, ctx) : ''].filter(Boolean).join(';'))}>${h || '<br>'}${lastLine(p.runs)}</p>`
     if (own[i]) return `<div${own[i]}>${h || '<br>'}${lastLine(p.runs)}</div>`
     // (a line ends by itself at a <div> and at the end of the cell)
     return h + (i < texts.length - 1 && !own[i + 1] ? '<br>' : h ? lastLine(p.runs) : '<br>')
   })
-  return `<td${span}${dir ?? ''}${styleAttr(align ?? '')}>${inner.join('')}</td>`
+  return `<td${span}${dir ?? ''}${styleAttr([align, lines].filter(Boolean).join(';'))}>${inner.join('')}</td>`
 }
 
 /** an open list, an <li> open in it */
@@ -807,7 +814,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
-      } else out.push(`<table>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
+      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
     const b = i.p

@@ -65,10 +65,12 @@
  *   dropped), so an operation made against the old reading does not fit the new one
  * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
  *   converts the upload itself)
- * - 28: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
+ * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
+ * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 36: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
  *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
  */
-export const OPS_REV = 28
+export const OPS_REV = 36
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

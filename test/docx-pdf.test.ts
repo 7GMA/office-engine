@@ -743,6 +743,17 @@ describe('tables', () => {
     expect(strokes.length).toBeGreaterThanOrEqual(8)
   })
 
+  test('a table whose grid holds placeholders is as wide as it says, in the text or in a cell (#317)', async () => {
+    const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="pct"/></w:tcPr>${text}</w:tc>`
+    const t = (a: string, b: string) => `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell(a, 3750)}${cell(b, 1250)}</w:tr></w:tbl>`
+    const page = (await layout(t(t(para('in'), para('out')) + para(''), para('last'))))[0]
+    // the text is 624 px wide, a cell's margin 7.2 px: the table inside is as wide as the first cell less its margins
+    const x = (s: string) => texts(page.items).find((c) => c.text === s)!.x
+    expect(x('in')).toBeCloseTo(96 + 14.4, 1)
+    expect(x('out')).toBeCloseTo(96 + 7.2 + (468 - 14.4) * 0.75 + 7.2, 1)
+    expect(x('last')).toBeCloseTo(96 + 468 + 7.2, 1)
+  })
+
   test('a table is split between rows, its header rows repeated on the next page', async () => {
     const rows = [['Head', 'H2'], ...Array.from({ length: 70 }, (_, i) => [`r${i + 1}`, 'x'])]
     const pages = await layout(table(rows, { header: 1 }))
@@ -779,6 +790,19 @@ describe('tables', () => {
     expect(pages.length).toBe(2)
     const cells = pages.map((p) => texts(p.items).map((t) => t.text).filter((t) => !/^p\d+$/.test(t)))
     expect(cells).toEqual([['H0', 'H1', 'r0', 'r1'], ['H0', 'H1', 'r2', 'r3', 'r4']])
+  })
+
+  test('w:tblHeader with a value that turns it off is no header row, and a table of header rows only is split like any other (#664)', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => [`r${i}`])
+    const all = rows.map(([t]) => t)
+    const cells = (pages: Page[]) => pages.map((p) => texts(p.items).map((t) => t.text).filter((t) => t !== 'Intro'))
+    for (const trPr of ['<w:tblHeader w:val="0"/>', '<w:tblHeader w:val="false"/>', '<w:tblHeader w:val="off"/>', '<w:tblHeader/>', '<w:tblHeader w:val="1"/>']) {
+      const pages = cells(await layout(para('Intro') + table(rows, { trPr: () => trPr })))
+      expect(pages).toEqual([all.slice(0, 53), all.slice(53)])
+    }
+    // the first row only: not shown again
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '' : '<w:tblHeader w:val="0"/>') })))[1][0]).toBe('r54')
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '<w:tblHeader w:val="0"/>' : '<w:tblHeader w:val="on"/>') })))[1].slice(0, 2)).toEqual(['r0', 'r54'])
   })
 
   test('header rows taller than the page: the table still ends, every row once', async () => {
