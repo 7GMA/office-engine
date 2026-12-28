@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { threadsOf, type DocComment } from '../src/core/comments'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import { Engine } from '../src/core/worker/engine'
+import { wordDocx } from '../test/comments-builder'
 import { useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -877,6 +878,106 @@ describe('a draft put away keeps its place only while its paragraph is untouched
     await box(v).press('Enter')
     await v.waitEvent('comment', 1)
     expect((await v.events('comment'))[0]).toMatchObject({ text: 'for Data!' })
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('the panel while the document is edited (#458)', () => {
+  test('a key draws again the cards it changes, and no others', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const b64 = Buffer.from(await (await wordDocx()).arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'cm.docx', comments: { open: true } }), b64)
+    await cards(v).nth(1).waitFor()
+    await v.edit()
+    // each comment drawn asks for its date in words once
+    await v.page.evaluate(() => {
+      const f = Date.prototype.toLocaleString
+      const w = window as unknown as { __items: number }
+      w.__items = 0
+      Date.prototype.toLocaleString = function (this: Date, ...a: Parameters<typeof f>) {
+        w.__items++
+        return f.apply(this, a)
+      }
+    })
+    const items = () => v.page.evaluate(() => (window as unknown as { __items: number }).__items)
+    // text no comment is on: no card
+    await v.selectText('Third', 'end')
+    await v.page.keyboard.type('x')
+    await v.page.waitForTimeout(600)
+    expect(await items()).toBe(0)
+    // inside the first thread's words: its card alone (the comment and its reply)
+    await v.selectText('brave', 'end')
+    await v.page.keyboard.type('st')
+    await cards(v).first().locator('.de-cm-quote', { hasText: 'bravest new' }).waitFor()
+    expect(await items()).toBeGreaterThanOrEqual(2)
+    expect(await items()).toBeLessThanOrEqual(4)
+    expect(v.errors).toEqual([])
+  })
+
+  /** opens the two threads of a Word file, the panel shown, written as Ann */
+  async function twoThreads() {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const b64 = Buffer.from(await (await wordDocx()).arrayBuffer()).toString('base64')
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'cm.docx', comments: { open: true, user: { name: 'Ann' } } }), b64)
+    await cards(v).nth(1).waitFor()
+    await v.edit()
+    return v
+  }
+
+  // (a card is kept while what it shows is the same: the box it types into must not be one that was thrown away)
+  test('text typed after a reply or a change was sent stays, and is seen to be unsent', async () => {
+    const v = await twoThreads()
+    const card = (i: number) => cards(v).nth(i)
+    const reply = card(0).locator('textarea[placeholder="Reply…"]')
+    await card(0).click()
+    await reply.click()
+    await write(v, 'first reply')
+    await card(0).locator('.de-cm-text', { hasText: 'first reply' }).waitFor()
+    await reply.click()
+    await v.page.keyboard.type('half typed second reply')
+    await card(1).locator('.de-cm-quote').click()
+    expect(await card(0).locator('.de-cm-unsent').count()).toBe(1)
+    await card(0).locator('.de-cm-quote').click()
+    expect(await reply.inputValue()).toBe('half typed second reply')
+    // the panel closed and opened again
+    await v.page.locator('button[aria-label="Close comments"]').click()
+    await v.page.locator('[data-testid="de-comments-toggle"]').click()
+    await card(0).locator('.de-cm-quote').click()
+    expect(await reply.inputValue()).toBe('half typed second reply')
+    // resolved meanwhile: it stays in sight for the text it holds
+    await card(0).locator('button[aria-label="Resolve thread"]').click()
+    await v.page.waitForTimeout(300)
+    expect(await cards(v).count()).toBe(2)
+    expect(await card(0).getAttribute('class')).toContain('done')
+
+    // the same for a change to a comment: saved, then begun again and left
+    const edit = async () => {
+      await card(1).locator('button[aria-label="More actions"]').first().click()
+      await v.page.getByRole('menuitem', { name: 'Edit' }).click()
+    }
+    const change = card(1).locator('textarea[placeholder="Edit comment"]')
+    await card(1).locator('.de-cm-quote').click()
+    await edit()
+    await write(v, ' once')
+    await card(1).locator('.de-cm-text', { hasText: 'Point once' }).waitFor()
+    await edit()
+    await change.fill('Point twice, unsent')
+    await card(0).locator('.de-cm-quote').click()
+    await card(1).locator('.de-cm-quote').click()
+    expect(await change.inputValue()).toBe('Point twice, unsent')
+    expect(v.errors).toEqual([])
+  })
+
+  test('two viewers on a page: "Edit" opens the box in the one whose menu was used', async () => {
+    const v = await twoThreads()
+    await v.page.evaluate(() => window.__overlap(1))
+    const panels = v.page.locator('.de-cm-panel')
+    await panels.nth(1).locator('.de-cm-card[data-thread]').nth(1).waitFor()
+    const first = panels.nth(0).locator('.de-cm-card[data-thread]').nth(1)
+    await first.locator('button[aria-label="More actions"]').click()
+    await v.page.getByRole('menuitem', { name: 'Edit' }).click()
+    await first.locator('textarea[placeholder="Edit comment"]').waitFor()
+    expect(await panels.nth(1).locator('textarea').count()).toBe(0)
     expect(v.errors).toEqual([])
   })
 })

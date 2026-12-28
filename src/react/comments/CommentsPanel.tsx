@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { initialsOf, type CommentUser, type DocComment } from '../../core/comments'
 import { PEER_COLORS } from '../../collab/protocol'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
@@ -292,24 +292,55 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
       ) : (
         <Text c={c} />
       )}
-      <EditHook id={c.id} start={() => ctl.startEdit(c)} />
     </div>
   )
 }
 
-/** lets the "⋯" menu (outside the item) start editing an item */
-const editors = new Map<string, () => void>()
-function EditHook({ id, start }: { id: string; start: () => void }) {
-  useEffect(() => {
-    editors.set(id, start)
-    return () => {
-      if (editors.get(id) === start) editors.delete(id)
-    }
-  }, [id, start])
-  return null
+interface ThreadProps {
+  ctl: CommentsCtl
+  t: PlacedThread
+  active: boolean
+  now: number
+  onMenu: (c: DocComment, el: HTMLElement) => void
+  /** what the card reads from the controller, which changes in place (`cardState`) */
+  state: unknown[]
 }
 
-function Thread({ ctl, t, active, now, onMenu }: { ctl: CommentsCtl; t: PlacedThread; active: boolean; now: number; onMenu: (c: DocComment, el: HTMLElement) => void }) {
+/**
+ * Everything a card shows or holds that is not in its thread: it is drawn again when its thread or one of these
+ * changes. The boxes are here as the objects they are: a box holds on to the one it was given, and writes what is typed
+ * into it, so a card whose box was replaced (after a reply, after an edit) is drawn again even when the two look alike.
+ */
+function cardState(ctl: CommentsCtl, t: PlacedThread, active: boolean): unknown[] {
+  const out: unknown[] = [ctl.canComment, !!ctl.opts.mentions]
+  for (const c of [t.root, ...t.replies]) {
+    const box = ctl.editBox(c.id)
+    out.push(ctl.isMine(c), box, box?.focus)
+  }
+  if (active) {
+    const box = ctl.replyBox(t.root.id)
+    out.push(box, box.focus)
+  } else out.push(ctl.hasUnsent(t))
+  return out
+}
+
+/** the panel is drawn again after every change of the document; a card only when what it shows changed */
+const Thread = memo(
+  ThreadCard,
+  (a, b) =>
+    a.ctl === b.ctl &&
+    a.active === b.active &&
+    a.now === b.now &&
+    a.onMenu === b.onMenu &&
+    a.state.length === b.state.length &&
+    a.state.every((x, i) => x === b.state[i]) &&
+    a.t.quote === b.t.quote &&
+    a.t.root === b.t.root &&
+    a.t.replies.length === b.t.replies.length &&
+    a.t.replies.every((r, i) => r === b.t.replies[i]),
+)
+
+function ThreadCard({ ctl, t, active, now, onMenu }: ThreadProps) {
   const { root, replies } = t
   const hidden = replies.length > 2 ? replies.length - 1 : 0
   const str = useStrings()
@@ -372,12 +403,13 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     if (!st.active) return
     listRef.current?.querySelector(`[data-thread="${CSS.escape(st.active)}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [st.active])
-  const onMenu = (c: DocComment, el: HTMLElement) => {
+  const onMenu = useCallback((c: DocComment, el: HTMLElement) => {
     const r = el.getBoundingClientRect()
     setMenu({ c, x: r.left, y: r.bottom + 4 })
-  }
+  }, [])
   const menuItems = (c: DocComment): MenuItem[] => [
-    { label: str.common.edit, icon: 'edit', run: () => editors.get(c.id)?.() },
+    // (the comment as it is by now: it may have been changed, or deleted, since the menu opened)
+    { label: str.common.edit, icon: 'edit', run: () => { const is = ctl.list.get(c.id); if (is) ctl.startEdit(is) } },
     { label: c.parent ? str.common.delete : str.comments.deleteThread, icon: 'trash', run: () => setConfirm(c) },
   ]
   return (
@@ -442,9 +474,10 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
             <span className={d.unplaced ? 'de-cm-unplaced' : 'de-cm-unsent'}>{d.unplaced ? str.comments.unplaced : str.comments.unsent}</span>
           </button>
         ))}
-        {shown.map((t) => (
-          <Thread key={t.root.id} ctl={ctl} t={t} active={st.active === t.root.id} now={now} onMenu={onMenu} />
-        ))}
+        {shown.map((t) => {
+          const active = st.active === t.root.id
+          return <Thread key={t.root.id} ctl={ctl} t={t} active={active} now={now} onMenu={onMenu} state={cardState(ctl, t, active)} />
+        })}
         {!shown.length && !draft && !parked.length && (
           <div className="de-cm-empty">
             {all.length ? str.comments.allResolved : ctl.canComment ? str.comments.noneYet(ctl.host?.hint() ?? '') : str.comments.none}
