@@ -86,8 +86,9 @@
  *   chosen in another column
  * - 38: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
+ * - 39: footnotes and endnotes are counted again after an edit (each copy counts them itself)
  */
-export const OPS_REV = 38
+export const OPS_REV = 39
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

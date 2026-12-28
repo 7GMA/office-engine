@@ -227,6 +227,8 @@ export interface SymChar {
 
 /** a footnote / endnote reference: the kind and the note's w:id */
 export type NoteRef = ['foot' | 'end', string]
+/** what names a note in `EditResult.notes` */
+export const noteKey = ([kind, id]: NoteRef) => `${kind}:${id}`
 
 /**
  * Where a floating object stands (pt) and how text flows around it: read for the PDF layout, which places it; the
@@ -482,6 +484,8 @@ export interface EditOp {
 export interface EditResult {
   blocks: Record<number, Block[]>
   markers: Record<number, (ListMarker & { lst?: 'bullet' | 'number' }) | null>
+  /** what the references to footnotes and endnotes show now, by `noteKey`: those the edit changed anywhere, and those in what it wrote */
+  notes?: Record<string, string>
 }
 
 /** built-in paragraph styles the picker always offers (created on first use when missing) */
