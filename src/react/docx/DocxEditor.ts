@@ -3,7 +3,7 @@
  * mirrors every change to the worker (which regenerates the XML).
  */
 import { awayWords, webAddress } from '../../core/docx/away'
-import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { columnWidths } from '../../core/docx/table-fit'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
@@ -21,7 +21,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveRuns, trackEdit } from '
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -231,7 +231,7 @@ function reskin(was: Paragraph, now: Paragraph): Paragraph | null {
     }
   }
   const marker = was.marker && now.marker ? { ...was.marker, s: now.marker.s } : was.marker
-  return { ...was, ps: now.ps, runs: normalize(runs as RRun[]) as Inline[], markSz: now.markSz, markFont: now.markFont, marker }
+  return { ...was, ps: now.ps, runs: normalize(runs as RRun[]) as Inline[], markSz: now.markSz, markFont: now.markFont, marker, caret: now.caret }
 }
 
 /** selection recorded around address `from`, re-based onto `to` (same container) */
@@ -241,6 +241,20 @@ function moveSel(sel: Sel, from: string, to: string): Sel {
   const d = Number(to.split('.').pop()) - Number(from.split('.').pop())
   const mv = (p: Sel['a']) => (dir(p.pa) === dir(from) ? { ...p, pa: dir(to) ? `${dir(to)}.${Number(p.pa.split('.').pop()) + d}` : String(Number(p.pa.split('.').pop()) + d) } : p)
   return { a: mv(sel.a), f: mv(sel.f) }
+}
+
+const samePara = (b: Block | undefined, p: Paragraph) => b?.t === 'p' && b.pid === p.pid
+/** whether an edit of `before` left `p` without content: it had some, or is new */
+const emptiedBy = (before: Paragraph[], p: Paragraph) => before.every((b) => b.pid !== p.pid || b.runs.length > 0)
+
+/** `p`, which has nothing in it, with the look kept for its text (`caret`) as that of its mark: saved with it, and what the empty line is measured by */
+function marked(p: Paragraph): Paragraph {
+  if (p.caret?.t !== 'text') return p
+  const { s, src, d } = p.caret
+  const { bare } = p.pd?.mark ?? {}
+  const mark: ParaDirty['mark'] = bare || src || d ? { ...(bare ? { bare } : {}), ...(src ? { src } : {}), ...(d ? { set: d } : {}) } : undefined
+  const same = JSON.stringify(mark) === JSON.stringify(p.pd?.mark)
+  return { ...p, markSz: s.sz ?? p.markSz, markFont: s.font ?? p.markFont, ...(same ? {} : { pd: { ...p.pd, mark } }) }
 }
 
 /** the text of paragraphs, or of the parts of one a page break cuts, one after the other */
@@ -484,13 +498,21 @@ export class DocxEditor implements RichHost<Paragraph> {
     const b = this.st.blocks[bi]
     if (b?.t !== 'p' || b.pid === undefined) return this.emptyPara(tpl)
     const p = this.partsOf(this.st.blocks, b.pid, bi)[0]
-    return { ...p, runs: [], edited: true, ro: undefined, caret: (runAt(p.runs as RRun[], 0) as Inline | undefined) ?? p.caret }
+    return marked({ ...p, runs: [], edited: true, ro: undefined, caret: this.lookIn(p, 0) })
   }
 
   // ---------------------------------------------------------------- paragraph factories
 
   withRuns(p: Paragraph, runs: RRun[]): Paragraph {
-    return { ...p, runs: runs as Inline[], edited: true }
+    return { ...p, runs: runs as Inline[], edited: true, ...(runs.length ? {} : { caret: this.lookIn(p, 0) }) }
+  }
+
+  /** the look text goes on in from offset `o` of `p`, in a paragraph with nothing in it: that of a text run and no more (no link, comment or tracked change) */
+  private lookIn(p: Paragraph, o: number): Inline | undefined {
+    const near = runAt(p.runs as RRun[], o) ?? (p.caret || p.pd?.mark ? (this.defaultRun(p) as RRun) : undefined)
+    if (!near) return undefined
+    const { s, src, d } = outOfLink(near, (p.runs as RRun[]).find((x) => x.t === 'text' && linkOf(x) === undefined)) as Inline & { t: 'text' }
+    return { t: 'text', text: '', s, ...(src ? { src } : {}), ...(d ? { d } : {}) }
   }
 
   private origOf(p: Paragraph): number[] {
@@ -498,10 +520,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   defaultRun(p: Paragraph): Partial<RRun> | undefined {
-    if (p.caret) return { ...(p.caret as RRun), text: '' }
-    const last = [...p.runs].reverse().find((r) => r.t === 'text') as RRun | undefined
+    const last = p.caret ? undefined : ([...p.runs].reverse().find((r) => r.t === 'text') as RRun | undefined)
     if (last) return { ...last, text: '' }
-    return { t: 'text', s: { sz: p.markSz, font: p.markFont } } as Partial<RRun>
+    // (what is typed is written with what the mark was: the look read from the file says only how that shows)
+    const { src, set } = p.pd?.mark ?? {}
+    return { t: 'text', s: { sz: p.markSz, font: p.markFont }, ...(src ? { src } : {}), ...(set ? { d: set } : {}), ...p.caret, text: '' } as Partial<RRun>
   }
 
   linkPast(pa: string, dir: 1 | -1): string | undefined {
@@ -515,7 +538,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   split(p: Paragraph, left: RRun[], right: RRun[], atEnd: boolean): [Paragraph, Paragraph] {
-    const a: Paragraph = { ...p, runs: left as Inline[], edited: true }
+    const a: Paragraph = this.withRuns(p, left)
     const b: Paragraph = {
       ...p,
       runs: right as Inline[],
@@ -526,8 +549,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       pb: false,
       br: undefined,
       ver: 0,
-      caret: right.length ? undefined : ((runAt(left, plen(left)) as Inline | undefined) ?? p.caret),
+      caret: right.length ? undefined : this.lookIn(p, plen(left)),
     }
+    // (a format picked with nothing typed in it yet goes along)
+    if (!right.length && this.pend) b.caret = { t: 'text', text: '', ...b.caret, s: { ...(b.caret as { s?: RunStyle })?.s, ...this.pend.s }, d: { ...(b.caret as { d?: RunSet })?.d, ...this.pend.d } } as Inline
     // The page break before the paragraph stays with its first half, at the start of a paragraph too: what is on its page
     // stays there. The second half is written from the same paragraph of the file, or has the style that sets the break.
     // (Said of every one: whether there is a break to keep away is the engine's to know. A style picked a moment ago
@@ -536,15 +561,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (atEnd) {
       const next = this.styles.find((s) => s.id === p.sid)?.next
       if (next && next !== p.sid) {
-        b.pd = restyled(b, next)
+        // (as the style says: what was set on the text of the heading is the heading's)
+        b.pd = { ...restyled(b, next), mark: { bare: true } }
         b.sid = next
+        b.caret = b.markSz = b.markFont = undefined
       }
     }
     return [a, b]
   }
 
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
-    return { ...a, runs: runs as Inline[], edited: true, orig: [...this.origOf(a), ...this.origOf(b)] }
+    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...this.origOf(a), ...this.origOf(b)] }
+    // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
+    const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
+    return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
   }
 
   // ---------------------------------------------------------------- mutation core
@@ -614,6 +644,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     const c = this.container(pas[0])!
     const at = c.at
+    if (opts.history !== false) next = next.map((p, i) => (p.caret && !p.runs.length && emptiedBy(before, p) && !(i === 0 && samePara(c.list[at - 1], p)) && !(i === next.length - 1 && samePara(c.list[at + pas.length], before[before.length - 1])) ? marked(p) : p))
+    // an empty item typed in with a format just picked: its number or bullet has the look of the mark, which gets it too
+    const [p] = next
+    if (opts.label === 'type' && opts.history !== false && !this.tracking && pas.length === 1 && next.length === 1 && !p.pb && !before[0].runs.length && p.runs.length && listOf(p))
+      next = [{ ...p, pd: marked({ ...p, caret: this.lookIn(p, 0) }).pd }]
     const ends = c.cell ? undefined : this.endsAt(at - 1, at)
     const list = this.splice(pas[0], pas.length, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
@@ -1849,7 +1884,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   leaveLines(pa: string, p: Paragraph): boolean {
     const len = plen(p.runs as RRun[])
     const [a, b] = this.split(p, deleteRange(p.runs as RRun[], len - 1, len), [], true)
-    const out: Paragraph = { ...b, pd: { ...(b.pd ?? {}), style: '' }, sid: undefined, caret: undefined }
+    const out: Paragraph = { ...b, pd: { ...(b.pd ?? {}), style: '', mark: { bare: true } }, sid: undefined, caret: undefined }
     delete out.code
     const next = shiftPa(pa, 1)
     this.replace([pa], [a, out], { a: { pa: next, o: 0 }, f: { pa: next, o: 0 } }, { label: 'enter', keep: [len - 1, 0] })
@@ -3333,7 +3368,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!p) return null
     const run = runAt(p.runs as RRun[], collapsed(sel) ? s.o : s.o + (plen(p.runs as RRun[]) > s.o ? 1 : 0)) as (Inline & { t: 'text' }) | undefined
     // (beside a link: the look of what is typed there, while the link next to the caret is the one the link dialog changes)
-    const look = collapsed(sel) ? (lookTyped(this, s) as typeof run) : run
+    const look = collapsed(sel) ? ((lookTyped(this, s) ?? (p.caret && this.defaultRun(p))) as typeof run) : run
     const rs: RunStyle = { ...(look?.s ?? {}), ...(collapsed(sel) ? this.pend?.s ?? {} : {}) }
     const [, e] = ordered(this, sel)
     let img: FormatState['img']

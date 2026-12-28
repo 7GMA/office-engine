@@ -88,8 +88,9 @@
  * - 39: footnotes and endnotes are counted again after an edit (each copy counts them itself)
  * - 40: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
  *   of the language it was made in)
+ * - 41: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
  */
-export const OPS_REV = 40
+export const OPS_REV = 41
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
