@@ -3130,7 +3130,10 @@ export class XlsxEditor {
       }
     }
     this.apply(d, changes, 'next')
-    return this.record(sheet, changes, range)
+    // (filled from a row or column that is not part of the selection: Undo goes back to the cells filled)
+    const first = src && changes[0]?.key
+    const filled = first === undefined ? range : dir === 'down' ? { ...range, r0: Math.floor(first / MAX_COL) } : { ...range, c0: first % MAX_COL }
+    return this.record(sheet, changes, filled)
   }
 
   /**
