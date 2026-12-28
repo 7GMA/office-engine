@@ -86,7 +86,7 @@ const LIMITS: [string, string][] = [
   ['TO_DATE TO_DOLLARS TO_PERCENT TO_PURE_NUMBER', 'give the number as it is: how a cell shows it is the cell\'s format'],
   ['CELL', '`address`, `col`, `row`, `contents`, `type`, `format`, `color`, `parentheses`, `prefix`, `protect`, `width`; `filename` is empty'],
   ['GETPIVOTDATA', 'reads the values a pivot table of the file shows (the engine does not compute pivot tables)'],
-  ['SUBTOTAL AGGREGATE', 'a row hidden inside a filter or a table counts as filtered out; hiding rows does not by itself compute the formulas again'],
+  ['SUBTOTAL AGGREGATE', 'a row hidden inside the range of a filter (the sheet\'s or a table\'s) counts as filtered out; hiding rows does not by itself compute the formulas again'],
   ['BESSELI BESSELJ BESSELK BESSELY', 'computed to full precision: the examples of the help center show the fewer digits of older versions of Excel'],
 ]
 

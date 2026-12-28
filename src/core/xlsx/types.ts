@@ -69,6 +69,8 @@ export interface SheetProgress {
   merges?: Merge[]
   /** only when done: the sheet's filter (null: it has none) */
   filter?: SheetFilter | null
+  /** only when done: the cells of the filters of the tables on the sheet (their first rows are the header rows) */
+  tableFilters?: Merge[]
   error?: string
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
@@ -527,8 +529,8 @@ export const TABLE_HEADER = 'The header row of a table stays with its table: del
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
 /** why an edit that cannot go around the rows a filter hides is refused (see `filtered.ts`) */
-export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter) first.'
-export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter) first.'
-export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter, or make room below the list, first.'
+export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter, or unhide the rows) first.'
+export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.'
+export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.'
 /** why rows / columns inserted in a room are not taken out again by an undo */
 export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'

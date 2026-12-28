@@ -93,6 +93,8 @@ export interface TableInfo {
   totals: number
   /** the names of its columns, left to right */
   columns: string[]
+  /** the cells of its filter (the first row is the header row), where its part has one */
+  filter?: { r0: number; c0: number; r1: number; c1: number }
   /** the part that describes it */
   part?: string
 }

@@ -13,6 +13,7 @@ import { sheetColor } from '../color'
 import { formatText, formatValue, isDateFormat } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { expandShared, formulaAt } from './structure'
+import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt } from './links'
@@ -1021,6 +1022,8 @@ export class XlsxWorkbook {
           const ref = t?.a.ref ? parseRange(t.a.ref.replace(/\$/g, '')) : undefined
           const name = t?.a.displayName ?? t?.a.name
           if (!t || !ref || !name || !(ref.r0 >= 0 && ref.c0 >= 0 && ref.r1 >= ref.r0 && ref.c1 >= ref.c0)) continue
+          const listed = kid(t, 'autoFilter')?.a.ref
+          const filter = listed ? parseRange(listed.replace(/\$/g, '')) : undefined
           out.push({
             name,
             sheet: sheet.name,
@@ -1028,6 +1031,7 @@ export class XlsxWorkbook {
             headers: t.a.headerRowCount === '0' ? 0 : 1,
             totals: Number(t.a.totalsRowCount ?? 0) > 0 ? 1 : 0,
             columns: kids(kid(t, 'tableColumns'), 'tableColumn').map((c) => decodeColumn(c.a.name ?? '')),
+            ...(filter && filter.r0 >= 0 && filter.c0 >= 0 && filter.r1 >= filter.r0 && filter.c1 >= filter.c0 ? { filter } : {}),
             part: r.target,
           })
         }
@@ -1038,6 +1042,30 @@ export class XlsxWorkbook {
     this.tables = perSheet.flat()
     this.pivots = await readPivots(this.pkg, this.sheets, this.date1904).catch(() => [])
     this.calc.namesChanged()
+  }
+
+  /** the filters of `of` (the tables as they were last asked about), by the name of their sheet */
+  private listed: { of: TableInfo[]; by: Map<string, Merge[]> } = { of: [], by: new Map() }
+
+  /** the cells of the filters of the tables on a sheet (asked for each hidden row a `SUBTOTAL` reads: worked out once) */
+  tableFilters(index: number): Merge[] {
+    if (this.listed.of !== this.tables) {
+      const by = new Map<string, Merge[]>()
+      for (const t of this.tables) {
+        if (!t.filter) continue
+        const on = by.get(t.sheet)
+        if (on) on.push(t.filter)
+        else by.set(t.sheet, [t.filter])
+      }
+      this.listed = { of: this.tables, by }
+    }
+    return this.listed.by.get(this.sheets[index]?.name ?? '') ?? []
+  }
+
+  /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
+  filters(index: number): Merge[] {
+    const own = this.sheetsData.get(index)?.filter
+    return own ? [own, ...this.tableFilters(index)] : this.tableFilters(index)
   }
 
   meta(): WorkbookMeta {
@@ -1259,6 +1287,7 @@ export class XlsxWorkbook {
     if (d.done) {
       p.merges = d.merges
       p.filter = sheetFilter(d)
+      p.tableFilters = this.tableFilters(sheet)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -1403,11 +1432,11 @@ export class XlsxWorkbook {
       r1 = r0 + pagedLimit - 1
       out.partial = true
     }
-    const filter = d.filter
+    const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
     const scan = (r: number, row: unknown[]) => {
-      if (filter && hiddenRows && r > filter.r0 && r <= filter.r1 && hiddenRows.get(r)?.hidden) return
+      if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         if (c < c0 || c > c1) continue

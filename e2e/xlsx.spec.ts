@@ -2602,4 +2602,37 @@ describe('xlsx commands on a filtered list (#355)', () => {
     expect(await v.shown('C8')).toBe('45')
     expect(v.errors).toEqual([])
   })
+
+  test('a filtered table: values go to the rows shown, AutoSum is a SUBTOTAL, Delete rows leaves the hidden ones', async () => {
+    const xml = rows(GRID).replace(/<row r="([356])"/g, '<row r="$1" hidden="1"')
+    const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    const blob = await book({
+      sheets: [{ name: 'S', rows: xml, tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+      types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+      parts: {
+        'xl/worksheets/_rels/sheet1.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>',
+        'xl/tables/table1.xml': `<table xmlns="${NS}" id="1" name="List" displayName="List" ref="A1:C7"><autoFilter ref="A1:C7"><filterColumn colId="1"><filters><filter val="Red"/></filters></filterColumn></autoFilter><tableColumns count="3"><tableColumn id="1" name="Fruit"/><tableColumn id="2" name="Color"/><tableColumn id="3" name="Qty"/></tableColumns></table>`,
+      },
+    })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'table.xlsx', editable: true, onSave: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.waitShown('A7', 'Plum')
+    await v.clickCell('C8')
+    await v.page.keyboard.press('Alt+Equal')
+    await settle(v)
+    expect(await v.formula('C8')).toBe('=SUBTOTAL(9,C2:C7)')
+    expect(await v.shown('C8')).toBe('45')
+    await v.selectRange('D2', 'D7')
+    await pasteEvent(v, { 'text/plain': 'Z' })
+    await settle(v)
+    expect(await column(v, 'D')).toEqual(['Z', '', 'Z', '', '', 'Z'])
+    await v.selectRange('A2', 'A4')
+    await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+    await settle(v)
+    // (rows 2 and 4 went; row 3, filtered out, stayed)
+    const s = await saved(v)
+    expect([2, 3, 4, 5].map((r) => s.cell(`A${r}`))).toEqual(['Banana', 'Lemon', 'Lime', 'Plum'])
+    expect(v.errors).toEqual([])
+  })
 })

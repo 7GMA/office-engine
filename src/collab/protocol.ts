@@ -38,8 +38,10 @@
  *   or dash writes no colour of its own; an equation is an item of a text, as a field is, and text operations carry it
  * - 8: rows or columns deleted through the first cell of a conditional format write its formulas for the first cell
  *   left, where they became `#REF!`
+ * - 9: the filter of a table hides rows from commands as the sheet's does, and `SUBTOTAL` takes a hidden row of a table
+ *   for filtered out only where the table has a filter; a row inserted above a totals row is in the table's filter
  */
-export const OPS_REV = 8
+export const OPS_REV = 9
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
