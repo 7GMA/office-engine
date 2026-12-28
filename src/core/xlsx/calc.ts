@@ -27,7 +27,7 @@ import {
 import { isoToSerial } from './formula/dates'
 import { expandShared, formulaAt } from './structure'
 import type { Merge } from './types'
-import { colAt, ownRow, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
+import { colAt, ownRow, wrote, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
@@ -862,6 +862,30 @@ export class Calc {
 
   private cur = 0
 
+  /**
+   * Runs `work` with a reader of the formulas of the conditional formats of `sheet`: each as an array formula of one
+   * cell (as Excel reads the formula of a rule), over the values the cells hold now.
+   */
+  judging(sheet: number, work: (value: (a: Ast, r: number, c: number) => Value) => void): void {
+    const prev = this.cur
+    this.forget()
+    this.cur = sheet
+    const provider = this.provider(new Set(), new Set())
+    try {
+      work((a, r, c) => {
+        try {
+          return evaluateArray(a, { provider, sheet: this.wb.sheets[sheet]?.name, r, c, strict: true }, 1, 1)[0][0]
+        } catch {
+          // (a function this engine does not have: the rule does not hold)
+          return new FormulaError('#NAME?')
+        }
+      })
+    } finally {
+      this.cur = prev
+      this.forget()
+    }
+  }
+
   private compute(id: Id, pending: Set<Id>, visiting: Set<Id>) {
     const [sheet, key] = id.split(':').map(Number)
     const d = this.wb.sheetsData.get(sheet)
@@ -1146,6 +1170,7 @@ function empty(d: SheetData, key: number): boolean {
   const i = colAt(row, c)
   if (i >= row.length || row[i] !== c) return false
   const held = row[i + 1] !== T_EMPTY
+  if (held) wrote(d, c)
   if (row[i + 3]) {
     row[i + 1] = T_EMPTY
     row[i + 2] = ''
@@ -1186,6 +1211,7 @@ function store(d: SheetData, key: number, v: Value): boolean {
   for (let k = 0; k < row.length; k += 4) {
     if (row[k] === c) {
       if (row[k + 1] === t && row[k + 2] === val) return false
+      wrote(d, c)
       row[k + 1] = t
       row[k + 2] = val
       return true
@@ -1194,5 +1220,6 @@ function store(d: SheetData, key: number, v: Value): boolean {
   let k = 0
   while (k < row.length && (row[k] as number) < c) k += 4
   row.splice(k, 0, c, t, val, 0)
+  wrote(d, c)
   return true
 }

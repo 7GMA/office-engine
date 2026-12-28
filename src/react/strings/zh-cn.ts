@@ -498,6 +498,7 @@ export const zhCn: Strings = {
     validationStrict: '拒绝其他值',
     validationRemove: '删除验证',
     validationOther: '这些单元格已有其他类型的验证（在 Excel 中设置）。点击“确定”将用列表替换它。',
+    iconLevel: (level: number, of: number) => `图标：第 ${level} 级，共 ${of} 级`,
     listOpen: '从列表中选择',
     listEmpty: '列表中没有值',
     /** a value typed that the list does not take, where the file has no message for it */

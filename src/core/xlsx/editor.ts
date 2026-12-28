@@ -32,7 +32,7 @@ import { dataTableXml, isXml, xtraOf } from './cellxtra'
 import { declared, dropTableParts, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, rewriteFor, sheetTail, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
-  T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache,
+  T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
@@ -242,6 +242,7 @@ function setEntry(d: SheetData, r: number, c: number, e: Entry | null) {
   d.pages?.pin(r)
   const row = rowOf(d, r, !!e)
   if (!row) return
+  wrote(d, c)
   let k = 0
   for (; k < row.length; k += 4) if ((row[k] as number) >= c) break
   const exists = k < row.length && row[k] === c
@@ -806,7 +807,10 @@ export class XlsxEditor {
     this.bookMarks.set(2, v)
   }
 
-  constructor(private wb: XlsxWorkbook) {}
+  constructor(private wb: XlsxWorkbook) {
+    // (the conditional formats are read from what is saved: what follows the rows, as this editor keeps it)
+    wb.tailSource = async (s) => this.tailEntry(s, await this.tailOf(s.path))
+  }
 
   get dirty() {
     return [...this.wb.sheetsData.values()].some(needsWrite) || !!this.styleEd?.changed || this.bookChanged || this.wb.comments.dirty
@@ -3387,6 +3391,7 @@ export class XlsxEditor {
       d.rows[r] = next.length ? next : undefined
       d.rewrite.add(r)
     }
+    wrote(d)
     for (const [key] of moved.drop) d.formulas.delete(key)
     for (const [key, f] of moved.put) {
       d.formulas.set(key, f)
