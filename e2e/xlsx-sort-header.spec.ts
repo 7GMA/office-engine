@@ -42,6 +42,19 @@ test('a list with a filter: its first row stays, in both directions', async () =
   expect(v.errors).toEqual([])
 })
 
+test('a note typed beside a filter goes with its row; a filter on the header alone has the rows under it', async () => {
+  const cells = [['Name', 'Qty', 'Note'], ['Cara', 3, 'note-Cara'], ['Ada', 1, 'note-Ada'], ['Ben', 2, 'note-Ben']]
+  for (const [ref, cell] of [['A1:B4', 'A2'], ['A1:A4', 'A2'], ['A1:C1', 'A1']]) {
+    const body = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows(cells), tail: `<autoFilter ref="${ref}"/>` }] })).arrayBuffer())
+    const v = await open(`noted-${ref.replace(':', '-')}.xlsx`, body)
+    await sort(v, cell, /A → Z/)
+    await names(v, ['Name', 'Ada', 'Ben', 'Cara'])
+    for (const [i, text] of ['Note', 'note-Ada', 'note-Ben', 'note-Cara'].entries()) await v.waitShown(`C${i + 1}`, text)
+    expect(await dialog(v).count()).toBe(0)
+    expect(v.errors).toEqual([])
+  }
+})
+
 test('all words: asked whether the first row is a header', async () => {
   const v = await open('teams.xlsx', await xlsx())
   // Escape: nothing is sorted, and the keyboard is back in the grid

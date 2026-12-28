@@ -18,20 +18,39 @@ export function textKind(text: string): TextKind | undefined {
   return DIGITS.test(t) ? 'digits' : NAMED_DATE.test(t) ? 'date' : EMAIL.test(t) ? 'mail' : undefined
 }
 
+/** A column under `head`, looked at from the top, a text at a time: does the first row name it? */
+export class ColumnLook {
+  private kind: TextKind | undefined
+  private n = 0
+
+  /** false: `head` is no name of a column, whatever is under it */
+  static names(head: string): boolean {
+    return !UNKNOWN.test(head.trim()) && !textKind(head) && /\p{L}/u.test(head)
+  }
+
+  /** the next text of the column ('' for an empty cell); false once it can be told that this is no column with a name */
+  add(text: string): boolean {
+    if (text === '' || text === '-' || UNKNOWN.test(text.trim())) return true
+    const k = textKind(text)
+    if (!k || (this.kind && k !== this.kind)) return false
+    this.kind = k
+    this.n++
+    return true
+  }
+
+  /** the texts that said something were two at least */
+  get named(): boolean {
+    return this.n > 1
+  }
+}
+
 /**
  * Whether `head` names a column whose cells below are `texts` (from the top; '' for an empty one): it is words, and they
  * are, all that say something and two at least, of one kind.
  */
 export function namesColumn(head: string, texts: Iterable<string>): boolean {
-  if (UNKNOWN.test(head.trim()) || textKind(head) || !/\p{L}/u.test(head)) return false
-  let kind: TextKind | undefined
-  let n = 0
-  for (const text of texts) {
-    if (UNKNOWN.test(text.trim())) continue
-    const k = textKind(text)
-    if (!k || (kind && k !== kind)) return false
-    kind = k
-    n++
-  }
-  return n > 1
+  if (!ColumnLook.names(head)) return false
+  const look = new ColumnLook()
+  for (const text of texts) if (!look.add(text)) return false
+  return look.named
 }
