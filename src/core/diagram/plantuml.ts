@@ -304,10 +304,18 @@ function umlKind(lines: string[]): 'activity' | 'sequence' | 'state' | 'descript
   if (has(/\[\*\]/) || has(/^state\s/)) return 'state'
   if (has(/^(participant|autonumber|activate|deactivate|alt|loop|return|ref\s+over)\b/) || has(/^(==.*==|\.\.\.|\|\|\d*\|\|)$/)) return 'sequence'
   if (has(/^(abstract|class|interface|enum|annotation|struct|protocol|object|map|json|usecase|component|node|cloud|package|namespace|folder|frame|rectangle|artifact|storage|card|file|agent|person|hexagon|together)\b/)) return 'description'
-  // actor / database / boundary… with plain messages and no shorthand or UML link: a sequence (they also exist in deployment diagrams, but those have the keywords above)
-  if (has(/^(actor|database|entity|boundary|control|queue|collections)\b/) && !has(/^[(\[:]|<\|--|--\|>|\*--|\bo--|\.\.>/)) return 'sequence'
+  // An actor or database can be a sequence participant. Shorthand counts at a link endpoint, even with a label.
+  const participant = has(/^(actor|database|entity|boundary|control|queue|collections)\b/)
+  if (participant) {
+    for (const line of lines) {
+      if (!/[(\[:]/.test(line)) continue
+      const link = LINK.exec(line)
+      if (link && (/^[(\[:]/.test(link[1]) || /^[(\[:]/.test(link[11]))) return 'description'
+    }
+    if (!has(/^[(\[:]|<\|--|--\|>|\*--|\bo--|\.\.>/)) return 'sequence'
+  }
   if (has(/\([^)]*\)|\[[^\]*]+\]|<\|--|--\|>|\*--|o--|\.\.>/)) return 'description'
-  if (has(/^(actor|database|entity|boundary|control|queue|collections)\b/) || has(/^\S+\s*<?-{1,2}>?>?\s*\S+\s*:/)) return 'sequence'
+  if (participant || has(/^\S+\s*<?-{1,2}>?>?\s*\S+\s*:/)) return 'sequence'
   return 'description'
 }
 
