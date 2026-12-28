@@ -5,15 +5,15 @@ import { isSectionPages, numFormat, pageNumber } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useSize } from '../common/hooks'
-import { useFileOps, useFind, useSelectAll, useViewer } from '../common/Slots'
+import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useLatest, useSize } from '../common/hooks'
+import { useDropPictures, useFileOps, useFind, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
 import { applyDocx, docxFormat } from '../edit/format'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
-import { domFromPos, getSel, opInsert, paraRanges, posFromDom, selPoints } from '../edit/input'
+import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, selPoints } from '../edit/input'
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { runsText, type RRun, type Sel } from '../edit/rich'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
@@ -845,12 +845,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     },
     text: async (format, base) => {
       if (!done) throw new Error(str.common.stillLoading)
-      if (format === 'txt') return docxToText(st.blocks)
-      const images = await pictureData(st.blocks, (t) => client.call('part', t) as Promise<Blob>)
+      // (the document as it is at the call: the pictures are read before the text is made, typing goes on)
+      const blocks = st.blocks.slice()
+      if (format === 'txt') return docxToText(blocks)
+      const images = await pictureData(blocks, (t) => client.call('part', t) as Promise<Blob>)
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
       // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
       if (format === 'md' && base !== undefined) {
-        const { text, lost } = saveMarkdown(base, st.blocks, images)
+        const { text, lost } = saveMarkdown(base, blocks, images)
         if (lost.length) {
           // (the first few by name, so the toast stays readable)
           const said = lost.slice(0, 3).map((l) => str.docx.markdownLossAt(str.docx.markdownLoss[l.what], l.at))
@@ -858,10 +860,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         }
         return text
       }
-      const kept = base === undefined || format !== 'html' ? null : mergeSource(base, st.blocks, (bs) => docxBodyHtml(bs, images, 'file'))
+      const kept = base === undefined || format !== 'html' ? null : mergeSource(base, blocks, (bs) => docxBodyHtml(bs, images, 'file'))
       if (kept !== null) return kept
-      if (format !== 'html') return docxToMarkdown(st.blocks, images, { saved: base !== undefined })
-      const page = docxToHtml(st.blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined })
+      if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined })
+      const page = docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined })
       return base === undefined ? page : declaredAs(page, base)
     },
     stats: () => {
@@ -918,6 +920,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     try {
       if (!plain && navigator.clipboard?.read) {
         for (const it of await navigator.clipboard.read()) {
+          if (!editingNow.current) return
           const pic = it.types.find((t) => t.startsWith('image/'))
           if (pic) return void editor.insertImages([await it.getType(pic)], sel)
           if (it.types.includes('text/html')) {
@@ -928,7 +931,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         }
       }
       const text = await navigator.clipboard.readText()
-      if (text) opInsert(editor, sel, text)
+      if (text && editingNow.current) opInsert(editor, sel, text)
     } catch {
       setToast(str.edit.clipboardBlocked(shortcut('mod+v')))
     }
@@ -936,14 +939,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const copyCut = (cmd: 'copy' | 'cut') => {
     if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x')))
   }
-  const pickImage = () => void pickFiles().then((f) => void (f.length && editor.insertImages(f)))
+  // (a picker or the clipboard answers later: the document may be read-only by then)
+  const editingNow = useLatest(isEditing)
+  const pickImage = () => void pickFiles().then((f) => void (f.length && editingNow.current ? editor.insertImages(f) : undefined))
   const imgEl = () => (img && pagesRef.current ? (findObj(pagesRef.current, img.pa, img.o) as HTMLImageElement | null) : null)
   const imageActions: ImageActions = {
     original: () => {
       const el = imgEl()
       if (el?.naturalWidth) editor.imageOriginal(el.naturalWidth, el.naturalHeight)
     },
-    replace: () => void pickFiles('image/*', false).then((f) => f[0] && editor.replaceImage(f[0])),
+    replace: () => void pickFiles('image/*', false).then((f) => (f[0] && editingNow.current ? editor.replaceImage(f[0]) : undefined)),
     alt: askAlt,
     download: !viewer.canDownload
       ? undefined
@@ -953,6 +958,27 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           void (client.call('part', img.target) as Promise<Blob>).then((b) => download(b, img.target.split('/').pop() ?? 'image'))
         },
   }
+
+  // ---- pictures dropped on the pages: inserted at the point ----
+  const dropPictures = async (files: File[], at: { x: number; y: number }) => {
+    const root = pagesRef.current
+    if (!root) return
+    const pos = posAtPoint(root, at.x, at.y)
+    if (!pos) return
+    if (editor.para(pos.pa)?.code !== undefined) return setToast(str.file.dropNotHere)
+    root.focus({ preventScroll: true })
+    await editor.insertImages(files, { a: pos, f: pos })
+  }
+  useDropPictures(isEditing ? dropPictures : undefined)
+
+  // read-only from now on: the menu and the dialogs that edit go, and do not come back with edit mode
+  // (the header and footer typed in their dialog are applied first: see its `done`)
+  useEffect(() => {
+    if (isEditing) return
+    setCtxMenu(null)
+    setPrompt(null)
+    setPageDlg(false)
+  }, [isEditing])
 
   // ---- image selection overlay (resize handles) ----
   useIsoLayoutEffect(() => {
@@ -1327,6 +1353,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         <div
           ref={pagesRef}
           className={isEditing ? 'de-pages de-editing' : 'de-pages'}
+          data-drop={isEditing || undefined}
           // (capped: a page drawn past the end of the box's range must not lengthen it, and the box is scrolled by `ScrollMap` alone when pages move in it)
           style={{ height: spacerH, width: totalW, overflow: capped ? 'clip' : undefined, overflowAnchor: capped ? 'none' : undefined }}
           contentEditable={isEditing || undefined}
@@ -1472,12 +1499,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           <Icon name="outline" />
         </button>
       )}
-      {pageDlg && <PageSetupDialog page={page} onClose={() => setPageDlg(false)} onOk={(set) => void editor.setPage(set).catch((e) => console.error('[office-engine] page setup failed', e))} />}
+      {isEditing && pageDlg && <PageSetupDialog page={page} onClose={() => setPageDlg(false)} onOk={(set) => void editor.setPage(set).catch((e) => console.error('[office-engine] page setup failed', e))} />}
       {hfDlg && meta && (
-        <HeaderFooterDialog meta={meta} focus={hfDlg} onClose={() => setHfDlg(null)} onOk={(set) => void editor.setHeaderFooter(set).catch((e) => console.error('[office-engine] header / footer change failed', e))} />
+        <HeaderFooterDialog done={!isEditing} meta={meta} focus={hfDlg} onClose={() => setHfDlg(null)} onOk={(set) => void editor.setHeaderFooter(set).catch((e) => console.error('[office-engine] header / footer change failed', e))} />
       )}
-      {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems()} onClose={() => setCtxMenu(null)} />}
-      {prompt && <PromptDialog spec={prompt} onClose={() => setPrompt(null)} />}
+      {isEditing && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxItems()} onClose={() => setCtxMenu(null)} />}
+      {isEditing && prompt && <PromptDialog spec={prompt} onClose={() => setPrompt(null)} />}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
       {cmMarks.length > 0 && <style>{markCss('.de-pages', cmMarks, cmState.active)}</style>}
       {!headless && <ZoomControl zoom={zoom} effective={z} onChange={setZoom} />}

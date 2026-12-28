@@ -413,6 +413,28 @@ export function paraRanges(root: HTMLElement, pa: string, a: number, b: number):
   return out
 }
 
+/** The text position at a point of the window, else the end of the paragraph nearest in height: where something dropped there goes. */
+export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null {
+  const scope = root.getRootNode()
+  const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
+  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
+  const range = at ? null : doc.caretRangeFromPoint?.(x, y)
+  const node = at?.offsetNode ?? range?.startContainer
+  if (node && root.contains(node)) {
+    const pos = posFromDom(root, node, at?.offset ?? range?.startOffset ?? 0)
+    if (pos) return pos
+  }
+  // no text there (between pages, beside them, on a header): the end of the paragraph nearest in height
+  let best: HTMLElement | null = null
+  let least = Infinity
+  for (const p of root.querySelectorAll<HTMLElement>('[data-pa]')) {
+    const r = p.getBoundingClientRect()
+    const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
+    if (d < least) [best, least] = [p, d]
+  }
+  return best && posFromDom(root, best, best.childNodes.length)
+}
+
 export function posFromDom(root: HTMLElement, node: Node, offset: number): Pos | null {
   const start = node.nodeType === 1 ? (node as Element) : node.parentElement
   const pel = start?.closest('[data-pa]') as HTMLElement | null

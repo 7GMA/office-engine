@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Box, PresentationMeta, ShapeKind, ShapeOp, SlideModel, SlideOp } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { claimFocus, useForceUpdate, useIsoLayoutEffect, useScroll, useSize } from '../common/hooks'
-import { useFileOps, useViewer, useSelectAll } from '../common/Slots'
+import { claimFocus, useForceUpdate, useIsoLayoutEffect, useLatest, useScroll, useSize } from '../common/hooks'
+import { useDropPictures, useFileOps, useViewer, useSelectAll } from '../common/Slots'
 import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
@@ -279,7 +279,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   // ---- editing ----
   useEffect(() => {
     editor.onChange = bump
-    editor.onDirty = () => viewer.setDirty(true)
+    // (what is typed is written a moment later: until then it counts as being typed, the room has not heard of it)
+    editor.onDirty = () => {
+      viewer.setTyping(true)
+      viewer.setDirty(true)
+    }
+    editor.onWritten = () => viewer.setTyping(false)
     editor.onCellMove = (d) => moveCell(d)
     editor.onCommitted = (slide, m) => {
       putSlide(client, slide, m)
@@ -297,6 +302,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       return false
     }
   })
+  useEffect(() => () => viewer.setTyping(false), [viewer.setTyping])
   useEffect(() => {
     if (!viewer.editable) stopEditing()
     return () => editor.end()
@@ -507,15 +513,18 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     }
   })
 
-  const insert = async (kind: ShapeKind, at?: number) => {
+  // (a picker answers later: the presentation may be read-only by then)
+  const editableNow = useLatest(viewer.editable)
+  /** `dropped`: a picture given as it is, and where on the slide its middle goes (else one is picked, in the middle) */
+  const insert = async (kind: ShapeKind, at?: number, dropped?: { file: File; to?: { x: number; y: number } }) => {
     const slide = at ?? selected?.slide ?? current
     const w = kind === 'text' ? meta.w * 0.4 : kind === 'line' ? meta.w * 0.25 : meta.w * 0.2
     const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 1 : meta.w * 0.2
     let box: Box = { x: (meta.w - w) / 2, y: (meta.h - h) / 2, w, h }
     let rid: string | undefined
     if (kind === 'image') {
-      const [f] = await pickFiles('image/*', false)
-      if (!f) return
+      const f = dropped?.file ?? (await pickFiles('image/*', false))[0]
+      if (!f || !editableNow.current) return
       rid = await client.call('pptx.image', slide, await f.arrayBuffer(), (f.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg'))
       const dims = await new Promise<{ w: number; h: number }>((res) => {
         const img = new Image()
@@ -526,7 +535,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         img.src = url
       })
       const k = Math.min(1, (meta.w * 0.6) / dims.w, (meta.h * 0.6) / dims.h)
-      box = { x: (meta.w - dims.w * k) / 2, y: (meta.h - dims.h * k) / 2, w: dims.w * k, h: dims.h * k }
+      const [bw, bh] = [dims.w * k, dims.h * k]
+      const to = dropped?.to
+      // (kept on the slide, whole)
+      const x = to ? Math.max(0, Math.min(to.x - bw / 2, meta.w - bw)) : (meta.w - bw) / 2
+      const y = to ? Math.max(0, Math.min(to.y - bh / 2, meta.h - bh)) : (meta.h - bh) / 2
+      box = { x, y, w: bw, h: bh }
     }
     const m = await runShapes(slide, [{ op: 'insert', kind, box, rid, text: kind === 'text' ? 'Text' : undefined }], true)
     // the new shape is selected: arrow keys, Delete, ⌘D act on it right away
@@ -542,6 +556,22 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       }
     }
   }
+
+  /** pictures dropped on the view: on the slide under the point, else on the one in view; each a step off the last */
+  const dropPictures = async (files: File[], at: { x: number; y: number }) => {
+    const frame = Array.from(slidesRef.current?.querySelectorAll<HTMLElement>('[data-slide]') ?? []).find((el) => {
+      const r = el.getBoundingClientRect()
+      return at.x >= r.left && at.x <= r.right && at.y >= r.top && at.y <= r.bottom
+    })
+    const slide = frame ? Number(frame.dataset.slide) - 1 : current
+    const r = frame?.getBoundingClientRect()
+    stopEditing()
+    for (const [i, file] of files.entries()) await insert('image', slide, { file, to: r && { x: (at.x - r.left) / scale + i * 16, y: (at.y - r.top) / scale + i * 16 } })
+  }
+  useDropPictures(viewer.editable ? dropPictures : undefined)
+  useEffect(() => {
+    if (!viewer.editable) setCtxMenu(null)
+  }, [viewer.editable])
 
   const slideAction = async (op: SlideOp, goTo?: number) => {
     stopEditing()
@@ -946,7 +976,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const slots = []
   for (let i = first; i <= last; i++) {
     slots.push(
-      <div key={`${slidesVer}:${i}`} className={viewer.editable ? 'de-slide-frame de-slide-editable' : 'de-slide-frame'} style={{ top: PAD + i * pitch, left }} data-slide={i + 1}
+      <div key={`${slidesVer}:${i}`} data-drop={viewer.editable || undefined} className={viewer.editable ? 'de-slide-frame de-slide-editable' : 'de-slide-frame'} style={{ top: PAD + i * pitch, left }} data-slide={i + 1}
         onMouseDown={(e) => onSlideMouseDown(i, e)}
         onContextMenu={(e) => {
           if (!viewer.editable) return
@@ -1075,7 +1105,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onPresent={(fromStart) => setPresenting(fromStart ? 0 : current)}
           />
         )}
-        {ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
+        {viewer.editable && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
         {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={endShow} />}
       </div>
     </div>

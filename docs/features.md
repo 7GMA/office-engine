@@ -291,7 +291,7 @@ Diagram sources open as a document holding the drawing (an SVG picture, editable
 - **Text formatting**: B/I/U/S, superscript/subscript, font, size, color, highlight, paint format. A selection that is bold in part gets bold whole, one that is bold whole loses it (the same for I, U, S, superscript and subscript); the button is pressed when all of the selected text has it
 - **Styles**: Normal, Title, Subtitle, Heading 1–6 always available (created in the file when missing; Ctrl/⌘+Alt+0…6), update a style to match the selection (right-click → Update style to match: font, size, color, B/I/U/S, alignment and spacing go into the style, every paragraph of it follows; written to that file's own styles only), document outline panel
 - **Paragraphs**: alignment (left, center, right, justify, distribute: Word's scattered text, its last line stretched too), line spacing, bullet/number list, indent, page break
-- **Images**: insert (file picker/paste/drag & drop), click to select with 8 resize handles, original size, fit width, replace, alt text, download
+- **Images**: insert (file picker/paste/drag & drop, at the point dropped), click to select with 8 resize handles, original size, fit width, replace, alt text, download
 - **Tables**: insert, add/delete rows & columns, delete table, Tab between cells; select cells by dragging across them, merge / unmerge (across and down), cell color, cell borders (all / outer / inner / none / one side, color, line style), vertical alignment, distribute columns, drag a column edge to resize
 - **Page setup**: paper size (A4, Letter, Legal, A3, A5, B5), portrait / landscape, margins (cm, presets), 1–3 text columns with spacing; applies to the whole document
 - **Across pages**: a paragraph cut by the end of a page is edited as one: click, type, select, delete, find and arrow keys go over the page end; typing that moves the page end keeps the caret where the typing is (also with an input method). In a table that goes on over pages every row is edited where it is; the header rows repeated on the following pages are copies, edited on the first page
@@ -430,6 +430,7 @@ Comment text is plain (lines kept); formatting inside comments read from a file 
 - **Import CSV into new sheet** (XLSX): adds a sheet after the current one with the file's rows, streamed in the same way (in a shared session the rows go to everyone as cell edits)
 - **Save** (`Ctrl/⌘+S`), **Rename** (shown name and the name used for saving), **Document details** (file, core properties, page / word / slide counts)
 - **Host entries** (`fileMenuItems`: Share, Version history…) and **Close** (`onClose`)
+- **A file dragged onto the viewer** never replaces the page: a picture dropped on the pages of a document or on a slide being edited is inserted there, another file is opened as by Open (where that command is offered), with its question about unsaved changes (see [Unsaved work](api.md#unsaved-work), which also covers leaving the page)
 - **PDF / Print** (`Ctrl/⌘+P`): rendered off-screen and sent to the browser print dialog (choose "Save as PDF"): DOCX pages as paginated on screen, PPTX one slide per page, XLSX current sheet fitted to the paper width; a PDF file is printed as it is
 
 ## Saving
