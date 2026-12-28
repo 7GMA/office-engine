@@ -5,10 +5,11 @@
  * tab, is indented: the default stops count from the text margin, and a hanging indent is a stop; or a tab has a line
  * under or through it, which a browser does not draw under a tab) each of its tabs is an element of no width of its
  * own, with the gap that brings the text after it to the stop before it: to the left of it, centered on it, ending at
- * it, or with its decimal point on it. Done on the elements as they are drawn (and as they are measured), again
+ * it, or with its decimal symbol on it. Done on the elements as they are drawn (and as they are measured), again
  * after every change. A slide's paragraphs with tabs are laid out the same way.
  */
 import { createElement, type ReactNode } from 'react'
+import { decimalAt } from '../../core/decimal'
 
 const PX = 96 / 72
 
@@ -51,10 +52,10 @@ function stopsOf(attr: string): Stop[] {
 
 /**
  * The width, on its first line, of what stands between the tab `from` and the tab `to` (the end of the paragraph
- * without one), px on screen; `decimal`: of its part before the decimal point. Read text by text: a range over the
+ * without one), px on screen; `upTo`: of so many characters of it (below 0: all). Read text by text: a range over the
  * elements between the two is not read the same by every browser.
  */
-function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined, decimal: boolean): number {
+function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined, upTo = -1): number {
   const doc = pel.ownerDocument
   const range = doc.createRange()
   const walker = doc.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
@@ -71,7 +72,6 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       b = Math.max(b, r.right)
     }
   }
-  let text = ''
   let started = false
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
     if (n === from) started = true
@@ -82,20 +82,22 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       if ((n as Element).matches('img, math, svg')) add([(n as Element).getBoundingClientRect()])
       continue
     }
-    const t = n.textContent ?? ''
-    let upTo = t.length
-    if (decimal) {
-      // up to the first decimal point (a number without one ends at the stop)
-      const at = (text + t).search(/[.,]\d|[.,]$/)
-      if (at >= 0) upTo = Math.max(0, at - text.length)
-      text += t
-    }
+    const len = n.textContent?.length ?? 0
     range.setStart(n, 0)
-    range.setEnd(n, upTo)
+    range.setEnd(n, upTo < 0 ? len : Math.min(upTo, len))
     add(range.getClientRects())
-    if (upTo < t.length) break
+    if (upTo >= 0 && (upTo -= len) < 0) break
   }
   return b > a ? b - a : 0
+}
+
+/** the text between the tab `from` and the tab `to` (the end of the paragraph without one), up to a line break */
+function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined): string {
+  const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+  walker.currentNode = from.lastChild ?? from
+  let out = ''
+  for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) if (n.nodeType === 3) out += n.nodeValue
+  return out.split('\n', 1)[0]
 }
 
 /**
@@ -125,6 +127,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const indR = px(cs.paddingRight)
   // the default tab stop of the document: the tab size of its paragraphs (a length)
   const every = /px$/.test(cs.tabSize ?? '') && px(cs.tabSize) >= 1 ? px(cs.tabSize) : DEFAULT_STOP
+  // the decimal symbol of the document, where that says it: `","`
+  const symbol = cs.getPropertyValue('--docx-decimal').trim().slice(1, -1) || undefined
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
@@ -146,7 +150,9 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     }
     let w = stop.pos - x
     if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
-      const seg = widthBetween(pel, t, tabs[i + 1], stop.a === 'decimal') / (scale || 1)
+      // (a number without a decimal symbol ends at the stop)
+      const upTo = stop.a === 'decimal' ? decimalAt(textBetween(pel, t, tabs[i + 1]), symbol) : -1
+      const seg = widthBetween(pel, t, tabs[i + 1], upTo) / (scale || 1)
       w -= stop.a === 'center' ? seg / 2 : seg
     }
     // the gap is a no-break space (see .de-tabchar): what it lacks to be that wide is added to it

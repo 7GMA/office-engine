@@ -8,6 +8,8 @@ export interface Env {
   /** the body's default font (a CSS list) and size (pt) */
   font: string
   size: number
+  /** the decimal symbol of the document (`DocxMeta.decimal`) */
+  decimal?: string
   /** told of text no font file serves (set in Helvetica) */
   missing(font: string): void
   warn(text: string): void

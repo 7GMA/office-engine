@@ -457,6 +457,21 @@ describe('lines on the page', () => {
     expect(c.x).toBeCloseTo(96 + 48, 1)
   })
 
+  test("a decimal tab aligns on the document's decimal symbol, not on a grouping character (#318)", async () => {
+    const stop = '<w:tabs><w:tab w:val="decimal" w:pos="2880"/></w:tabs>'
+    // (the digits before the symbol, from the stop at 2880 twips = 192 px back: a character is 16 px wide)
+    const starts = async (texts: string[], settings?: string) => {
+      const [page] = await layout(texts.map((t) => para('\t' + t, stop)).join(''), settings === undefined ? {} : { settings })
+      return lines(page).map((l) => 96 + 192 - l.x)
+    }
+    expect(await starts(['1,234.50', '7.5', '100'], '<w:decimalSymbol w:val="."/>')).toEqual([5 * 16, 16, 3 * 16])
+    expect(await starts(['1.234,5', '7,5', '1.234'], '<w:decimalSymbol w:val=","/>')).toEqual([5 * 16, 16, 5 * 16])
+    expect(await starts(['1,234.50', '1.234,50', '3,5', '1,234'])).toEqual([5 * 16, 5 * 16, 16, 5 * 16])
+    // a number in two runs, its symbol at the end of the first
+    const [page] = await layout(`<w:p><w:pPr>${stop}</w:pPr><w:r><w:tab/><w:t>1,234.</w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>50</w:t></w:r></w:p>`)
+    expect(lines(page)[0].x).toBe(96 + 192 - 5 * 16)
+  })
+
   test('a hanging indent is a tab stop: the text after a list marker starts where the next lines do', async () => {
     const [page] = await layout(para('1.\tItem text that is long enough to go on', '<w:ind w:left="1440" w:hanging="720"/>'), { sectPr: sect(6480, 15840, 1440) })
     const ls = lines(page)

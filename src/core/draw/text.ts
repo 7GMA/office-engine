@@ -4,6 +4,7 @@
  * of a unitless `line-height`, and drawn as glyph runs. Text no file serves is set in Helvetica. Slides, sheets and
  * documents all lay out their text with it.
  */
+import { decimalAt } from '../decimal'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { stdCode, stdFont, stdWidth } from './stdfont'
@@ -343,17 +344,23 @@ function forEach(runs: Measured[], line: Line, fn: (r: Measured, from: number, t
 
 /**
  * The width of what stands after the tab at (`k`, `i`), up to the next tab or line end; `decimal`: of what is before
- * its decimal point
+ * its decimal symbol
  */
 function following(runs: Measured[], k: number, i: number, decimal: boolean): number {
   let w = 0
+  let left = -1
+  if (decimal) {
+    let text = ''
+    for (let kk = k, at = i + 1; kk < runs.length && !runs[kk].br && !/[\t\n\r\v]/.test(text); kk++, at = 0) text += runs[kk].text.slice(at)
+    left = decimalAt(text.split(/[\t\n\r\v]/, 1)[0])
+  }
   for (let kk = k, at = i + 1; kk < runs.length; kk++, at = 0) {
     const r = runs[kk]
     if (r.br) return w
     for (let ii = at; ii < r.text.length; ii++) {
       const c = r.text[ii]
       if (c === '\t' || c === '\n' || c === '\r' || c === '\v') return w
-      if (decimal && (c === '.' || c === ',') && /^\d?$/.test(r.text[ii + 1] ?? '')) return w
+      if (left-- === 0) return w
       w += r.adv[ii]
     }
   }

@@ -5,6 +5,7 @@ import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
+import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
@@ -1621,6 +1622,9 @@ export class DocxDocument {
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
+      // (one character, and a mark: a damaged value says nothing)
+      const decimal = kid(settings, 'decimalSymbol')?.a.val
+      if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -1629,6 +1633,7 @@ export class DocxDocument {
         doc.noteStart[k] = Math.max(1, Math.min(num(kid(pr, 'numStart')?.a.val, 1)!, 999_999))
       }
     }
+    doc.decimal ??= decimalOf(styles.lang)
     return doc
   }
 
@@ -1652,6 +1657,8 @@ export class DocxDocument {
   evenOdd = false
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
+  /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
+  decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -1882,6 +1889,7 @@ export class DocxDocument {
       styles: this.styles.quickStyles(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
+      ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
     }
     let pending: Block[] = []
