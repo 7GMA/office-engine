@@ -916,7 +916,7 @@ export class Converter {
     const tc = this.tc
     const made = this.made
     // several objects in one run, or text next to one: each object is told which it is, or saving would write the whole run once per object
-    const objs = src && src.length === 2 && !this.cur?.forced ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
+    const objs = src && src.length === 2 ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
     const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n)))
     const objSrc = (c: XEl): SrcRef | undefined => (shared && src ? [src[0], src[1], objs.indexOf(c)] : src)
     // what the run holds that is not read into text or an object is not lost: the run stays as an object that is written back as it is
