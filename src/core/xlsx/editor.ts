@@ -12,8 +12,8 @@ import {
 } from '../raw'
 import { comparable, findAll } from '../find'
 import { decodeEntities, parseXml } from '../xml'
-import { BUILTIN_FORMATS, isDateFormat } from './numfmt'
-import { numberSyntax, readTyped, type TypedNumber } from '../number-input'
+import { BUILTIN_FORMATS, isDateFormat, isPercentFormat } from './numfmt'
+import { numberSyntax, percentText, readTyped, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
 import { readDateTime } from './typed-date'
 import { inOrder } from './calc'
@@ -332,8 +332,6 @@ function listIndex(l: ListRead): ListIndex {
   return x
 }
 
-const noQuotes = (fmt: string) => fmt.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, '')
-
 const ERROR_INPUT = /^#(?:N\/A|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|NULL!)$/i
 
 /**
@@ -452,7 +450,7 @@ function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string
   const sign = negative ? -1 : 1
   if (n.kind === 'percent') return { value: (sign * n.value) / 100, fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
   if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
-  return { value: Math.abs(n.value) >= 1 && noQuotes(ctx.fmt).includes('%') ? -n.value / 100 : -n.value }
+  return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -n.value / 100 : -n.value }
 }
 
 /**
@@ -486,7 +484,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   // more digits than a number holds (a card number, an id): kept as typed, where a number would end in zeros
   if (n?.kind === 'plain' && /^[-+]?\d{16,}$/.test(n.canon)) return { e: [T_STR, input, style] }
   // in a cell that shows percentages, 50 is 50% (as Excel reads it); a number under 1 is the fraction itself
-  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && noQuotes(ctx.fmt).includes('%') ? n.value / 100 : n.value, style] }
+  if (n?.kind === 'plain') return { e: [T_NUM, Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? n.value / 100 : n.value, style] }
   if (n?.kind === 'percent') return { e: [T_NUM, n.value / 100, style], want: general ? (n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%') : undefined }
   if (/^(true|false)$/i.test(t)) return { e: [T_BOOL, /^true$/i.test(t) ? 1 : 0, style] }
   if (n) return { e: [T_NUM, n.value, style], want: general ? amountFormat(n) : undefined }
@@ -1358,10 +1356,12 @@ export class XlsxEditor {
     if (it.num === undefined) return it.input
     const ctx = this.inputContext(st, { year: 0 })
     const iso = it.date && it.num > 0 && it.num < 2958466 ? new Date((it.num - 25569 + (ctx.date1904 ? 1462 : 0)) * 86400000).toISOString().slice(0, 10) : ''
-    return [it.text, iso, it.input].find((t) => {
+    // (in a cell that shows percentages 1.5 would be read as 1.5%)
+    const percent = isPercentFormat(ctx.fmt) ? percentText(it.num) : undefined
+    return [it.text, iso, it.input, percent ?? ''].find((t) => {
       const { e, f } = parseInput(t, st, ctx)
       return f === undefined && e?.[0] === T_NUM && e[1] === it.num
-    }) ?? it.input
+    }) ?? percent ?? it.input
   }
 
   /**
@@ -3463,7 +3463,9 @@ export class XlsxEditor {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
-      const raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : held?.value
+      // (a percentage is replaced in as one, 150%, which is how it is found and what is typed for it: 1.5 is held)
+      const percent = held?.type === 'number' && isPercentFormat(this.wb.styles.xfs[getEntry(d, r, c)?.[2] ?? 0]?.numFmt ?? '')
+      const raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : ((percent && percentText(Number(held.value))) || held?.value)
       if (raw === undefined || (f && !opts.formulas)) continue
       let next = raw
       if (opts.whole) {

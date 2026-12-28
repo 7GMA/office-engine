@@ -340,6 +340,9 @@ export function isDateFormat(fmt: string): boolean {
   return compile(fmt)[0].isDate
 }
 
+/** whether `fmt` shows a number as a percentage: a `%` that is not quoted, nor the width of one (`0_%`) */
+export const isPercentFormat = (fmt: string): boolean => fmt.replace(/"[^"]*"|\\.|[_*].|\[[^\]]*\]/g, '').includes('%')
+
 /**
  * The General format: what Excel shows of a number in `max` characters (11 at most, not counting a minus sign): the
  * decimals that fit, rounded, and scientific notation when the integer part does not fit or the number is below

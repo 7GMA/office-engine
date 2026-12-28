@@ -173,8 +173,8 @@ export class OoxmlPack {
   }
 
   /** writes the ZIP blob: `[Content_Types].xml` and `_rels/.rels` first, as Office does, then the parts as added */
-  pack(extraRootRels = ''): Promise<Blob> {
-    return writeZip(this.parts(extraRootRels), this.mime)
+  pack(extraRootRels = '', opts?: { undated?: boolean }): Promise<Blob> {
+    return writeZip(this.parts(extraRootRels), this.mime, opts)
   }
 
   /** the files of the package, not packed */

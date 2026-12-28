@@ -5,6 +5,7 @@ import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
+import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
@@ -13,6 +14,7 @@ import { adjValues } from '../pptx/geometry'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
+import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
@@ -23,6 +25,7 @@ import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
+import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
@@ -275,8 +278,7 @@ export function sectExtra(sectPr: XEl): SectExtra {
     }
   }
   const out: SectExtra = { hf }
-  const tp = kid(sectPr, 'titlePg')
-  if (tp && tp.a.val !== '0' && tp.a.val !== 'false' && tp.a.val !== 'off') out.titlePg = true
+  if (onOff(kid(sectPr, 'titlePg'))) out.titlePg = true
   const pn = kid(sectPr, 'pgNumType')
   const start = num(pn?.a.start)
   if (start !== undefined && Number.isFinite(start)) out.pgStart = Math.max(0, Math.min(start, 1e6))
@@ -535,6 +537,8 @@ export class Converter {
   /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
   private pointSeq = 0
   private tableDepth = 0
+  /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
+  private room = TEXT_WIDTH
   private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced'] }
   /** inlines made so far (a run that makes none is kept as an opaque one) */
   private made = 0
@@ -1034,15 +1038,20 @@ export class Converter {
           text('\u00AD')
           break
         case 'sym': {
-          // a symbol is an object of its own: shown as its glyph in its font, but kept as the code and font the file has
+          // a symbol is an object of its own: shown as its glyph, but kept as the code and font the file has
           // (as text it was written back as the letter the code reads as in a normal font: Wingdings F0E0, an arrow, became "à")
           if (hidden) break
           const code = parseInt(c.a.char ?? '', 16)
           if (!code) break
           const font = c.a.font
           const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
-          const style = { ...s, font: font ? `"${font}", ${s.font ?? 'serif'}` : s.font }
-          sink.push({ t: 'ref', text: String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
+          const picture = isSymbolFont(font)
+          const shown = picture ? symbolChar(font!, code) : String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code)
+          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
+          // a space is as wide as that of the symbol font)
+          const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
@@ -1244,9 +1253,12 @@ export class Converter {
     const ind = kid(tblPr, 'tblInd')
     const rowEls = flatten(el, 'tr')
 
-    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; tcB: ReturnType<typeof readTableBorders>; gone?: boolean; ri: number }
+    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; tcB: ReturnType<typeof readTableBorders>; gone?: boolean; ri: number; said: SaidWidth }
     const grid: { row: TableRow; cells: Tmp[] }[] = []
+    /** the columns the rows leave out before and after their cells */
+    const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
     let nCols = cols.length
+    const hasGrid = !noGrid(cols, this.room)
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
       const th = kid(trPr, 'trHeight')
@@ -1255,11 +1267,14 @@ export class Converter {
         row.h = Number(th.a.val) / 20
         row.exact = th.a.hRule === 'exact'
       }
-      if (kid(trPr, 'tblHeader')) row.header = true
+      if (onOff(kid(trPr, 'tblHeader'))) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
-      if (col) row.before = col
+      if (col) {
+        row.before = col
+        blanks.push({ g: 0, span: col, w: saidWidth(kid(trPr, 'wBefore')), blank: true })
+      }
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
         const tcPr = kid(tc, 'tcPr')
@@ -1287,7 +1302,10 @@ export class Converter {
         const prev = this.tableLayer
         this.tableLayer = { ps: ts.ps, rs: merge(ts.rs, crs) }
         const blocks: Block[] = []
+        const { room } = this
+        if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
         for (const c of tc.c) if (c.n !== 'tcPr') this.blocks(c, blocks)
+        this.room = room
         this.tableLayer = prev
         // (the tables it holds are found again in the XML by their place, when the table around them is written)
         let nested = 0
@@ -1309,9 +1327,12 @@ export class Converter {
           vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
           tcB: readTableBorders(kid(tcPr, 'tcBorders')),
           ri,
+          said: saidWidth(tcW),
         })
         col += span
       }
+      const after = columnsBefore(kid(trPr, 'gridAfter')?.a.val, cols.length)
+      if (after) blanks.push({ g: col, span: after, w: saidWidth(kid(trPr, 'wAfter')), blank: true })
       nCols = Math.max(nCols, col)
       grid.push({ row, cells })
     })
@@ -1339,14 +1360,16 @@ export class Converter {
           l: borderCss(c.tcB.left !== undefined ? c.tcB.left : c.gs === 0 ? borders.left : borders.insideV),
           r: borderCss(c.tcB.right !== undefined ? c.tcB.right : c.gs + c.colSpan >= nCols ? borders.right : borders.insideV),
         }
-        const { gs: _gs, vm: _vm, tcB: _tcB, gone: _g, ri: _ri, ...cell } = c
+        const { gs: _gs, vm: _vm, tcB: _tcB, gone: _g, ri: _ri, said: _said, ...cell } = c
         row.cells.push({ ...cell, borders: b })
       }
       return row
     })
+    const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
     return {
       t: 'tbl',
       cols,
+      ...(fit ? { fit } : {}),
       rows,
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
@@ -1635,6 +1658,9 @@ export class DocxDocument {
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
+      // (one character, and a mark: a damaged value says nothing)
+      const decimal = kid(settings, 'decimalSymbol')?.a.val
+      if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -1643,6 +1669,7 @@ export class DocxDocument {
         doc.noteStart[k] = Math.max(1, Math.min(num(kid(pr, 'numStart')?.a.val, 1)!, 999_999))
       }
     }
+    doc.decimal ??= decimalOf(styles.lang)
     return doc
   }
 
@@ -1666,6 +1693,8 @@ export class DocxDocument {
   evenOdd = false
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
+  /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
+  decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -1855,8 +1884,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
-        const tp = kid(sectPr, 'titlePg')
-        lastTitlePg = !!tp && tp.a.val !== '0' && tp.a.val !== 'false'
+        lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
             if (r.a['r:id']) {
@@ -1906,6 +1934,7 @@ export class DocxDocument {
       styles: this.styles.quickStyles(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
+      ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
     }
     let pending: Block[] = []
@@ -1981,7 +2010,7 @@ export class DocxDocument {
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
       // unless the document ends with a section break: then the one that break ends.
       const ref = (tag: string, type: string) => (endsWithBreak ? undefined : kids(sect, tag).find((r) => (r.a.type ?? 'default') === type)?.a['r:id']) ?? carried.get(`${tag}:${type}`)
-      meta.titlePg = endsWithBreak ? lastTitlePg : !!kid(sect, 'titlePg') && kid(sect, 'titlePg')?.a.val !== '0' && kid(sect, 'titlePg')?.a.val !== 'false'
+      meta.titlePg = endsWithBreak ? lastTitlePg : !!onOff(kid(sect, 'titlePg'))
       this.titlePg = meta.titlePg
       // first-page parts are known even when "different first page" is off (turning it on shows them)
       const first = (tag: string) => ref(tag, 'first')

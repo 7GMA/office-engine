@@ -25,7 +25,8 @@ import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
-import { numberText } from '../../core/number-input'
+import { numberText, percentText } from '../../core/number-input'
+import { isPercentFormat } from '../../core/xlsx/numfmt'
 import { seriesNames } from '../../core/xlsx/series'
 import { dateEditText } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
@@ -2367,7 +2368,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const text = store.row(sheet, r)?.find((x) => x[0] === c)?.[1] ?? d.value
       return dateEditText(Number(d.value), fmt, String(text), { date1904: !!meta.date1904, locale, year: new Date().getFullYear() }) ?? text
     }
-    return d.type === 'number' && locale && d.value !== '' && Number.isFinite(Number(d.value)) ? numberText(Number(d.value), locale) : d.value
+    if (d.type !== 'number' || d.value === '' || !Number.isFinite(Number(d.value))) return d.value
+    // (a percentage as one, as Excel does: a number of 1 or more typed in such a cell is that many percent)
+    return (isPercentFormat(fmt) && percentText(Number(d.value), locale)) || (locale ? numberText(Number(d.value), locale) : d.value)
   }
 
   // F2 on a cell whose value is still being asked of the worker: what is typed meanwhile goes after that value once it

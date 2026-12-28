@@ -1,5 +1,6 @@
 /** Text of RTF groups: destinations, run text buffers, w:r output. */
 import { decode } from './codepage'
+import type { Chp } from './props'
 
 // destinations: where a group's text goes
 export const D_STORY = 0
@@ -17,6 +18,8 @@ export class TextAcc {
   private parts: string[] = []
   private bytes: number[] = []
   private cp = 1252
+  /** the character formatting of what was read last */
+  ch?: Chp
 
   byte(b: number, cp: number) {
     if (this.bytes.length && cp !== this.cp) this.flush()
