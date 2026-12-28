@@ -64,7 +64,7 @@ describe('ppt: password', () => {
   })
 
   test('an encryption not read is said to be protected, and no password is asked for', async () => {
-    const e = await convertCfb(file('a', { version: [1, 1] }), 'a').catch((x) => x)
+    const e = await convertCfb(file('a', { version: [4, 3] }), 'a').catch((x) => x)
     expect(e.message).toBe(PASSWORD_MESSAGE)
     expect(e.code).toBeUndefined()
   })

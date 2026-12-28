@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto'
 import { AesDecrypter } from '../src/core/crypto/aes'
+import { md5 } from '../src/core/crypto/md5'
 import { Hmac, newHash, type HashName } from '../src/core/crypto/sha'
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
@@ -47,6 +48,21 @@ describe('SHA (FIPS 180-4 examples)', () => {
       const start = newHash(name).update(ascii('a start of some length that is hashed once, '.repeat(4)))
       const h = newHash(name)
       for (const rest of ['one', 'two']) expect(hex(h.resume(start).update(ascii(rest)).digest())).toBe(createHash(name.toLowerCase()).update('a start of some length that is hashed once, '.repeat(4) + rest).digest('hex'))
+    }
+  })
+})
+
+describe('MD5', () => {
+  test('the examples of RFC 1321', () => {
+    expect(hex(md5(ascii('')))).toBe('d41d8cd98f00b204e9800998ecf8427e')
+    expect(hex(md5(ascii('abc')))).toBe('900150983cd24fb0d6963f7d28e17f72')
+    expect(hex(md5(ascii('1234567890'.repeat(8))))).toBe('57edf4a22be3c955ac49da2e2107b67a')
+  })
+
+  test('every length across two blocks, as node:crypto has it', () => {
+    for (let n = 0; n <= 130; n++) {
+      const b = new Uint8Array(randomBytes(n))
+      expect(hex(md5(b))).toBe(createHash('md5').update(b).digest('hex'))
     }
   })
 })

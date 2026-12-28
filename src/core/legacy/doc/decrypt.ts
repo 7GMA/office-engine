@@ -2,7 +2,7 @@
  * A Word document with a password to open ([MS-DOC] 2.2.6): its text, tables and pictures are in three encrypted
  * streams. They are decrypted before the document is read, so the reader sees one without a password.
  */
-import { openRc4CryptoApi } from '../../crypto/cryptoapi'
+import { openRc4 } from '../../crypto/cryptoapi'
 import { PASSWORD_MESSAGE } from '../../filetype'
 import type { Cfb } from '../cfb'
 
@@ -17,7 +17,7 @@ const OBFUSCATED = 0x8000
 
 /**
  * Puts the streams decrypted in place of the encrypted ones; a document that is not encrypted stays as it is.
- * True when it took the password given. Fails as `openRc4CryptoApi` does.
+ * True when it took the password given. Fails as `openRc4` does.
  */
 export function decryptDoc(cfb: Cfb, password: string | undefined): boolean {
   const wd = cfb.stream('WordDocument')
@@ -32,7 +32,7 @@ export function decryptDoc(cfb: Cfb, password: string | undefined): boolean {
   const table = cfb.stream(tableName)
   if (!table) throw new Error(`Word document is damaged (no ${tableName} stream)`)
   // the description of the encryption is at the start of the table stream
-  const rc4 = openRc4CryptoApi(table, password)
+  const rc4 = openRc4(table, password)
 
   const decrypt = (data: Uint8Array) => {
     for (let at = 0; at < data.length; at += BLOCK) rc4.block(at / BLOCK).apply(data.subarray(at, at + BLOCK))
