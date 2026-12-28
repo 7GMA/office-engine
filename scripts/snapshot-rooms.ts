@@ -10,7 +10,7 @@
 //
 // Exit code 0: the new release opens every room (that it shows it as the old one did is not compared). 1: a room could not be done, or cannot be opened by the
 // new release (each is named, with why and what there is of it; nothing in the store is changed for it).
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { startCollab } from '../src/collab'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
@@ -260,14 +260,18 @@ const used = new Set<string>()
 
 /**
  * Writes a room's files into a folder of its own, and never over a file: two rooms "Report" and "report" are one folder
- * on macOS and Windows. Nor is a folder of an earlier run written into that holds a file of the same name.
+ * on macOS and Windows. Nor is a folder of an earlier run written into that holds a file of the same name. (Both by
+ * the names alone, so the folders are the same on every disk, and can be copied from one to another.)
  */
 async function write(room: string, files: Rebuilt['files']): Promise<string> {
+  mkdirSync(out!, { recursive: true })
+  const there = readdirSync(out!)
   for (let n = 1; ; n++) {
     const dir = safe(room) + (n > 1 ? `~${n}` : '')
     if (used.has(dir.toLowerCase())) continue
+    const alike = there.filter((d) => d.toLowerCase() === dir.toLowerCase())
+    if (alike.some((d) => files.some((f) => existsSync(join(out!, d, f.name))))) continue
     const paths = files.map((f) => join(out!, dir, f.name))
-    if (paths.some((p) => existsSync(p))) continue
     mkdirSync(join(out!, dir), { recursive: true })
     for (const [i, f] of files.entries()) writeFileSync(paths[i], new Uint8Array(await f.data.arrayBuffer()), { flag: 'wx' })
     used.add(dir.toLowerCase())
