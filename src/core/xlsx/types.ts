@@ -462,15 +462,18 @@ export type SheetOp =
   | { op: 'freeze'; rows: number; cols: number }
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
-   * of numbers and dates, text that ends in a number counted up) instead of repeating them; the part of `range`
-   * inside `src` is left as it is. `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per
-   * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
-   * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * of numbers and dates, dates whole months apart by months, names of days and months, quarters, ordinals, text that
+   * ends in a number counted up) instead of repeating them; the part of `range` inside `src` is left as it is.
+   * `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per column (row) as Excel does: two or
+   * more numbers or dates continue, one number is copied, one date, name, quarter, ordinal or text with a number goes
+   * on, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * `names`: lists of names that go on beside the English days and months, the first after the last (see `seriesNames`):
+   * said with the fill, so that every copy of a room knows them.
    * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
    * Undo goes back to) starts after it.
    */
   /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
-  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }
+  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
   | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }

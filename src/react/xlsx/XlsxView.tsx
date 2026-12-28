@@ -25,6 +25,7 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { numberText } from '../../core/number-input'
+import { seriesNames } from '../../core/xlsx/series'
 import { dateEditText } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
@@ -3200,8 +3201,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     lastEdit.current = null
     let ok: boolean
     // (the drag decides per column what Excel would: the worker does, from the cells, so every replica agrees)
-    if (mode === 'auto') ok = await sheetOp({ op: 'fill', range: ext, dir, mode: 'auto', src })
-    else if (mode === 'series') ok = await sheetOp({ op: 'fill', range: ext, dir, mode: 'series', src })
+    // (the names of days and months of the reader's language go with it: the others' copies may not know them)
+    if (mode !== 'copy') ok = await sheetOp({ op: 'fill', range: ext, dir, mode, src, names: seriesNames(locale ?? navigator.language) })
     else if (down ? h === 1 : w === 1) ok = await sheetOp({ op: 'fill', range: ext, dir })
     else {
       const clip = await client.call('xlsx.copy', place(), src)

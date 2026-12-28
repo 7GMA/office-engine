@@ -228,12 +228,6 @@ describe('text that ends in a number counts up', () => {
     await ed.sheetOp(0, down(range(0, 5), src(0, 1), 'series'))
     expect([value(2), value(3), value(4), value(5)]).toEqual(['p1', 'p0', 'p1', 'p2'])
   })
-
-  test('the days of the week are not a list here: Mon stays a text with no number', async () => {
-    const { ed, value } = await setup(col([str('A1', 'Mon')]))
-    await ed.sheetOp(0, down(range(0, 2), src(0, 0), 'auto'))
-    expect([value(1), value(2)]).toEqual(['Mon', 'Mon'])
-  })
 })
 
 describe('an automatic fill decides as Excel does, column by column', () => {
