@@ -60,7 +60,7 @@ export function cuts(r: Range, axis: 'row' | 'col', at: number, n: number): bool
 // ---------------------------------------------------------------- records
 
 /** how many rows or columns the sheet of a shift has: what moves past the last is gone */
-const limit = (c: { axis: 'row' | 'col'; rows?: number }) => (c.axis === 'col' ? MAX_COL : c.rows ?? MAX_ROWS)
+export const limit = (c: { axis: 'row' | 'col'; rows?: number }) => (c.axis === 'col' ? MAX_COL : c.rows ?? MAX_ROWS)
 
 // ---------------------------------------------------------------- what a peer says is a record
 

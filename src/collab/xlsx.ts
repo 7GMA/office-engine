@@ -4,7 +4,6 @@
  * deleting rows or columns and sheet-list changes wait for the hub's order. Undo / redo only
  * touch the local user's own operations (shared as `revert` operations).
  */
-import { fieldValue } from '../core/convert'
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
@@ -15,7 +14,6 @@ import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
-// (`xlsx.import` is captured to be refused: see `intercept`)
 const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
 
 /**
@@ -42,6 +40,13 @@ interface Inverse {
    */
   gone?: boolean
 }
+
+/**
+ * How many widths an imported file gives its columns, at most. Each is an operation, and every copy lays its sheet out
+ * and draws it again for each: 1,000 of them hold a browser up for seconds, 16,384 for minutes, and React takes more
+ * than 50 in a row for a loop. Of more, neighbours share one: that of the widest.
+ */
+const IMPORT_WIDTHS = 32
 
 /** asked of a step that is so already, or gone: nothing to do, and nothing to say */
 class Nothing extends Error {}
@@ -116,6 +121,12 @@ export class XlsxCollab implements Adapter<XOp> {
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
+  /** the sheets added since the start that are still there, by path, each with the operation that added it: a path is used again once its sheet is deleted */
+  private born = new Map<string, string>()
+  /** the sheets as the last operation that changed them left them (`meta` is kept by whoever shows the workbook, if anybody does) */
+  private sheets?: WorkbookMeta['sheets']
+  /** what an import puts in its sheet, with the operation that added it */
+  private onto = new WeakMap<XOp, string>()
   /** the operations that grow tables, made of an edit here, until they are applied */
   private followers = new WeakSet<XOp>()
 
@@ -158,11 +169,8 @@ export class XlsxCollab implements Adapter<XOp> {
     if (!this.submit) return undefined
     const a = args as never[]
     switch (method) {
-      // Not shared as it is: the worker streams the text into a new sheet, and what the others would receive is no
-      // list of cell edits. Added as it was (a sheet added, its cells set: what `XlsxView` does in a room) every replica
-      // ends the same, where an import that ran here alone would fork the document without anyone noticing.
       case 'xlsx.import':
-        return Promise.reject(new Error('xlsx.import is not available in a shared session: add a sheet (xlsx.bookOp) and set its cells (xlsx.set), which the others receive'))
+        return this.importFile(this.path(a[0]), a[1], a[2] ?? {})
       case 'comments.set':
         return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })
       case 'xlsx.set': {
@@ -171,13 +179,7 @@ export class XlsxCollab implements Adapter<XOp> {
         const locale = inputLocale(opts?.locale)
         // (and the year here: a date typed without one is the same day for everyone, also when the log is replayed later)
         const year = opts?.year ?? new Date().getFullYear()
-        const csv = opts?.csvSeparator
-        // Only the session supplies readings. A file's fields already have a meaning, even text like 007 or =1+2.
-        const cells = (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }): CellInput => {
-          if (csv === undefined) return c
-          const value = fieldValue(c.input, csv === ';')
-          return { ...c, read: value === null ? ['s'] : typeof value === 'number' ? ['n', value, ''] : ['b', value] }
-        })
+        const cells = (a[1] as CellInput[]).map(({ read: _, unquote: __, ...c }) => c)
         const written = this.local({ t: 'set', id: this.id(), sheet: this.path(a[0]), cells, ...(locale ? { locale } : {}), ...(year ? { year } : {}), ...(opts?.validate ? { validate: true } : {}), ...(opts?.around ? { around: true } : {}), ...(opts?.grow ? { grow: true } : {}) })
         const table = opts?.addRow
         return table === undefined ? written : written.then((res) => this.addRow(a[0], table, res as XlsxEditResult))
@@ -251,6 +253,53 @@ export class XlsxCollab implements Adapter<XOp> {
       if (!res) throw e
       return { ...res, rowRefused: true }
     }
+  }
+
+  /**
+   * A delimited text file as a new sheet after sheet `near`. The worker of a document of one's own streams the file into
+   * it; here the others have no file, and receive its cells: what the same reader made of them, never read as typing.
+   */
+  private async importFile(near: string, src: Blob | ArrayBuffer | string, params: { name?: string; sep?: string; encoding?: string }): Promise<XlsxEditResult> {
+    // (a file that cannot be read, or fits no sheet, fails here: before a sheet is added for everybody)
+    const { name, parts, cols } = await this.client.direct('collab.xlsx.fields', src, params)
+    const show = (r: unknown) => void (r && this.client.notify('collab:xlsx', { ...(r as XlsxEditResult), imported: true }))
+    let made = ''
+    const add = (after?: string) => this.submit!({ t: 'book', id: (made = this.id()), op: { op: 'add', name: name || 'Imported', after } }) as Promise<XlsxEditResult | null>
+    // (`near` deleted by someone while the file was read, or while this was on its way: the sheet goes last)
+    const res = (this.meta.sheets.some((s) => s.path === near) ? await add(near) : null) ?? (await add())
+    const sheet = res?.added
+    if (!sheet) throw new Error('The file was not imported: no sheet could be added for it')
+    // The list of sheets as it is by now: others may have changed it since. The new one may be gone from it, and its path
+    // be that of a sheet somebody made after that, which is not to be written to.
+    const there = () => this.born.get(sheet) === made
+    const answer = (): XlsxEditResult => ({ ...res, sheets: this.sheets, added: there() ? sheet : undefined })
+    show(answer())
+    // (asked again as each of them is about to be made: what the others did may be on its way here)
+    const put = (op: XOp) => {
+      this.onto.set(op, made)
+      return this.submit!(op).catch((e) => {
+        if (e instanceof Nothing) return null
+        throw e
+      })
+    }
+    // The widths come first: applied at once, they would be made again after every part. All in one go, so that nothing
+    // is ordered here between two parts but what the session moves the later ones past.
+    const share = Math.ceil(cols.length / IMPORT_WIDTHS)
+    const widths: Promise<unknown>[] = []
+    for (let i = 0; i < cols.length; i += share) {
+      const runs = cols.slice(i, i + share)
+      const px = runs.reduce((most, x) => Math.max(most, x.w), 0)
+      widths.push(put({ t: 'sheet', id: this.id(), sheet, op: { op: 'colWidth', c0: runs[0].min, c1: runs[runs.length - 1].max, px } }))
+    }
+    const cells = parts.map((part) => put({ t: 'set', id: this.id(), sheet, cells: part, ordered: true }).then(show))
+    // As alone, an import is no step to undo (the sheet can be deleted), and what was done before it stays done: Undo
+    // right after it would take back something older, out of sight.
+    this.done++
+    this.undoStack = []
+    this.redoStack = []
+    this.publishHistory()
+    await Promise.all([Promise.all(widths).then((done) => show(done.at(-1))), ...cells])
+    return answer()
   }
 
   private pbook(b: BookOp): PBookOp {
@@ -436,12 +485,20 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   pessimistic(op: XOp): boolean {
-    return isStructural(op)
+    return isStructural(op) || (op.t === 'set' && !!op.ordered)
+  }
+
+  /** a part of an import whose sheet was deleted since: nothing is made of it, also where another sheet has its path by now */
+  private stray(op: XOp) {
+    const made = this.onto.get(op)
+    if (made !== undefined && 'sheet' in op && this.born.get(op.sheet) !== made) throw new Nothing()
   }
 
   async vet(op: XOp): Promise<void> {
+    this.stray(op)
+    if (op.t !== 'sheet') return
     const e = this.steps.get(op)
-    if (!e || op.t !== 'sheet') return void (await this.client.direct('collab.xlsx.vet', op))
+    if (!e) return void (await this.client.direct('collab.xlsx.vet', op))
     this.steps.delete(op)
     const puts = op.op.op === e.redo.op
     if (e.gone || e.in === puts) throw new Nothing()
@@ -505,6 +562,7 @@ export class XlsxCollab implements Adapter<XOp> {
 
   private async write(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
     if (op.t === 'comment') return applyComment(this.client, op)
+    if (kind === 'local' && !this.pessimistic(op)) this.stray(op)
     // (a revert that follows structural changes always says what it takes back: one from the room without it is no
     // editor's, and each copy's own record would not be every copy's)
     if (kind !== 'local' && op.t === 'revert' && op.follows && op.rec === undefined) op.rec = null
@@ -520,6 +578,11 @@ export class XlsxCollab implements Adapter<XOp> {
     delete op.renamed
     delete op.did
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind)
+    if (op.t === 'book') {
+      if (op.op.op === 'delete') this.born.delete(op.op.path)
+      if (res?.added) this.born.set(res.added, op.id)
+      if (res?.sheets) this.sheets = res.sheets
+    }
     // (checked where the paste was made, in that one call: nobody else is asked about it)
     if (op.t === 'set') delete op.around
     // one that wrote header cells of tables, with the columns it renamed

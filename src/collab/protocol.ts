@@ -102,8 +102,11 @@
  *   the rest; what a revert says of rows past it is taken, and follows rows
  *   inserted and deleted meanwhile; in the state of a spreadsheet a cell a dynamic array filled
  *   counts as the empty one it is elsewhere, and a format of whole columns makes the column's format before its cells'
+ * - 45: a paragraph of a document says the look of its mark (`ParaDirty.mark`): of an empty line, and of a list's number
+ * - 46: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
+ *   and a file converted has more definitions for the lists that count apart
  */
-export const OPS_REV = 44
+export const OPS_REV = 46
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

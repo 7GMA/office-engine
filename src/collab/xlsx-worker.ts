@@ -202,8 +202,8 @@ export class XlsxCollabWorker {
     // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
     // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
     // columns inserted or deleted, which are asked about before they are sent (`vet`) and applied here when the hub has
-    // ordered them, after what others did meanwhile.
-    this.ed.unchecked = kind !== 'local' || isStructural(op)
+    // ordered them, after what others did meanwhile. The parts of a file imported (`ordered`) wait for the hub too.
+    this.ed.unchecked = kind !== 'local' || isStructural(op) || (op.t === 'set' && !!op.ordered)
     try {
       res = await this.run(run)
     } catch (e) {
@@ -276,8 +276,14 @@ export class XlsxCollabWorker {
       // comments are set through the engine (main-thread adapter)
       case 'comment':
         return null
-      case 'set':
-        return ed.setCells(await this.sheet(op.sheet), op.cells, setOptions(op))
+      case 'set': {
+        const at = await this.sheet(op.sheet)
+        // (rows inserted meanwhile can push a cell past the end of the sheet: dropped, as they drop what is there)
+        const end = this.wb.sheetsData.get(at)?.rowLimit ?? Infinity
+        const cells = op.cells.some((c) => c.r >= end) ? op.cells.filter((c) => c.r < end) : op.cells
+        if (!cells.length && op.cells.length) throw new SkipOp()
+        return ed.setCells(at, cells, setOptions(op))
+      }
       case 'fmt':
         return ed.format(await this.sheet(op.sheet), op.range, op.patch)
       case 'sheet':

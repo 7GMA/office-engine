@@ -149,6 +149,8 @@ export interface ConvHooks {
     layer?: Layer
     marker?: ListMarker
     rec?: ParaRecord
+    /** the look (`w:rPr`) of text typed in it while it is empty: not that of its mark */
+    typed?: XEl
     /**
      * The XML is the file's own paragraph: its comment marks are read, as when the file was opened, from the threads
      * open where it stands in the file (`open`) and those whose range began before it (`before`). Generated XML instead
@@ -765,6 +767,8 @@ export class Converter {
     }
     this.inlines(el.c, base, undefined, undefined, sink)
     stand(cur.runs.length)
+    // an empty line of which the mark has a look of its own: what is typed there is written with it, and shown so at once
+    if (pid !== undefined && kid(pPr, 'rPr')?.c.length) for (const part of parts) if (!part.runs.length) part.caret = { t: 'text', text: '', s: forced?.typed ? merge<RunStyle>(base, this.styles.char(kid(forced.typed, 'rStyle')?.a.val), readRPr(forced.typed, this.theme)) : markRs }
     // (one not met among the runs, in a text box say, stands at the paragraph's start)
     for (const part of parts) {
       const here = bm.filter((name) => (stands.get(name)?.part ?? parts[0]) === part)
@@ -2092,11 +2096,11 @@ export class DocxDocument {
   /**
    * Re-converts generated paragraph XML into blocks (styles, list levels resolved by the engine). `asRead`: the XML is
    * the file's own paragraph `pid`, which has the comment threads it had when the file was read. `inBoxes`: the
-   * paragraphs in its text boxes.
+   * paragraphs in its text boxes. `typed`: the look of text typed in it while it is empty, where that is not its mark's.
    */
-  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = []): { blocks: Block[]; rec: ParaRecord } {
+  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = [], typed?: string): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
-    const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker }
+    const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker, ...(typed ? { typed: parseXml(typed, undefined, DOCX_UNDERSTOOD) } : {}) }
     const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])

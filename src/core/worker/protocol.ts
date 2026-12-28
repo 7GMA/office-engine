@@ -9,6 +9,7 @@ import type { XOp } from '../../collab/xlsx-ops'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
+import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
@@ -290,6 +291,8 @@ export interface Methods {
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
+  /** what `xlsx.import` would put in the new sheet, for the room; nothing is changed */
+  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string }): FileFields
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */

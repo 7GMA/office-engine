@@ -1,4 +1,4 @@
-import type { Block, CellSpec, Inline, Paragraph, ParaSpec, SpecRun, Table, TableSpec, TrackMark } from './types'
+import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, Table, TableSpec, TrackMark } from './types'
 
 /**
  * A page number field with more than its name: the name and its switches (`PAGE \* roman`, `NUMPAGES \# "00"`), or
@@ -146,3 +146,10 @@ export const isBlockId = (x: unknown): x is number => Number.isSafeInteger(x) &&
  */
 export const fileTable = (item: number): number => -1 - item
 export const tableOf = (id: number): number => -1 - id
+
+/** `pd` with this mark: how a paragraph's mark looks goes with its text (an Enter, all of it deleted), and is no look someone gave it */
+export const markedAs = (pd: ParaDirty | undefined, mark: ParaDirty['mark']): ParaDirty | undefined => {
+  if (pd?.mark === mark) return pd
+  const { mark: _, ...rest } = pd ?? {}
+  return mark ? { ...rest, mark } : Object.keys(rest).length ? rest : undefined
+}

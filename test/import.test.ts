@@ -8,7 +8,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import { xlsxDigest } from '../src/collab/xlsx-worker'
 import { Engine } from '../src/core/worker/engine'
-import { loadDelimited, type LoadReport } from '../src/core/xlsx/import'
+import { importName, loadDelimited, type LoadReport } from '../src/core/xlsx/import'
 import type { BlockOut, RowOut, SheetProgress } from '../src/core/xlsx/types'
 import { SheetData, T_BOOL, T_NUM, T_STR } from '../src/core/xlsx/workbook'
 import { en } from '../src/react/strings/en'
@@ -329,6 +329,16 @@ describe('CSV through the engine', () => {
       ['1', '10'],
       ['new'],
     ])
+  })
+
+  test('the sheet of an import is named as asked, or after the file', () => {
+    const from = (name: string | undefined, file?: string) => importName({ name: file } as Parameters<typeof importName>[0], name)
+    expect(from('data.2024')).toBe('data.2024')
+    expect(from('Sales 25.12.2026', 'x.tsv')).toBe('Sales 25.12.2026')
+    expect(from('  ')).toBe('')
+    expect(from(undefined, 'cities.tsv')).toBe('cities')
+    expect(from(undefined, 'v1.2 cities.txt')).toBe('v1.2 cities')
+    expect(from(undefined)).toBe('')
   })
 
   test('xlsx.import: a new sheet after the current one with the file’s rows, named after the file', async () => {
