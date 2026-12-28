@@ -1548,6 +1548,39 @@ test('automatic text of a dark paragraph is over its shading: also the number th
   expect(ink('floats')).toEqual({ r: 0, g: 0, b: 0, a: 1 })
 })
 
+test('the paragraphs of one box have one straight edge, where the first line of any of them hangs out to (#319)', async () => {
+  const shd = '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>'
+  const side = (s: string) => `<w:${s} w:val="single" w:sz="8" w:space="4" w:color="0000FF"/>`
+  const bdr = `<w:pBdr>${['top', 'left', 'bottom', 'right'].map(side).join('')}</w:pBdr>`
+  const plain = '<w:ind w:left="720" w:right="720"/>'
+  const hung = '<w:ind w:left="720" w:right="720" w:hanging="360"/>'
+  /** the sides (px) of the boxes filled, and of the lines down their left, for paragraphs of these properties */
+  const edges = async (...pPr: string[]) => {
+    const [page] = await layout(pPr.map((x, i) => para(`p${i}`, x)).join(''))
+    const paths = page.items.filter((x) => x.t === 'path') as Extract<DrawItem, { t: 'path' }>[]
+    const xs = (d: (typeof paths)[number]['d']) => d.flatMap((s) => ('x' in s ? [s.x] : []))
+    // (the first is the page)
+    const fills = paths.filter((x) => x.fill).slice(1)
+    const lefts = paths.filter((x) => x.stroke && new Set(xs(x.d)).size === 1).map((x) => xs(x.d)[0])
+    return { left: fills.map((x) => Math.round(Math.min(...xs(x.d)))), right: fills.map((x) => Math.round(Math.max(...xs(x.d)))), lines: [...new Set(lefts.map(Math.round))].length }
+  }
+  const [l, r] = [96 + 48, 816 - 96 - 48]
+  // a callout with a list item in it: before, between and after
+  const box = await edges(bdr + shd + plain, bdr + shd + hung, bdr + shd + plain)
+  expect(new Set(box.left).size).toBe(1)
+  expect(box.left[0]).toBeLessThan(l - 24)
+  expect(new Set(box.right).size).toBe(1)
+  // (one line down each side)
+  expect(box.lines).toBe(2)
+  // shading alone
+  expect(await edges(shd + plain, shd + hung, shd + plain)).toMatchObject({ left: [l - 24, l - 24, l - 24], right: [r, r, r] })
+  // right to left they hang out on the right
+  expect(await edges(shd + '<w:bidi/>' + plain, shd + '<w:bidi/>' + hung)).toMatchObject({ left: [l, l], right: [r + 24, r + 24] })
+  // of another box, or beside none: each its own
+  const other = shd.replace('FFF2CC', 'DDEEFF')
+  expect(await edges(shd + plain, other + hung, shd + plain)).toMatchObject({ left: [l, l - 24, l] })
+})
+
 test('a run that says its color is automatic does not take that of its style (#319)', async () => {
   const styles = '<w:style w:type="paragraph" w:styleId="Dark"><w:name w:val="Dark"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="000000"/></w:pPr><w:rPr><w:color w:val="000000"/></w:rPr></w:style>'
   const pages = await layout('<w:p><w:pPr><w:pStyle w:val="Dark"/></w:pPr><w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t>auto</w:t></w:r><w:r><w:t>styled</w:t></w:r></w:p>', { styles })

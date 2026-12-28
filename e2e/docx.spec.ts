@@ -648,8 +648,7 @@ test('text of the automatic color is white on a dark fill, and stays automatic i
   expect(await ink('blacked out')).toBe(black)
   expect(await ink('red')).toBe('rgb(255, 0, 0)')
   // typed into the dark cell: white too, and no color is written
-  await v.page.locator('[data-o]', { hasText: /^head/ }).first().click()
-  await v.page.keyboard.press('End')
+  await v.selectText('head', 'end')
   await v.page.keyboard.type('er')
   expect(await ink('header')).toBe(white)
   const xml = (await mainXml((await v.save()).bytes))!
