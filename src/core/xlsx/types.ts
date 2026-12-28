@@ -414,6 +414,17 @@ export interface XlsxEditResult {
   sheets?: SheetInfo[]
   /** sheets whose formula values changed (cached rows are stale) */
   recalc?: number[]
+  /**
+   * the action made a value of a circular reference (formulas that read their own results) 0, or entered a formula
+   * that is in one, in a workbook without iterative calculation: cells of the circle, which show 0 until it is broken
+   * (8 at most)
+   */
+  circular?: { sheet: number; r: number; c: number }[]
+  /**
+   * in a room, the action changed what an iterated circle reads that holds the time or a random number: cells of it,
+   * which keep their values, as no two copies would compute it alike (8 at most)
+   */
+  uncomputed?: { sheet: number; r: number; c: number }[]
   /** the sheet reaches further than before (a formula filled cells past its last row / column): its rows and columns now */
   grown?: { rows: number; cols: number }
   /**

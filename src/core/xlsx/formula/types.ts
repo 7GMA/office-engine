@@ -57,6 +57,8 @@ export interface CellProvider {
    * down), read and kept once for all of them (optional): at least the rows asked for.
    */
   running?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): Cells | undefined
+  /** the formula asks for the values of a range a function of it did not get to (optional) */
+  ask?(sheet: string | undefined, r0: number, c0: number, r1: number, c1: number): void
   /** used extent of a sheet, to clip whole-row/column ranges (optional) */
   bounds?(sheet: string | undefined): { rows: number; cols: number }
   /** sheet exists? (unknown sheet -> #REF!) optional */

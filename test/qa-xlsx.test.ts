@@ -421,10 +421,10 @@ describe('xlsx: formulas that were not computed', () => {
     expect(await o.shown(0, 1, 0)).toBe('101')
     expect(await o.shown(0, 700, 0)).toBe('800')
     expect(await o.shown(0, N - 1, 0)).toBe(String(100 + N - 1))
-    // a circular reference longer than the stack is deep: an error, not a hang
+    // a circular reference longer than the stack is deep: 0, not a hang
     await o.set(0, 'A1', `=A${N}`)
-    expect(await o.shown(0, N - 1, 0)).toBe('#REF!')
-    expect(await o.shown(0, 0, 0)).toBe('#REF!')
+    expect(await o.shown(0, N - 1, 0)).toBe('0')
+    expect(await o.shown(0, 0, 0)).toBe('0')
     await o.set(0, 'A1', '1')
     expect(await o.shown(0, N - 1, 0)).toBe(String(N))
   }, 30000)
