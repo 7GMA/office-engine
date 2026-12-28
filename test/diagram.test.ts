@@ -341,6 +341,24 @@ describe('PlantUML', () => {
     for (const p of ['start>a', 'a>c?', 'c?>b(y)', 'c?>d?', 'd?>e(z)', 'd?>f(n)', 'b>more?', 'e>more?', 'f>more?', 'more?>g', 'g>more?', 'h>again?', 'i>bar', 'j>bar', 'bar>end']) expect(pairs).toContain(p)
   })
 
+  test('an actor can link directly to a shorthand use case, component or actor', () => {
+    for (const [target, name, shape] of [['(Start)', 'Start', 'ellipse'], ['[Web app]', 'Web app', 'component'], [':Guest:', 'Guest', 'actor']]) {
+      const g = graphOf(parsePlantUml(`@startuml\nactor User\nUser -> ${target}\n@enduml`)[0])
+      expect(g.nodes.map((n) => [n.id, n.shape])).toEqual([['User', 'actor'], [name, shape]])
+      expect(g.edges[0]).toMatchObject({ from: 'User', to: name, head: 'arrow' })
+      const reverse = graphOf(parsePlantUml(`@startuml\nactor User\n${target} <- User\n@enduml`)[0])
+      expect(reverse.edges[0]).toMatchObject({ from: name, to: 'User', tail: 'arrow' })
+    }
+    const g = graphOf(parsePlantUml('@startuml\nactor User\nUser --> (Start) : begins\n@enduml')[0])
+    expect(g.edges[0]).toMatchObject({ from: 'User', to: 'Start', label: 'begins', head: 'arrow' })
+  })
+
+  test('shorthand in the text of a message does not change a sequence into a graph', () => {
+    const [m] = parsePlantUml('@startuml\nactor User\nUser -> App : call (x)\nApp --> User : reply [ok] -> (next)\n@enduml')
+    if (m.t !== 'sequence') throw new Error(m.t)
+    expect(m.seq.events.flatMap((e) => e.t === 'msg' ? [e.text] : [])).toEqual(['call (x)', 'reply [ok] -> (next)'])
+  })
+
   test('use case and component elements', () => {
     const g = graphOf(parsePlantUml('@startuml\nactor :Shopper: as S\nusecase "Pay now" as UC\nS --> UC\n[Front end] -up-> [API]\nnode "Box" as N\ncloud Net\nN --> Net\n@enduml')[0])
     const n = Object.fromEntries(g.nodes.map((x) => [x.id, x]))
