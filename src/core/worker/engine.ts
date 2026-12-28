@@ -5,7 +5,7 @@ import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
-import { isPdf, namedPdf } from '../filetype'
+import { isPdf, isZip, namedPdf } from '../filetype'
 import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
 import { declaredEncoding, readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
@@ -123,7 +123,7 @@ export class Engine {
         first = inside.subarray(0, 4096)
       }
     }
-    const head = first[0] === 0x50 && first[1] === 0x4b && !mayBePlain(name) ? null : first
+    const head = isZip(first) && !mayBePlain(name) ? null : first
     // Word / Excel / PowerPoint 97-2003, RTF, flat OpenDocument: converted to the Office Open XML file they open as (editable)
     const legacy = head && legacyFormatOf(head)
     let converted: Converted | null = null

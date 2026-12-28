@@ -16,6 +16,7 @@ import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
 import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
+import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, type Resolved, type Table } from './marks'
@@ -1169,6 +1170,12 @@ function vetted(blocks: Block[], own: Set<string>): Block[] {
  * document's pictures by the part that holds them, as data: URLs.
  */
 export function saveMarkdown(source: string, blocks: Block[], images: Map<string, string> = new Map()): Saved {
+  const held = heldText(source)
+  const saved = savedText(held.text, blocks, images)
+  return { ...saved, text: held.file(saved.text) }
+}
+
+function savedText(source: string, blocks: Block[], images: Map<string, string>): Saved {
   const read = unitsOfSource(source)
   const parts = source.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
   const eols = parts.map((l) => /(\r\n|\r|\n)$/.exec(l)?.[0] ?? '')

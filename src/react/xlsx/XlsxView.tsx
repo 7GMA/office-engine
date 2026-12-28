@@ -4,6 +4,7 @@ import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks 
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { copiedCells, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
+import { endOfText } from '../../core/markdown/control'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
 import { readText } from '../../core/textfile'
@@ -729,7 +730,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   /** the rows of a text file as cell edits of a new sheet (parsed here, sent through the session) */
   const importRows = async (file: Blob, name: string, sep?: string) => {
     const after = curId
-    const { text } = readText(new Uint8Array(await file.arrayBuffer()), file.type)
+    const whole = readText(new Uint8Array(await file.arrayBuffer()), file.type).text
+    // (without the Ctrl+Z an old DOS program ends a file with)
+    const text = whole.slice(0, endOfText(whole))
     const separator = sep ?? detectSeparator(text)
     const rows = parseCsv(text, separator)
     const res = await client.call('xlsx.bookOp', { op: 'add', name, after: store.indexOf(after) })

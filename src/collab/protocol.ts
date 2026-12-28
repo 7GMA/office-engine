@@ -82,8 +82,10 @@
  *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
  * - 36: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
  *   chosen in another column
+ * - 37: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
+ *   itself)
  */
-export const OPS_REV = 36
+export const OPS_REV = 37
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
