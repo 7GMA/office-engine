@@ -384,6 +384,18 @@ function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
 }
 
 /**
+ * A paragraph whose last character is a line break ends in an empty line. The browser draws none, and takes the end of
+ * the paragraph and the start of the next one for one place: an input method then writes over both (#603).
+ */
+function endsInBreak(p: Paragraph): boolean {
+  for (let i = p.runs.length - 1; i >= 0; i--) {
+    const x = p.runs[i]
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram) return x.t === 'text' && x.text.endsWith('\n')
+  }
+  return false
+}
+
+/**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
@@ -457,6 +469,11 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
         ) : (
           '\u200B'
         ))}
+      {last && endsInBreak(p) && (
+        <span data-o={o} data-empty="" style={{ fontSize: pt(p.markSz), fontFamily: p.markFont }}>
+          {'\u200B'}
+        </span>
+      )}
     </Tag>
   )
 }

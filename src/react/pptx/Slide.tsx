@@ -277,6 +277,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare }: { tex
           )
         })
         const empty = o === 0
+        // (a paragraph that ends in a line break ends in an empty line, which the browser does not draw by itself; see
+        // `endsInBreak` in docx/render.tsx)
+        const end = [...p.runs].reverse().find((r) => r.fld || r.br || r.text)
+        const broken = !!end && !end.fld && (end.br || end.text.endsWith('\n'))
         return (
           <div key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined}>
             {p.bullet && !empty && (
@@ -297,6 +301,11 @@ export const TextView = memo(function TextView({ text, flow, edit, bare }: { tex
               ) : (
                 '\u200B'
               ))}
+            {broken && (
+              <span data-o={edit ? o : undefined} data-empty={edit ? '' : undefined} style={{ fontSize: `${p.endSz}pt` }}>
+                {'\u200B'}
+              </span>
+            )}
           </div>
         )
       })}
