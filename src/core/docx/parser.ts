@@ -1235,6 +1235,8 @@ export class Converter {
 
     interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; tcB: ReturnType<typeof readTableBorders>; gone?: boolean; ri: number; said: SaidWidth }
     const grid: { row: TableRow; cells: Tmp[] }[] = []
+    /** the columns the rows leave out before and after their cells */
+    const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
     let nCols = cols.length
     const hasGrid = !noGrid(cols, this.room)
     rowEls.forEach((tr, ri) => {
@@ -1249,7 +1251,10 @@ export class Converter {
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
-      if (col) row.before = col
+      if (col) {
+        row.before = col
+        blanks.push({ g: 0, span: col, w: saidWidth(kid(trPr, 'wBefore')), blank: true })
+      }
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
         const tcPr = kid(tc, 'tcPr')
@@ -1306,6 +1311,8 @@ export class Converter {
         })
         col += span
       }
+      const after = columnsBefore(kid(trPr, 'gridAfter')?.a.val, cols.length)
+      if (after) blanks.push({ g: col, span: after, w: saidWidth(kid(trPr, 'wAfter')), blank: true })
       nCols = Math.max(nCols, col)
       grid.push({ row, cells })
     })
@@ -1338,7 +1345,7 @@ export class Converter {
       }
       return row
     })
-    const fit = hasGrid ? undefined : tableFit(cols, grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
+    const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
     return {
       t: 'tbl',
       cols,

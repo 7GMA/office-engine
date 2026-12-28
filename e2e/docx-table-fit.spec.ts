@@ -5,6 +5,49 @@ import { docxBlocks, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
 
+for (const part of [0.5, 1.5])
+  test(`a table of ${part * 100} % of the text is that wide in the editor too, with a column dragged and in the file (#317)`, async () => {
+    const body = (align: string) => `${para('before')}<w:tbl><w:tblPr>${align}<w:tblW w:w="${part * 5000}" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell('Description of item', 2500)}${cell('Amount 1234.5', 2500)}</w:tr></w:tbl>${para('after')}`
+    const open = async (editable: boolean, align = '') => {
+      const b64 = Buffer.from(await (await bareDocx(body(align))).arrayBuffer()).toString('base64')
+      const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`, name: 'case.docx', editable, onSave: true })
+      await v.page.locator('.de-page td').first().waitFor()
+      return v
+    }
+    const half = part / 2
+    /** where the table starts and ends, as shares of the text */
+    const ends = (v: Viewer) =>
+      v.page.evaluate(() => {
+        const p = document.querySelector('.de-page .de-p')!.getBoundingClientRect()
+        const t = document.querySelector('.de-page table')!.getBoundingClientRect()
+        return [(t.left - p.left) / p.width, (t.right - p.left) / p.width].map((x) => +x.toFixed(1))
+      })
+    const read = await open(false)
+    expect(await shares(read)).toEqual([half, half])
+    const centred = await open(true, '<w:jc w:val="center"/>')
+    expect(await ends(centred)).toEqual(await ends(await open(false, '<w:jc w:val="center"/>')))
+    const v = await open(true)
+    expect(await shares(v)).toEqual([half, half])
+    // the handles are on the edges of the columns
+    const edges = await v.page.evaluate(() => [...document.querySelectorAll('.de-page td')].map((td, i) => Math.abs(td.getBoundingClientRect().right - document.querySelectorAll('.de-col-resize')[i].getBoundingClientRect().left - 3)))
+    for (const d of edges) expect(d).toBeLessThan(2)
+
+    const text = (await v.page.locator('.de-page .de-p').first().boundingBox())!.width
+    const box = (await v.page.locator('.de-col-resize').first().boundingBox())!
+    await v.page.mouse.move(box.x + box.width / 2, box.y + 5)
+    await v.page.mouse.down()
+    await v.page.mouse.move(box.x + box.width / 2 - text / 10, box.y + 5, { steps: 6 })
+    await v.page.mouse.up()
+    await v.page.waitForTimeout(200)
+    const now = await shares(v)
+    expect(Math.abs(now[0] - (half - 0.1))).toBeLessThan(0.02)
+    expect(Math.abs(now[0] + now[1] - part)).toBeLessThan(0.02)
+    const { cols } = await savedCols(v)
+    expect(Math.abs(cols[0] + cols[1] - 468 * part)).toBeLessThan(3)
+    expect(Math.abs(cols[0] - 468 * (half - 0.1))).toBeLessThan(4)
+    expect(v.errors).toEqual([])
+  })
+
 const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="pct"/></w:tcPr>${para(text)}</w:tc>`
 const doc = () =>
   bareDocx(

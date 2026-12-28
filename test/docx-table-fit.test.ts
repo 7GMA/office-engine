@@ -48,6 +48,23 @@ describe('the widths of a table with placeholders for a grid', () => {
     expect(await cols(tbl([100, 100], [[cell(dxa(2000)), cell()]]))).toEqual([100, 100])
   })
 
+  test('of columns a row leaves out before or after its cells', async () => {
+    const row = (tr: string, ...cells: string[]) => `<w:tr><w:trPr>${tr}</w:trPr>${cells.join('')}</w:tr>`
+    const of = (rows: string, grid = 3) => cols(tbl(Array(grid).fill(100), [], pct(5000)).replace('</w:tbl>', `${rows}</w:tbl>`))
+    const half = cell(pct(2000))
+    // as wide as the row says
+    expect(await of(row('<w:gridAfter w:val="1"/><w:wAfter w:w="1000" w:type="pct"/>', half, half))).toEqual([187.2, 187.2, 93.6])
+    expect(await of(row('<w:gridBefore w:val="1"/><w:wBefore w:w="1000" w:type="pct"/>', half, half))).toEqual([93.6, 187.2, 187.2])
+    // nothing says it: a cell of another row does; no cell is in it: as narrow as the grid has it
+    expect(await of(row('<w:gridAfter w:val="1"/>', half, half) + row('', half, half, cell(pct(1000))))).toEqual([187.2, 187.2, 93.6])
+    const [a, b, last] = await of(row('<w:gridAfter w:val="1"/>', cell(pct(2500)), cell(pct(2500))))
+    expect([a, a + b + last]).toEqual([b, expect.closeTo(468, 0)])
+    expect(last).toBeCloseTo(5, 0)
+    expect((await of(row('<w:gridBefore w:val="1"/>', cell(pct(2500)), cell(pct(2500)))))[0]).toBeCloseTo(5, 0)
+    // damaged: none
+    expect(await of(row('<w:gridAfter w:val="99"/>', cell(pct(2500)), cell(pct(2500))), 2)).toEqual([234, 234])
+  })
+
   test('without a grid, or one of zeros; the text width where Word goes by the content', async () => {
     expect(await cols(tbl([], [[cell(dxa(2000)), cell(dxa(4000))]]))).toEqual([100, 200])
     expect(await cols(tbl([0, 0], [[cell(), cell()]], pct(2500)))).toEqual([117, 117])
@@ -112,6 +129,20 @@ describe('a change of such a table', () => {
     const b = await saved((t) => mergeCells(t, { r0: 0, g0: 0, r1: 0, g1: 1 })!)
     expect(b.grid).toEqual([2340, 7020])
     expect(b.said).toEqual(['9360 dxa', '2340 dxa', '7020 dxa'])
+  })
+
+  test('a row that leaves columns out: the grid written has them, and it opens as it was', async () => {
+    const skip = (k: string) => `<w:grid${k} w:val="1"/><w:w${k} w:w="1000" w:type="pct"/>`
+    const half = cell(pct(2000))
+    const body = tbl([100, 100, 100], [], pct(5000)).replace('</w:tbl>', `<w:tr><w:trPr>${skip('After')}</w:trPr>${half}${half}</w:tr><w:tr><w:trPr>${skip('Before').replace('1000', '500')}</w:trPr>${half}</w:tr></w:tbl>`)
+    const { engine, table } = await open(await bareDocx(body + para('end')))
+    const now = columnWidths(table, 468)
+    expect([now.length, now.reduce((a, b) => a + b, 0)]).toEqual([3, expect.closeTo(468, 0)])
+    const t = { ...table, cols: now, fit: undefined, tid: 9_100_001 }
+    await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
+    const again = (await open((await engine.call('save', [])) as Blob)).table
+    expect(again.cols.map((w) => +w.toFixed(1))).toEqual(now.map((w) => +w.toFixed(1)))
+    expect([again.fit, again.rows[0].before, again.rows[1].before]).toEqual([undefined, undefined, 1])
   })
 
   test('no change of it leaves the file as it is', async () => {

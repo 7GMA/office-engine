@@ -604,7 +604,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       })
     : null
   const table = (
-    <table className="de-tbl" style={style}>
+    // (with handles it is in a box as wide as it: a share of the text is that box's)
+    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (

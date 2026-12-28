@@ -37,9 +37,10 @@ export const noGrid = (cols: number[], said: number): boolean => said > 0 && col
 /**
  * The widths of a table whose grid holds only placeholders: the table's own (w:tblW), else what its cells add up to; a
  * column's is the widest cell in it alone, a cell over several shares the rest of its width among those that have none.
- * Undefined: the grid is one, or nothing says better. `room`: about how wide the text around the table is.
+ * Undefined: the grid is one, or nothing says better. `blank`: columns a row leaves out (w:gridBefore, w:gridAfter), as
+ * wide as it says of them; those no cell stands in and nothing speaks of stay as narrow as the grid has them. `room`: about how wide the text around the table is.
  */
-export function tableFit(grid: number[], cells: { g: number; span: number; w: SaidWidth }[], table: SaidWidth, fixed: boolean, room: number): TableFit | undefined {
+export function tableFit(grid: number[], cells: { g: number; span: number; w: SaidWidth; blank?: boolean }[], table: SaidWidth, fixed: boolean, room: number): TableFit | undefined {
   if (grid.some((w) => w >= NARROW)) return undefined
   const n = cells.reduce((a, c) => Math.max(a, c.g + c.span), 0)
   // (a crafted span is no table)
@@ -62,6 +63,10 @@ export function tableFit(grid: number[], cells: { g: number; span: number; w: Sa
       else open.push(k)
     }
     if (rest > 0) for (const k of open) cols[k] = rest / open.length
+  }
+  if (cells.some((c) => c.blank)) {
+    const held = new Set(cells.flatMap((c) => (c.blank ? [] : Array.from({ length: c.span }, (_, k) => c.g + k))))
+    for (let k = 0; k < n; k++) if (!cols[k] && !held.has(k)) cols[k] = Math.max(1, grid[k] ?? 0) / (kind === 'pct' ? room : 1)
   }
   const known = cols.reduce((a, b) => a + b, 0)
   const open = cols.filter((w) => !w).length
