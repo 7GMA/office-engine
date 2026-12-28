@@ -150,6 +150,9 @@ export interface FormatState {
   canRedo: boolean
 }
 
+type Marks = Pick<FormatState, 'b' | 'i' | 'u' | 'strike' | 'va'>
+const marksOf = (s: RunStyle): Marks => ({ b: !!s.b, i: !!s.i, u: !!s.u && s.u !== 'none', strike: !!s.strike, va: s.va })
+
 const path = (pa: string) => pa.split('.').map(Number)
 
 /** the ids of the paragraphs of a table's cells */
@@ -3058,7 +3061,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.onPainter?.(false)
       return
     }
-    const st = this.state()
+    // (of a selection, what its first character has)
+    const sel = this.input.sel()
+    const s = sel && ordered(this, sel)[0]
+    const st = this.state(s && !collapsed(sel) ? { a: s, f: { ...s, o: s.o + 1 } } : sel)
     if (!st) return
     this.painter = {
       b: st.b,
@@ -3093,6 +3099,35 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- toolbar state
 
+  /**
+   * The marks that all of the text selected has: the buttons shown pressed, and what the next press takes off (a
+   * selection that has a mark in part gets it whole, as in Word). Null: no text is selected, or not text alone (a
+   * table between, which no format goes across).
+   */
+  private sharedMarks(sel: Sel): Marks | null {
+    const [s, e] = ordered(this, sel)
+    const [a, b] = [this.container(s.pa), this.container(e.pa)]
+    if (!a || a.list !== b?.list) return null
+    let all: Marks | null = null
+    // (read for each selection, a long one too: no list of its paragraphs is made, and it ends where nothing is shared)
+    for (let i = a.at; i <= b.at; i++) {
+      const p = a.list[i]
+      if (p?.t !== 'p' || p.pid === undefined || p.ro) return null
+      const [from, to] = [i > a.at ? 0 : s.o, i < b.at ? Infinity : e.o]
+      let o = 0
+      for (const x of p.runs) {
+        const at = o
+        o += rlen(x as RRun)
+        // (an object takes no format, see `formatRange`)
+        if (x.t !== 'text' || o <= from || at >= to) continue
+        const m = marksOf(x.s)
+        all = all ? { b: all.b && m.b, i: all.i && m.i, u: all.u && m.u, strike: all.strike && m.strike, va: all.va === m.va ? m.va : undefined } : m
+        if (!all.b && !all.i && !all.u && !all.strike && !all.va) return all
+      }
+    }
+    return all
+  }
+
   state(sel = this.input.sel(), { pendingList = false } = {}): FormatState | null {
     if (!sel) return null
     const [s] = ordered(this, sel)
@@ -3110,7 +3145,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
-      va: rs.va,
       link: (run as { href?: string } | undefined)?.href,
       inTable: s.pa.includes('.'),
       cells: this.cellState(sel),
@@ -3122,10 +3156,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
-      b: !!rs.b,
-      i: !!rs.i,
-      u: !!rs.u && rs.u !== 'none',
-      strike: !!rs.strike,
+      ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),
       color: rs.color,
       hl: rs.hl ?? rs.shd,
       sz: rs.sz ?? p.markSz ?? this.defaultSz,
