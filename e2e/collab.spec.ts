@@ -86,6 +86,184 @@ describe('real-time collaboration', () => {
     expect(v.errors).toEqual([])
   })
 
+  // #421, #434: in a room, what the room has not acknowledged is what a reload would lose
+  test('leaving the page is asked about while the room has not got a change, and the chip says to keep it open', async () => {
+    const id = await room('sample.xlsx')
+    let down = false
+    const sockets: { close(): Promise<void> }[] = []
+    const v = await viewer(
+      { src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true },
+      {
+        setup: (v) =>
+          v.page.routeWebSocket(new RegExp(`:${PORT}/collab`), (ws) => {
+            if (down) return void ws.close()
+            sockets.push(ws)
+            ws.connectToServer()
+          }),
+      },
+    )
+    const asks = () => v.page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+    const settled = () => v.page.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })), null, { timeout: 20_000 })
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    expect(await asks()).toBe(false)
+    // acknowledged: stored by the room, though never saved as a file here
+    await v.typeCell('J10', 'sent')
+    await v.waitShown('J10', 'sent')
+    await settled()
+
+    down = true
+    for (const ws of sockets.splice(0)) await ws.close()
+    await v.page.waitForFunction(() => /keep this page open/.test(document.querySelector('.de-collab')?.textContent ?? ''), null, { timeout: 20_000 })
+    expect(await asks()).toBe(false)
+    await v.typeCell('J11', 'waiting')
+    await v.waitShown('J11', 'waiting')
+    expect(await asks()).toBe(true)
+
+    down = false
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })
+    await settled()
+    expect(v.errors).toEqual([])
+  })
+
+  // a slide's text is written a moment after it is typed: until then the room has not heard of it
+  test('leaving is asked about at once for a slide’s text just typed, and not once the room has it', async () => {
+    const id = await room('sample.pptx')
+    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.pptx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true })
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    const asks = () => v.page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+    await v.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').filter({ hasText: /\w/ }).first().click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    expect(await asks()).toBe(false)
+    await v.page.keyboard.type('Z')
+    expect(await asks()).toBe(true)
+    await v.page.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })), null, { timeout: 20_000 })
+    expect(v.errors).toEqual([])
+  })
+
+  // the sheet is added first, its rows follow: a host that saves at every change has saved in between
+  test('a CSV imported in a room is in what an autosaving host stores last', async () => {
+    const id = await room('sample.xlsx')
+    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true, controller: true })
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    await v.page.evaluate(() => {
+      const w = window as unknown as { __got: string[] }
+      w.__got = []
+      window.__setProps({
+        onSave: async (blob: Blob) => {
+          let s = ''
+          for (const b of new Uint8Array(await blob.arrayBuffer())) s += String.fromCharCode(b)
+          w.__got.push(btoa(s))
+        },
+        onDirtyChange: (dirty: boolean) => void (dirty && window.__ctl.save().catch(() => {})),
+      })
+    })
+    const csv = Array.from({ length: 400 }, (_, i) => `row ${i + 1},${i}`).join('\n')
+    await v.chooseFile(() => v.menu('Import CSV into new sheet…'), { name: 'list.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) })
+    await v.waitShown('A2', 'row 2')
+    await v.page.waitForFunction(() => !window.__ctl.snapshot().dirty, null, { timeout: 20_000 })
+    const got = await v.page.evaluate(() => (window as unknown as { __got: string[] }).__got)
+    const last = fromB64(got.at(-1)!)
+    const { names } = await xlsxSheet(last)
+    expect((await xlsxSheet(last, names.indexOf('list'))).cell('A400')).toBe('row 400')
+    expect(v.errors).toEqual([])
+  })
+
+  /**
+   * Edits, saves that succeed or fail, the connection cut and restored, the room's answers held back, in an order drawn
+   * from a seed. Whatever happened: leaving is asked about while the room has not acknowledged an edit, and "unsaved"
+   * says whether what the host stored last differs from what a save would give now.
+   */
+  for (const seed of [11, 12, 13]) {
+    test(`offline, reconnect and unacknowledged edits in a room, seed ${seed}`, async () => {
+      let n = seed * 7919
+      const random = (k: number) => (n = (n * 48271) % 2147483647) % k
+      const id = await room('sample.xlsx')
+      let down = false
+      /** the answers of the room that are held back */
+      let held: (() => void)[] | null = null
+      const sockets: { close(): Promise<void> }[] = []
+      const v = await viewer(
+        { src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true, controller: true },
+        {
+          setup: (v) =>
+            v.page.routeWebSocket(new RegExp(`:${PORT}/collab`), (ws) => {
+              if (down) return void ws.close()
+              sockets.push(ws)
+              const server = ws.connectToServer()
+              server.onMessage((m) => (held ? held.push(() => ws.send(m)) : ws.send(m)))
+            }),
+        },
+      )
+      await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+      await v.page.evaluate(() => {
+        const w = window as unknown as { __got: string[]; __fail: boolean }
+        w.__got = []
+        window.__setProps({
+          onSave: async (blob: Blob) => {
+            if (w.__fail) throw new Error('refused')
+            let s = ''
+            for (const b of new Uint8Array(await blob.arrayBuffer())) s += String.fromCharCode(b)
+            w.__got.push(btoa(s))
+          },
+        })
+      })
+      const save = (fail = false) =>
+        v.page.evaluate(async (fail) => {
+          ;(window as unknown as { __fail: boolean }).__fail = fail
+          await window.__ctl.save().catch(() => {})
+        }, fail)
+      const cells = async () => {
+        const b64 = await v.page.evaluate(() => (window as unknown as { __got: string[] }).__got.at(-1)!)
+        const sheet = await xlsxSheet(fromB64(b64))
+        return Array.from({ length: 8 }, (_, i) => sheet.cell(`J${i + 1}`)).join()
+      }
+      const asks = () => v.page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+      const release = () => {
+        const waiting = held ?? []
+        held = null
+        for (const send of waiting) send()
+      }
+      await save()
+      /** an edit the room cannot have acknowledged */
+      let unsent = false
+      const log: string[] = []
+      for (let i = 0; i < 20; i++) {
+        const step = random(7)
+        log.push(['edit', 'edit', 'save', 'failed save', 'cut', 'hold', 'restore'][step])
+        if (step <= 1) {
+          const ref = `J${1 + random(8)}`
+          await v.typeCell(ref, `w${i}`)
+          await v.waitShown(ref, `w${i}`)
+          if (down || held) {
+            unsent = true
+            expect({ seed, log, asks: await asks() }).toEqual({ seed, log, asks: true })
+          }
+        } else if (step <= 3) await save(step === 3)
+        else if (step === 4 && !down) {
+          down = true
+          held = null
+          for (const ws of sockets.splice(0)) await ws.close()
+          await v.page.locator('.de-collab-live').waitFor({ state: 'detached', timeout: 20_000 })
+        } else if (step === 5 && !down) held ??= []
+        else {
+          down = false
+          release()
+          await v.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })
+          unsent = false
+        }
+        if (unsent) expect({ seed, log, asks: await asks() }).toEqual({ seed, log, asks: true })
+      }
+      down = false
+      release()
+      await v.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })
+      await v.page.waitForFunction(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })), null, { timeout: 20_000 })
+      const said = await v.page.evaluate(() => window.__ctl.snapshot().dirty)
+      const stored = await cells()
+      await save()
+      expect({ seed, log, dirty: said }).toEqual({ seed, log, dirty: stored !== (await cells()) })
+    }, 90_000)
+  }
+
   test('a newcomer opens the latest snapshot and only replays later edits', async () => {
     const id = await room('sample.xlsx')
     const a = await join(id, 'Ann')
