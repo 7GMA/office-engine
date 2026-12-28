@@ -66,6 +66,12 @@ export function numberSyntax(locale?: string | null): NumberSyntax {
   return s
 }
 
+/** the decimal symbol of numbers written with ASCII digits in the language `tag`; undefined: not known */
+export function decimalOf(tag: string | null | undefined): string | undefined {
+  const s = numberSyntax(tag)
+  return s.locale && !s.digits ? s.decimal : undefined
+}
+
 function syntaxOf(tag: string): NumberSyntax {
   const unmarked = (s: string | undefined) => s?.replace(MARKS, '') ?? ''
   const parts = new Intl.NumberFormat(tag).formatToParts(-1234567.5)

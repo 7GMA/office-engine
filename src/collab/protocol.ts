@@ -63,6 +63,8 @@
  *   growth back gives up only what it took, and keeps a column a formula names
  * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
  *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
+ *   converts the upload itself)
  * - 28: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
  *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
  */

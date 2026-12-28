@@ -5,6 +5,7 @@ import type { SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { fileHex } from '../color'
 import { cssFont } from '../fonts'
+import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
@@ -13,6 +14,7 @@ import { adjValues } from '../pptx/geometry'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
+import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
@@ -1035,15 +1037,20 @@ export class Converter {
           text('\u00AD')
           break
         case 'sym': {
-          // a symbol is an object of its own: shown as its glyph in its font, but kept as the code and font the file has
+          // a symbol is an object of its own: shown as its glyph, but kept as the code and font the file has
           // (as text it was written back as the letter the code reads as in a normal font: Wingdings F0E0, an arrow, became "à")
           if (hidden) break
           const code = parseInt(c.a.char ?? '', 16)
           if (!code) break
           const font = c.a.font
           const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
-          const style = { ...s, font: font ? `"${font}", ${s.font ?? 'serif'}` : s.font }
-          sink.push({ t: 'ref', text: String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
+          const picture = isSymbolFont(font)
+          const shown = picture ? symbolChar(font!, code) : String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code)
+          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
+          // a space is as wide as that of the symbol font)
+          const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
@@ -1636,6 +1643,9 @@ export class DocxDocument {
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
+      // (one character, and a mark: a damaged value says nothing)
+      const decimal = kid(settings, 'decimalSymbol')?.a.val
+      if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -1644,6 +1654,7 @@ export class DocxDocument {
         doc.noteStart[k] = Math.max(1, Math.min(num(kid(pr, 'numStart')?.a.val, 1)!, 999_999))
       }
     }
+    doc.decimal ??= decimalOf(styles.lang)
     return doc
   }
 
@@ -1667,6 +1678,8 @@ export class DocxDocument {
   evenOdd = false
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
+  /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
+  decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -1907,6 +1920,7 @@ export class DocxDocument {
       styles: this.styles.quickStyles(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
+      ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
     }
     let pending: Block[] = []
