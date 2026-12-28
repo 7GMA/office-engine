@@ -66,6 +66,12 @@ export function numberSyntax(locale?: string | null): NumberSyntax {
   return s
 }
 
+/** the decimal symbol of numbers written with ASCII digits in the language `tag`; undefined: not known */
+export function decimalOf(tag: string | null | undefined): string | undefined {
+  const s = numberSyntax(tag)
+  return s.locale && !s.digits ? s.decimal : undefined
+}
+
 function syntaxOf(tag: string): NumberSyntax {
   const unmarked = (s: string | undefined) => s?.replace(MARKS, '') ?? ''
   const parts = new Intl.NumberFormat(tag).formatToParts(-1234567.5)
@@ -201,6 +207,21 @@ export function readTyped(text: string, locale?: string | null): TypedNumber | n
 export function parseNumber(text: string, locale?: string | null): number | null {
   const n = readTyped(text, locale)
   return n && n.kind !== 'percent' && n.currency === undefined ? n.value : null
+}
+
+/**
+ * `n` as the percentage it is typed as in `locale`: 1.5 is `150%`, to 15 digits (those Excel shows) and without an
+ * exponent, which a percentage is not read with. Undefined where that takes more digits than anyone reads.
+ */
+export function percentText(n: number, locale?: string | null): string | undefined {
+  const x = Number((n * 100).toPrecision(15))
+  let t = String(x)
+  if (t.includes('e')) {
+    const places = 14 - Number(t.slice(t.indexOf('e') + 1))
+    if (!Number.isFinite(x) || Math.abs(x) > 1e30 || places > 40) return undefined
+    t = places < 0 ? String(BigInt(x)) : x.toFixed(places).replace(/\.?0+$/, '')
+  }
+  return t.replace('.', numberSyntax(locale).decimal) + '%'
 }
 
 /** `n` as it is typed in `locale` and read back the same: its shortest digits (ASCII), the locale's decimal separator, no grouping */

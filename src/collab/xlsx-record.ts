@@ -5,7 +5,7 @@
  * sheet's formulas are. So a shared undo still finds what it takes back. (A sheet added, moved or duplicated changes
  * nothing in a record: sheets are named by their parts.)
  */
-import { MAX_RESTYLED, packRuns, unpackRuns, type XEntry, type XRec } from '../core/xlsx/editor'
+import { MAX_RESTYLED, packRuns, unpackRuns, type Grown, type XEntry, type XRec } from '../core/xlsx/editor'
 import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, type ColumnRename } from '../core/xlsx/formula'
 import { shiftCols, shiftedFilter, shiftFrozen, shiftMerges } from '../core/xlsx/structure'
 import { mapValidations, shiftValidations, type DataValidation } from '../core/xlsx/validation'
@@ -133,11 +133,13 @@ export function readableRecord(x: unknown): x is XRec {
   if (!obj(x) || !str(x.sheet) || !range(x.range) || !obj(x.styles) || !list(Object.values(x.styles), spec)) return false
   const cell = (c: unknown) => obj(c) && cellKey(c.key) && entry(c.prev) && entry(c.next) && opt(c.prevF, str) && opt(c.nextF, str) && opt(c.prevA, range) && opt(c.nextA, range)
   const rename = (r: unknown) => obj(r) && str(r.table) && str(r.from) && str(r.to) && str(r.sheet) && range(r.area)
+  const spans = (l: unknown, max: number) => list(l, (e) => Array.isArray(e) && int(e[0], max) && int(e[1], max) && e[0] <= e[1])
   return (
     list(x.cells, cell) &&
     opt(x.lay, layout) &&
     opt(x.rules, (l) => list(l, (v) => obj(v) && str(v.sheet) && opt(v.range, range) && list(v.before, rule) && list(v.after, rule))) &&
     opt(x.parts, Array.isArray) &&
+    opt(x.grown, (g) => obj(g) && str(g.table) && spans(g.rows, MAX_ROWS) && spans(g.cols, MAX_COL) && list(g.names, (e) => Array.isArray(e) && int(e[0], MAX_COL) && str(e[1])) && list(g.calc, (e) => Array.isArray(e) && int(e[0], MAX_COL) && orNull(str)(e[1]) && orNull(str)(e[2]))) &&
     opt(x.tails, Array.isArray) &&
     opt(x.renamed, (l) => list(l, rename)) &&
     opt(x.moved, (m) => obj(m) && (m.kind !== 'move' || (str(m.from) && str(m.to) && Number.isInteger(m.dr) && Number.isInteger(m.dc) && range(m.range)))) &&
@@ -176,6 +178,18 @@ function rewriter(c: SheetChange): (f: string, home: string, key?: number) => st
 }
 
 /**
+ * Spans of rows or columns after `n` were inserted (`n < 0`: deleted) at `at`: what is inserted among them is none of
+ * them, where `shiftSpan` takes it into the span.
+ */
+function shiftOwn(spans: [number, number][], at: number, n: number): [number, number][] {
+  return spans.flatMap(([a, b]): [number, number][] => {
+    if (n > 0) return b < at ? [[a, b]] : a >= at ? [[a + n, b + n]] : [[a, at - 1], [at + n, b + n]]
+    const s = shiftSpan(a, b, at, n)
+    return s ? [s] : []
+  })
+}
+
+/**
  * The record `x` after `c`. Null: nothing of it is left, or part of it cannot be moved as it is (an array or a sorted
  * block cut through; what a change wrote into other parts of the file), and nothing of it is taken back: better that
  * than something wrong. `x` itself is not changed.
@@ -186,7 +200,7 @@ export function followRecord(x: XRec, c: SheetChange): XRec | null {
 }
 
 /** whether anything of a record is there to be taken back */
-const left = (x: XRec) => !!(x.cells.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm)
+const left = (x: XRec) => !!(x.cells.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm || x.grown)
 
 /** `followRecord`, whether or not anything is left */
 function step(x: XRec, c: SheetChange): XRec | null {
@@ -233,6 +247,26 @@ function step(x: XRec, c: SheetChange): XRec | null {
     const at = Math.min(here.at, limit(here.axis) - 1)
     const to = shiftRange(x.range, here.axis, here.at, here.n) ?? { ...x.range, [`${a}0`]: at, [`${a}1`]: at }
     out.range = { r0: to.r0, c0: to.c0, r1: Math.min(to.r1, MAX_ROWS - 1), c1: Math.min(to.c1, MAX_COL - 1) }
+  }
+  // ---- a table that grew: its rows and columns where they are now
+  if (x.grown && here) {
+    const g = x.grown
+    const rows = here.axis === 'row' ? shiftOwn(g.rows, here.at, here.n) : g.rows
+    const cols = here.axis === 'col' ? shiftOwn(g.cols, here.at, here.n) : g.cols
+    const moved = <T,>(list: T[], col: (e: T) => number, at: (e: T, col: number) => T) =>
+      list.flatMap((e): T[] => {
+        const to = here.axis === 'col' ? shiftIdx(col(e), here.at, here.n) : col(e)
+        return to === null ? [] : [at(e, to)]
+      })
+    const calc = moved<Grown['calc'][number]>(g.calc, (e) => e[0], (e, c) => [c, e[1], e[2]])
+    const names = moved<Grown['names'][number]>(g.names, (e) => e[0], (e, c) => [c, e[1]])
+    if (rows.length || cols.length || calc.length) out.grown = { ...g, rows, cols, calc, names }
+    else delete out.grown
+  }
+  if (out.grown) {
+    // (the formulas of a table's part are rewritten as those of cells are)
+    const of = (f: string | null) => (f === null ? null : rewrite(f, x.sheet))
+    out.grown = { ...out.grown, calc: out.grown.calc.map(([col, prev, next]) => [col, of(prev), of(next)]) }
   }
   // ---- formulas the change rewrote elsewhere
   if (x.others) {

@@ -581,7 +581,10 @@ function domIn(pel: HTMLElement, at: number): [Node, number] {
   const spans = ownSpans(pel)
   if (!spans.length) return [pel, pel.childNodes.length]
   let pick: HTMLElement | undefined
-  for (const s of spans) {
+  // (the empty line a line break leaves at the end of a paragraph, not the end of the line before)
+  const tail = spans[spans.length - 1]
+  if (tail.hasAttribute('data-empty') && pos.o >= Number(tail.dataset.o)) pick = tail
+  for (const s of pick ? [] : spans) {
     const o = Number(s.dataset.o)
     const end = spanEnd(s)
     if (pos.o >= o && pos.o <= end) {
@@ -1193,6 +1196,7 @@ export class RichInput {
     const due = this.expected
     const at = NAV.has(e.key) ? this.live() : null
     if (NAV.has(e.key)) this.expected = null
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey) this.pastEmpty(e.key === 'ArrowRight', e.shiftKey)
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey, due)) {
       e.preventDefault()
       return
@@ -1207,6 +1211,33 @@ export class RichInput {
       if (!sel) return
       if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) opInsert(this.host, sel, '\t')
     }
+  }
+
+  /**
+   * An empty line holds a character of no width, and the browser stops the caret on both sides of it: an arrow goes on
+   * from its far side, or the first press would show nothing. The end of the text before the empty line a line break
+   * leaves is in that line too (a selection taken over the break ends there).
+   */
+  private pastEmpty(right: boolean, extend: boolean) {
+    const root = this.root
+    const s = root && selPoints(root)
+    const at = s?.focusNode
+    if (!root || !s || at?.nodeType !== 3 || !root.contains(at)) return
+    let span = at.parentElement!
+    if (!span.hasAttribute('data-empty')) {
+      const run = span.closest('[data-o]')
+      let end: Node | null = run
+      while (end?.lastChild) end = end.lastChild
+      // (a run may be drawn in several pieces, as code is: the last of them)
+      const next = at === end && s.focusOffset === (at as Text).length ? run?.nextElementSibling : null
+      if (!next?.hasAttribute('data-empty')) return
+      span = next as HTMLElement
+    }
+    const line = span.firstChild!
+    const o = right !== (getComputedStyle(span).direction === 'rtl') ? 1 : 0
+    if ((at === line && s.focusOffset === o) || (!extend && (s.anchorNode !== at || s.anchorOffset !== s.focusOffset))) return
+    if (extend) getSel(root)?.extend(line, o)
+    else getSel(root)?.collapse(line, o)
   }
 
   /**
