@@ -485,6 +485,7 @@ export const en = {
     tableHeader: 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.',
     pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
     insertKept: 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.',
+    linkPart: 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.',
     hiddenPaste: 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter, or unhide the rows) first.',
     hiddenMerge: 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.',
     hiddenBelow: 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.',
