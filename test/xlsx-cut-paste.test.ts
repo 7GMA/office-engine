@@ -97,6 +97,26 @@ test('empty cells cut whose paste is refused: the step before stays', async () =
   expect(await shown(o, 'E1')).toEqual(['typed'])
 })
 
+test('an edit that writes no cell says so, its Undo and Redo as well: the view keeps a cut through it', async () => {
+  const o = await open({ sheets: [{ name: 'S', rows: rows([['h', 'x'], [1, 2], [3, 4]]) }, { name: 'T', rows: rows([[0]]) }] })
+  type Res = { sheetwide?: boolean; sheets?: unknown[] } | null
+  const call = (m: 'xlsx.sheetOp' | 'xlsx.undo' | 'xlsx.redo' | 'xlsx.bookOp', ...args: unknown[]) => o.engine.call(m, args) as Promise<Res>
+  const layout: SheetOp[] = [
+    { op: 'insertRows', at: 1, n: 1 }, { op: 'deleteRows', at: 1, n: 1 }, { op: 'insertCols', at: 1, n: 1 }, { op: 'deleteCols', at: 1, n: 1 },
+    { op: 'hideRows', a: 1, b: 1, hidden: true }, { op: 'hideCols', a: 1, b: 1, hidden: true }, { op: 'gridlines', show: false }, { op: 'colWidth', c0: 0, c1: 0, px: 90 },
+    { op: 'rowHeight', r0: 0, r1: 0, px: 40 }, { op: 'freeze', rows: 1, cols: 0 }, { op: 'filter', range: range('A1:B3') }, { op: 'filterBy', col: 0, shown: ['1'] }, { op: 'filter', range: null }, { op: 'filter', range: null },
+  ]
+  for (const op of layout) {
+    expect([op.op, (await call('xlsx.sheetOp', 0, op))?.sheetwide]).toEqual([op.op, true])
+    expect([op.op, (await call('xlsx.undo'))?.sheetwide, (await call('xlsx.redo'))?.sheetwide]).toEqual([op.op, true, true])
+  }
+  for (const op of [{ op: 'clear', range: range('A2') }, { op: 'merge', range: range('A2:B2') }, { op: 'fill', range: range('A2:A3'), dir: 'down' }] as SheetOp[]) {
+    expect([op.op, (await call('xlsx.sheetOp', 0, op))?.sheetwide]).toEqual([op.op, undefined])
+    expect([op.op, (await call('xlsx.undo'))?.sheetwide]).toEqual([op.op, undefined])
+  }
+  for (const op of [{ op: 'add' }, { op: 'rename', index: 1, name: 'U' }, { op: 'move', from: 0, to: 1 }, { op: 'duplicate', index: 0 }, { op: 'delete', index: 0 }]) expect((await call('xlsx.bookOp', op))?.sheets?.length).toBeGreaterThan(0)
+})
+
 describe('in a room', () => {
   const start = async (grid: Parameters<typeof rows>[0] | string) => {
     const file = await book({ sheets: [{ name: 'S', rows: typeof grid === 'string' ? grid : rows(grid) }, { name: 'T', rows: rows([[0]]) }] })

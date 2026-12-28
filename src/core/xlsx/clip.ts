@@ -46,7 +46,8 @@ export function cutAfter(cut: CutSource, change: Relocation): CutSource | null {
 /*
  * A cut is pending while its cells are as they were cut: they stay where they are until the paste. A change elsewhere
  * carries it along: where the block is, and what the formulas cut read. A change in those cells ends the move for good
- * (`at` null). The editor ends it with any edit of its own as well: what is carried there is what others in a room do.
+ * (`at` null). The editor ends it with any edit of cells of its own as well: what it carries there is what others in a
+ * room do, and what writes no cell.
  */
 
 /** what references among the cut cells are written on: a name no sheet can have, so no later change takes them */

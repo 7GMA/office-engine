@@ -378,7 +378,7 @@ export interface XlsxEditResult {
   remote?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
-  /** undo and redo: `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for the cells that changed */
+  /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
   styles?: { index: number; css: CellCss; format: string }[]

@@ -2764,7 +2764,7 @@ export class XlsxEditor {
       if (R && !(R.r0 >= 0 && R.c0 >= 0 && R.r1 >= R.r0 && R.c1 >= R.c0 && R.r0 < MAX_ROWS && R.c0 < MAX_COL)) throw new Error('Not a range to filter')
       // (the rows and columns the sheet has: a whole column selected is filtered as far as its cells go)
       next = !R ? undefined : op.exact ? { r0: R.r0, c0: R.c0, r1: R.r1, c1: R.c1 } : { r0: R.r0, c0: R.c0, r1: Math.max(R.r0, Math.min(R.r1, last)), c1: Math.max(R.c0, Math.min(R.c1, Math.max(d.maxCol, R.c0))) }
-      if (!was && !next) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 } }
+      if (!was && !next) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheetwide: true }
       // (a table's filter is its own part's: the cells of one cannot be under the sheet's too)
       const on = this.wb.sheets[sheet]?.name
       if (next && this.wb.tables.some((t) => t.sheet === on && t.r1 >= next!.r0 && t.r0 <= next!.r1 && t.c1 >= next!.c0 && t.c0 <= next!.c1)) throw new Error(TABLE_FILTER)
@@ -2772,7 +2772,7 @@ export class XlsxEditor {
       range = { r0: Math.min(was?.r0 ?? Infinity, next?.r0 ?? Infinity), c0: 0, r1: Math.max(was?.r1 ?? 0, next?.r1 ?? 0), c1: Math.max(d.maxCol, 0) }
     } else {
       // (a column that is not the filter's any more — the filter was taken off, its columns deleted — has no values to set)
-      if (!was || op.col < was.c0 || op.col > was.c1) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 } }
+      if (!was || op.col < was.c0 || op.col > was.c1) return { sheet, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheetwide: true }
       next = was
       if (op.shown) cols.set(op.col, { shown: [...new Set(op.shown.map(String))] })
       else cols.delete(op.col)
@@ -2809,7 +2809,7 @@ export class XlsxEditor {
       filtered.push([from + 1, i + 1])
     }
     const recalc = this.recalcFiltered()
-    return { sheet, range, layout: this.layout(sheet), ...(filtered.length <= FILTER_RUNS_MAX ? { filtered } : {}), ...(recalc.length ? { recalc } : {}) }
+    return { sheet, range, sheetwide: true, layout: this.layout(sheet), ...(filtered.length <= FILTER_RUNS_MAX ? { filtered } : {}), ...(recalc.length ? { recalc } : {}) }
   }
 
   /**

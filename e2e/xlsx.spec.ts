@@ -712,10 +712,42 @@ describe('xlsx arrays over several cells', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('#244: a row inserted above cells cut and not yet pasted: the paste takes their link, not that of the cell above', async () => {
+    const tail = '<hyperlinks><hyperlink ref="A2" location="S!B1"/><hyperlink ref="A3" location="S!B2"/></hyperlinks>'
+    const blob = await book({ sheets: [{ name: 'S', rows: rows([['top'], ['keep'], ['cut me']]), tail }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'cut.xlsx', editable: true, onSave: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.clickCell('A3')
+    await v.page.keyboard.press('ControlOrMeta+x')
+    await v.page.locator('.de-taken').waitFor()
+    await v.clickCell('A1')
+    await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
+    await v.waitShown('A2', 'top')
+    await v.clickCell('E1')
+    await v.page.keyboard.press('ControlOrMeta+v')
+    await v.waitShown('E1', 'cut me')
+    const bytes = (await v.save()).bytes
+    expect(await (await unzip(new Blob([bytes]))).text('xl/worksheets/sheet1.xml')).toContain('<hyperlink ref="A3" location="S!B2"/><hyperlink ref="E1" location="S!B3"/>')
+    expect(v.errors).toEqual([])
+  })
+
   // B1:B2 cut (B2 reads B1, among the cells cut, and A1 and C3:C4, outside; A3 reads B2), something done, then pasted on F1
   const copied = { F2: '$B$1+E1+SUM(G3:G4)', A3: 'B2*2', link: 'B1' }
   for (const [what, meanwhile, expected] of [
     ['nothing: a move', async () => {}, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
+    ['a row inserted above: the move goes on, the formulas moved with the row', async (v: Viewer) => {
+      await v.clickCell('A1')
+      await v.pick('Insert, delete or hide rows & columns', /Insert row above/)
+      await v.waitShown('A2', '1')
+    }, { F2: '$F$1+A2+SUM(C4:C5)', A4: 'F2*2', link: 'F1' }],
+    ['a row deleted and the delete undone: still a move, with the formulas as they were', async (v: Viewer) => {
+      await v.clickCell('A4')
+      await v.pick('Insert, delete or hide rows & columns', /Delete row/)
+      await v.waitShown('A4', '')
+      await v.page.keyboard.press('ControlOrMeta+z')
+      await v.waitShown('A4', '4')
+    }, { F2: '$F$1+A1+SUM(C3:C4)', A3: 'F2*2', link: 'F1' }],
     ['Escape: a copy, and the link stays', async (v: Viewer) => {
       await v.page.keyboard.press('Escape')
       await v.page.locator('.de-taken').waitFor({ state: 'detached' })
