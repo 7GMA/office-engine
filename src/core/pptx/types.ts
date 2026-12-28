@@ -169,6 +169,8 @@ export interface TextBody {
   paras: TPara[]
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean
+  /** a placeholder of the slide's layout, and what it asks for while it is empty; absent on a shape drawn by hand */
+  ph?: 'title' | 'subtitle' | 'text'
   /** text columns: how many, and the gap between them (px) */
   cols?: { n: number; spc: number }
   /** `norm`: text shrinks to fit the shape; `shape`: the shape grows to fit its text */
