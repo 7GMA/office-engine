@@ -597,6 +597,27 @@ describe('OFFSET with arrays of offsets', () => {
   })
 })
 
+describe('INDIRECT with arrays of addresses', () => {
+  test('INDIRECT of an array of addresses gives a reference for each', async () => {
+    // the sheet Sum lists the sheets in E1:E2; each of North and South has x, y, x in A1:A3 and numbers in B1:B3
+    const o = await openBook(await book({
+      sheets: [
+        { name: 'Sum', rows: rows([[null, null, null, null, 'North'], [null, null, null, null, 'South']]) },
+        { name: 'North', rows: rows([['x', 10], ['y', 20], ['x', 30]]) },
+        { name: 'South', rows: rows([['x', 100], ['y', 200], ['x', 300]]) },
+      ],
+    }))
+    expect(await typed(o, [
+      '=SUMPRODUCT(SUMIF(INDIRECT(E1:E2&"!A1:A3"),"x",INDIRECT(E1:E2&"!B1:B3")))',
+      '=SUMPRODUCT(COUNTIF(INDIRECT({"North!A1:A3","South!A1:A3"}),"x"))',
+      '=SUMPRODUCT(SUBTOTAL(9,INDIRECT({"North!B1:B3","South!B1:B3"})))',
+      '=SUMPRODUCT(N(INDIRECT({"North!B1","South!B1"})))',
+      // (one address in an array: a reference, as it is alone)
+      '=SUM(INDIRECT({"North!B1:B3"}))',
+    ])).toEqual(['440', '4', '660', '110', '60'])
+  })
+})
+
 describe('INDIRECT reads any reference', () => {
   const names = '<definedName name="Fruit">S!$B$1:$B$2</definedName><definedName name="Alias">Fruit</definedName><definedName name="Rate">0.5</definedName>' +
     '<definedName name="Grown">OFFSET(S!$B$1,0,0,2,1)</definedName><definedName name="Own" localSheetId="1">T!$A$1</definedName>'
