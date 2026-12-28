@@ -38,7 +38,7 @@ const Line = memo(function Line({ toks }: { toks: Token[] }) {
 export function SourceEditor({ text, language, label, onChange, readOnly, notice, onCopy, onDownload, full }: SourceEditorProps) {
   const t = useStrings()
   const id = languageOf(language)
-  const name = label ?? (id && id !== 'text' ? LANGUAGE_NAME[id] : undefined) ?? t.source.source
+  const name = label ?? (id !== 'text' ? LANGUAGE_NAME[id ?? language] : undefined) ?? t.source.source
   // past the limit, or in no known language: the text as it is, in one piece
   const colored = !!id && id !== 'text' && text.length <= HIGHLIGHT_MAX
   const lines = useMemo(() => (colored ? highlightLines(id, text) : null), [colored, id, text])

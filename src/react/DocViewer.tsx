@@ -23,7 +23,7 @@ import { isTextEntry, useIsoLayoutEffect, useLatest, useSize } from './common/ho
 import { useThemeRoot, type Theme } from './theme'
 import { SourceEditor } from './source/SourceEditor'
 import { CodeView } from './source/CodeView'
-import { LANGUAGE_EXT, LANGUAGE_NAME, languageOf } from '../core/syntax'
+import { LANGUAGE_EXT, LANGUAGE_NAME, languageOf, languageOfName } from '../core/syntax'
 import { PictureView } from './picture/PictureView'
 import { PdfView } from './pdf/PdfView'
 import type { PdfJsSource } from './pdf/source'
@@ -494,9 +494,11 @@ function Viewer(props: DocViewerProps) {
   const officeExt = client ? (client.info?.ext ? `.${client.info.ext}` : EXT[client.kind]) : ''
   const fileName = baseName + officeExt
   // what Save writes: the Office file, or a Markdown / HTML / SVG / source file in its own format (a source file keeps its extension)
-  const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? ''] ?? codeLang
-  const codeExt = isCode ? extOf(cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '')) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
-  const saveExt = isCode ? `.${codeExt}` : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
+  const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? codeLang] ?? codeLang
+  const codeFile = isCode ? cleanName(unpackedName(client?.name ?? '') ?? client?.name ?? '') : ''
+  const codeExt = isCode ? extOf(codeFile) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
+  // (`Dockerfile` has no extension: it is its name)
+  const saveExt = isCode ? !extOf(codeFile) && languageOfName(codeFile) ? '' : `.${codeExt}` : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
   const saveName = baseName + saveExt
   /** the text of a file saved in its own format: the source as edited, or built from the edited document */
   const sourceText = useCallback(async (): Promise<string> => {
