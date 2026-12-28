@@ -195,6 +195,11 @@ export type SlideEl = (
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }
+  /**
+   * SmartArt, drawn from the drawing saved with it: one object, its frame's. `els` are placed in a space of `w` × `h`
+   * px, the size the drawing was laid out for (see `fitDiagram`); none of them is selected or edited by itself.
+   */
+  | { t: 'diagram'; box: Box; w: number; h: number; els: SlideEl[] }
 ) & { top?: number; action?: ClickAction }
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */

@@ -816,4 +816,4 @@ export function relsOfType(rels: Rels, suffix: string): Rel[] {
   return [...rels.values()].filter((r) => r.type.endsWith('/' + suffix))
 }
 
-const SKIP_EXT = new Set(['extLst'])
+export const SKIP_EXT = new Set(['extLst'])

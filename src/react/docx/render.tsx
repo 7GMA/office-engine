@@ -9,6 +9,7 @@ import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
+import { DiagramView } from '../pptx/Slide'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
 import { gridOf, type GridCell } from './tables'
@@ -342,6 +343,13 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
       if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      // a diagram's shapes, as a slide shows them (while measuring, the room they take)
+      if (x.diagram)
+        return (
+          <span {...obj} className="de-ddgm" style={{ width: `${x.w}pt`, height: `${x.h}pt` }}>
+            {!ctx.measuring && <DiagramView el={x.diagram} client={ctx.client} live />}
+          </span>
+        )
       return x.label ? (
         <span {...obj} className="de-ph" style={{ width: `${x.w}pt`, height: `${x.h}pt` }}>
           {x.label}
