@@ -2734,7 +2734,7 @@ export class XlsxEditor {
     this.apply(d, ch.cells, which)
     if (ch.lay) applyDelta(d, ch.lay, which)
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
-    const recalc = all ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
+    const recalc = all ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
@@ -3298,7 +3298,8 @@ export class XlsxEditor {
       fn()
       const ch: Change = { sheet, cells: [], range, ...(range === all ? { sheetwide: true } : {}), lay: layoutDelta(before, layoutState(d)) }
       this.newStep(ch)
-      return { sheet, range, ...(range === all ? { sheetwide: true } : {}), layout: this.layout(sheet) }
+      const recalc = rehid(ch.lay) ? this.recalcFiltered() : undefined
+      return { sheet, range, ...(range === all ? { sheetwide: true } : {}), layout: this.layout(sheet), ...(recalc?.length ? { recalc } : {}) }
     }
     switch (op.op) {
       case 'table':
@@ -3471,7 +3472,7 @@ export class XlsxEditor {
     }
   }
 
-  /** formulas that leave filtered rows out (SUBTOTAL, AGGREGATE) are computed again when a filter hides or shows rows */
+  /** formulas that leave hidden rows out (SUBTOTAL, AGGREGATE) are computed again when rows are hidden or shown */
   private recalcFiltered(): number[] {
     for (const d of this.wb.sheetsData.values()) for (const f of d.formulas.values()) if (/\b(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(f)) return this.recalcAll()
     return []
@@ -5574,6 +5575,9 @@ const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResul
 const keptRows = (skip: RowRuns | undefined) => (skip?.length ? { kept: (r: number) => inRuns(skip, r) } : {})
 
 /** the last row a paste writes */
+
+/** whether a change of the layout hides or shows rows */
+const rehid = (lay: LayoutDelta | undefined) => !!lay?.rows?.some((x) => !!x.before?.hidden !== !!x.after?.hidden)
 
 function hideRow(d: SheetData, r: number, hidden: boolean) {
   const cur = d.rowAttrs.get(r)

@@ -116,8 +116,14 @@
  *   `HTML_REV`
  * - 50: a date typed into a cell with a number format gives the cell the date's format; a replacement carries the signs
  *   its maker sees numbers with (`opts.shown`) and matches and replaces in them
+ * - 51: formulas compute other values from the same operations: one of a file without an array mark takes one value of a
+ *   range where one value goes, inside functions too; the relative parts of a defined name move with the cell that uses
+ *   it; references to other workbooks read the values the file keeps; a `_xludf.` function and a name the workbook
+ *   does not have are errors IFERROR catches, in every formula; the fits and add-in functions take arrays in a
+ *   formula without the mark; a table column with brackets in its name is read; rows hidden or shown by hand compute
+ *   SUBTOTAL and AGGREGATE again
  */
-export const OPS_REV = 50
+export const OPS_REV = 51
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

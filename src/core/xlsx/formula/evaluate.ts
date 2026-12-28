@@ -7,7 +7,7 @@ import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token }
 import { binop } from './ops'
 import { INTERSECT, parseFormula, type Ast } from './parser'
 import { sameSheet, type RefAddr } from './refs'
-import { SUMS_OF_ARRAYS } from './spill'
+import { takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
 import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
@@ -62,7 +62,7 @@ export class Evaluator implements Ev {
   readonly c: number
   private readonly strict: boolean
   private legacy: boolean
-  /** sums of arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
+  /** arguments that take arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
   private arrays = 0
   /** the formula being evaluated: its last operation is the one that rounds noise to zero */
   private root: Ast | undefined
@@ -73,8 +73,11 @@ export class Evaluator implements Ev {
   private calls = 0
   private steps = 0
 
+  private readonly ctx: EvalContext
+
   constructor(ctx: EvalContext, root?: Ast) {
     this.root = root
+    this.ctx = ctx
     this.provider = ctx.provider
     this.sheet = ctx.sheet
     this.r = ctx.r
@@ -93,10 +96,19 @@ export class Evaluator implements Ev {
     return v instanceof RangeV && top ? this.intersect(v) : this.operand(v, false)
   }
 
-  /** what the engine cannot compute: #NAME?, or the evaluation stopped (`EvalContext.strict`) */
-  private unsupported(): Val {
-    if (this.strict) throw new UnsupportedFormula()
-    return ERR.NAME
+  /**
+   * What the engine does not have or know. `catchable`: known to have no answer anywhere, so it is its error, noted in
+   * `EvalContext.missed`; else the answer may be had elsewhere, which stops a `strict` evaluation.
+   */
+  private unknown(catchable: boolean, error: FormulaError = ERR.NAME): Val {
+    if (!catchable && this.strict) throw new UnsupportedFormula()
+    ;(this.ctx.missed ??= new Set()).add(error.code)
+    return error
+  }
+
+  /** an operand of an operator, a condition: one value of a range in the older language (`intersects`) */
+  value(v: Val, top: boolean): Operand {
+    return this.operand(v, top || this.intersects())
   }
 
   evaluate(ast: Ast, top: boolean): Val {
@@ -132,7 +144,7 @@ export class Evaluator implements Ev {
         return new UnionV(areas)
       }
       case 'unary': {
-        const v = this.operand(this.evaluate(ast.arg, top), top)
+        const v = this.value(this.evaluate(ast.arg, top), top)
         if (ast.op === '+') return Array.isArray(v) ? new ArrayV(v) : v
         return map1(v, (x) => {
           const n = toNum(x)
@@ -140,13 +152,13 @@ export class Evaluator implements Ev {
         })
       }
       case 'percent':
-        return map1(this.operand(this.evaluate(ast.arg, top), top), (x) => {
+        return map1(this.value(this.evaluate(ast.arg, top), top), (x) => {
           const n = toNum(x)
           return n instanceof FormulaError ? n : n / 100
         })
       case 'binary': {
-        const l = this.operand(this.evaluate(ast.left, top), top)
-        const r = this.operand(this.evaluate(ast.right, top), top)
+        const l = this.value(this.evaluate(ast.left, top), top)
+        const r = this.value(this.evaluate(ast.right, top), top)
         const op = ast.op
         const last = ast === this.root
         return map2(l, r, (a, b) => binop(op, a, b, last))
@@ -196,7 +208,9 @@ export class Evaluator implements Ev {
       if (s) return s.value === undefined ? null : s.value
       if (name.includes('[')) return this.structured(name)
     }
-    const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined)
+    // (a name of another workbook: the file keeps no definition to compute it by here)
+    if (sheet?.startsWith('[')) return this.unknown(false)
+    const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
     if (def) return guard(() => this.apart(() => this.evaluate(def, top)))
     if (sheet === undefined) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
@@ -204,14 +218,15 @@ export class Evaluator implements Ev {
       const fn = stripFnPrefix(name)
       if (Object.hasOwn(FUNCTIONS, fn)) return this.builtin(fn)
     }
-    return this.unsupported()
+    // a name the workbook does not have is known to mean nothing; `_xl…` is a function written as a value
+    return this.unknown(/^__?xludf\./i.test(name) || (!/^_xl/i.test(name) && !this.provider.elsewhere?.(name, sheet ?? this.sheet)))
   }
 
   private structured(text: string): Val {
     const ref = parseStructured(text)
-    if (!ref || !this.provider.table) return this.unsupported()
+    if (!ref || !this.provider.table) return this.unknown(false)
     const tb = this.provider.table(ref.table, this.sheet, this.r, this.c)
-    if (!tb) return ref.table === undefined ? ERR.REF : this.unsupported()
+    if (!tb) return ref.table === undefined ? ERR.REF : this.unknown(false)
     const rg = resolveStructured(ref, tb, sameSheet(tb.sheet, this.sheet) ? this.r : -1)
     if (rg === 'row') return ERR.VALUE
     if (!rg) return ERR.REF
@@ -267,7 +282,7 @@ export class Evaluator implements Ev {
           const ref = parseStructured(a.name)
           return !!ref && !!this.provider.table?.(ref.table, this.sheet, this.r, this.c)
         }
-        const def = this.provider.name?.(a.name, a.sheet ?? this.sheet, a.sheet !== undefined)
+        const def = this.provider.name?.(a.name, a.sheet ?? this.sheet, a.sheet !== undefined, this.r, this.c)
         // (A1 text in a definition is what it is, however the text naming it is read)
         if (def) return depth < 8 && this.refers(def, true, depth + 1)
         return a.sheet === undefined && !!this.provider.table?.(a.name, this.sheet, this.r, this.c)
@@ -382,6 +397,8 @@ export class Evaluator implements Ev {
   }
 
   private ref(a: RefAddr): Val {
+    // another workbook (`[1]Sheet1`): as far as its values are known
+    if (a.sheet?.startsWith('[')) return this.provider.external?.(a.sheet, a.r0, a.c0, a.r1, a.c1) ? new RangeV(a.sheet, a.r0, a.c0, a.r1, a.c1) : this.unknown(true, ERR.REF)
     if (a.sheet !== undefined && !this.hasSheet(a.sheet)) {
       const span = this.span(a.sheet)
       if (!span) return ERR.REF
@@ -409,12 +426,13 @@ export class Evaluator implements Ev {
     }
     if (!Object.hasOwn(FUNCTIONS, name)) {
       // a defined name that is a LAMBDA
-      const def = this.provider.name?.(name, this.sheet)
+      const def = this.provider.name?.(name, this.sheet, false, this.r, this.c)
       if (def) {
         const f = guard(() => this.apart(() => this.evaluate(def, false)))
         if (f instanceof LambdaV) return this.invoke(f, this.args(args))
       }
-      return this.unsupported()
+      // only what a file writes as a function of no program (`_xludf.`, Google's `__xludf.`) is known to have no answer
+      return this.unknown(name.startsWith('__XLUDF.') || !!this.ctx.written?.toUpperCase().includes(`_XLUDF.${name}(`))
     }
     const def = FUNCTIONS[name]
     if (args.length < def.min || args.length > def.max) return ERR.VALUE
@@ -429,18 +447,17 @@ export class Evaluator implements Ev {
       }
     }
     let refs = false
-    const summed = SUMS_OF_ARRAYS.has(name)
-    if (summed) this.arrays++
-    let vals: Val[]
-    try {
-      vals = args.map((a) => {
+    const vals = args.map((a, i) => {
+      const arrays = takesArrays(name, i, args) ? 1 : 0
+      this.arrays += arrays
+      try {
         const v = this.evaluate(a, def.scalarArgs && top)
         if (v instanceof RefsV) refs = true
         return v
-      })
-    } finally {
-      if (summed) this.arrays--
-    }
+      } finally {
+        this.arrays -= arrays
+      }
+    })
     const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
     return out
@@ -507,7 +524,7 @@ export class Evaluator implements Ev {
    */
   private askRest(name: string, def: Extract<FnDef, { kind: 'eager' }>, vals: Val[], top: boolean) {
     vals.forEach((v, i) => {
-      if ((name === 'XLOOKUP' && i === 2) || (top && def.single?.(i, vals.length))) return
+      if ((name === 'XLOOKUP' && i === 2) || ((top || this.intersects()) && def.single?.(i, vals.length))) return
       const ranges = v instanceof UnionV ? v.areas : v instanceof RangeV ? [v] : v instanceof RefsV ? v.data.flat().filter((x) => x instanceof RangeV) : []
       for (const rg of ranges) {
         const { r1, c1 } = this.clip(rg)

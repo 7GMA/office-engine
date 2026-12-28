@@ -315,6 +315,9 @@ export function xlsxPack(sheets: number): OoxmlPack {
   return pack
 }
 
+/** how a workbook made from another format says so (`fileVersion appName`) */
+export const CONVERTED = 'converted'
+
 /** Writes an XLSX package (workbook, sheets, styles, sharedStrings, and any extra parts already added to `pack`, an `xlsxPack`). */
 export function packXlsx(opts: {
   pack?: OoxmlPack
@@ -327,6 +330,8 @@ export function packXlsx(opts: {
   workbookPr?: boolean
   definedNames?: string
   fullCalcOnLoad?: boolean
+  /** made from a file of another format, not every macro and name of which is kept */
+  converted?: boolean
 }): Promise<Blob> {
   const pack = opts.pack ?? xlsxPack(opts.sheets.length)
   const wb = new Part('xl/workbook.xml')
@@ -345,7 +350,7 @@ export function packXlsx(opts: {
   const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
   const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
   const wbXml =
-    `${XML_HEAD}<workbook ${SML_NS_R}>${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
+    `${XML_HEAD}<workbook ${SML_NS_R}>${opts.converted ? `<fileVersion appName="${CONVERTED}"/>` : ''}${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
     `<sheets>${sheetTags}</sheets>${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
   return pack.addMain(wb, wbXml).pack()
 }

@@ -694,6 +694,7 @@ class OdsConverter {
     })
 
     return packXlsx({
+      converted: true,
       pack,
       sheets: packSheets,
       stylesXml: this.fmts.table.xml(),

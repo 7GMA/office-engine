@@ -24,7 +24,7 @@
 import { byTop, originOf } from './cond-area'
 import { relsPathFor, type OpcPackage } from '../opc'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
-import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -155,6 +155,8 @@ export interface Piece {
 /** what the walk asks of a change. `home`: the sheet that holds what is asked about, as it is called before the change */
 export interface Rewrite {
   formula(text: string, home: string): string
+  /** the text of a defined name, whose relative parts are not cells (`shiftName`) */
+  name(text: string): string
   /**
    * `leaves`: whether this element can go to another sheet (else it stays when its cells do). `safe`: written for the
    * top-left-most cells, a formula of the rule would read before the sheet's first row or column (see `lost`)
@@ -267,6 +269,7 @@ function renewed(old: string, seed: string): string {
 export function rewriteFor(t: Transform): Rewrite {
   const same: Rewrite = {
     formula: (text) => text,
+    name: (text) => same.formula(text, ''),
     place: (areas, home) => [as(home, areas, (f) => same.formula(f, home))],
     location: (text, home) => same.formula(text, home),
     brk: (id) => id,
@@ -276,6 +279,7 @@ export function rewriteFor(t: Transform): Rewrite {
     case 'shift': {
       const { sheet, shift } = t
       same.formula = (text, home) => shiftFormula(text, { sheet, formulaSheet: home, ...shift })
+      same.name = (text) => shiftName(text, { sheet, ...shift })
       same.place = (areas, home, _kind, _leaves, _safe, byCorner) => {
         const own = sameName(home, sheet)
         const next = own ? shiftSqref(areas, [shift]) : areas
@@ -311,6 +315,8 @@ export function rewriteFor(t: Transform): Rewrite {
       const to: Range = { r0: m.r0 + m.dr, c0: m.c0 + m.dc, r1: m.r1 + m.dr, c1: m.c1 + m.dc }
       const carried = (g: Range): Range => ({ r0: g.r0 + m.dr, c0: g.c0 + m.dc, r1: g.r1 + m.dr, c1: g.c1 + m.dc })
       same.formula = (text, home) => moveRefsInFormula(text, m, home, home, true)
+      // (the relative parts of a defined name say how far from the cell that uses it: cells moved change none of them)
+      same.name = (text) => moveRefsInFormula(text, m, '', '', true, undefined, (a) => a.ar0 && a.ac0 && a.ar1 && a.ac1)
       same.location = (text, home, out) => (out ? text : same.formula(text, home))
       const seed = [m.from, m.to, m.r0, m.c0, m.r1, m.c1, m.dr, m.dc].join(',')
       same.place = (areas, home, kind, leaves, safe, byCorner) => {
@@ -398,6 +404,7 @@ function composed(list: { t: Transform; own: boolean }[], name: string): { rw: R
   }
   const rw: Rewrite = {
     formula: (text) => steps.reduce((f, s) => s.rw.formula(f, s.home), text),
+    name: (text) => steps.reduce((f, s) => s.rw.name(f), text),
     place: (areas, _home, _kind, _leaves, _safe, byCorner) => {
       let a = areas
       const formulas: Piece['formula'][] = []
@@ -1349,7 +1356,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   if (t.kind === 'sort') return found
   const rw = rewriteFor(t)
   const formula = (f: string) => rw.formula(f, '')
-  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, formula))))
+  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, rw.name))))
   parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => chartFormulas(xml, formula))))
   const everywhere = t.kind === 'rename' || t.kind === 'drop'
   const rels = await Promise.all(own.map(async (s) => ({ name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))

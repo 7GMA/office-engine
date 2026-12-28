@@ -274,6 +274,7 @@ export class NumbersConverter {
     if (sheets.every((s) => s.hidden)) sheets[0].hidden = false
 
     return packXlsx({
+      converted: true,
       sheets: sheets.map((s) => ({ name: s.name, data: s.xml, state: s.hidden ? 'hidden' : undefined })),
       stylesXml: this.styles.xml(undefined, NS),
       sharedStringsXml: smlSharedStringsXml(this.strings.keys(), this.strings.size, NS),
