@@ -434,8 +434,8 @@ export interface TableSpec {
   tid: number
   item?: number
   cols: number[]
-  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it) */
-  rows: { src?: number; made?: boolean; cells: CellSpec[] }[]
+  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`: as `TableRow` */
+  rows: { src?: number; made?: boolean; before?: number; cells: CellSpec[] }[]
 }
 
 /**
@@ -584,6 +584,8 @@ export interface TableCell {
 
 export interface TableRow {
   cells: TableCell[]
+  /** columns of the grid the row leaves out before its first cell (w:gridBefore) */
+  before?: number
   /** original row index */
   src?: number
   /** made in the editor, like the row `src` */

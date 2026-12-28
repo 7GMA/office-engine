@@ -601,6 +601,12 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-cell > span { min-width: 0; }
 .de-cell.de-ov { overflow: visible; }
+/* a number format that fills the cell (`*`): its parts at the two edges, the character it repeats between them */
+.de-spread { display: flex; justify-content: flex-end; }
+.de-cell > .de-spread { flex: 1; }
+.de-spread > span { flex: none; }
+.de-spread > .de-spread-gap { flex: 1 1 0; min-width: 0; overflow: hidden; height: 1.2em; white-space: normal; word-break: break-all; }
+.de-spread-gap[data-with]::before { content: attr(data-with); }
 /* conditional formats: a data bar behind the text, an icon at the side */
 .de-cf-bars { position: absolute; inset: 2px 2px 2px; pointer-events: none; }
 .de-cf-bar { position: absolute; top: 0; bottom: 0; box-sizing: border-box; }
