@@ -55,9 +55,20 @@ describe('typedHref', () => {
     for (const [typed, href] of Object.entries(to)) expect(typedHref(typed)).toBe(href)
   })
 
+  test('a host in any script: combining marks, the full stops and joiners of its names', () => {
+    for (const host of ['www.हिन्दी.com', 'हिन्दी.भारत', 'कंपनी.example.com', 'bu\u0308cher.example/x', 'example\u3002com', 'نامه\u200cای.com', 'l·l.cat']) expect(typedHref(host)).toBe('https://' + host)
+    expect(typedHref('ह@हिन्दी.भारत')).toBe('mailto:ह@हिन्दी.भारत')
+  })
+
+  test('a file name with the extension of an office file, a text or a picture; those that end web addresses too are one', () => {
+    for (const name of ['data.json', 'deck.pptm', 'book.xlsb', 'photo.webp', 'logo@2x.png', 'plan.ott', 'a.b.pdf', 'plan.docx#p']) expect(typedHref(name)).toBe(name)
+    for (const name of ['README.md', 'archive.zip', 'example.org#a.pdf', 'example.org/a.pdf', 'example.org?a.pdf']) expect(typedHref(name)).toBe('https://' + name)
+    expect(typedHref('me@example.org?subject=a.pdf')).toBe('mailto:me@example.org?subject=a.pdf')
+  })
+
   test('a long text is read once', () => {
     const from = performance.now()
-    for (const s of ['a.', 'a-', 'a@', 'a ']) typedHref(s.repeat(100_000) + '!')
+    for (const s of ['a.', 'a-', 'a@', 'a ', 'a\u3002', '\u0308.']) typedHref(s.repeat(100_000) + '!')
     expect(performance.now() - from).toBeLessThan(1000)
   })
 })
@@ -95,7 +106,7 @@ describe('a link put in a document', () => {
 
   test('a script, an absolute path and an unknown scheme are refused; nothing changes', async () => {
     const { ed, link, hrefs } = await editor(await bareDocx(para('text')))
-    for (const url of ['javascript:alert(1)', 'javascript&colon;alert(1)', 'C:\\docs\\plan.docx', '\\\\server\\plan.docx', '//server/plan.docx', 'file:///x', 'foo:bar']) await expect(link(0, url)).rejects.toThrow(/cannot be used/)
+    for (const url of ['javascript:alert(1)', 'javascript&colon;alert(1)', 'C:\\docs\\plan.docx', '\\\\server\\plan.docx', '//server/plan.docx', '\\folder\\plan.docx', '/folder/plan.docx', 'file:///x', 'foo:bar']) await expect(link(0, url)).rejects.toThrow(/cannot be used/)
     expect(hrefs()).toEqual([undefined])
     expect(ed.canUndo).toBe(false)
   })
@@ -110,5 +121,17 @@ describe('a link put in a document', () => {
     expect(xml).toContain('xlink:href="../a/old.odt"')
     await link(0, '#top')
     expect(await part('content.xml')).toContain('xlink:href="#top"')
+  })
+
+  test('a flat .fodt: its links count from the file itself', async () => {
+    const body = '<text:p>a <text:a xlink:type="simple" xlink:href="../plan.odt">one</text:a></text:p><text:p>b <text:a xlink:type="simple" xlink:href="../../up.odt">two</text:a></text:p><text:p>c <text:a xlink:type="simple" xlink:href="near.odt">three</text:a></text:p>'
+    const zipped = await editor(await odtFile({ body }), 'case.odt')
+    expect(zipped.hrefs()).toEqual(['plan.odt', '../up.odt', 'near.odt'])
+    const xml = await (await ZipArchive.open(new BlobSource(await odtFile({ body })))).text('content.xml')
+    const flat = await editor(new Blob([xml.replaceAll('office:document-content', 'office:document').replace('<office:document ', '<office:document office:mimetype="application/vnd.oasis.opendocument.text" ')]), 'case.fodt')
+    expect(flat.client.info?.converted).toBe('odt')
+    expect(flat.hrefs()).toEqual(['../plan.odt', '../../up.odt', 'near.odt'])
+    const rels = await flat.part('word/_rels/document.xml.rels')
+    for (const t of ['../plan.odt', '../../up.odt', 'near.odt']) expect(rels).toContain(`Target="${t}"`)
   })
 })

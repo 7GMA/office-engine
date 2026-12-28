@@ -76,14 +76,17 @@ export function anchorName(href: string | null | undefined): string | undefined 
 
 /** an address without its scheme: a mail address (its `?subject=…` too); a host with a dot, localhost or [::1], then a port and a path */
 const TYPED_MAIL = /^[^\s@:/\\?#]+@[^\s@:/\\?#]+(?:\?.*)?$/
-const TYPED_HOST = /^(?:[^\s@:/\\?#]+@)?(?:[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+\.?|localhost|\[[\da-f:.]+\])(?::\d+)?(?:[/?#].*)?$/iu
-/** the name of an office file, a picture… next to the document, which reads as a host (none of these ends a real one) */
-const TYPED_FILE = /^[^/\\?#:@]+\.(?:docx?|docm|dotx?|rtf|odt|xlsx?|xlsm|csv|ods|pptx?|odp|pdf|txt|html?|jpe?g|png|gif|svg)(?:#.*)?$/i
+const TYPED_HOST = /^(?:[^\s@:/\\?#]+@)?(?:[\p{L}\p{M}\p{N}_\u200c\u200d·・-]+(?:[.\u3002\uff0e\uff61][\p{L}\p{M}\p{N}_\u200c\u200d·・-]+)+[.\u3002\uff0e\uff61]?|localhost|\[[\da-f:.]+\])(?::\d+)?(?:[/?#].*)?$/iu
+/**
+ * the name of an office file, a picture… next to the document, which reads as a host, or as a mail address (`logo@2x.png`).
+ * (None of these ends a real host: `.md` and `.zip` do, and are not here.)
+ */
+const TYPED_FILE = /^[^/\\?#:]+\.(?:docx?|docm|dot[xm]?|rtf|od[tsp]|ot[tsp]|fod[tsp]|xlsx?|xls[mb]|xlt[xm]?|csv|tsv|pptx?|pptm|pp[st]x|pps|pot[xm]?|pdf|txt|json|xml|html?|jpe?g|png|gif|svg|webp|bmp|tiff?)(?:#.*)?$/i
 
 /**
  * The target a text typed as a link names: a known scheme and a `#name` stay, a mail address and a web address get
  * theirs, anything else is a file, relative to the document. What names a place that is not relative (`C:\…`,
- * `\\server\…`) or another scheme comes back as one `safeHref` refuses.
+ * `/folder/…`, `\\server\…`) or another scheme comes back as one `safeHref` refuses.
  */
 export function typedHref(text: string): string {
   const t = text.trim()
@@ -94,7 +97,7 @@ export function typedHref(text: string): string {
   if (readUrl(t).scheme) return t
   // (a path of Windows is written with slashes in a file)
   const path = t.replace(/\\/g, '/').replace(/\s/g, '%20')
-  return path.startsWith('//') ? 'file:' + path : path
+  return path.startsWith('/') ? 'file:' + path : path
 }
 
 /** a web or mail address written in a text: where it is (`start` ≤ i < `end`), and the link it makes */
