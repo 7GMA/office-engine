@@ -399,6 +399,8 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   }
   let head = 0
   while (head < rows.length && rows[head].header) head++
+  // (a table of header rows only has none to repeat: it is split like any other, as in the view)
+  if (head === rows.length) head = 0
   /** for each row, the cells merged into it from rows above (a part of the table starting there draws them) */
   const into: CellBox[][] = []
   for (let ri = 0; ri < rows.length; ri++)
