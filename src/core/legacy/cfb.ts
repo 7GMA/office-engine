@@ -39,6 +39,7 @@ interface RawEntry {
 /** A compound file read whole into memory: its streams by path. */
 export class Cfb {
   private entries = new Map<string, RawEntry & { path: string }>()
+  private replaced = new Map<string, Uint8Array>()
   private sectorSize: number
   private miniSize: number
   private cutoff: number
@@ -227,10 +228,17 @@ export class Cfb {
 
   /** the bytes of a stream, or undefined when there is none at the path */
   stream(path: string): Uint8Array | undefined {
+    const other = this.replaced.get(path.toLowerCase())
+    if (other) return other.slice()
     const e = this.entries.get(path.toLowerCase())
     if (!e || e.type !== 2) return undefined
     if (!e.size) return new Uint8Array(0)
     return e.size < this.cutoff ? this.miniChain(e.start, e.size) : this.chain(e.start, e.size)
+  }
+
+  /** has `stream` give other bytes for a stream (an encrypted one, decrypted); the file's own stay as they are */
+  replace(path: string, data: Uint8Array) {
+    this.replaced.set(path.toLowerCase(), data)
   }
 }
 

@@ -26,7 +26,7 @@ Options:
       --sheet <n|name>  CSV / TSV: the sheet written (default: the one the file was saved on);
                         PDF: the one sheet written (default: all but the hidden ones)
       --encoding <enc>  text files: the encoding they are read in (default: a guess)
-      --password-file <path>  protected .docx, .xlsx, .pptx, .xls: a file whose first line is their password
+      --password-file <path>  protected .docx, .xlsx, .pptx, .doc, .xls: a file whose first line is their password
                         (what is written has none)
       --slides <pages>  PDF: the slides (a document's or a workbook's pages) written, as 1-3,5
                         (default all but the hidden ones)
