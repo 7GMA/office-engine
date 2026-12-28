@@ -21,7 +21,7 @@ import { EMPTY_COLS } from './condfmt'
 import { readSheetDrawings, type SheetDrawing } from './drawings'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
-import { formatGeneral } from './numfmt'
+import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted } from './fit'
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
@@ -380,6 +380,10 @@ export class SheetDrawer {
   /** the bars and icons of conditional formats, by cell; and the formats made for the looks, by what they are made of */
   private looks = new Map<number, CondLook>()
   private lookStyles = new Map<string, number>()
+  /** the number format of each of `styles` */
+  private formats: (string | undefined)[]
+  /** the widths of the characters of numbers, by font */
+  private charWidths = new Map<string, Map<string, number>>()
   private heights = new Map<string, number>()
   private merges: Merge[]
   private mergeIdx?: MergeIndex
@@ -415,6 +419,7 @@ export class SheetDrawer {
     private opts: SheetDrawOptions,
   ) {
     this.styles = wb.styles.xfs.map((x) => x.css)
+    this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)
     this.rowAxis = new SizeAxis(d.defaultRowH)
@@ -537,9 +542,13 @@ export class SheetDrawer {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
         const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
-        const key = `${si}|${JSON.stringify(look.css ?? {})}`
+        const key = `${si}|${look.text === undefined ? '' : 'text'}|${JSON.stringify(look.css ?? {})}`
         let style = this.lookStyles.get(key)
-        if (style === undefined) this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+        if (style === undefined) {
+          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+          // (what a rule writes is in a number format of the rule's)
+          this.formats[style] = look.text === undefined ? this.formats[si] : '0'
+        }
         const shown = look.hide ? '' : (look.text ?? text)
         cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, held, look.text === undefined ? fill : look.fill])
         if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
@@ -1401,22 +1410,28 @@ export class SheetDrawer {
     return textLine(this.opts.fonts, text, style, { onMissing: (f) => this.missing(f) }).then((t) => t.width)
   }
 
-  /**
-   * As the grid: a General number gives up decimals to fit its column, then goes scientific, and shows ### when not
-   * even that fits; a number of another format cannot change and shows ###.
-   */
-  private async fitNumber(text: string, room: number, style: RunStyle): Promise<string> {
-    const fits = async (s: string) => (await this.width(s, style)) <= room + 1e-6
-    if (await fits(text)) return text
-    const hashes = async () => '#'.repeat(Math.max(1, Math.floor(room / Math.max(0.1, await this.width('#', style)) + 1e-9)))
-    if (!/^-?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?$/i.test(text)) return hashes()
-    const v = Number(text)
-    for (let n = Math.min(text.length - 1, 21); n >= 1; n--) {
-      const s = formatGeneral(v, n)
-      if (s[0] === '#') break
-      if (await fits(s)) return s
-    }
-    return hashes()
+  /** the width of a number: the sum of its characters', each measured once in a font (they are not kerned) */
+  private async numberWidth(text: string, style: RunStyle): Promise<(s: string) => number> {
+    const font = `${style.font}|${style.size}|${style.bold ? 'b' : ''}${style.italic ? 'i' : ''}`
+    let table = this.charWidths.get(font)
+    if (!table) this.charWidths.set(font, (table = new Map()))
+    for (const ch of new Set(`${text}0123456789.-+E#`)) if (!table.has(ch)) table.set(ch, await this.width(ch, style))
+    return (s) => [...s].reduce((w, ch) => w + table.get(ch)!, 0)
+  }
+
+  /** a number as its cell shows it, by the rule of the grid (`fit.ts`); a turned one has the height of its row */
+  private async fitted(cell: CellOut, css: CellCss, w: number, h: number): Promise<Fitted> {
+    const [, raw, si, , color] = cell
+    const rot = Number(css.textRotate ?? 0)
+    const style = this.runStyle(css, color)
+    const line = style.size * LINE
+    const room = numberRoom(w - indentOf(css), h, rot, line, tiltsOut(css))
+    const general = isGeneral(this.formats[si])
+    if (rot === 255) return fitNumber(raw, room, room, (s) => s.length * line, general)
+    const size = await this.numberWidth(raw, style)
+    if (rot) return fitNumber(raw, room, room, size, general)
+    const base = this.runStyle({}, undefined)
+    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'))
   }
 
   /**
@@ -1431,7 +1446,8 @@ export class SheetDrawer {
     const padL = css.paddingLeft !== undefined ? fontPx(css.paddingLeft, PAD_X) : PAD_X
     const padR = css.paddingRight !== undefined ? fontPx(css.paddingRight, PAD_X) : PAD_X
     const inner = this.innerWidth(css, w)
-    const text = kind === 1 && raw ? await this.fitNumber(raw, w - 2 * PAD_X, style) : raw
+    // (a number shrunk to its cell is shown whole)
+    const { text, squeeze = 1 } = kind === 1 && raw && (css.textRotate || !css.shrinkToFit) ? await this.fitted(cell, css, w, h) : { text: raw }
     const align = (css.textAlign as string | undefined) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
     const valign = css.alignItems === 'flex-start' ? 'top' : css.alignItems === 'center' ? 'center' : 'bottom'
     const wrap = css.whiteSpace === 'pre-wrap'
@@ -1497,7 +1513,7 @@ export class SheetDrawer {
       if (end) items.push(await part(end, inner - (await this.width(end, style))))
       return { items: [clipped(items, x, x + w)] }
     }
-    if (wrap) {
+    if (wrap && squeeze === 1) {
       const laid = await layoutParagraphs(this.opts.fonts, paras(1, lineAlign), inner, { wrap: true, onMissing })
       return { items: [clipped([{ t: 'group', transform: translate(x + padL, y + top(laid.height)), items: laid.items }], x, x + w)] }
     }
@@ -1509,9 +1525,9 @@ export class SheetDrawer {
       factor = Math.max(0.2, inner / laid.width)
       laid = await layoutParagraphs(this.opts.fonts, paras(factor, 'left'), 1e6, { wrap: false, onMissing })
     }
-    const tw = laid.width
+    const tw = laid.width * squeeze
     const lx = textStart(span !== undefined ? 'center' : align, span ?? w, tw, padL, padR)
-    const placed: DrawItem = { t: 'group', transform: translate(x + lx, y + top(laid.height)), items: laid.items }
+    const placed: DrawItem = { t: 'group', transform: [squeeze, 0, 0, 1, x + lx, y + top(laid.height)], items: laid.items }
     // text wider than its cell runs over the empty cells beside it (not a number, which shows ### instead)
     if ((tw > inner + 0.5 || (span ?? w) > w) && run && kind !== 1 && !shrunk) return { items: [clipped([placed], run.x0, run.x1)], reach: [Math.max(run.x0, x + lx), Math.min(run.x1, x + lx + tw)] }
     return { items: [clipped([placed], x, x + w)] }

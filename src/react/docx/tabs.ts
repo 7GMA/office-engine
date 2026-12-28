@@ -14,13 +14,18 @@ import type { ParaStyle } from '../../core/docx/types'
 
 const PX = 96 / 72
 
-/** text with each of its tabs an element of its own: given its width by `layoutTabs` (the first one of an absolute position tab says where it goes) */
-export function tabPieces(text: string, ptab?: { a: string; indent?: boolean; ld?: string }): ReactNode {
+type AbsTab = { a: string; indent?: boolean; ld?: string }
+
+/**
+ * Text with each of its tabs an element of its own, given its width by `layoutTabs`. An absolute position tab says
+ * where it goes: `ptab` is the first tab's, `tabs` each one's when there are several (null: a tab to the next stop).
+ */
+export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[]): ReactNode {
   if (!text.includes('\t')) return text
   const out: ReactNode[] = []
   text.split('\t').forEach((part, i) => {
     if (i > 0) {
-      const abs = i === 1 ? ptab : undefined
+      const abs = tabs ? tabs[i - 1] : i === 1 ? ptab : undefined
       out.push(createElement('span', { key: i, className: 'de-tabchar', 'data-ptab': abs?.a, 'data-rel': abs?.indent ? 'indent' : undefined, 'data-ld': abs?.ld }, '\t'))
     }
     if (part) out.push(part)

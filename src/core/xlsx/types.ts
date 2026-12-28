@@ -305,6 +305,8 @@ export interface CellInput {
 
 /** how the inputs of an `xlsx.set` are read */
 export interface SetOptions {
+  /** Shared CSV import: read each field as in the file, not as keyboard input, before sending it to the room. */
+  csvSeparator?: string
   /**
    * BCP 47 tag the numbers were typed in: its decimal and grouping separators (`1,5` and `1.234,5` in `de-DE`).
    * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.

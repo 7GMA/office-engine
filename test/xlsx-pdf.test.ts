@@ -260,9 +260,9 @@ describe('cells drawn as the grid draws them', () => {
   test('a number too wide shows fewer decimals, then ###; text runs over empty cells and stops at a filled one', async () => {
     const { page } = await page0({ name: 'A', rows: row(1, [1.23456789, { s: S.money, v: 123456.5 }]) + row(2, ['runs over', null, 'x']) + row(3, ['stops here', 'y']) })
     const t = texts(page)
-    // 58 px of room, a character 14.67 px wide: three characters
-    expect(t.map((x) => x.text)).toContain('1.2')
-    expect(t.map((x) => x.text)).toContain('###')
+    // room for 59 / 7 characters of the workbook's font, drawn narrower as this font's are 14.67 px wide; four of them in 60 px
+    expect(t.map((x) => x.text)).toContain('1.234568')
+    expect(t.map((x) => x.text)).toContain('####')
     expect(clipSpan(page, 'runs over')).toEqual([0, 128])
     expect(clipSpan(page, 'stops here')).toEqual([0, 64])
   })
