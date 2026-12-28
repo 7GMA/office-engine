@@ -557,11 +557,21 @@ export class PptxEditor implements RichHost<EPara> {
     this.format({ font: cssFont(name) }, { font: name })
   }
 
+  /**
+   * The paragraphs a paragraph command (alignment, list, indent, line spacing) changes. A triple click, or Shift+↓ from
+   * the start of a line, ends the selection at the start of the next paragraph: nothing of that one is selected. (All of
+   * the text is, an empty last paragraph too.)
+   */
+  private commandParas(sel: Sel): string[] {
+    const [a, b] = ordered(this, sel)
+    const pas = this.span(a.pa, b.pa)
+    return pas.length > 1 && !b.o && !this.input.selectingAll ? pas.slice(0, -1) : pas
+  }
+
   setAlign(algn: TPara['algn']) {
     const sel = this.input.sel()
     if (!sel) return
-    const [a, b] = ordered(this, sel)
-    const pas = this.span(a.pa, b.pa)
+    const pas = this.commandParas(sel)
     this.replace(pas, pas.map((pa) => ({ ...this.para(pa), algn, algnSet: true })), sel, { label: 'align' })
   }
 
@@ -569,8 +579,7 @@ export class PptxEditor implements RichHost<EPara> {
   private paraOp(fn: (p: EPara) => EPara, label: string, list?: 'bullet' | 'number' | 'none') {
     const sel = this.input.sel()
     if (!sel) return
-    const [a, b] = ordered(this, sel)
-    const pas = this.span(a.pa, b.pa)
+    const pas = this.commandParas(sel)
     if (list && pas.every((pa) => bulletOf(this.para(pa)) === list)) return
     this.replace(pas, pas.map((pa) => fn(this.para(pa))), sel, { label })
   }
@@ -600,8 +609,7 @@ export class PptxEditor implements RichHost<EPara> {
       this.onCellMove?.(shift ? -1 : 1)
       return true
     }
-    const [a, b] = ordered(this, sel)
-    const items = this.span(a.pa, b.pa).filter((pa) => bulletOf(this.para(pa)) !== 'none')
+    const items = this.commandParas(sel).filter((pa) => bulletOf(this.para(pa)) !== 'none')
     if (!items.length) return shift
     this.indentLevel(shift ? -1 : 1)
     return true

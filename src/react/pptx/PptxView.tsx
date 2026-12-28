@@ -360,8 +360,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
 
   // Ctrl/⌘+A: the text being edited, otherwise the rendered slides' text (not the viewer around them)
   useSelectAll(() => {
-    const root = editor.active ? textRoot.current : slidesRef.current
-    if (root) getSel(root)?.selectAllChildren(root)
+    const root = slidesRef.current
+    if (editor.active) editor.input.selectAll()
+    else if (root) getSel(root)?.selectAllChildren(root)
   })
 
   const stopEditing = () => {
