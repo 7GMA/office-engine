@@ -1,7 +1,7 @@
 import { familyKey, fontFamilies, type FontSource } from '../fonts'
 import { FontError } from './container'
 import { Font } from './font'
-import { composedAt, layoutText, type GlyphRun, type Inexact, type RunOptions, type Shaper } from './text'
+import { composedAt, isHidden, layoutText, type GlyphRun, type Inexact, type RunOptions, type Shaper } from './text'
 
 /**
  * The font files a host declares (`FontSource`, the list DocViewer's `fonts` takes), read to measure text: which
@@ -246,18 +246,26 @@ export class FontBook {
     const serves = (f: (typeof faces)[number], cp: number) => (!f.face.ranges || f.face.ranges.some(([a, b]) => cp >= a && cp <= b)) && f.font.glyphOf(cp) !== 0
     for (let i = 0; i < text.length; ) {
       const cp = text.codePointAt(i)!
+      // what is not drawn (a direction mark, the mark that asks for an emoji) needs no font: it stays with the text before
+      // it, or goes with the first text there is
+      if (isHidden(cp)) {
+        i += cp > 0xffff ? 2 : 1
+        continue
+      }
       // a letter and its marks that compose go together, to the file the composed text would be set in
       const c = composedAt(text, i)
       const whole = c ? faces.findIndex((f) => [...c.text].every((ch) => serves(f, ch.codePointAt(0)!))) : -1
       let k = whole >= 0 ? whole : faces.findIndex((f) => serves(f, cp))
-      // what is drawn with no glyph of its own (a soft hyphen, a joiner) or attaches to the character before it stays in that character's font
-      if (k < 0 && cur >= 0 && (cp === 0xad || (cp >= 0x200b && cp <= 0x200f) || cp === 0x2060 || cp === 0xfeff || (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xfe00 && cp <= 0xfe0f))) k = cur
+      // what attaches to the character before it stays in that character's font
+      if (k < 0 && cur >= 0 && cp >= 0x300 && cp <= 0x36f) k = cur
       if (k !== cur) {
-        flush(i)
+        if (cur !== -2) flush(i)
         cur = k
       }
       i = whole >= 0 ? c!.end : i + (cp > 0xffff ? 2 : 1)
     }
+    // (nothing to draw at all: any font will do)
+    if (cur === -2 && faces.length) cur = 0
     flush(text.length)
     if (!faces.length) {
       const first = fontFamilies(spec.font)[0]

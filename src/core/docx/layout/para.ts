@@ -7,8 +7,8 @@
  * room floats leave), `drawLine` (the commands of one line at its place on the page).
  */
 import type { Font } from '../../font/font'
-import { composedAt } from '../../font/text'
-import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { composedAt, isHidden } from '../../font/text'
+import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
@@ -438,7 +438,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(cp)
-        const w = (stdWidth(code, !!s.b) * size) / 1000 + spacing
+        const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)
@@ -1074,6 +1074,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
       }
       const cp = t.codePointAt(i)!
       const w = s.adv[i]
+      // (after the spaces a full line ends with, a direction mark is no text that needs a line)
+      if (!w && isHidden(cp)) continue
       if (isSpace(c)) {
         x += w
         any = true
@@ -1157,7 +1159,7 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     else
       for (let i = a; i < b; i++) {
         if (s.text[i] === '\t') lastTab = { s: si, i }
-        if (!isSpace(s.text[i]) && s.text[i] !== '\n') inkEnd = { s: si, i: i + 1 }
+        if (!isSpace(s.text[i]) && s.text[i] !== '\n' && !isHidden(s.text.codePointAt(i)!)) inkEnd = { s: si, i: i + 1 }
       }
   })
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
