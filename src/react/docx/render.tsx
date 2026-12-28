@@ -1,8 +1,8 @@
 import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import type { Block, Inline, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
-import { tabPieces, tabsAttr } from './tabs'
+import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
 import { anchorName, openHref } from '../../core/url'
@@ -383,13 +383,46 @@ function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
   return into
 }
 
+/** of the look of a run, what is drawn behind and through its text: a box in it does not take that over */
+function inkCss(s: RunStyle | undefined): CSSProperties {
+  const { background, textDecorationLine, textDecorationStyle } = runCss(s)
+  return { background, textDecorationLine, textDecorationStyle }
+}
+
+/**
+ * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
+ * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`.
+ */
+function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editable: boolean }) {
+  const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
+  // (the space of w:suff is after the number, not part of what is aligned)
+  const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
+  return (
+    <span
+      className="de-marker"
+      contentEditable={editable ? false : undefined}
+      data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
+      style={{ ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined }}
+    >
+      {m.jc ? (
+        // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
+        <span className="de-marker-num" data-jc={m.jc}>
+          <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
+        </span>
+      ) : (
+        m.text
+      )}
+      {space}
+    </span>
+  )
+}
+
 /**
  * A paragraph, or the characters [from, to) of one split across pages: lines as the whole paragraph has them there.
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
 function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
-  const hang = p.ps.indFirst && p.ps.indFirst < 0 ? -p.ps.indFirst : 0
   const visible = p.runs.length > 0
   const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
   if (!visible) {
@@ -442,10 +475,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
       {first && p.marker && (
-        <span className="de-marker" contentEditable={ctx.editable ? false : undefined} style={{ ...runCss(p.marker.s), minWidth: p.marker.tab && hang ? `${hang}pt` : undefined }}>
-          {p.marker.text}
-          {p.marker.tab && !hang ? '\t' : ''}
-        </span>
+        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} />
       )}
       {outlined && p.bm?.map((name) => (boxed?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
