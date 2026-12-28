@@ -443,6 +443,8 @@
    line after it takes the place of the last; the part's height is set, that line is outside it) */
 .de-p.de-just::after { content: ''; display: inline-block; width: 100%; }
 .de-marker { display: inline-block; text-indent: 0; white-space: pre; }
+/* a number that ends at the place it stands (centred: its half is past it, see layoutMarkers) */
+.de-marker-num { display: inline-flex; justify-content: flex-end; width: 0; white-space: pre; }
 .de-tbl {
   border-collapse: collapse;
   table-layout: fixed;
@@ -1807,6 +1809,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-src-code { flex: 1 0 auto; display: grid; min-height: 100%; height: max-content; }
 .de-src-hl, .de-src-input { grid-area: 1 / 1; padding: 10px 24px 10px 12px; }
 .de-src-hl { pointer-events: none; color: var(--de-text); }
+/* (each block of lines is as wide as its own: an edit lays out the block it is in, not the others) */
+.de-src-hl > div { width: max-content; }
 .de-src-input {
   display: block;
   width: 100%;

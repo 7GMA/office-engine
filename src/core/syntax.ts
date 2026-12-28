@@ -1656,20 +1656,21 @@ const CACHE = new Map<string, { toks: Token[]; end: string }>()
 const CACHE_MAX = 20_000
 const CACHED_LINE = 2_000
 
+function readLine(lx: Lexer, line: string, st: string): { toks: Token[]; end: string } {
+  if (line.length > LINE_MAX) return { toks: [['', line]], end: st }
+  // a CRLF text: the CR is not code
+  const cr = line.endsWith('\r')
+  const toks: Token[] = []
+  const end = lx(cr ? line.slice(0, -1) : line, st, toks)
+  if (cr) toks.push(['', '\r'])
+  return { toks, end }
+}
+
 function lineTokens(lang: string, lx: Lexer, line: string, st: string): { toks: Token[]; end: string } {
   const key = line.length <= CACHED_LINE ? lang + S3 + st + S3 + line : ''
   const hit = key ? CACHE.get(key) : undefined
   if (hit) return hit
-  let r: { toks: Token[]; end: string }
-  if (line.length > LINE_MAX) r = { toks: [['', line]], end: st }
-  else {
-    // a CRLF text: the CR is not code
-    const cr = line.endsWith('\r')
-    const toks: Token[] = []
-    const end = lx(cr ? line.slice(0, -1) : line, st, toks)
-    if (cr) toks.push(['', '\r'])
-    r = { toks, end }
-  }
+  const r = readLine(lx, line, st)
   if (key) {
     if (CACHE.size >= CACHE_MAX) CACHE.clear()
     CACHE.set(key, r)
@@ -1692,6 +1693,49 @@ export function highlightLines(lang: string | undefined, text: string, max = HIG
     st = r.end
     return r.toks
   })
+}
+
+/**
+ * The colored lines of one text as it is edited. Each call reads again only from the first line that changed until a
+ * line starts in the state it started in before, and keeps everything else (the same token arrays): what it holds is
+ * the text's own, so nothing else that is colored can push it out, however long the text. An unknown or no language:
+ * plain lines. `read`: how many lines the call read.
+ */
+export function lineHighlighter(lang: string | undefined): (text: string) => { toks: Token[][]; read: number } {
+  const id = languageOf(lang)
+  const lx: Lexer = (id && LEXERS[id]) || ((line, st, out) => (put(out, '', line), st))
+  let lines: string[] = []
+  let toks: Token[][] = []
+  /** the state at the end of each line */
+  let ends: string[] = []
+  return (text) => {
+    const next = text.split('\n')
+    const most = Math.min(lines.length, next.length)
+    let head = 0
+    while (head < most && next[head] === lines[head]) head++
+    let tail = 0
+    while (tail < most - head && next[next.length - 1 - tail] === lines[lines.length - 1 - tail]) tail++
+    const t = toks.slice(0, head)
+    const e = ends.slice(0, head)
+    let st = head ? ends[head - 1] : ''
+    let i = head
+    for (; i < next.length; i++) {
+      // in the unchanged end: once a line starts as it did, it and all after it are as they were
+      const was = i - next.length + lines.length
+      if (i >= next.length - tail && st === (was ? ends[was - 1] : '')) break
+      const r = readLine(lx, next[i], st)
+      t.push(r.toks)
+      e.push((st = r.end))
+    }
+    const read = i - head
+    for (let was = i - next.length + lines.length; i < next.length; i++, was++) {
+      t.push(toks[was])
+      e.push(ends[was])
+    }
+    lines = next
+    ends = e
+    return { toks: (toks = t), read }
+  }
 }
 
 /** The tokens of the whole text, lines separated by ['', '\n'] tokens. */

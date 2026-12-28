@@ -83,7 +83,8 @@ function lookupValue(v: Val, ev: Ev): Value {
 }
 
 function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
-  const x = lookupValue(a[0], ev)
+  // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
+  const x = lookupValue(a[0], ev) ?? 0
   const d = grid(a[1], ev)
   const idx = int(ev.scalar(a[2]))
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
@@ -97,7 +98,7 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
 }
 
 function match(a: Val[], ev: Ev): number {
-  const x = lookupValue(a[0], ev)
+  const x = lookupValue(a[0], ev) ?? 0
   const d = grid(a[1], ev)
   if (d.length > 1 && d[0].length > 1) throw ERR.NA
   const list = line(d, 'all')

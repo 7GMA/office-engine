@@ -1387,6 +1387,29 @@ describe('collab docx links', () => {
   })
 })
 
+describe('collab docx links typed without a scheme', () => {
+  test('a mail address and a place in the document (#407): the same link in both copies, in the files too', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', () => 3)
+    const b = await open(hub, 'Bob', () => 5)
+    await settle([a.collab, b.collab])
+    const [p, bi] = editable(a.st).find(([x]) => runsText(x.runs as RRun[]).startsWith('This document shows'))!
+    const at = (o: number, f: number) => ({ a: { pa: String(bi), o }, f: { pa: String(bi), o: f } })
+    await Promise.all([a.editor.setLink('name@example.org', at(0, 4)), b.editor.setLink('#top', at(5, 13))])
+    await settle([a.collab, b.collab])
+    await a.editor.setLink('#top', at(14, 19))
+    await settle([a.collab, b.collab])
+    for (const x of [a, b]) {
+      const runs = (x.st.blocks.find((q) => q.t === 'p' && q.pid === p.pid) as Paragraph).runs
+      expect(runs.flatMap((r) => (r.t === 'text' && r.href ? [[r.text, r.href]] : [])).slice(0, 3)).toEqual([['This', 'mailto:name@example.org'], ['document', '#top'], ['shows', '#top']])
+    }
+    const [sa, sb] = await Promise.all([a.client.call('save'), b.client.call('save')])
+    expect(await savedDiff(sa, sb)).toBeUndefined()
+    for (const x of [a, b]) x.client.destroy()
+    for (const x of [a, b]) x.collab.close()
+  })
+})
+
 describe('collab docx comments', () => {
   test('the text a comment range starts with, deleted by one editor (the paragraphs after it never sent): both files have the range where its text is now, alike; undone, the file\'s marks', async () => {
     const hub = new CollabHub()

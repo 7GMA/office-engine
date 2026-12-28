@@ -87,7 +87,8 @@ export function decimals(fmt: string, d: number, shown = ''): string {
   }
   const base = fmt === '@' ? '0' : fmt
   const one = (sec: string) => {
-    const m = /0(\.0*)?/.exec(sec)
+    // (not a `0` in brackets, in quotes or after a backslash: a language code, a condition, a text)
+    const m = [...sec.matchAll(/"[^"]*"|\[[^\]]*\]|\\.|0(\.0*)?/g)].find((x) => x[0][0] === '0')
     if (!m) return null
     const n = Math.max(0, (m[1] ? m[1].length - 1 : 0) + d)
     return sec.slice(0, m.index) + '0' + (n ? '.' + '0'.repeat(n) : '') + sec.slice(m.index + m[0].length)

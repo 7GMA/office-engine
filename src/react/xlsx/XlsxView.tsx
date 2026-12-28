@@ -4341,6 +4341,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             setFind((f) => ({ ...f, open: false }))
             focusGrid()
           }}
+          onUndo={(again) => void step(again ? 'redo' : 'undo')}
           onReplace={(text, all) => {
             const m = matches[Math.min(find.idx, matches.length - 1)]
             if (!m) return
