@@ -5,6 +5,7 @@
  */
 import { dict } from '../../dict'
 import { hexColor as hex, HIGHLIGHT } from '../../docx/styles'
+import { overStyles } from '../../docx/toggle'
 import { clone, el, escAttr, getAttr, isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RNode } from '../../raw'
 import { child, children, type OdfPackage, type ONode, parseOdfXml, toPt } from './common'
 import { fontSize, type RP, rPrXml, textProps } from './odt-props'
@@ -531,10 +532,16 @@ export class StyleWriter {
       sz = t.sz ?? sz
     }
     add(this.pkg.styles.defaults.get('paragraph'))
+    const def = rp
     const { added, chain } = this.upwards(paragraph)
     for (const s of chain.reverse()) if (this.sty.common.has(s)) add(s)
     added.forEach(add)
-    if (text) for (const s of this.sty.chain('text', text.attrs['style:name']).reverse()) add(s)
+    if (text) {
+      const para = rp
+      rp = {}
+      for (const s of this.sty.chain('text', text.attrs['style:name']).reverse()) add(s)
+      rp = overStyles(para, rp, def)
+    }
     rp.sz ??= fontSize('12pt', 12)
     rp.font ??= 'Times New Roman'
     return parseProps(rPrXml(rp))
@@ -544,8 +551,14 @@ export class StyleWriter {
     return this.sty.props('table', name, 'style:table-properties')['table:align']
   }
 
+  /** what Word turns off again in a character style over paragraph style `name` (see `RunCtx.on`) */
+  toggles(name: string | undefined): RP {
+    const { added, chain } = this.upwards(name)
+    return this.sty.toggles([...chain.reverse().filter((s) => this.sty.common.has(s)).map(this.look), ...added])
+  }
+
   runProps(rc: RunCtx): Props {
-    return parseProps(rPrXml(rc.rp, rc.rStyle))
+    return parseProps(rPrXml(this.sty.direct(rc), rc.rStyle))
   }
 
   /** the ids Word knows the file's styles by → the styles */

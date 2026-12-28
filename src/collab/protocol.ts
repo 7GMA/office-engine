@@ -74,11 +74,19 @@
  *   again, and a duplicated one all its formulas
  * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
  *   those cells out of them, where it left them and put its own beside them
- * - 33: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
+ * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
+ * - 34: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
+ *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
+ * - 35: a DOC or RTF file opens with all its drawings (lines, shapes, fills, groups, watermarks), so as other blocks
+ *   than before
+ * - 36: a DOC or RTF file opens as another document (comments, fields without a result, table and section settings
+ *   and embedded objects that were dropped), so an operation made against the old reading may not fit the new one; an
+ *   edit of a VML picture is written, and a replaced picture loses the old one's cut
+ * - 37: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
  *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
  *   `HTML_REV`
  */
-export const OPS_REV = 33
+export const OPS_REV = 37
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -87,7 +95,7 @@ export const OPS_REV = 33
 export const MARKDOWN_REV = 10
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 33
+export const HTML_REV = 37
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>

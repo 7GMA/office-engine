@@ -947,6 +947,7 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     let rc = this.runsOf(src)
     // (the style it has now may have another size)
     if (rc.rp.sz === undefined) rc = { ...rc, sz: this.styles.sizeUnder(named), x: undefined }
+    if (restyled) rc = { ...rc, on: this.styles.toggles(named), x: undefined }
     // (it may show words in another case than the one it had)
     const cased = autos.filter((s) => !this.sty.common.has(s)).map((s) => child(s, 'style:text-properties')?.attrs['fo:text-transform'])
     const transform = cased.find(Boolean) ?? this.sty.props('paragraph', named, 'style:text-properties')['fo:text-transform']

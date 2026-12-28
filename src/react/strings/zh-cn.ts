@@ -406,6 +406,8 @@ export const zhCn: Strings = {
     mergedPaste: '此处无法粘贴：粘贴内容会落入合并单元格。请先取消合并，或粘贴到单个单元格。',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `合并只保留每个合并区域左上角的值：已删除另外 ${n} 个值。按 ${undo} 撤销即可恢复。`,
+    replacedCells: (n: number) => (n ? `已更改 ${n} 个单元格。` : '没有更改任何单元格。'),
+    replaceLeft: (n: number) => `另有 ${n} 个含此文本的单元格保持不变：公式结果、日期、数字格式的一部分、读法不变的数字，或位于被筛选隐藏的行中。`,
     /** the cell's input field */
     cell: '单元格',
     cellRange: (a: string, b: string) => `${a} 至 ${b}`,
@@ -463,6 +465,10 @@ export const zhCn: Strings = {
     sortSheetDesc: (col: string) => `按 ${col} 对工作表降序排序（Z → A）`,
     sortRangeAsc: (col: string) => `按 ${col} 对区域升序排序（A → Z）`,
     sortRangeDesc: (col: string) => `按 ${col} 对区域降序排序（Z → A）`,
+    sortHeadTitle: (row: number) => `第 ${row} 行是标题行吗？`,
+    sortHeadNote: (says: string) => `${says}：这可能是各列的名称，也可能是要排序的第一行。`,
+    sortHeadKeep: '保留在顶部',
+    sortHeadSort: '一起排序',
     filterOn: '创建筛选',
     filterOff: '移除筛选',
     filterTable: '这些单元格属于一个表格，该表格有自己的筛选。',

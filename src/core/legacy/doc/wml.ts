@@ -2,6 +2,7 @@
 import { WML_NS } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { NFC } from '../nfc'
+import { noteProps, type NoteProps, SECTION_FLOW } from '../word'
 import { applyPap, DEFAULT_PAP, type Brc, type Chp, type Pap, type Sep, type Tab } from './props'
 import type { Font, Lvl } from './styles'
 
@@ -82,6 +83,7 @@ export function rPrInner(c: Chp, base: Chp, fonts: Font[], extra = ''): string {
   if (c.iss !== base.iss) x += `<w:vertAlign w:val="${c.iss === 1 ? 'superscript' : c.iss === 2 ? 'subscript' : 'baseline'}"/>`
   if (c.rtl !== base.rtl) x += onOff('rtl', c.rtl)
   if (c.kcd !== base.kcd) x += `<w:em w:val="${EM[c.kcd] ?? 'none'}"/>`
+  if ((c.lang !== base.lang || c.langEA !== base.langEA) && (c.lang || c.langEA)) x += `<w:lang${c.lang ? ` w:val="${c.lang}"` : ''}${c.langEA ? ` w:eastAsia="${c.langEA}"` : ''}/>`
   if (c.specVanish !== base.specVanish) x += onOff('specVanish', c.specVanish)
   return x
 }
@@ -189,7 +191,9 @@ const VJC = ['top', 'center', 'both', 'bottom']
 
 /** w:sectPr of a section (`refs`: its header / footer references) */
 export function sectPrXml(s: Sep, refs: string, first: boolean): string {
-  let x = refs
+  // (a first number counts only where the numbering goes on through the document)
+  const notes = (p: NoteProps) => (p.restart && p.restart !== 'continuous' ? { ...p, start: undefined } : p)
+  let x = refs + noteProps('footnotePr', notes(s.ftn), 'decimal') + noteProps('endnotePr', notes(s.aftn), 'lowerRoman')
   if (!first || s.bkc !== 2) x += `<w:type w:val="${BKC[s.bkc] ?? 'nextPage'}"/>`
   const w = Math.max(144, s.w)
   const h = Math.max(144, s.h)
@@ -213,6 +217,8 @@ export function sectPrXml(s: Sep, refs: string, first: boolean): string {
   } else x += `<w:cols w:space="${s.colSpace}"/>`
   if (s.vjc) x += `<w:vAlign w:val="${VJC[s.vjc] ?? 'top'}"/>`
   if (s.titlePg) x += '<w:titlePg/>'
+  const flow = SECTION_FLOW[s.textFlow]
+  if (flow) x += `<w:textDirection w:val="${flow}"/>`
   if (s.bidi) x += '<w:bidi/>'
   if (s.rtlGutter) x += '<w:rtlGutter/>'
   return `<w:sectPr>${x}</w:sectPr>`
@@ -243,7 +249,7 @@ export function lvlXml(ilvl: number, l: Lvl, rPr: string, pStyle?: string): stri
 }
 
 /** namespaces of the WordprocessingML parts */
-export const NS = `${WML_NS} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"`
+export const NS = `${WML_NS} xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"`
 
 /** text for w:t: lone surrogates and characters XML cannot hold are dropped */
 export function clean(s: string): string {

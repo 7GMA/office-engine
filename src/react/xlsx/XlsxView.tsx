@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { copiedCells, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
@@ -1061,6 +1061,9 @@ function alertError(e: unknown) {
   console.error('[office-engine]', e)
 }
 
+/** the first of `texts`, short, for a question about their row */
+const shortList = (texts: string[]) => texts.slice(0, 3).map((t) => (t.length > 30 ? `${t.slice(0, 29).trimEnd()}…` : t)).join(' · ') + (texts.length > 3 ? ' …' : '')
+
 /** the name a sheet gets for `raw`: what the worker makes of it (31 characters, none of \ / ? * [ ] :, no apostrophe at the ends) */
 const cleanSheetName = (raw: string) => raw.trim().slice(0, 31).replace(/[\\/?*[\]:]/g, '_').replace(/^'|'$/g, '_').trim()
 
@@ -1402,6 +1405,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (listAt) setListAt(null)
   }, [sid, act.r, act.c, !!edit]) // eslint-disable-line react-hooks/exhaustive-deps
   /** the Data validation dialog: the cells it is for, the validation their first cell has */
+  /** a list to be sorted whose first row may be its header or not: asked */
+  const [headAsk, setHeadAsk] = useState<{ row: number; says: string[]; desc: boolean } | null>(null)
   const [ruleFor, setRuleFor] = useState<{ range: Range; had?: CellValidation } | null>(null)
   const afterDrag = useRef<(() => void) | null>(null)
   /** the fill handle being dragged: the cells it started from, and the cell it is over */
@@ -3929,12 +3934,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     void run(client.call('xlsx.set', place(), totals.map((t) => ({ r: t.r, c: t.c, input: input(t) }))))
     goOn('')
   }
-  const sortBy = async (desc: boolean) => {
+  /** `head`: the answer to whether the first row is a header, where the worker could not tell */
+  const sortBy = async (desc: boolean, head?: 'keep' | 'sort') => {
     // The rows of the table around the selection, whole (the selected cells alone would be parted from their rows):
     // all of them when the selection is in one row, else the selected ones. Its header stays on top, like frozen rows.
     const picked = { ...rect }
     const col = sel.ac
-    let table: { range: Range; header: boolean; headerRows?: number[] }
+    let table: Region
     try {
       table = await client.call('xlsx.region', place(), picked)
     } catch (e) {
@@ -3943,11 +3949,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const R = table.range
     let r0 = picked.r0 === picked.r1 ? R.r0 : Math.max(picked.r0, R.r0)
     const r1 = picked.r0 === picked.r1 ? R.r1 : Math.min(picked.r1, R.r1)
-    if (r0 === R.r0 && table.header) r0++
+    if (r0 === R.r0 && (table.header || (table.unsure && head === 'keep'))) r0++
     // (nor is a table's header sorted, where the rows were found without it)
     while (table.headerRows?.includes(r0)) r0++
     r0 = Math.max(r0, s.frozen.rows)
     if (r1 <= r0) return
+    if (r0 === R.r0 && table.unsure && !head) return setHeadAsk({ row: r0, says: table.unsure, desc })
     void sheetOp({ op: 'sort', range: { r0, c0: R.c0, r1, c1: R.c1 }, col, desc })
   }
   /** the sheet's filter: taken off when it has one, else put on the table around the selection (on the selection, when it is several rows) */
@@ -4798,6 +4805,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             void run(client.call('xlsx.replace', place(), find.q, text, findOpts, all ? undefined : { r: m.r, c: m.c })).then((done) => {
               // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
               if (done && !all && !lastEdit.current) gotoMatch((matches.indexOf(m) + 1) % matches.length)
+              if (done && all) {
+                const { cells, left } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : matches.length }
+                setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left)].filter(Boolean).join(' '))
+              }
             })
           }}
           options={
@@ -4827,6 +4838,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             focusGrid()
           }}
           onApply={(rule) => void sheetOp({ op: 'validate', range: ruleFor.range, rule })}
+        />
+      )}
+      {editable && headAsk && (
+        <ConfirmDialog
+          title={str.xlsx.sortHeadTitle(headAsk.row + 1)}
+          message={str.xlsx.sortHeadNote(shortList(headAsk.says))}
+          ok={str.xlsx.sortHeadKeep}
+          onOk={() => void sortBy(headAsk.desc, 'keep')}
+          other={{ label: str.xlsx.sortHeadSort, run: () => void sortBy(headAsk.desc, 'sort') }}
+          onClose={() => {
+            setHeadAsk(null)
+            focusGrid()
+          }}
         />
       )}
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}

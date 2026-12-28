@@ -9,7 +9,8 @@
  */
 import type { Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
-import { normalize, plen, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { findAll } from '../../core/find'
+import { normalize, plen, rlen, runsText, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 type Tok = { b: true } | { b?: false; ch: string; run: Inline; tc?: TrackMark; obj?: boolean }
 
@@ -203,6 +204,33 @@ export function resolveBreaks(paras: Paragraph[], accept: boolean): Paragraph[] 
     }
   }
   return out
+}
+
+/**
+ * [start, end) of the places in `runs` that read `q` without the text marked as deleted, at most `max` of them. One may
+ * go across such text, which is then inside its range.
+ */
+export function findLive(runs: Inline[], q: string, max: number): [number, number][] {
+  const live = runs.filter((r) => r.tc?.k !== 'del')
+  const found = findAll(runsText(live as RRun[]), q, max)
+  if (live.length === runs.length || !found.length) return found
+  /** where the pieces of that text start in it, and in the paragraph */
+  const pieces: [number, number][] = []
+  let [n, o] = [0, 0]
+  for (const r of runs) {
+    if (r.tc?.k !== 'del') {
+      pieces.push([n, o])
+      n += rlen(r as RRun)
+    }
+    o += rlen(r as RRun)
+  }
+  // (asked for from left to right)
+  let k = 0
+  const at = (i: number) => {
+    while (k + 1 < pieces.length && pieces[k + 1][0] <= i) k++
+    return pieces[k][1] + i - pieces[k][0]
+  }
+  return found.map(([a, b]) => [at(a), at(b - 1) + 1])
 }
 
 export const hasChanges = (p: Paragraph) => !!p.br?.tc || p.runs.some((r) => !!markOf(r))

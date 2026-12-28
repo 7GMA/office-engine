@@ -411,6 +411,8 @@ export const en = {
     mergedPaste: 'Cannot paste here: the cells would fill merged cells. Unmerge them, or paste into one cell.',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
+    replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
+    replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */
     cell: 'Cell',
     /** The selection read by a screen reader as the keyboard moves around the sheet. */
@@ -469,6 +471,10 @@ export const en = {
     sortSheetDesc: (col: string) => `Sort sheet by ${col}, Z → A`,
     sortRangeAsc: (col: string) => `Sort range by ${col}, A → Z`,
     sortRangeDesc: (col: string) => `Sort range by ${col}, Z → A`,
+    sortHeadTitle: (row: number) => `Is row ${row} a header?`,
+    sortHeadNote: (says: string) => `${says}: these can be the names of the columns, or the first row to sort.`,
+    sortHeadKeep: 'Keep it on top',
+    sortHeadSort: 'Sort it too',
     filterOn: 'Create a filter',
     filterOff: 'Remove filter',
     filterTable: 'These cells are part of a table, which has a filter of its own.',

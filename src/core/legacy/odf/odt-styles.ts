@@ -3,6 +3,7 @@
  * styles, the automatic styles of paragraphs and spans direct formatting resolved on top of them.
  */
 import { XML_HEAD } from '../../ooxml'
+import { TOGGLES } from '../../docx/toggle'
 import { escAttr } from '../../raw'
 import { child, children, type OdfPackage, type ONode } from './common'
 import { decodeName, displayName, fontSize, mergePP, paraProps, pPrXml, type PP, rPrXml, type RP, type Tab, textProps, wordStyleName } from './odt-props'
@@ -36,6 +37,8 @@ export interface RunCtx {
   rp: RP
   rStyle?: string
   rStyleNode?: ONode
+  /** what the paragraph's named style turns on and Word turns off again in a character style that says it too */
+  on?: RP
   sz: number
   /** fo:text-transform in effect, with everything inherited */
   transform?: string
@@ -183,10 +186,12 @@ export class OdtStyles {
     const full = mergePP(paraProps(child(this.st.defaults.get('paragraph'), 'style:paragraph-properties')), ...[...chain].reverse().map((s) => paraProps(child(s, 'style:paragraph-properties'))))
     const namedChain = k < 0 ? [] : chain.slice(k)
     const outline = Number(attr('style:default-outline-level'))
+    // (a heading style made up here is bold)
+    const on = named || styleId === 'Normal' ? this.toggles([...namedChain].reverse()) : { b: true, bCs: true }
     info = {
       styleId,
       pp,
-      rc: { rp, sz, transform: this.props('paragraph', name, 'style:text-properties')['fo:text-transform'] },
+      rc: { rp, on, sz, transform: this.props('paragraph', name, 'style:text-properties')['fo:text-transform'] },
       sz,
       master: autos.find((s) => s.attrs['style:master-page-name'] !== undefined)?.attrs['style:master-page-name'] ?? named?.attrs['style:master-page-name'],
       listStyle: attr('style:list-style-name'),
@@ -250,6 +255,7 @@ export class OdtStyles {
     const autos = k < 0 ? chain : chain.slice(0, k)
     const named = k < 0 ? undefined : chain[k]
     let { rp, rStyle, rStyleNode, sz } = rc
+    const { on } = rc
     if (named) {
       const full = this.charProps(named.attrs['style:name'], sz)
       // an outer span's character style becomes direct formatting (a run has one style)
@@ -265,13 +271,33 @@ export class OdtStyles {
       rp = { ...rp, ...t }
       if (t.sz) sz = t.sz
     }
-    out = { rp, rStyle, rStyleNode, sz, transform: chain.map((s) => child(s, 'style:text-properties')?.attrs['fo:text-transform']).find(Boolean) ?? rc.transform }
+    out = { rp, rStyle, rStyleNode, on, sz, transform: chain.map((s) => child(s, 'style:text-properties')?.attrs['fo:text-transform']).find(Boolean) ?? rc.transform }
     cache.set(key, out)
     return out
   }
 
   rPr(rc: RunCtx): string {
-    return (rc.x ??= rPrXml(rc.rp, rc.rStyle))
+    return (rc.x ??= rPrXml(this.direct(rc), rc.rStyle))
+  }
+
+  /** the toggle properties named styles (the one the others are based on first) turn on, over the document defaults */
+  toggles(styles: (ONode | undefined)[]): RP {
+    const read = (s: ONode | undefined) => textProps(child(s, 'style:text-properties'), 12, this.font)
+    const rp: RP = Object.assign({}, ...styles.map(read))
+    const def = read(this.st.defaults.get('paragraph'))
+    return Object.fromEntries(TOGGLES.filter((k) => rp[k] && !def[k]).map((k) => [k, true]))
+  }
+
+  /**
+   * The direct formatting of a run. An OpenDocument character style sets bold, Word's turns it off where the paragraph's
+   * style is bold too: the run then says itself that it is bold.
+   */
+  direct(rc: RunCtx): RP {
+    const { rp, on, rStyleNode } = rc
+    const both = rStyleNode && on ? (Object.keys(on) as (typeof TOGGLES)[number][]).filter((k) => rp[k] === undefined) : []
+    if (!both.length) return rp
+    const own = this.charProps(rStyleNode!.attrs['style:name'])
+    return { ...rp, ...Object.fromEntries(both.filter((k) => own[k]).map((k) => [k, true])) }
   }
 
   /** a list style by name */

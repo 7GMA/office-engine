@@ -565,7 +565,7 @@ export function sizeOf(text: string, locale?: string) {
 }
 
 /** Font size box: − [size] + with a list of common sizes (Google Docs style). */
-export function SizeBox(props: { value?: number; placeholder?: number; sizes?: number[]; onChange: (n: number) => void; title?: string; disabled?: boolean }) {
+export function SizeBox(props: { value?: number; placeholder?: number; sizes?: number[]; onChange: (n: number) => void; onStep?: (d: 1 | -1) => void; title?: string; disabled?: boolean }) {
   const sizes = props.sizes ?? SIZES
   const locale = useLocale()
   const [text, setText] = useState<string | null>(null)
@@ -605,7 +605,7 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
   const title = props.title ?? t.toolbar.fontSize
   return (
     <span ref={ref} className="de-size" onMouseDownCapture={onMouseDownCapture}>
-      <ToolButton title={t.toolbar.fontSizeDown} iconName="minus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => set(fontSize(Math.max(1, Math.ceil(base) - 1)))} />
+      <ToolButton title={t.toolbar.fontSizeDown} iconName="minus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => (props.onStep ? props.onStep(-1) : set(fontSize(Math.max(1, Math.ceil(base) - 1))))} />
       <input
         ref={inputRef}
         className="de-size-input"
@@ -643,7 +643,7 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
           setOpen(false)
         }}
       />
-      <ToolButton title={t.toolbar.fontSizeUp} iconName="plus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => set(fontSize(Math.floor(base) + 1))} />
+      <ToolButton title={t.toolbar.fontSizeUp} iconName="plus" iconSize={16} extraClass="de-size-step" disabled={props.disabled} onClick={() => (props.onStep ? props.onStep(1) : set(fontSize(Math.floor(base) + 1)))} />
       {open && (
         <div className="de-dd-pop de-size-pop" role="listbox" aria-label={title} onMouseDown={keep}>
           {sizes.map((n) => (

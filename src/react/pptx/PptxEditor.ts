@@ -1,15 +1,23 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getSel, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
-import { collapsed, formatRange, normalize, plen, runAt, sliceRuns, type RRun, type Sel } from '../edit/rich'
+import { stepSize } from '../edit/format-values'
+import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of a selection with fields or equations (see `copy`) */
 const CLIP = 'application/x-office-engine-slide-text'
 
 type RunStyle = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'rp'>
+/** a format given to text: how it looks here (sizes as drawn), and what is written (as the file counts them) */
+interface Patch {
+  s: Partial<RunStyle>
+  d: PRunSet
+}
+/** nothing set: what takes the place of all that was set on a run before its formatting was cleared */
+const UNSET: PRunSet = { b: undefined, i: undefined, u: undefined, strike: undefined, sz: undefined, color: undefined, font: undefined, hl: undefined, baseline: undefined }
 /**
  * A run with how its characters were read back (`view.read`), the style and the settings it had then (`of`, `set`) and
  * the level its paragraph was read at: for drawing, and for the size the toolbar says.
@@ -39,6 +47,8 @@ interface Entry {
   after: EPara[]
   selBefore: Sel
   selAfter: Sel
+  /** `selBefore` was that of a select-all */
+  whole?: boolean
   label: string
   t: number
 }
@@ -59,7 +69,19 @@ export interface PptxFormat {
   lnPct?: number
 }
 
-const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: r.math, hl: r.hl })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: 'math' in r ? r.math : undefined, hl: r.hl })
+
+/** what takes a format: text, and a field. An equation stays as it is */
+const formats = (r: RRun) => r.t === 'text' || (r.t === 'fld' && !(r.s as RunStyle | undefined)?.math)
+
+/**
+ * What a paragraph that loses all its text remembers of it, for what is typed there next and for the mark at its end:
+ * the look of the first run that had one, and where that is from
+ */
+function markOf(runs: RRun[]): RRun | undefined {
+  const r = runs.find(formats)
+  return r && { ...r, t: 'text', text: '' }
+}
 
 /** what the link of a run is to the editor (`lk`): text typed after it is not in it. The run of the file keeps the link itself */
 const linkOf = (r: TRun): { lk?: string } => {
@@ -161,7 +183,9 @@ export function toTPara(p: EPara, num?: string): TPara {
   const { base, seen } = drawn(p)
   const lvl = lvlOf(p)
   const first = p.runs.find((r) => r.t === 'text')
-  const sz = (first && drawnStyle(p, first).sz) ?? base.endSz
+  // (of a paragraph left without text: the look of what it had is that of its end)
+  const left = !p.runs.length && p.caret ? drawnStyle(p, p.caret) : undefined
+  const sz = (first && drawnStyle(p, first).sz) ?? left?.sz ?? base.endSz
   // approximate the look of edited bullets / levels until the slide is read again (see `adopt`)
   const relisted = p.pp?.bullet !== seen?.bullet
   const look = base.bullet ?? (hasText(p) ? base.emptyBullet : undefined)
@@ -169,12 +193,15 @@ export function toTPara(p: EPara, num?: string): TPara {
   if (num !== undefined && bullet) bullet = { ...bullet, text: num }
   const shift = (lvl - (base.lvl ?? 0)) * 48
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
+  // (a list switched off: all lines start at the level's place, see `applyPPr`)
+  const off = relisted && p.pp?.bullet === 'none'
   return {
     ...base,
+    ...(left ? { endSz: sz, end: left } : {}),
     ver: p.ver,
     bullet,
-    marL: Math.max(0, base.marL + shift + hang),
-    indent: hang ? -hang : base.indent,
+    marL: off ? lvl * 48 : Math.max(0, base.marL + shift + hang),
+    indent: off ? 0 : hang ? -hang : base.indent,
     lnPct: p.pp?.lnPct !== seen?.lnPct ? p.pp?.lnPct : base.lnPct,
     algn: p.algnSet ? p.algn : base.algn,
     runs: p.runs.map((r) => (r.t === 'fld' ? { ...drawnStyle(p, r), text: r.text ?? '', fld: true } : { ...drawnStyle(p, r), text: r.text ?? '' })) as TRun[],
@@ -218,6 +245,22 @@ function viewed(runs: RRun[], read: TRun[], lvl: number): RRun[] {
   })
 }
 
+/** an edit of a text on its way to the presentation */
+interface Write {
+  slide: number
+  sid: number
+  cell?: [number, number]
+  paras: EPara[]
+  specs: PParaSpec[]
+  size?: TextSize
+  failed?: number
+  step: boolean
+}
+/** something to do to the presentation after the edits before it, and before those after it */
+interface Run {
+  run: () => unknown
+}
+
 /** Text editing of one shape on one slide. */
 /** times an edit the worker refused is sent again (at the next commit or save) before it is given up */
 const MAX_COMMIT_TRIES = 3
@@ -234,10 +277,10 @@ export class PptxEditor implements RichHost<EPara> {
   pendingNoRefocus = false
   private history: Entry[] = []
   private future: Entry[] = []
-  private pend: { s: Partial<RunStyle>; d: PRunSet; at: { pa: string; o: number } } | null = null
+  private pend: (Patch & { at: { pa: string; o: number } }) | null = null
   private timer: ReturnType<typeof setTimeout> | undefined
   private changedSinceCommit = false
-  private commits: { slide: number; sid: number; cell?: [number, number]; paras: EPara[]; specs: PParaSpec[]; size?: TextSize; failed?: number; step: boolean }[] = []
+  private commits: (Write | Run)[] = []
   /** the next edit written begins an undo step of its own: the text was just entered */
   private step = true
   /** the text as the edit began, and the size of its box: undone to it, the box is that size again */
@@ -245,9 +288,13 @@ export class PptxEditor implements RichHost<EPara> {
   /** says of clipboard data that it was copied from the text now edited */
   private clip = ''
   private committing?: Promise<void>
+  /** when the text was entered, as a room tells it (see `pptx.stamp`): asked then, given back with what is said of it since */
+  private stamp: Promise<number> = Promise.resolve(0)
   onChange?: () => void
   onCommitted?: (slide: number, model: SlideModel) => void
   onDirty?: () => void
+  /** Undo (or Redo) with nothing typed here to take back (or bring back): the presentation's own history is next */
+  onPast?: (redo: boolean) => void
   /** all that was typed is in the presentation (see `onDirty`: typed, and written a moment later) */
   onWritten?: () => void
   onState?: (s: PptxFormat | null) => void
@@ -288,6 +335,12 @@ export class PptxEditor implements RichHost<EPara> {
     this.pend = null
     this.step = true
     this.clip = Math.random().toString(36).slice(2)
+    this.stamp = Promise.resolve(this.client.call('pptx.stamp')).catch(() => 0)
+  }
+
+  /** how many steps of the presentation's history are behind the text being edited: none of its own among them */
+  async behind(): Promise<number> {
+    return this.client.call('pptx.entered', await this.stamp)
   }
 
   /** the slide list changed under the text (a collaborator's edit): it goes on in its slide, now the one at `slide` */
@@ -299,7 +352,10 @@ export class PptxEditor implements RichHost<EPara> {
 
   end() {
     clearTimeout(this.timer)
-    if (this.sid >= 0 && this.changedSinceCommit) this.commitInBackground()
+    if (this.sid >= 0) {
+      if (this.changedSinceCommit) this.commitInBackground()
+      if (this.forgetUndone()) this.commitInBackground()
+    }
     this.input.detach()
     this.input.clearSelection()
     this.sid = -1
@@ -318,6 +374,45 @@ export class PptxEditor implements RichHost<EPara> {
       return toTPara(p, count({ lvl: lvlOf(p), auto: autoOf(p), plain, text: hasText(p) }))
     })
     return { ...this.body, empty: false, paras }
+  }
+
+  /** whether something typed since the text was entered (or since `apart`) is in the presentation or on its way */
+  get wrote() {
+    return this.sid >= 0 && !this.step
+  }
+  /** whether Undo has something of the text typed here to take back */
+  get typed() {
+    return this.history.length > 0
+  }
+
+  /** all that was typed is undone again: what was written of it is no edit, and leaves the presentation's history */
+  private forgetUndone(): boolean {
+    if (this.step || this.history.length) return false
+    const slide = this.slide
+    const stamp = this.stamp
+    this.commits.push({
+      run: async () => {
+        const r = await this.client.call('pptx.forget', await stamp)
+        if (r) this.onCommitted?.(r.index ?? slide, r.model)
+      },
+    })
+    this.step = true
+    return true
+  }
+
+  /**
+   * Does `run` (a change to the presentation made beside the text being edited, as to the box's alignment) as a step of
+   * its own in the one history: what was typed before it is written first and taken back after it, what is typed next
+   * begins a new step, and Undo inside the text goes to the presentation's history from here on.
+   */
+  apart(run: () => unknown) {
+    if (this.changedSinceCommit) this.commitInBackground()
+    this.forgetUndone()
+    this.history = []
+    this.future = []
+    this.step = true
+    this.commits.push({ run })
+    this.commitInBackground()
   }
 
   // ---------------------------------------------------------------- RichHost
@@ -340,21 +435,25 @@ export class PptxEditor implements RichHost<EPara> {
     return Number(a) - Number(b)
   }
   withRuns(p: EPara, runs: RRun[]): EPara {
-    return { ...p, runs }
+    return runs.length ? { ...p, runs } : { ...p, runs, caret: markOf(p.runs) ?? p.caret }
   }
   split(p: EPara, left: RRun[], right: RRun[]): [EPara, EPara] {
     return [
-      { ...p, runs: left },
+      // (Enter at the start of a paragraph: the empty line above keeps the look of the text)
+      { ...p, runs: left, ...(!left.length && right.length ? { caret: markOf(right) } : {}) },
       { ...p, runs: right, caret: right.length ? undefined : runAt(left, plen(left)) ?? p.caret },
     ]
   }
-  join(a: EPara, _b: EPara, runs: RRun[]): EPara {
-    return { ...a, runs }
+  join(a: EPara, b: EPara, runs: RRun[]): EPara {
+    return runs.length ? { ...a, runs } : { ...a, runs, caret: markOf(a.runs) ?? a.caret ?? markOf(b.runs) ?? b.caret }
+  }
+  /** the run text takes its look from where the paragraph has no text to say */
+  private mark(p: EPara): RRun {
+    return p.caret ?? { t: 'text', text: '', s: styleOf(drawn(p).base.end ?? { sz: p.base.endSz }) }
   }
   defaultRun(p: EPara): Partial<RRun> | undefined {
-    if (p.caret) return { ...p.caret, text: '' }
     const last = [...p.runs].reverse().find((r) => r.t === 'text')
-    return last ? { ...last, text: '' } : { t: 'text', s: { sz: p.base.endSz } }
+    return { ...(last ?? this.mark(p)), text: '' }
   }
   pendingStyle() {
     return this.pend ? ({ s: this.pend.s, d: this.pend.d } as Partial<RRun>) : undefined
@@ -408,7 +507,7 @@ export class PptxEditor implements RichHost<EPara> {
         last.after = this.paras
         last.selAfter = sel
         last.t = now
-      } else this.history.push({ before, after: this.paras, selBefore: this.input.lastSel ?? sel, selAfter: sel, label, t: now })
+      } else this.history.push({ before, after: this.paras, selBefore: this.input.lastSel ?? sel, selAfter: sel, whole: this.input.selectingAll, label, t: now })
       this.future = []
     }
     this.pendingSel = sel
@@ -423,13 +522,16 @@ export class PptxEditor implements RichHost<EPara> {
 
   undo() {
     const e = this.history.pop()
-    if (!e) return
+    if (!e) return this.onPast?.(false)
     this.future.push(e)
+    // (the selection comes back as what it was: that of a select-all, which a command takes to mean all the text)
+    if (e.whole) this.input.holdNext(e.selBefore)
     this.restore(e.before, e.selBefore)
   }
   redo() {
     const e = this.future.pop()
-    if (!e) return
+    // (with something typed here since, the presentation has nothing to bring back)
+    if (!e) return this.history.length ? undefined : this.onPast?.(true)
     this.history.push(e)
     this.restore(e.after, e.selAfter)
   }
@@ -470,8 +572,9 @@ export class PptxEditor implements RichHost<EPara> {
         algn: p.algnSet ? p.algn : undefined,
         ...p.pp,
         runs: p.runs.map((r) =>
-          r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
+          r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true, set: r.d as PRunSet | undefined } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
         ),
+        ...(!p.runs.length && p.caret ? { end: { src: p.caret.src as [number, number] | undefined, set: p.caret.d as PRunSet | undefined } } : {}),
       }))
       this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.textSize(), step: this.step })
       this.step = false
@@ -503,6 +606,11 @@ export class PptxEditor implements RichHost<EPara> {
   private async drainCommits() {
     while (this.commits.length) {
       const c = this.commits[0]
+      if ('run' in c) {
+        this.commits.shift()
+        await c.run()
+        continue
+      }
       let model: SlideModel
       try {
         model = await this.client.call('pptx.setText', c.slide, c.sid, c.specs, c.cell, c.step, c.size)
@@ -538,26 +646,43 @@ export class PptxEditor implements RichHost<EPara> {
 
   // ---------------------------------------------------------------- formatting
 
-  format(s: Partial<RunStyle>, d: PRunSet) {
-    // (underline switched on here is a single line: the kind the file had is not the one written)
-    if (d.u !== undefined) s = { ...s, uStyle: undefined }
+  /**
+   * Gives the selected text a format, run by run (`patch`): text and fields. A paragraph without any takes it on the
+   * mark at its end; with only a caret it is for what is typed there next.
+   */
+  private restyle(patch: (p: EPara, r: RRun) => Patch) {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
-      this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: sel.a }
+      const p = this.para(sel.a.pa)
+      const at = lookTyped(this, sel.a) ?? this.mark(p)
+      // (with what was already chosen for what is typed here)
+      const { s, d } = patch(p, this.pend ? { ...formatted(at, this.pend.s, this.pend.d), view: undefined } as ERun : at)
+      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: sel.a }
       this.input.restore(sel)
       this.emitState(this.state(sel))
       return
     }
     const [a, b] = ordered(this, sel)
     const pas = this.span(a.pa, b.pa)
+    const marked = new Set(this.commandParas(sel))
+    const fmt = (p: EPara) => (r: RRun) => {
+      if (!formats(r)) return r
+      const { s, d } = patch(p, r)
+      return formatted(r, s, d)
+    }
     const next = pas.map((pa, i) => {
       const p = this.para(pa)
-      const from = i === 0 ? a.o : 0
-      const to = i === pas.length - 1 ? b.o : plen(p.runs)
-      return this.withRuns(p, formatRange(p.runs, from, to, s, d))
+      if (!p.runs.length) return marked.has(pa) ? { ...p, caret: fmt(p)(this.mark(p)) } : p
+      return this.withRuns(p, mapRange(p.runs, i === 0 ? a.o : 0, i === pas.length - 1 ? b.o : plen(p.runs), fmt(p)))
     })
     this.replace(pas, next, sel, { label: 'format' })
+  }
+
+  format(s: Partial<RunStyle>, d: PRunSet) {
+    // (underline switched on here is a single line: the kind the file had is not the one written)
+    if (d.u !== undefined) s = { ...s, uStyle: undefined }
+    this.restyle(() => ({ s, d }))
   }
 
   toggle(key: 'b' | 'i' | 'u' | 'strike') {
@@ -566,8 +691,24 @@ export class PptxEditor implements RichHost<EPara> {
     this.format({ [key]: on }, { [key]: on })
   }
 
+  /** what the box shrinks its text by: sizes are drawn and held by it, and written and told without it */
+  private get shrink() {
+    return this.body?.fontScale ?? 1
+  }
+  private fileSize(drawnSize: number): number {
+    return Math.round((drawnSize / this.shrink) * 100) / 100
+  }
+
+  /** `sz`: the size as the file counts it, before a box shrinks its text */
   setSize(sz: number) {
-    this.format({ sz }, { sz })
+    this.format({ sz: sz * this.shrink }, { sz })
+  }
+  /** each run one size larger or smaller than its own */
+  stepSize(d: 1 | -1) {
+    this.restyle((p, r) => {
+      const sz = stepSize(this.fileSize(drawnStyle(p, r).sz ?? p.base.endSz), d)
+      return { s: { sz: sz * this.shrink }, d: { sz } }
+    })
   }
   setColor(c: string | null) {
     this.format({ color: c ?? undefined }, { color: c })
@@ -606,13 +747,18 @@ export class PptxEditor implements RichHost<EPara> {
   /** Host API setter; the built-in toolbar retains toggleBullet. */
   setList(kind: 'bullet' | 'number' | null) {
     const next = kind ?? 'none'
-    this.paraOp((p) => ({ ...p, pp: { ...p.pp, bullet: next } }), 'bullet', next)
+    this.paraOp((p) => this.listed(p, next), 'bullet', next)
+  }
+
+  /** switching a list off leaves a paragraph that is in none as it is, its indents too */
+  private listed(p: EPara, kind: 'bullet' | 'number' | 'none'): EPara {
+    return kind === 'none' && bulletOf(p) === 'none' ? p : { ...p, pp: { ...p.pp, bullet: kind } }
   }
 
   toggleBullet(kind: 'bullet' | 'number') {
     const st = this.state()
     const next = st?.bullet === kind ? 'none' : kind
-    this.paraOp((p) => ({ ...p, pp: { ...p.pp, bullet: next } }), 'bullet')
+    this.paraOp((p) => this.listed(p, next), 'bullet')
   }
 
   indentLevel(d: 1 | -1) {
@@ -648,8 +794,17 @@ export class PptxEditor implements RichHost<EPara> {
     this.format({ baseline: v || undefined }, { baseline: v || null })
   }
 
+  /** Takes away what was set on the text itself: it looks as its level, style and layout give it */
   clearFormat() {
-    this.format({ b: false, i: false, u: false, strike: false, hl: undefined, baseline: undefined }, { b: false, i: false, u: false, strike: false, hl: null, baseline: null })
+    this.restyle((p, r) => {
+      const { sym: _sym, math: _math, ...s } = styleOf(drawn(p).base.plain ?? { sz: p.base.endSz })
+      // (a link keeps its own look: underlined, in the link color)
+      if (linked(r) !== undefined) {
+        delete s.u
+        delete s.color
+      }
+      return { s, d: { ...UNSET, clear: true } }
+    })
   }
 
   state(sel = this.input.sel()): PptxFormat | null {
@@ -657,18 +812,19 @@ export class PptxEditor implements RichHost<EPara> {
     const [a] = ordered(this, sel)
     const p = this.para(a.pa)
     if (!p) return null
-    const run = collapsed(sel) ? lookTyped(this, a) : runAt(p.runs, a.o + 1)
+    // (the run the selection starts with, a field as any other)
+    const [before, after] = splitRuns(p.runs, a.o)
+    const run = (collapsed(sel) ? lookTyped(this, a) : (after.find(formats) ?? [...before].reverse().find(formats))) ?? this.mark(p)
     const set = collapsed(sel) ? this.pend?.s : undefined
-    const s = { ...((run?.s ?? {}) as RunStyle), ...set }
-    // The size is the one on screen, which the steps and a typed number start from. Not in a text read shrunk to fit its
-    // box: what was read is the shrunk size there, not the one the file gives the run.
-    const sz = run && set?.sz === undefined && !this.body?.fontScale ? drawnStyle(p, run).sz : s.sz
+    const s = { ...((run.s ?? {}) as RunStyle), ...set }
+    // The size is the one on screen without the shrinking of its box: as the file counts it
+    const drawnSize = set?.sz ?? drawnStyle(p, run).sz
     return {
       b: !!s.b,
       i: !!s.i,
       u: !!s.u,
       strike: !!s.strike,
-      sz,
+      sz: drawnSize && this.fileSize(drawnSize),
       color: s.color,
       font: s.font,
       algn: p.algn,

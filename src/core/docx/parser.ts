@@ -26,6 +26,7 @@ import type {
   Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
+import { overStyles } from './toggle'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
@@ -645,7 +646,7 @@ export class Converter {
       if (tabs.length) ps.tabs = tabs
       else delete ps.tabs
     }
-    const base = merge<RunStyle>(this.styles.docRs, layer?.rs, st.rs)
+    const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
     const code = this.styles.code(sid)
@@ -920,7 +921,7 @@ export class Converter {
 
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, sink: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), readRPr(rPr, this.theme))
+    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
     if (autoColor(rPr)) delete s.color
     const { src, d, cm } = this.srcOf(r)
     const tc = this.tc
@@ -1222,9 +1223,16 @@ export class Converter {
       sink.push({ t: 'box', w, h, blocks: this.boxBlocks([tb]), src, ...(fl ? { fl } : {}) })
       return
     }
-    const target = this.target(desc(el, 'imagedata')?.a['r:id'])
+    const data = desc(el, 'imagedata')
+    const target = this.target(data?.a['r:id'])
+    // (a fraction, or with `f` in 65536ths)
+    const cut = (v: string | undefined) => {
+      const n = v?.endsWith('f') ? Number(v.slice(0, -1)) / 65536 : Number(v ?? 0)
+      return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
+    }
+    const crop = ['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as [number, number, number, number]
     const tp = desc(el, 'textpath')
-    if (target && w && h) sink.push({ t: 'img', target, w, h, href, src, ...(fl ? { fl } : {}) })
+    if (target && w && h) sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop.some((v) => v) ? { crop } : {}) })
     else if (tp?.a.string && shape) {
       // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')

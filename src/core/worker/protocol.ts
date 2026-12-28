@@ -11,7 +11,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
@@ -221,7 +221,7 @@ export interface Methods {
   /** adds that row to the table (`addedRow`), as `Tab` in its last cell does; null, and nothing changed, when it takes none */
   'xlsx.addRow'(sheet: number, table: string): XlsxEditResult | null
   /** the block of filled cells a range is part of (the table around it), and whether its first row reads as a header */
-  'xlsx.region'(sheet: number, range: Range): { range: Range; header: boolean; headerRows?: number[] }
+  'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean): XlsxClip
@@ -253,6 +253,15 @@ export interface Methods {
   'pptx.undo'(redo?: boolean): { index: number; model: SlideModel; meta?: PresentationMeta } | null
   /** how many edits `pptx.undo` can take back, and bring back */
   'pptx.history'(): { undo: number; redo: number }
+  /** how many of those it can take back are from before the text entered last (`pptx.setText` with `step`) */
+  'pptx.entered'(stamp?: number): number
+  /** what `pptx.entered` and `pptx.forget` are to be given: taken as a text is entered, it says when that was (in a room) */
+  'pptx.stamp'(): number
+  /**
+   * The text entered last is back to what it was: the steps made on it are dropped from the history. Its slide when that
+   * changed it
+   */
+  'pptx.forget'(stamp?: number): { index: number; model: SlideModel } | null
   /**
    * The font files text is measured in (the list DocViewer's `fonts` takes), instead of any set before. Nothing is
    * fetched until text asks for a file. No document has to be open.
