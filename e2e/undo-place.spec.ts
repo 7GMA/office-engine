@@ -40,8 +40,9 @@ describe('a workbook', () => {
     await at(v, 'One', 'B1')
     expect(await v.shown('B1')).toBe('')
     await redo(v)
+    // (B1 was the cell selected already: only its text says that the redo is done)
+    await v.waitShown('B1', 'first')
     await at(v, 'One', 'B1')
-    expect(await v.shown('B1')).toBe('first')
     // the sheet shown again later keeps the cell selected then
     await v.clickCell('C5')
     await tab(v, 'Two').click()
