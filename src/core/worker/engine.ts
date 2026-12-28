@@ -19,6 +19,7 @@ import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
 import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
 import { ZipArchive } from '../zip'
+import { readable, TEXT_BYTES, tooLarge, ZIP_LIMITS } from '../limits'
 import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
 import { isVisioZip, openVisio } from '../visio'
 import { isMsg, mailTextFormat, openMail, type OpenedMail } from '../mail'
@@ -89,6 +90,14 @@ export class Engine {
   constructor(private emit: Emit) {}
 
   async open(src: DocSource, params: OpenParams = {}): Promise<OpenResult> {
+    try {
+      return await this.read(src, params)
+    } catch (e) {
+      throw readable(e)
+    }
+  }
+
+  private async read(src: DocSource, params: OpenParams): Promise<OpenResult> {
     // an engine opened again keeps nothing of the file before, also when this one fails to open
     this.forget()
     if (params.encoding && !knownEncoding(params.encoding)) throw new Error(`Unknown text encoding “${params.encoding}”`)
@@ -139,10 +148,12 @@ export class Engine {
     this.mail = mail
     // CSV / TSV / text / Markdown / HTML / SVG / diagrams / source code: converted to a workbook / document
     const imported = head && !converted && !mail ? plainFormat(name, source.type, head, source.size <= 4096, params.language?.trim() || undefined) : null
-    // gzip-compressed (.svgz, .csv.gz): unpacked whole, then read like the file inside
-    if (imported) source = await ungzipped(source, params.maxUnpacked)
     // CSV / TSV: an empty workbook whose sheet streams the rows in when it is loaded (the text is never read whole)
     const tabular = imported === 'csv' || imported === 'tsv'
+    const most = tabular ? Infinity : TEXT_BYTES
+    // gzip-compressed (.svgz, .csv.gz): unpacked whole, then read like the file inside
+    if (imported) source = await ungzipped(source, Math.min(params.maxUnpacked ?? Infinity, most))
+    if (imported && source.size > most) throw tooLarge('The file', most, 'of text')
     const bytes = imported && !tabular ? await source.read(0, source.size) : null
     const hint = params.language?.trim()
     // (also one shown as its code because the host says so)
@@ -191,7 +202,7 @@ export class Engine {
     const pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     const main = await pkg.mainPart()
-    await pkg.assertXml(main.path)
+    await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
     this.kind = main.kind
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
@@ -268,7 +279,7 @@ export class Engine {
           if (this.notice) this.warn(this.notice)
           this.emit('docx:done', {})
         } catch (e) {
-          this.emit('docx:done', { error: (e as Error).message })
+          this.emit('docx:done', { error: readable(e).message })
         }
         return
       }
@@ -308,7 +319,9 @@ export class Engine {
         return this.comments().put(id, c)
       }
       case 'save':
-        return this.save(args[0] as 'docx' | undefined)
+        return this.save(args[0] as 'docx' | undefined).catch((e: unknown) => {
+          throw readable(e, 'save')
+        })
       case 'dirty':
         return this.pdfFile ? false : this.docx ? this.docx.dirty : this.xlsxEd ? this.xlsxEd.dirty : this.pptx ? this.pptx.dirty : this.need(this.pkg).dirty
       case 'xlsx.load': {
@@ -444,7 +457,9 @@ export class Engine {
       case 'pptx.image':
         return addSlideImage(this.need(this.pptx), args[0] as number, new Uint8Array(args[1] as ArrayBuffer), args[2] as string)
       case 'pptx.slide':
-        return this.need(this.pptx).slide(args[0] as number)
+        return this.need(this.pptx).slide(args[0] as number).catch((e: unknown) => {
+          throw readable(e)
+        })
       case 'pptx.titles':
         return this.need(this.pptx).titles()
       case 'pptx.undo':
