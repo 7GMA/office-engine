@@ -1552,6 +1552,11 @@ export const LANGUAGE_NAME: Record<string, string> = dict({
   javascript: 'JavaScript', typescript: 'TypeScript', tsx: 'TSX', json: 'JSON', python: 'Python', css: 'CSS', scss: 'SCSS', html: 'HTML', xml: 'XML',
   yaml: 'YAML', shell: 'Shell', sql: 'SQL', go: 'Go', rust: 'Rust', java: 'Java', c: 'C', cpp: 'C++', csharp: 'C#', markdown: 'Markdown',
   mermaid: 'Mermaid', plantuml: 'PlantUML', graphviz: 'Graphviz', diff: 'Diff', toml: 'TOML', ini: 'INI', text: 'Plain text',
+  // (shown without colors)
+  php: 'PHP', ruby: 'Ruby', kotlin: 'Kotlin', swift: 'Swift', dart: 'Dart', scala: 'Scala', groovy: 'Groovy', lua: 'Lua', perl: 'Perl', r: 'R', julia: 'Julia',
+  haskell: 'Haskell', elixir: 'Elixir', erlang: 'Erlang', clojure: 'Clojure', fsharp: 'F#', vb: 'Visual Basic', objectivec: 'Objective-C', zig: 'Zig',
+  powershell: 'PowerShell', batch: 'Batch', terraform: 'Terraform', protobuf: 'Protocol Buffers', graphql: 'GraphQL', tex: 'TeX',
+  dockerfile: 'Dockerfile', makefile: 'Makefile', cmake: 'CMake', nginx: 'nginx',
 })
 
 /** other names of the languages (code fence info strings, hints) */
@@ -1591,6 +1596,25 @@ export const CODE_EXT: Record<string, string> = dict({
   toml: 'toml', ini: 'ini', cfg: 'ini', properties: 'ini', diff: 'diff', patch: 'diff', vue: 'html', svelte: 'html',
 })
 
+/**
+ * More of them. A type the server gives (a web page, a table) comes before these: `export.php` is a program, and the
+ * address of what it makes.
+ */
+export const MORE_CODE_EXT: Record<string, string> = dict({
+  jsonl: 'json', ndjson: 'json', geojson: 'json', ipynb: 'json', csproj: 'xml', env: 'shell', fish: 'shell', profile: 'shell',
+  conf: 'ini', editorconfig: 'ini', gitconfig: 'ini', gitmodules: 'ini', npmrc: 'ini',
+  php: 'php', phtml: 'php', rb: 'ruby', gemspec: 'ruby', rake: 'ruby', kt: 'kotlin', kts: 'kotlin', swift: 'swift', dart: 'dart', scala: 'scala', groovy: 'groovy', gradle: 'groovy',
+  lua: 'lua', pl: 'perl', pm: 'perl', r: 'r', jl: 'julia', hs: 'haskell', ex: 'elixir', exs: 'elixir', erl: 'erlang', clj: 'clojure', fs: 'fsharp', vb: 'vb', vbs: 'vb', m: 'objectivec', mm: 'objectivec', zig: 'zig',
+  ps1: 'powershell', psm1: 'powershell', bat: 'batch', cmd: 'batch', tf: 'terraform', tfvars: 'terraform', hcl: 'terraform', proto: 'protobuf', graphql: 'graphql', gql: 'graphql', tex: 'tex',
+  dockerfile: 'dockerfile', mk: 'makefile', cmake: 'cmake', gitignore: 'text', dockerignore: 'text', gitattributes: 'text',
+})
+
+/** source files told by their whole name */
+const CODE_NAME: Record<string, string> = dict({
+  dockerfile: 'dockerfile', containerfile: 'dockerfile', makefile: 'makefile', gnumakefile: 'makefile', gemfile: 'ruby', rakefile: 'ruby', vagrantfile: 'ruby', podfile: 'ruby', brewfile: 'ruby',
+  jenkinsfile: 'groovy', procfile: 'text', codeowners: 'text', 'nginx.conf': 'nginx',
+})
+
 /** the usual file name extension of each language (a source file saved without a name of its own) */
 export const LANGUAGE_EXT: Record<string, string> = dict({
   javascript: 'js', typescript: 'ts', tsx: 'tsx', json: 'json', python: 'py', css: 'css', scss: 'scss', html: 'html', xml: 'xml', yaml: 'yaml',
@@ -1616,9 +1640,13 @@ export const CODE_MIME: Record<string, string> = dict({
 
 const extOf = (name?: string) => /\.([^./\\]+)$/.exec(name ?? '')?.[1].toLowerCase() ?? ''
 
+/** the language of a file called `Dockerfile`, `Makefile`…; undefined for any other name */
+export const languageOfName = (name?: string): string | undefined => CODE_NAME[/[^/\\]*$/.exec(name ?? '')![0].toLowerCase()]
+
 /** The language of a source file from its name, else its MIME type; undefined for a file that is not source code. */
 export function languageOfFile(name?: string, type?: string): string | undefined {
-  return CODE_EXT[extOf(name)] ?? CODE_MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
+  const mime = (type ?? '').split(';')[0].trim().toLowerCase()
+  return CODE_EXT[extOf(name)] ?? CODE_MIME[mime] ?? languageOfName(name) ?? MORE_CODE_EXT[extOf(name)]
 }
 
 // ---------------------------------------------------------------- highlighting
