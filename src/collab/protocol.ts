@@ -52,8 +52,9 @@
  *   `LOOKUP`, `INDEX` and `OFFSET` work on each element of an array; `INDIRECT` reads names and structured
  *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
  *   where it is made, and empties and fills again what one has filled wherever it is applied
+ * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
  */
-export const OPS_REV = 14
+export const OPS_REV = 15
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
