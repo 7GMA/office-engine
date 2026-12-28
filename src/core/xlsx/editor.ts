@@ -22,7 +22,7 @@ import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
-import { expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
 import { loadDelimited, type DelimitedImport } from './import'
@@ -865,14 +865,12 @@ export class XlsxEditor {
   /** style of the cell at (r, c) as the format of a cell with no content: its row's if it has one of its own, else its column's */
   private lockStyleAt(d: SheetData, r: number, c: number): number {
     const e = getEntry(d, r, c)
-    if (e) return e[2]
-    return this.defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
+    return e ? e[2] : this.defaultAt(d, r, c)
   }
 
-  private defaultStyle(d: SheetData, r: number, colStyle: string | undefined): number {
-    const x = d.rowAttrs.get(r)?.x
-    if (x && (x.customFormat === '1' || x.customFormat === 'true')) return Number(x.s ?? 0) || 0
-    return Number(colStyle ?? 0) || 0
+  /** the format a cell that is not there shows: its row's own, else its column's */
+  private defaultAt(d: SheetData, r: number, c: number): number {
+    return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
   }
 
   /** a protected sheet refuses to change a locked cell of `range` (no cell in it is locked: the cell formats say so) */
@@ -900,7 +898,7 @@ export class XlsxEditor {
     }
     if (at <= range.c1) segs.push([at, range.c1, undefined])
     const last = Math.min(range.r1, d.rows.length - 1)
-    const plain = (r: number) => segs.some(([a, b, st]) => locked(this.defaultStyle(d, r, st)) && b >= a)
+    const plain = (r: number) => segs.some(([a, b, st]) => locked(defaultStyle(d, r, st)) && b >= a)
     for (let r = range.r0; r <= last; r++) {
       const row = d.rows[r]
       const n = segs.map(() => 0)
@@ -912,7 +910,7 @@ export class XlsxEditor {
           const i = segs.findIndex(([a, b]) => a <= c && c <= b)
           if (i >= 0) n[i]++
         }
-      for (const [i, [a, b, st]] of segs.entries()) if (n[i] < b - a + 1 && locked(this.defaultStyle(d, r, st))) fail()
+      for (const [i, [a, b, st]] of segs.entries()) if (n[i] < b - a + 1 && locked(defaultStyle(d, r, st))) fail()
     }
     // the rows past the last one the sheet holds: their cells are empty (those with a format of their own apart)
     if (range.r1 > last) {
@@ -923,7 +921,7 @@ export class XlsxEditor {
         formatted++
         if (plain(r)) fail()
       }
-      if (range.r1 - from + 1 > formatted && segs.some(([a, b, st]) => b >= a && locked(this.defaultStyle(d, -1, st)))) fail()
+      if (range.r1 - from + 1 > formatted && segs.some(([a, b, st]) => b >= a && locked(defaultStyle(d, -1, st)))) fail()
     }
   }
 
@@ -2098,17 +2096,19 @@ export class XlsxEditor {
       let cur = getEntry(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
       const curF = d.formulas.get(c.key)
       // (what a dynamic formula spilled there is nobody's typing: the change's own, undone, or one that fills anew)
-      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] ? [T_EMPTY, '', cur[2]] : null
+      const plain = !this.defaultAt(d, Math.floor(c.key / MAX_COL), c.key % MAX_COL)
+      if (cur && curF === undefined && this.wb.calc.spilledAt(ch.sheet, c.key)) cur = cur[2] || !plain ? [T_EMPTY, '', cur[2]] : null
       const [left, leftF] = which === 'prev' ? [c.next, c.nextF] : [c.prev, c.prevF]
       const same = this.sameContent(cur, curF, left, leftF)
       if (!same) continue
       const to = which === 'prev' ? c.prev : c.next
       const nextF = which === 'prev' ? c.prevF : c.nextF
-      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: the
-      // file keeps neither, so a copy made from it may have none where another has an empty one.)
+      // (A format given to the cell since stays. No cell is an empty one without a format, and the other way round: a
+      // copy made from the file has none where another has an empty one. Not in a row or column with a format: there the
+      // empty cell says that it has none, and is read again.)
       const format = cur?.[2] ?? 0
       const given: Entry | null = format === (left?.[2] ?? 0) ? to : [to?.[0] ?? T_EMPTY, to?.[1] ?? '', format]
-      const next = given?.[0] === T_EMPTY && !given[2] && nextF === undefined ? null : given
+      const next = given?.[0] === T_EMPTY && !given[2] && plain && nextF === undefined ? null : given
       cells.push({ key: c.key, prev: cur, prevF: curF, next, nextF, nextD: which === 'prev' ? c.prevD : c.nextD, ...(c.prevA || c.nextA ? { prevA: which === 'prev' ? c.nextA : c.prevA, nextA: which === 'prev' ? c.prevA : c.nextA } : {}) })
     }
     wholeArrays(d, cells, (key) => this.wb.calc.spilledAt(ch.sheet, key))
@@ -2578,6 +2578,7 @@ export class XlsxEditor {
         const before = snapshot(d)
         const delta = op.op.startsWith('insert') ? op.n : -op.n
         const edits = shiftSheet(d, name, axis, op.at, delta, others)
+        if (delta > 0) dressInserted(d, axis, op.at, delta, this.wb.tables.filter((t) => t.sheet === name))
         const shift: Transform = { kind: 'shift', sheet: name, shift: { axis, at: op.at, delta } }
         const ref: RefChange = { kind: 'shift', path: this.wb.sheets[sheet].path, sheet: name, shift: shift.shift }
         this.follow(ref)

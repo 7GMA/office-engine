@@ -382,6 +382,11 @@ export class OdfPackage {
 
   readonly styles: OdfStyles
 
+  /** one XML document, not a package: its relative addresses count from the file itself, not from inside it */
+  get flat(): boolean {
+    return !this.zip
+  }
+
   /** the text of content.xml and styles.xml with their elements' places in it (a package opened to be saved, see `open`) */
   source?: { content: SourceMap; styles?: SourceMap }
 

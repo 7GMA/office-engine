@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph } from '../../core/docx/types'
+import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { isSectionPages, numFormat, pageNumber } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
@@ -32,7 +32,7 @@ import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } fro
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
-import { lineStarts, paraLines, tableLines } from './measure'
+import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, useStrings } from '../strings'
@@ -100,6 +100,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const str = useStrings()
   // (`measuredIn`: the section setup each block was measured in)
   const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
   const [pageDlg, setPageDlg] = useState(false)
@@ -511,6 +512,15 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // (a paragraph a page cuts has where its lines start read again with it, so the cut does not wait for a second pass)
   for (let i = Math.max(0, againFrom); i < againEnd; i++) if (!st.dirty.has(st.blocks[i])) enqueue(st.blocks[i], i, st.lines.get(st.blocks[i])?.at !== undefined)
   const fontsReady = !queue.length || !meta || fonts.ready(docxFonts(queue.map((q) => q.b), docxPageFonts(meta)))
+  // An edited table is measured in the rows the edit changed: it is one block, and a long one (a price list) cost a
+  // whole measure for a letter typed in a cell, or for one typed beside it
+  const parts = queue.map(({ b, at }) => {
+    const l = b.t === 'tbl' && st.dirty.has(b) ? st.lines.get(b) : undefined
+    const was = l && tables.get(l)
+    if (!was || was.width !== at.width || was.fonts !== fonts.gen) return undefined
+    const rows = changedRows(was.table, b as Table)
+    return rows && { rows, lines: l!, height: was.height }
+  })
   const renderStart = performance.now()
   const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false }), [client])
 
@@ -528,6 +538,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const res = queue.map((q, k) => {
       const c = el.children[k]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
+      const part = parts[k]
+      if (part) {
+        const [a, b] = part.rows
+        if (a === b) return { h: part.height, l: part.lines }
+        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1))
+        if (rows) return joinRows(part.lines, part.height, { lines: rows, height: c!.getBoundingClientRect().height }, a, b)
+      }
       if (c && q.b.t === 'tbl') l = tableLines(c, q.b)
       else if (c && q.b.t === 'p') {
         l = paraLines(c)
@@ -548,6 +565,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         st.measuredIn.set(q.b, q.at)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
+        if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
         st.dirty.delete(q.b)
       })
       if (tailEnd > st.frontier) st.frontier = tailEnd
@@ -573,7 +591,24 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   editor.defaultFont = meta?.font
   editor.defaultSz = meta?.sz
-  const cur = tops.length ? lowerIndex(tops, scrollY + size.h / 3) + 1 : 0
+  // the page in view: the one a third down the view. Over the last of the way (a view's height less that third, or all
+  // the way there is) the place looked at goes on down to the foot of the view, which is on the last page at the end:
+  // each page before it has its turn, a short one too. (A pixel of the way may be missing: scroll positions are rounded.)
+  const third = scrollY + size.h / 3
+  const below = (size.h * 2) / 3
+  const way = Math.min(maxLogicalY - 1, below)
+  const seen = way > 0 ? third + below * Math.max(0, 1 - Math.max(0, maxLogicalY - 1 - scrollY) / way) : third
+  // a page a host went to is the current one where that left the view, though the end of the document kept it from the
+  // top (its button for the page before would go nowhere). It is until the view moves, its size or the pages change
+  const [wentTo, setWentTo] = useState<{ n: number; top: number; y: number; h: number; z: number } | null>(null)
+  const went = wentTo && tops[wentTo.n - 1] === wentTo.top && wentTo.h === size.h && wentTo.z === z && Math.abs(scrollY - wentTo.y) <= 1
+  const wentThere = useRef(wentTo)
+  useIsoLayoutEffect(() => {
+    // (the pages drawn follow the scroll position a frame late: not there yet is not gone away)
+    if (went) wentThere.current = wentTo
+    else if (wentTo && (wentThere.current === wentTo || Math.abs(scroll.now() - wentTo.y) > 1 || tops[wentTo.n - 1] !== wentTo.top || wentTo.h !== size.h || wentTo.z !== z)) setWentTo(null)
+  })
+  const cur = !tops.length ? 0 : went ? wentTo.n : lowerIndex(tops, seen) + 1
   // word count (debounced, off the typing path)
   const [words, setWords] = useState(0)
   useEffect(() => {
@@ -801,6 +836,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   })
 
   const replaceMatch = (m: Match, text: string) => opInsert(editor, { a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, text)
+  /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
+  const fromBar = (apply: () => void) => {
+    const sel = editor.input.sel() ?? editor.all()
+    if (sel) editor.input.withFormatSelection(sel, apply)
+  }
 
   // (the document's default tab stop, and its lines under the spaces a line ends with: read by `.de-p`)
   const docStyle = {
@@ -1211,7 +1251,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (caretBi >= 0 && caretBi !== jumpBi) setJumpBi(-1)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caretBi])
-  const curPage = pages[Math.max(0, cur - 1)]
+  const curPage = pages[Math.max(0, lowerIndex(tops, third))]
   const topBlock = curPage?.start ?? 0
   const jumped = curPage && jumpBi >= curPage.start && jumpBi < curPage.end ? jumpBi : -1
   const atBlock = Math.max(topBlock, caretBi, jumped)
@@ -1293,8 +1333,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     goto: (id) => gotoBlock(Number(id)),
     gotoPage: (n) => {
       dropJump()
-      const top = tops[Math.min(Math.max(1, n), tops.length) - 1]
-      if (top !== undefined) scrollToY(top - 16)
+      const at = Math.min(Math.max(1, n), tops.length)
+      const top = tops[at - 1]
+      if (top === undefined) return
+      scrollToY(top - 16)
+      setWentTo({ n: at, top, y: scroll.now(), h: size.h, z })
     },
     undo: () => {
       if (isEditing) editor.undo()
@@ -1342,12 +1385,23 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       >
         {meta && queue.length > 0 && fontsReady && (
           <div ref={measureRef} className="de-measure de-doc" style={docStyle}>
-            {queue.map(({ b, i, at }) => (
-              // each in the width of its section
-              <div key={i} style={{ width: `${at.width}pt` }}>
-                <BlockView block={b} ctx={measureCtx} sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])} />
-              </div>
-            ))}
+            {queue.map(({ b, i, at }, k) => {
+              const rows = parts[k]?.rows
+              return (
+                // each in the width of its section (of a table, the rows to measure and one on each side of them)
+                <div key={i} style={{ width: `${at.width}pt` }}>
+                  {!(rows && rows[0] === rows[1]) && (
+                    <BlockView
+                      block={b}
+                      ctx={measureCtx}
+                      sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
+                      from={rows && Math.max(0, rows[0] - 1)}
+                      to={rows && rows[1] + 1}
+                    />
+                  )}
+                </div>
+              )
+            })}
           </div>
         )}
         <div
@@ -1470,10 +1524,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
           onClose={closeFind}
           tick={find.tick}
+          onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}
           onReplace={(text, all) => {
             if (!matches.length) return
             // (all: over the whole document, not only the matches shown)
-            if (all) collectMatches(find.q, Infinity).reverse().forEach((m) => replaceMatch(m, text))
+            if (all) fromBar(() => collectMatches(find.q, Infinity).reverse().forEach((m) => replaceMatch(m, text)))
             else replaceMatch(matches[Math.min(find.idx, matches.length - 1)], text)
           }}
         />

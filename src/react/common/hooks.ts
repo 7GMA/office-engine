@@ -51,16 +51,24 @@ export function useSize<T extends HTMLElement>(): [React.RefObject<T | null>, { 
 
 /** Scroll position of an element, batched to animation frames. Follows the element when it mounts after the first render. */
 export function useScroll(ref: React.RefObject<HTMLElement | null>): { x: number; y: number } {
+  return useScrollNow(ref)[0]
+}
+
+/** as `useScroll`, and a function that takes the position at once: after setting it, before the next paint */
+export function useScrollNow(ref: React.RefObject<HTMLElement | null>): [pos: { x: number; y: number }, read: () => void] {
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const [el, setEl] = useState<HTMLElement | null>(null)
   // a conditionally rendered panel (slide thumbnails) gets its element later than the first effect run
   useIsoLayoutEffect(() => {
     if (ref.current !== el) setEl(ref.current)
   })
+  const read = useCallback(() => {
+    const at = ref.current
+    if (at) setPos((p) => (p.x === at.scrollLeft && p.y === at.scrollTop ? p : { x: at.scrollLeft, y: at.scrollTop }))
+  }, [ref])
   useEffect(() => {
     if (!el) return
     let raf = 0
-    const read = () => setPos((p) => (p.x === el.scrollLeft && p.y === el.scrollTop ? p : { x: el.scrollLeft, y: el.scrollTop }))
     const on = () => {
       if (raf) return
       raf = requestAnimationFrame(() => {
@@ -74,8 +82,8 @@ export function useScroll(ref: React.RefObject<HTMLElement | null>): { x: number
       el.removeEventListener('scroll', on)
       cancelAnimationFrame(raf)
     }
-  }, [el])
-  return pos
+  }, [el, read])
+  return [pos, read]
 }
 
 /** Lazily resolves a package part to an object URL (null while loading / unsupported). */
