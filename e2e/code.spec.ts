@@ -206,7 +206,7 @@ describe('syntax highlighting', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('a source file keeps its bytes when not edited, its CRLF line breaks when edited', async () => {
+  test('a source file keeps its bytes when not edited, its byte order mark and CRLF line breaks when edited', async () => {
     const v = await viewer({ src: 'samples/sample.docx', onSave: true, editable: true })
     const { page } = v
     const text = '\uFEFFx = 1\r\ny = 2\r\n'
@@ -221,7 +221,7 @@ describe('syntax highlighting', () => {
     await input.fill('x = 1\ny = 3\n')
     const saved = await v.save()
     expect(saved.name).toBe('crlf.py')
-    expect(saved.bytes.toString('utf8')).toBe('x = 1\r\ny = 3\r\n')
+    expect(saved.bytes.toString('utf8')).toBe('\uFEFFx = 1\r\ny = 3\r\n')
     expect(v.errors).toEqual([])
   })
 

@@ -16,6 +16,8 @@ import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
 import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, unpackedName, type PlainFormat } from '../core/plain'
+import { writeText } from '../core/textfile'
+import type { TextFile } from '../core/worker/protocol'
 import { injectStyles } from './injectStyles'
 import { isTextEntry, useIsoLayoutEffect, useLatest, useSize } from './common/hooks'
 import { useThemeRoot, type Theme } from './theme'
@@ -326,7 +328,16 @@ function Viewer(props: DocViewerProps) {
   const fileOps = useRef<FileOps | null>(null)
   const [code, setCode] = useState<string | null>(null)
   const sourceEdited = useRef(false)
-  const crlf = useRef(false)
+  /** the file whose text is saved, as it was opened: what is saved of it is written over these bytes */
+  const textFile = useRef<Promise<TextFile | null> | null>(null)
+  const saidUtf8 = useRef(false)
+  useEffect(() => {
+    // (a preview of the edited source is not the file)
+    if (!client || opened?.live) return
+    textFile.current = client.call('plain.file') as Promise<TextFile | null>
+    textFile.current.catch(() => {})
+    saidUtf8.current = false
+  }, [client]) // eslint-disable-line react-hooks/exhaustive-deps
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(reloadTimer.current), [])
   // another document (not a preview of the edited source): its own source
@@ -359,8 +370,6 @@ function Viewer(props: DocViewerProps) {
         (t) => {
           if (!live) return
           if (stale) lastEdit.current = null
-          // a source file in CRLF: the text edited (LF, as a textarea gives it) is saved in CRLF too
-          if (isCode && code === null) crlf.current = !!t && /\r\n/.test(t) && !/(^|[^\r])\n/.test(t)
           setCode(t ?? '')
         },
         () => {},
@@ -500,9 +509,33 @@ function Viewer(props: DocViewerProps) {
       setCode(text)
       return text
     }
-    const text = code ?? ((await client.call('plain.source')) as string | null) ?? ''
-    return isCode && crlf.current ? text.replace(/\r?\n/g, '\r\n') : text
-  }, [client, rebuilds, saveFormat, code, isCode, props.collab])
+    return code ?? ((await client.call('plain.source')) as string | null) ?? ''
+  }, [client, rebuilds, saveFormat, code, props.collab])
+  /**
+   * The text as a file: in the encoding, byte order mark and line breaks of the one opened (see core/textfile.ts).
+   * `said` tells of one that could not stay in its encoding, once the file is where it goes.
+   */
+  const textBlob = useCallback(
+    async (text: string, mime: string): Promise<{ blob: Blob; said?: () => void }> => {
+      const file = await textFile.current
+      if (!file) return { blob: new Blob([text], { type: `${mime};charset=utf-8` }) }
+      const { bytes, encoding, unfit } = writeText(new Uint8Array(await file.bytes.arrayBuffer()), file.form, text)
+      // when it happens, not with every save of a host that saves after every change
+      const said = () => {
+        if (unfit && !saidUtf8.current) setToast(tRef.current.source.savedUtf8(unfit))
+        saidUtf8.current = !!unfit
+      }
+      // a source file keeps the type it came with (`application/json`…)
+      const type = (isCode && file.bytes.type.replace(/\s*;\s*charset=[^;]*/i, '')) || mime
+      return { blob: new Blob([bytes as BlobPart], { type: `${type};charset=${encoding}` }), said }
+    },
+    [tRef, isCode],
+  )
+  const downloadText = async (text: string, mime: string, name: string) => {
+    const { blob, said } = await textBlob(text, mime)
+    download(blob, name)
+    said?.()
+  }
   // saving without onSave means downloading (a PDF file has nothing to save: it is downloaded as it is)
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */
@@ -515,20 +548,18 @@ function Viewer(props: DocViewerProps) {
       await fileOps.current?.flush?.()
       if (!saveSession.live) return
       const revision = saveSession.revision
-      // a source file not edited: its bytes as they came (its encoding, byte order mark and line breaks);
-      // as a Word document: its code as it is now, one code paragraph
-      const kept = !isCode
-        ? null
-        : original
-          ? await codeDocx(await sourceText(), codeLang)
-          : !sourceEdited.current
-            ? ((await client.call('plain.original')) as Blob | null)
-            : null
-      const blob = kept ?? (!original && saveFormat ? new Blob([await sourceText()], { type: `${PLAIN_FILE[saveFormat].mime};charset=utf-8` }) : await client.call('save'))
+      // a source file as a Word document: its code as it is now, one code paragraph
+      const { blob, said }: { blob: Blob; said?: () => void } =
+        original && isCode
+          ? { blob: await codeDocx(await sourceText(), codeLang) }
+          : !original && saveFormat
+            ? await textBlob(await sourceText(), PLAIN_FILE[saveFormat].mime)
+            : { blob: await client.call('save') }
       if (!saveSession.live) return
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
       if (saveSession.live && saveSession.revision === revision && (!original || !onSave)) setDirty(false)
+      if (saveSession.live) said?.()
       // said once for each document: a host may save after every change
       if (saveSession.live && client.info?.encrypted && !toldUnprotected.has(client)) {
         toldUnprotected.add(client)
@@ -543,7 +574,7 @@ function Viewer(props: DocViewerProps) {
       saveSession.saving = false
       if (saveSession.live) setSaving(false)
     }
-  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, setDirty, onError, isCode, codeLang, tRef, toldUnprotected])
+  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, textBlob, setDirty, onError, isCode, codeLang, tRef, toldUnprotected])
   const save = useCallback(() => saveFile(), [saveFile])
   // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
   const setDocDirty = useCallback(
@@ -578,7 +609,7 @@ function Viewer(props: DocViewerProps) {
       let n = client?.name || loadName || `document.${PLAIN_FILE[fmt].ext}`
       if (PLAIN_EXT[extOf(unpackedName(n) ?? n)] !== fmt) n += `.${PLAIN_FILE[fmt].ext}`
       openedDirty.current = true
-      setOpened({ src: new Blob([text], { type: PLAIN_FILE[fmt].mime }), name: n, converted: true, live: true })
+      setOpened({ src: new Blob([text], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` }), name: n, converted: true, live: true })
     }, 350)
   }
   // a source file's code as shown and edited: in LF, as a textarea holds it (saved in the file's own line breaks)
@@ -586,7 +617,6 @@ function Viewer(props: DocViewerProps) {
   /** an edit of a source file's code: what is saved (nothing is built from it) */
   const editCode = (text: string) => {
     setCode(text)
-    sourceEdited.current = true
     setDirty(true)
   }
   const sourceName = () => `${(renamed ?? client?.name ?? docName ?? 'document').replace(/\.[^.]+$/, '')}.${PLAIN_FILE[srcFormat ?? 'text'].ext}`
@@ -772,7 +802,7 @@ function Viewer(props: DocViewerProps) {
       ? {
           label: t.file.picture,
           ext: '.svg',
-          download: async () => download(new Blob([await sourceText()], { type: 'image/svg+xml' }), saveName),
+          download: async () => downloadText(await sourceText(), 'image/svg+xml', saveName),
         }
       : undefined,
     attachments: client?.info?.mail?.attachments.map((a, i) => ({
@@ -985,7 +1015,7 @@ function Viewer(props: DocViewerProps) {
                     () => setToast(t.bar.cannotCopy),
                   )
                 }
-                onDownload={allowDownload ? () => download(new Blob([code], { type: PLAIN_FILE[srcFormat!].mime }), sourceName()) : undefined}
+                onDownload={allowDownload ? () => void downloadText(code, PLAIN_FILE[srcFormat!].mime, sourceName()).catch((e: Error) => setToast(e.message)) : undefined}
               />
             )}
           </div>
