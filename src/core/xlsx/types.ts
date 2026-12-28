@@ -493,7 +493,30 @@ export interface XfSpec {
 }
 
 /** a copied cell: kind of value (as the workbook holds it: number, text, boolean, error…), value, format, formula (no "=") */
-export type ClipCell = [type: number, value: number | string, style: number, formula?: string, dynamic?: boolean] | null
+export type ClipCell = [type: number, value: number | string, style: number, formula?: string | null, dynamic?: boolean | null, held?: ClipHeld] | null
+
+/** what a copied cell holds besides its value, format and formula (see `cellholds.ts`) */
+export interface ClipHeld {
+  /** the shared string that is its text, when the text has runs (rich text) */
+  sst?: number
+  /** attributes of `<c>` that go with the value: a picture placed in the cell */
+  c?: string
+  /** the content of its `<is>`: the runs of an inline string */
+  is?: string
+  /** attributes of its `<f>` the model does not have */
+  f?: string
+  /** its formula is an array formula of the one cell */
+  array?: true
+  link?: LinkHeld
+}
+
+/** a link of a cell as content: the address outside the file, the place in it, the text of its tip */
+export interface LinkHeld {
+  to?: string
+  at?: string
+  tip?: string
+  show?: string
+}
 
 /** cells copied from a sheet (`xlsx.copy`): what the `paste` sheet operation writes, and what goes to the clipboard */
 export interface XlsxClip {
@@ -506,6 +529,11 @@ export interface XlsxClip {
   cells: ClipCell[][]
   /** where rows the filter hides were left out of `range`: the row of the sheet each row of `cells` is (`from.rows` of a paste) */
   rows?: number[]
+  /**
+   * [rows, columns] of the block copied, when it is larger than `cells`: what was selected ends in empty cells (`size` of
+   * a paste). Of whole columns or rows, to the last row or column of the sheet.
+   */
+  size?: [number, number]
 }
 
 /**
@@ -550,6 +578,8 @@ export type SheetOp =
    * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
    */
   /**
+   * `size`: [rows, columns] of the block, when it is larger than `cells`: the cells past them are empty, and empty
+   * what they are pasted on.
    * `clears`: the cells cut are still where they were: they are cleared there with the paste, one step of undo (in a room
    * the clear is an operation of its own, sent before the paste).
    * `styles`: the formats of the cells as content, by the style index they have in `cells` (a style index is the table of
@@ -559,7 +589,7 @@ export type SheetOp =
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
    * copied from, where that is not `from.r0` and the rows after it.
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; grow?: boolean }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
@@ -631,6 +661,8 @@ export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be ch
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'
 /** why an edit that cannot go around the rows a filter hides is refused (see `filtered.ts`) */
 export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here would drop. Show them (clear the filter, or unhide the rows) first.'
+/** why an edit that would part a link over more cells than a link is split into is refused (see `MAX_SPLIT`) */
+export const LINK_PART = 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.'
 export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.'
 export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.'
 /** why rows / columns inserted in a room are not taken out again by an undo */

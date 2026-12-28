@@ -333,24 +333,57 @@ export class OpcPackage {
    * adding a link, a picture) write the same part.
    */
   async addRel(part: string, type: string, target: string, external = false): Promise<string> {
+    return (await this.addRels(part, type, [target], external)).get(target)!
+  }
+
+  /**
+   * `addRel` for many targets of one type: the relationships part is read and written once. Returns the id of each.
+   * `own`: one the part has is taken only when its id is made from what it is, never one of the file: copies of which
+   * one was opened from a save that dropped an unused relationship of the file then give a link the same id.
+   */
+  async addRels(part: string, type: string, targets: Iterable<string>, external = false, own = false): Promise<Map<string, string>> {
+    const out = new Map<string, string>()
     const rp = relsPathFor(part)
-    const nodes = this.has(rp)
-      ? parseRaw(await this.text(rp))
-      : parseRaw('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>')
-    const root = rootEl(nodes)!
-    const to = external ? target : relativeTarget(dirOf(part), target)
-    const rels = kidsOf(root, 'Relationship')
-    const same = rels.find((r) => getAttr(r, 'Type') === type && getAttr(r, 'Target') === to && (getAttr(r, 'TargetMode') === 'External') === external)
-    if (same) return getAttr(same, 'Id')!
-    const ids = new Set(rels.map((r) => getAttr(r, 'Id')))
-    let id = relId(type, to, external, 0)
-    // (another relationship with this id: never met, 64 bits; the next id made from it)
-    for (let k = 1; ids.has(id); k++) id = relId(type, to, external, k)
-    root.c.push(el('Relationship', external ? { Id: id, Type: type, Target: to, TargetMode: 'External' } : { Id: id, Type: type, Target: to }))
-    root.self = false
-    settleOrder(root, 'Relationship', (r) => getAttr(r, 'Id') ?? '', await this.originalKeys(rp, 'Relationship', 'Id'), 'after', this.ownOrder ? 'made' : undefined)
-    this.setPart(rp, serialize(nodes))
-    return id
+    let nodes: RChild[] | undefined
+    let root: RNode | undefined
+    let rels: RNode[] = []
+    const ids = new Set<string | undefined>()
+    const have = new Map<string, string>()
+    let added = false
+    for (const target of targets) {
+      if (!nodes) {
+        nodes = this.has(rp)
+          ? parseRaw(await this.text(rp))
+          : parseRaw('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>')
+        root = rootEl(nodes)!
+        rels = kidsOf(root, 'Relationship')
+        for (const r of rels) {
+          ids.add(getAttr(r, 'Id'))
+          if (getAttr(r, 'Type') !== type || (getAttr(r, 'TargetMode') === 'External') !== external) continue
+          const to = getAttr(r, 'Target') ?? ''
+          const id = getAttr(r, 'Id')!
+          if (!have.has(to) && (!own || madeId(id))) have.set(to, id)
+        }
+      }
+      const to = external ? target : relativeTarget(dirOf(part), target)
+      let id = have.get(to)
+      if (id === undefined) {
+        id = relId(type, to, external, 0)
+        // (another relationship with this id: never met, 64 bits; the next id made from it)
+        for (let k = 1; ids.has(id); k++) id = relId(type, to, external, k)
+        root!.c.push(el('Relationship', external ? { Id: id, Type: type, Target: to, TargetMode: 'External' } : { Id: id, Type: type, Target: to }))
+        ids.add(id)
+        have.set(to, id)
+        added = true
+      }
+      out.set(target, id)
+    }
+    if (added) {
+      root!.self = false
+      settleOrder(root!, 'Relationship', (r) => getAttr(r, 'Id') ?? '', await this.originalKeys(rp, 'Relationship', 'Id'), 'after', this.ownOrder ? 'made' : undefined)
+      this.setPart(rp, serialize(nodes!))
+    }
+    return out
   }
 
   /**

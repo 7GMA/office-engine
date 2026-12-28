@@ -466,6 +466,7 @@ export const de: Strings = {
     tableHeader: 'Die Kopfzeile einer Tabelle bleibt bei ihrer Tabelle: Löschen Sie die ganze Tabelle, oder nehmen Sie die Kopfzeile vom Löschen oder Sortieren aus.',
     pivotPart: 'Diese Zellen gehören zu einer PivotTable, die aus ihren Quelldaten erzeugt wird: Sie kann hier weder überschrieben, verbunden, sortiert, geteilt noch entfernt werden.',
     insertKept: 'Die eingefügten Zeilen oder Spalten enthalten inzwischen eingegebene Daten und bleiben deshalb. Löschen, falls sie nicht gebraucht werden.',
+    linkPart: 'Ein Link liegt auf mehr Zellen, als sich auftrennen lassen: Ändern Sie alle Zellen, auf denen er liegt, oder keine davon.',
     hiddenPaste: 'Vom Filter ausgeblendete Zeilen enthalten Daten, die beim Einfügen hier verloren gingen. Blenden Sie sie zuerst ein (Filter löschen oder Zeilen einblenden).',
     hiddenMerge: 'Vom Filter ausgeblendete Zeilen enthalten Daten, die beim Verbinden verloren gingen. Blenden Sie sie zuerst ein (Filter löschen oder Zeilen einblenden).',
     hiddenBelow: 'Um die vom Filter ausgeblendeten Zeilen herum würde der Block Zellen unter der Liste erreichen, die Daten enthalten. Löschen Sie zuerst den Filter, blenden Sie die Zeilen ein oder schaffen Sie Platz unter der Liste.',
