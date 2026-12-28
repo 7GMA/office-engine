@@ -42,7 +42,7 @@ type Operation =
    * Each cell says what it was read as where it was typed (`CellInput.read`), and every replica applies that. `locale`
    * and `year` are what it was typed with: they decide nothing for a cell that carries its reading; a cell without one
    * is read with `locale` as versions before did. `validate`, `around` (see `SetOptions`): to be checked here before it is shared, never sent */
-  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean }
+  | { t: 'set'; id: string; sheet: string; cells: CellInput[]; locale?: string; year?: number; validate?: boolean; around?: boolean; grow?: boolean }
   /**
    * `patch.style`: a paint-format op names its format as content (see `XfSpec`); `patch.xf` is what versions before sent, an index of the sender's table.
    * `patch.skip` (as `skip` of `replace` and of a `clear`, `fill` or `paste`): the rows a filter hid where it was made, which every copy leaves as they are
@@ -166,6 +166,15 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const { hidden: _h, ...rest } = op
       return axis === 'row' ? { ...rest, col } : { ...op, col }
     }
+    case 'table': {
+      const down = op.down && (axis === 'row' ? shiftSpan(op.down[0], op.down[1], at, n) : op.down)
+      const right = op.right && (axis === 'col' ? shiftSpan(op.right[0], op.right[1], at, n) : op.right)
+      const rows = op.rows && (axis === 'row' ? shiftSpan(op.rows[0], op.rows[1], at, n) : op.rows)
+      const x = op.calc && shiftIdx(axis === 'row' ? op.calc.r : op.calc.c, at, n)
+      const calc = op.calc && x !== null ? { ...op.calc, [axis === 'row' ? 'r' : 'c']: x } : undefined
+      const { down: _d, right: _g, rows: _r, calc: _c, ...rest } = op
+      return down || right || rows || calc ? { ...rest, ...(down ? { down } : {}), ...(right ? { right } : {}), ...(rows ? { rows } : {}), ...(calc ? { calc } : {}) } : null
+    }
     case 'hideRows':
     case 'hideCols': {
       const s = span(op.a, op.b, op.op === 'hideRows' ? 'row' : 'col')
@@ -215,6 +224,11 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
       }),
     )
     return changed ? { ...op, op: { ...op.op, cells } } : op
+  }
+  if (op.t === 'sheet' && op.op.op === 'table' && typeof op.op.calc?.f === 'string') {
+    const { r, c, f } = op.op.calc
+    const g = fn(f, r, c)
+    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g } } }
   }
   // the cells a list names
   if (op.t === 'sheet' && op.op.op === 'validate' && op.op.rule?.source !== undefined) {
@@ -556,6 +570,8 @@ export function footprints(op: XOp): Foot[] {
       return [{ sheet: op.sheet, range: op.at ? { r0: op.at.r, c0: op.at.c, r1: op.at.r, c1: op.at.c } : ALL }]
     case 'sheet': {
       const o = op.op
+      // (it reads the cells beside its table, and whole columns of it)
+      if (o.op === 'table') return [{ sheet: op.sheet, range: ALL }]
       if (o.op === 'paste') {
         // the cells it writes are those it carries, wherever its `range` says (a host may give a corner only); a cut one
         // also clears nothing itself, but its source is part of it, and the formulas it rewrites are told apart in `conflictsX`
@@ -596,7 +612,7 @@ const cut = (o: XOp) => o.t === 'sheet' && o.op.op === 'paste' && !!o.op.moved
  * goes before or after, with another result (the formula typed while the cells were cut reads them where they were
  * or where they went).
  */
-const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort'))
+const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort' || o.op.op === 'table'))
 
 /** a comment set on a cell that a sort or a cut and paste of the pending / remote ops moves */
 const commentMoved = (o: XOp, p: XOp) => {
@@ -665,7 +681,7 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if (pending.some((p) => remote.some((r) => commentMoved(r, p)))) return true
   // A header cell written is a column renamed: all that names it follows (formulas typed on the other side, on any
   // cell), and which of two columns typed alike keeps the name is the order they are applied in.
-  const headers = (o: XOp) => o.renamed !== undefined
+  const headers = (o: XOp) => o.renamed !== undefined || (o.t === 'sheet' && o.op.op === 'table')
   const names = (o: XOp) => headers(o) || formulas(o) || (o.t === 'sheet' && o.op.op === 'validate')
   // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
   const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'

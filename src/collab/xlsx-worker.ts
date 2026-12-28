@@ -69,6 +69,8 @@ export interface Carried {
   skip?: SkipRows
   /** what a change of rows, columns or sheets found (see `Did`) */
   did?: Did
+  /** the growth of a table that a cell edit made here asks for, to be applied and shared after it */
+  grows?: SheetOp
 }
 
 export class XlsxCollabWorker {
@@ -137,10 +139,17 @@ export class XlsxCollabWorker {
     // (before the op is marked: resolving reads, it marks nothing)
     // (read once, on the machine it was typed on: the others and a replay take what it says)
     const inputs = op.t === 'set' && kind === 'local' && op.cells.some((c) => c.read === undefined) ? await this.ed.readInputs(await this.sheet(op.sheet), op.cells, readOptions(op)) : undefined
+    // (before the edit: a table grows into cells that are empty by now)
+    const grows =
+      kind !== 'local' ? undefined
+        : op.t === 'set' && op.grow ? await this.ed.growthOfInputs(await this.sheet(op.sheet), inputs ?? op.cells)
+          : op.t === 'sheet' && op.op.op === 'paste' && op.op.grow ? await this.ed.growthOfPaste(await this.sheet(op.sheet), op.op)
+            : undefined
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
     try {
-      return await this.applyMarked(op, styles, marks, kind, inputs)
+      const out = await this.applyMarked(op, styles, marks, kind, inputs)
+      return grows ? { ...out, carried: { ...out.carried, grows } } : out
     } finally {
       this.ed.markEnd()
     }
