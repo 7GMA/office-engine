@@ -10,7 +10,7 @@ import { BlobSource } from '../src/core/source'
 import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
-import { opBackspace, opEnter, opInsert, ordered } from '../src/react/edit/input'
+import { lookTyped, opBackspace, opEnter, opInsert, ordered } from '../src/react/edit/input'
 import { plen, runAt, type Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 
@@ -87,6 +87,16 @@ async function session(box: number, readBack: boolean) {
     const at = whole ? a.o : a.o + 1
     const pending = (editor as unknown as { pend: { s: { sz?: number } } | null }).pend?.s.sz
     if (whole && pending !== undefined) return pending
+    // (text was deleted there: what is typed goes on in its look, #745. The size that is drawn at once typed)
+    const kept = whole ? lookTyped(editor, a) : undefined
+    if (kept?.text === '' && !el.text!.fontScale) {
+      const was = editor.paras
+      editor.paras = was.map((q) => (q === p ? { ...p, runs: [{ ...kept, text: 'x' }] } : q))
+      const { sz } = editor.text()!.paras[Number(a.pa)].runs[0]
+      editor.paras = was
+      return sz
+    }
+    if (kept?.text === '') return (kept.s as { sz?: number }).sz
     // (in a text read shrunk to fit its box the toolbar says the run's own size, as with nothing read back)
     if (el.text!.fontScale) return runAt(p.runs, at)?.s ? (runAt(p.runs, at)!.s as { sz?: number }).sz : undefined
     // the text run before `at`, as `runAt` picks it
