@@ -157,9 +157,7 @@ const SHAPED: [number, number, string, boolean][] = [
   [0x1b00, 0x1c4f, 'Zinh', false],
   [0x1cd0, 0x1cff, 'Zinh', false],
   [0x1dc0, 0x1dff, 'Zinh', false],
-  [0x200c, 0x200f, 'Zinh', false],
-  [0x202a, 0x202e, 'Zinh', false],
-  [0x2066, 0x2069, 'Zinh', false],
+  [0x200c, 0x200d, 'Zinh', false],
   [0x20d0, 0x20ff, 'Zinh', false],
   [0x3099, 0x309a, 'Zinh', false],
   [0xa800, 0xabff, 'Zinh', false],
@@ -189,8 +187,23 @@ function find<T extends [number, number, ...unknown[]]>(table: T[], cp: number):
   return undefined
 }
 
+/**
+ * Characters that take no room and draw nothing (Unicode's default ignorable ones): the soft hyphen, zero-width space,
+ * joiners, direction marks and embeddings, word joiner and invisible operators, byte order mark, variation selectors
+ * and tags. The Hangul fillers are not among them: fonts give them a width. A font may have a visible sign for one, or
+ * none at all: its glyph is not asked for.
+ */
+export function isHidden(cp: number): boolean {
+  if (cp < 0x34f) return cp === 0xad
+  if (cp < 0x200b) return cp === 0x34f || cp === 0x61c || cp === 0x17b4 || cp === 0x17b5 || (cp >= 0x180b && cp <= 0x180f)
+  if (cp <= 0x206f) return cp <= 0x200f || (cp >= 0x202a && cp <= 0x202e) || cp >= 0x2060
+  if (cp < 0xfe00) return false
+  return cp <= 0xfe0f || cp === 0xfeff || (cp >= 0xfff0 && cp <= 0xfff8) || (cp >= 0x1d173 && cp <= 0x1d17a) || (cp >= 0xe0000 && cp <= 0xe0fff)
+}
+
 const MARK = /\p{M}/u
-const isMark = (text: string, i: number) => text.charCodeAt(i) >= 0x300 && MARK.test(String.fromCodePoint(text.codePointAt(i)!))
+/** a combining mark (a variation selector is one by its category, and changes no letter) */
+const isMark = (text: string, i: number) => text.charCodeAt(i) >= 0x300 && !isHidden(text.codePointAt(i)!) && MARK.test(String.fromCodePoint(text.codePointAt(i)!))
 const unitsAt = (text: string, i: number) => (text.codePointAt(i)! > 0xffff ? 2 : 1)
 
 /**
@@ -225,8 +238,8 @@ function refill(to: number[], from: readonly number[]): void {
   for (let i = 0; i < from.length; i++) to[i] = from[i]
 }
 
-/** characters that take no room and draw nothing: the soft hyphen, zero-width space, word joiner, byte order mark */
-const hidden = (cp: number) => cp === 0xad || cp === 0x200b || cp === 0x2060 || cp === 0xfeff
+/** stands for a zero width non-joiner while the font's rules are applied: no glyph of any font, so no ligature goes over it */
+const APART = 0x10000
 
 interface Segment {
   from: number
@@ -297,6 +310,7 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
     // what is set, when some of it is composed: whether it still needs shaping is asked of this
     let set = ''
     let composed = false
+    let apart = false
     for (let i = 0; i < piece.length; ) {
       const cp = piece.codePointAt(i)!
       // a letter and its marks as the font's one glyph for them; its cluster stays where the letter is in `text`
@@ -313,7 +327,11 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
         continue
       }
       if (seg.shaped) set += String.fromCodePoint(cp)
-      if (hidden(cp)) zero.push(seg.from + i)
+      if (cp === 0x200c && font.gsub) {
+        ids.push(APART)
+        clusters.push(seg.from + i)
+        apart = true
+      } else if (isHidden(cp)) zero.push(seg.from + i)
       else {
         const g = font.glyphOf(cp)
         if (!g) missing++
@@ -350,6 +368,12 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
       if (shaped) why.add('shaping')
       const before = [ids.slice(), clusters.slice()]
       let ok = !font.gsub || substitute(font.gsub, seg.tag, ids, clusters, ligatures)
+      if (apart) {
+        const kept = ids.map((g, i) => [g, clusters[i]]).filter(([g, at]) => g !== APART || !zero.push(at))
+        refill(ids, kept.map((x) => x[0]))
+        refill(clusters, kept.map((x) => x[1]))
+        zero.sort((a, b) => a - b)
+      }
       advances = ids.map((g) => font.advanceOf(g))
       dx = ids.map(() => 0)
       ok = position(font.gpos, font.kernPairs, seg.tag, ids, advances, dx, kerning) && ok
@@ -370,26 +394,29 @@ export function layoutText(font: Font, text: string, opts: RunOptions = {}): Gly
       }
       if (own && kerning && font.kernUnread && !hasKerning(font.gpos, null, seg.tag)) why.add('kerning')
     }
+    // the hidden characters back in, where they were, as glyphs of no width (the space, which draws nothing; a font
+    // without one: none)
+    const space = zero.length ? font.glyphOf(0x20) : 0
+    let z = 0
+    const unseen = (before: number) => {
+      for (; z < zero.length && zero[z] < before; z++) {
+        if (!space) continue
+        run.glyphs.push(space)
+        run.advances.push(0)
+        run.dx.push(0)
+        run.dy.push(0)
+        run.clusters.push(zero[z])
+      }
+    }
     for (let i = 0; i < glyphs.length; i++) {
+      unseen(clusters[i])
       run.glyphs.push(glyphs[i])
-      run.advances.push(advances[i] + spacing)
+      run.advances.push(advances[i] + (own || !isHidden(text.codePointAt(clusters[i])!) ? spacing : 0))
       run.dx.push(dx[i])
       run.dy.push(dy ? dy[i] : 0)
       run.clusters.push(clusters[i])
     }
-    // the hidden characters back in, as glyphs of no width (the space, which draws nothing), where they were
-    if (zero.length) {
-      const space = font.glyphOf(0x20)
-      for (const at of zero) {
-        let k = run.clusters.length
-        while (k > 0 && run.clusters[k - 1] > at) k--
-        run.glyphs.splice(k, 0, space)
-        run.advances.splice(k, 0, 0)
-        run.dx.splice(k, 0, 0)
-        run.dy.splice(k, 0, 0)
-        run.clusters.splice(k, 0, at)
-      }
-    }
+    unseen(Infinity)
   }
   run.width = run.advances.reduce((a, b) => a + b, 0)
   run.inexact = [...why]

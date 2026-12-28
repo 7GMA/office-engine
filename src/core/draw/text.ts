@@ -6,7 +6,8 @@
  */
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
-import { stdCode, stdFont, stdWidth } from './stdfont'
+import { isHidden } from '../font/text'
+import { stdAdvance, stdCode, stdFont } from './stdfont'
 import { rectPath } from './path'
 import type { DrawItem, Rgba, Seg, StdFont } from './types'
 
@@ -156,7 +157,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Pr
       for (let i = p.from; i < p.to; ) {
         const cp = text.codePointAt(i)!
         const code = stdCode(cp)
-        const w = (stdWidth(code, !!st.bold) * size) / 1000
+        const w = (stdAdvance(cp, code, !!st.bold) * size) / 1000
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)
@@ -174,10 +175,10 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions): Pr
   }
   if (st.lineSize) (ascent *= st.lineSize / st.size), (descent *= st.lineSize / st.size)
   if (st.spacing) {
-    // (after the last glyph of each cluster)
+    // (after the last glyph of each cluster; none after a character that is not drawn)
     for (const p of pieces) {
       p.clusters.forEach((c, i) => {
-        if (c === p.clusters[i + 1] || text[c] === '\t') return
+        if (c === p.clusters[i + 1] || text[c] === '\t' || isHidden(text.codePointAt(c)!)) return
         p.advances[i] += st.spacing!
         adv[c] += st.spacing!
       })

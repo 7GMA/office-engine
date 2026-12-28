@@ -7,8 +7,8 @@
  * room floats leave), `drawLine` (the commands of one line at its place on the page).
  */
 import type { Font } from '../../font/font'
-import { composedAt } from '../../font/text'
-import { stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { composedAt, isHidden } from '../../font/text'
+import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
@@ -433,7 +433,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(cp)
-        const w = (stdWidth(code, !!s.b) * size) / 1000 + spacing
+        const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)

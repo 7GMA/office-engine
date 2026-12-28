@@ -2,6 +2,7 @@
  * Helvetica as every PDF reader has it: text no declared font file serves is set in it, in Windows-1252 codes (a
  * character outside them is a question mark). Widths are Adobe's, in 1/1000 em.
  */
+import { isHidden } from '../font/text'
 import type { StdFont } from './types'
 
 /** U+0020 to U+007E */
@@ -38,8 +39,9 @@ const OTHER: Record<number, [number, number]> = {
 
 export const stdFont = (bold?: boolean, italic?: boolean): StdFont => (bold ? (italic ? 'Helvetica-BoldOblique' : 'Helvetica-Bold') : italic ? 'Helvetica-Oblique' : 'Helvetica')
 
-/** the Windows-1252 code of a character; 0x3f (?) for one it has none for */
+/** the Windows-1252 code of a character; 0x3f (?) for one it has none for, the space for one that is not drawn (see `isHidden`: it has no width) */
 export function stdCode(cp: number): number {
+  if (isHidden(cp)) return 0x20
   if ((cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff)) return cp
   return CODE.get(cp) ?? (cp === 0x2011 || cp === 0x2010 ? 0x2d : cp === 0x202f ? 0xa0 : 0x3f)
 }
@@ -48,6 +50,9 @@ export function stdCode(cp: number): number {
 export const stdChar = (code: number): string => String.fromCharCode(code >= 0x80 && code < 0xa0 ? HIGH[code - 0x80] || 0x3f : code)
 
 const widths = new Map<string, number>()
+
+/** a character's width in 1/1000 em, set as `code` */
+export const stdAdvance = (cp: number, code: number, bold: boolean): number => (isHidden(cp) ? 0 : stdWidth(code, bold))
 
 /** a code's width in 1/1000 em */
 export function stdWidth(code: number, bold: boolean): number {
