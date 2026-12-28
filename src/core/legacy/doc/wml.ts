@@ -1,6 +1,7 @@
 /** Word binary properties → WordprocessingML: run (w:rPr), paragraph (w:pPr), section (w:sectPr) and list levels. */
 import { WML_NS } from '../../ooxml'
 import { escAttr } from '../../raw'
+import { NFC } from '../nfc'
 import { applyPap, DEFAULT_PAP, type Brc, type Chp, type Pap, type Sep, type Tab } from './props'
 import type { Font, Lvl } from './styles'
 
@@ -218,18 +219,6 @@ export function sectPrXml(s: Sep, refs: string, first: boolean): string {
 }
 
 // ---------------------------------------------------------------- lists
-
-/** nfc → w:numFmt */
-const NFC = [
-  'decimal', 'upperRoman', 'lowerRoman', 'upperLetter', 'lowerLetter', 'ordinal', 'cardinalText', 'ordinalText', 'hex', 'chicago',
-  'ideographDigital', 'japaneseCounting', 'aiueo', 'iroha', 'decimalFullWidth', 'decimalHalfWidth', 'japaneseLegal', 'japaneseDigitalTenThousand',
-  'decimalEnclosedCircle', 'decimalFullWidth2', 'aiueoFullWidth', 'irohaFullWidth', 'decimalZero', 'bullet', 'ganada', 'chosung',
-  'decimalEnclosedFullstop', 'decimalEnclosedParen', 'decimalEnclosedCircleChinese', 'ideographEnclosedCircle', 'ideographTraditional',
-  'ideographZodiac', 'ideographZodiacTraditional', 'taiwaneseCounting', 'ideographLegalTraditional', 'taiwaneseCountingThousand',
-  'taiwaneseDigital', 'chineseCounting', 'chineseLegalSimplified', 'chineseCountingThousand', 'decimal', 'koreanDigital', 'koreanCounting',
-  'koreanLegal', 'koreanDigital2', 'hebrew1', 'arabicAlpha', 'hebrew2', 'arabicAbjad', 'hindiVowels', 'hindiConsonants', 'hindiNumbers',
-  'hindiCounting', 'thaiLetters', 'thaiNumbers', 'thaiCounting', 'vietnameseCounting', 'numberInDash', 'russianLower', 'russianUpper',
-]
 
 /** a list level's paragraph properties (its indents and tab) */
 export function lvlPap(l: Lvl): Pap {
