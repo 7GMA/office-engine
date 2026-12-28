@@ -808,6 +808,22 @@ describe('xlsx keyboard focus', () => {
   })
 })
 
+describe('xlsx circular references', () => {
+  test('a circle typed shows 0 and is said once, with its cells', async () => {
+    const v = await open()
+    await v.typeCell('J20', '=K20+1')
+    await v.typeCell('K20', '=J20')
+    const toast = v.page.getByText('Circular reference (J20, K20)')
+    await toast.waitFor()
+    expect((await cellBox(v, 'J20'))?.text).toBe('0')
+    // computed again: nothing new to say
+    await toast.waitFor({ state: 'detached' })
+    await v.typeCell('L20', '5')
+    expect(await v.page.getByText('Circular reference').count()).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+})
+
 describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
   const rowText = async (s: Awaited<ReturnType<typeof saved>>, sheet: number, r: number) => ((await s.engine.call('xlsx.block', [sheet, r, r + 1])) as any).rows[0]?.cells.map((c: any) => c[1]).join('|') ?? ''
 

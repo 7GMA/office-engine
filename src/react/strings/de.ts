@@ -392,6 +392,8 @@ export const de: Strings = {
   xlsx: {
     clipboardCopyBlocked: 'Der Browser hat den Zugriff auf die Zwischenablage blockiert. Zum Kopieren weniger Zeilen auswählen.',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Nur die ersten ${max.toLocaleString(locale)} von ${total.toLocaleString(locale)} Zellen wurden eingefügt`,
+    circular: (cells: string) => `Zirkelbezug (${cells}): Eine Formel liest ihr eigenes Ergebnis. Die Zellen des Kreises zeigen 0, bis er aufgelöst ist.`,
+    circularShared: (cells: string) => `In einer gemeinsamen Arbeitsmappe nicht berechnet (${cells}): ein Zirkelbezug, der die Uhrzeit oder eine Zufallszahl liest.`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `Die Auswahl hat mehr als ${max.toLocaleString(locale)} Zellen. Zum Ausfüllen weniger Zellen auswählen.`,
     mergedPaste: 'Hier kann nicht eingefügt werden: verbundene Zellen würden gefüllt. Verbindung aufheben oder in eine einzelne Zelle einfügen.',
     mergeDropped: (n: number, undo: string) => `Beim Verbinden bleibt nur der Wert oben links: ${n === 1 ? 'ein anderer Wert wurde' : `${n} andere Werte wurden`} entfernt. Rückgängig (${undo}) stellt ${n === 1 ? 'ihn' : 'sie'} wieder her.`,

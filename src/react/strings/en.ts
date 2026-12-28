@@ -404,6 +404,9 @@ export const en = {
   xlsx: {
     clipboardCopyBlocked: 'The browser blocked clipboard access: select fewer rows to copy them',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} of the ${total.toLocaleString(locale)} cells were pasted`,
+    /** an edit made a circular reference; `cells` as `B2, B3` */
+    circular: (cells: string) => `Circular reference (${cells}): a formula reads its own result. The cells of the circle show 0 until it is broken.`,
+    circularShared: (cells: string) => `Not computed in a shared workbook (${cells}): a circular reference that reads the time or a random number.`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `The selection has more than ${max.toLocaleString(locale)} cells: select fewer to fill them`,
     mergedPaste: 'Cannot paste here: the cells would fill merged cells. Unmerge them, or paste into one cell.',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */

@@ -400,6 +400,8 @@ export const zhCn: Strings = {
   xlsx: {
     clipboardCopyBlocked: '浏览器阻止了剪贴板访问：请减少选取范围进行复制',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `仅粘贴了前 ${max.toLocaleString(locale)} 个单元格，共 ${total.toLocaleString(locale)} 个`,
+    circular: (cells: string) => `循环引用（${cells}）：公式引用了自身的结果。在解除循环之前，循环中的单元格显示 0。`,
+    circularShared: (cells: string) => `在共享工作簿中不计算（${cells}）：读取时间或随机数的循环引用。`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `所选区域超过 ${max.toLocaleString(locale)} 个单元格：请减少选择范围后再填充`,
     mergedPaste: '此处无法粘贴：粘贴内容会落入合并单元格。请先取消合并，或粘贴到单个单元格。',
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */

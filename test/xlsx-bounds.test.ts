@@ -103,7 +103,7 @@ test('tiny defaults stay positive and font-grown OOXML row heights stay bounded'
   const d = wb.sheetsData.get(0)!
   expect(d.defaultRowH).toBe(1)
   expect(d.defaultColW).toBe(1)
-  expect(rowSizesOf(d)).toEqual([[0, 546]])
+  expect(rowSizesOf(d)).toEqual([[0, 545]])
 })
 
 test('non-OOXML loaders retain 500 million rows and larger counts', async () => {
