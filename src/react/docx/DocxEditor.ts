@@ -1637,6 +1637,17 @@ export class DocxEditor implements RichHost<Paragraph> {
     return pas ? { pas, s, e } : null
   }
 
+  /**
+   * The paragraphs a paragraph command (alignment, style, list, indent) changes. A triple click, or Shift+↓ from the
+   * start of a line, ends the selection at the start of the next paragraph: nothing of that one is selected. (All of
+   * the document is, an empty last paragraph too.)
+   */
+  private commandParas(sel: Sel): string[] | null {
+    const r = this.selectedParas(sel)
+    if (!r) return null
+    return r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
+  }
+
   format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean } = {}) {
     const sel = this.input.sel()
     if (!sel) return
@@ -1686,21 +1697,21 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
     if (!sel) return
-    const r = this.selectedParas(sel)
-    if (!r) return
-    const next = r.pas.map((pa) => {
+    const pas = this.commandParas(sel)
+    if (!pas) return
+    const next = pas.map((pa) => {
       const p = this.para(pa)!
       const pd = { ...(patch.style !== undefined ? restyled(p, patch.style) : p.pd), ...patch }
       return { ...p, pd, ps: { ...p.ps, ...optimistic }, edited: true, sid: patch.style ?? p.sid }
     })
-    this.replace(r.pas, next, sel, { label: 'para', want: true })
+    this.replace(pas, next, sel, { label: 'para', want: true })
   }
 
   /** Host API setter; the built-in toolbar retains toggleList. */
   setList(kind: 'bullet' | 'number' | null) {
     const sel = this.input.sel()
-    const r = sel && this.selectedParas(sel)
-    if (!r || r.pas.every((pa) => {
+    const pas = sel && this.commandParas(sel)
+    if (!pas || pas.every((pa) => {
       const p = this.para(pa)
       return (p?.pd?.list ?? p?.lst ?? 'none') === (kind ?? 'none')
     })) return
@@ -1710,24 +1721,24 @@ export class DocxEditor implements RichHost<Paragraph> {
   toggleList(kind: 'bullet' | 'number') {
     const sel = this.input.sel()
     if (!sel) return
-    const r = this.selectedParas(sel)
-    if (!r) return
-    const all = r.pas.every((pa) => listOf(this.para(pa)) === kind)
+    const pas = this.commandParas(sel)
+    if (!pas) return
+    const all = pas.every((pa) => listOf(this.para(pa)) === kind)
     this.setPara({ list: all ? 'none' : kind, ilvl: all ? undefined : 0 }, {}, sel)
   }
 
   indent(dir: 1 | -1, sel = this.input.sel()) {
     if (!sel) return
-    const r = this.selectedParas(sel)
-    if (!r) return
-    const next = r.pas.map((pa) => {
+    const pas = this.commandParas(sel)
+    if (!pas) return
+    const next = pas.map((pa) => {
       const p = this.para(pa)!
       const pd: ParaDirty = { ...(p.pd ?? {}) }
       if (listOf(p)) pd.ilvl = Math.max(0, Math.min(8, levelOf(p) + dir))
       else pd.indL = Math.max(0, (p.ps.indL ?? 0) + dir * 36)
       return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: pd.indL }, edited: true }
     })
-    this.replace(r.pas, next, sel, { label: 'para', want: true })
+    this.replace(pas, next, sel, { label: 'para', want: true })
   }
 
   /**
@@ -2802,7 +2813,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const c = r && this.container(r.s.pa)
     const src = r && this.para(r.s.pa)
     if (!sel || !r || !c || !src) return
-    const picked = r.pas.map((pa) => this.para(pa)!)
+    const picked = this.commandParas(sel)!.map((pa) => this.para(pa)!)
     const id = target.startsWith('@') ? await this.canonId(target.slice(1) as CanonStyle) : target
     if (!id) return
     // the look as the styles give it outside any table: what a table style adds belongs to the table
