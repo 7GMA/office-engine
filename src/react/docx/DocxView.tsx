@@ -26,8 +26,8 @@ import { swapHighlight } from './highlight'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { saveMarkdown } from '../../core/markdown/save'
-import { mergeSource } from '../../core/plainmerge'
-import { declaredAs } from '../../core/textfile'
+import { plainer, saveHtml } from '../../core/htmlcheck'
+import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
@@ -894,6 +894,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
       if (format === 'md' && base !== undefined) {
         const { text, lost } = saveMarkdown(base, blocks, images)
+        // (a font, a size, a spacing: the file written is opened again, and what is not as shown is said)
+        if (text) {
+          const dropped = firstWords(plainer(blocks, (await client.call('text.reread', text, 'a.md')) as Block[]))
+          for (const at of dropped) if (!lost.some((l) => at.startsWith(l.at.replace('…', '')))) lost.push({ what: 'format', at })
+        }
         if (lost.length) {
           // (the first few by name, so the toast stays readable)
           const said = lost.slice(0, 3).map((l) => str.docx.markdownLossAt(str.docx.markdownLoss[l.what], l.at))
@@ -901,11 +906,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         }
         return text
       }
-      const kept = base === undefined || format !== 'html' ? null : mergeSource(base, blocks, (bs) => docxBodyHtml(bs, images, 'file'))
-      if (kept !== null) return kept
+      // an HTML file is changed where the document was edited, from the file as it was opened
+      if (format === 'html' && base !== undefined) {
+        // (the file written is opened again: nothing the document holds is left out of it without a word)
+        const reopen = (text: string) => client.call('text.reread', text, 'a.html') as Promise<Block[]>
+        const { text, lost } = await saveHtml(base, blocks, (t) => docxBodyHtml([t], images, 'file'), images, reopen)
+        if (lost.length) setToast(str.docx.htmlLost(lost.slice(0, 3).join('; ') + (lost.length > 3 ? '; +' + (lost.length - 3) : '')))
+        return text
+      }
       if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined })
-      const page = docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, saved: base !== undefined })
-      return base === undefined ? page : declaredAs(page, base)
+      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang })
     },
     stats: () => {
       let chars = 0

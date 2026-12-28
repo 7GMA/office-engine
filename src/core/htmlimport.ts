@@ -38,8 +38,12 @@ export interface Keep {
   drawn?: (url: string) => void
 }
 
+/** an indent in a file in the steps a document is indented by here, half an inch */
+export const indentSteps = (place: PastedPara['place']) => (place ? Math.min(12, Math.round(place.indent / 36)) : 0)
+
 export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] {
   return paras.map((p): ImportPara => {
+    if (p.atom) return p.atom
     if (p.table) {
       return {
         runs: [],
@@ -69,6 +73,9 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
       ...(keep.levels && p.level ? { level: p.level } : {}),
       ...(p.start !== undefined ? { start: p.start } : {}),
       ...(p.listId ? { listId: p.listId } : {}),
+      // (a file's paragraphs; an item's indent is its list's)
+      ...(p.place?.align ? { align: p.place.align } : {}),
+      ...(!p.list && indentSteps(p.place) ? { indent: indentSteps(p.place) } : {}),
     }
   })
 }

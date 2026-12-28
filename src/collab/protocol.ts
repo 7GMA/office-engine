@@ -67,8 +67,11 @@
  *   converts the upload itself)
  * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
  * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 30: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
+ *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
+ *   `HTML_REV`
  */
-export const OPS_REV = 29
+export const OPS_REV = 30
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -76,8 +79,12 @@ export const OPS_REV = 29
  */
 export const MARKDOWN_REV = 10
 
+/** the same for the document an HTML file opens as */
+export const HTML_REV = 30
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string } | undefined): number => (info?.imported === 'markdown' ? MARKDOWN_REV : 0)
+export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

@@ -155,7 +155,8 @@ function Viewer({ file }: { file: File }) {
 Commands: `setEditing(on)`, `save()`, `undo()`, `redo()`, `zoomIn()`, `zoomOut()`, `setZoom('fit' | number)`,
 `goto(outlineId)`, `gotoPage(n)`, `present()` (a slideshow from the slide in view), `print()`, `fileAction(id)` (a File menu
 action: `pdf`, `html`, `text:md`, `details`, `rename`…), `toggleComments(open?)`, `format(command)` (below). A command the
-open document has no use for does nothing. `subscribe(fn)` returns its unsubscribe; `snapshot()` the current state;
+open document has no use for does nothing. For an open Markdown or HTML file, `text:md` or `html` (its own format) downloads
+the file that `save()` writes, without saving it. `subscribe(fn)` returns its unsubscribe; `snapshot()` the current state;
 `useViewerState(ctl)` is the state in React. Without `react`, `mount()` returns the controller (`mounted.controller`), and
 `<office-viewer headless>` has it as `element.controller`. Keep a subscription active to receive the complete DOCX
 headings and PPTX slide titles.
@@ -276,6 +277,8 @@ beyond it, above the viewer.
 | `onEvent`        | `(e: CommentEvent) => void`                               | –                            |
 | `open`           | `boolean`                                                 | `false`                      |
 | `focus`          | `string` (a comment id)                                   | –                            |
+
+Comments are offered where the open file can hold them. Pictures, PDF files, source files, Markdown and HTML files have none.
 
 `focus` shows a thread when the document opens (a link from a notification): the panel opens on it and the document scrolls to its place.
 

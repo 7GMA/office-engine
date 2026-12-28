@@ -124,17 +124,6 @@ export function redeclare(text: string, label: string, html: boolean, encoding =
   return text
 }
 
-/**
- * A page built afresh (`page`, which says it is UTF-8) to be saved over `file`: it declares what that one declares,
- * so that nothing in it reads as a declaration somebody edited (see `writeText`).
- */
-export function declaredAs(page: string, file: string): string {
-  const had = declarations(file, true)
-  const meta = had.find((d) => !d.xml)
-  if (meta) page = redeclare(page, file.slice(meta.start, meta.end), true, meta.encoding)
-  else for (const d of declarations(page, true).reverse()) page = page.slice(0, page.lastIndexOf('<', d.start)) + page.slice(page.indexOf('>', d.end) + 1)
-  return had[0]?.xml ? `${file.slice(0, file.indexOf('>', had[0].end) + 1)}\n${page}` : page
-}
 /** the first declaration of `now` that `before` did not have: one that was edited or typed */
 function editedDeclaration(before: string, now: string, html: boolean): Declared | undefined {
   const had = declarations(before, html).map((d) => `${!!d.xml} ${d.encoding}`)

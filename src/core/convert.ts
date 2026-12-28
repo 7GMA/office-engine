@@ -264,7 +264,7 @@ export interface ImportPara {
   start?: number
   /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
   listId?: object
-  align?: 'left' | 'center' | 'right'
+  align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
   /** how deep in list items a paragraph that is no item itself is (a second paragraph or a code block of one) */
@@ -302,8 +302,11 @@ const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(H
 function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string {
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
+  // (said to be off too: in a heading, whose style has them, a run of a web page may be neither)
   if (set.b) x += '<w:b/>'
+  else if (set.b === false) x += '<w:b w:val="0"/>'
   if (set.i) x += '<w:i/>'
+  else if (set.i === false) x += '<w:i w:val="0"/>'
   if (set.strike) x += '<w:strike/>'
   const color = officeHex(set.color)
   if (color) x += `<w:color w:val="${color}"/>`
@@ -341,15 +344,17 @@ function runXml(r: ImportRun): string {
 /** what the style of a heading of this level (1-6) gives all its text: what a run of it need not say */
 export const headingLook = (level: number) => ({ b: level >= 1 && level <= 4, i: level >= 5 })
 
+/** what a heading of level `n` looks like without anything said of its text */
+export const headingRun = (n: number) => ({ ...headingLook(n), sz: [20, 16, 14, 12, 11, 11][n - 1], color: n <= 2 ? '1F3864' : '2F5496' })
+
 function headingStyles(): string {
-  const sizes = [20, 16, 14, 12, 11, 11]
   let x = ''
-  sizes.forEach((sz, k) => {
+  ;[1, 2, 3, 4, 5, 6].map((n) => headingRun(n).sz).forEach((sz, k) => {
     const n = k + 1
     x +=
       `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/>` +
       `<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="${n <= 2 ? 360 : 240}" w:after="${n <= 2 ? 120 : 80}"/><w:outlineLvl w:val="${k}"/></w:pPr>` +
-      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${n <= 2 ? '1F3864' : '2F5496'}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
+      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
   })
   return x
 }
@@ -447,6 +452,9 @@ class BodyWriter {
     return id
   }
 
+  /** told of each `<w:p>` written, in order: the paragraph it is of, null for one the layout of a table needs */
+  onPara?: (p: ImportPara | null) => void
+
   /** paragraphs and tables; `width`: the px they are laid out in (a table cell's) */
   blocks(paras: ImportPara[], width = this.areaW): string {
     let prevList: 'bullet' | 'number' | undefined
@@ -457,13 +465,17 @@ class BodyWriter {
       if (p.table) {
         // (a table of no rows is none: Word refuses one; two tables in a row are kept apart, or Word makes them one)
         if (!p.table.rows.length) continue
-        if (table) body += '<w:p><w:pPr><w:spacing w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>'
+        if (table) {
+          this.onPara?.(null)
+          body += '<w:p><w:pPr><w:spacing w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>'
+        }
         body += this.table(p.table, width)
         prevList = undefined
         table = true
         continue
       }
       table = false
+      this.onPara?.(p)
       let pPr = ''
       const list = this.rels ? p.list : undefined
       if (p.code !== undefined) pPr += `<w:pStyle w:val="${this.codeId(p.code)}"/>`
@@ -490,7 +502,7 @@ class BodyWriter {
       // (a quote's text stands a step to the right of what is around it; an item's own indent comes from its list)
       const step = list ? 0 : (p.indent ?? 0) * 720 + (p.quote ?? 0) * 360
       if (step) pPr += `<w:ind w:left="${step}"/>`
-      if (p.align) pPr += `<w:jc w:val="${p.align}"/>`
+      if (p.align) pPr += `<w:jc w:val="${p.align === 'justify' ? 'both' : p.align}"/>`
       if (p.mark) pPr += rPrXml(p.mark)
       let runs = ''
       if (p.image && this.rels) {
@@ -578,23 +590,39 @@ class BodyWriter {
         const w = grid.slice(col, col + span).reduce((a, b) => a + b, 0)
         let tcPr = `<w:tcW w:w="${w}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}`
         // a cell of a row above, spanning down: its continuation
-        if (!cell) x += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`
-        else {
+        if (!cell) {
+          this.onPara?.(null)
+          x += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`
+        } else {
           if ((cell.rowSpan ?? 1) > 1 && r + 1 < placed.length) tcPr += '<w:vMerge w:val="restart"/>'
           const fill = officeHex(cell.fill)
           if (fill) tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`
           const inner = this.blocks(cell.paras, Math.max(16, w / TW_PX - 14))
           // a cell ends with a paragraph
+          if (!inner.endsWith('</w:p>')) this.onPara?.(null)
           x += `<w:tc><w:tcPr>${tcPr}</w:tcPr>${inner.endsWith('</w:p>') ? inner : inner + '<w:p/>'}</w:tc>`
         }
         end = col + span
       }
       // a short row: empty cells to the grid's end
+      for (let col = end; col < cols; col++) this.onPara?.(null)
       for (let col = end; col < cols; col++) x += `<w:tc><w:tcPr><w:tcW w:w="${grid[col]}" w:type="dxa"/></w:tcPr><w:p/></w:tc>`
       x += '</w:tr>'
     })
     return x + '</w:tbl>'
   }
+}
+
+/**
+ * The paragraphs of the document `parasToDocx` builds, in order (the order their ids count in): which of `paras` each
+ * is of, null for one of no paragraph of the source.
+ */
+export function paragraphOrder(paras: ImportPara[]): (ImportPara | null)[] {
+  const out: (ImportPara | null)[] = []
+  const writer = new BodyWriter(624, 840, false)
+  writer.onPara = (p) => out.push(p)
+  writer.blocks(paras)
+  return out
 }
 
 /**

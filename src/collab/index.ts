@@ -131,5 +131,5 @@ export { RoomStore, MemoryBlobStore, olderBatches, type BlobStore, type RoomHead
 export { CollabSession, type Adapter, type CollabStatus } from './session'
 export { MemoryTransport, WebSocketTransport, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { MARKDOWN_REV, OPS_REV } from './protocol'
+export { HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'
