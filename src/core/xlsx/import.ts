@@ -140,9 +140,23 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
   }
 }
 
+/** where the text ends: the Ctrl+Z an old DOS program ends a file with, or fills up its last block with, is no row */
+async function textEnd(src: ByteSource, enc: Encoding): Promise<number> {
+  let end = src.size
+  while (enc.unit === 1 && end > enc.skip) {
+    const from = Math.max(enc.skip, end - 4096)
+    const tail = await src.read(from, end - from)
+    let n = tail.length
+    while (n && tail[n - 1] === 0x1a) n--
+    end = from + n
+    if (n) break
+  }
+  return end
+}
+
 async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport): Promise<void> {
   const src = imp.source
-  const total = src.size
+  const total = await textEnd(src, enc)
   const budget = imp.budget ?? RESIDENT_CELLS
   const page = imp.pageRows ?? PAGE_ROWS
   const decoder = new TextDecoder(enc.label, { fatal: enc.strict })

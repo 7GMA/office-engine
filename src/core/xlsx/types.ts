@@ -49,6 +49,8 @@ export interface RowAttrs {
    */
   auto?: boolean
   hidden?: boolean
+  /** hidden by a criterion of the sheet's filter that is not set here, whatever its other columns let through */
+  kept?: boolean
   x?: Record<string, string>
 }
 
@@ -68,6 +70,18 @@ export interface Merge {
   c0: number
   r1: number
   c1: number
+}
+
+/**
+ * The frozen panes of a sheet: `rows` and `cols`, counted from its first ones. `top` and `left`: the first of them that
+ * show, where a file froze a sheet scrolled down or to the right (none: from the sheet's start). The rows above and the
+ * columns before are out of view until the panes are unfrozen.
+ */
+export interface FrozenPanes {
+  rows: number
+  cols: number
+  top?: number
+  left?: number
 }
 
 /** the last data cell (r, c) of a table, and its first column: Tab there adds a row and goes to its first cell */
@@ -92,7 +106,7 @@ export interface SheetProgress {
   colInfo?: ColInfo[]
   defaultColW?: number
   defaultRowH?: number
-  frozen?: { rows: number; cols: number }
+  frozen?: FrozenPanes
   gridLines?: boolean
   /** only when done */
   merges?: Merge[]
@@ -514,15 +528,18 @@ export type SheetOp =
   | { op: 'freeze'; rows: number; cols: number }
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
-   * of numbers and dates, text that ends in a number counted up) instead of repeating them; the part of `range`
-   * inside `src` is left as it is. `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per
-   * column (row) as Excel does: two or more numbers or dates continue, one number is copied, one date or text with a
-   * number counts up, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * of numbers and dates, dates whole months apart by months, names of days and months, quarters, ordinals, text that
+   * ends in a number counted up) instead of repeating them; the part of `range` inside `src` is left as it is.
+   * `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per column (row) as Excel does: two or
+   * more numbers or dates continue, one number is copied, one date, name, quarter, ordinal or text with a number goes
+   * on, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * `names`: lists of names that go on beside the English days and months, the first after the last (see `seriesNames`):
+   * said with the fill, so that every copy of a room knows them.
    * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
    * Undo goes back to) starts after it.
    */
   /** `skip` (here and in `clear`, `paste`): see `SkipRows` */
-  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; skip?: SkipRows }
+  | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
   | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }

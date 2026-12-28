@@ -4,6 +4,7 @@
  */
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
+import { fileBase, sheetName } from '../names'
 import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
@@ -16,15 +17,18 @@ import { comparable, findAll } from '../find'
 import { decodeEntities, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat } from './numfmt'
 import { numberSyntax, percentText, readTyped, type TypedNumber } from '../number-input'
+import { monthSeries, nameIndex, textSeries } from './series'
 import { readDateTime } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
+import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
+import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
@@ -3094,7 +3098,7 @@ export class XlsxEditor {
             const cur = d.rowAttrs.get(r)
             if (op.hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
             else if (cur) {
-              const { hidden: _h, ...rest } = cur
+              const { hidden: _h, kept: _k, ...rest } = cur
               if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
               else d.rowAttrs.delete(r)
             }
@@ -3128,7 +3132,7 @@ export class XlsxEditor {
       case 'fill': {
         const range = fillRange(op.range)
         await this.wb.ensure(d, range.r0, range.r1)
-        return skipping(this.fill(sheet, d, range, op.skip ?? [], op.dir, op.mode, op.src), op.skip)
+        return skipping(this.fill(sheet, d, range, op.skip ?? [], op.dir, op.mode, op.src, op.names), op.skip)
       }
       case 'sort':
         await this.wb.ensure(d, op.range.r0, op.range.r1)
@@ -3181,6 +3185,34 @@ export class XlsxEditor {
   }
 
   /**
+   * Which rows under the filter's header its criteria that are not set here hide (1), once its columns have the ones of
+   * `cols`; undefined when it has none. The file says it of the rows the values let through: those that are hidden.
+   * Of the others a change of the filter remembers it (`RowAttrs.kept`), and before the first one it is worked out,
+   * where that can be done (`criteria.ts`).
+   */
+  private async keptOut(d: SheetData, f: Merge, cols: Map<number, FilterCol>): Promise<Uint8Array | undefined> {
+    const kept = [...cols].flatMap(([c, x]) => ('kept' in x && !x.bare ? [{ c, test: x.test }] : []))
+    if (!kept.length) return undefined
+    const pass = await this.filterPass(d, f, d.filterCols)
+    // hidden by one that is not there any more (its column was given values): only by those left, as far as they tell
+    const gone = [...d.filterCols].some(([c, x]) => 'kept' in x && !x.bare && !(cols.get(c) && 'kept' in cols.get(c)!))
+    const said = !gone || kept.some((k) => !k.test)
+    const fails = new Uint8Array(pass.length)
+    for (const { c, test } of kept) {
+      if (!test) continue
+      const lets = criterionTest(test, this.wb.date1904)
+      const { text, num } = await this.wb.shownCol(d, c, f.r0 + 1, f.r1)
+      for (let i = 0; i < fails.length; i++) if (!fails[i] && !lets(text[i], num[i])) fails[i] = 1
+    }
+    return pass.map((p, i) => {
+      const a = d.rowAttrs.get(f.r0 + 1 + i)
+      // (a row that is shown passes them all, whatever its cells hold by now: a filter is not applied again by itself)
+      if (!a?.hidden) return 0
+      return said && (p || a?.kept) ? 1 : fails[i]
+    })
+  }
+
+  /**
    * The sheet's filter put on, taken off, or the values of one of its columns set: the rows under its header are
    * hidden or shown by the criteria of all its columns. One step of Undo: the criteria and the rows together.
    */
@@ -3217,15 +3249,18 @@ export class XlsxEditor {
     else if (n && next && cols.size) {
       const pass = await this.filterPass(d, next, cols)
       hide = pass.map((p) => 1 - p)
-      // Criteria that are not evaluated (a custom filter, a top 10…) hid rows too, which ones is not known here:
-      // a hidden row the values of before let through was hidden by one of them, and stays so.
-      if (was && [...cols.values()].some((c) => 'kept' in c && !c.bare)) {
-        const before = await this.filterPass(d, was, d.filterCols)
-        for (let i = 0; i < n; i++) if (before[i] && d.rowAttrs.get(next.r0 + 1 + i)?.hidden) hide[i] = 1
-      }
     }
+    // the rows hidden by criteria that are not set here (a custom filter, a top 10…) stay so
+    const out = n && was && op.op === 'filterBy' ? await this.keptOut(d, was, cols) : undefined
+    if (out && !given) for (let i = 0; i < n; i++) if (out[i]) hide[i] = 1
     const before = layoutState(d)
-    if (op.op === 'filterBy') for (let i = 0; i < n; i++) hideRow(d, was!.r0 + 1 + i, !!hide[i])
+    if (op.op === 'filterBy')
+      for (let i = 0; i < n; i++) {
+        const r = was!.r0 + 1 + i
+        hideRow(d, r, !!hide[i])
+        const a = d.rowAttrs.get(r)
+        if (a && !!a.kept !== !!(hide[i] && out?.[i])) d.rowAttrs.set(r, { ...a, kept: !a.kept || undefined })
+      }
     // the filter taken off, or put elsewhere: the rows it hid show again (a filter put on hides none yet, and shows none)
     else if (was) for (let r = was.r0 + 1; r <= was.r1; r++) hideRow(d, r, false)
     d.filter = next && { ...next }
@@ -3254,13 +3289,13 @@ export class XlsxEditor {
     if (!f || col < f.c0 || col > f.c1) return { values: [], shown: null }
     const crit = d.filterCols.get(col)
     const others = await this.filterPass(d, f, d.filterCols, col)
-    // (a row the values let through that is hidden all the same: a criterion that is not evaluated hides it)
-    const all = [...d.filterCols.values()].some((c) => 'kept' in c && !c.bare) ? await this.filterPass(d, f, d.filterCols) : undefined
+    // (nor are the values listed of rows a criterion that is not set here hides)
+    const out = await this.keptOut(d, f, d.filterCols)
     const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1)
     const seen = new Map<string, { text: string; num: number }>()
     let capped = false
     for (let i = 0; i < text.length; i++) {
-      if (!others[i] || (all?.[i] && d.rowAttrs.get(f.r0 + 1 + i)?.hidden)) continue
+      if (!others[i] || out?.[i]) continue
       const key = text[i].toLowerCase()
       if (seen.has(key)) continue
       if (seen.size >= FILTER_VALUES_MAX) {
@@ -3669,8 +3704,8 @@ export class XlsxEditor {
     return { ...res, replaced: { cells: changed, left: stayed.size } }
   }
 
-  private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {
-    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, src, mode === 'auto')
+  private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): XlsxEditResult {
+    if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, { src, names }, mode === 'auto')
     expandShared(d)
     const changes: CellChange[] = []
     const left = rowsLeft(range, skip)
@@ -3701,24 +3736,33 @@ export class XlsxEditor {
   /**
    * Excel's "Fill Series": extrapolate the values of `src` into the rest of `range` (which holds src) instead of
    * repeating them. Numbers (and dates, serial or `t="d"`) continue the least-squares line through the source values
-   * (their difference when there are two, a step of 1 for one); text that ends in a whole number counts up; anything
-   * else repeats the source block. Formulas keep relative references.
+   * (their difference when there are two, a step of 1 for one), dates whole months apart by those months; names of
+   * days and months (English ones and those of `names`), quarters and ordinals go on, and text that ends in a whole
+   * number counts up; anything else repeats the source block. Formulas keep relative references.
    * `auto` is the drag of the fill handle: every column (row) is decided on its own, as Excel does. Two or more
    * numbers continue, one number is copied, one date or one text with a number counts up; the rest is repeated.
    * The result says `filled`: `series` when at least one column continued.
    * The rows of `skip` are not there for it: the series runs over the others, as if they were next to each other.
    */
-  private seriesFill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', given: Range, auto = false): XlsxEditResult {
+  private seriesFill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', given: { src: Range; names?: string[][] }, auto = false): XlsxEditResult {
     // (the source comes from a peer or a host: it is checked before anything is read or changed)
-    const src = seriesSource(range, dir, given)
+    const src = seriesSource(range, dir, given.src)
     expandShared(d)
     const changes: CellChange[] = []
     const xfs = this.wb.styles.xfs
     const date1904 = this.wb.date1904
-    const iso = (serial: number): string => {
+    /** `fn` with the workbook's date system set */
+    const dated = <T>(fn: () => T): T => {
       const prev = getDate1904()
       setDate1904(date1904)
       try {
+        return fn()
+      } finally {
+        setDate1904(prev)
+      }
+    }
+    const iso = (serial: number): string =>
+      dated(() => {
         const p = serialToYmd(serial)
         const secs = serialSeconds(serial)
         const day = `${p.y.toString().padStart(4, '0')}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`
@@ -3727,10 +3771,8 @@ export class XlsxEditor {
         const m = Math.floor((secs % 3600) / 60)
         const s = Math.round(secs % 60)
         return `${day}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-      } finally {
-        setDate1904(prev)
-      }
-    }
+      })
+    const names = nameIndex(given.names)
     const numeric = (e: Entry | null): { n: number; date: boolean } | null => {
       if (!e) return null
       if (e[0] === T_NUM && Number.isFinite(e[1] as number)) return { n: e[1] as number, date: isDateFormat(xfs[e[2]]?.numFmt ?? '') }
@@ -3751,19 +3793,24 @@ export class XlsxEditor {
     for (const a of len ? lanes : []) {
       const at = (i: number): [number, number] => dir === 'down' ? [along[i], a] : [a, along[i]]
       const samples: { e: Entry | null; n: number | null; date: boolean; f?: string; t: RegExpExecArray | null }[] = []
+      const texts: string[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
         const e = getEntry(d, r, c)
         const f = d.formulas.get(r * MAX_COL + c)
         const v = f ? null : numeric(e)
         const t = f ? null : text(e)
+        if (t !== null) texts.push(t)
         // (text that ends in a whole number: what comes before it, and the digits; more than 15 of them are no number)
         samples.push({ e, n: v?.n ?? null, date: v?.date ?? false, f, t: t === null ? null : /^(.*\D)?(\d{1,15})$/s.exec(t) })
       }
       const last = samples[len - 1]
       const isNum = samples.every((s) => s.n !== null)
+      // names of days and months, quarters, ordinals; dates whole months apart
+      const listed = texts.length === len ? textSeries(texts, names) : null
+      const months = isNum && samples.every((s) => s.date) ? dated(() => monthSeries(samples.map((s) => s.n!))) : null
       const stem = samples[0].t?.[1] ?? ''
-      const isText = !isNum && samples.every((s) => s.t && (s.t[1] ?? '') === stem)
+      const isText = !isNum && !listed && samples.every((s) => s.t && (s.t[1] ?? '') === stem)
       // a lone number is copied by the drag, counted up by Fill Series; a lone date or text with a number goes on in both
       const series = isNum ? len >= 2 || !auto || last.date : isText
       // the values the line through the source takes at x = len - 1 + k: the last value plus k steps, for one value
@@ -3785,7 +3832,8 @@ export class XlsxEditor {
         mean = my
         at0 = mx
       }
-      const lane = series && slope !== 0
+      const named = listed === 'repeat' ? null : listed
+      const lane = (series && slope !== 0) || !!months || !!named
       if (lane) continued = true
       const digits = last.t?.[2] ?? ''
       // ("week 09": the zero padding is kept)
@@ -3807,8 +3855,9 @@ export class XlsxEditor {
           dynamicFrom = sr * MAX_COL + sc
           if (pick.e) next = [...pick.e] as Entry
         } else if (lane && last.e) {
-          const v = mean + slope * (len - 1 + k - at0)
-          if (isNum) {
+          const v = months ? (dated(() => months(k)) ?? NaN) : mean + slope * (len - 1 + k - at0)
+          if (named) next = [T_STR, named(k), last.e[2]]
+          else if (isNum) {
             // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
             // has no more than 11 of them, which this leaves as they are)
             const n = Number(v.toPrecision(15))
@@ -4424,10 +4473,11 @@ export class XlsxEditor {
 
   /**
    * Adds a sheet after `after` holding the rows of a delimited text file (CSV / TSV): they stream into the sheet
-   * when it is loaded, like a sheet's XML does. `name` defaults to the file's name.
+   * when it is loaded, like a sheet's XML does. `name`: the sheet's, as it is given; the file's without its extension
+   * when none is.
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
-    const base = sheetName((name ?? imp.source.name ?? '').replace(/\.[^./\\]+$/, '')) || 'Imported'
+    const base = sheetName(name ?? fileBase(imp.source.name)) || 'Imported'
     return this.bookOp({ op: 'add', name: base, after }, (d, report) => loadDelimited(d, imp, report))
   }
 
@@ -4662,14 +4712,6 @@ export class XlsxEditor {
       },
     })
   }
-}
-
-/**
- * A name a sheet can have: at most 31 characters, none of \ / ? * [ ] :, and no apostrophe at either end (Excel
- * refuses those; a name ending with one cannot be quoted in a formula, and other programs drop the sheet).
- */
-function sheetName(raw: string): string {
-  return raw.trim().slice(0, 31).replace(/[\\/?*[\]:]/g, '_').replace(/^'|'$/g, '_').trim()
 }
 
 /**
@@ -5047,7 +5089,7 @@ function hideRow(d: SheetData, r: number, hidden: boolean) {
   if (!!cur?.hidden === hidden) return
   if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
   else {
-    const { hidden: _h, ...rest } = cur!
+    const { hidden: _h, kept: _k, ...rest } = cur!
     if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
     else d.rowAttrs.delete(r)
   }
@@ -5251,9 +5293,9 @@ class RowPatcher {
       h = re.test(h) ? h.replace(re, () => this.colsXml()) : h + this.colsXml()
     }
     if (d.dirtyView || d.structural) {
-      const { rows, cols } = d.frozen
+      const { rows, cols, top = 0, left = 0 } = d.frozen
       const pane = rows || cols
-        ? `<${P}pane${cols ? ` xSplit="${cols}"` : ''}${rows ? ` ySplit="${rows}"` : ''} topLeftCell="${colName(cols)}${rows + 1}" activePane="${rows && cols ? 'bottomRight' : rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>`
+        ? `<${P}pane${cols ? ` xSplit="${cols - left}"` : ''}${rows ? ` ySplit="${rows - top}"` : ''} topLeftCell="${colName(cols)}${rows + 1}" activePane="${rows && cols ? 'bottomRight' : rows ? 'bottomLeft' : 'topRight'}" state="frozen"/>`
         : ''
       const re = new RegExp(`<${P}sheetViews>[\\s\\S]*?<\\/${P}sheetViews>`)
       const m = re.exec(h)
@@ -5266,8 +5308,8 @@ class RowPatcher {
           // its panes, is the user's view and is not ours to take away).
           const old = kidOf(view, 'pane')
           const frozen = (n: RNode | undefined) => !!n && /^frozen/.test(getAttr(n, 'state') ?? '')
-          const was = frozen(old) ? { rows: Number(getAttr(old!, 'ySplit') ?? 0) || 0, cols: Number(getAttr(old!, 'xSplit') ?? 0) || 0 } : { rows: 0, cols: 0 }
-          if (was.rows !== rows || was.cols !== cols) {
+          const was = frozen(old) ? panesRead(getAttr(old!, 'ySplit'), getAttr(old!, 'xSplit'), getAttr(view, 'topLeftCell')) : { rows: 0, cols: 0 }
+          if (!samePanes(was, d.frozen)) {
             // (a selection that names a pane names one of the panes that were: with the panes changed it names none)
             const named = (c: RChild) => isNode(c) && local(c.q) === 'selection' && getAttr(c, 'pane') !== undefined && getAttr(c, 'pane') !== 'topLeft'
             const at = old ? view.c.indexOf(old) : 0
@@ -5275,6 +5317,9 @@ class RowPatcher {
             if (old && (frozen(old) || pane)) view.c.splice(at, 1)
             view.c = view.c.filter((c) => !named(c))
             if (pane) view.c.splice(Math.min(at, view.c.length), 0, pane)
+            // (where the view was scrolled to is the first row frozen: rows frozen from the sheet's start on are not seen
+            // from there, and the rows above it could not be reached)
+            if (pane) setAttr(view, 'topLeftCell', top || left ? `${colName(left)}${top + 1}` : undefined)
           }
           setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
           view.self = view.c.length === 0
