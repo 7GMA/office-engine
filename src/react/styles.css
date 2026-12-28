@@ -451,7 +451,7 @@
 }
 [data-obj][data-tc] { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-obj][data-tc='del'] { opacity: 0.45; }
-.de-p[data-end]::after { content: '¶'; color: var(--de-end); text-decoration: underline; }
+.de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
 .de-tbl-wrap > .de-tbl { margin: 0 !important; }
