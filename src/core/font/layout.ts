@@ -530,26 +530,49 @@ const KERN = new Set(['kern'])
 const SKIPS = 0x0006
 
 /**
- * Applies the font's own substitutions to a run of glyphs, in place: `ids` and, for each glyph, the index of the
- * character it starts at (`clusters`). Returns false when the run has glyphs a lookup that is not applied could
+ * Marks on the glyph (0 when the font has none) of a character that is not drawn: a ligature goes over a `HIDDEN` one
+ * that is not part of it, and not over a zero width non-joiner (`APART`). Glyph numbers take 16 bits.
+ */
+export const APART = 0x10000
+export const HIDDEN = 0x20000
+
+/**
+ * Applies the font's own substitutions to a run of glyphs, in place: `ids` (hidden ones marked) and, for each glyph, the
+ * index of the character it starts at (`clusters`). Returns false when the run has glyphs a lookup that is not applied could
  * change: the result is then not what a shaping engine gives.
  */
 export function substitute(table: Substitution, script: string, ids: number[], clusters: number[], ligatures: boolean): boolean {
   let exact = true
+  const marked = ids.some((g) => g > 0xffff)
+  // the glyphs for the rules that are only looked for: the marked ones as any other, and without them
+  let views: { all: number[]; bare: number[]; at: number[] } | null = null
+  const hits = (of: (ids: number[], i: number) => number, i: number) => {
+    if (!marked) return of(ids, i)
+    if (!views) {
+      const v = { all: ids.map((g) => g & 0xffff), bare: [] as number[], at: [] as number[] }
+      for (const g of ids) {
+        v.at.push(v.bare.length)
+        if (g <= 0xffff) v.bare.push(g)
+      }
+      views = v
+    }
+    return Math.max(of(views.all, i), ids[i] > 0xffff ? 0 : of(views.bare, views.at[i]))
+  }
   for (const l of lookupsOf(table, script, ligatures ? GSUB_ON : GSUB_NO_LIGA)) {
     const lookup = table.lookups[l]
     for (let i = 0; i < ids.length; i++) {
       for (const s of lookup.subs) {
         if (s.kind === 'other' || lookup.flag & SKIPS) {
-          const hit = s.kind === 'other' ? s.hits(ids, i) : s.cov(ids[i]) >= 0 ? 2 : 0
+          const hit = s.kind === 'other' ? hits(s.hits, i) : s.cov(ids[i]) >= 0 ? 2 : 0
           if (hit === 2) exact = false
           if (hit) break
           continue
         }
-        const c = s.cov(ids[i])
+        const c = s.cov(s.kind === 'ligature' ? ids[i] & 0xffff : ids[i])
         if (c < 0) continue
         if (s.kind === 'single') {
           ids[i] = s.subs ? (s.subs[c] ?? ids[i]) : (ids[i] + s.delta) & 0xffff
+          views = null
           break
         }
         if (s.kind === 'multiple') {
@@ -558,18 +581,39 @@ export function substitute(table: Substitution, script: string, ids: number[], c
           ids.splice(i, 1, ...seq)
           clusters.splice(i, 1, ...seq.map(() => clusters[i]))
           i += seq.length - 1
+          views = null
           break
         }
-        const lig = s.sets[c]?.find((x) => i + x.rest.length < ids.length && x.rest.every((g, k) => ids[i + 1 + k] === g))
-        if (lig) {
-          ids.splice(i, lig.rest.length + 1, lig.glyph)
-          clusters.splice(i + 1, lig.rest.length)
+        let over: number[] | null = null
+        const lig = s.sets[c]?.find((x) => (over = joined(ids, i, x.rest)))
+        if (lig && over) {
+          const passed = (over as number[]).slice(0, -1)
+          const n = (over as number[])[passed.length] - i
+          ids.splice(i, n, lig.glyph, ...passed.map((k) => ids[k]))
+          clusters.splice(i + 1, n - 1, ...passed.map((k) => clusters[k]))
+          views = null
           break
         }
       }
     }
   }
   return exact
+}
+
+/**
+ * Whether the glyphs after `i` are the `rest` of a ligature: the places of the hidden ones between them that are not
+ * part of it, and last the place after it. Null when they are not.
+ */
+function joined(ids: number[], i: number, rest: readonly number[]): number[] | null {
+  const over: number[] = []
+  let k = i + 1
+  for (const g of rest) {
+    while (k < ids.length && ids[k] >= HIDDEN && (ids[k] & 0xffff) !== g) over.push(k++)
+    if (k >= ids.length || (ids[k] & 0xffff) !== g) return null
+    k++
+  }
+  over.push(k)
+  return over
 }
 
 /**

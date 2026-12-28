@@ -118,7 +118,8 @@ export function toNum(v: Value): number | FormulaError {
   if (typeof v === 'boolean') return v ? 1 : 0
   if (typeof v === 'string') {
     const n = parseNumberText(v)
-    return n === null ? ERR.VALUE : n
+    // (`1e400`, an item code perhaps, is larger than any number)
+    return n === null ? ERR.VALUE : Number.isFinite(n) ? n : ERR.NUM
   }
   return v
 }

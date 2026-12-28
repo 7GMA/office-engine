@@ -96,11 +96,11 @@ export function ConfirmDialog(props: { title: string; message: ReactNode; ok: st
 }
 
 /** Short-lived message at the bottom of the viewer. */
-export function Toast({ text, onDone }: { text: string; onDone: () => void }) {
+export function Toast({ text, onDone, ms = 3500 }: { text: string; onDone: () => void; ms?: number }) {
   const Shown = useHostUI().Toast ?? DefaultToast
   useEffect(() => {
-    const id = setTimeout(onDone, 3500)
+    const id = setTimeout(onDone, ms)
     return () => clearTimeout(id)
-  }, [text, onDone])
+  }, [text, onDone, ms])
   return <Shown text={text} />
 }

@@ -20,10 +20,16 @@ export interface DataValidation {
   /** its formulas (no "="), as they read for the first cell of its first range: the others read them moved by as much */
   f1?: string
   f2?: string
-  /** its place among the `<dataValidation>` of the file (none: it was made here) */
+  /** its place among the `<dataValidation>` of the file (none: it was made here); from `IN_EXT` on, among those of the extension list */
   n?: number
 }
 
+/**
+ * The rules Excel keeps in the extension list of a sheet (`<x14:dataValidations>`: a list from another sheet) are
+ * rules like the others, but for how their formulas and cells are written (`<xm:f>`, `<xm:sqref>`). Their places
+ * (`DataValidation.n`) are counted from here.
+ */
+export const IN_EXT = 1_000_000
 /** validations of a sheet past which the rest are not read (Excel keeps 65,534 at most) */
 export const MAX_VALIDATIONS = 100_000
 /** what is said of a value a list refuses when the file has no message of its own (the view says it in its language) */
@@ -260,9 +266,11 @@ function ruleXml(v: DataValidation, P: string): string {
 export function validationsXml(list: DataValidation[], P: string, had?: RNode, follow: (nodes: RChild[]) => RChild[] = (n) => n): string {
   if (had) P = prefixOf(had.q)
   const own = kidsOf(had, 'dataValidation')
+  // (in an extension list the cells are an element of the rule, not its attribute)
+  const cells = (n: RNode) => getAttr(n, 'sqref') ?? (kidOf(n, 'sqref') ? textContent(kidOf(n, 'sqref')!) : '')
   // (the reader left those without cells it knows, and those past its limit: they are not the model's to take away)
   let read = 0
-  const left = own.filter((n) => !parseSqref(getAttr(n, 'sqref') ?? '').length || ++read > MAX_VALIDATIONS)
+  const left = own.filter((n) => !parseSqref(cells(n)).length || ++read > MAX_VALIDATIONS)
   const items: string[] = []
   // (one parted in two by an edit: the second has no identity of its own in the file)
   const taken = new Set<number>()
@@ -274,10 +282,15 @@ export function validationsXml(list: DataValidation[], P: string, had?: RNode, f
     }
     taken.add(v.n!)
     const sqref = sqrefOf(v.ranges)
-    if (sqrefOf(parseSqref(getAttr(node, 'sqref') ?? '')) !== sqref) setAttr(node, 'sqref', sqref)
+    if (sqrefOf(parseSqref(cells(node))) !== sqref) {
+      const kid = kidOf(node, 'sqref')
+      if (kid) kid.c = [sqref]
+      else setAttr(node, 'sqref', sqref)
+    }
     for (const [name, f] of [['formula1', v.f1], ['formula2', v.f2]] as const) {
       const at = kidOf(node, name)
-      if (at && f !== undefined && textContent(at) !== f) at.c = [escText(f)]
+      const held = kidOf(at, 'f') ?? at
+      if (held && f !== undefined && textContent(held) !== f) held.c = [escText(f)]
     }
     items.push(serialize([node]))
   }

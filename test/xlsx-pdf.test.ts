@@ -260,9 +260,9 @@ describe('cells drawn as the grid draws them', () => {
   test('a number too wide shows fewer decimals, then ###; text runs over empty cells and stops at a filled one', async () => {
     const { page } = await page0({ name: 'A', rows: row(1, [1.23456789, { s: S.money, v: 123456.5 }]) + row(2, ['runs over', null, 'x']) + row(3, ['stops here', 'y']) })
     const t = texts(page)
-    // 58 px of room, a character 14.67 px wide: three characters
-    expect(t.map((x) => x.text)).toContain('1.2')
-    expect(t.map((x) => x.text)).toContain('###')
+    // room for 59 / 7 characters of the workbook's font, drawn narrower as this font's are 14.67 px wide; four of them in 60 px
+    expect(t.map((x) => x.text)).toContain('1.234568')
+    expect(t.map((x) => x.text)).toContain('####')
     expect(clipSpan(page, 'runs over')).toEqual([0, 128])
     expect(clipSpan(page, 'stops here')).toEqual([0, 64])
   })
@@ -418,6 +418,33 @@ describe('cells drawn as the grid draws them', () => {
     expect(box('Big').h).toBe(Math.ceil(2 * 1.2 * (16 * 4) / 3) + 1)
     expect(box('stored').h).toBe(20)
     expect(box('merged').h).toBe(20)
+  })
+
+  test('a row is as high as its largest font, one set since the file was read too; a height the file says stays (#650)', async () => {
+    const { engine, wb } = await open([{ name: 'W', rows: row(1, ['one']) + row(2, ['two', 'x']) + row(3, ['three'], ' ht="15"') + row(4, ['four']) + row(5, ['end']) }])
+    const heights = async () => {
+      const { pages } = await workbookPages(wb, [0], opts())
+      const at = ['one', 'two', 'four', 'end'].map((t) => texts(pages[0]).find((x) => x.text === t)!.y)
+      return at.slice(1).map((y, i) => Math.round(y - at[i]))
+    }
+    const size = (r: number, c: number, pt: number) => engine.call('xlsx.format', [0, { r0: r, c0: c, r1: r, c1: c }, { sz: pt }])
+    // (a text stands at the foot of its row: from one to the next is the height of the row below, of both between two and four)
+    expect(await heights()).toEqual([20, 40, 20])
+    await size(1, 1, 36)
+    await size(2, 0, 36)
+    // 36 pt: 48 px, 1.3 of it and 3
+    expect(await heights()).toEqual([65, 40, 20])
+    await size(1, 1, 11)
+    expect(await heights()).toEqual([20, 40, 20])
+    // one the file had: its cell deleted, the row is as any other
+    const file = await open([{ name: 'L', rows: row(1, [null, 'one']) + row(2, [{ s: S.bigWrap, v: 'B' }]) + row(3, [null, 'end']) }])
+    const between = async () => {
+      const t = texts((await workbookPages(file.wb, [0], opts())).pages[0])
+      return Math.round(t.find((x) => x.text === 'end')!.y - t.find((x) => x.text === 'one')!.y)
+    }
+    expect(await between()).toBe(20 + Math.round(((16 * 4) / 3) * 1.3 + 3))
+    await file.engine.call('xlsx.sheetOp', [0, { op: 'deleteCols', at: 0, n: 1 }])
+    expect(await between()).toBe(40)
   })
 
   /** where the text `below` starts under the top margin, px */

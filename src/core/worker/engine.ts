@@ -348,7 +348,11 @@ export class Engine {
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
       case 'xlsx.sheetOp': {
         const [sheet, op] = [args[0] as number, args[1] as SheetOp]
-        const grows = op.op === 'paste' && op.grow ? await this.xed().growthOfPaste(sheet, op) : undefined
+        let grows: SheetOp | undefined
+        const growth = async () => void (grows = op.op === 'paste' && op.grow ? await this.xed().growthOfPaste(sheet, op) : undefined)
+        // (cells cut are gone from where they were when it is asked what a table takes in)
+        if (op.op === 'paste' && op.moved && op.clears) return this.withHistory(this.xed().pasteCut(sheet, op, growth).then((res) => this.grown(sheet, res, grows)))
+        await growth()
         return this.withHistory(this.grown(sheet, await this.xed().sheetOp(sheet, op), grows))
       }
       case 'xlsx.tableRow':
@@ -657,6 +661,7 @@ export class Engine {
 
   private async withHistory<T>(edit: T | Promise<T>): Promise<T> {
     const res = await edit
+    this.xed().tellCircles(res as XlsxEditResult | null)
     if (res && typeof res === 'object') (res as { history?: { undo: number; redo: number } }).history = this.xed().history
     return res
   }

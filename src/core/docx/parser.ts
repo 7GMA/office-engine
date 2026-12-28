@@ -1,4 +1,5 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
 import type { SlideEl } from '../pptx/types'
@@ -516,6 +517,8 @@ function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
 }
 
 export class Converter {
+  /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
+  markFree = false
   private fields: FieldState[] = []
   private fieldSeq = 0
   /** the numbers of the fields begun and not ended (yet): once everything is read, those of fields the file never ends */
@@ -775,6 +778,9 @@ export class Converter {
       this.paraMarks = cmOf.outer
       if (cm.open || cm.text || cm.start || cm.end) this.hooks.paraCm!(pid!, cm)
     }
+    // (a page break that ends its paragraph leaves its mark alone behind it)
+    // (of the body: not in a table cell, which has its layer, or a text box; headers and notes have their own converter)
+    if (parts.length > 1 && !cur.runs.length && this.markFree && !layer && !this.boxDepth) cur.mark = true
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)
@@ -936,11 +942,17 @@ export class Converter {
     }
     // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
     if (src && !this.fields.length && r.c.some((c) => c.n === 'ptab' || (c.n === 'br' && (c.a.type === 'column' || c.a.clear !== undefined)))) {
+      const absTab = (pt: XEl): PTab => {
+        const al = pt.a.alignment
+        const ld = tabLeader(pt.a.leader)
+        return { a: al === 'center' ? 'center' : al === 'right' ? 'right' : 'left', ...(ld ? { ld } : {}), ...(pt.a.relativeTo === 'indent' ? { indent: true } : {}) }
+      }
       const pt = r.c.find((c) => c.n === 'ptab')
-      const al = pt?.a.alignment
-      const ld = tabLeader(pt?.a.leader)
-      const ptab: PTab | undefined = pt ? { a: al === 'center' ? 'center' : al === 'right' ? 'right' : 'left', ...(ld ? { ld } : {}), ...(pt.a.relativeTo === 'indent' ? { indent: true } : {}) } : undefined
-      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}) })
+      const ptab = pt && absTab(pt)
+      // several tabs in the run: what kind each is, in their order (null: a tab to the next stop)
+      const all = pt ? r.c.filter((c) => c.n === 'ptab' || c.n === 'tab') : []
+      const tabs = all.length > 1 ? all.map((c) => (c.n === 'ptab' ? absTab(c) : null)) : undefined
+      sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
     const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
@@ -1654,6 +1666,7 @@ export class DocxDocument {
     const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
+      doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
@@ -1700,6 +1713,8 @@ export class DocxDocument {
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
+  /** the file has a paragraph mark after a page break start the new page with a line (w:splitPgBreakAndParaMark) */
+  splitMark = false
   /** the notes in the order of their references: the number of each, or the mark of its own it has instead */
   private noteSeq = { foot: new Map<string, number | string>(), end: new Map<string, number | string>() }
   private noteCount = { foot: 0, end: 0 }
@@ -1928,6 +1943,7 @@ export class DocxDocument {
     }
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
+    conv.markFree = !this.splitMark
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
@@ -1971,7 +1987,7 @@ export class DocxDocument {
       pending = []
       lastFlush = Date.now()
     }
-    const stream = await this.pkg.zip.stream(this.mainPath, cb.onProgress)
+    const stream = plainStream(await this.pkg.zip.stream(this.mainPath, cb.onProgress))
     await parseXmlStream(stream, capture, {
       signal: cb.signal,
       raw: capture.raw,
@@ -2053,6 +2069,7 @@ export class DocxDocument {
       hooks.comment = (num) => this.comments.rootOfNum(num)
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
+    conv.markFree = !this.splitMark
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
