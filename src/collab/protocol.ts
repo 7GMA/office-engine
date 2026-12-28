@@ -63,8 +63,10 @@
  *   growth back gives up only what it took, and keeps a column a formula names
  * - 26: an RTF file opens as another document (text, fields, paragraphs and tables of it that were misread or
  *   dropped), so an operation made against the old reading does not fit the new one
+ * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
+ *   converts the upload itself)
  */
-export const OPS_REV = 26
+export const OPS_REV = 27
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

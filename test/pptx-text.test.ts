@@ -10,6 +10,7 @@ import { stdWidth } from '../src/core/draw/stdfont'
 import type { MNode } from '../src/core/math/tex'
 import { slidePage } from '../src/core/pptx/draw'
 import type { SlideEl, SlideModel, TextBody, TRun } from '../src/core/pptx/types'
+import { buildFont } from './font-tables'
 import { symbolShown, symbolToUnicode } from '../src/core/symbol'
 import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
@@ -53,8 +54,8 @@ const runsOf = async (runs: string) => (await read(shape(para(runs)))).paras[0].
 const std = (size: number, code: number) => (stdWidth(code, false) * size) / 1000
 
 /** the drawn text of a slide, each piece where it starts on the page, and the other drawing commands */
-async function drawn(els: string) {
-  const page = await slidePage(await (await open(els)).slide(), { fonts: new FontBook([]), part: async () => null })
+async function drawn(els: string, fonts = new FontBook([])) {
+  const page = await slidePage(await (await open(els)).slide(), { fonts, part: async () => null })
   const text: { s: string; x: number; y: number; w: number; size: number; m: Matrix }[] = []
   const paths: Extract<DrawItem, { t: 'path' }>[] = []
   const walk = (items: DrawItem[], m: Matrix) => {
@@ -282,6 +283,22 @@ describe('#267: smaller properties of text and lines', () => {
     expect(symbolToUnicode('\uf034', 'Webdings')).toBe('\uf034')
     const d = await drawn(shape(para(run('\uf0fc', '', '<a:sym typeface="Wingdings"/>'))))
     expect(d.text.map((x) => x.s)).toEqual(['✓'])
+  })
+
+  test('a PDF given the symbol font has its glyphs, of the text and of bullets; else those of a font that shows them', async () => {
+    const family = (name: string, chars: string) => ({ family: name, src: buildFont({ family: name, advances: [1000, ...[...chars].map(() => 1000)], chars: [...chars].map((c, i) => [c.codePointAt(0)!, i + 1] as [number, number]) }) })
+    const SYM = '<a:sym typeface="Wingdings"/>'
+    const slide = shape(para(run('a\uf047\uf0fc\uf020b', '', SYM)) + para(run('b', '', '<a:latin typeface="Body"/>'), '<a:pPr><a:buFont typeface="Wingdings"/><a:buChar char="&#xF048;"/></a:pPr>'))
+    const texts = async (...fonts: ReturnType<typeof family>[]) => (await drawn(slide, new FontBook(fonts))).text.map((x) => x.s).join('')
+    expect(await texts(family('Wingdings', '\uf047\uf0fc\uf048'))).toBe('a\uf047\uf0fc b\uf048b')
+    // (one of them in the file)
+    expect(await texts(family('Wingdings', '\uf0fc'), family('Other', '☝☟'))).toBe('a☝\uf0fc b☟b')
+    // every code read as Unicode, the font given
+    const all = Array.from({ length: 223 }, (_, i) => String.fromCharCode(0xf021 + i)).join('')
+    for (const f of ['Symbol', 'Webdings', 'Wingdings', 'Wingdings 2', 'Wingdings 3']) {
+      const d = await drawn(shape(para(run(all, '', `<a:sym typeface="${f}"/>`))), new FontBook([family(f, all)]))
+      expect([f, d.text.map((x) => x.s).join('')]).toEqual([f, all])
+    }
   })
 
   test('the PDF spaces letters, draws small capitals smaller and the underline kinds', async () => {

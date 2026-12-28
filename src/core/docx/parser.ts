@@ -13,6 +13,7 @@ import { adjValues } from '../pptx/geometry'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
+import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
@@ -1034,15 +1035,20 @@ export class Converter {
           text('\u00AD')
           break
         case 'sym': {
-          // a symbol is an object of its own: shown as its glyph in its font, but kept as the code and font the file has
+          // a symbol is an object of its own: shown as its glyph, but kept as the code and font the file has
           // (as text it was written back as the letter the code reads as in a normal font: Wingdings F0E0, an arrow, became "à")
           if (hidden) break
           const code = parseInt(c.a.char ?? '', 16)
           if (!code) break
           const font = c.a.font
           const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
-          const style = { ...s, font: font ? `"${font}", ${s.font ?? 'serif'}` : s.font }
-          sink.push({ t: 'ref', text: String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
+          const picture = isSymbolFont(font)
+          const shown = picture ? symbolChar(font!, code) : String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code)
+          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
+          // a space is as wide as that of the symbol font)
+          const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
