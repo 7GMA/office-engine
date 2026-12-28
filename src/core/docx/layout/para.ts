@@ -756,6 +756,21 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
         add(segs, await measureText(env, fieldText(x, f), x.s, { tc: x.tc, dirs: dirs.get(ri), base }))
         break
       case 'ref': {
+        // a run with an alignment tab is kept as one object: here its text is set around its tabs, each of its kind
+        if (x.ptab && x.text !== '\t') {
+          const pieces = async () => {
+            const out: TextSeg[] = []
+            let k = 0
+            for (const piece of x.text.split(/(\t)/)) {
+              if (!piece) continue
+              const ptab = piece !== '\t' ? undefined : x.tabs ? (x.tabs[k++] ?? undefined) : x.ptab
+              add(out, await measureText(env, piece, x.s, { ...(ptab ? { ptab } : {}), tc: x.tc, base }))
+            }
+            return out
+          }
+          add(segs, await (dirs.size ? byText(x, keyOf(ri, x.text), pieces) : once(x, pieces)))
+          break
+        }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
         const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
@@ -902,7 +917,7 @@ export function forEachSeg(m: MPara, from: Pos, to: Pos, fn: (s: PSeg, a: number
   }
 }
 
-const before = (a: Pos, b: Pos) => a.s < b.s || (a.s === b.s && a.i < b.i)
+export const before = (a: Pos, b: Pos) => a.s < b.s || (a.s === b.s && a.i < b.i)
 
 /** the line on which the text from segment `si` on begins (the breaks it begins with are passed over) */
 export function lineFrom(m: MPara, lines: Line[], si: number): number {
@@ -937,6 +952,9 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const { h, base } = lineHeight(m, start, end, true)
     return [{ from: start, to: end, top: r.top, h, base, x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
   }
+  // the note of the last mark met (lines broken again from inside a mark have it from the line before)
+  const inside = from?.i ? m.segs[from.s] : undefined
+  let called = inside?.k === 'text' ? inside.note : undefined
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
@@ -954,8 +972,9 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const ln = fill(m, start, pen, avail, first)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
-    forEachSeg(m, start, ln.to, (s) => {
-      if (s.k === 'text' && s.note) notes.push(s.note)
+    forEachSeg(m, start, ln.to, (s, a, b) => {
+      // (a mark broken over two lines, or set in two fonts, calls its note once)
+      if (s.k === 'text' && s.note && b > a && s.note !== called) notes.push((called = s.note))
     })
     lines.push({ from: start, to: ln.to, top, h, base, x: left, w: avail, inked: ln.inked, tabs: ln.tabs, last: ln.last, notes })
     top += h
@@ -1203,7 +1222,8 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       x += w
       continue
     }
-    x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si)
+    // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
+    x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si, si < inkEnd.s || si < lastTab.s)
   }
 }
 
@@ -1238,11 +1258,11 @@ function glyphIndices(p: Piece, a: number, b: number): number[] {
 }
 
 /** draws `s.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
-function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number): number {
+function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number, more = false): number {
   const mark = out.length
   const y = baseline - s.rise
   const startX = x
-  // where the run's ink ends on the line (trailing spaces are not underlined)
+  // where the run's ink ends on the line (the spaces that end a line are not underlined)
   let inkEnd = x
   // the pieces follow one another through the text: the first in [a, b) found by halving (a run of many pieces is
   // not walked whole for each of its lines)
@@ -1328,12 +1348,14 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
     flush()
   }
   const w = x - startX
-  const wInk = inkEnd - startX
+  const wInk = (more ? x : inkEnd) - startX
   if (w > 0) {
     const top = y - s.asc
     const h = s.asc + s.desc
     if (s.highlight) out.splice(mark, 0, { t: 'path', d: rectPath(startX, baseline - s.asc - Math.max(0, s.rise), w, h), fill: { t: 'color', color: s.highlight } })
-    if (s.underline && wInk > 0) out.push(...underline(s, startX, y, wInk))
+    // (an underline of words only has none under spaces alone)
+    const wUl = s.underline?.kind === 'words' ? inkEnd - startX : wInk
+    if (s.underline && wUl > 0) out.push(...underline(s, startX, y, wUl))
     if (s.strike && wInk > 0) {
       const st = s.strike
       if (st.n === 2) {
