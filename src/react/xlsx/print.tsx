@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
+import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
 import type { Printable } from '../file/print'
 import { edgeBorder, facingBorder, lineOf, type BorderLine, type Side } from '../../core/xlsx/borders'
@@ -35,12 +36,12 @@ const TABLE_ROWS = 100
 const PORTRAIT_W = 700
 const LANDSCAPE_W = 960
 
-async function sheetRows(client: DocumentClient, sheet: () => number, rows: number): Promise<{ data: Map<number, CellOut[]>; looks: Looks; rowStyles: Map<number, number> }> {
+async function sheetRows(client: DocumentClient, sheet: () => number, rows: number, signs?: ShownSigns): Promise<{ data: Map<number, CellOut[]>; looks: Looks; rowStyles: Map<number, number> }> {
   const out = new Map<number, CellOut[]>()
   const looks: Looks = new Map()
   const rowStyles = new Map<number, number>()
   for (let r0 = 0; r0 < rows; r0 += CHUNK) {
-    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true)
+    const b = await client.call('xlsx.block', sheet(), r0, Math.min(rows, r0 + CHUNK), true, signs)
     for (const row of b.rows) {
       out.set(row.r, row.cells)
       if (row.cf) looks.set(row.r, row.cf)
@@ -156,11 +157,11 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
 /** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
-export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings): Promise<Printable> {
+export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   // (the rows that did not arrive would be gone from the file made, without a word)
   if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
-  const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS))
+  const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
@@ -235,7 +236,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
-      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: 0, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit }) : undefined
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: 0, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
       const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)

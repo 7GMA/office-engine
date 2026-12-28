@@ -200,6 +200,17 @@ export function readTyped(text: string, locale?: string | null): TypedNumber | n
   return { value, kind: 'amount', canon: c, decimals: m[4] ? m[4].length - 1 : 0, grouped, ...(m[2] || m[5] ? { currency: m[2] || m[5], after: !!m[5] } : {}) }
 }
 
+/** currencies written in places that group thousands with a point, or that have no thousandths to write */
+const EITHER_WAY = '€₫₩¥₽'
+
+/**
+ * Whether `n`, read without a locale, may as well have been meant a thousand times as large: "100.000 ₫", "€1.500",
+ * one point and three digits as a group would have them, beside such a currency. Nothing says which was meant.
+ */
+export function unclearAmount(n: TypedNumber): boolean {
+  return n.currency !== undefined && EITHER_WAY.includes(n.currency) && !n.grouped && n.decimals === 3 && /^-?[1-9]\d{0,2}\./.test(n.canon)
+}
+
 /**
  * The number typed into a field (a size, a margin) in `locale`: the whole text, with a sign, grouped or not, with
  * decimals or an exponent. Null when it is not one; a percentage or an amount of money is not.
@@ -222,6 +233,25 @@ export function percentText(n: number, locale?: string | null): string | undefin
     t = places < 0 ? String(BigInt(x)) : x.toFixed(places).replace(/\.?0+$/, '')
   }
   return t.replace('.', numberSyntax(locale).decimal) + '%'
+}
+
+/**
+ * The number format of an amount in `currency` (an ISO 4217 code) as `locale` writes it: its sign, on its side of the
+ * number, with its decimals ("€"#,##0.00 for EUR, #,##0 "₫" for VND in Vietnamese). Undefined: no such currency.
+ */
+export function currencyFormat(currency: string, locale?: string | null): string | undefined {
+  try {
+    const f = new Intl.NumberFormat(inputLocale(locale) ?? 'en-US', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' })
+    const parts = f.formatToParts(1)
+    const at = parts.findIndex((p) => p.type === 'currency')
+    const sign = parts[at]?.value
+    if (!sign || sign.includes('"')) return undefined
+    const decimals = f.resolvedOptions().maximumFractionDigits
+    const digits = '#,##0' + (decimals ? '.' + '0'.repeat(decimals) : '')
+    return at < parts.findIndex((p) => p.type === 'integer') ? `"${sign}"${digits}` : `${digits} "${sign}"`
+  } catch {
+    return undefined
+  }
 }
 
 /** `n` as it is typed in `locale` and read back the same: its shortest digits (ASCII), the locale's decimal separator, no grouping */

@@ -48,6 +48,8 @@ export interface ViewerApi {
   ctl: ViewController | null
   /** the host draws the controls: the view shows no zoom, outline, sheet tabs or slide list of its own */
   headless: boolean
+  /** the currency the host names for amounts (ISO 4217); absent: dollars */
+  currency?: string
   /** report that something is being typed which is not yet in the document, and would be lost with it */
   setTyping: (typing: boolean) => void
   /** set by a view that takes dropped pictures (see useDropPictures) */

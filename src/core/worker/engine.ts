@@ -14,6 +14,7 @@ import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
+import { signsOf } from '../xlsx/numfmt'
 import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -350,13 +351,13 @@ export class Engine {
       case 'xlsx.vet':
         return this.xed().vet(args[0] as number, args[1] as SheetOp[])
       case 'xlsx.listValues':
-        return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number)
+        return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
       case 'xlsx.region':
         return this.xed().region(args[0] as number, args[1] as Range)
       case 'xlsx.filterValues':
-        return this.xed().filterValues(args[0] as number, args[1] as number)
+        return this.xed().filterValues(args[0] as number, args[1] as number, signsOf(args[2]))
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
       case 'xlsx.sheetOp': {
@@ -431,7 +432,7 @@ export class Engine {
       case 'collab.docx.places':
         return docxPlaces(this.need(this.docx))
       case 'xlsx.block':
-        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true)
+        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
       case 'xlsx.cell':
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':

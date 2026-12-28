@@ -2242,6 +2242,27 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('vi-VN (#733, #709): cells show 0,5 as typed, the decimal button counts from it, Ctrl+; writes the day, also in a percent cell', async () => {
+    const v = await openIn('vi-VN')
+    await v.typeCell('J10', '12,5')
+    await v.typeCell('J11', '0,5')
+    expect([await v.shown('J10'), await v.shown('J11')]).toEqual(['12,5', '0,5'])
+    await v.clickCell('J11')
+    await v.btn('Increase decimal places').click()
+    await v.page.waitForFunction(() => document.querySelector('.de-grid')?.textContent?.includes('0,50'), null, { timeout: 10_000 })
+    await v.typeCell('J12', '5%')
+    await v.clickCell('J12')
+    await v.page.keyboard.press('Control+Semicolon')
+    const today = await v.page.evaluate(() => {
+      const d = new Date()
+      return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
+    })
+    await v.page.waitForFunction((t) => document.querySelector('.de-grid')?.textContent?.includes(t), today, { timeout: 10_000 })
+    expect(await v.shown('J12')).toBe(today)
+    expect(await v.formula('J12')).toBe(today)
+    expect(v.errors).toEqual([])
+  })
+
   test('without a locale (in a German browser): 1,5 stays text, 1.5 is a number, as before', async () => {
     const v = await openIn(undefined, 'de-DE')
     await v.typeCell('J10', '1,5')

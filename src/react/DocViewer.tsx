@@ -159,6 +159,8 @@ export interface DocViewerProps {
    * This does not select UI texts or change formulas or saved values.
    */
   locale?: Locale
+  /** ISO 4217 code of the currency the sheet toolbar's currency button formats with ("EUR"), written as `locale` writes it. Default: dollars. */
+  currency?: string
   /** Texts replacing the enclosing provider's or English texts, key by key (see `Strings`): a group may be given in part, e.g. `{ file: { menu: 'Datei' } }`. */
   strings?: StringsOverride
   /**
@@ -749,8 +751,8 @@ function Viewer(props: DocViewerProps) {
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency],
   )
 
   const editSource = (text: string) => {
