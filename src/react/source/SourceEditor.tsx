@@ -1,4 +1,5 @@
 import { memo, useMemo, useRef, type KeyboardEvent } from 'react'
+import { indentUnit, nextIndent, shiftLines, wholeLines } from '../../core/indent'
 import { HIGHLIGHT_MAX, highlightLines, LANGUAGE_NAME, languageOf, type Token } from '../../core/syntax'
 import { Icon } from '../edit/Toolbar'
 import { useStrings } from '../strings'
@@ -47,7 +48,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
     return n
   }, [text])
   const gutter = useMemo(() => Array.from({ length: count }, (_, k) => k + 1).join('\n'), [count])
-  // Escape, then Tab: leave the editor (Tab alone indents)
+  // Escape, then Tab or Shift+Tab: leave the editor (alone they indent)
   const leaving = useRef(false)
   const insert = (el: HTMLTextAreaElement, s: string) => {
     // execCommand keeps the native undo history; setRangeText where it is gone
@@ -56,25 +57,43 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
       onChange(el.value)
     }
   }
+  /** the selected lines one level in or out, as one step of the undo history */
+  const shift = (el: HTMLTextAreaElement, out: boolean) => {
+    const edit = shiftLines(el.value, el.selectionStart, el.selectionEnd, indentUnit(el.value), out)
+    if (!edit) return
+    const way = el.selectionDirection
+    el.setSelectionRange(edit.from, edit.to)
+    insert(el, edit.text)
+    el.setSelectionRange(edit.start, edit.end, way)
+  }
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget
     if (e.key === 'Escape') {
       leaving.current = true
       return
     }
+    // (Shift, on its way to Shift+Tab, is no key of its own)
+    if (e.key === 'Shift') return
     const wasLeaving = leaving.current
     leaving.current = false
     if (readOnly || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return
-    if (e.key === 'Tab' && !e.shiftKey && !wasLeaving) {
+    if (e.key === 'Tab' && !wasLeaving) {
       e.preventDefault()
-      insert(el, '  ')
+      if (e.shiftKey || wholeLines(el.value, el.selectionStart, el.selectionEnd)) shift(el, e.shiftKey)
+      else insert(el, indentUnit(el.value))
     } else if (e.key === 'Enter' && !e.shiftKey) {
-      // keep the indentation of the line
+      // keep the indentation of the line, a level more after one that opens a block
       const start = el.value.lastIndexOf('\n', el.selectionStart - 1) + 1
-      const indent = /^[ \t]*/.exec(el.value.slice(start, el.selectionStart))![0]
+      const line = el.value.slice(start, el.selectionStart)
+      const own = /^[ \t]*/.exec(line)![0]
+      const indent = nextIndent(line, indentUnit(el.value), id)
       if (!indent) return
       e.preventDefault()
-      insert(el, '\n' + indent)
+      // between two brackets: the closing one goes to a line of its own, as far in as the one that opens
+      const closes = indent.length > own.length && /[}\])]/.test(el.value[el.selectionEnd] ?? '')
+      const caret = el.selectionStart + 1 + indent.length
+      insert(el, '\n' + indent + (closes ? '\n' + own : ''))
+      if (closes) el.setSelectionRange(caret, caret)
     }
   }
   return (
