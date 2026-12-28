@@ -26,7 +26,7 @@ import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
-import { rowKeepsHeight } from './rowfit'
+import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
 import { totalsFor, type TotalAt } from './totals'
@@ -203,7 +203,10 @@ export class SheetData implements MarkHolder {
   xtra = new Map<number, CellXtra>()
   /** row heights in pt / hidden flags (from the file or the editor) */
   rowAttrs = new RowAttrMap()
-  /** rows grown to fit a large font (no explicit height in the file): px */
+  /**
+   * px of the rows grown for a large font when the file was read (they say no height there): where the rows after them
+   * are until their own cells are read, which the views fit them to (`rowfit.ts`)
+   */
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
@@ -780,8 +783,8 @@ class SheetHandler implements SaxHandler {
         return
       }
       case 'row':
-        if (!this.rowHasHt && this.rowMaxPt > this.basePt * 1.15) {
-          const px = Math.min(MAX_ROW_HEIGHT_PT * (4 / 3), Math.round(this.rowMaxPt * (4 / 3) * 1.3 + 3))
+        if (!this.rowHasHt) {
+          const px = fontRowHeight((this.rowMaxPt * 4) / 3, (this.basePt * 4) / 3)
           if (px > this.d.defaultRowH) {
             this.newSizes.push([this.row, px])
             this.d.autoRowH.set(this.row, px)
@@ -1397,8 +1400,10 @@ export class XlsxWorkbook {
       const row = d.rows[r]
       const x = d.rowAttrs.size ? d.rowAttrs.get(r)?.x : undefined
       const own = x && (x.customFormat === '1' || x.customFormat === 'true') ? Number(x.s ?? 0) || 0 : undefined
+      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       if (!row) {
-        if (own) rows.push({ r, cells: [], s: own })
+        // (an empty row is told of too when it has a height of its own, or is hidden: the view fits the others)
+        if (own || fixed) rows.push({ r, cells: [], ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
         continue
       }
       const cells: CellOut[] = []
@@ -1450,7 +1455,6 @@ export class XlsxWorkbook {
         const blank = t === T_EMPTY || v === '' || (t === T_SST && !this.sst[v as number])
         if (out[1] === '' && (!blank || d.formulas.has(r * MAX_COL + c) || (!d.sharedExpanded && d.depOf.has(r * MAX_COL + c)))) cells[cells.length - 1] = out[7] ? [c, '', s, out[3], out[4], undefined, 1, out[7]] : [c, '', s, out[3], out[4], undefined, 1]
       }
-      const fixed = d.rowAttrs.size && rowKeepsHeight(d.rowAttrs.get(r))
       rows.push({ r, cells, ...(own ? { s: own } : {}), ...(fixed ? { fixed } : {}) })
     }
     // rows of a page the scan has not passed yet are not known

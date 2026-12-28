@@ -11,13 +11,16 @@ import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { dict } from '../dict'
 import { openHref } from '../url'
-import { symbolShown } from '../symbol'
+import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts, subpaths } from './geometry'
 import { compoundLines, isCompound } from './lines'
 import { fitDiagram, LUMA, pathFill, patternMix, pictureLevels, type Levels } from './paint'
 import { pictureShadow, png, type PictureShadow } from './shadow'
 import { underlineOf } from './underline'
 import type { Box, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
+
+/** characters of a symbol font as the file has them (split by it, they come out on their own) */
+const SYMBOLS = /([\uF020-\uF0FF])/
 
 export interface SlideDrawOptions {
   /** the host's font files */
@@ -352,7 +355,7 @@ class SlideDrawer {
         const t = cell.text
         if (cell.hidden || !t || t.empty) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
-        const out = await layoutParagraphs(this.opts.fonts, t.paras.map((p) => this.para(p)), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, onMissing: (f) => this.missing(f) })
+        const out = await layoutParagraphs(this.opts.fonts, await this.paras(t), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, onMissing: (f) => this.missing(f) })
         laid.set(cell, out)
         if (cell.rowSpan <= 1) heights[ri] = Math.max(heights[ri], out.height + t.ins[1] + t.ins[3])
       }
@@ -409,7 +412,30 @@ class SlideDrawer {
     this.warn(`No font file for ${name}: its text is set in Helvetica`)
   }
 
-  private para(p: TextBody['paras'][number]): ParaSpec {
+  /** what was found for symbol characters, by character and fonts: a list has the same one on every item */
+  private symbols = new Map<string, Promise<{ text: string; font: string }>>()
+
+  /** characters of the symbol font `sym` as they can be set in the font list `font`: `texts` and then any declared family asked for what that has not */
+  private symbol(text: string, sym: string, font: string, texts: string[], look: { bold?: boolean; italic?: boolean }): Promise<{ text: string; font: string }> {
+    const key = [text, sym, font, look.bold ? 'b' : '', look.italic ? 'i' : '', ...texts].join('\0')
+    let found = this.symbols.get(key)
+    if (!found) {
+      const book = this.opts.fonts
+      this.symbols.set(key, (found = (async () => {
+        const out = await symbolText(book, text, sym, look)
+        return { text: out, font: (await servingFont(book, out, font, texts, look)) ?? font }
+      })()))
+    }
+    return found
+  }
+
+  private async paras(t: TextBody): Promise<ParaSpec[]> {
+    const out: ParaSpec[] = []
+    for (const p of t.paras) out.push(await this.para(p))
+    return out
+  }
+
+  private async para(p: TextBody['paras'][number]): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
     const style = (r: Omit<TRun, 'text'>): RunStyle => ({
       // (a symbol font after the text's own: for the pictures that have no Unicode character)
@@ -428,14 +454,39 @@ class SlideDrawer {
       ...(r.jump !== undefined ? { dest: { page: r.jump } } : {}),
       ...(parseColor(r.hl) ? { highlight: parseColor(r.hl)! } : {}),
     })
-    return {
-      runs: p.runs.flatMap((r) => {
-        const text = r.br ? '' : r.sym ? symbolShown(r.text, r.sym) : r.text
-        const st = style(r)
-        if (!r.smallCaps) return [{ text, style: st, ...(r.br ? { br: true } : {}) }]
+    const runs: ParaSpec['runs'] = []
+    for (const r of p.runs) {
+      const st = style(r)
+      const set = (text: string, style: RunStyle) => {
+        if (!r.smallCaps) return void runs.push({ text, style, ...(r.br ? { br: true } : {}) })
         // small capitals: what is typed small is drawn as capitals made smaller, on a line as high as the run's
-        return (text.match(/\p{Ll}+|\P{Ll}+/gu) ?? ['']).map((t) => (/\p{Ll}/u.test(t) ? { text: t.toUpperCase(), style: { ...st, size: st.size * 0.75, lineSize: st.size } } : { text: t, style: st }))
-      }),
+        for (const t of text.match(/\p{Ll}+|\P{Ll}+/gu) ?? ['']) runs.push(/\p{Ll}/u.test(t) ? { text: t.toUpperCase(), style: { ...style, size: style.size * 0.75, lineSize: style.size } } : { text: t, style })
+      }
+      if (r.br || !r.sym || !SYMBOLS.test(r.text)) {
+        set(r.br ? '' : r.text, st)
+        continue
+      }
+      // (each symbol by itself, as one may be in the font's file and the next not: those alike are set together)
+      let text = ''
+      let font = st.font
+      for (const t of r.text.split(SYMBOLS)) {
+        const x = SYMBOLS.test(t) ? await this.symbol(t, r.sym, st.font, [], st) : { text: t, font: st.font }
+        if (x.font !== font && x.text) {
+          if (text) set(text, { ...st, font })
+          text = ''
+          font = x.font
+        }
+        text += x.text
+      }
+      if (text) set(text, { ...st, font })
+    }
+    const { bullet } = p
+    let mark = bullet && { text: bullet.text, font: bullet.font ?? p.runs[0]?.font ?? font }
+    // (its codes are read as what they show as already)
+    const sym = symbolFontOf(bullet?.font)
+    if (mark && sym) mark = await this.symbol(mark.text, sym, mark.font, [...new Set([p.runs[0]?.font, font])].filter((f): f is string => !!f), {})
+    return {
+      runs,
       // (PowerPoint's stops are counted from the text box's left, a tab without them goes to the next inch)
       tabDef: p.tabDef ?? 96,
       ...(p.tabs ? { tabs: p.tabs } : {}),
@@ -445,7 +496,7 @@ class SlideDrawer {
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: p.spcBef,
       after: p.spcAft,
-      ...(p.bullet ? { bullet: { text: p.bullet.text, style: { font: p.bullet.font ?? p.runs[0]?.font ?? font, size: p.bullet.sz * PT, color: parseColor(p.bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK } } } : {}),
+      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK } } } : {}),
       emptySize: p.endSz * PT,
     }
   }
@@ -464,7 +515,8 @@ class SlideDrawer {
     const room = bh - top - b
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
-    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, t.paras.map((p) => scaled(this.para(p), k, reduce)), colW, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
+    const paras = await this.paras(t)
+    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
     const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room) : { items: out.items, height: out.height })
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
@@ -506,7 +558,7 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, t.paras.map((p) => scaled(this.para(p), k[0], k[1])), block, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }

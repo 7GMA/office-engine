@@ -286,6 +286,74 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
   return { t: 'tbl', cols: new Array(nCols).fill(w), rows }
 }
 
+/** the most columns a table of Word has */
+const MOST_COLUMNS = 63
+
+/**
+ * `t` with the cells of `seeds` (rows of cells as HTML has them) in place of what its cells hold, the first in the cell
+ * at column `g0` of row `r0`. Rows it has too few of are added at its end, columns at its right, its width kept. All that
+ * lands in a merged cell is in that one, in reading order; what lands where a row has no cell, in the one beside it.
+ * `put` gives what a cell holds from now on (nothing lands in it: an empty list); `at` is the last cell of the block.
+ * Null: more columns than a table can have.
+ */
+export function fillCells(t: Table, r0: number, g0: number, seeds: CellSeed[][], mk: NewPara, put: (cell: TableCell, blocks: Block[]) => Block[]): { t: Table; at: [ri: number, ci: number] } | null {
+  // where each cell of the block is in it
+  const taken: boolean[][] = []
+  const block: { r: number; g: number; blocks: Block[] }[] = []
+  let wide = 0
+  seeds.forEach((row, r) => {
+    let g = 0
+    for (const c of row) {
+      while (taken[r]?.[g]) g++
+      // (the other places of a merged cell of the block are emptied)
+      for (let y = r; y < Math.min(seeds.length, r + c.rowSpan); y++)
+        for (let x = g; x < g + c.colSpan; x++) {
+          ;(taken[y] ??= [])[x] = true
+          block.push({ r: y, g: x, blocks: y === r && x === g ? c.blocks : [] })
+        }
+      g += c.colSpan
+    }
+    wide = Math.max(wide, taken[r]?.length ?? 0)
+  })
+  if (!wide || g0 + wide > MOST_COLUMNS) return null
+  let next = t
+  for (let n = gridOf(next).nCols; n < g0 + wide; n++) next = insertCol(next, n - 1, true, mk)
+  if (next.rows.length < r0 + seeds.length) {
+    next = insertRow(next, next.rows.length - 1, true, mk)
+    const { rows } = next
+    const last = rows[rows.length - 1]
+    while (rows.length < r0 + seeds.length) rows.push({ ...last, cells: last.cells.map((c) => ({ ...c, blocks: [mk(c)] })) })
+  }
+  // the cell at each place of the table
+  const { cells } = gridOf(next)
+  const over: GridCell[][] = []
+  for (const c of cells) for (let r = Math.max(r0, c.ri); r < Math.min(r0 + seeds.length, c.ri + c.cell.rowSpan); r++) for (let g = c.g; g < c.g + c.cell.colSpan; g++) (over[r] ??= [])[g] = c
+  const into = new Map<GridCell, Block[]>()
+  let end: GridCell | undefined
+  for (const { r, g, blocks } of block.sort((a, b) => a.r - b.r || a.g - b.g)) {
+    const row = over[r0 + r] ?? []
+    let c = row[g0 + g]
+    if (!c) {
+      if (!blocks.length) continue
+      // (columns the row leaves out)
+      for (let k = g0 + g - 1; k >= 0 && !c; k--) c = row[k]
+      c ??= row.find((x) => x)!
+      if (!c) continue
+    }
+    const held = into.get(c)
+    if (!held) into.set(c, [...blocks])
+    else for (const b of blocks) held.push(b)
+    end = c
+  }
+  if (!end) return null
+  const rows = [...next.rows]
+  for (const [c, blocks] of into) {
+    if (rows[c.ri] === next.rows[c.ri]) rows[c.ri] = { ...rows[c.ri], cells: [...rows[c.ri].cells] }
+    rows[c.ri].cells[c.ci] = { ...c.cell, blocks: put(c.cell, blocks) }
+  }
+  return { t: { ...next, rows }, at: [end.ri, end.ci] }
+}
+
 // ---------------------------------------------------------------- cell ranges (merge, borders, shading)
 
 /** a rectangle of grid positions, inclusive */
@@ -329,6 +397,17 @@ export function rectOf(t: Table, a: [number, number], b: [number, number]): Cell
 /** cells whose top-left corner lies in the rectangle, in reading order */
 export function cellsIn(t: Table, r: CellRect): GridCell[] {
   return gridOf(t).cells.filter((c) => c.ri >= r.r0 && c.ri <= r.r1 && c.g >= r.g0 && c.g <= r.g1)
+}
+
+/** the cells of a rectangle as a table of their own (to be written out: its cells are those of `t`) */
+export function tableOfCells(t: Table, r: CellRect): Table {
+  const rows: TableRow[] = []
+  for (let ri = r.r0; ri <= r.r1; ri++) {
+    const { before = 0, ...row } = t.rows[ri]
+    rows.push({ ...row, ...(before > r.g0 ? { before: Math.min(before, r.g1 + 1) - r.g0 } : {}), cells: [] })
+  }
+  for (const c of cellsIn(t, r)) rows[c.ri - r.r0].cells.push(c.cell)
+  return { t: 'tbl', cols: t.cols.slice(r.g0, r.g1 + 1), rows }
 }
 
 export const blankPara = (p: Block) => p.t === 'p' && !p.runs.some((x) => x.t !== 'text' || x.text.length > 0)

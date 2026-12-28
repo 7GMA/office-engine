@@ -96,11 +96,26 @@ export function destPdf({ dest, rotate = 0, on = 2, pages = 3, at = [100, 700] }
     const link = i ? '' : ` /Annots [<< /Type /Annot /Subtype /Link /Rect [90 690 200 725] /Border [0 0 0] /Dest [${kid(on - 1)} 0 R ${dest}] >>]`
     objects.push(`<< /Type /Page /Parent 2 0 R${mine && rotate ? ` /Rotate ${rotate}` : ''} /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${kid(i) + 1} 0 R${link} >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
   }
+  return pdfOf(objects)
+}
+
+/** the file of these objects, numbered from 1, the first the catalog */
+function pdfOf(objects: string[]): Uint8Array {
   let out = '%PDF-1.4\n'
-  const at0 = objects.map((b, i) => {
+  const at = objects.map((b, i) => {
     const o = out.length
     out += `${i + 1} 0 obj\n${b}\nendobj\n`
     return `${String(o).padStart(10, '0')} 00000 n \n`
   })
-  return new TextEncoder().encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at0.join('')}trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`)
+  return new TextEncoder().encode(`${out}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.join('')}trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`)
+}
+
+/** a page of each size (points), with its number on it */
+export function sizedPdf(sizes: readonly (readonly [number, number])[]): Uint8Array {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${sizes.map((_, i) => `${4 + i * 2} 0 R`).join(' ')}] /Count ${sizes.length} >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+  sizes.forEach(([w, h], i) => {
+    const text = `BT /F1 40 Tf 60 ${h - 80} Td (Page ${i + 1}) Tj ET`
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`, `<< /Length ${text.length} >>\nstream\n${text}\nendstream`)
+  })
+  return pdfOf(objects)
 }
