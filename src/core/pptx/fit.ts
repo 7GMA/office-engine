@@ -4,6 +4,7 @@
  */
 import { el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, setAttr, type RChild, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
+import { presetFrame } from './geometry'
 import type { SlideEl, SlideModel, TextBody } from './types'
 
 /** the size a text takes in its box, px, its insets included. `w`: of a text whose lines do not wrap */
@@ -109,8 +110,24 @@ function held(t: TextBody): [number, number] {
 }
 
 /**
+ * The side a shape needs for a text that takes `need` px of it: more than that where Office keeps the text inside the
+ * outline (an ellipse, a diamond). `inner`: the side of the shape's text rectangle when its own is `v`.
+ * Undefined: no size gives the text that room.
+ */
+function sideFor(need: number, inner: (v: number) => number): number | undefined {
+  let v = need
+  for (let i = 0; i < 60; i++) {
+    const lack = need - inner(v)
+    if (lack < 0.05) return v
+    v += lack
+  }
+  return undefined
+}
+
+/**
  * Sizes `shape`, the shape with id `sid` of the slide `nodes` (read as `model`), to its text. Nothing is done for a
- * shape that does not grow to its text, for vertical text or columns, and for a size it has. Returns whether it changed.
+ * shape that does not grow to its text, for vertical text or columns, and for a size it has. Where Office keeps the text in
+ * less than the whole shape (an ellipse), the shape gets the size that gives the text its room. Returns whether it changed.
  */
 export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid: number, size: TextSize): boolean {
   const drawn = model.els.find((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
@@ -118,8 +135,15 @@ export function fitToText(nodes: RChild[], shape: RNode, model: SlideModel, sid:
   if (!drawn || !text || text.autofit !== 'shape' || text.vert || (text.cols && text.cols.n > 1)) return false
   const { box } = drawn
   const good = (v: unknown): v is number => typeof v === 'number' && v > 0 && v < 1e6
-  const h = good(size.h) && Math.abs(size.h - box.h) > 0.5 ? size.h : box.h
-  const w = !text.wrap && good(size.w) && Math.abs(size.w - box.w) > 0.5 ? size.w : box.w
+  const rect = (w: number, h: number) => (drawn.path || drawn.paths ? undefined : presetFrame(drawn.geom, w, h, drawn.adj)?.text) ?? { w, h }
+  // (the text was measured in the whole box: where Office has much less for it, more lines, the shape is not made smaller)
+  const whole = rect(box.w, box.h).w >= box.w * 0.9
+  const side = (need: number | undefined, is: number, inner: (v: number) => number) => {
+    const v = good(need) ? sideFor(need, inner) : undefined
+    return v === undefined || Math.abs(v - is) <= 0.5 || (!whole && v < is) ? is : v
+  }
+  const w = text.wrap ? box.w : side(size.w, box.w, (v) => rect(v, box.h).w)
+  const h = side(size.h, box.h, (v) => rect(w, v).h)
   if (h === box.h && w === box.w) return false
   const groups = groupsOf(nodes, shape) ?? []
   const pr = kidOf(shape, 'spPr')

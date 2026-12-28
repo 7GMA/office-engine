@@ -19,10 +19,11 @@ interface Spec {
   body?: string
   fit?: string
   algn?: string
+  geom?: string
 }
 const xf = ([x, y, w, h]: number[], attrs = '') => `<a:xfrm${attrs}><a:off x="${x * PX}" y="${y * PX}"/><a:ext cx="${w * PX}" cy="${h * PX}"/></a:xfrm>`
-const box = ({ id = 900, xywh = [100, 100, 200, 60], xfrm = '', body = '', fit = '<a:spAutoFit/>', algn = 'l' }: Spec = {}) =>
-  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xf(xywh, xfrm)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+const box = ({ id = 900, xywh = [100, 100, 200, 60], xfrm = '', body = '', fit = '<a:spAutoFit/>', algn = 'l', geom = 'rect' }: Spec = {}) =>
+  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr>${xf(xywh, xfrm)}<a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom></p:spPr>` +
   `<p:txBody><a:bodyPr${body}>${fit}</a:bodyPr><a:lstStyle/><a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="en-US"/><a:t>one</a:t></a:r></a:p></p:txBody></p:sp>`
 const group = (id: number, at: number[], ch: number[], inner: string, attrs = '') =>
   `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${id}" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr>${xf(at, attrs).replace('</a:xfrm>', `<a:chOff x="${ch[0] * PX}" y="${ch[1] * PX}"/><a:chExt cx="${ch[2] * PX}" cy="${ch[3] * PX}"/></a:xfrm>`)}</p:grpSpPr>${inner}</p:grpSp>`
@@ -77,6 +78,23 @@ describe('the box of the text', () => {
     }
     const wraps = await open(box())
     expect(round(boxOf(await type(wraps, { w: 300, h: 80 })))).toEqual([100, 100, 200, 80])
+  })
+
+  test('of a shape Office keeps the text inside of: the height that gives the text its room, and never less than it had', async () => {
+    // (the text of an ellipse has 1 / √2 of its sides, that of a diamond the half)
+    for (const [geom, share] of [['ellipse', Math.SQRT1_2], ['diamond', 0.5]] as const) {
+      const e = await open(box({ geom }))
+      expect(Math.abs(boxOf(await type(e, { h: 100 })).h - 100 / share)).toBeLessThan(0.2)
+      expect(Math.abs(boxOf(await type(e, { h: 60 })).h - 100 / share)).toBeLessThan(0.2)
+    }
+    // a letter typed in one PowerPoint has sized: the height is that of the same lines
+    const e = await open(box({ geom: 'ellipse', xywh: [100, 100, 200, 60 * Math.SQRT2] }))
+    expect(boxOf(await type(e, { h: 60 })).h).toBeCloseTo(60 * Math.SQRT2, 1)
+    // rounded corners take a little of each side: such a box gets smaller too
+    const r = await open(box({ geom: 'roundRect', xywh: [100, 100, 200, 180] }))
+    const { h } = boxOf(await type(r, { h: 60 }))
+    expect(h).toBeGreaterThan(64)
+    expect(h).toBeLessThan(70)
   })
 
   test('is left alone where it does not grow to its text, for vertical text, columns, and sizes that are none', async () => {
