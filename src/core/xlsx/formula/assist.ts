@@ -3,6 +3,8 @@
  * caret context (word to autocomplete, enclosing call, whether a reference can be pointed in),
  * reference spans for highlighting and paren auto-closing. Pure / UI independent.
  */
+import type { BookName } from '../types'
+import { suggestFunctions, type FnInfo } from './catalog'
 import { FormulaSyntaxError, tokenize, type Token } from './lexer'
 import { colName, quoteSheet, type RefAddr } from './refs'
 import { MAX_COL, MAX_ROW } from './types'
@@ -17,7 +19,14 @@ export interface FormulaRef {
 
 export interface FormulaContext {
   /** identifier right before the caret (to autocomplete); span in the full text */
-  word?: { s: number; e: number; text: string; call: boolean }
+  word?: {
+    s: number
+    e: number
+    text: string
+    call: boolean
+    /** it is a reference as it stands (`Q1`): the start of a function (`LOG10`), but not of a name */
+    ref?: true
+  }
   /** innermost function call around the caret; arg is 0-based */
   call?: { name: string; arg: number }
   /** a reference can be inserted at the caret */
@@ -46,6 +55,9 @@ function scan(src: string): Scan {
 }
 
 export const isFormula = (text: string) => text.startsWith('=') && text.length > 0
+
+/** what a function or a name of the workbook looks like, or the start of one */
+const WORD = /^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*$/u
 
 const POINT_BEFORE = new Set(['(', ',', ';', '{'])
 const POINT_AFTER = new Set([')', ',', ';', '}'])
@@ -92,9 +104,10 @@ export function formulaContext(text: string, caret: number): FormulaContext {
   if (wordTok && (wordTok.t === 'name' || wordTok.t === 'func' || wordTok.t === 'ref' || wordTok.t === 'bool')) {
     const typed = src.slice(wordTok.s, q)
     const sheetPrefixed = (wordTok.t === 'ref' && wordTok.ref.sheet !== undefined) || (wordTok.t === 'name' && wordTok.sheet !== undefined)
-    if (!sheetPrefixed && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(typed)) {
+    // (what is chosen takes the place of the whole of it: not of an area, nor of a table's name with its [column])
+    if (!sheetPrefixed && WORD.test(typed) && WORD.test(src.slice(wordTok.s, wordTok.e))) {
       const callTok = wordTok.t === 'func' || src[wordTok.e] === '('
-      out.word = { s: wordTok.s + 1, e: wordTok.e + 1, text: typed, call: callTok }
+      out.word = { s: wordTok.s + 1, e: wordTok.e + 1, text: typed, call: callTok, ...(wordTok.t === 'ref' ? { ref: true } : {}) }
     }
   }
 
@@ -157,3 +170,39 @@ export function closeFormula(text: string): string {
   out += src.slice(at)
   return '=' + out + (openString ? '"' : '') + ')'.repeat(depth)
 }
+
+/** something a word of a formula being typed can be completed to: a function, or a name of the workbook (`of`) */
+export interface Suggestion extends FnInfo {
+  /** what a defined name or a table stands for */
+  of?: string
+}
+
+/** at most so many names of the workbook are offered while there are functions to offer too */
+const NAMES_SHOWN = 4
+
+/** the first of `names` (by the alphabet, as `xlsx.names` gives them: there may be thousands) that is not before `low` */
+function firstName(names: readonly BookName[], low: string): number {
+  let [a, b] = [0, names.length]
+  while (a < b) {
+    const mid = (a + b) >> 1
+    if (names[mid].name.toLowerCase() < low) a = mid + 1
+    else b = mid
+  }
+  return a
+}
+
+/** what the word `typed` may become: the name or function it is, then the names of the workbook that start with it, then the functions */
+export function suggestWords(typed: string, names: readonly BookName[], limit: number): Suggestion[] {
+  const low = typed.toLowerCase()
+  if (!low) return []
+  const fns = suggestFunctions(typed, limit)
+  const is = (x: { name: string }) => Number(x.name.toLowerCase() === low)
+  const from = firstName(names, low)
+  const own = names.slice(from, from + Math.max(NAMES_SHOWN, limit - fns.length)).filter((n) => n.name.toLowerCase().startsWith(low))
+  const shown: Suggestion[] = own.map((n) => ({ name: n.name, args: [], variadic: false, desc: n.of, of: n.of }))
+  // (a sort keeps the order of what is alike: an exact name, an exact function, the other names, the other functions)
+  return [...shown, ...fns].sort((a, b) => is(b) - is(a)).slice(0, limit)
+}
+
+/** whether `typed` is a name of the workbook as it stands */
+export const isBookName = (typed: string, names: readonly BookName[]): boolean => names[firstName(names, typed.toLowerCase())]?.name.toLowerCase() === typed.toLowerCase()

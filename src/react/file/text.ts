@@ -10,6 +10,7 @@ import { codeText } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
+import { gapsOf } from '../docx/tables'
 
 // ---------------------------------------------------------------- DOCX
 
@@ -71,11 +72,19 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
 const hasLive = (blocks: Block[]): boolean =>
   blocks.some((b) => (b.t === 'p' ? b.runs.some((r) => r.tc?.k !== 'del' && (r.t !== 'text' || !!r.text)) : b.t === 'tbl' && b.rows.some((r) => r.cells.some((c) => hasLive(c.blocks)))))
 
+/** `t` with an empty cell for the columns a row leaves out before its first cell: a row of text has no other way to say it */
+function filled(t: Table): Table {
+  if (!t.rows.some((r) => r.before)) return t
+  const gaps = gapsOf(t)
+  return { ...t, rows: t.rows.map((r, i) => (gaps[i].length ? { ...r, before: 0, cells: [...gaps[i].map(([, colSpan]): TableCell => ({ blocks: [], colSpan, rowSpan: 1, borders: {}, pad: [0, 0, 0, 0] })), ...r.cells] } : r)) }
+}
+
 /**
  * The cells of a table's rows, without the rows deleted as a tracked change (marked so, and nothing in them that is
  * not: a row whose deletion was rejected keeps the mark). A cell over several rows loses those that are gone.
  */
 function liveRows(t: Table): TableCell[][] {
+  t = filled(t)
   const gone = t.rows.map((r) => !!r.del && !r.cells.some((c) => hasLive(c.blocks)))
   if (!gone.includes(true)) return t.rows.map((r) => r.cells)
   const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
