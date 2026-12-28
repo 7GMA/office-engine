@@ -1216,6 +1216,35 @@ describe('notes, floats, pictures', () => {
     expect(lines(page).map((l) => l.text)).toEqual(['onei', 'twoii', 'i five', 'ii three'])
   })
 
+  test('a note with a mark of its own: the mark alone, in the text and at the foot; the numbers go on without it (#314)', async () => {
+    const t = (x: string) => `<w:r><w:t xml:space="preserve">${x}</w:t></w:r>`
+    const ref = (id: number, own = '', on = '1') => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference${own ? ` w:customMarkFollows="${on}"` : ''} w:id="${id}"/>${own ? `<w:t>${own}</w:t>` : ''}</w:r>`
+    const note = (id: number, mark: string, text: string) => `<w:footnote w:id="${id}"><w:p><w:r>${mark}</w:r>${t(` ${text}`)}</w:p></w:footnote>`
+    // (the last as a converted file had it: the number's place in a note that has a mark)
+    const xml = wordPart('footnotes', note(1, '<w:footnoteRef/>', 'first') + note(2, '<w:t>*</w:t>', 'starred') + note(3, '<w:footnoteRef/>', 'second') + note(4, '<w:footnoteRef/>', 'lettered'))
+    const parts = { files: { 'word/footnotes.xml': xml }, rels: `<Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>` }
+    const [page] = await layout(`<w:p>${t('A')}${ref(1)}${t(' B')}${ref(2, '*')}${t(' C')}${ref(3)}${t(' D')}${ref(4, 'a', 'true')}</w:p>`, parts)
+    const ls = lines(page).map((l) => l.text)
+    expect(ls).toEqual(['A1 B* C2 Da', '1 first', '* starred', '2 second', 'a lettered'])
+    // the mark in a run of its own, or a symbol: the note is at the foot all the same
+    const apart = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/></w:r>`
+    expect(lines((await layout(`<w:p>${t('A')}${apart}${t('*')}${ref(1)}</w:p>`, parts))[0]).map((l) => l.text)).toEqual(['A*1', '* starred', '1 first'])
+    const sym = `<w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:sym w:font="Test Em" w:char="F02A"/></w:r>`
+    expect(lines((await layout(`<w:p>${t('A')}${sym}${ref(1)}</w:p>`, parts))[0]).map((l) => l.text)).toEqual(['A*1', '* starred', '1 first'])
+    // (off: the number, and the text after it)
+    expect(lines((await layout(`<w:p>${t('A')}${ref(1, 'x', '0')}</w:p>`, parts))[0])[0].text).toBe('A1x')
+    // the mark stays with its word at the end of a line (ten characters wide), its note on the page of the mark
+    const narrow = { ...parts, sectPr: sect(2880 + 2400, 2880 + 480 * 2) }
+    const cut = await layout(para('one\ntwo') + `<w:p>${t('abcd efghi')}${ref(2, '*')}</w:p>`, narrow)
+    const at = cut.findIndex((p) => pageText(p).includes('efghi*'))
+    expect(at).toBeGreaterThanOrEqual(0)
+    expect(cut.map((p) => pageText(p).includes('starred'))).toEqual(cut.map((_, i) => i === at))
+    // in a right-to-left paragraph too
+    const heb = '\u05d0\u05d1'
+    const [rtl] = await layout(`<w:p><w:pPr><w:bidi/></w:pPr>${t(heb)}${ref(2, '*')}${t(heb)}</w:p>`, parts)
+    expect(pageText(rtl)).toContain('starred')
+  })
+
   test('footnotes are numbered by their references too, however footnotes.xml lists them', async () => {
     const note = (id: number, text: string) => `<w:footnote w:id="${id}"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> ${text}</w:t></w:r></w:p></w:footnote>`
     const xml = wordPart('footnotes', note(3, 'three') + note(5, 'five'))

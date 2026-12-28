@@ -48,8 +48,10 @@
  * - 12: a shared undo of a spreadsheet or a presentation follows the rows, columns and sheets or slides changed since
  *   (`revert` says `follows`)
  * - 13: the first resize of a diagram notes on its frame the size its saved drawing was laid out for
+ * - 14: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
+ *   converts the upload itself)
  */
-export const OPS_REV = 13
+export const OPS_REV = 14
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

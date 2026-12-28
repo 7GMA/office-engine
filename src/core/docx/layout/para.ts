@@ -39,6 +39,9 @@ interface Piece {
   synthetic?: { bold?: boolean; italic?: boolean }
 }
 
+/** no width, and no line ends at it (U+2060) */
+const JOINER = '\u2060'
+
 /** a run of text in one style, measured */
 export interface TextSeg {
   k: 'text'
@@ -686,6 +689,7 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
       p.runs.forEach((x, ri) => {
         if (x.t === 'text') parts.push([ri, (x.fld ? (late.get(ri) ?? x.text) : x.text).replace(/\u00ad/g, '')])
         else if (x.t === 'field') parts.push([ri, fieldText(x, f)])
+        else if (x.t === 'ref' && x.note && !x.text) parts.push([ri, JOINER])
         else if (x.t === 'ref') parts.push([ri, x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text])
         // (a picture or box; one that floats takes no room in the line)
         else if (!x.fl) parts.push([ri, '\uFFFC'])
@@ -739,6 +743,12 @@ export async function measurePara(env: Env, p: Paragraph, f: FieldValues): Promi
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || /^"Cambria Math"/.test(x.s.font ?? '')
         const measure = () => measureText(env, text, x.s, { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
+        if (!text && x.note) {
+          const look = runLook(env, x.s)
+          const d = dirs.get(ri)?.[0]
+          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+        }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
       }

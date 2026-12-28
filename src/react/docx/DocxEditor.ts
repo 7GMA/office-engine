@@ -1808,6 +1808,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
+  /** a note with a mark of its own: its reference (no text: see `noteRef` of the parser), then the mark, raised or of the same run */
+  markEnd(p: Paragraph, o: number): number | undefined {
+    let at = 0
+    for (let i = 0; i < p.runs.length && at < o; i++) {
+      const r = p.runs[i]
+      at += plen([r as RRun])
+      if (at !== o || r.t !== 'ref' || !r.note || r.text) continue
+      const mark = p.runs[i + 1]
+      const one = mark?.t === 'text' && (mark.s.va === 'sup' || (!!r.src && mark.src?.[0] === r.src[0] && mark.src[1] === r.src[1]))
+      return one ? o + mark.text.length : undefined
+    }
+    return undefined
+  }
+
   /** ArrowRight after the last character of a table leaves it, as ArrowDown does */
   arrow(sel: Sel, dir: 1 | -1): boolean {
     if (dir !== 1 || !sel.a.pa.includes('.')) return false

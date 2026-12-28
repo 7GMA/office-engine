@@ -307,7 +307,8 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
     case 'ref':
       if (x.math) return <MathView attrs={obj} math={x.math} sz={x.s.sz} />
       return (
-        <span {...obj} style={runCss(x.s)}>
+        // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it)
+        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={runCss(x.s)}>
           {tabs ? tabPieces(x.text, x.ptab) : x.text}
         </span>
       )
