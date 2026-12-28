@@ -2,6 +2,9 @@ import { decodeXml } from './xml'
 import { notOffice, PASSWORD_MESSAGE } from './filetype'
 import type { ByteSource } from './source'
 import { crc32 } from './zipwrite'
+import { LimitError, tooLarge, ZIP_LIMITS } from './limits'
+
+export { ZIP_LIMITS }
 
 export interface ZipEntry {
   name: string
@@ -24,32 +27,11 @@ const SIG_LOC = 0x04034b50
 
 const u64 = (dv: DataView, o: number) => Number(dv.getBigUint64(o, true))
 
-/**
- * What a package may ask of the reader. The sizes in a ZIP are whatever its author wrote: a file of a few kilobytes
- * can announce (or unpack to) gigabytes, and name the same part twice. Past these limits the file is refused with
- * an error instead of the memory being asked for. They are far above what documents hold (an object, so that the
- * tests can lower them).
- */
-export const ZIP_LIMITS = {
-  /** entries of the central directory */
-  entries: 200_000,
-  /** bytes of the central directory */
-  directory: 256 * 1024 * 1024,
-  /** bytes of a part read whole into memory (`bytes`, `text`): XML parsed as one text, pictures */
-  whole: 1024 * 1024 * 1024,
-  /** bytes of a part read as a stream (`stream`): sheet data, a document's body */
-  stream: 16 * 1024 * 1024 * 1024,
-}
-
 /** deflate can't pack more than about 1032 to 1: a part announced larger than that for its packed size is not believed */
 const MAX_RATIO = 1032
 
-class LimitError extends Error {}
-
-const tooLarge = (name: string, limit: number) => new LimitError(`${name} is too large to open (over ${Math.round(limit / (1024 * 1024))} MB unpacked)`)
-
 /** `stream`, failing once more than `limit` bytes came through */
-function capped(stream: ReadableStream<Uint8Array>, limit: number, name: string): ReadableStream<Uint8Array> {
+export function capped(stream: ReadableStream<Uint8Array>, limit: number, name: string): ReadableStream<Uint8Array> {
   let total = 0
   return stream.pipeThrough(
     new TransformStream<Uint8Array, Uint8Array>({
@@ -95,7 +77,7 @@ function guarded(inflated: ReadableStream<Uint8Array>, e: ZipEntry, source: { er
 }
 
 /** `raw`, remembering how it failed */
-function tracked(raw: ReadableStream<Uint8Array>, source: { err?: unknown }): ReadableStream<Uint8Array> {
+export function tracked(raw: ReadableStream<Uint8Array>, source: { err?: unknown }): ReadableStream<Uint8Array> {
   const reader = raw.getReader()
   return new ReadableStream<Uint8Array>({
     async pull(ctrl) {
@@ -342,7 +324,7 @@ export class ZipArchive {
   }
 
   async text(path: string): Promise<string> {
-    return decodeXml(await this.bytes(path))
+    return decodeXml(await this.bytes(path), this.get(path)?.name)
   }
 }
 

@@ -528,6 +528,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!ed || !this.site) return
     const base = 2_000_000_000 + this.site * 10_000_000
     if (ed.nextPid < base || ed.nextPid >= base + 10_000_000) ed.nextPid = base
+    // (changes taken up from a page before hold the ids it gave: after a restart the hub may give its site again)
+    for (const pid of pidsOf(this.host!.st.blocks)) if (pid >= ed.nextPid && pid < base + 10_000_000) ed.nextPid = pid + 1
   }
 
   dispose() {
@@ -868,6 +870,11 @@ export class DocxCollab implements Adapter<DocxOp> {
     // made after all, whichever blocks are named)
     if (pending.some((o) => o.t === 'blocks' && o.before.length > 1) && remote.some((o) => (o.t === 'blocks' || o.t === 'paras') && o.before.length)) return true
     return remote.some((o) => this.touched(o).some((k) => mine.has(k)))
+  }
+
+  /** a style made for a paragraph: the caller sets the paragraph's once it is answered */
+  transient(op: DocxOp): boolean {
+    return op.t === 'call' && op.method === 'docx.style'
   }
 
   pessimistic(op: DocxOp): boolean {

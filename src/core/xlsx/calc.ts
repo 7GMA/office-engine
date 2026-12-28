@@ -18,6 +18,7 @@ import {
   resolveStructured,
   spills,
   UnsupportedFormula,
+  wholeColumns,
   type Ast,
   type CellProvider,
   type CellRef,
@@ -33,6 +34,8 @@ import { filteredRow } from './filtered'
 import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
+/** rows `r0` to `r1` of a sheet */
+type Span = { sheet: number; r0: number; r1: number }
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -79,8 +82,9 @@ function listRange(ix: RangeIndex, g: RangeDep) {
     if (list) list.push(g)
     else m.set(b, [g])
   }
-  const last = Math.min(g.r1, MAX_ROWS - 1)
-  if (last >> FINE <= (g.r0 >> FINE) + MAX_BLOCKS - 1) for (let b = g.r0 >> FINE; b <= last >> FINE; b++) add(ix.fine, b)
+  // (a whole column has no last row: the block the rows past Excel's last are looked up in covers them)
+  const last = g.r1 === Infinity ? MAX_ROWS - 1 : g.r1
+  if (g.r1 !== Infinity && last >> FINE <= (g.r0 >> FINE) + MAX_BLOCKS - 1) for (let b = g.r0 >> FINE; b <= last >> FINE; b++) add(ix.fine, b)
   else for (let b = Math.min(g.r0 >> COARSE, MAX_BLOCKS - 1); b <= Math.min(last >> COARSE, MAX_BLOCKS - 1); b++) add(ix.coarse, b)
 }
 
@@ -120,8 +124,7 @@ class Readers {
     const k = `${r0}:${c0}:${r1}:${c1}`
     let g = sr.byKey.get(k)
     if (!g) {
-      // (a whole column reaches the rows past Excel's last, which a sheet read from a large text file has)
-      g = { r0, c0, r1: r1 >= MAX_ROWS - 1 ? Infinity : r1, c1, deps: new Set() }
+      g = { r0, c0, r1, c1, deps: new Set() }
       sr.byKey.set(k, g)
       listColumns(sr, g)
     } else if (!g.deps.size) this.idle--
@@ -284,6 +287,22 @@ class Deep extends EvalSignal {
   path: Id[] = []
   constructor(readonly id: Id) {
     super()
+  }
+}
+
+/**
+ * The formula reads a row that is not in memory (a sheet read from its file by pages). A signal, so that no IFERROR
+ * takes it for an error of the data.
+ */
+class NotHeld extends EvalSignal {
+  /** the formula that was being computed (the innermost one) */
+  id?: string
+  constructor(
+    readonly sheet: number,
+    readonly r0: number,
+    readonly r1: number,
+  ) {
+    super('Row not in memory')
   }
 }
 
@@ -624,7 +643,8 @@ export class Calc {
     const read = this.refs(a, sheet, key)
     for (const ref of read.refs) for (const s of this.sheetsOf(ref.sheet, sheet)) {
       if ('r' in ref) this.reading.add(dep, s, ref.r, ref.c, ref.r, ref.c)
-      else this.reading.add(dep, s, ref.r0, ref.c0, ref.r1, ref.c1)
+      // (a whole column reaches the rows past Excel's last, which a sheet read from a large text file has)
+      else this.reading.add(dep, s, ref.r0, ref.c0, wholeColumns(ref) ? Infinity : ref.r1, ref.c1)
     }
     if (read.volatile) this.volatile.add(dep)
     // (no sheet name holds a colon: this is `First:Last`)
@@ -1010,8 +1030,8 @@ export class Calc {
   /** current value of a cell as the formula engine sees it */
   private value(sheet: number, r: number, c: number): Value {
     const d = this.wb.sheetsData.get(sheet)
-    // a row of a page not in memory (a sheet read from its file by pages): the formula gets #VALUE!, not a blank
-    if (d?.pages && !d.pages.has(r)) throw new Error('Row not in memory')
+    // a row of a page not in memory (a sheet read from its file by pages): not a blank (see `evaluate`)
+    if (d?.pages && !d.pages.has(r)) throw new NotHeld(sheet, r, r)
     const row = d?.rows[r]
     if (!row) return null
     const k = colAt(row, c)
@@ -1049,6 +1069,7 @@ export class Calc {
     this.singles++
     if (this.at?.asks) this.asks(this.at.asks, s, r, c, r, c)
     let o = open.get(id)
+    if (o || pending.has(id)) this.waitsOn(id)
     if (!o && pending.has(id)) {
       this.compute(id, pending, open)
       o = open.get(id)
@@ -1073,6 +1094,7 @@ export class Calc {
     if (!this.found.length) return false
     const first = this.firstOpen(s, r0, c0, r1, c1, open)
     if (first && at) {
+      this.waitsOn(first.id)
       at.low = Math.min(at.low, first.index)
       if (at.sheet === s) {
         const r = Math.floor(at.key / MAX_COL)
@@ -1086,7 +1108,7 @@ export class Calc {
   /** notes what is asked for: what reaches the sheet's end reaches it still when the sheet has grown (a spill) */
   private asks(list: number[], s: number, r0: number, c0: number, r1: number, c1: number) {
     const d = this.wb.sheetsData.get(s)
-    if (r1 >= (d?.maxRow ?? -1) && (r1 > r0 || !r0)) r1 = MAX_ROWS - 1
+    if (r1 >= (d?.maxRow ?? -1) && (r1 > r0 || !r0)) r1 = Infinity
     if (c1 >= (d?.maxCol ?? -1) && (c1 > c0 || !c0)) c1 = MAX_COL - 1
     note(list, s, r0, c0, r1, c1)
   }
@@ -1124,6 +1146,7 @@ export class Calc {
         return i
       }
       for (let i = from(lowerBound(rows, r0)); i < rows.length && rows[i] <= r1; i = from(i + 1)) {
+        this.waitsOn(ids[i])
         this.compute(ids[i], pending, open)
         const o = open.get(ids[i])
         if (o && this.at) this.at.low = Math.min(this.at.low, o.low)
@@ -1258,7 +1281,7 @@ export class Calc {
     const d = this.wb.sheetsData.get(s)
     work.read += (r1 - r0 + 1) * (c1 - c0 + 1)
     for (let r = r0; r <= r1; r++) {
-      if (d?.pages && !d.pages.has(r)) throw new Error('Row not in memory')
+      if (d?.pages && !d.pages.has(r)) throw new NotHeld(s, r0, r1)
       const row = d?.rows[r]
       let k = row ? colAt(row, c0) : 0
       const base = r * MAX_COL
@@ -1564,10 +1587,12 @@ export class Calc {
     const d = this.wb.sheetsData.get(sheet)
     if (!d || !d.formulas.has(key)) {
       pending.delete(id)
+      this.unread.delete(id)
       return
     }
     if (this.depth >= MAX_DEPTH) throw new Deep(id)
     pending.delete(id)
+    this.unread.delete(id)
     // (one given up for being too deep is open already: it goes on)
     const node = open.get(id) ?? this.enter(id, open)
     let result: Result
@@ -1587,6 +1612,10 @@ export class Calc {
     if (at === this.found.length - 1 && !node.self) {
       this.found.pop()
       this.close(node, open)
+      // Once a formula has wanted rows, one computed after it may have read what that one holds meanwhile: a value is
+      // not stored where it would be taken for one (a formula with none yet), nor where an iteration would start from
+      // it. It is computed with that one, by `computeUnread`.
+      if (!this.retrying && this.unread.size && (this.wb.iterate || !cached(d, key))) return void this.unread.add(id)
       return this.write(sheet, key, d, result)
     }
     this.resolve(node, at, pending, open)
@@ -1649,6 +1678,14 @@ export class Calc {
     } catch (e) {
       if (e instanceof Deep) throw e
       if (node?.asks) this.listen(node.id, node.asks)
+      if (e instanceof NotHeld) {
+        const id = idOf(sheet, key)
+        e.id ??= id
+        if (this.retrying) throw e
+        // the value it has is kept, for `computeUnread` to compute it with its rows; one never computed has none
+        this.unread.add(id)
+        if (cached(d, key)) return { v: undefined, dynamic, rg }
+      }
       return { v: e instanceof UnsupportedFormula ? undefined : new FormulaError('#VALUE!'), dynamic, rg }
     } finally {
       this.depth--
@@ -1668,6 +1705,7 @@ export class Calc {
       d.uncomputed.add(key)
     }
     this.note(idOf(sheet, key), d, key)
+    if (this.unfit.size) this.unfit.delete(idOf(sheet, key))
     // a dynamic array formula gives the cells next to it their values, as many as it has
     if (dynamic) {
       // (the rounds ran out: one that would still fill other cells than it does is given up, as in a circle)
@@ -1726,13 +1764,20 @@ export class Calc {
    */
   private resolve(root: Node, from: number, pending: Set<Id>, open: Map<Id, Node>) {
     const cells = this.circleCells(from)
-    if (spilling(cells)) return this.spillCircle(from, cells, open)
+    // One of them wants rows: the circle has no values yet, and `computeUnread` computes all of it. So with iteration
+    // while any formula wants rows, as one the circle reads may: iterated now and again then, it would have had more
+    // rounds than in a sheet held whole.
+    const waiting = !this.retrying && (this.wb.iterate ? this.unread.size > 0 : cells.some((c) => this.unread.has(c.id)))
+    if (!waiting && spilling(cells)) return this.spillCircle(from, cells, open)
     const uncached = cells.filter((c) => !cached(c.d, c.key))
     const reached = cells.some((c) => this.isDirty(c.id))
     const it = this.wb.iterate
     const named = () => cells.slice(0, NAMED).map(({ sheet, key }) => ({ sheet, key }))
     let kept = false
-    if (!this.track && !uncached.length) {
+    if (waiting) {
+      for (const c of cells) this.unread.add(c.id)
+      kept = true
+    } else if (!this.track && !uncached.length) {
       // a file read: what it holds stands
       kept = true
     } else if (this.givenBack && this.giveBack(cells)) {
@@ -1914,6 +1959,20 @@ export class Calc {
     let whole = true
     // (a member gives several values after all: see `spillCircle`)
     let spread = false
+    // what the members held before: an iteration that stops for want of rows starts again from that
+    const started = new Map<number, Map<SheetData, [number, unknown]>>()
+    const save = (cells: { d: SheetData; slots: number[] }[]) => {
+      for (const { d, slots } of cells) {
+        for (const key of slots) {
+          let at = started.get(key)
+          if (!at) started.set(key, (at = new Map()))
+          if (at.has(d)) continue
+          const row = d.rows[Math.floor(key / MAX_COL)]
+          const k = row ? colAt(row, key % MAX_COL) : 0
+          at.set(d, row && row[k] === key % MAX_COL ? [row[k + 1] as number, row[k + 2]] : [T_EMPTY, ''])
+        }
+      }
+    }
     for (let joined = true; joined && whole && !spread; ) {
       joined = false
       const cells = this.circleCells(from)
@@ -1922,22 +1981,29 @@ export class Calc {
         break
       }
       for (const c of cells) c.node.live = true
-      this.zero(this.shared ? cells : cells.filter((c) => !cached(c.d, c.key)))
+      if (this.retrying) save(cells)
+      // (the #VALUE! of one that did not fit, and what was made of it, is no value to go on from)
+      this.zero(this.shared || cells.some((c) => this.unfit.has(c.id)) ? cells : cells.filter((c) => !cached(c.d, c.key)))
       for (let round = 0, moved = true, last = 0; moved && whole && !joined && !spread && round < rounds && (!round || used + last <= allowed); round++) {
         moved = false
         const before = work.read + this.singles
         for (const c of cells) {
           const was = c.slots.map((k) => held(c.d, k))
           let result: Result
-          for (;;) {
-            this.depth = 0
-            try {
-              result = this.evaluate(c.sheet, c.key, c.d, c.node, pending, open)
-              break
-            } catch (e) {
-              if (!(e instanceof Deep)) throw e
-              this.settle([...e.path.reverse(), e.id], pending, open)
+          try {
+            for (;;) {
+              this.depth = 0
+              try {
+                result = this.evaluate(c.sheet, c.key, c.d, c.node, pending, open)
+                break
+              } catch (e) {
+                if (!(e instanceof Deep)) throw e
+                this.settle([...e.path.reverse(), e.id], pending, open)
+              }
             }
+          } catch (e) {
+            if (e instanceof NotHeld) this.restore(started)
+            throw e
           }
           if ((spread = !!c.node.want)) break
           this.write(c.sheet, c.key, c.d, result)
@@ -2030,21 +2096,32 @@ export class Calc {
     return this.recalc([], cells.sort(inOrder), true, true)
   }
 
+  /** the rows the references of a formula name, to `out` */
+  private collect(a: Ast, self: number, key: number, out: Span[]) {
+    for (const ref of this.refs(a, self, key).refs) for (const s of this.sheetsOf(ref.sheet, self)) {
+      const max = this.wb.sheetsData.get(s)?.maxRow ?? -1
+      if ('r' in ref) out.push({ sheet: s, r0: ref.r, r1: ref.r })
+      else out.push({ sheet: s, r0: ref.r0, r1: wholeColumns(ref) ? max : Math.min(ref.r1, max) })
+    }
+  }
+
+  private readsOf(id: Id): Span[] {
+    const [sheet, key] = id.split(':').map(Number)
+    const a = this.ast(sheet, key)
+    const out: Span[] = []
+    if (a) this.collect(a, sheet, key, out)
+    return out
+  }
+
   /**
    * The rows that computing the formulas a change touches would read: the formulas given (added: their text, not yet
    * in the sheet) and those depending on the changed cells. For sheets read from their file by pages, to have those
    * rows in memory first.
    */
-  reads(changed: { sheet: number; key: number }[], added: { sheet: number; key: number; text: string }[]): { sheet: number; r0: number; r1: number }[] {
+  reads(changed: { sheet: number; key: number }[], added: { sheet: number; key: number; text: string }[]): Span[] {
     this.index()
-    const out: { sheet: number; r0: number; r1: number }[] = []
-    const collect = (a: Ast, self: number, key: number) => {
-      for (const ref of this.refs(a, self, key).refs) for (const s of this.sheetsOf(ref.sheet, self)) {
-        const max = this.wb.sheetsData.get(s)?.maxRow ?? -1
-        if ('r' in ref) out.push({ sheet: s, r0: ref.r, r1: ref.r })
-        else out.push({ sheet: s, r0: ref.r0, r1: ref.r1 >= MAX_ROWS - 1 ? max : Math.min(ref.r1, max) })
-      }
-    }
+    const out: Span[] = []
+    const collect = (a: Ast, self: number, key: number) => this.collect(a, self, key, out)
     for (const f of added) {
       try {
         collect(parseFormula(f.text), f.sheet, f.key)
@@ -2157,6 +2234,223 @@ export class Calc {
     return fills.length > 1 ? [...fills.sort(inOrder).map((f) => f.id), ...rest] : ids
   }
 
+  /** what a pass starts from; returns the rounds it may follow spills for before giving up */
+  private startPass(): number {
+    this.columns = this.dirtyColumns = undefined
+    this.openCells.clear()
+    this.seen.clear()
+    this.spent = 0
+    this.restarted.clear()
+    this.redo.clear()
+    this.stopped.clear()
+    this.had.clear()
+    this.wanted.clear()
+    this.last = false
+    this.found = []
+    this.at = undefined
+    this.depth = 0
+    let dynamics = 0
+    for (const d of this.wb.sheetsData.values()) dynamics += d.dynamic.size
+    this.spilling = dynamics > 0
+    // (a row of formulas each filling what the next reads takes a round each)
+    return Math.min(8 + 2 * dynamics, 100)
+  }
+
+  /**
+   * The formulas of the next round of a pass, added to `pending`: those reading the cells a spill filled or emptied,
+   * and those of a circle through a spill, computed again. The sheets of those cells go to `sheets`.
+   */
+  private nextRound(last: boolean, pending: Set<Id>, sheets: Set<number>): Id[] {
+    this.last = last
+    const cells = this.spilt.splice(0)
+    for (const c of cells) sheets.add(c.sheet)
+    const redo = [...this.redo.values()]
+    this.redo.clear()
+    // (and the formulas that could not fill one of those cells)
+    const add = [...redo, ...this.unblocked(cells)]
+    const reach = () => this.affected(cells, add, false, false, this.volatile.size ? this.dirty : undefined)
+    let found = reach()
+    const theirs = this.ownedBy(found)
+    if (theirs.length) {
+      cells.push(...theirs)
+      found = reach()
+    }
+    const more = this.fillsFirst(this.stopped.size ? found.filter((id) => !this.stopped.has(id)) : found)
+    for (const id of more) pending.add(id)
+    // (those are to be computed again: what was kept of them is let go, and asking for them computes them first)
+    this.columns = this.dirtyColumns = undefined
+    this.seen.clear()
+    this.forget()
+    return more
+  }
+
+  /** the formulas not computed for want of rows, since they were asked for last */
+  private unread = new Set<Id>()
+  /** `computeUnread` is on: a formula that wants rows stops the computing, for them to be brought into memory */
+  private retrying = false
+  /** while it is: by formula, those it was found to read before they were computed */
+  private waits = new Map<Id, Set<Id>>()
+  /** the formulas showing #VALUE! because their rows did not fit */
+  private unfit = new Set<Id>()
+
+  /** the formula being computed reads `id`, which is not computed yet */
+  private waitsOn(id: Id) {
+    if (!this.retrying || !this.at) return
+    const on = this.waits.get(this.at.id)
+    if (on) on.add(id)
+    else this.waits.set(this.at.id, new Set([id]))
+  }
+
+  /** those of `pending` in one circle with `id`, as far as who reads whom is known, and `id` itself */
+  private circleOf(id: Id, pending: Set<Id>): Id[] {
+    const readers = new Map<Id, Id[]>()
+    const ahead = new Set([id])
+    for (const from of ahead) {
+      for (const to of this.waits.get(from) ?? []) {
+        if (!pending.has(to)) continue
+        const list = readers.get(to)
+        if (list) list.push(from)
+        else readers.set(to, [from])
+        ahead.add(to)
+      }
+    }
+    const circle = new Set([id])
+    for (const to of circle) for (const from of readers.get(to) ?? []) circle.add(from)
+    return [...circle]
+  }
+
+  takeUnread(): Id[] {
+    const was = [...this.unread]
+    this.unread.clear()
+    return was
+  }
+
+  /**
+   * Computes the formulas `takeUnread` gave, and those depending on them: the others read values they had before.
+   * `hold` brings into memory the rows the next one reads, so that those that fit are right however many there are.
+   * One that wants rows stops the computing: nothing stays open, and it is computed first once its rows are in. Those
+   * of a circle each want theirs in turn, and then the rows of all of the circle are held together; those of a chain
+   * are only ever held one formula at a time. One whose rows do not fit shows #VALUE!: the value it had is of the cells as they were,
+   * and in an exported file nothing would tell it from a right one. `failed`: how many of those.
+   */
+  async computeUnread(ids: Id[], hold: (reads: Span[]) => Promise<void>): Promise<{ sheets: Set<number>; failed: number }> {
+    this.index()
+    const cells = ids.map((id) => {
+      const [sheet, key] = id.split(':').map(Number)
+      return { sheet, key }
+    })
+    const rounds = this.startPass()
+    const queue = this.fillsFirst(this.affected([], cells, false, false))
+    const pending = new Set<Id>(queue)
+    const open = new Map<Id, Node>()
+    const sheets = new Set<number>()
+    // by formula, the rows it was found to want while computed (those of an INDIRECT are not known before)
+    const wants = new Map<Id, Map<string, Span>>()
+    // the formulas whose rows are in memory
+    const held = new Set<Id>()
+    const bring = async (ids: Id[]) => {
+      held.clear()
+      try {
+        await hold(ids.flatMap((id) => [...this.readsOf(id), ...wants.get(id)!.values()]))
+      } catch {
+        return false
+      }
+      for (const id of ids) held.add(id)
+      return true
+    }
+    // Those open when rows were last wanted, the one wanting them on top: computed first, the innermost before the one
+    // reading it, so that the two need not fit together, and a chain is gone along once.
+    const first: Id[] = []
+    this.waits.clear()
+    // (a circle the last pass did not reach keeps its values; all else here is to be computed, as reached)
+    for (const id of queue) if (!this.woken.has(id)) this.dirty.add(id)
+    let failed = 0
+    let at = 0
+    let round = 0
+    for (;;) {
+      let want: NotHeld | undefined
+      this.passing = true
+      this.retrying = true
+      this.forget()
+      try {
+        for (;;) {
+          for (; first.length; first.pop()) {
+            const id = first[first.length - 1]
+            if (pending.has(id)) this.settle([id], pending, open)
+          }
+          for (; at < queue.length; at++) if (pending.has(queue[at])) this.settle([queue[at]], pending, open)
+          if (!(this.spilt.length || this.redo.size) || round >= 2 * rounds) break
+          for (const id of this.nextRound(round++ >= rounds, pending, sheets)) queue.push(id)
+        }
+      } catch (e) {
+        if (!(e instanceof NotHeld)) throw e
+        want = e
+        // nothing stays open: each is computed from the start again
+        if (first[first.length - 1] === this.found[0]?.id) first.pop()
+        for (const node of this.found) first.push(node.id)
+        first.push(e.id!)
+        for (const node of this.found) {
+          pending.add(node.id)
+          queue.push(node.id)
+        }
+        open.clear()
+        this.openCells.clear()
+        this.seen.clear()
+        this.columns = this.dirtyColumns = undefined
+        this.found = []
+        this.at = undefined
+        this.depth = 0
+      } finally {
+        this.retrying = false
+        this.passing = false
+        this.forget()
+      }
+      if (!want) break
+      const id = want.id!
+      let rows = wants.get(id)
+      if (!rows) wants.set(id, (rows = new Map()))
+      const span = `${want.sheet}:${want.r0}:${want.r1}`
+      const known = rows.has(span)
+      rows.set(span, { sheet: want.sheet, r0: want.r0, r1: want.r1 })
+      // Rows it has not wanted before: its own are brought in. Rows it wanted, and that left for another's: those of
+      // its circle are needed at once (in none, its own again). Wanted while in memory, they will not come.
+      if (known ? !held.has(id) && (await bring(this.circleOf(id, pending))) : await bring([id])) continue
+      this.fail(id)
+      pending.delete(id)
+      failed++
+    }
+    this.waits.clear()
+    this.spilt = []
+    for (const id of queue) sheets.add(Number(id.slice(0, id.indexOf(':'))))
+    return { sheets, failed }
+  }
+
+  /** #VALUE! for a formula that cannot be computed, and for the cells it fills */
+  private fail(id: Id) {
+    const [sheet, key] = id.split(':').map(Number)
+    const d = this.wb.sheetsData.get(sheet)
+    if (!d || !d.formulas.has(key)) return
+    const v = new FormulaError('#VALUE!')
+    const dynamic = d.dynamic.has(key)
+    const rg = dynamic ? undefined : this.arrayAt(sheet, key)
+    this.write(sheet, key, d, { v, dynamic, rg, filled: rg && Array.from({ length: rg.r1 - rg.r0 + 1 }, () => Array<Value>(rg.c1 - rg.c0 + 1).fill(v)) })
+    this.unfit.add(id)
+  }
+
+  /** puts back the values cells held (see `iterate`) */
+  private restore(before: Map<number, Map<SheetData, [number, unknown]>>) {
+    for (const [key, sheets] of before) {
+      for (const [d, [t, v]] of sheets) {
+        const row = d.rows[Math.floor(key / MAX_COL)]
+        const k = row ? colAt(row, key % MAX_COL) : 0
+        if (!row || row[k] !== key % MAX_COL) continue
+        row[k + 1] = t
+        row[k + 2] = v as number | string
+        wrote(d, key % MAX_COL)
+      }
+    }
+  }
+
   /**
    * Evaluates the given formula cells and everything that depends on the changed cells. `track`: the cells computed
    * are noted for the next save (not when the values are those a file left out).
@@ -2182,21 +2476,7 @@ export class Calc {
     if (emptied.length || gone.length) again.push(...this.unblocked([...emptied, ...gone]))
     again.sort(inOrder)
     this.dirty = new Set()
-    this.columns = this.dirtyColumns = undefined
-    this.openCells.clear()
-    this.seen.clear()
-    this.spent = 0
-    this.restarted.clear()
-    this.redo.clear()
-    this.stopped.clear()
-    this.had.clear()
-    this.wanted.clear()
-    this.last = false
-    let dynamics = 0
-    for (const d of this.wb.sheetsData.values()) dynamics += d.dynamic.size
-    this.spilling = dynamics > 0
-    // (a row of formulas each filling what the next reads takes a round each)
-    const rounds = Math.min(8 + 2 * dynamics, 100)
+    const rounds = this.startPass()
     const given = emptied.length || gone.length ? [...changed, ...emptied, ...gone] : changed
     const asked = again.length ? [...formulas, ...again] : formulas
     let reached = this.affected(given, asked, volatile, true, this.volatile.size ? this.dirty : undefined)
@@ -2208,9 +2488,6 @@ export class Calc {
     this.passing = true
     const sheets = new Set<number>()
     const open = new Map<Id, Node>()
-    this.found = []
-    this.at = undefined
-    this.depth = 0
     this.track = track
     // (what was kept of the last pass is of the cells as they were then)
     this.forget()
@@ -2221,26 +2498,7 @@ export class Calc {
       // The cells a spill filled or emptied, or gave another owner: what reads them was computed before it, or not
       // known to depend on it. All of those are computed in the next round together, so that a circle among them shows.
       for (let round = 0; (this.spilt.length || this.redo.size) && round < 2 * rounds; round++) {
-        this.last = round >= rounds
-        const cells = this.spilt.splice(0)
-        for (const c of cells) sheets.add(c.sheet)
-        const redo = [...this.redo.values()]
-        this.redo.clear()
-        // (and the formulas that could not fill one of those cells)
-        const add = [...redo, ...this.unblocked(cells)]
-        const reach = () => this.affected(cells, add, false, false, this.volatile.size ? this.dirty : undefined)
-        let found = reach()
-        const theirs = this.ownedBy(found)
-        if (theirs.length) {
-          cells.push(...theirs)
-          found = reach()
-        }
-        const more = this.fillsFirst(this.stopped.size ? found.filter((id) => !this.stopped.has(id)) : found)
-        for (const id of more) pending.add(id)
-        // (those are to be computed again: what was kept of them is let go, and asking for them computes them first)
-        this.columns = this.dirtyColumns = undefined
-        this.seen.clear()
-        this.forget()
+        const more = this.nextRound(round >= rounds, pending, sheets)
         for (const id of more) {
           if (!pending.has(id)) continue
           this.settle([id], pending, open)

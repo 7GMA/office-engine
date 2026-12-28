@@ -74,8 +74,8 @@ export interface RoomStoreOptions {
   onError?: (error: Error, room: string) => void
 }
 
-/** `upload`: the snapshot has a `.init`, and is joined by opening the upload; `rev`: see `Snapshot.rev` */
-type SnapMeta = Version & { sites?: number; upload?: true; rev?: number }
+/** `upload`: the snapshot has a `.init`, and is joined by opening the upload; `rev`, `origin` (of one without): see `Snapshot` */
+type SnapMeta = Version & { sites?: number; upload?: true; rev?: number; origin?: string }
 
 const pad = (n: number) => String(n).padStart(12, '0')
 const enc = new TextEncoder()
@@ -331,7 +331,7 @@ export class RoomStore {
       const at = `${d}snap/${pad(snap.seq)}`
       const init = snap.init ? [this.blobs.put(`${at}.init`, enc.encode(encode({ init: snap.init, ...(snap.origin !== undefined ? { origin: snap.origin } : {}) })))] : []
       await Promise.all([this.blobs.put(`${at}.bin`, file), this.blobs.put(`${at}.ctx`, enc.encode(encode(snap.ctx))), ...init])
-      await this.blobs.put(`${at}.json`, json({ seq: snap.seq, size: file.length, time, sites: snap.sites, ...(snap.init ? { upload: true as const } : {}), ...(snap.rev ? { rev: snap.rev } : {}) } satisfies SnapMeta))
+      await this.blobs.put(`${at}.json`, json({ seq: snap.seq, size: file.length, time, sites: snap.sites, ...(snap.init ? { upload: true as const } : {}), ...(snap.rev ? { rev: snap.rev } : {}), ...(!snap.init && snap.origin !== undefined ? { origin: snap.origin } : {}) } satisfies SnapMeta))
       const next: RoomHead = { ...head, seq: snap.seq, size: file.length, time }
       await this.blobs.put(this.dir(room) + 'head.json', json(next))
       this.heads.set(room, next)

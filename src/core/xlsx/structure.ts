@@ -7,7 +7,7 @@ import type { ColInfo, FrozenPanes, Merge, Range, RowAttrs } from './types'
 import { shiftPanes } from './panes'
 import type { Shift } from './follow'
 import type { CellXtra } from './cellxtra'
-import { colAt, MAX_COL, MAX_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
+import { colAt, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
 
@@ -134,6 +134,8 @@ const holds = (row: unknown[] | undefined, from: number) => {
  */
 export function overflows(d: SheetData, axis: 'row' | 'col', at: number, n: number): boolean {
   if (axis === 'row') {
+    // (a sheet longer than Excel's already loses nothing to an insert)
+    if (d.maxRow >= MAX_ROWS) return false
     const from = Math.max(at, MAX_ROWS - n)
     for (let r = from; r < d.rows.length; r++) if (holds(d.rows[r], 0)) return true
     for (const key of d.formulas.keys()) if (Math.floor(key / MAX_COL) >= from) return true
@@ -219,8 +221,11 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   wrote(d)
   d.shifts.push({ axis, at, delta })
   const end = at - delta
+  // (a sheet with more rows than Excel's, read from a large text file, has no last row: nothing of it is dropped)
+  const overLimit = axis === 'row' ? d.rows.length > MAX_ROWS || d.maxRow >= MAX_ROWS : d.maxRow >= MAX_ROWS
+  const maxRows = overLimit ? Infinity : MAX_ROWS
+  if (overLimit) d.longer = true
   if (axis === 'row') {
-    const overLimit = d.rows.length > MAX_ROWS || d.maxRow >= MAX_ROWS
     if (delta > 0) d.rows.splice(at, 0, ...new Array<undefined>(delta).fill(undefined))
     else d.rows.splice(at, -delta)
     if (delta > 0 && !overLimit && d.rows.length > MAX_ROWS) d.rows.length = MAX_ROWS
@@ -229,14 +234,14 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
     for (const [r, v] of d.rowAttrs) {
       if (delta < 0 && r >= at && r < end) continue
       const to = r >= at ? r + delta : r
-      if (to < MAX_ROWS) attrs.set(to, v)
+      if (to < maxRows) attrs.set(to, v)
     }
     d.rowAttrs = attrs
     const auto = new Map<number, number>()
     for (const [r, px] of d.autoRowH) {
       if (delta < 0 && r >= at && r < end) continue
       const to = r >= at ? r + delta : r
-      if (to < MAX_ROWS) auto.set(to, px)
+      if (to < maxRows) auto.set(to, px)
     }
     d.autoRowH = auto
   } else {
@@ -257,7 +262,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
     d.dirtyCols = true
   }
   // formulas of this sheet: move keys + rewrite references
-  const op = { sheet: sheetName, formulaSheet: sheetName, axis, at, delta }
+  const op = { sheet: sheetName, formulaSheet: sheetName, axis, at, delta, rows: overLimit ? MAX_TEXT_ROWS : undefined }
   const formulas = new Map<number, string>()
   for (const [key, f] of d.formulas) {
     let r = Math.floor(key / MAX_COL)
@@ -296,7 +301,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
       if (axis === 'row') r += delta
       else c += delta
     }
-    if (r < MAX_ROWS && c < MAX_COL) dynamic.add(r * MAX_COL + c)
+    if (r < maxRows && c < MAX_COL) dynamic.add(r * MAX_COL + c)
   }
   d.dynamic = dynamic
   // what the file holds of the cells besides their value (rich value metadata, runs, data tables) goes with them
@@ -311,7 +316,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
         if (axis === 'row') r += delta
         else c += delta
       }
-      if (r < MAX_ROWS && c < MAX_COL) xtra.set(r * MAX_COL + c, x)
+      if (r < maxRows && c < MAX_COL) xtra.set(r * MAX_COL + c, x)
     }
     d.xtra = xtra
   }
@@ -324,12 +329,12 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
       if (axis === 'row') r += delta
       else c += delta
     }
-    if (r >= MAX_ROWS || c >= MAX_COL) continue
+    if (r >= maxRows || c >= MAX_COL) continue
     // its last row / column: moved with the rest, or the last one left of those deleted
     let last = axis === 'row' ? rg.r1 : rg.c1
     if (delta > 0) last += last >= at ? delta : 0
     else last = last >= end ? last + delta : last >= at ? at - 1 : last
-    arrays.set(r * MAX_COL + c, axis === 'row' ? { r0: r, c0: c, r1: Math.min(Math.max(r, last), MAX_ROWS - 1), c1: rg.c1 } : { r0: r, c0: c, r1: rg.r1, c1: Math.min(Math.max(c, last), MAX_COL - 1) })
+    arrays.set(r * MAX_COL + c, axis === 'row' ? { r0: r, c0: c, r1: Math.min(Math.max(r, last), maxRows - 1), c1: rg.c1 } : { r0: r, c0: c, r1: rg.r1, c1: Math.min(Math.max(c, last), MAX_COL - 1) })
   }
   d.arrays = arrays
   const edits: FormulaEdit[] = []
@@ -343,13 +348,13 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
     }
   }
   for (const e of edits) setFormula(e.d, e.key, e.next)
-  d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < MAX_ROWS && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, MAX_ROWS - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
+  d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < maxRows && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, maxRows - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
   d.frozen = shiftPanes(d.frozen, axis, at, delta)
   if (d.validations.length) {
-    d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta })
+    d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta, ...(overLimit ? { rows: MAX_TEXT_ROWS } : {}) })
     d.dirtyValidations = true
   }
-  if (d.filter) shiftFilter(d, axis, at, delta)
+  if (d.filter) shiftFilter(d, axis, at, delta, maxRows)
   d.structural = true
   d.dirtyMerges = true
   d.dirtyView = true
@@ -374,7 +379,7 @@ export function defaultStyle(d: SheetData, r: number, colStyle: string | undefin
  */
 export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: number, tables: readonly (Range & { headers: number })[]) {
   if (at < 1) return
-  const end = Math.min(at + n, axis === 'row' ? MAX_ROWS : MAX_COL)
+  const end = Math.min(at + n, axis === 'row' ? Math.max(MAX_ROWS, d.maxRow + 1) : MAX_COL)
   const colStyle = (c: number) => d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style
   if (axis === 'row') {
     const heads = tables.filter((t) => t.headers && t.r0 === at - 1 && t.r1 >= at)
@@ -435,7 +440,7 @@ export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: 
  * A filter after rows / columns moved (its range, and the criteria of its columns); null: without its header row, or
  * without a column left, there is none.
  */
-export function shiftedFilter(f: Merge, criteria: Iterable<[number, FilterCol]>, axis: 'row' | 'col', at: number, delta: number): { range: Merge; cols: [number, FilterCol][] } | null {
+export function shiftedFilter(f: Merge, criteria: Iterable<[number, FilterCol]>, axis: 'row' | 'col', at: number, delta: number, maxRows = MAX_ROWS): { range: Merge; cols: [number, FilterCol][] } | null {
   const end = at - delta
   // a span of rows / columns after the move; null when all of it was deleted
   const span = (a0: number, a1: number): [number, number] | null => {
@@ -445,8 +450,8 @@ export function shiftedFilter(f: Merge, criteria: Iterable<[number, FilterCol]>,
   }
   const headerGone = axis === 'row' && delta < 0 && f.r0 >= at && f.r0 < end
   const to = headerGone ? null : axis === 'row' ? span(f.r0, f.r1) : span(f.c0, f.c1)
-  if (!to || to[0] >= (axis === 'row' ? MAX_ROWS : MAX_COL)) return null
-  if (axis === 'row') return { range: { ...f, r0: to[0], r1: Math.min(to[1], MAX_ROWS - 1) }, cols: [...criteria] }
+  if (!to || to[0] >= (axis === 'row' ? maxRows : MAX_COL)) return null
+  if (axis === 'row') return { range: { ...f, r0: to[0], r1: Math.min(to[1], maxRows - 1) }, cols: [...criteria] }
   const range = { ...f, c0: to[0], c1: Math.min(to[1], MAX_COL - 1) }
   const cols: [number, FilterCol][] = []
   for (const [c, v] of criteria) {
@@ -463,10 +468,10 @@ export function shiftedFilter(f: Merge, criteria: Iterable<[number, FilterCol]>,
  * again. (The rows are not filtered again: the ones a deleted column's criterion hid stay hidden until the filter
  * is set or cleared.)
  */
-function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: number) {
+function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: number, maxRows: number) {
   const f = d.filter!
   d.dirtyFilter = true
-  const to = shiftedFilter(f, d.filterCols, axis, at, delta)
+  const to = shiftedFilter(f, d.filterCols, axis, at, delta, maxRows)
   if (!to) {
     // the rows that were under its header, where they are now
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]

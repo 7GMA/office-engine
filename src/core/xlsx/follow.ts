@@ -33,7 +33,12 @@ export interface Shift {
   axis: 'row' | 'col'
   at: number
   delta: number
+  /** the sheet's `rowLimit`, where it is not Excel's */
+  rows?: number
 }
+
+/** the last row / column of the sheet of a shift */
+const lastOf = (s: Shift, axis = s.axis) => (axis === 'row' ? s.rows ?? MAX_ROWS : MAX_COL) - 1
 
 /** a part rewritten by an edit: its text before and after (undoing puts the first back) */
 export interface PartEdit {
@@ -63,7 +68,7 @@ function shiftSpan(a: number, b: number, s: Shift, max: number): [number, number
   return nb < na ? null : [na, nb]
 }
 
-const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,7})(?::\$?([A-Za-z]{1,3})\$?(\d{1,7}))?$/
+const RANGE = /^\$?([A-Za-z]{1,3})\$?(\d{1,10})(?::\$?([A-Za-z]{1,3})\$?(\d{1,10}))?$/
 
 /** One range of a list (`A1`, `B2:C9`) after the shift; null when deleted; the text itself when it is not a range. */
 function shiftRange(text: string, s: Shift): string | null {
@@ -71,8 +76,8 @@ function shiftRange(text: string, s: Shift): string | null {
   if (!m) return text
   const [r0, c0] = parseRef(`${m[1].toUpperCase()}${m[2]}`)
   const [r1, c1] = m[3] ? parseRef(`${m[3].toUpperCase()}${m[4]}`) : [r0, c0]
-  const rows = s.axis === 'row' ? shiftSpan(r0, r1, s, MAX_ROWS - 1) : ([r0, r1] as [number, number])
-  const cols = s.axis === 'col' ? shiftSpan(c0, c1, s, MAX_COL - 1) : ([c0, c1] as [number, number])
+  const rows = s.axis === 'row' ? shiftSpan(r0, r1, s, lastOf(s)) : ([r0, r1] as [number, number])
+  const cols = s.axis === 'col' ? shiftSpan(c0, c1, s, lastOf(s)) : ([c0, c1] as [number, number])
   if (!rows || !cols) return null
   const a = `${colName(cols[0])}${rows[0] + 1}`
   const b = `${colName(cols[1])}${rows[1] + 1}`
@@ -206,7 +211,7 @@ const as = (sheet: string, areas: string, formula: (text: string) => string): Pi
 export function deletedBy(s: Shift): Range | undefined {
   if (s.delta >= 0) return undefined
   const end = s.at - s.delta - 1
-  return s.axis === 'row' ? { r0: s.at, c0: 0, r1: end, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: MAX_ROWS - 1, c1: end }
+  return s.axis === 'row' ? { r0: s.at, c0: 0, r1: end, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: lastOf(s, 'row'), c1: end }
 }
 
 /** a formula of a rule written for the first cell of `origin`, written for that of `first` */
@@ -884,8 +889,8 @@ function carried(named: Named, c: Extract<RefChange, { kind: 'shift' | 'rename' 
     return out
   }
   const move = (g: Range): Range | undefined => {
-    const rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, MAX_ROWS - 1) : ([g.r0, g.r1] as [number, number])
-    const cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, MAX_COL - 1) : ([g.c0, g.c1] as [number, number])
+    const rows = c.shift.axis === 'row' ? shiftSpan(g.r0, g.r1, c.shift, lastOf(c.shift)) : ([g.r0, g.r1] as [number, number])
+    const cols = c.shift.axis === 'col' ? shiftSpan(g.c0, g.c1, c.shift, lastOf(c.shift)) : ([g.c0, g.c1] as [number, number])
     return rows && cols ? { r0: rows[0], c0: cols[0], r1: rows[1], c1: cols[1] } : undefined
   }
   if (own) for (const g of named.on.values()) {
@@ -1537,7 +1542,7 @@ function followPivotLocation(xml: string, s: Shift): string {
 /** A drawing after the shift: the cells its pictures and charts are anchored to moved. */
 function followDrawing(xml: string, s: Shift): string {
   const tag = s.axis === 'row' ? 'row' : 'col'
-  const max = (s.axis === 'row' ? MAX_ROWS : MAX_COL) - 1
+  const max = lastOf(s)
   // <xdr:row>12</xdr:row> inside <xdr:from> / <xdr:to>: a corner in a deleted row / column lands on the first one after
   return xml.replace(new RegExp(`(<((?:[\\w.-]+:)?)${tag}>)\\s*(\\d+)\\s*(</\\2${tag}>)`, 'g'), (all, open: string, _p: string, v: string, close: string) => {
     const x = Number(v)
@@ -1552,7 +1557,7 @@ function followDrawing(xml: string, s: Shift): string {
  */
 function followVml(xml: string, s: Shift): string {
   const corners = s.axis === 'row' ? [2, 6] : [0, 4]
-  const max = (s.axis === 'row' ? MAX_ROWS : MAX_COL) - 1
+  const max = lastOf(s)
   return xml.replace(/<((?:[\w.-]+:)?)ClientData\b[^>]*>[\s\S]*?<\/\1ClientData>/g, (data) =>
     /ObjectType\s*=\s*["']Note["']/.test(data)
       ? data

@@ -350,7 +350,7 @@ function Viewer(props: DocViewerProps) {
   // an OpenDocument text file that is saved as one (a room joined with it open reports that it cannot be shared)
   const nativeOdt = client?.info?.ext === 'odt'
   // a mail message, view only as well: the document it is shown as is not shared live (a peer's edits would change it)
-  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab)
+  const collab = useCollab(client, isPdf || client?.info?.mail ? undefined : props.collab, (editing && allowEdit) || (props.comments && props.comments.canComment ? 'comments' : false))
   const srcFormat = client?.info?.imported
   // an SVG file: the picture alone, read only (its text is edited in the source pane)
   const isPicture = srcFormat === 'svg'
