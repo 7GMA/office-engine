@@ -9,6 +9,12 @@ export interface SheetInfo {
 /** CSS-ish props for a cell format (cellXfs entry). Keys are React style keys. */
 export type CellCss = Record<string, string | number>
 
+/** a defined name or a table a formula can name, and what it stands for */
+export interface BookName {
+  name: string
+  of: string
+}
+
 export interface WorkbookMeta {
   sheets: SheetInfo[]
   styles: CellCss[]

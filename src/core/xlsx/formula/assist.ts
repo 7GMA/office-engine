@@ -3,6 +3,8 @@
  * caret context (word to autocomplete, enclosing call, whether a reference can be pointed in),
  * reference spans for highlighting and paren auto-closing. Pure / UI independent.
  */
+import type { BookName } from '../types'
+import { suggestFunctions, type FnInfo } from './catalog'
 import { FormulaSyntaxError, tokenize, type Token } from './lexer'
 import { colName, quoteSheet, type RefAddr } from './refs'
 import { MAX_COL, MAX_ROW } from './types'
@@ -92,7 +94,7 @@ export function formulaContext(text: string, caret: number): FormulaContext {
   if (wordTok && (wordTok.t === 'name' || wordTok.t === 'func' || wordTok.t === 'ref' || wordTok.t === 'bool')) {
     const typed = src.slice(wordTok.s, q)
     const sheetPrefixed = (wordTok.t === 'ref' && wordTok.ref.sheet !== undefined) || (wordTok.t === 'name' && wordTok.sheet !== undefined)
-    if (!sheetPrefixed && /^[A-Za-z_][A-Za-z0-9_.]*$/.test(typed)) {
+    if (!sheetPrefixed && /^[\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*$/u.test(typed)) {
       const callTok = wordTok.t === 'func' || src[wordTok.e] === '('
       out.word = { s: wordTok.s + 1, e: wordTok.e + 1, text: typed, call: callTok }
     }
@@ -157,3 +159,27 @@ export function closeFormula(text: string): string {
   out += src.slice(at)
   return '=' + out + (openString ? '"' : '') + ')'.repeat(depth)
 }
+
+/** something a word of a formula being typed can be completed to: a function, or a name of the workbook (`of`) */
+export interface Suggestion extends FnInfo {
+  /** what a defined name or a table stands for */
+  of?: string
+}
+
+/** at most so many names of the workbook are offered while there are functions to offer too */
+const NAMES_SHOWN = 4
+
+/** what the word `typed` may become: the name or function it is, then the names of the workbook that start with it, then the functions */
+export function suggestWords(typed: string, names: readonly BookName[], limit: number): Suggestion[] {
+  const low = typed.toLowerCase()
+  if (!low) return []
+  const fns = suggestFunctions(typed, limit)
+  const is = (x: { name: string }) => Number(x.name.toLowerCase() === low)
+  const own = names.filter((n) => n.name.toLowerCase().startsWith(low)).sort((a, b) => is(b) - is(a))
+  const shown: Suggestion[] = own.slice(0, Math.max(NAMES_SHOWN, limit - fns.length)).map((n) => ({ name: n.name, args: [], variadic: false, desc: n.of, of: n.of }))
+  // (a sort keeps the order of what is alike: an exact name, an exact function, the other names, the other functions)
+  return [...shown, ...fns].sort((a, b) => is(b) - is(a)).slice(0, limit)
+}
+
+/** whether `typed` is a name of the workbook as it stands */
+export const isBookName = (typed: string, names: readonly BookName[]): boolean => names.some((n) => n.name.toLowerCase() === typed.toLowerCase())

@@ -12,6 +12,7 @@ import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler,
 import { sheetColor } from '../color'
 import { formatText, formatValue, isDateFormat } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
@@ -27,7 +28,7 @@ import { MAX_COL, MAX_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxml
 import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import type { TailOf } from './follow'
-import type { BlockOut, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -878,6 +879,8 @@ export interface DefinedName {
   name: string
   text: string
   local?: number
+  /** kept out of the lists of names (Excel's own, an add-in's) */
+  hidden?: boolean
 }
 
 /** a table column's name as written in its part: `_x000a_` is a line break */
@@ -990,6 +993,17 @@ export class XlsxWorkbook {
     return wb
   }
 
+  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables */
+  bookNames(sheet: number): BookName[] {
+    const out: BookName[] = []
+    for (const list of this.names.values()) {
+      const n = list.find((x) => x.local === sheet) ?? list.find((x) => x.local === undefined)
+      if (n && !n.hidden) out.push({ name: n.name, of: n.text })
+    }
+    for (const t of this.tables) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
+    return out.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
+  }
+
   /**
    * Reads the defined names and the tables from the package as it is now: when the file is opened, and after an
    * edit rewrote them (rows / columns moved, a sheet renamed or deleted).
@@ -1007,7 +1021,7 @@ export class XlsxWorkbook {
       // (local to a sheet that is not a worksheet: no formula of a cell can use it)
       if (local !== undefined && local < 0) continue
       const list = names.get(name.toLowerCase())
-      const def: DefinedName = { name, text: n.t.trim(), local }
+      const def: DefinedName = { name, text: n.t.trim(), local, ...(n.a.hidden === '1' || n.a.hidden === 'true' ? { hidden: true } : {}) }
       if (list) list.push(def)
       else names.set(name.toLowerCase(), [def])
     }

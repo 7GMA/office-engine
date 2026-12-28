@@ -379,6 +379,8 @@ export class Engine {
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range)
+      case 'xlsx.names':
+        return this.need(this.xlsx).bookNames(args[0] as number)
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.drawings':

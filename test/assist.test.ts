@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { closeFormula, formulaContext, formulaFunctions, rangeText } from '../src/core/xlsx/formula/assist'
+import { closeFormula, formulaContext, formulaFunctions, isBookName, rangeText, suggestWords } from '../src/core/xlsx/formula/assist'
 import { argSlot, commonFunctions, functionCatalog, functionInfo, suggestFunctions } from '../src/core/xlsx/formula/catalog'
 import { supportedFunctions } from '../src/core/xlsx/formula'
 
@@ -119,5 +119,34 @@ describe('helpers', () => {
     expect(closeFormula('abc(')).toBe('abc(')
     expect(closeFormula("=round(c3*1.1,1)+sheet2!a1+'my s'!$b$2:c3+true")).toBe("=ROUND(C3*1.1,1)+sheet2!A1+'my s'!$B$2:C3+TRUE")
     expect(closeFormula('=if(a1="abc",x')).toBe('=IF(A1="abc",x)')
+  })
+})
+
+describe('what a word of a formula may become (#414)', () => {
+  const names = [{ name: 'Days', of: 'Sheet1!$B$3' }, { name: 'Rate', of: 'Sheet1!$B$1' }, { name: 'RateOld', of: '0.1' }, { name: 'Ratios', of: 'Data!A1:B9' }]
+  const words = (typed: string, limit = 8) => suggestWords(typed, names, limit).map((s) => (s.of === undefined ? s.name + '(' : s.name))
+  test('the names of the workbook, the one typed first, then the functions', () => {
+    expect(words('rat')).toEqual(['Rate', 'RateOld', 'Ratios', 'RATE('])
+    expect(words('RateO')).toEqual(['RateOld'])
+    expect(words('days')).toEqual(['Days', 'DAYS(', 'DAYS360('])
+    expect(words('')).toEqual([])
+    expect(suggestWords('ratio', names, 8)[0]).toMatchObject({ name: 'Ratios', of: 'Data!A1:B9', args: [] })
+  })
+  test('a whole function comes before names that only start like it', () => {
+    const more = [...names, { name: 'Max_Value', of: '1' }, { name: 'Sum_Total', of: '1' }]
+    expect(suggestWords('max', more, 8).slice(0, 2).map((s) => s.name)).toEqual(['MAX', 'Max_Value'])
+    expect(suggestWords('su', more, 8)[0].name).toBe('Sum_Total')
+  })
+  test('a word in any alphabet is one', () => {
+    for (const w of ['Tỷ', 'Ür', '\\pa', 'Doanh.thu']) expect(formulaContext('=1+' + w, 3 + w.length).word?.text).toBe(w)
+    expect(formulaContext('=1+2', 4).word).toBeUndefined()
+  })
+  test('many names do not take the place of the functions, few functions leave it to the names', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ name: `Sum_${i}`, of: '1' }))
+    expect(suggestWords('su', many, 8).filter((s) => s.of === undefined)).toHaveLength(4)
+    expect(suggestWords('sum_', many, 8)).toHaveLength(8)
+  })
+  test('a whole name is one, a part of it is not', () => {
+    expect(['RATE', 'rate', 'Rat', 'SUM'].map((w) => isBookName(w, names))).toEqual([true, true, false, false])
   })
 })

@@ -1,13 +1,13 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { detectSeparator, parseCsv } from '../../core/convert'
-import { closeFormula, formulaContext, isFormula, rangeText, type FormulaContext } from '../../core/xlsx/formula/assist'
+import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
 import { translateFormula } from '../../core/xlsx/formula'
-import { argSlot, commonFunctions, functionInfo, suggestFunctions, type FnInfo } from '../../core/xlsx/formula/catalog'
+import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/catalog'
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
@@ -1093,7 +1093,11 @@ interface EditState {
   point?: { s: number; e: number; sheet: string; ar: number; ac: number; fr: number; fc: number }
   /** autocomplete dismissed (Escape) for the word starting here (0, where no word starts: the functions offered as the formula begins) */
   noSuggest?: number
+  /** the name taken from the list, and where: nothing more is offered for it as it stands */
+  chosen?: { s: number; text: string }
 }
+
+const NO_NAMES: BookName[] = []
 
 /** pointing a reference is possible at the caret */
 function canPoint(e: EditState, fc: FormulaContext | null): boolean {
@@ -1169,8 +1173,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const editRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLDivElement>(null)
   const fxRef = useRef<HTMLTextAreaElement>(null)
-  /** the function the keys are on in the list offered, for the text it was offered for (`key`) */
-  const [sugAt, setSugAt] = useState<{ key: string; idx: number } | null>(null)
+  /** the function the keys are on in the list offered, for the text it was offered for (`key`); `keyed`: the keys went there */
+  const [sugAt, setSugAt] = useState<{ key: string; idx: number; keyed: boolean } | null>(null)
+  /** the names a formula of the sheet can use, read when one is begun */
+  const [names, setNames] = useState<BookName[]>([])
   const [ctx, setCtx] = useState<{ x: number; y: number } | null>(null)
   /** paint format: style index copied from the active cell, applied to the next selection */
   const [painter, setPainter] = useState<number | null>(null)
@@ -2421,18 +2427,35 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
-  const word = fctx?.word && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
+  // (a reference pointed at is no word being typed: the arrows go on pointing, also at Q1 beside a name Q1_Sales)
+  const typing = fctx?.word && !pointActive && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
+  const word = typing && edit?.chosen?.s === typing.s && edit.chosen.text === typing.text ? undefined : typing
+  // (before a parenthesis only a function can stand)
+  const offered = word?.call ? NO_NAMES : names
   // a formula that begins ("=" and nothing after it yet): the functions the reader enters most are offered
   const begun = !!edit && !!fctx && edit.noSuggest !== 0 && edit.caret === edit.caretEnd && edit.caret > 0 && !edit.value.slice(1).trim()
   // (TRUE and FALSE are values as they stand: no function is offered for them, Enter enters "=A1=TRUE")
-  const sugg: FnInfo[] = begun ? commonFunctions(recentFunctions(), 8) : word && !/^(true|false)$/i.test(word.text) ? suggestFunctions(word.text, 8) : []
+  const sugg: Suggestion[] = begun ? commonFunctions(recentFunctions(), 8) : word && !/^(true|false)$/i.test(word.text) ? suggestWords(word.text, offered, 8) : []
   const hint = !sugg.length && fctx?.call ? functionInfo(fctx.call.name) : undefined
   const sugKey = begun ? '=' : word ? `${word.s}:${word.text}` : ''
   // The function the keys are on: the first one of a name being typed. Of the functions offered as a formula begins,
   // none (-1) until Alt+Down goes into the list: the arrows still point at cells there, and Enter enters what is typed.
   const sugIdx = sugAt?.key === sugKey ? Math.min(sugAt.idx, sugg.length - 1) : begun ? -1 : 0
-  const setSugIdx = (idx: number) => setSugAt({ key: sugKey, idx })
+  /** Enter enters what is typed (`=Rate`, not a function it is the start of), but for a function the keys went to in the list */
+  const keyed = sugAt?.key === sugKey && sugAt.keyed
+  const setSugIdx = (idx: number, by?: 'keys') => setSugAt({ key: sugKey, idx, keyed: by === 'keys' || keyed })
   useEffect(() => setSugAt(null), [sugKey])
+
+  const naming = !!fctx
+  const nameSheet = edit?.sheet
+  useEffect(() => {
+    if (!naming || nameSheet === undefined) return
+    let live = true
+    client.call('xlsx.names', store.indexOf(nameSheet)).then((n) => live && setNames(n), () => {})
+    return () => {
+      live = false
+    }
+  }, [naming, nameSheet])
 
   const inputEl = (): HTMLTextAreaElement | null => (inCell ? editRef.current : fxRef.current)
 
@@ -2502,12 +2525,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
-  const accept = (f: FnInfo) => {
+  const accept = (f: Suggestion) => {
     // (a formula that begins has no word yet: the name goes in at the caret)
     const w = word ?? (begun && edit ? { s: edit.caret, e: edit.caret, call: false } : undefined)
     if (!w) return
     setEdit((p) => {
       if (!p) return p
+      if (f.of !== undefined) {
+        const at = w.s + f.name.length
+        return { ...p, value: p.value.slice(0, w.s) + f.name + p.value.slice(w.e), caret: at, caretEnd: at, sync: p.sync + 1, point: undefined, chosen: { s: w.s, text: f.name } }
+      }
       const noArgs = !f.args.length && !f.variadic
       const ins = f.name + (w.call ? '' : noArgs ? '()' : '(')
       const caret = w.s + f.name.length + (noArgs && !w.call ? 2 : 1)
@@ -3667,15 +3694,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         // until then the arrows, Tab and Enter are the cell's
         if (e.key === 'ArrowDown' && e.altKey && !mod) {
           e.preventDefault()
-          setSugIdx(0)
+          setSugIdx(0, 'keys')
           return
         }
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault()
         const n = sugg.length
-        setSugIdx((sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n)
+        setSugIdx((sugIdx + (e.key === 'ArrowDown' ? 1 : n - 1)) % n, 'keys')
         return
-      } else if (e.key === 'Tab' || (e.key === 'Enter' && !e.altKey && !e.shiftKey && !mod)) {
+      } else if (e.key === 'Tab' ? keyed || !word || !isBookName(word.text, offered) : e.key === 'Enter' && keyed && !e.altKey && !e.shiftKey && !mod) {
         e.preventDefault()
         accept(sugg[sugIdx])
         return
@@ -3758,9 +3785,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const on = i === sugIdx
           return (
             // (while the keys are not in the list, the pointer over it does not take them there: Enter still enters the cell)
-            <div key={f.name} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
+            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
               <span className="de-fsug-name">{f.name}</span>
-              <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>
+              {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
               {on && <div className="de-fsug-desc">{f.desc}</div>}
             </div>
           )
