@@ -836,6 +836,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   })
 
   const replaceMatch = (m: Match, text: string) => opInsert(editor, { a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, text)
+  /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
+  const fromBar = (apply: () => void) => {
+    const sel = editor.input.sel() ?? editor.all()
+    if (sel) editor.input.withFormatSelection(sel, apply)
+  }
 
   // (the document's default tab stop, its decimal symbol, and its lines under the spaces a line ends with: read by `.de-p`)
   const docStyle = {
@@ -1520,10 +1525,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
           onClose={closeFind}
           tick={find.tick}
+          onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}
           onReplace={(text, all) => {
             if (!matches.length) return
             // (all: over the whole document, not only the matches shown)
-            if (all) collectMatches(find.q, Infinity).reverse().forEach((m) => replaceMatch(m, text))
+            if (all) fromBar(() => collectMatches(find.q, Infinity).reverse().forEach((m) => replaceMatch(m, text)))
             else replaceMatch(matches[Math.min(find.idx, matches.length - 1)], text)
           }}
         />
