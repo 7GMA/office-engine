@@ -5,9 +5,9 @@ import { DocumentClient } from '../src/core/worker/client'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
+import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../src/react/edit/input'
 import { plen, type RRun, type Sel } from '../src/react/edit/rich'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, para, wordPart } from './docx-builder'
 
 const clients: DocumentClient[] = []
 afterEach(() => {
@@ -229,6 +229,93 @@ test('the number of a list item has the format its text ends in, once Enter is p
   expect(e.ed.para('2')!.lst).toBeUndefined()
 })
 
+describe('a mark with a look of its own beside plain text of the file', () => {
+  const NUMBERS = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+  const RED = '<w:rPr><w:b/><w:color w:val="C00000"/></w:rPr>'
+  const NUM = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+  const own = (text: string, { list = true, rPr = '', mark = RED } = {}) => `<w:p><w:pPr>${list ? NUM : ''}${mark}</w:pPr>${run(text, rPr)}</w:p>`
+  const open = async (body: string) => editor(
+      await bareDocx(body, {
+        rels: '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>',
+        types: '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>',
+        files: { 'word/numbering.xml': wordPart('numbering', NUMBERS) },
+      }),
+    )
+  /** the look of the mark of each paragraph, as it is written */
+  const marks = (xml: string) => [...xml.matchAll(/<w:p>.*?<\/w:p>/g)].map((m) => /<w:pPr>.*?(<w:rPr>.*?<\/w:rPr>)?<\/w:pPr>/.exec(m[0])?.[1] ?? '')
+  const body = (xml: string) => /<w:body>.*<\/w:body>/s.exec(xml)![0]
+
+  for (const list of [true, false])
+    for (const rPr of ['', '<w:lang w:val="de-DE"/>'])
+      test(`stays with Enter, ${list ? 'the number' : 'the mark'} of both; what is typed is plain${rPr ? ' (a run that only says its language)' : ''}`, async () => {
+        const e = await open(own('item', { list, rPr }) + para('last'))
+        e.select('0', 4)
+        e.enter()
+        await e.settle()
+        // (the empty line is typed in plain, whatever its mark looks like)
+        expect(e.ed.state()!.b).toBe(false)
+        e.type('two')
+        expect(e.looks()).toEqual(['item', 'two', 'last'])
+        const again = await e.reopened()
+        expect(marks(again.xml)).toEqual([RED, RED, ''])
+        expect(again.looks()).toEqual(['item', 'two', 'last'])
+        if (list) expect(again.st.blocks.slice(0, 2).map((b) => (b as Paragraph).marker?.s.color)).toEqual(['#c00000', '#c00000'])
+        while (e.ed.canUndo) e.ed.undo()
+        expect(marks((await e.reopened()).xml)).toEqual([RED, ''])
+      })
+
+  test('stays where all of the text is deleted and typed again', async () => {
+    const e = await open(own('item', { list: false }))
+    opDelete(e.ed, e.select('0', 0, 4))
+    await e.settle()
+    e.select('0', 0)
+    expect(e.ed.state()!.b).toBe(false)
+    e.type('new')
+    expect(e.looks()).toEqual(['new'])
+    const again = await e.reopened()
+    expect([marks(again.xml), again.looks()]).toEqual([[RED], ['new']])
+  })
+
+  for (const list of [true, false])
+    for (const wait of [false, true])
+      test(`Enter at the start and Backspace give ${list ? 'an item' : 'a paragraph'} back as it was${wait ? ' (after the engine answered)' : ''}`, async () => {
+        // (formatted text too: with another look than its mark, and with a mark that has none)
+        for (const [rPr, mark] of [['', RED], ['<w:i/>', RED], ['<w:i/>', '']]) {
+          const e = await open(own('item', { list, rPr, mark }) + para('last'))
+          const was = body((await e.reopened()).xml)
+          e.select('0', 0)
+          e.enter()
+          if (wait) await e.settle()
+          // (in a list Backspace takes the item out of it: Delete in the empty one)
+          if (list) opDeleteForward(e.ed, e.select('0', 0))
+          else opBackspace(e.ed, e.select('1', 0))
+          expect(e.st.blocks.length).toBe(2)
+          expect(body((await e.reopened()).xml)).toBe(was)
+        }
+      })
+
+  test('what is saved is the same for text of the file and for text typed since', async () => {
+    for (const list of [true, false])
+      for (const rPr of ['', '<w:i/>']) {
+        const out: string[] = []
+        for (const reopen of [false, true]) {
+          let e: Awaited<ReturnType<typeof editor>> = await open(own('item', { list, rPr }))
+          for (const text of ['two', 'three']) {
+            const last = String(e.st.blocks.length - 1)
+            e.select(last, e.len(last))
+            e.enter()
+            e.type(text)
+            if (reopen) e = await e.reopened()
+          }
+          const { xml } = await e.reopened()
+          out.push(marks(xml).join('|') + e.looks().join('|'))
+        }
+        expect(out[1]).toBe(out[0])
+        expect(out[0]).toContain(rPr ? '<w:rPr><w:i/></w:rPr>' : RED)
+      }
+  })
+})
+
 test('in a table cell, and with changes tracked', async () => {
   const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p(run('rich', RICH))}</w:tc></w:tr></w:tbl>`
   const e = await editor(await bareDocx(cell + p(run('bold', '<w:b/>'))))
@@ -254,7 +341,7 @@ test('random edits: what the editor shows is what the saved file has', async () 
   let seed = 7
   const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
   for (let round = 0; round < 60; round++) {
-    const e = await editor(await bareDocx(p(run('one', RICH), run(' two')) + `<w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr></w:p>` + p(run('three', '<w:b/>'))))
+    const e = await editor(await bareDocx(p(run('one', RICH), run(' two')) + `<w:p><w:pPr><w:rPr><w:i/></w:rPr></w:pPr></w:p>` + p(run('three', '<w:b/>')) + (round % 2 ? `<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr>${run('four')}</w:p>` : '')))
     const steps: string[] = []
     for (let k = 0; k < 14; k++) {
       const pa = String(rnd(e.st.blocks.length))

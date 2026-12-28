@@ -7,6 +7,7 @@
  * place in it is a paragraph and an offset. A join takes out the start of a paragraph, an Enter puts one in: a paragraph
  * is there (with its id, its style) as long as its start is, and holds the text from there to the next start.
  */
+import { markedAs } from '../../core/docx/spec'
 import type { Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { endAlike, normalize, plen, runsText, sliceRuns, textDiff, type RRun } from '../edit/rich'
 
@@ -163,12 +164,6 @@ export function cutOf(before: Paragraph[], next: Paragraph[], [head, tail]: [num
 
 /** `x` as JSON, whatever order its keys were set in */
 const stable = (x: unknown) => JSON.stringify(x, (_, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
-/** `pd` with this mark: how a paragraph's mark looks goes with its text (an Enter, all of it deleted), and is no look someone gave it */
-const markedAs = (pd: ParaDirty | undefined, mark: ParaDirty['mark']): ParaDirty | undefined => {
-  if (pd?.mark === mark) return pd
-  const { mark: _, ...rest } = pd ?? {}
-  return mark ? { ...rest, mark } : Object.keys(rest).length ? rest : undefined
-}
 const lookOf = (p: Paragraph, pd = p.pd) => stable([p.sid, markedAs(pd, undefined), p.ps])
 /** what the second half of a split paragraph says besides: the page break before the paragraph stays with the first */
 const half = (pd?: ParaDirty): ParaDirty => ({ ...pd, pageBreak: false })

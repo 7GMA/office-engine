@@ -3,7 +3,7 @@
  * mirrors every change to the worker (which regenerates the XML).
  */
 import { awayWords, webAddress } from '../../core/docx/away'
-import { fileTable, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableOp,
@@ -571,7 +571,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
-    return { ...this.withRuns(a, runs), orig: [...this.origOf(a), ...this.origOf(b)] }
+    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...this.origOf(a), ...this.origOf(b)] }
+    // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
+    const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
+    return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
   }
 
   // ---------------------------------------------------------------- mutation core

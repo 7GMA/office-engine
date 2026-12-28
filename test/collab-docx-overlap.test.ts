@@ -230,6 +230,25 @@ describe('collab docx: a change and one of the look at the same moment', () => {
           })
   })
 
+  test('plain text beside a mark the file gives a look: the mark stays, what anyone types in the empty line is plain (#343)', async () => {
+    const doc = `<w:p><w:pPr><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>Alpha</w:t></w:r></w:p>` + para('End')
+    for (const by of [0, 1])
+      await room(doc, 2, async (cs, hub, src) => {
+        await race(cs, [0, 1], [enter(0, 5), () => {}])
+        await same(cs, ['Alpha', '', 'End'], hub, src)
+        await race(cs, [0, 1], [0, 1].map((i) => (i === by ? type(1, 0, 'X') : () => {})))
+        await same(cs, ['Alpha', 'X', 'End'], hub, src)
+        for (const c of cs) {
+          expect((c.st.blocks[1] as Paragraph).runs).toMatchObject([{ text: 'X' }])
+          expect((c.st.blocks[1] as Paragraph).runs[0]).not.toMatchObject({ s: { b: true } })
+          const re = await load(await c.client.call('save'))
+          expect(re.st.blocks.slice(0, 2).map((b) => (b as Paragraph).runs.map((r) => (r.t === 'text' ? [r.text, !!r.s.b] : [])))).toEqual([[['Alpha', false]], [['X', false]]])
+          re.client.destroy()
+          expect((await xmlOf(await c.client.call('save'))).match(/<w:pPr><w:rPr><w:b\/><\/w:rPr><\/w:pPr>/g)?.length).toBe(2)
+        }
+      })
+  })
+
   test('text typed over is there still when the other typed over, deleted or joined the text next to it', async () => {
     const over = (a: number, b: number, t: string): Step => (c) => opInsert(c.ed, at(0, a, 0, b), t)
     const cases: [src: string, a: Step[], b: Step[], typed: string[]][] = [

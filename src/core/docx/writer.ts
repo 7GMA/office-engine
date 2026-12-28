@@ -1313,11 +1313,18 @@ function withSect(doc: DocxDocument, p: RNode, from: number | undefined, at: Sco
   return { ...p, c: own ? p.c.map((c) => (c === own ? pPr : c)) : [pPr, ...p.c] }
 }
 
+/** a paragraph as it is written. `plain`: its mark has a look that text typed in it, while it is empty, does not take (see `ParaDirty.mark`) */
+interface Written {
+  xml: string
+  map: GenRun[]
+  plain?: boolean
+}
+
 /**
  * A paragraph as XML that stands where the one it is made from (`spec.from`) does in the file: what comes from another
  * one has the namespaces it uses that are not declared there (see `moved`).
  */
-export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{ xml: string; map: GenRun[] }> {
+export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<Written> {
   const tpl = origPara(doc, spec.from)
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
@@ -1436,16 +1443,19 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
   const mark = spec.pd?.mark
+  /** the text the mark goes with has no look of its own, and the mark has: it stays as it is, beside that text */
+  let plain = false
   if (mark) {
     const own = baseRPr(mark.src) ?? el(W + 'rPr')
     if (mark.set?.link === null) dropLinkLook(own, mark.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
     if (mark.set) applyRunSet(own, mark.set, W)
     removeKids(own, (l) => l === 'rPrChange' || l === 'mdMark' || l === 'src')
+    plain = !mark.bare && noLook(own) && !noLook(markRPr)
     // (what is tracked of the mark is no part of its look, and stays)
     const tracked = kidsOf(markRPr).filter((c) => PARA_CHANGES.has(local(c.q)))
     const last = tracked.filter((c) => local(c.q) === 'rPrChange')
     own.c = [...tracked.filter((c) => !last.includes(c)), ...own.c, ...last]
-    setOrdered(pPr, own.c.length ? own : undefined, 'rPr', PPR_ORDER)
+    if (!plain) setOrdered(pPr, own.c.length ? own : undefined, 'rPr', PPR_ORDER)
   }
   /** the tracked change of format in `rPr`, written from the run `src` of the file, has an id of its own each time but the first */
   const ownFormatChange = (rPr: RNode | undefined, src: SrcRef | undefined) => {
@@ -1764,7 +1774,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
   let attrs = tpl?.a ?? ''
   if (spec.pid !== spec.from) attrs = attrs.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
   const ppr = pPr.c.length ? serialize(pPr) : ''
-  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map }
+  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(plain ? { plain } : {}) }
 }
 
 /**
@@ -1779,7 +1789,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
  * `sect`: the paragraph of the file whose section break it ends with. That depends on what follows it, it is no part of
  * its content: one as read can have another than in the file, or none (see `DocxDocument.sectFrom`).
  */
-async function paraXml(doc: DocxDocument, spec: ParaSpec): Promise<{ xml: string; map: GenRun[]; read: boolean; file: boolean; sect: number | undefined }> {
+async function paraXml(doc: DocxDocument, spec: ParaSpec): Promise<Written & { read: boolean; file: boolean; sect: number | undefined }> {
   const orig = origPara(doc, spec.pid)
   const sect = sectFrom(doc, spec)
   if (orig && spec.pristine) return { xml: serialize(orig), map: srcMap(spec.pid, orig), read: true, file: true, sect }
@@ -1908,9 +1918,9 @@ export async function convertParas(doc: DocxDocument, specs: ParaSpec[], bare = 
   if (!doc.ready) throw new Error('Document is still loading')
   const out: Block[][] = []
   for (const spec of specs) {
-    const { xml, map, file } = await paraXml(doc, spec)
+    const { xml, map, file, plain } = await paraXml(doc, spec)
     const inBoxes = boxParas(doc, spec, file)
-    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : doc.info.get(spec.from)?.layer, undefined, file, inBoxes.map((b) => b.id))
+    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : doc.info.get(spec.from)?.layer, undefined, file, inBoxes.map((b) => b.id), plain)
     markBoxes(doc, blocks, inBoxes)
     const paras = blocks.filter((b): b is Paragraph => b.t === 'p')
     for (const p of paras) {
@@ -2221,7 +2231,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const x = await paraXml(doc, spec)
     keepPara(doc, spec.pid, x)
     const inBoxes = boxParas(doc, spec, x.file)
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id))
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.plain)
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
@@ -2348,6 +2358,8 @@ const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorder
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
 const ROW_CHANGES = new Set(['ins', 'del', 'trPrChange', 'tblPrExChange'])
 const PARA_CHANGES = new Set(['ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'pPrChange'])
+/** whether `rPr` says nothing of how text looks: at most its language, and what is tracked */
+const noLook = (rPr: RNode | undefined) => kidsOf(rPr).every((c) => local(c.q) === 'lang' || local(c.q) === 'noProof' || PARA_CHANGES.has(local(c.q)))
 
 function rawRows(tbl: RNode): RNode[] {
   const out: RNode[] = []
@@ -2690,7 +2702,7 @@ function markBoxes(doc: DocxDocument, blocks: Block[], boxes: BoxPara[]) {
 }
 
 /** a paragraph of a regenerated table, as `paraXml` gives it; `inBoxes`: those in its text boxes */
-type CellPara = { spec: ParaSpec; xml: string; map: GenRun[]; file: boolean; inBoxes: BoxPara[] }
+type CellPara = Written & { spec: ParaSpec; file: boolean; inBoxes: BoxPara[] }
 
 /** a cell of a table of the file: its place in the grid, as the reader has it (see `Converter.table`) */
 interface SourceCell {
@@ -3236,14 +3248,14 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   }
   const want = new Set(op.want)
   const blocks: Record<number, Block[]> = {}
-  for (const { spec, xml, map, file } of paras) {
+  for (const { spec, xml, map, file, plain } of paras) {
     made(doc, spec)
     const prev = doc.info.get(spec.pid)
     const tpl = doc.info.get(spec.from) ?? prev
     const inBoxes = boxes.get(spec.pid)!
     if (convertsBoxes(doc, spec.pid, inBoxes, want.has(spec.pid))) want.add(spec.pid)
     if (!tpl || (prev?.xml === xml && !want.has(spec.pid))) continue
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, tpl.layer, prev?.marker, file, inBoxes.map((b) => b.id))
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, tpl.layer, prev?.marker, file, inBoxes.map((b) => b.id), plain)
     // (never an edit's anchor: the place kept is only there to have one)
     const { item, ord } = prev ?? tpl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst, xml })

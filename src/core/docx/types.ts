@@ -380,7 +380,8 @@ export interface ParaDirty {
   pageBreak?: boolean | null
   /**
    * the look of the paragraph's mark (of an empty line and what is typed there, of a list's number): that of a run
-   * written from `src` with `set` over it. `bare`: text of no run of the file, and the mark, start from the style alone,
+   * written from `src` with `set` over it. Where that run has none, a mark that has one keeps it (what is typed in the
+   * line is plain all the same). `bare`: text of no run of the file, and the mark, start from the style alone,
    * not from the mark of the paragraph this one is made from
    */
   mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
