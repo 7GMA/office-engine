@@ -72,20 +72,22 @@
  *   is in one follows from the references the formulas ask for, a spill's cells being its formula's: a circle through one
  *   shows 0 and is never iterated; a sheet added, duplicated, moved or renamed computes what reads sheets by their order
  *   again, and a duplicated one all its formulas
- * - 32: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
+ * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
+ *   those cells out of them, where it left them and put its own beside them
+ * - 33: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
  *   of the language it was made in)
- * - 33: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
+ * - 34: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
  *   the view as not scrolled
- * - 34: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
+ * - 35: a CSV or text file in Windows-1252 with Italian or Catalan words such as `può` is not read as Vietnamese (each
  *   copy reads the upload itself)
- * - 35: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
+ * - 36: the sheet of an opened CSV file is called what an import and a rename would call it: an apostrophe at either end
  *   of the name, and what a sheet name cannot have, is `_` (each copy reads the upload itself)
- * - 36: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
+ * - 37: rows that a kept criterion of a filter hides (a comparison, a top 10, dates, a color) stay hidden when values are
  *   chosen in another column
- * - 37: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
+ * - 38: a Ctrl+Z at the end of a CSV, text or HTML file (DOS) is no row and no paragraph (each copy reads the upload
  *   itself)
  */
-export const OPS_REV = 37
+export const OPS_REV = 38
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

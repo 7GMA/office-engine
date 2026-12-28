@@ -85,7 +85,7 @@ function rawComments(xml: string): Map<number, string> {
   const out = new Map<number, string>()
   const re = /<(\w+:)?comment\b[^>]*?(\/>|>[\s\S]*?<\/\1comment>)/g
   for (let m = re.exec(xml); m; m = re.exec(xml)) {
-    const id = /\s(?:\w+:)?id="(-?\d+)"/.exec(m[0].slice(0, m[0].indexOf('>') + 1))
+    const id = /\s(?:\w+:)?id\s*=\s*["'](-?\d+)["']/.exec(m[0].slice(0, m[0].indexOf('>') + 1))
     if (id) out.set(Number(id[1]), m[0])
   }
   return out
@@ -170,7 +170,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
 
 /** the start / end marks and reference runs of comments in body XML */
 const MARK_RE = /<(\w+:)?(commentRangeStart|commentRangeEnd)\b([^>]*?)\/?>(?:<\/\1\2>)?|<(\w+:)?r(?:\s[^>]*)?>(?:(?!<\/?\4r[\s>])[\s\S])*?<\4commentReference\b([^>]*?)\/?>(?:(?!<\/?\4r[\s>])[\s\S])*?<\/\4r>/g
-const ID_RE = /\s(?:\w+:)?id="([^"]*)"/
+const ID_RE = /\s(?:\w+:)?id\s*=\s*["']([^"']*)["']/
 
 /** what the save of the body found: thread roots with a range in it */
 export interface FixResult {
@@ -412,7 +412,7 @@ function commentXml(c: DocComment, n: number, paraIds: string[]): string {
 
 /** a comment element read from the file, with its id set to `n` and its last paragraph given `paraId` when it had none */
 function keepXml(xml: string, n: number, paraId: string, had: boolean): string {
-  let out = xml.replace(/^(<(?:\w+:)?comment\b[^>]*?\s(?:\w+:)?id=")-?\d+"/, `$1${n}"`)
+  let out = xml.replace(/^(<(?:\w+:)?comment\b[^>]*?\s(?:\w+:)?id\s*=\s*)(["'])-?\d+\2/, `$1$2${n}$2`)
   if (!had) {
     let at = -1
     const re = /<w:p(?=[\s>/])/g

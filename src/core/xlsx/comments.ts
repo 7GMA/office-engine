@@ -5,6 +5,7 @@
  * written as a threaded comment, with an id derived from where it was so it keeps that id.
  */
 import { CommentStore, fileText, guidFrom, type CommentUser, type DocComment, asDateTime } from '../comments'
+import { plainStream } from '../xmlform'
 import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { PartData } from '../zipwrite'
@@ -267,7 +268,7 @@ function legacyBody(root: DocComment, replies: DocComment[]): string {
 function noteShapes(vml: string | undefined): Map<string, string> {
   const out = new Map<string, string>()
   if (!vml) return out
-  const re = /<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType="Note"[\s\S]*?<\/v:shape>/g
+  const re = /<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType=["']Note["'][\s\S]*?<\/v:shape>/g
   for (let m = re.exec(vml); m; m = re.exec(vml)) {
     const row = /<x:Row>\s*(\d+)\s*<\/x:Row>/.exec(m[0])
     const col = /<x:Column>\s*(\d+)\s*<\/x:Column>/.exec(m[0])
@@ -318,7 +319,7 @@ const VML_HEAD = (block: number) =>
 /** VML of a sheet with its note shapes replaced by `shapes` (other drawings in it stay) */
 function vmlWith(old: string | undefined, shapes: string, block: number): string {
   if (!old) return `${VML_HEAD(block)}${shapes}</xml>`
-  const kept = old.replace(/<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType="Note"[\s\S]*?<\/v:shape>/g, '')
+  const kept = old.replace(/<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType=["']Note["'][\s\S]*?<\/v:shape>/g, '')
   const end = kept.lastIndexOf('</xml>')
   if (end < 0) return `${VML_HEAD(block)}${shapes}</xml>`
   // a drawing that held notes only, written here: made again as for a sheet that had none (its place among the sheets
@@ -414,7 +415,7 @@ function linkSheet(pkg: OpcPackage, path: string, rid: string | null) {
   if (cur === null) return
   if (cur !== undefined && typeof cur === 'function' && wrapped.has(cur)) cur = wrapped.get(cur)
   const base = cur
-  const fn = patchTail(() => (base === undefined ? pkg.zip.stream(path) : toStream(base)), (tail, P) => fixTail(tail, P, rid))
+  const fn = patchTail(async () => plainStream(await (base === undefined ? pkg.zip.stream(path) : toStream(base))), (tail, P) => fixTail(tail, P, rid))
   wrapped.set(fn, base)
   pkg.setPart(path, fn)
 }

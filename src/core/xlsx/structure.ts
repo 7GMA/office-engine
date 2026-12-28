@@ -16,6 +16,7 @@ export interface Snapshot {
   formulas: Map<number, string>
   arrays: Map<number, Merge>
   dynamic: Set<number>
+  uncomputed: Set<number>
   xtra: Map<number, CellXtra>
   shifts: Shift[]
   merges: Merge[]
@@ -41,6 +42,7 @@ export function snapshot(d: SheetData): Snapshot {
   return {
     rows: d.rows.slice(),
     formulas: new Map(d.formulas),
+    uncomputed: new Set(d.uncomputed),
     arrays: new Map(d.arrays),
     dynamic: new Set(d.dynamic),
     // (an entry is never changed in place)
@@ -65,6 +67,7 @@ export function restore(d: SheetData, s: Snapshot) {
   // (the rows of the snapshot themselves: they are held, a change copies them)
   d.rows = s.rows.slice()
   d.formulas = new Map(s.formulas)
+  d.uncomputed = new Set(s.uncomputed)
   d.arrays = new Map(s.arrays)
   d.dynamic = new Set(s.dynamic)
   d.xtra = new Map(s.xtra)
@@ -268,6 +271,19 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
     formulas.set(r * MAX_COL + c, shiftFormula(f, op))
   }
   d.formulas = formulas
+  const uncomputed = new Set<number>()
+  for (const key of d.uncomputed) {
+    let r = Math.floor(key / MAX_COL)
+    let c = key % MAX_COL
+    const v = axis === 'row' ? r : c
+    if (delta < 0 && v >= at && v < end) continue
+    if (v >= at) {
+      if (axis === 'row') r += delta
+      else c += delta
+    }
+    uncomputed.add(r * MAX_COL + c)
+  }
+  d.uncomputed = uncomputed
   // array formulas: with their first cell, over the cells they still fill
   const arrays = new Map<number, Merge>()
   const dynamic = new Set<number>()
