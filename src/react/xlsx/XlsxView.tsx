@@ -554,6 +554,23 @@ class XlsxStore {
   clip: { text: string; data: XlsxClip; cut: boolean; from: ClipFrom } | null = null
   /** the result of an edit that does not forget the cells copied: their paste, the columns widened after it */
   kept: XlsxEditResult | null = null
+  /**
+   * Sends an edit after which cells cut are cut no longer. That is known of the edit, not seen in its answer: one that
+   * makes a table grow says as much of the sheet as a column's width does. (Those cut after it was sent stay so.)
+   */
+  async forgets(p: Promise<XlsxEditResult | null>): Promise<XlsxEditResult | null> {
+    const from = this.clip?.from
+    if (!from) return p
+    from.sent++
+    const res = await p.catch((e) => {
+      from.sent--
+      throw e
+    })
+    if (res) from.pending = null
+    else from.sent--
+    return res
+  }
+
   /** edits sent and not answered yet that may take the cells cut elsewhere: their paste waits to hear where they are */
   carrying = new Set<Promise<unknown>>()
 
@@ -607,9 +624,9 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
       const sheet = store.indexOf(h.sheet)
       if (sheet < 0) return void notEntered(cells.map((x) => x.input).join(' '))
       try {
-        const res = cells.length
-          ? await client.call('xlsx.set', sheet, cells, { ...h.options, validate: true, ...(addRow ? { addRow } : {}) })
-          : await client.call('xlsx.addRow', sheet, addRow!)
+        const res = await store.forgets(
+          cells.length ? client.call('xlsx.set', sheet, cells, { ...h.options, validate: true, ...(addRow ? { addRow } : {}) }) : client.call('xlsx.addRow', sheet, addRow!),
+        )
         store.applied(res, meta)
         if (res?.history) store.history = res.history
         store.edited()
@@ -2356,12 +2373,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const run = (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo' = 'edit', clip: 'forgets' | 'keeps' | 'carries' = kind === 'edit' ? 'forgets' : 'carries') =>
     clip === 'carries' ? store.carry(ran(p, kind, clip)) : ran(p, kind, clip)
   const ran = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo', clip: 'forgets' | 'keeps' | 'carries') => {
-    const from = clip === 'forgets' ? store.clip?.from : undefined
-    if (from) from.sent++
     try {
-      const res = await p
+      const res = await (clip === 'forgets' ? store.forgets(p) : p)
       if (clip === 'keeps') store.kept = res
-      if (from && !res) from.sent--
       lastEdit.current = res
       store.applied(res, meta)
       // the tag offers to redo the fill it came from: after an undo, a redo or any other edit it would write over them
@@ -2386,7 +2400,6 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setDetailTick((t) => t + 1)
       return true
     } catch (e) {
-      if (from) from.sent--
       sayRefused(e)
       return false
     }

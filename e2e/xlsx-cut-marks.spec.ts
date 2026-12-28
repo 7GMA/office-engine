@@ -228,6 +228,53 @@ test('cut, and pasted at once: the keys do not wait for the worker', async () =>
   expect(v.errors).toEqual([])
 })
 
+/** a table in A1:B3, and cells beside it */
+const withTable = async () => {
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const blob = await book({
+    sheets: [{ name: 'S', rows: rows([['Item', 'Qty', null, 'cut one', 'cut two'], ['Pen', 2], ['Ink', 3], [], [], [], [], [null, null, null, 'far']]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+    types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+    parts: {
+      'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/table" Target="../tables/table1.xml"/></Relationships>`,
+      'xl/tables/table1.xml': `<table xmlns="${NS}" id="1" name="List" displayName="List" ref="A1:B3"><autoFilter ref="A1:B3"/><tableColumns count="2"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/></tableColumns></table>`,
+    },
+  })
+  return viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'b.xlsx', editable: true })
+}
+
+test('a table that grows: what is typed under it ends the cut as anywhere, and cells pasted there are marked no more', async () => {
+  const v = await withTable()
+  await v.clickCell('D8')
+  await press(v, 'ControlOrMeta+x')
+  await marked(v, 'D8')
+  await v.typeCell('A4', 'new')
+  await v.waitShown('A4', 'new')
+  await marks(v).waitFor({ state: 'detached' })
+  // (pasted now, it is a copy)
+  await v.clickCell('F5')
+  await press(v, 'ControlOrMeta+v')
+  await v.waitShown('F5', 'far')
+  expect(await v.shown('D8')).toBe('far')
+
+  await v.selectRange('D1', 'E1')
+  await press(v, 'ControlOrMeta+x')
+  await marked(v, 'D1', 'E1')
+  await v.clickCell('A5')
+  await press(v, 'ControlOrMeta+v')
+  await v.waitShown('B5', 'cut two')
+  await emptied(v, 'D1')
+  await marks(v).waitFor({ state: 'detached' })
+  await press(v, 'ControlOrMeta+z')
+  // (the table gives up its row)
+  await v.page.waitForTimeout(300)
+  expect(await marks(v).count()).toBe(0)
+  await press(v, 'ControlOrMeta+z')
+  await v.waitShown('D1', 'cut one')
+  expect(await marks(v).count()).toBe(0)
+  expect(v.errors).toEqual([])
+})
+
 test('in a room: rows someone inserts take the mark along; what they type in the cells ends the cut', async () => {
   const PORT = 19_000 + Math.floor(Math.random() * 900)
   const server = Bun.spawn(['bun', 'scripts/collab-server.ts'], { env: { ...process.env, PORT: String(PORT) }, stdout: 'ignore', stderr: 'inherit' })
