@@ -23,6 +23,8 @@ export interface ApplyResult {
   undo?: unknown
   /** returned to the caller of `submit` */
   result?: unknown
+  /** a local op that follows from this one (of a kind that is not pessimistic): applied and shared right after it */
+  next?: unknown
 }
 
 export type ApplyKind = 'local' | 'replay' | 'remote'
@@ -322,6 +324,16 @@ export class CollabSession<Op = unknown> {
             return reject(e)
           }
           this.buffer.push({ op, applied: true, undo: res.undo })
+          // (what follows from it is applied before anything else asked of the session, and before its caller goes on)
+          if (res.next) {
+            try {
+              const next = res.next as Op
+              const more = await this.adapter.apply(next, 'local')
+              this.buffer.push({ op: next, applied: true, undo: more.undo })
+            } catch (e) {
+              this.emit('error', e as Error)
+            }
+          }
           resolve(res.result)
         }
         await this.flush()

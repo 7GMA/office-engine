@@ -1,4 +1,5 @@
 /** RTF tokenizer: groups, control words / symbols, text, `\'hh` bytes and `\bin` data, read from the file's bytes. */
+import { charsetCp, isLeadByte } from './codepage'
 
 export const END = 0
 export const OPEN = 1
@@ -36,7 +37,79 @@ function nameOf(b: Uint8Array, s: number, e: number): string {
   return x
 }
 
+/**
+ * Whether the file writes the second byte of a double-byte character as it is, also where that byte is `\`, `{` or
+ * `}`. A writer that does not escape them leaves signs that a file which escapes them cannot have: a first byte with a
+ * brace right after it, or with a `\` that no escaped character follows. A first byte, `\\par` (or another word that
+ * ends a line or a cell) is a weaker sign: it counts where nothing shows that the file escapes. Only text of a
+ * double-byte font has first bytes (a raw é of a Western run is a letter of its own), so the font is followed through
+ * the file. Without a sign the bytes are read as RTF syntax, as the specification has it (`lead\\` is the first byte
+ * and an escaped trail byte).
+ */
+function writesRawTrails(b: Uint8Array): boolean {
+  const lx = new Lexer(b)
+  let ansi = 1252
+  let deff: number | undefined
+  const fonts = new Map<number, number>()
+  type Font = { f?: number; ea?: number; dbch?: boolean }
+  let font: Font = {}
+  const outer: Font[] = []
+  const isLead = (c: number) => isLeadByte(fonts.get((font.dbch ? (font.ea ?? font.f) : font.f) ?? deff ?? -1) ?? ansi, c)
+  const n = b.length
+  let strong = false
+  let word = false
+  let escaped = false
+  for (let p = 0; p < n; p++) {
+    const c = b[p]
+    if (c === 0x7b) outer.push({ ...font })
+    else if (c === 0x7d) font = outer.pop() ?? {}
+    else if (c === 0x5c) {
+      if (b[p + 1] === 0x27) {
+        // \'hh: a first byte written this way has its second one next, which is not a first byte
+        const v = HEXV[b[p + 2]] * 16 + HEXV[b[p + 3]]
+        p += 3
+        if (v >= 0x81 && isLead(v) && b[p + 1] >= 0x40 && b[p + 1] !== 0x5c && b[p + 1] !== 0x7b && b[p + 1] !== 0x7d) p++
+      } else if (isLetter(b[p + 1])) {
+        // (a control word, read as the lexer reads it: `\bin` data is stepped over)
+        lx.pos = p
+        lx.next()
+        const w = lx.word
+        const v = lx.param
+        if (w === 'f') font.f = v
+        else if (w === 'af') {
+          if (font.dbch) font.ea = v
+        } else if (w === 'dbch') font.dbch = true
+        else if (w === 'loch' || w === 'hich' || w === 'rtlch' || w === 'ltrch') font.dbch = false
+        else if (w === 'plain') font = {}
+        else if (w === 'deff') deff = v
+        else if (w === 'ansicpg') ansi = v
+        // (in the font table, which stands before the text)
+        else if (w === 'fcharset' && font.f !== undefined) fonts.set(font.f, charsetCp(v, ansi))
+        else if (w === 'cpg' && font.f !== undefined) fonts.set(font.f, v)
+        p = lx.pos - 1
+      } else p++
+    } else if (c >= 0x81 && isLead(c)) {
+      const y = b[p + 1]
+      if (y === 0x7b || y === 0x7d) strong = true
+      if (y === 0x5c) {
+        const x = b[p + 2]
+        if (x === 0x5c) {
+          const next = String.fromCharCode(...b.subarray(p + 3, p + 16))
+          if (/^(par|cell|row|tab|line|nestcell|f\d+)(?![a-z])/.test(next)) word = true
+          else if (b[p + 3] === 0x5c || b[p + 3] >= 0x80) escaped = true
+        } else if (x !== 0x7b && x !== 0x7d && x !== 0x27) strong = true
+      }
+      if (y >= 0x30 && y !== 0x5c) p++
+    }
+  }
+  // one escaped trail says that the writer escapes: then read as the specification says
+  return (strong || word) && !escaped
+}
+
 export class Lexer {
+  /** whether a byte is the first of a double-byte character, in the code page of the text now */
+  isLead: (c: number) => boolean = () => false
+  private raw?: boolean
   pos = 0
   /** WORD / SYMBOL: the name ('par', '~', '*', '\n'…) */
   word = ''
@@ -135,12 +208,21 @@ export class Lexer {
     while (p < n) {
       const x = b[p]
       if (x === 0x5c || x === 0x7b || x === 0x7d || x === 13 || x === 10) break
-      p++
+      p = x >= 0x81 && this.isLead(x) ? this.pairEnd(p) : p + 1
     }
     this.start = s
     this.end = p
     this.pos = p
     return TEXT
+  }
+
+  /** where the double-byte character whose first byte is at `p` ends */
+  private pairEnd(p: number): number {
+    const y = this.b[p + 1]
+    if (!(y >= 0x30)) return p + 1
+    if (y !== 0x5c && y !== 0x7b && y !== 0x7d) return p + 2
+    this.raw ??= writesRawTrails(this.b)
+    return this.raw ? p + 2 : p + 1
   }
 
   /** Skips the rest of the current group, its closing brace included (binary data and escaped braces are stepped over). */
@@ -170,7 +252,7 @@ export class Lexer {
           if (p < n && b[p] === 0x20) p++
           if (bin && has) p = Math.min(n, p + v)
         } else p++
-      }
+      } else if (c >= 0x81 && this.isLead(c)) p = this.pairEnd(p - 1)
     }
     this.pos = Math.min(p, n)
   }

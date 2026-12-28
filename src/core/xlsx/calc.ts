@@ -213,6 +213,75 @@ export class Calc {
     if (this.indexed) this.invalidate()
   }
 
+  /**
+   * Table `was` is `now`: it took rows or columns in, or gave them back. The formulas that read what changed are looked
+   * up again, and returned to be computed with those the change wakes: those that read the table other than by their own
+   * row, or by a column it got or lost, those in the rows it took or gave (their own row of it is there now, or gone),
+   * and those in the cells of the columns. A formula that reads its own row in a row that stays is left as it is.
+   */
+  tableResized(was: TableInfo, now: TableInfo): { sheet: number; key: number }[] {
+    this.index()
+    const name = now.name.toLowerCase()
+    const columns = (t: TableInfo) => t.columns.map((c) => c.toLowerCase())
+    const [before, after] = [new Set(columns(was)), new Set(columns(now))]
+    const changed = new Set([...before, ...after].filter((c) => !before.has(c) || !after.has(c)))
+    const [r0, r1] = [Math.min(was.r1, now.r1), Math.max(was.r1, now.r1)]
+    const [c0, c1] = [Math.min(was.c1, now.c1), Math.max(was.c1, now.c1)]
+    // Most formulas of a large table read it by their own row alone, or not at all, and their text says so: only the
+    // others are walked. (`rest`: the formula without its own-row references; a defined name may read the table too,
+    // by itself or by another name.)
+    const ownRef = new RegExp(`(?<![\\w.\\]])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\[\\[#this row\\],\\[([^\\[\\]']*)\\]\\]`, 'g')
+    const through = [...this.wb.names.keys()]
+    const out: { sheet: number; key: number }[] = []
+    let said: string | undefined
+    let [own, other] = [false, false]
+    for (const [sheet, d] of this.wb.sheetsData) {
+      const on = this.wb.sheets[sheet]?.name === now.sheet
+      for (const [key, f] of d.formulas) {
+        // (the rows of a calculated column hold one text)
+        if (f !== said) {
+          said = f
+          own = other = false
+          const rest = f.toLowerCase().replace(ownRef, (_, column: string) => {
+            if (changed.has(column)) other = true
+            else own = true
+            return '0'
+          })
+          other ||= rest.includes('[') || rest.includes(name) || through.some((n) => rest.includes(n))
+        }
+        if (!own && !other) continue
+        const r = Math.floor(key / MAX_COL)
+        const c = key % MAX_COL
+        const taken = on && ((r > r0 && r <= r1) || (c > c0 && c <= c1 && r >= now.r0 && r <= r1))
+        if (!other && !taken) continue
+        const a = this.ast(sheet, key)
+        const how = a ? this.readsTable(a, sheet, name, changed) : 0
+        if (!how || (how === 1 && !taken)) continue
+        this.formulaChanged(sheet, key, d.dynamic.has(key))
+        out.push({ sheet, key })
+      }
+    }
+    return out
+  }
+
+  /** how formula `a` reads table `name`: 0 not at all, 1 by its own row only, 2 more than that (or by a column of `changed`) */
+  private readsTable(a: Ast, sheet: number, name: string, changed: Set<string>, depth = 0): 0 | 1 | 2 {
+    let how: 0 | 1 | 2 = 0
+    for (const n of namesIn(a)) {
+      if (!n.call && n.sheet === undefined && n.name.includes('[')) {
+        const s = parseStructured(n.name)
+        if (!s || (s.table !== undefined && s.table.toLowerCase() !== name)) continue
+        const own = s.thisRow && s.col0 !== undefined && ![s.col0, s.col1].some((c) => c !== undefined && changed.has(c.toLowerCase()))
+        if (!own) return 2
+        how = 1
+        continue
+      }
+      const def = depth > 8 ? undefined : this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet)
+      if (def ? this.readsTable(def, sheet, name, changed, depth + 1) : !n.call && n.name.toLowerCase() === name) return 2
+    }
+    return how
+  }
+
   /** what a defined name stands for, for a formula on `sheet`: the name local to that sheet first, then the workbook's */
   private defined(name: string, sheet: number): Ast | undefined {
     const list = this.wb.names.get(name.toLowerCase())

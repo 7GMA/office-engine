@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import { deflateSync } from 'node:zlib'
 import type { Block, DocxMeta, Inline, Paragraph, Table } from '../src/core/docx/types'
 import { rtfToDocx } from '../src/core/legacy/rtf'
@@ -219,6 +219,458 @@ describe('character formatting', () => {
     expect(xml).toContain('<w:position w:val="-4"/>')
     expect(xml).toContain('<w:vanish/>')
     expect(xml).toContain('<w:outline/>')
+  })
+})
+
+describe('text and its encoding', () => {
+  /** text as its bytes in a double-byte code page, one character a byte (found by decoding every pair) */
+  function dbcs(text: string, label: string): string {
+    const d = new TextDecoder(label)
+    const map = new Map<string, string>()
+    for (let a = 0x81; a < 0xff; a++)
+      for (let b = 0x40; b < 0xff; b++) {
+        const c = d.decode(Uint8Array.of(a, b))
+        if (c.length === 1 && c !== '\ufffd' && !map.has(c)) map.set(c, String.fromCharCode(a, b))
+      }
+    return [...text].map((c) => (c.charCodeAt(0) < 0x80 ? c : map.get(c)!)).join('')
+  }
+  const mincho = (body: string, cp = 932, charset = 128) =>
+    String.raw`{\rtf1\ansi\ansicpg${cp}\deff0{\fonttbl{\f0\fcharset${charset} MS Mincho;}}` + '\n' + body + '}'
+
+  test('double-byte text written as raw bytes, its second byte a backslash or a brace (#676)', async () => {
+    const t = (s: string) => dbcs(s, 'shift_jis')
+    const body = String.raw`\pard ` + t('五十万円') + String.raw`\par` + '\n' + t('予算表') + String.raw`\par` + '\n' + t('マツモト') + String.raw`\par` + '\n' + String.raw`End\par`
+    const { paras } = await open(mincho(body))
+    expect(texts(paras)).toEqual(['五十万円', '予算表', 'マツモト', 'End'])
+    // at the end of a group, before a control word and in a group that is skipped
+    const more = await open(mincho(String.raw`{\info{\title ${t('予算表マ')}}}\pard {\b ${t('ボ')}}{${t('表')}}\tab ${t('総務表')}\par ${t('表')}A\par End\par`))
+    expect(texts(more.paras).join('|')).toContain('ボ表\t総務表')
+    expect(texts(more.paras).at(-1)).toBe('End')
+    expect(more.blocks.length).toBe(3)
+    // the only such character of a file, before \par
+    expect(texts((await open(mincho(String.raw`\pard ${t('一覧表')}\par End\par`))).paras)).toEqual(['一覧表', 'End'])
+  })
+
+  test('raw double-byte text in the Chinese and Korean code pages (#676)', async () => {
+    for (const [cp, charset, label, word] of [[936, 134, 'gbk', '運乗俓'], [950, 136, 'big5', '許功蓋'], [949, 129, 'euc-kr', '예산표']] as const) {
+      const { paras } = await open(mincho(String.raw`\pard ${dbcs(word, label)}\par End\par`, cp, charset))
+      expect(texts(paras)).toEqual([word, 'End'])
+    }
+  })
+
+  test('a file that escapes the second byte of raw double-byte characters reads as before (#676)', async () => {
+    const t = (s: string) => dbcs(s, 'shift_jis').replace(/[\\{}]/g, '\\$&')
+    const body = String.raw`\pard ` + t('予算表') + String.raw`\par ` + t('マツモト') + String.raw`\par {\b ` + t('ボマ') + String.raw`}{` + t('表') + String.raw`}A\par ` + t('表') + String.raw`par\par`
+    const { paras } = await open(mincho(body))
+    expect(texts(paras)).toEqual(['予算表', 'マツモト', 'ボマ表A', '表par'])
+    expect(run(paras[2], 'ボマ').s.b).toBe(true)
+  })
+
+  test('Western text beside double-byte text of each way of writing it (#676)', async () => {
+    const head = String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fcharset0 A;}{\f1\fcharset128 MS Mincho;}}` + '\n'
+    // ソ (83 5C) and 表 (95 5C): all in hex; a hex lead with an escaped trail; raw, the trail escaped; raw
+    const ways = [
+      [String.raw`\'83\'5c`, String.raw`\'95\'5c`],
+      [String.raw`\'83\\`, String.raw`\'95\\`],
+      ['\x83\\\\', '\x95\\\\'],
+      ['\x83\\', '\x95\\'],
+    ]
+    const western = [['caf\xe9', 'café'], ['\x93Hi\x94', '\u201cHi\u201d'], ['{caf\xe9}', 'café'], [String.raw`{d` + '\xe9' + String.raw`j}a`, 'déja']]
+    for (const [so, hyo] of ways)
+      for (const [raw, want] of western) {
+        const rtf = head + String.raw`\f1 ` + so + hyo + String.raw`\par \f0 ` + raw + String.raw`\par}`
+        expect(texts((await open(rtf)).paras)).toEqual(['ソ表', want])
+      }
+    // raw Western bytes in the Japanese font itself do not undo an escaped trail
+    expect(texts((await open(head + String.raw`\f1 ` + '\x83\\\\' + String.raw`\par caf` + '\xe9' + String.raw`\par}`)).paras)[0]).toBe('ソ')
+  })
+
+  test('the alphabet of a font that only its name tells (#809)', async () => {
+    const rtf = String.raw`{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0 Arial;}{\f1 Arial Cyr;}{\f2 Arial CE;}{\f3 Arial Greek;}{\f4 Arial (Vietnamese);}{\f5 Arial Tur;}{\f6 Arial Baltic;}{\f7\fcharset0 Plain CE;}}
+\f1 \'cf\'f0\'e8\'e2\'e5\'f2\par
+\f2 \'9fr\'f3d\'b3o\par
+\f3 \'cd\'e1\'df\par
+\f4 \'d0\'f5n mua\par
+\f5 \'fd\'fe\par
+\f6 \'f0\'fe\par
+\f7 \'b3\par}`
+    const { paras } = await open(rtf)
+    expect(texts(paras)).toEqual(['Привет', 'źródło', 'Ναί', 'Đơn mua', 'ış', 'šž', '³'])
+    const xml = await part(rtf)
+    expect(xml).not.toMatch(/Arial (Cyr|CE|Greek|Tur|Baltic|\(Viet)/)
+    // (a font that states its character set keeps its name)
+    expect(xml).toContain('Plain CE')
+  })
+
+  test('U+2028 is a line break and U+2029 ends the paragraph (#302)', async () => {
+    const rtf = doc(String.raw`\pard line one\uc0\u8232 line two\u8233 next\par`)
+    const { paras } = await open(rtf)
+    expect(texts(paras)).toEqual(['line one\nline two', 'next'])
+    expect(await part(rtf)).toContain('<w:br/>')
+  })
+
+  test('plain text named .rtf opens as a document (#878)', async () => {
+    const events: { event: string; data: any }[] = []
+    const engine = new Engine((event, data) => events.push({ event, data }))
+    const info = await engine.open(new Blob([bytes('Price list\r\n\r\nPrinter 120\r\nPaper 15\r\n')]), { name: 'list.rtf' })
+    expect(info.kind).toBe('docx')
+  })
+})
+
+describe('fields that show no result of their own', () => {
+  const mincho = String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0\fcharset128 MS Mincho;}{\f1\fcharset2 Wingdings;}}`
+  const ruby = String.raw`{\field{\*\fldinst EQ \\* jc2 \\* "Font:MS Mincho" \\* hps10 \\o\\ad(\\s\\up 9(\u12392?\u12358?\u12365?\u12423?\u12358?),\u26481?\u20140?)}{\fldrslt }}`
+  const plain = (xml: string) => [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('')
+
+  test('a phonetic guide: the word and its reading (#677)', async () => {
+    const rtf = mincho + ruby + String.raw`\u12399?\par}`
+    const { paras } = await open(rtf)
+    expect(textOf(paras[0])).toBe('[東京]は')
+    const xml = await part(rtf)
+    expect(xml).toContain('<w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="10"/><w:hpsRaise w:val="18"/><w:hpsBaseText w:val="24"/><w:lid w:val="ja-JP"/></w:rubyPr>')
+    expect(xml).toMatch(/<w:rt>.*とうきょう.*<\/w:rt><w:rubyBase>.*東京.*<\/w:rubyBase>/)
+    // a parenthesis and a comma in the text, written with a backslash; another EQ field keeps its result
+    const odd = await open(mincho + String.raw`{\field{\*\fldinst EQ \\o\\ad(\\s\\up 9(a\\)\\,b),c\\(d)}{\fldrslt }} {\field{\*\fldinst EQ \\f(1,2)}{\fldrslt half}}\par}`)
+    expect(textOf(odd.paras[0])).toBe('[c(d] half')
+  })
+
+  test('GOTOBUTTON and MACROBUTTON show the end of their instruction (#804)', async () => {
+    const toc = doc(
+      String.raw`Overview\tab {\field{\*\fldinst GOTOBUTTON _Toc1 {\field{\*\fldinst PAGEREF _Toc1}{\fldrslt 3}}}}\par` +
+        String.raw` Methods\tab {\field{\*\fldinst GOTOBUTTON _Toc2 {\field{\*\fldinst PAGEREF _Toc2}{\fldrslt 12}}}}{\fldrslt }\par` +
+        String.raw` {\field{\*\fldinst MACROBUTTON NoMacro {\b [Click here]}}}\par`,
+    )
+    const { paras } = await open(toc)
+    expect(texts(paras)).toEqual(['Overview\t3', 'Methods\t12', '[Click here]'])
+    expect(run(paras[2], '[Click here]').s.b).toBe(true)
+    expect(await part(toc)).toContain('<w:hyperlink w:anchor="_Toc2"')
+  })
+
+  test('SYMBOL, form fields, \\chdate and \\chtime (#304)', async () => {
+    const rtf =
+      mincho +
+      String.raw`Sign: {\field{\*\fldinst SYMBOL 252 \\f "Wingdings" \\s 12}{\fldrslt\f1\fs24}} done\par` +
+      String.raw` Box: {\field{\*\fldinst FORMCHECKBOX {\*\formfield{\fftype1\ffres25{\*\ffdefres1}}}}{\fldrslt }} {\field{\*\fldinst FORMCHECKBOX {\*\formfield{\fftype1\ffres0\ffdefres1}}}{\fldrslt }}\par` +
+      String.raw` {\field{\*\fldinst FORMDROPDOWN {\*\formfield{\fftype2\ffres1{\*\ffl Red}{\*\ffl Green}}}}{\fldrslt }} {\field{\*\fldinst FORMTEXT {\*\formfield{\fftype0{\*\ffdeftext x}}}}{\fldrslt typed}}\par` +
+      String.raw` Sum {\field{\*\fldinst SYMBOL 177 \\f "Arial"}} {\field{\*\fldinst SYMBOL 8721 \\u}{\fldrslt }}\par` +
+      '}'
+    const { paras } = await open(rtf)
+    expect(textOf(paras[1])).toBe('Box: ☒ ☐')
+    expect(textOf(paras[2])).toBe('Green typed')
+    const xml = await part(rtf)
+    expect(xml).toContain('<w:sym w:font="Wingdings" w:char="F0FC"/>')
+    expect(xml).toContain('<w:sym w:font="Arial" w:char="00B1"/>')
+    expect(xml).toContain('<w:sym w:font="Arial" w:char="2211"/>'.replace('Arial', 'MS Mincho'))
+  })
+
+  test('\\chdate and \\chtime show the date the file says it was changed, whatever the clock says (#304)', async () => {
+    const at = (k: string, y: number, h: number) => '{\\' + k + String.raw`\yr${y}\mo3\dy7\hr${h}\min5}`
+    const of = (info: string) => doc(String.raw`\pard Date: {\chdate} time {\chtime}.\par`, info && String.raw`{\info{\title T}${info}}`)
+    const rtf = of(at('creatim', 2001, 1) + at('revtim', 2003, 9) + at('printim', 2002, 2))
+    const made = async (year: number) => {
+      setSystemTime(new Date(year, 5, 15, year % 24))
+      try {
+        return new Uint8Array(await (await rtfToDocx(bytes(rtf))).arrayBuffer())
+      } finally {
+        setSystemTime()
+      }
+    }
+    expect(await made(2031)).toEqual(await made(2044))
+    expect(plain(await part(rtf))).toBe('Date: 2003-03-07 time 09:05.')
+    expect(await part(rtf)).toContain('w:instr=" DATE \\@ &quot;yyyy-MM-dd&quot; "')
+    expect(plain(await part(of(at('creatim', 2001, 1) + at('printim', 2002, 2))))).toBe('Date: 2002-03-07 time 02:05.')
+    expect(plain(await part(of(at('creatim', 2001, 1))))).toBe('Date: 2001-03-07 time 01:05.')
+    // no date in the file: a field without a result, which shows nothing until a word processor fills it in
+    const none = of('')
+    expect(await part(none)).toContain('<w:fldSimple w:instr=" TIME \\@ &quot;HH:mm&quot; "/>')
+    expect(textOf((await open(none)).paras[0])).toBe('Date:  time .')
+  })
+
+  test('a metafile picture without a bitmap is kept, to be shown as a placeholder (#304)', async () => {
+    const wmf = Uint8Array.of(1, 0, 9, 0, 0, 3, 12, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0)
+    const emf = new Uint8Array(108)
+    const v = new DataView(emf.buffer)
+    for (const [at, n] of [[0, 1], [4, 88], [40, 0x464d4520], [88, 14], [92, 20]]) v.setUint32(at, n, true)
+    const size = String.raw`\picwgoal1440\pichgoal720 `
+    const rtf = doc(String.raw`\pard Logo: {\pict\wmetafile8${size}${hex(wmf)}} and {\*\shppict{\pict\emfblip${size}${hex(emf)}}} end\par`)
+    const media = async (x: string) => (await names(x)).filter((n) => n.startsWith('word/media/')).sort()
+    expect(await media(rtf)).toEqual(['word/media/image1.wmf', 'word/media/image2.emf'])
+    const { paras } = await open(rtf)
+    expect(paras[0].runs.filter((r) => r.t === 'img')).toHaveLength(2)
+    const zip = await ZipArchive.open(new BlobSource(await rtfToDocx(bytes(rtf))))
+    // (the header that says how large a Windows metafile is)
+    expect([...(await zip.bytes('word/media/image1.wmf')).slice(0, 4)]).toEqual([0xd7, 0xcd, 0xc6, 0x9a])
+    // with what \nonshppict gives: a bitmap is shown instead, a second metafile is not another picture
+    const both = (other: string, data: Uint8Array) =>
+      doc(String.raw`\pard {\*\shppict{\pict\emfblip${size}${hex(emf)}}}{\nonshppict{\pict${other}${size}${hex(data)}}}\par`)
+    expect(await media(both(String.raw`\pngblip`, png(2, 2)))).toEqual(['word/media/image1.png'])
+    expect(await media(both(String.raw`\wmetafile8`, wmf))).toEqual(['word/media/image1.emf'])
+    expect((await part(both(String.raw`\wmetafile8`, wmf))).match(/<w:drawing>/g)).toHaveLength(1)
+  })
+})
+
+describe('sections, numbers, styles and sides', () => {
+  const level = (nfc: number, text = String.raw`\'02\'00.;`) => String.raw`{\listlevel\levelnfc${nfc}\leveljc0\levelfollow0\levelstartat1{\leveltext${text}}{\levelnumbers\'01;}\fi-360\li720}`
+  const list = (ls: number, over = String.raw`\listoverridecount0`) =>
+    String.raw`{\*\listtable{\list\listtemplateid1${level(0)}\listid1}}{\*\listoverridetable{\listoverride\listid1${over}\ls${ls}}}`
+
+  test('section words in a header leave the section as it is (#674)', async () => {
+    const rtf = doc(
+      String.raw`\paperw11906\paperh16838\sectd\titlepg\pard First page\par\sect\sectd\lndscpsxn\pgwsxn16838\pghsxn11906\cols2\colsx708` +
+        String.raw`{\headerr\pard Page {\field{\*\fldinst PAGE}{\fldrslt 2}}\sectd\ltrsect\linex0\endnhere\cols3\pgwsxn5000\par}` +
+        String.raw`{\footnote\sectd\cols4 n}\pard Wide part\par`,
+    )
+    const xml = await part(rtf)
+    expect(xml).toMatch(/<w:titlePg\/>.*<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"\/>.*<w:cols w:num="2" w:space="708"\/>/)
+  })
+
+  test('a heading that names no list has no number, whatever its style says (#675)', async () => {
+    const rtf = doc(
+      String.raw`\pard\s1\outlinelevel0 Foreword\par\pard\s1\ls1\ilvl0\outlinelevel0\fi-360\li720 Overview\par` +
+        String.raw`\pard\s1\ls1\ilvl0\outlinelevel0\fi-360\li720 Methods\par\pard\s1\outlinelevel0 Conclusion\par`,
+      String.raw`{\stylesheet{\s0 Normal;}{\s1\ls1\ilvl0\outlinelevel0\sbasedon0\fi-360\li720 heading 1;}}` + list(1),
+    )
+    const { paras } = await open(rtf)
+    expect(paras.map((p) => p.marker?.text)).toEqual([undefined, '1.', '2.', undefined])
+    // and none of the list's indent
+    expect(paras.map((p) => p.ps.indL ?? 0)).toEqual([0, 36, 36, 0])
+  })
+
+  test('the list with the number 0 (#875)', async () => {
+    const body = String.raw`\pard\ls0\ilvl0\fi-360\li720 Red\par\pard\ls0\ilvl0\fi-360\li720 Green\par`
+    const { paras } = await open(doc(body, list(0)))
+    expect(paras.map((p) => p.marker?.text)).toEqual(['1.', '2.'])
+    // beside a list 1 and a \pn list, each keeps a number of its own; a style may name it
+    const three = doc(
+      body + String.raw`\pard\s2\ls0 Styled\par\pard\ls1 one\par\pard{\*\pn\pnlvlblt}dot\par`,
+      String.raw`{\stylesheet{\s2\ls0 Item;}}{\*\listtable{\list${level(0)}\listid1}{\list${level(4)}\listid2}}{\*\listoverridetable{\listoverride\listid1\ls0}{\listoverride\listid2\ls1}}`,
+    )
+    expect((await open(three)).paras.map((p) => p.marker?.text)).toEqual(['1.', '2.', '3.', 'a.', '•'])
+    const numbering = await part(three, 'word/numbering.xml')
+    const ids = [...numbering.matchAll(/<w:num w:numId="(\d+)"/g)].map((m) => m[1])
+    expect(new Set(ids).size).toBe(ids.length)
+    expect(ids).not.toContain('0')
+    // not defined: no list, as before
+    expect((await open(doc(body))).paras.map((p) => p.marker)).toEqual([undefined, undefined])
+  })
+
+  test('the number kinds of Asian lists (#807)', async () => {
+    const want = ['ideographDigital', 'japaneseCounting', 'aiueo', 'iroha', 'decimalFullWidth', 'decimalHalfWidth', 'japaneseLegal', 'japaneseDigitalTenThousand', 'decimalEnclosedCircle', 'decimalFullWidth2', 'aiueoFullWidth', 'irohaFullWidth']
+    const levels = (from: number) => want.slice(from, from + 6).map((_, k) => level(10 + from + k)).join('')
+    const head = String.raw`{\*\listtable{\list${levels(0)}\listid1}{\list${levels(6)}\listid2}}{\*\listoverridetable{\listoverride\listid1\ls1}{\listoverride\listid2\ls2}}`
+    const xml = await part(doc(String.raw`\pard\ls1 a\par`, head), 'word/numbering.xml')
+    expect([...xml.matchAll(/<w:numFmt w:val="(\w+)"/g)].map((m) => m[1])).toEqual(want)
+  })
+
+  test('a list override with a level of its own (#808)', async () => {
+    const body = String.raw`\pard\ls1\ilvl0 Red\par\pard\ls1\ilvl0 Green\par`
+    const own = level(4, String.raw`\'02\'00);`)
+    const format = list(1, String.raw`\listoverridecount1{\lfolevel\listoverrideformat1${own}}`)
+    const { paras } = await open(doc(body, format))
+    expect(paras.map((p) => p.marker?.text)).toEqual(['a)', 'b)'])
+    // a level of its own without a start of its own does not start again
+    expect(await part(doc(body, format), 'word/numbering.xml')).not.toContain('startOverride')
+    const both = list(1, String.raw`\listoverridecount1{\lfolevel\listoverrideformat1\listoverridestartat${own.replace('levelstartat1', 'levelstartat3')}}`)
+    expect((await open(doc(body, both))).paras.map((p) => p.marker?.text)).toEqual(['c)', 'd)'])
+  })
+
+  test('styles of LibreOffice give what they are based on (#812)', async () => {
+    const styles = String.raw`{\stylesheet{\s0\sl360\slmult1\f1\fs28 Normal;}{\s1\sbasedon0\snext1\keepn\b heading 1;}{\s2\sbasedon1\b0\i Sub;}}`
+    const body = String.raw`\pard\plain\s1\keepn\b Head\par\pard\plain\s2\i sub\par\pard\plain\s1\b\fs40 big\par`
+    const lo = styles + String.raw`{\*\generator LibreOffice/25.8;}`
+    const { paras } = await open(doc(body, lo))
+    expect(run(paras[0], 'Head').s).toMatchObject({ b: true, sz: 14, font: expect.stringContaining('Arial') })
+    expect(paras[0].ps.line).toBe(1.5)
+    expect(run(paras[1], 'sub').s).toMatchObject({ i: true, sz: 14 })
+    expect(run(paras[1], 'sub').s.b).toBeFalsy()
+    expect(run(paras[2], 'big').s.sz).toBe(20)
+    const xml = await part(doc(body, lo), 'word/styles.xml')
+    const h1 = /<w:style [^>]*w:styleId="Heading1">.*?<\/w:style>/.exec(xml)![0]
+    // the heading states only what is its own, so a change of Normal reaches it
+    expect(h1).not.toMatch(/w:rFonts|w:sz |w:line=/)
+    expect(await part(doc(body, lo))).not.toMatch(/<w:sz w:val="24"\/>|<w:rFonts/)
+    // Word writes each style in full: what an entry leaves out is the default, not the parent's value
+    const word = await open(doc(body, styles))
+    expect(run(word.paras[0], 'Head').s.sz).toBe(12)
+  })
+
+  test('the sides of right-to-left paragraphs (#679)', async () => {
+    const rtf = doc(String.raw`{\pard\rtlpar\qr a\par}{\pard\rtlpar\ql b\par}{\pard\rtlpar c\par}{\pard\rtlpar\qc d\par}{\pard\qr e\par}`)
+    const xml = await part(rtf)
+    const jc = [...xml.matchAll(/<w:p>(.*?)<\/w:p>/g)].map((m) => /<w:jc w:val="(\w+)"\/>/.exec(m[1])?.[1])
+    expect(jc).toEqual([undefined, 'right', undefined, 'center', 'right'])
+    // against a style: the side the paragraph states holds, whatever the style's direction
+    const styled = doc(String.raw`\pard\s1\rtlpar\ql x\par\pard\s1\qr y\par\pard\s2\rtlpar\qr z\par`, String.raw`{\stylesheet{\s1\rtlpar\qr A;}{\s2\qr B;}}`)
+    const again = [...(await part(styled)).matchAll(/<w:p>(.*?)<\/w:p>/g)].map((m) => /<w:jc w:val="(\w+)"\/>/.exec(m[1])?.[1])
+    expect(again).toEqual(['right', 'right', 'left'])
+  })
+})
+
+describe('notes, languages and tracked changes', () => {
+  test('a note with a mark of its own is not numbered (#678)', async () => {
+    const rtf = doc(
+      String.raw`\pard\plain Price{\super *{\footnote \pard\plain {\super *} Without tax.}} and delivery{\super \chftn {\footnote \pard\plain {\super \chftn } Two days.}}.\par` +
+        String.raw`\pard A{\footnote \pard\plain\chftn  marked inside only} m{\super 2}{\footnote \pard\plain no mark here}\chftn{\footnote plain} z{\footnote none}\par`,
+    )
+    const xml = await part(rtf)
+    const refs = [...xml.matchAll(/<w:footnoteReference[^>]*\/>(<w:t[^>]*>[^<]*<\/w:t>)?/g)].map((m) => m[0])
+    // only the first: the other notes have \chftn, or nothing that says their mark
+    expect(refs.map((r) => r.includes('customMarkFollows'))).toEqual([true, false, false, false, false, false])
+    expect(refs[0]).toBe('<w:footnoteReference w:customMarkFollows="1" w:id="1"/><w:t xml:space="preserve">*</w:t>')
+    // the mark is the note's now, and written once
+    expect(xml.match(/>\*<\/w:t>/g)).toHaveLength(1)
+    // as shown: a mark takes no number
+    expect(texts((await open(rtf)).paras)).toEqual(['Price[]* and delivery[1].', 'A[2] m2[3][4] z[5]'])
+  })
+
+  test('a superscript before a note is its mark only where the note begins with it (#678)', async () => {
+    const shown = async (body: string) => texts((await open(doc(String.raw`\pard ` + body + String.raw`\par`))).paras)
+    expect(await shown(String.raw`E=mc{\super 2}{\footnote 2019 study}`)).toEqual(['E=mc2[1]'])
+    expect(await shown(String.raw`x{\super a}{\footnote about} y{\super 2}{\footnote 20 items}`)).toEqual(['xa[1] y2[2]'])
+    // the note's own copy of the mark, in superscript or not
+    for (const copy of [String.raw`{\super *} see`, '* see', '*see']) expect(await shown(String.raw`x{\super *}{\footnote ` + copy + '}')).toEqual(['x[]*'])
+    expect(await shown(String.raw`x{\super 2}{\footnote 2 see}`)).toEqual(['x[]2'])
+  })
+
+  test('\\ftnalt after a picture and a link in a note: they are the endnote\u2019s', async () => {
+    const rtf = doc(String.raw`\pard a{\super\chftn}{\footnote r:id="rId1" {\pict\pngblip ${hex(png(2, 2))}}\ftnalt {\field{\*\fldinst HYPERLINK "http://x/"}{\fldrslt link}}}b{\super\chftn}{\footnote\chftn  {\pict\pngblip ${hex(png(1, 1))}}}\par`)
+    const zip = await ZipArchive.open(new BlobSource(await rtfToDocx(bytes(rtf))))
+    const rels = async (n: string) => [...(await zip.text(`word/_rels/${n}.xml.rels`)).matchAll(/Id="(rId\d+)"[^>]*Target="([^"]*)"/g)].map((m) => [m[1], m[2]])
+    const xml = await zip.text('word/endnotes.xml')
+    expect(await rels('endnotes')).toEqual([['rId1', 'media/image1.png'], ['rId2', 'http://x/']])
+    expect(xml).toContain('r:embed="rId1"')
+    expect(xml).toContain('<w:hyperlink r:id="rId2"')
+    // text that looks like a relationship is left alone
+    expect(xml).toContain('r:id="rId1" </w:t>')
+  })
+
+  test('the number format and first number of notes (#797)', async () => {
+    const rtf = doc(
+      String.raw`\pard Bonjour{\super\chftn}{\footnote\pard\plain{\super\chftn} one}\par\pard Guten Tag{\super\chftn}{\footnote\ftnalt\pard\plain{\super\chftn} two}\par`,
+      String.raw`\ftnnalc\ftnstart3\ftnrstpg\aftnnar`,
+    )
+    const { paras } = await open(rtf)
+    expect(texts(paras)).toEqual(['Bonjour[c]', 'Guten Tag[1]'])
+    const xml = await part(rtf)
+    expect(xml).toContain('<w:sectPr><w:footnotePr><w:numFmt w:val="lowerLetter"/><w:numStart w:val="3"/><w:numRestart w:val="eachPage"/></w:footnotePr><w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr><w:pgSz')
+    expect(await part(rtf, 'word/settings.xml')).toContain('<w:footnotePr><w:numFmt w:val="lowerLetter"/><w:numStart w:val="3"/><w:numRestart w:val="eachPage"/><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>')
+    // a section's own, over the document's; Word's defaults are not written
+    const own = await part(doc(String.raw`\ftnnar\aftnnrlc\ftnstart1\sectd\sftnnruc\sftnstart2 a\par\sect\sectd b\par`))
+    expect(own.match(/<w:footnotePr>.*?<\/w:footnotePr>/g)).toEqual(['<w:footnotePr><w:numFmt w:val="upperRoman"/><w:numStart w:val="2"/></w:footnotePr>'])
+    expect(own).not.toContain('endnotePr')
+  })
+
+  test('the language of text (#797)', async () => {
+    const rtf = doc(String.raw`\pard\plain\lang1036 Bonjour\par\pard\plain\lang1031 Tag\par\pard\plain plain\par\pard\plain\lang1024\noproof\langnp1036 np\lang1033\langfe1041  ja\par`, String.raw`\deflang1033`)
+    const xml = await part(rtf)
+    expect([...xml.matchAll(/<w:r>(?:<w:rPr>(?:(?!<\/w:rPr>).)*?<w:lang ([^/]*)\/><\/w:rPr>)?<w:t[^>]*>([^<]*)/g)].map((m) => [m[2], m[1]])).toEqual<(string | undefined)[][]>([
+      ['Bonjour', 'w:val="fr-FR"'],
+      ['Tag', 'w:val="de-DE"'],
+      ['plain', undefined],
+      ['np', 'w:val="fr-FR"'],
+      [' ja', 'w:val="en-US" w:eastAsia="ja-JP"'],
+    ])
+    expect(await part(rtf, 'word/styles.xml')).toContain('<w:lang w:val="en-US"/></w:rPr></w:rPrDefault>')
+  })
+
+  test('tracked notes and pictures are marked as changes (#811)', async () => {
+    const rtf = doc(
+      String.raw`\pard Price{\deleted\revauthdel1 old}{\deleted\revauthdel1{\super\chftn}{\footnote\pard\plain{\super\chftn} Deleted note.}} end{\revised\revauth1{\super\chftn}{\footnote\pard\plain{\super\chftn} New note.}}` +
+        String.raw`{\deleted\revauthdel1{\pict\pngblip ${hex(png(2, 2))}}\chdate\chpgn}\par`,
+      String.raw`{\*\revtbl{Unknown;}{Alice;}}`,
+    )
+    const xml = await part(rtf)
+    expect(xml).toMatch(/<w:del w:id="\d+" w:author="Alice"><w:r><w:rPr>(?:(?!<\/w:del>).)*<w:footnoteReference w:id="1"\/>/)
+    expect(xml).toMatch(/<w:ins w:id="\d+" w:author="Alice"><w:r>(?:(?!<\/w:ins>).)*<w:footnoteReference w:id="2"\/>/)
+    expect(xml).toMatch(/<w:del [^>]*><w:r><w:drawing>/)
+    expect(xml).toMatch(/<w:fldSimple [^>]*><w:del [^>]*><w:r>(<w:rPr>.*?<\/w:rPr>)?<w:delText/)
+    // the placeholder of a page number too
+    expect(xml).toContain('<w:delText>1</w:delText>')
+    const ids = [...xml.matchAll(/<w:(?:ins|del) w:id="(\d+)"/g)].map((m) => m[1])
+    expect(new Set(ids).size).toBe(ids.length)
+  })
+})
+
+describe('tables, columns and borders', () => {
+  const row = String.raw`\trowd\cellx2000\cellx4000\cellx8000` + '\n'
+
+  test('a paragraph without \\intbl inside a row stays in its cell (#805)', async () => {
+    const rtf = doc(row + String.raw`\pard\intbl Item\cell Price\cell Note\cell\row ` + row + String.raw`\pard\intbl Printer\cell 120\cell \pard Tax included\par \pard\intbl Three days\cell\row \pard End\par`)
+    const { tables, paras } = await open(rtf)
+    expect(tables).toHaveLength(1)
+    expect(cellText(tables[0], 1, 2)).toBe('Tax included|Three days')
+    expect(texts(paras)).toEqual(['End'])
+    // the last paragraph of the cell, and one after the last cell
+    const last = await open(doc(row + String.raw`\pard\intbl a\cell b\cell \pard c\par\cell\row `))
+    expect([0, 1, 2].map((k) => cellText(last.tables[0], 0, k))).toEqual(['a', 'b', 'c'])
+    const after = await open(doc(row + String.raw`\pard\intbl a\cell b\cell c\cell \pard d\par\row `))
+    expect(after.tables[0].rows[0].cells).toHaveLength(3)
+    expect(cellText(after.tables[0], 0, 2)).toBe('c|d')
+    // a row the file never ends: what follows stays after the table
+    const cut = await open(doc(row + String.raw`\pard\intbl a\cell b\cell \pard one\par two\par`))
+    expect(cut.tables[0].rows[0].cells).toHaveLength(2)
+    expect(texts(cut.paras).slice(0, 2)).toEqual(['one', 'two'])
+  })
+
+  test('cells that all end at the same place share the width of the table (#806)', async () => {
+    const grid = async (def: string, head = '') => {
+      const xml = await part(doc(head + def + String.raw`\pard\intbl a\cell b\cell\row \pard End\par`))
+      return [...xml.matchAll(/<w:gridCol w:w="(\d+)"\/>/g)].map((m) => Number(m[1]))
+    }
+    expect(await grid(String.raw`\trowd\trwWidth8000\trftsWidth3\clftsWidth1\clwWidth0\cellx0\clftsWidth1\clwWidth0\cellx0`)).toEqual([4000, 4000])
+    expect(await grid(String.raw`\trowd\trwWidth8000\trftsWidth3\clftsWidth3\clwWidth2000\cellx0\cellx0`)).toEqual([2000, 6000])
+    // half of the text width (8640); no width of its own: the whole of it
+    expect(await grid(String.raw`\trowd\trwWidth2500\trftsWidth2\cellx0\clftsWidth2\clwWidth1250\cellx0`)).toEqual([3240, 1080])
+    expect(await grid(String.raw`\trowd\cellx0\cellx0`)).toEqual([4320, 4320])
+    // one bad edge among good ones is what it was
+    expect(await grid(String.raw`\trowd\trwWidth8000\trftsWidth3\cellx3000\cellx2000`)).toEqual([3000, 15])
+  })
+
+  test('columns of different widths (#798)', async () => {
+    const xml = await part(doc(String.raw`\sectd\cols2\colno1\colw2000\colsr720\colno2\colw6640 \pard Margin\column Text\par\sect\sectd\cols2 even\par`))
+    expect(xml).toContain('<w:cols w:num="2" w:equalWidth="0"><w:col w:w="2000" w:space="720"/><w:col w:w="6640"/></w:cols>')
+    expect(xml).toContain('<w:cols w:num="2" w:space="720"/>')
+  })
+
+  test('diagonal lines in cells (#877)', async () => {
+    const xml = await part(doc(String.raw`\trowd\cldglu\brdrs\brdrw10\cellx2000\cldgll\brdrs\brdrw10\cellx4000\cellx6000 \pard\intbl A\cell B\cell C\cell\row \pard End\par`))
+    const cells = [...xml.matchAll(/<w:tc>.*?<\/w:tc>/g)].map((m) => /<w:tcBorders>(.*?)<\/w:tcBorders>/.exec(m[0])?.[1])
+    expect(cells[0]).toBe('<w:tl2br w:val="single" w:sz="4" w:space="0" w:color="auto"/>')
+    expect(cells[1]).toBe('<w:tr2bl w:val="single" w:sz="4" w:space="0" w:color="auto"/>')
+    expect(cells[2]).toBeUndefined()
+  })
+
+  test('borders around characters and emphasis marks (#876)', async () => {
+    const xml = await part(doc(String.raw`\pard {\chbrdr\brdrs\brdrw10 boxed{\brdrdb\brdrw30 twice} still} and {\accdot dotted}{\acccomma c}\plain\brdrw40 no\par`))
+    const r = (text: string) => new RegExp(`<w:r>(?:<w:rPr>((?:(?!</w:rPr>).)*)</w:rPr>)?<w:t[^>]*>${text}</w:t>`).exec(xml)![1] ?? ''
+    const one = '<w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/>'
+    expect(r('boxed')).toContain(one)
+    expect(r(' still')).toContain(one)
+    expect(r('twice')).toContain('<w:bdr w:val="double" w:sz="12"')
+    expect(r(' and ')).not.toContain('w:bdr')
+    expect(r('dotted')).toContain('<w:em w:val="dot"/>')
+    expect(r('c')).toContain('<w:em w:val="comma"/>')
+    expect(r('no')).not.toMatch(/w:bdr|w:em/)
+  })
+})
+
+describe('groups that are not written as they should be', () => {
+  const picture = () => String.raw`{\pict\pngblip ${hex(png(2, 2))}}`
+
+  test('\\ftnalt after a picture in a note: the picture stays with its note', async () => {
+    const rtf = doc(String.raw`\pard a{\super\chftn}{\footnote ${picture()}\ftnalt\chftn  end}\par`)
+    const zip = await ZipArchive.open(new BlobSource(await rtfToDocx(bytes(rtf))))
+    expect(await zip.text('word/endnotes.xml')).toContain('<w:endnoteRef/>')
+    expect(await zip.text('word/_rels/endnotes.xml.rels')).toContain('media/image1.png')
+    expect(zip.has('word/footnotes.xml')).toBe(false)
+  })
+
+  test('a destination word without a group of its own does not lose the note around it', async () => {
+    for (const word of [String.raw`\*\bkmkstart k`, String.raw`\*\unknowndest x`, String.raw`\xe x`]) {
+      const rtf = doc(String.raw`\pard a{\super\chftn}{\footnote\chftn  kept ${word}} after\par`)
+      expect(await part(rtf, 'word/footnotes.xml')).toContain('kept')
+      expect(texts((await open(rtf)).paras)).toEqual(['a[1] after'])
+    }
   })
 })
 

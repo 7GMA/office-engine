@@ -144,6 +144,12 @@ const bold = (s: Sel): Act => (c) => {
 type Paster = { pasteTable(s: Sel, rows: unknown[][]): unknown }
 const paste = (pa: number, o: number): Act => (c) => (c.ed as unknown as Paster).pasteTable(at(pa, o), [[{ paras: [{ runs: [{ t: 'text', text: 't', s: {} }] }], colSpan: 1, rowSpan: 1 }]])
 
+/** cells pasted at the start of `pa`, a cell of a table (#340) */
+const fill = (pa: string, ...rows: string[][]): Act => (c) => {
+  const html = `<table>${rows.map((r) => `<tr>${r.map((x) => `<td>${x}</td>`).join('')}</tr>`).join('')}</table>`
+  c.ed.pasteRich(at(pa, 0), { files: [], getData: (type: string) => (type === 'text/html' ? html : '') } as unknown as DataTransfer)
+}
+
 const boldText = (c: Copy) => {
   const of = (blocks: Block[]): string => blocks.map((b) => (b.t === 'p' ? b.runs.map((r) => (r.t === 'text' && r.s?.b ? r.text : '')).join('') : b.t === 'tbl' ? b.rows.map((r) => r.cells.map((x) => of(x.blocks)).join('')).join('') : '')).join('')
   return of(c.st.blocks)
@@ -163,6 +169,9 @@ const CASES: [string, Act, Act, string][] = [
   ['Enter at the start of the cell', tableOp('1.0.0.0', 'rowBelow'), all(enter('1.0.0.0', 0), type('1.0.0.0', 0, 'X')), 'One [X/a|b;|;c|d] Two End'],
   ['Enter in a cell of the row deleted', tableOp('1.0.0.0', 'delRow'), all(enter('1.0.0.0', 1), type('1.0.0.1', 0, 'X')), 'One [c|d] Two End'],
   ['two changes of the table, two keys', all(tableOp('1.0.0.0', 'rowAbove'), tableOp('1.0.0.0', 'colLeft')), all(type('1.0.0.0', 1, 'X'), type('1.1.1.0', 1, 'Y')), 'One [||;|aX|b;|c|dY] Two End'],
+  ['cells pasted over others', fill('1.0.0.0', ['x', 'y']), type('1.1.0.0', 1, 'XYZ'), 'One [x|y;cXYZ|d] Two End'],
+  ['cells pasted over it', fill('1.0.0.0', ['x', 'y']), type('1.0.0.0', 1, 'XYZ'), 'One [x|y;c|d] Two End'],
+  ['cells pasted, for which rows and a column are added', fill('1.1.1.0', ['x', 'y'], ['z', '']), all(type('1.0.0.0', 1, 'X'), enter('1.1.0.0', 1), type('1.1.0.1', 0, 'Y')), 'One [aX|b|;c/Y|x|y;|z|] Two End'],
   ['a table pasted, typed at the end', paste(2, 1), keys(2, 3, 'XYZ'), 'One [a|b;c|d] T [t] woXYZ End'],
   ['a table pasted, typed at the start', paste(2, 1), keys(2, 0, 'XYZ'), 'One [a|b;c|d] XYZT [t] wo End'],
   ['a table pasted, typed on both sides', paste(2, 1), all(type(2, 3, 'X'), type(2, 0, 'Y'), type(2, 5, 'Z'), type(2, 1, 'V')), 'One [a|b;c|d] YVT [t] woXZ End'],
@@ -196,6 +205,20 @@ describe('collab docx: typing under a change of blocks', () => {
     test(name, async () => {
       for (const first of ['Ann', 'Bob'] as const) await race(BODY, first, ann, bob, (_a, _b, check) => check(want))
     }, 30_000)
+
+  test('cells pasted while the other types in another cell, undone and redone after more of that', async () => {
+    for (const first of ['Ann', 'Bob'] as const)
+      await race(BODY, first, fill('1.0.0.0', ['x', 'y']), type('1.1.1.0', 1, 'X'), async (a, b, check) => {
+        type('1.1.0.0', 0, 'Y')(b)
+        await settle([a, b])
+        a.ed.undo()
+        await settle([a, b])
+        await check('One [a|b;Yc|dX] Two End')
+        a.ed.redo()
+        await settle([a, b])
+        await check('One [x|y;Yc|dX] Two End')
+      })
+  }, 30_000)
 
   for (const [name, bob, want] of BETWEEN)
     test(`deleted across a table and paragraphs, ${name}`, async () => {
