@@ -55,12 +55,18 @@ export function openRc4(info: Uint8Array, password: string | undefined): Rc4Encr
     const cipher = new Rc4(key(0))
     return same(hash(cipher.apply(verifier.slice())), cipher.apply(verifierHash.slice())) ? (n) => new Rc4(key(n)) : null
   }
+  const { opened, byPassword } = tryPasswords(open, password)
+  return { block: opened, byPassword }
+}
+
+/** What `open` gives (null: not the password) for Excel's own password, or else for the one given (`byPassword`). */
+export function tryPasswords<T>(open: (password: string) => T | null, password: string | undefined): { opened: T; byPassword: boolean } {
   const unasked = open(DEFAULT_PASSWORD)
-  if (unasked) return { block: unasked, byPassword: false }
+  if (unasked) return { opened: unasked, byPassword: false }
   if (password === undefined) throw new PasswordError('password-required')
-  const block = open(password)
-  if (!block) throw new PasswordError('wrong-password')
-  return { block, byPassword: true }
+  const opened = open(password)
+  if (!opened) throw new PasswordError('wrong-password')
+  return { opened, byPassword: true }
 }
 
 /** the 40-bit RC4: salt, verifier and its hash, 16 bytes each */

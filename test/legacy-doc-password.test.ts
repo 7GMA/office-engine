@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { xorKeys } from '../src/core/crypto/xor'
 import { PASSWORD_MESSAGE } from '../src/core/filetype'
 import { convertCfb } from '../src/core/legacy'
 import { Cfb } from '../src/core/legacy/cfb'
@@ -7,7 +8,7 @@ import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { writeCfb } from './cfb-writer'
 import { DocBuilder, STYLES } from './doc-builder'
-import { cryptoApiDoc, type CryptoApiOptions } from './encrypt'
+import { cryptoApiDoc, xorDoc, type CryptoApiOptions } from './encrypt'
 
 // text over many blocks of 512 bytes, a footnote and a picture: all three streams are read
 function build(head?: Uint8Array) {
@@ -30,6 +31,16 @@ function file(password: string, opts?: CryptoApiOptions) {
     '1Table': c.encrypt(cfb.stream('1Table')!, c.info.length),
     Data: c.encrypt(cfb.stream('Data')!),
   })
+}
+
+/** with XOR obfuscation: nothing in the table stream, a flag, the key and the verifier in the FIB */
+function xorFile(password: string) {
+  const { key, verifier, bytes } = xorKeys(password)
+  const cfb = Cfb.open(build(new Uint8Array(0)))
+  const wd = cfb.stream('WordDocument')!
+  wd[0x0b] |= 0x80
+  wd.set([verifier & 255, verifier >> 8, key & 255, key >> 8], 0x0e)
+  return writeCfb({ WordDocument: xorDoc(wd, bytes, 68), '1Table': xorDoc(cfb.stream('1Table')!, bytes), Data: xorDoc(cfb.stream('Data')!, bytes) })
 }
 
 async function parts(docx: Blob) {
@@ -60,6 +71,14 @@ describe('doc: password', () => {
     await expect(convertCfb(file('secret', { old: true }), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
   })
 
+  test('XOR obfuscation', async () => {
+    const out = await convertCfb(xorFile('secret 1'), 'secret 1')
+    expect(out.encrypted).toBe(true)
+    expect(await parts(out.file)).toEqual(await plain())
+    await expect(convertCfb(xorFile('secret'))).rejects.toMatchObject({ code: 'password-required' })
+    await expect(convertCfb(xorFile('secret'), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
+  })
+
   test('without the password, or with another, the error says so', async () => {
     await expect(convertCfb(file('secret'))).rejects.toMatchObject({ code: 'password-required' })
     await expect(convertCfb(file('secret'), 'Secret')).rejects.toMatchObject({ code: 'wrong-password' })
@@ -71,15 +90,9 @@ describe('doc: password', () => {
   })
 
   test('an encryption not read is said to be protected, and no password is asked for', async () => {
-    const xor = Cfb.open(build(new Uint8Array(0)))
-    const wd = xor.stream('WordDocument')!
-    wd[0x0b] |= 0x80
-    const other = cryptoApiDoc('a', { version: [4, 3] }).info
-    for (const bytes of [writeCfb({ WordDocument: wd, '1Table': xor.stream('1Table')! }), build(other)]) {
-      const e = await convertCfb(bytes, 'a').catch((x) => x)
-      expect(e.message).toBe(PASSWORD_MESSAGE)
-      expect(e.code).toBeUndefined()
-    }
+    const e = await convertCfb(build(cryptoApiDoc('a', { version: [4, 3] }).info), 'a').catch((x) => x)
+    expect(e.message).toBe(PASSWORD_MESSAGE)
+    expect(e.code).toBeUndefined()
   })
 
   test('without its table stream, or with a cut-short description, it is a damaged file', async () => {

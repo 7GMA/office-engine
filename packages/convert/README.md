@@ -58,7 +58,7 @@ The exit status is 1 when a file failed (the others are still written), 2 for a 
 
 A PDF file is not converted (it is shown as it is): the service tells this from the file's bytes before it waits for a thread or the font list, so a busy server still answers `400`. That early look runs on the server's own thread and is kept small: a ZIP of up to 4,096 entries whose parts naming the kind are up to 1 MB each, an old Office file up to 32 MB. A larger file waits its turn like any other, and the engine refuses it in a thread.
 
-A password-protected .docx, .xlsx, .pptx, .doc, .xls or .ppt (the last three with RC4) is converted when its password is given (the `password` option or field, `--password-file`; one for all the files of a request or a command, and files without protection ignore it). **What is written has no password.** Other protected files (.doc and .xls with XOR, OpenDocument, Pages…) are not opened, with or without one.
+A password-protected .docx, .xlsx, .pptx, .doc, .xls or .ppt is converted when its password is given (the `password` option or field, `--password-file`; one for all the files of a request or a command, and files without protection ignore it). **What is written has no password.** Other protected files (OpenDocument, Pages…) are not opened, with or without one.
 
 The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8.
 
