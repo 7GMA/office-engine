@@ -9,6 +9,7 @@ import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
 import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
@@ -353,6 +354,9 @@ const keep = (a: Attrs, names: string[]): Record<string, string> | undefined => 
   for (const n of names) if (a[n] !== undefined) (out ??= {})[n] = a[n]
   return out
 }
+
+/** a text of the sheet read in pieces: the rows stream past however many they are, one text is held whole (a cell has 32,767 characters at most) */
+const held = (a: string, b: string) => joined(a, b, 'A text of the sheet', ZIP_LIMITS.run)
 
 class SheetHandler implements SaxHandler {
   private row = -1
@@ -803,13 +807,13 @@ class SheetHandler implements SaxHandler {
   }
 
   text(t: string): void {
-    if (this.inIs) this.isRaw += escText(t)
-    if (this.capture === 1) this.val += t
-    else if (this.capture === 2) this.formula += t
-    else if (this.capture === 3) this.val += t
-    else if (this.capture === 4 && this.dv) this.dv.f1 = (this.dv.f1 ?? '') + t
-    else if (this.capture === 5 && this.dv) this.dv.f2 = (this.dv.f2 ?? '') + t
-    else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] += t
+    if (this.inIs) this.isRaw = held(this.isRaw, escText(t))
+    if (this.capture === 1) this.val = held(this.val, t)
+    else if (this.capture === 2) this.formula = held(this.formula, t)
+    else if (this.capture === 3) this.val = held(this.val, t)
+    else if (this.capture === 4 && this.dv) this.dv.f1 = held(this.dv.f1 ?? '', t)
+    else if (this.capture === 5 && this.dv) this.dv.f2 = held(this.dv.f2 ?? '', t)
+    else if (this.capture === 6 && this.hf && this.d.page?.hf) this.d.page.hf[this.hf] = held(String(this.d.page.hf[this.hf] ?? ''), t)
   }
 }
 
@@ -880,7 +884,7 @@ class SstHandler implements SaxHandler {
   }
   text(t: string): void {
     if (!this.capture) return
-    this.cur += t
+    this.cur = held(this.cur, t)
     if (this.runs?.length) this.runs[this.runs.length - 1].t += t
   }
 }
@@ -1258,7 +1262,7 @@ export class XlsxWorkbook {
         }
       } catch (e) {
         d.done = true
-        d.error = (e as Error).message
+        d.error = readable(e).message
         tell({ ...this.snapshot(index, d, [], true), error: d.error })
         d.hearing = []
       }

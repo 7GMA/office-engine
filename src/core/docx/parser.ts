@@ -12,6 +12,7 @@ import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
 import { adjValues } from '../pptx/geometry'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
+import { joined, tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
 import { isSymbolFont, symbolChar } from '../symbol'
@@ -1434,15 +1435,25 @@ class Capture implements SaxHandler {
   private inItem = false
   private depth = 0
   private els: XEl[] = []
+  /** characters since the last tag */
+  private run = 0
 
   constructor(
     private tb: TreeBuilder,
     private onItem: (index: number, els: XEl[]) => void,
+    /** the part, for the error of one that is too large */
+    private name = 'The document',
   ) {}
 
   raw = (seg: string) => {
     this.flush()
     this.pending = seg
+    // (gigabytes of spaces, or a comment of them, unpack from a small file: refused before they are gathered)
+    if ((this.run += seg.length) > ZIP_LIMITS.run) throw tooLarge(this.name, ZIP_LIMITS.run)
+  }
+
+  private join(a: string, b: string): string {
+    return joined(a, b, this.name)
   }
 
   /** TreeBuilder onElement target */
@@ -1452,15 +1463,17 @@ class Capture implements SaxHandler {
 
   private flush() {
     if (!this.pending) return
-    if (this.inItem) this.buf += this.pending
-    else this.tail += this.pending
+    if (this.inItem) this.buf = this.join(this.buf, this.pending)
+    else this.tail = this.join(this.tail, this.pending)
     this.pending = ''
   }
 
   open(name: string, attrs: Record<string, string>): boolean | void {
+    this.run = 0
     if (this.depth === 2) {
-      if (this.items.length) this.items[this.items.length - 1] += this.tail
-      else this.prefix += this.tail
+      const last = this.items.length - 1
+      if (last >= 0) this.items[last] = this.join(this.items[last], this.tail)
+      else this.prefix = this.join(this.prefix, this.tail)
       this.tail = ''
       this.inItem = true
       this.buf = ''
@@ -1469,10 +1482,13 @@ class Capture implements SaxHandler {
     this.flush()
     const skip = this.tb.open(name, attrs)
     if (!skip) this.depth++
+    // (the tags inside what is skipped are not told: they do not end a run, so none is counted)
+    else this.run = -Infinity
     return skip
   }
 
   close(name: string): void {
+    this.run = 0
     this.flush()
     this.tb.close(name)
     this.depth--
@@ -1492,7 +1508,7 @@ class Capture implements SaxHandler {
 
   finish() {
     this.flush()
-    if (!this.items.length) this.prefix += this.tail
+    if (!this.items.length) this.prefix = this.join(this.prefix, this.tail)
     else this.suffix = this.tail
     this.tail = ''
   }
@@ -1964,14 +1980,14 @@ export class DocxDocument {
     }
     let capture: Capture | undefined
     const tb = new TreeBuilder({ understood: DOCX_UNDERSTOOD, emitDepth: 2, onElement: (el) => capture!.element(el) })
-    capture = new Capture(tb, onItem)
+    capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
       cb.onBlocks(pending)
       pending = []
       lastFlush = Date.now()
     }
-    const stream = await this.pkg.zip.stream(this.mainPath, cb.onProgress)
+    const stream = await this.pkg.zip.stream(this.mainPath, cb.onProgress, ZIP_LIMITS.body)
     await parseXmlStream(stream, capture, {
       signal: cb.signal,
       raw: capture.raw,

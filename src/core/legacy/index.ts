@@ -19,6 +19,7 @@ import { decryptXls } from './xls/decrypt'
 
 export { isCfb } from './cfb'
 import { dict } from '../dict'
+import { decodeWhole } from '../limits'
 import { PASSWORD_MESSAGE } from '../filetype'
 
 export type LegacyFormat = 'doc' | 'xls' | 'ppt' | 'rtf' | OdfFormat
@@ -153,7 +154,7 @@ export async function convertOdfZip(zip: ZipArchive, native = NATIVE_ODF): Promi
 
 /** Converts a flat OpenDocument file (.fodt, .fods, .fodp). */
 export async function convertFlatOdf(bytes: Uint8Array): Promise<Converted> {
-  const xml = new TextDecoder().decode(bytes)
+  const xml = decodeWhole(new TextDecoder(), bytes, 'The file', 'of text')
   const format = await odfFormatOf(xml)
   if (!format) throw new Error('Not an OpenDocument text, spreadsheet or presentation')
   return { file: await odfToOoxml(xml, format), format }

@@ -12,6 +12,8 @@ import { decodeEntities, htmlToParas, htmlToSheets } from './html'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
 import { dict } from './dict'
+import { noRoom } from './limits'
+import { capped, tracked } from './zip'
 import { readText } from './textfile'
 import { describeBinary, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
@@ -142,20 +144,14 @@ export const isGzip = (b: Uint8Array) => b[0] === 0x1f && b[1] === 0x8b
 export async function ungzipped(source: ByteSource, limit = Infinity): Promise<ByteSource> {
   if (!isGzip(await source.read(0, 2))) return source
   const packed = new Blob([(await source.read(0, source.size)) as BlobPart])
-  let total = 0
-  const unpacked = packed
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>)
-    .pipeThrough(
-      new TransformStream<Uint8Array, Uint8Array>({
-        transform(chunk, ctrl) {
-          total += chunk.length
-          if (total > limit) ctrl.error(new Error(`The file is too large to open (over ${Math.round(limit / (1024 * 1024))} MB unpacked)`))
-          else ctrl.enqueue(chunk)
-        },
-      }),
-    )
-  return new BlobSource(await new Response(unpacked, source.type ? { headers: { 'content-type': source.type } } : undefined).blob(), source.name)
+  const failed: { err?: unknown } = {}
+  const unpacked = tracked(capped(packed.stream().pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>), limit, 'The file'), failed)
+  try {
+    return new BlobSource(await new Response(unpacked, source.type ? { headers: { 'content-type': source.type } } : undefined).blob(), source.name)
+  } catch {
+    // Chromium says "Failed to fetch" whatever ended the stream, and ends it itself for a Blob of about 2 GB.
+    throw failed.err ?? noRoom()
+  }
 }
 
 /** false for a name that says Office / iWork package: no need to look at its bytes */
