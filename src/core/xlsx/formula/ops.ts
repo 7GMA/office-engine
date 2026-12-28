@@ -11,11 +11,11 @@ function arith(op: BinOp, x: number, y: number, last = false): Value {
   switch (op) {
     case '+':
       r = x + y
-      if (last && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
+      if (last && Number.isFinite(r) && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
       break
     case '-':
       r = x - y
-      if (last && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
+      if (last && Number.isFinite(r) && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
       break
     case '*':
       r = x * y
