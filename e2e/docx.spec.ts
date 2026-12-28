@@ -4,7 +4,7 @@ import { parasToDocx } from '../src/core/convert'
 import { BlobSource } from '../src/core/source'
 import type { Paragraph } from '../src/core/docx/types'
 import { ZipArchive } from '../src/core/zip'
-import { bareDocx } from '../test/docx-builder'
+import { bareDocx, para, table } from '../test/docx-builder'
 import { problems } from '../test/docx-valid'
 import { docxBlocks, docxParas, paraText, PNG, runsOf, SAMPLES, useBrowser, viewer } from './harness'
 
@@ -622,4 +622,38 @@ describe('what stands around the runs of an edited paragraph', () => {
     expect(xml).not.toContain('<w:del ')
     expect(v.errors).toEqual([])
   })
+})
+
+test('text of the automatic color is white on a dark fill, and stays automatic in the file (#319)', async () => {
+  const shd = (f: string) => `<w:shd w:val="clear" w:color="auto" w:fill="${f}"/>`
+  const run = (t: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r>`
+  const doc = await bareDocx(
+    para('plain') +
+      para('on black', shd('000000')) +
+      `<w:p><w:pPr>${shd('000000')}</w:pPr>${run('light on black', shd('FFF2CC'))}${run('red', '<w:color w:val="FF0000"/>')}</w:p>` +
+      `<w:p>${run('dark run', shd('1F3864'))}${run('blacked out', '<w:highlight w:val="black"/>')}</w:p>` +
+      table([['head', 'cell']], { tcPr: (_r: number, c: number) => (c === 0 ? shd('1F3864') : shd('DEEAF6')) }) +
+      para('end'),
+  )
+  const body = Buffer.from(await doc.arrayBuffer())
+  const v = await viewer({ src: 'gen/dark.docx', name: 'dark.docx', editable: true, onSave: true }, { setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body })) })
+  const ink = (t: string) => v.page.locator('[data-o]', { hasText: new RegExp(`^${t}`) }).first().evaluate((e) => getComputedStyle(e).color)
+  const [black, white] = ['rgb(0, 0, 0)', 'rgb(255, 255, 255)']
+  expect(await ink('on black')).toBe(white)
+  expect(await ink('dark run')).toBe(white)
+  expect(await ink('head')).toBe(white)
+  expect(await ink('light on black')).toBe(black)
+  expect(await ink('cell')).toBe(black)
+  // (text blacked out with a highlight is not to be read)
+  expect(await ink('blacked out')).toBe(black)
+  expect(await ink('red')).toBe('rgb(255, 0, 0)')
+  // typed into the dark cell: white too, and no color is written
+  await v.page.locator('[data-o]', { hasText: /^head/ }).first().click()
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.type('er')
+  expect(await ink('header')).toBe(white)
+  const xml = (await mainXml((await v.save()).bytes))!
+  expect(xml).toContain('er</w:t>')
+  expect(xml).not.toMatch(/<w:color w:val="(?!FF0000)/)
+  expect(v.errors).toEqual([])
 })

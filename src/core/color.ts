@@ -122,6 +122,27 @@ const toSrgb = (v: number) => {
 export const tintRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v + (1 - v))) as RGB
 export const shadeRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v)) as RGB
 
+export const WHITE_INK = '#ffffff'
+export const BLACK_INK = '#000000'
+
+/**
+ * The color of a document's automatic text over `fill` (#rrggbb): white on a dark one, else black; undefined without
+ * a fill (what is behind that one counts). Word does not say where dark ends: the weights and the limit are those
+ * ONLYOFFICE found by trying (greys up to #3c3c3c are dark, the blue and the red of Office's themes are not).
+ */
+export function autoInk(fill: string | undefined): string | undefined {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(fill ?? '')
+  if (!m) return undefined
+  const [r, g, b] = [m[1], m[2], m[3]].map((x) => parseInt(x, 16))
+  return 0.5 * r + g + 0.195 * b < 103 ? WHITE_INK : BLACK_INK
+}
+
+/**
+ * The fill of a run its automatic color goes by: its shading, or a light highlight over it. A dark highlight does not
+ * turn the text white (black text is blacked out with one).
+ */
+export const runFill = (s: { hl?: string; shd?: string }): string | undefined => (autoInk(s.hl) === BLACK_INK ? s.hl : s.shd)
+
 /** Excel/Word style tint (-1..1) applied in HSL luminance. */
 export function applyTint(hex: string, tint: number): string {
   if (!tint) return hex

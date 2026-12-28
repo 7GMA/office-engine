@@ -6,7 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
-import type { Env, FieldValues } from './env'
+import { over, type Env, type FieldValues } from './env'
 import { breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
@@ -101,11 +101,13 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
   const h = partH(pb, from, to, false)
   const top = y + (first ? pb.before : 0)
   const shift = first ? pb.before + pb.padT : -pb.lines[from].top
-  // the box of shading and borders: around the text between the indents, the borders' padding outside it
+  // the box of shading and borders: around the text between the indents, the borders' padding outside it; from where the
+  // first line hangs out to (its list marker is over the shading too)
+  const hang = Math.min(0, pb.m.indFirst)
   const bl = ps.bLeft ? bs(ps.bLeft) + bw(ps.bLeft) / 2 : 0
   const br = ps.bRight ? bs(ps.bRight) + bw(ps.bRight) / 2 : 0
-  const boxL = x + pb.m.padL - bl
-  const boxR = x + pb.width - pb.m.padR + br
+  const boxL = x + pb.m.padL + (ps.bidi ? 0 : hang) - bl
+  const boxR = x + pb.width - pb.m.padR - (ps.bidi ? hang : 0) + br
   // (a part joined to the one above / below reaches it: no gap between their shadings or side borders)
   const boxT = top - (first && pb.joinTop ? pb.before : 0)
   const boxB = y + h + (last && pb.joinBottom ? pb.after : 0)
@@ -331,7 +333,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const cx = edges[Math.min(g, cols.length)]
       const cw = edges[Math.min(g + span, cols.length)] - cx
       const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
-      const content = await stack(env, cell.blocks, Math.max(1, cw - pad[1] - pad[3]), f, depth)
+      const content = await stack(over(env, cell.shd), cell.blocks, Math.max(1, cw - pad[1] - pad[3]), f, depth)
       cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
       g += span
     }
