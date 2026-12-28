@@ -497,6 +497,19 @@ describe('lines on the page', () => {
     expect((await rtl('right', 'w:left="720" w:hanging="720"'))[0]).toBeCloseTo(48)
   })
 
+  test('the text after a list number ends at a right stop, is centred on a centre one, has its point at a decimal one (as in the view, #207)', async () => {
+    const at = async (kind: string, text: string) => {
+      const [page] = await layout(item(text), listParts(`<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="${kind}" w:pos="4000"/></w:tabs><w:ind w:firstLine="720"/></w:pPr>`))
+      const t = texts(page.items).find((x) => x.text.includes(text))!
+      return [t.x - 96, t.x - 96 + t.advances.reduce((a, b) => a + b, 0)]
+    }
+    const stop = (200 * 96) / 72
+    expect((await at('right', 'ab'))[1]).toBeCloseTo(stop)
+    const [a, b] = await at('center', 'ab')
+    expect((a + b) / 2).toBeCloseTo(stop)
+    expect((await at('decimal', '1.5'))[0]).toBeCloseTo(stop - 16)
+  })
+
   test('line spacing: single from the font, multiples, exact and at least', async () => {
     const pitch = async (spacing: string) => {
       const ls = lines((await layout(para('a\nb', `<w:spacing ${spacing}/>`)))[0])

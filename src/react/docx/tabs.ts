@@ -107,7 +107,7 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
  * paragraphs of a text can be read together before any is written (see `layoutParas`).
  */
 function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
-  const tabs = Array.from(pel.querySelectorAll<HTMLElement>('.de-tabchar')).filter((t) => t.closest('.de-p, [data-tabs]') === pel)
+  const tabs = tabsOf(pel)
   if (!tabs.length) return
   const stops = stopsOf(pel.dataset.tabs ?? '')
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
@@ -183,18 +183,25 @@ export function layoutParas(paras: Iterable<HTMLElement>) {
   }
 }
 
-/** what `layoutMarkers` needs of a list item: "place of its number,hanging indent;stops" (pt), the indent being one of the stops */
+/**
+ * What `layoutMarkers` needs of a list item: "place of its number,hanging indent;stops" (pt), the indent being one of the
+ * stops. A stop the text does not start at has its kind after its place: `300r`, `300c`, `300d`.
+ */
 export function markAttr(ps: ParaStyle, hang: number): string {
   const indL = ps.indL ?? 0
-  const stops = (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => t.pos)
-  if (hang) stops.push(indL)
-  return `${+(indL + (ps.indFirst ?? 0)).toFixed(2)},${hang};${stops.sort((a, b) => a - b).map((x) => +x.toFixed(2)).join(',')}`
+  const kind: Record<string, string> = { right: 'r', center: 'c', decimal: 'd' }
+  const stops = (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos, a: kind[t.a] ?? '' }))
+  if (hang) stops.push({ pos: indL, a: '' })
+  return `${+(indL + (ps.indFirst ?? 0)).toFixed(2)},${hang};${stops.sort((a, b) => a.pos - b.pos).map((x) => +x.pos.toFixed(2) + x.a).join(',')}`
 }
+
+const tabsOf = (pel: HTMLElement) => Array.from(pel.querySelectorAll<HTMLElement>('.de-tabchar')).filter((t) => t.closest('.de-p, [data-tabs]') === pel)
 
 /**
  * The room the numbers of list items take (`data-mark`): up to the tab stop after them. That is the hanging indent, which
- * the page has them at already, unless the number is wider or a stop is set before it. The numbers are all read before
- * any is written: the page is laid out once for a list, however long.
+ * the page has them at already, unless the number is wider or a stop is set before it. The text ends at a right stop, is
+ * centred on a centre one, has its decimal point at a decimal one, as after any tab. The numbers are all read before
+ * any is written: the page is laid out once for a list, however long (twice where such a stop is one's).
  */
 function layoutMarkers(root: ParentNode) {
   const all = Array.from(root.querySelectorAll<HTMLElement>('.de-marker[data-mark]'))
@@ -203,14 +210,16 @@ function layoutMarkers(root: ParentNode) {
   const range = pel.ownerDocument.createRange()
   const scale = (pel.offsetWidth && pel.getBoundingClientRect().width / pel.offsetWidth) || 1
   const every = defaultStop((pel.ownerDocument.defaultView ?? window).getComputedStyle(pel).tabSize)
-  const known = new Map<string, { at: number; hang: number; stops: number[] }>()
+  const known = new Map<string, { at: number; hang: number; stops: { pos: number; a: string }[] }>()
   const read = (attr: string) => {
     const [own, stops] = attr.split(';')
     const [at, hang] = own.split(',').map(Number)
-    const v = { at: at * PX, hang, stops: stops ? stops.split(',').map((x) => Number(x) * PX) : [] }
+    const v = { at: at * PX, hang, stops: stops ? stops.split(',').map((x) => ({ pos: parseFloat(x) * PX, a: /[rcd]$/.exec(x)?.[0] ?? '' })) : [] }
     known.set(attr, v)
     return v
   }
+  /** those whose text does not start at their stop: the number's width, the way from its end to the stop, the stop's kind */
+  const later: { el: HTMLElement; w: number; way: number; a: string; tabs: HTMLElement[] }[] = []
   const takes = all.map((el): [room: string, half?: string] => {
     const num = el.firstElementChild as HTMLElement | null
     const jc = num?.dataset.jc
@@ -221,7 +230,12 @@ function layoutMarkers(root: ParentNode) {
     if (!attr) return ['', half]
     const { at, hang, stops } = known.get(attr) ?? read(attr)
     const x = at + w + 0.01
-    const to = stops.find((s) => s > x) ?? (Math.floor(x / every) + 1) * every
+    const stop = stops.find((s) => s.pos > x)
+    if (stop?.a) {
+      later.push({ el, w, way: stop.pos - at - w, a: stop.a, tabs: tabsOf(el.parentElement!) })
+      return ['0px', half]
+    }
+    const to = stop?.pos ?? (Math.floor(x / every) + 1) * every
     return [Math.abs(to - at - hang * PX) < 0.05 ? `${hang}pt` : `${(to - at).toFixed(2)}px`, half]
   })
   all.forEach((el, i) => {
@@ -229,6 +243,18 @@ function layoutMarkers(root: ParentNode) {
     if (el.style.minWidth !== room) el.style.minWidth = room
     if (half !== undefined) (el.firstElementChild as HTMLElement).style.width = half
   })
+  // (the text up to the next tab, whose own gap, laid out after this, is not to push it to the next line)
+  for (const { tabs } of later) {
+    for (const t of tabs) {
+      t.dataset.on = ''
+      t.style.setProperty('--docx-gap', '0px')
+    }
+  }
+  const rooms = later.map(({ el, w, way, a, tabs }) => {
+    const seg = widthBetween(el.parentElement!, el, tabs[0], a === 'd') / scale
+    return `${(w + Math.max(0, way - (a === 'c' ? seg / 2 : seg))).toFixed(2)}px`
+  })
+  later.forEach(({ el }, i) => (el.style.minWidth = rooms[i]))
 }
 
 /** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */

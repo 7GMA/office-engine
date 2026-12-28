@@ -382,6 +382,12 @@ function namesIn(blocks: Block[], into = new Set<string>()): Set<string> {
   return into
 }
 
+/** of the look of a run, what is drawn behind and through its text: a box in it does not take that over */
+function inkCss(s: RunStyle | undefined): CSSProperties {
+  const { background, textDecorationLine, textDecorationStyle } = runCss(s)
+  return { background, textDecorationLine, textDecorationStyle }
+}
+
 /**
  * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
  * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`.
@@ -397,7 +403,14 @@ function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editabl
       data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
       style={{ ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined }}
     >
-      {m.jc ? <span className="de-marker-num" data-jc={m.jc}>{space ? m.text.slice(0, -1) : m.text}</span> : m.text}
+      {m.jc ? (
+        // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
+        <span className="de-marker-num" data-jc={m.jc}>
+          <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
+        </span>
+      ) : (
+        m.text
+      )}
       {space}
     </span>
   )
