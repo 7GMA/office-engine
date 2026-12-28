@@ -177,10 +177,16 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   const key = (r: number, c: number) => r * 16384 + c
   // a row may start a new table unless a merge runs across it
   const across = new Int32Array(lastR + 2)
+  const firstShown = (axis: Axis, a: number, b: number) => {
+    while (a < b && axis.size(a) === 0) a++
+    return a
+  }
   for (const m of merges) {
-    anchors.set(key(m.r0, m.c0), m)
     const r1 = Math.min(m.r1, lastR)
-    for (let r = m.r0; r <= r1; r++) for (let c = m.c0; c <= m.c1; c++) if (r !== m.r0 || c !== m.c0) covered.add(key(r, c))
+    // (written where it begins to show: its first row or column may be hidden)
+    const at = key(firstShown(l.rowAxis, m.r0, r1), firstShown(l.colAxis, m.c0, Math.min(m.c1, lastC)))
+    anchors.set(at, m)
+    for (let r = m.r0; r <= r1; r++) for (let c = m.c0; c <= m.c1; c++) if (key(r, c) !== at) covered.add(key(r, c))
     if (r1 > m.r0) {
       across[m.r0 + 1]++
       across[r1 + 1]--
@@ -211,10 +217,10 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     const tds: ReactNode[] = []
     cols.forEach((c, k) => {
       if (covered.has(key(r, c))) return
-      const cell = cells.get(c)
       const m = anchors.get(key(r, c))
+      const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
       const [, value = '', si = 0, kind = 0, format, , , filled] = cell ?? []
-      const look = lookAt(looks.get(r), c)
+      const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
       const { textAlign, textRotate: _rot, shrinkToFit: _shrink, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
