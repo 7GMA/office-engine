@@ -119,6 +119,8 @@ export interface SessionEvents {
   peers: PeerInfo[]
   /** remote changes were applied */
   change: void
+  /** how many local ops wait to be confirmed by the hub (`pending`), as that changes */
+  pending: number
   error: Error
   /** this copy of the document is not the one the other clients hold after batch `seq` (the session stops) */
   diverged: number
@@ -202,6 +204,8 @@ export class CollabSession<Op = unknown> {
   private hubDigests = false
   /** the last `rev` whose fingerprint was reported */
   private digested = -1
+  /** the `pending` last told to the listeners */
+  private told = 0
 
   constructor(
     private transport: Transport,
@@ -328,6 +332,7 @@ export class CollabSession<Op = unknown> {
   /** registers a local op the caller already applied (synchronously); `undo` reverts it */
   push(op: Op, undo: unknown) {
     this.buffer.push({ op, applied: true, undo })
+    this.tell()
     this.enqueue(async () => this.flush())
   }
 
@@ -443,10 +448,19 @@ export class CollabSession<Op = unknown> {
   }
 
   private enqueue(fn: () => Promise<void> | void) {
-    this.queue = this.queue.then(fn).catch((e) => {
-      console.error('[office-engine collab]', e)
-      this.emit('error', e as Error)
-    })
+    this.queue = this.queue
+      .then(fn)
+      .catch((e) => {
+        console.error('[office-engine collab]', e)
+        this.emit('error', e as Error)
+      })
+      // (whatever adds or settles a local op is queued)
+      .then(() => this.tell())
+  }
+
+  private tell() {
+    const n = this.pending
+    if (n !== this.told) this.emit('pending', (this.told = n))
   }
 
   private async onMessage(m: HubMsg, link: number) {

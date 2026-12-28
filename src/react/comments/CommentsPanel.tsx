@@ -353,6 +353,12 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     const id = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(id)
   }, [])
+  // comments cannot be written any more: the menu and the question to delete one go
+  useEffect(() => {
+    if (ctl.canComment) return
+    setMenu(null)
+    setConfirm(null)
+  }, [ctl.canComment])
   const all = ctl.threads()
   // (a resolved thread that holds unsent text stays in sight, whoever resolved it)
   const shown = st.showResolved ? all : all.filter((t) => !t.root.done || (ctl.canComment && ctl.holdsUnsent(t)))
@@ -445,8 +451,8 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
           </div>
         )}
       </div>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.c)} onClose={() => setMenu(null)} />}
-      {confirm && (
+      {ctl.canComment && menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.c)} onClose={() => setMenu(null)} />}
+      {ctl.canComment && confirm && (
         <ConfirmDialog
           title={confirm.parent ? str.comments.deleteCommentTitle : str.comments.deleteThreadTitle}
           message={confirm.parent ? str.comments.deleteCommentText : str.comments.deleteThreadText}
