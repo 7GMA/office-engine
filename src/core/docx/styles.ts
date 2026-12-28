@@ -46,6 +46,9 @@ export function fontName(rf: XEl, theme: Theme): string | undefined {
 
 const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
+/** a run says itself that its color is automatic: not that of its styles */
+export const autoColor = (rPr: XEl | undefined): boolean => kid(rPr, 'color')?.a.val === 'auto'
+
 export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
   const s: RunStyle = {}
   if (!rPr) return s
