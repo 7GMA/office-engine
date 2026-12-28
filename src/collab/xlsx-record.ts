@@ -7,7 +7,8 @@
  */
 import { MAX_RESTYLED, packRuns, unpackRuns, type XEntry, type XRec } from '../core/xlsx/editor'
 import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, type ColumnRename } from '../core/xlsx/formula'
-import { shiftCols, shiftedFilter, shiftFrozen, shiftMerges } from '../core/xlsx/structure'
+import { samePanes, shiftPanes } from '../core/xlsx/panes'
+import { shiftCols, shiftedFilter, shiftMerges } from '../core/xlsx/structure'
 import { mapValidations, shiftValidations, type DataValidation } from '../core/xlsx/validation'
 import type { LayoutDelta } from '../core/xlsx/layout'
 import type { HeaderRename, Range } from '../core/xlsx/types'
@@ -105,7 +106,7 @@ const restyled = (v: unknown) => {
 const layout = (v: unknown) => {
   if (!obj(v)) return false
   const attrs = orNull(obj)
-  const panes = (p: unknown) => obj(p) && int(p.rows, MAX_ROWS + 1) && int(p.cols, MAX_COL + 1)
+  const panes = (p: unknown) => obj(p) && int(p.rows, MAX_ROWS + 1) && int(p.cols, MAX_COL + 1) && opt(p.top, (n) => int(n, MAX_ROWS)) && opt(p.left, (n) => int(n, MAX_COL))
   const column = (e: unknown) => Array.isArray(e) && int(e[0], MAX_COL) && obj(e[1]) && ('kept' in e[1] || list(e[1].shown, str))
   const filter = orNull((f) => obj(f) && range(f.range) && list(f.cols, column))
   return (
@@ -560,10 +561,8 @@ function followLayout(lay: LayoutDelta, c: Extract<SheetChange, { kind: 'shift' 
     if (!out.rows.length) delete out.rows
   }
   if (lay.frozen) {
-    const side = axis === 'row' ? 'rows' : 'cols'
-    const panes = (p: { rows: number; cols: number }) => ({ ...p, [side]: shiftFrozen(p[side], at, n) })
-    out.frozen = { before: panes(lay.frozen.before), after: panes(lay.frozen.after) }
-    if (out.frozen.before.rows === out.frozen.after.rows && out.frozen.before.cols === out.frozen.after.cols) delete out.frozen
+    out.frozen = { before: shiftPanes(lay.frozen.before, axis, at, n), after: shiftPanes(lay.frozen.after, axis, at, n) }
+    if (samePanes(out.frozen.before, out.frozen.after)) delete out.frozen
   }
   if (lay.filter) {
     const state = (f: NonNullable<LayoutDelta['filter']>['before']) => (f ? shiftedFilter(f.range, f.cols, axis, at, n) : null)

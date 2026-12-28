@@ -598,7 +598,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
       h.json([a.ht, a.auto, a.hidden, a.x])
     }
     h.tag('P')
-    h.json([d.frozen.rows, d.frozen.cols, d.gridLines])
+    h.json([d.frozen.rows, d.frozen.cols, d.gridLines, ...(d.frozen.top || d.frozen.left ? [d.frozen.top ?? 0, d.frozen.left ?? 0] : [])])
     h.tag('F')
     // (a criterion kept as the file has it is named by its place in the file this copy opened: that it is there is
     // what the copies agree on)

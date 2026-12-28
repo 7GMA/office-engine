@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carryCut, cutEdited, parseTsv, pasteCut, pendingCut, shiftedClip, tsvCell, type PendingCut } from '../../core/xlsx/clip'
@@ -110,7 +110,7 @@ class SheetState {
   tableFilters: Merge[] = []
   /** the columns that have a format of their own: [first, last, style index] */
   colStyles: [number, number, number][] = []
-  frozen = { rows: 0, cols: 0 }
+  frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** the sheet has conditional formats (`BlockOut.cond`); some of them give borders */
   cond = false
@@ -128,6 +128,13 @@ class SheetState {
   scrollPos?: { x: number; y: number }
   /** a cell to select and scroll to (a comment shown from the panel), or with `to` the range from it to there; gone once the grid did it */
   goto?: { r: number; c: number; to?: { r: number; c: number } }
+
+  /** the frozen panes: what is above or before them is out of view */
+  freeze(f: FrozenPanes = this.frozen) {
+    this.frozen = f
+    this.rowAxis.skip = f.top ?? 0
+    this.colAxis.skip = f.left ?? 0
+  }
 }
 
 /** the columns of a sheet that have a format of their own (`<col style>`) */
@@ -155,9 +162,10 @@ function shows(css: unknown): boolean {
 function frozenShown(axis: Axis, n: number, view: number): number {
   if (!(n > 0)) return 0
   const room = view * 0.75
-  let k = 0
-  while (k < n && k < 4096 && axis.pos(k + 1) <= room) k++
-  return k
+  const first = axis.skip
+  let k = first
+  while (k < n && k - first < 4096 && axis.pos(k + 1) <= room) k++
+  return k > first ? k : 0
 }
 
 /** the threads on cells of sheet `path` (not resolved, or the current one), by cell key */
@@ -311,7 +319,7 @@ class XlsxStore {
       s.colAxis.def = p.defaultColW || 64
       for (const ci of p.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
       s.colStyles = colStylesOf(p.colInfo)
-      s.frozen = p.frozen ?? s.frozen
+      s.freeze(p.frozen)
       s.gridLines = p.gridLines ?? true
     }
     for (const [r, px] of p.rowSizes) {
@@ -441,7 +449,7 @@ class XlsxStore {
       s.merges = l.merges ?? []
       if (l.filter !== undefined) s.filter = l.filter
       if (l.tableFilters) s.tableFilters = l.tableFilters
-      s.frozen = l.frozen ?? s.frozen
+      s.freeze(l.frozen)
       if (l.gridLines !== undefined) s.gridLines = l.gridLines
       s.rows = l.rows
       s.cols = l.cols
@@ -1206,6 +1214,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const [scrollRef, size] = useSize<HTMLDivElement>()
   const scroll = useScroll(scrollRef)
   const [sel, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  // (the sheet starts further down or to the right: the cell selected as it opens is the first one in view)
+  const { skip: top } = s.rowAxis
+  const { skip: left } = s.colAxis
+  useEffect(() => {
+    if (top || left) setSelState((x) => (x.ar || x.ac || x.fr || x.fc || x.whole ? x : { ar: top, ac: left, fr: top, fc: left }))
+  }, [top, left])
   s.sel = sel
   // The active cell: the selection's first cell until Enter or Tab goes on in it. Whole columns / rows keep the corner they were picked at, which a
   // merged title may cover: the merged cell is the active one then (it is typed in, shown in the formula bar).
@@ -1391,7 +1405,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }, [s.merges, r0, r1, c0, c1, frozen.rows, frozen.cols])
 
   useEffect(() => {
-    if (frozen.rows) store.ensure(sheet, 0, frozen.rows - 1)
+    if (frozen.rows) store.ensure(sheet, rowAxis.skip, frozen.rows - 1)
     store.ensure(sheet, Math.max(0, r0 - margin), r1 + Math.max(40, margin))
     for (const m of visMerges) if (m.r0 < r0) store.ensure(sheet, m.r0, m.r0)
   })
@@ -1516,7 +1530,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const seen = act.r >= at && rowAxis.pos(act.r + 1) <= mainOy + mainH
     let grew = false
     const fit: { r: number; base: number; cells: CellOut[]; setRows?: boolean }[] = []
-    for (const [a, b] of [[0, frozen.rows - 1], [Math.max(frozen.rows, r0 - margin), Math.min(rowAxis.count - 1, r1 + margin)]]) {
+    for (const [a, b] of [[rowAxis.skip, frozen.rows - 1], [Math.max(frozen.rows, r0 - margin), Math.min(rowAxis.count - 1, r1 + margin)]]) {
       for (let r = a; r <= b; r++) {
         const block = s.blocks.get(Math.floor(r / BLOCK))
         if (!block || block.stale || (!block.complete && !block.rows.has(r))) continue
@@ -2741,8 +2755,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** Home / End / Ctrl+Home / Ctrl+End */
   const homeEnd = async (end: boolean, mod: boolean, extend: boolean) => {
     const row = extend ? sel.fr : sel.ar
-    if (mod) return gotoCell(end ? Math.max(0, s.rows - 1) : 0, end ? Math.max(0, s.cols - 1) : 0, extend)
-    if (!end) return gotoCell(row, 0, extend)
+    if (mod) return gotoCell(end ? Math.max(0, s.rows - 1) : rowAxis.skip, end ? Math.max(0, s.cols - 1) : colAxis.skip, extend)
+    if (!end) return gotoCell(row, colAxis.skip, extend)
     // End: the last filled cell of the row (the last column of the sheet when the row is empty)
     const cells = (await rowsOf(row, row)).get(row) ?? []
     const last = cells.reduce((m, x) => (x[1] !== '' ? Math.max(m, x[0]) : m), -1)
@@ -4214,9 +4228,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             }}
           >
             {region('main', r0, r1, c0, c1, mainOx, mainOy, HW + fw, HH + fh, mainW, mainH)}
-            {fr > 0 && region('top', 0, fr - 1, c0, c1, mainOx, 0, HW + fw, HH, mainW, fh)}
-            {fc > 0 && region('left', r0, r1, 0, fc - 1, 0, mainOy, HW, HH + fh, fw, mainH)}
-            {fr > 0 && fc > 0 && region('tl', 0, fr - 1, 0, fc - 1, 0, 0, HW, HH, fw, fh)}
+            {fr > 0 && region('top', rowAxis.skip, fr - 1, c0, c1, mainOx, 0, HW + fw, HH, mainW, fh)}
+            {fc > 0 && region('left', r0, r1, colAxis.skip, fc - 1, 0, mainOy, HW, HH + fh, fw, mainH)}
+            {fr > 0 && fc > 0 && region('tl', rowAxis.skip, fr - 1, colAxis.skip, fc - 1, 0, 0, HW, HH, fw, fh)}
             <div
               id={gridId}
               role="grid"
@@ -4228,10 +4242,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               style={{ height: '100%' }}
             >
               <div role="row" aria-rowindex={1}>
-                {fc > 0 && colHeaders('chf', 0, fc - 1, 0, HW, fw)}
+                {fc > 0 && colHeaders('chf', colAxis.skip, fc - 1, 0, HW, fw)}
                 {colHeaders('ch', c0, c1, mainOx, HW + fw, mainW)}
               </div>
-              {fr > 0 && rowHeaders('rhf', 0, fr - 1, 0, HH, fh)}
+              {fr > 0 && rowHeaders('rhf', rowAxis.skip, fr - 1, 0, HH, fh)}
               {rowHeaders('rh', r0, r1, mainOy, HH + fh, mainH)}
             </div>
             {fr > 0 && <div className="de-freeze-h" style={{ left: 0, top: HH + fh - 1, width: size.w, height: 2 }} />}

@@ -7,14 +7,15 @@
  * a pending column width rolled back erased the merge a collaborator made meanwhile, for good (the two documents
  * stayed apart). A delta puts back what the change changed and nothing else.
  */
-import type { ColInfo, Merge, RowAttrs } from './types'
+import { samePanes } from './panes'
+import type { ColInfo, FrozenPanes, Merge, RowAttrs } from './types'
 import type { FilterCol, SheetData } from './workbook'
 
 export interface LayoutState {
   merges?: Merge[]
   colInfo?: ColInfo[]
   rowAttrs?: [number, RowAttrs][]
-  frozen?: { rows: number; cols: number }
+  frozen?: FrozenPanes
   gridLines?: boolean
   /** the sheet's filter: its cells and the criteria of its columns (null: none) */
   filter?: { range: Merge; cols: [number, FilterCol][] } | null
@@ -32,7 +33,7 @@ export interface LayoutDelta {
   cols?: { min: number; max: number; before: ColProps | null; after: ColProps | null }[]
   /** rows whose attributes changed (null: the row has none) */
   rows?: { r: number; before: RowAttrs | null; after: RowAttrs | null }[]
-  frozen?: { before: { rows: number; cols: number }; after: { rows: number; cols: number } }
+  frozen?: { before: FrozenPanes; after: FrozenPanes }
   grid?: { before: boolean; after: boolean }
   filter?: { before: FilterState; after: FilterState }
 }
@@ -139,7 +140,7 @@ export function layoutDelta(before: LayoutState, after: LayoutState): LayoutDelt
     for (const [r, b] of is) if (!was.has(r)) rows.push({ r, before: null, after: cloneRow(b) })
     if (rows.length) out.rows = rows
   }
-  if (before.frozen && after.frozen && (before.frozen.rows !== after.frozen.rows || before.frozen.cols !== after.frozen.cols)) out.frozen = { before: { ...before.frozen }, after: { ...after.frozen } }
+  if (before.frozen && after.frozen && !samePanes(before.frozen, after.frozen)) out.frozen = { before: { ...before.frozen }, after: { ...after.frozen } }
   if (before.gridLines !== undefined && after.gridLines !== undefined && before.gridLines !== after.gridLines) out.grid = { before: before.gridLines, after: after.gridLines }
   if (before.filter !== undefined && after.filter !== undefined && JSON.stringify(before.filter) !== JSON.stringify(after.filter)) out.filter = { before: before.filter, after: after.filter }
   return Object.keys(out).length ? out : undefined
@@ -262,7 +263,7 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
   }
   if (delta.frozen) {
     const [left, to] = next ? [delta.frozen.before, delta.frozen.after] : [delta.frozen.after, delta.frozen.before]
-    if (d.frozen.rows === left.rows && d.frozen.cols === left.cols && (left.rows !== to.rows || left.cols !== to.cols)) out.frozen = { before: { ...d.frozen }, after: { ...to } }
+    if (samePanes(d.frozen, left) && !samePanes(left, to)) out.frozen = { before: { ...d.frozen }, after: { ...to } }
   }
   if (delta.grid) {
     const [left, to] = next ? [delta.grid.before, delta.grid.after] : [delta.grid.after, delta.grid.before]

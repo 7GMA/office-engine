@@ -14,6 +14,7 @@ import { formatText, formatValue, isDateFormat, type Formatted } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
+import { panesRead } from './panes'
 import { filteredRow } from './filtered'
 import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
@@ -29,7 +30,7 @@ import { rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
 import type { TailOf } from './follow'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -287,7 +288,7 @@ export class SheetData implements MarkHolder {
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
-  frozen = { rows: 0, cols: 0 }
+  frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
   page?: PageRaw
@@ -386,6 +387,8 @@ class SheetHandler implements SaxHandler {
   private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean }
   newSizes: [number, number][] = []
   headerReady = false
+  /** the first cell in view (`<sheetView topLeftCell>`) */
+  private topLeft?: string
   private rowHasHt = false
   private rowMaxPt = 0
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
@@ -551,7 +554,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
-          this.d.frozen = { rows: ooxmlInt(a.ySplit, 0, MAX_ROWS - 1) ?? 0, cols: ooxmlInt(a.xSplit, 0, MAX_COL - 1) ?? 0 }
+          this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
         }
         return
       // how the sheet is printed (pagesetup.ts reads it)
@@ -590,6 +593,7 @@ class SheetHandler implements SaxHandler {
         return
       case 'sheetView':
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
+        this.topLeft = a.topLeftCell
         return
       case 'sheetData':
         this.headerReady = true

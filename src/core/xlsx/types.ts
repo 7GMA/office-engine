@@ -59,6 +59,18 @@ export interface Merge {
   c1: number
 }
 
+/**
+ * The frozen panes of a sheet: `rows` and `cols`, counted from its first ones. `top` and `left`: the first of them that
+ * show, where a file froze a sheet scrolled down or to the right (none: from the sheet's start). The rows above and the
+ * columns before are out of view until the panes are unfrozen.
+ */
+export interface FrozenPanes {
+  rows: number
+  cols: number
+  top?: number
+  left?: number
+}
+
 export interface SheetProgress {
   sheet: number
   /** number of rows known so far (max row index + 1) */
@@ -71,7 +83,7 @@ export interface SheetProgress {
   colInfo?: ColInfo[]
   defaultColW?: number
   defaultRowH?: number
-  frozen?: { rows: number; cols: number }
+  frozen?: FrozenPanes
   gridLines?: boolean
   /** only when done */
   merges?: Merge[]
