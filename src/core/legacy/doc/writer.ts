@@ -5,7 +5,7 @@
 import { escAttr, escText } from '../../raw'
 import type { Part } from '../../ooxml'
 import { FIELD_NAMES, FLT, formValue, hyperlink, dttm, type FieldInfo, type Frame } from './fields'
-import { overChar } from '../../docx/toggle'
+import { overStyles } from '../../docx/toggle'
 import type { DocModel } from './model'
 import { Pictures } from './pictures'
 import { applyChp, applyPap, applyTap, emptyTap, expandHuge, type Chp, type Pap, type Tap } from './props'
@@ -199,7 +199,7 @@ export class Writer {
     const cs = st.style(chp.istd)
     const charStyle = cs && cs.stk === 2 && cs.sti !== 65 ? cs : undefined
     // (what the DOCX makes of the two styles: a toggle property both set is off, so the run says it is on)
-    const base = charStyle ? overChar(para, st.charDelta(chp.istd), {}) : para
+    const base = charStyle ? overStyles(para, st.charDelta(chp.istd), {}) : para
     const rPr = rPrXml(chp, base, this.m.fonts, charStyle ? `<w:rStyle w:val="${charStyle.id}"/>` : '')
     const rev = chp.rmDel ? `d|${chp.ibstDel || chp.ibst}|${chp.dttmDel || chp.dttm}` : chp.rmIns ? `i|${chp.ibst}|${chp.dttm}` : ''
     if (this.fmtCache.size > 50_000) this.fmtCache.clear()

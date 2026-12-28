@@ -91,6 +91,22 @@ describe('what is shown (#870)', () => {
     })
     expect(d.shown('b')).toEqual(['[a]b', 'a[b]', '[a]b[c]d'])
   })
+
+  test('table, paragraph and character style: bold in all three is bold, in two of them regular (17.7.3)', async () => {
+    const strong = (sid: string, more = '') => p(sid, run('a'), run('b', cs('Strong')), run('c', '<w:b/>'), more)
+    const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+    const table = (rows: string[], id = 'Grid') => `<w:tbl><w:tblPr><w:tblStyle w:val="${id}"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:firstRow="1" w:noHBand="1" w:noVBand="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${rows.map((r) => `<w:tr>${cell(r)}</w:tr>`).join('')}</w:tbl>`
+    const styles = STYLES + style('paragraph', 'Regular', '<w:b w:val="0"/>') + style('paragraph', 'Child', '<w:u w:val="single"/>', '<w:basedOn w:val="Heading2"/>') +
+      '<w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>' +
+      '<w:style w:type="table" w:styleId="All"><w:name w:val="All"/><w:rPr><w:b/></w:rPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr></w:tblStylePr></w:style>'
+    const body = table([['Heading2', 'Child', '', 'Regular'].map((s) => strong(s)).join(''), strong('Heading2')])
+    const d = await docx(body, { styles })
+    expect(d.shown('b')).toEqual(['a[bc]', 'a[bc]', '[a]b[c]', 'a[bc]', '[a]b[c]'])
+    // the table's own style and its first row's are one level; a table in a cell has its own style alone
+    expect((await docx(table([strong('Heading2') + table([strong('Heading2'), strong('Heading2')]) + p(''), strong('')], 'All'), { styles })).shown('b')).toEqual(['a[bc]', 'a[bc]', '[a]b[c]', '', '[a]b[c]'])
+    // bold by the document defaults: on, whatever the styles say of it
+    expect((await docx(body, { styles, rPrDefault: '<w:b/>' })).shown('b').slice(0, 3)).toEqual(['[abc]', '[abc]', '[abc]'])
+  })
 })
 
 describe('editing', () => {
@@ -152,6 +168,14 @@ describe('files that become a DOCX: their character styles set the value, the ru
     expect(out).toContain('<w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:t xml:space="preserve">strong</w:t>')
     // off already by the two styles: nothing more
     expect(out).toContain('<w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:t xml:space="preserve"> off</w:t>')
+  })
+
+  test('RTF of LibreOffice, which leaves out what the styles say: bold in both is bold there', async () => {
+    const src = Uint8Array.from(String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\stylesheet{\s0\snext0 Normal;}{\s2\sbasedon0\snext0\b heading 2;}{\*\cs15\snext15\b Strong;}{\*\cs16\sbasedon15\snext16\i Loud;}}{\*\generator LibreOffice/24.2.7.2$Linux_X86_64 LibreOffice_project/420$Build-2;}\pard\plain\s2 Head {\cs15 strong}{\cs16  loud}{\cs15\b0  off}\par\pard\plain\s0 Some {\cs15 strong}\par}`, (c) => c.charCodeAt(0))
+    const d = await open(new Blob([src]), 'a.rtf')
+    expect(d.shown('b')).toEqual(['[Head strong loud] off', 'Some [strong]'])
+    expect(d.shown('i')).toEqual(['Head strong[ loud] off', 'Some strong'])
+    expect(await xmlOf(await rtfToDocx(src))).toContain('<w:rPr><w:rStyle w:val="Strong"/><w:b/><w:bCs/></w:rPr><w:t xml:space="preserve">strong</w:t>')
   })
 
   const S = ODT_STYLES.replace('</office:styles>', '<style:style style:name="Strong_20_Emphasis" style:display-name="Strong Emphasis" style:family="text"><style:text-properties fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"/></style:style></office:styles>')

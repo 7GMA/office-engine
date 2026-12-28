@@ -5,7 +5,7 @@
  */
 import { dict } from '../../dict'
 import { hexColor as hex, HIGHLIGHT } from '../../docx/styles'
-import { overChar } from '../../docx/toggle'
+import { overStyles } from '../../docx/toggle'
 import { clone, el, escAttr, getAttr, isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RNode } from '../../raw'
 import { child, children, type OdfPackage, type ONode, parseOdfXml, toPt } from './common'
 import { fontSize, type RP, rPrXml, textProps } from './odt-props'
@@ -540,7 +540,7 @@ export class StyleWriter {
       const para = rp
       rp = {}
       for (const s of this.sty.chain('text', text.attrs['style:name']).reverse()) add(s)
-      rp = overChar(para, rp, def)
+      rp = overStyles(para, rp, def)
     }
     rp.sz ??= fontSize('12pt', 12)
     rp.font ??= 'Times New Roman'

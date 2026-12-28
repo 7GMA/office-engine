@@ -156,6 +156,38 @@ describe('#262: tab stops', () => {
   })
 })
 
+describe('the text of a table cell in the PDF (#835)', () => {
+  const cell = (t: string, tcPr = '', attrs = '') => `<a:tc${attrs}><a:txBody><a:bodyPr/>${para(run(t))}</a:txBody><a:tcPr${tcPr}/></a:tc>`
+  const row = (h: number, ...cells: string[]) => `<a:tr h="${h * 9525}">${cells.join('')}</a:tr>`
+  const table = (...rows: string[]) => frame(2, 'http://schemas.openxmlformats.org/drawingml/2006/table', `<a:tbl><a:tblGrid>${'<a:gridCol w="1905000"/>'.repeat(3)}</a:tblGrid>${rows.join('')}</a:tbl>`)
+
+  test('is at the top, in the middle or at the bottom of the cell, inside its margins', async () => {
+    const t = await drawn(table(row(200, cell('top'), cell('mid', ' anchor="ctr"'), cell('low', ' anchor="b"'))))
+    const [top, mid, low] = ['top', 'mid', 'low'].map((s) => t.at(s).y)
+    expect(low - mid).toBeCloseTo(mid - top, 1)
+    // (as far from the lower margin as the first is from the upper one)
+    const m = await drawn(table(row(200, cell('top', ' marT="0" marB="0"'), cell('mid', ' anchor="ctr" marT="381000" marB="0"'), cell('low', ' anchor="b" marT="0" marB="381000"'))))
+    expect(m.at('mid').y - m.at('top').y).toBeCloseTo((low - top + 9.6) / 2 + 20, 1)
+    expect(m.at('low').y - m.at('top').y).toBeCloseTo(low - top + 9.6 - 40, 1)
+  })
+
+  test('goes by the height the row has: grown to its tallest text, and of all the rows a cell is merged over', async () => {
+    const tall = cell('one').replace('</a:txBody>', `${para(run('two'))}${para(run('three'))}</a:txBody>`)
+    const t = await drawn(table(row(10, tall, cell('mid', ' anchor="ctr"'), cell('low', ' anchor="b"'))))
+    expect(t.at('mid').y).toBeCloseTo(t.at('two').y, 1)
+    expect(t.at('low').y).toBeCloseTo(t.at('three').y, 1)
+    const over = (h: number) => drawn(table(row(h, cell('mid', ' anchor="ctr"', ' rowSpan="2"'), cell('a', ' anchor="ctr"'), cell('')), row(h, cell('', '', ' vMerge="1"'), cell('b', ' anchor="ctr"'), cell(''))))
+    const m = await over(100)
+    expect(m.at('mid').y).toBeCloseTo((m.at('a').y + m.at('b').y) / 2, 1)
+  })
+
+  test('taller than the rows it is merged over: it starts at their top', async () => {
+    const lines = cell('first', ' anchor="b"', ' rowSpan="2"').replace('</a:txBody>', `${para(run('x')).repeat(9)}</a:txBody>`)
+    const t = await drawn(table(row(50, lines, cell('top'), cell('')), row(50, cell('', '', ' vMerge="1"'), cell('b'), cell(''))))
+    expect(t.at('first').y).toBeCloseTo(t.at('top').y, 1)
+  })
+})
+
 const mr = (t: string, sty = '') => `<m:r>${sty ? `<m:rPr><m:sty m:val="${sty}"/></m:rPr>` : ''}<a:rPr lang="en-US" sz="2800"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:latin typeface="Cambria Math"/></a:rPr><m:t>${t}</m:t></m:r>`
 const equation = (body: string, para_ = false) =>
   `<mc:AlternateContent xmlns:mc="${MC}"><mc:Choice xmlns:a14="${A14}" Requires="a14"><a14:m>${para_ ? `<m:oMathPara xmlns:m="${M}"><m:oMath>${body}</m:oMath></m:oMathPara>` : `<m:oMath xmlns:m="${M}">${body}</m:oMath>`}</a14:m></mc:Choice><mc:Fallback><a:r><a:t>picture</a:t></a:r></mc:Fallback></mc:AlternateContent>`

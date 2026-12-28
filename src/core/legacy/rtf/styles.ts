@@ -2,7 +2,7 @@
 import { escAttr } from '../../raw'
 import { pPrDiff, rPrDiff, rPrOwn, type Chp, type Pap, type Tables } from './props'
 import { dict } from '../../dict'
-import { overChar, TOGGLES } from '../../docx/toggle'
+import { overStyles, TOGGLES } from '../../docx/toggle'
 
 /** the toggle properties as they are called here */
 const TOGGLED = [...TOGGLES, 'scaps', 'outl', 'shad', 'embo', 'impr', 'v']
@@ -57,6 +57,8 @@ export class RtfStyles {
   private extra: string[] = []
   defChp: Chp = {}
   defPap: Pap = {}
+  /** styles hold only what differs from their parent (LibreOffice); what text leaves out is its style's */
+  private inherited = false
 
   constructor(private t: Tables) {}
 
@@ -66,6 +68,28 @@ export class RtfStyles {
     this.defPap = pp
     this.paraCache.clear()
     this.runCache.clear()
+  }
+
+  setInherited() {
+    this.inherited = true
+    this.paraCache.clear()
+    this.runCache.clear()
+  }
+
+  /**
+   * what text of paragraph style `para` and character style `cs` has where the file states nothing. LibreOffice puts the
+   * character style over the paragraph's: bold in both is bold, not the regular text a DOCX makes of it (`runBase`)
+   */
+  unstated(para: number | undefined, cs: number | undefined): Chp {
+    if (!this.inherited) return this.defChp
+    const key = `${para ?? 0}:${cs ?? ''}:`
+    let r = this.runCache.get(key)
+    if (!r) this.runCache.set(key, (r = { ...this.paraBase(para).ch, ...this.charBase(cs), cs: undefined }))
+    return r
+  }
+
+  unstatedPap(para: number | undefined): Pap {
+    return this.inherited ? this.paraBase(para).pp : this.defPap
   }
 
   add(d: StyleDef) {
@@ -123,15 +147,23 @@ export class RtfStyles {
   }
 
   /**
-   * what paragraph style `num` gives (complete): Word and LibreOffice write each paragraph style in full, so what its
-   * entry leaves out is the RTF default, not its parent's value
+   * what paragraph style `num` gives (complete): Word writes each paragraph style in full, so what its entry leaves
+   * out is the RTF default, not its parent's value. LibreOffice writes the differences: there the parents come first.
+   * The list of a style is always the one its own entry names.
    */
   paraBase(num: number | undefined): { ch: Chp; pp: Pap } {
     const key = num !== undefined && this.para.has(num) ? num : 0
     let r = this.paraCache.get(key)
     if (r) return r
     const d = this.para.get(key)
-    r = { ch: { ...this.defChp, ...d?.ch }, pp: { ...this.defPap, ...d?.pp } }
+    r = { ch: { ...this.defChp }, pp: { ...this.defPap } }
+    if (this.inherited)
+      for (const p of this.chain(this.para, key).slice(0, -1)) {
+        Object.assign(r.ch, p.ch)
+        Object.assign(r.pp, p.pp, { ls: undefined, ilvl: undefined, pn: undefined })
+      }
+    Object.assign(r.ch, d?.ch)
+    Object.assign(r.pp, d?.pp)
     this.paraCache.set(key, r)
     return r
   }
@@ -148,7 +180,7 @@ export class RtfStyles {
     const key = `${para ?? 0}:${cs ?? ''}`
     let r = this.runCache.get(key)
     if (r) return r
-    r = overChar(this.paraBase(para).ch, this.charBase(cs), this.defChp, TOGGLED)
+    r = overStyles(this.paraBase(para).ch, this.charBase(cs), this.defChp, TOGGLED)
     delete r.cs
     this.runCache.set(key, r)
     return r
@@ -166,7 +198,7 @@ export class RtfStyles {
   }
 
   /** the w:style elements */
-  xml(): string {
+  xml(numId: (ls: number) => number): string {
     const t = this.t
     let out = ''
     const meta = (d: StyleDef, map: Map<number, StyleDef>) => {
@@ -201,7 +233,7 @@ export class RtfStyles {
       const parent = d.basedOn !== undefined && d.basedOn !== d.num && this.para.has(d.basedOn) ? this.paraBase(d.basedOn) : { ch: this.defChp, pp: this.defPap }
       const pPr = pPrDiff(t, ppr(own.pp), ppr(parent.pp)).replace(/^<w:pPr>|<\/w:pPr>$/g, '')
       const ls = own.pp.ls
-      const numPr = ls !== undefined && (ls !== parent.pp.ls || own.pp.ilvl !== parent.pp.ilvl) ? `<w:numPr>${own.pp.ilvl !== undefined ? `<w:ilvl w:val="${own.pp.ilvl}"/>` : ''}<w:numId w:val="${ls}"/></w:numPr>` : ''
+      const numPr = ls !== undefined && (ls !== parent.pp.ls || own.pp.ilvl !== parent.pp.ilvl) ? `<w:numPr>${own.pp.ilvl !== undefined ? `<w:ilvl w:val="${own.pp.ilvl}"/>` : ''}<w:numId w:val="${numId(ls)}"/></w:numPr>` : ''
       const rPr = rPrDiff(t, { ...own.ch, cs: undefined }, parent.ch)
       out +=
         `<w:style w:type="paragraph"${d.num === 0 ? ' w:default="1"' : ''} w:styleId="${this.ids.get(d)}">${meta(d, this.para)}` +
