@@ -62,12 +62,11 @@ type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: str
 
 /** elements that are paragraphs, or hold them */
 const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE'])
-/** elements that end the paragraph before them and the one in them, and are none themselves */
+/** elements that end the paragraph before them and the one in them, and are none themselves (`rich`) */
 const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML'])
-/** every element a paragraph ends at: where the source of a file can be cut (see plainmerge.ts) */
-export const ENDS_TEXT = new Set([...BLOCK, ...PARTS])
-/** elements with nothing to show: text goes on around them */
-export const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
+/** how such an element says that it is part of the sentence it is in */
+const INLINE = /^(?:inline|contents)/i
+const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
 /**
  * A paragraph or `div`, first in a list item, holds the item's own text (`<li><p>`): no paragraph of its own. Not a
  * heading: the item would be a heading and a list item at once, and a web page written from it keeps only the item.
@@ -166,6 +165,9 @@ function styleOf(el: HElement, base: Ctx): Ctx {
   return s
 }
 
+/** all that the `style` attribute of an element says, also what `HStyle` has no name for */
+const cssOf = (el: HElement) => parseStyle(el.getAttribute('style') ?? '') as Record<string, string | undefined>
+
 const NOTHING = /^(?:0+\.?0*|\.0+)(?:%|[a-z]+)?$/i
 /**
  * Whether an element is not shown, with all it holds: as newsletters hide the text a list of messages previews. (Not
@@ -173,9 +175,7 @@ const NOTHING = /^(?:0+\.?0*|\.0+)(?:%|[a-z]+)?$/i
  */
 function hides(el: HElement): boolean {
   if (el.getAttribute('hidden') !== null) return true
-  const css = el.getAttribute('style')
-  if (!css) return false
-  const st = parseStyle(css) as Record<string, string | undefined>
+  const st = cssOf(el)
   const none = (v: string | undefined) => v !== undefined && NOTHING.test(v)
   const cut = [st.overflow, st.overflowX, st.overflowY].some((v) => /^(?:hidden|clip)\b/i.test(v ?? ''))
   return /^none$/i.test(st.display ?? '') || /^(?:hidden|collapse)$/i.test(st.visibility ?? '') || none(st.opacity) || (cut && [st.maxHeight, st.height, st.maxWidth, st.width].some(none))
@@ -272,7 +272,7 @@ function styledBorder(style: string): boolean {
 
 /**
  * Converts HTML (clipboard from Word, Google Docs, web pages; .html files) into paragraphs of formatted runs (`dom`: false reads it with the light parser also where DOMParser exists, as the worker does).
- * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines. A picture that does not come out is its alternative text.
+ * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines. A picture that does not come out is its alternative text, and a paragraph ends at a `<center>`, a `<form>`… too (`PARTS`). Without it (a file) pictures are left out, and those elements are read through: the save of an HTML file cuts its source by the same rules (see plainmerge.ts).
  * `paste`: a paste into the editor, where what our own clipboard says (`data-oe-*`) counts and a picture that
  * does not come out leaves nothing; in a file or a mail it does not.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
@@ -284,7 +284,7 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
 }
 
 /** elements whose background is a box's, not the text's (`layout`) */
-const BOXES = new Set([...ENDS_TEXT, 'TD', 'TH', 'TFOOT'])
+const BOXES = new Set([...BLOCK, ...PARTS, 'TD', 'TH', 'TFOOT'])
 
 /** the style of an element; with `layout`, the background of a box is left to the box */
 function styleIn(el: HElement, base: Ctx, layout: boolean): Ctx {
@@ -364,10 +364,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         ;(cur ?? para()).runs.push({ t: 'img', target: '', w: 0, h: 0, ...away, ...(linked ? { href: c.href } : {}), ...(mk ? { mk } : {}) } as Inline)
         continue
       }
-      if (el.tagName === 'IMG') {
+      if (el.tagName === 'IMG' && rich) {
         const src = (el.getAttribute('src') ?? '').trim()
         const words = c.paste ? '' : altWords(el, c)
-        if (rich && DATA_IMG.test(src) && src.length <= MAX_IMG) {
+        if (DATA_IMG.test(src) && src.length <= MAX_IMG) {
           const st = el.style
           ;(cur ?? para()).runs.push({ t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste ? { href: c.href } : {}) } as Inline)
         } else if (words) (cur ?? para()).runs.push(toRun(words, c))
@@ -377,9 +377,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         cur = null
         if (layout && laysOut(el)) {
           const tc = styleIn(el, c, true)
-          for (const tr of tableRows(el)) {
+          const within = new Map<HElement, HElement>()
+          for (const tr of tableRows(el, within)) {
+            const part = within.get(tr)
             for (const cell of cellsOf(tr)) {
-              walk(cell, styleIn(cell, styleIn(tr, tc, true), true), list, depth, pre, listId)
+              walk(cell, styleIn(cell, styleIn(tr, part ? styleIn(part, tc, true) : tc, true), true), list, depth, pre, listId)
               cur = null
             }
           }
@@ -432,14 +434,15 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         cur = own && cur === own ? emptyItem() : null
         continue
       }
-      if (PARTS.has(el.tagName)) endText()
+      const part = PARTS.has(el.tagName) && !INLINE.test(cssOf(el).display ?? '')
+      if (part) endText()
       walk(el, st, list, depth, pre, listId)
-      if (PARTS.has(el.tagName)) endText()
+      if (part) endText()
     }
   }
   /** what follows is a paragraph of its own (one with nothing in it yet waits on: the item of `<li><center>`) */
   const endText = () => {
-    if (cur?.runs.some((r) => r.t !== 'text' || r.text !== ' ')) cur = null
+    if (rich && cur?.runs.some((r) => r.t !== 'text' || r.text !== ' ')) cur = null
   }
   const markers = new Map<PastedPara, string>()
   walk(root, base, undefined, 0, false)
@@ -483,15 +486,17 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   return out
 }
 
-/** the rows of a table (its TR elements, not those of tables inside its cells) */
-function tableRows(table: HElement): HElement[] {
+/** the rows of a table (its TR elements, not those of tables inside its cells); `within`: gets the THEAD, TBODY or TFOOT each is in */
+function tableRows(table: HElement, within?: Map<HElement, HElement>): HElement[] {
   const rows: HElement[] = []
   const find = (n: HNode) => {
     for (const k of Array.from(n.childNodes)) {
       if (k.nodeType !== 1) continue
       const t = (k as HElement).tagName
-      if (t === 'TR') rows.push(k as HElement)
-      else if (t === 'THEAD' || t === 'TBODY' || t === 'TFOOT') find(k)
+      if (t === 'TR') {
+        rows.push(k as HElement)
+        if (n !== table) within?.set(k as HElement, n as HElement)
+      } else if (t === 'THEAD' || t === 'TBODY' || t === 'TFOOT') find(k)
     }
   }
   find(table)
@@ -503,13 +508,16 @@ const cellsOf = (tr: HElement): HElement[] => Array.from(tr.childNodes).filter((
 function tableOf(table: HElement, c: Ctx, rich: boolean, layout = false): PastedCell[][] {
   const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
   const tc = styleIn(table, c, layout)
-  return tableRows(table).map((tr) =>
-    cellsOf(tr).map((el) => {
+  const within = new Map<HElement, HElement>()
+  return tableRows(table, within).map((tr) => {
+    const part = within.get(tr)
+    const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
+    return cellsOf(tr).map((el) => {
       const fill = hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')) ?? hex(tr.style.backgroundColor) ?? hex(tr.getAttribute('bgcolor'))
       // a table inside a cell comes out as lines of text
-      return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras: convert(el, styleIn(el, hides(tr) ? { ...tc, hidden: true } : tc, layout), rich, false, layout), ...(fill ? { fill } : {}) }
-    }),
-  )
+      return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras: convert(el, styleIn(el, rc, layout), rich, false, layout), ...(fill ? { fill } : {}) }
+    })
+  })
 }
 
 export interface HtmlSheetMerge {
@@ -573,7 +581,7 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
       if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
       return
     }
-    const block = ENDS_TEXT.has(tag)
+    const block = BLOCK.has(tag)
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
     for (const k of Array.from(n.childNodes)) walk(k, depth + 1, pre || tag === 'PRE')
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
@@ -645,12 +653,12 @@ interface LElement extends HElement {
   childNodes: HNode[]
 }
 
-export const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
+const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
 /** content is text up to the end tag (only TEXTAREA's is shown) */
-export const RAW = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'TITLE', 'XMP', 'IFRAME', 'NOEMBED', 'NOFRAMES', 'NOSCRIPT'])
-export const HEAD_CONTENT = new Set(['BASE', 'LINK', 'META', 'NOSCRIPT', 'SCRIPT', 'STYLE', 'TEMPLATE', 'TITLE'])
+const RAW = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'TITLE', 'XMP', 'IFRAME', 'NOEMBED', 'NOFRAMES', 'NOSCRIPT'])
+const HEAD_CONTENT = new Set(['BASE', 'LINK', 'META', 'NOSCRIPT', 'SCRIPT', 'STYLE', 'TEMPLATE', 'TITLE'])
 /** start tags that end an open paragraph */
-export const ENDS_P = new Set([
+const ENDS_P = new Set([
   'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DETAILS', 'DIV', 'DL', 'DT', 'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM',
   'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'HGROUP', 'HR', 'LI', 'MAIN', 'MENU', 'NAV', 'OL', 'P', 'PRE', 'SECTION', 'TABLE', 'UL',
 ])
