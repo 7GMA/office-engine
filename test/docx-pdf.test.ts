@@ -1472,6 +1472,11 @@ describe('what a layout holds is bounded', () => {
     const small: Table = { t: 'tbl', cols: [100, 100, 100, 100], rows: [{ cells: [cell(2, 2), cell(1)] }, { cells: [cell(1), cell(1)] }] }
     const tb = await tableBox(fontEnv(), small, 1000, NO_FIELDS)
     expect(tb.rows[1].cells.map((c) => c.g)).toEqual([2, 3])
+    // a row that starts after the first column (w:gridBefore), and one whose columns left out are covered by that merge
+    const late = await tableBox(fontEnv(), { ...small, rows: [...small.rows, { before: 2, cells: [cell(1), cell(1)] }] }, 1000, NO_FIELDS)
+    expect(late.rows[2].cells.map((c) => [c.g, c.x, c.w])).toEqual([2, 3].map((g) => [g, late.rows[0].cells[0].w * (g / 2), late.rows[0].cells[1].w]))
+    const under = await tableBox(fontEnv(), { ...small, rows: [small.rows[0], { before: 1, cells: [cell(1)] }] }, 1000, NO_FIELDS)
+    expect(under.rows[1].cells.map((c) => c.g)).toEqual([2])
     // 25,000 rows of a cell 1,000 columns wide, every other one merged down 2 rows: while the last row is laid out (its
     // text asks for a font the host does not have) the live heap holds no rows × columns grid (that is 200 MB)
     let live = -1

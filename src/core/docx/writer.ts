@@ -3049,7 +3049,22 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     // the columns the row of the file leaves out before its first cell, unless a cell was merged down into them since
     const before = kidOf(trPr, 'gridBefore')
     let g = before ? Math.max(0, count(getAttr(before, val, true))) : 0
-    if (trPr && [...cont.keys()].some((at) => at < g)) {
+    const was = widthOf(oldCols, 0, g)
+    if (before && row.before !== undefined && row.before !== g) {
+      // (columns put in or taken out among them)
+      g = Math.max(0, count(row.before))
+      setAttr(before, W + 'val', String(g))
+      if (!g) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
+    }
+    // (their width follows the grid's columns, as a cell's does)
+    const wide = g ? kidOf(trPr, 'wBefore') : undefined
+    if (wide && widthOf(cols, 0, g) !== was) {
+      setAttr(wide, W + 'w', String(widthOf(cols, 0, g)))
+      setAttr(wide, W + 'type', 'dxa')
+    }
+    const left = g
+    const intoLeft = [...cont].find(([at]) => at < g)?.[1]
+    if (trPr && intoLeft) {
       removeKids(trPr, (l) => l === 'gridBefore' || l === 'wBefore')
       g = 0
     }
@@ -3086,6 +3101,13 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (c && ri < c.end) {
         filler(c, g, c.span, 'continue')
         g += c.span
+        continue
+      }
+      if (intoLeft && !k && g < left) {
+        // (the merged cell covers some of the columns left out: the others are an empty cell like it)
+        const to = Math.min(left, ...[...cont.keys()].filter((at) => at > g))
+        filler(intoLeft, g, to - g)
+        g = to
         continue
       }
       const cell = row.cells[k++]

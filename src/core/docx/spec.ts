@@ -113,6 +113,7 @@ export function tableSpec(t: Table): TableSpec {
     rows: t.rows.map((r) => ({
       src: r.src,
       ...(r.made ? { made: true } : {}),
+      ...(r.before !== undefined ? { before: r.before } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,

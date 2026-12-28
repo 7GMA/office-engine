@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { DocumentClient } from '../src/core/worker/client'
-import type { Block, Table, TableCell } from '../src/core/docx/types'
+import type { Block, Paragraph, Table, TableCell } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
@@ -9,7 +9,8 @@ import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
-import { gridOf } from '../src/react/docx/tables'
+import { gapsOf, gridOf, unmergeCell } from '../src/react/docx/tables'
+import { docxBodyHtml, docxToText } from '../src/react/file/text'
 import { bareDocx, para, table } from './docx-builder'
 
 const clients: DocumentClient[] = []
@@ -203,12 +204,12 @@ describe('a table with a hole in its grid is saved with every text (#130)', () =
       expect(at(await xmlOf(await d.client.call('save')))).toEqual([true, ...row])
       expect(grid(await reopened(d))).toEqual(grid(tableOf(d)))
     }
-    // a cell merged down into the column the row leaves out: the row has it now
+    // a cell merged down over the column the row leaves out: the row has it now
     const d = await open(await file(tbl(3, cell('a') + cell('b') + cell('c', down), `${before}${cell('d')}${cell('', on)}`)))
-    merge(d, [0, 0], [1, 0])
+    merge(d, [0, 0], [1, 1])
     await settle(d)
-    expect(at(await xmlOf(await d.client.call('save')))).toEqual([false, 'on', '', 'on'])
-    expect(grid(await reopened(d))).toEqual(['0,0 ad 1x2', '0,1 b', '0,2 c 1x2', '1,1 '])
+    expect(at(await xmlOf(await d.client.call('save')))).toEqual([false, 'on', 'on'])
+    expect(grid(await reopened(d))).toEqual(['0,0 abd 2x2', '0,2 c 1x2'])
   })
 
   test('a file whose grid has fewer columns than its rows have cells', async () => {
@@ -297,4 +298,107 @@ describe('random merges, rows and columns (#130)', () => {
       }
     }
   }, 600_000)
+})
+
+describe('a row that starts after the first column keeps its cells in their columns (#213)', () => {
+  const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${para(text)}</w:tc>`
+  const left = (n: number) => `<w:trPr><w:gridBefore w:val="${n}"/><w:wBefore w:w="${n * 3000}" w:type="dxa"/></w:trPr>`
+  const tbl = (...rows: string[]) => `<w:tbl><w:tblPr/><w:tblGrid>${'<w:gridCol w:w="3000"/>'.repeat(3)}</w:tblGrid>${rows.map((r) => `<w:tr>${r}</w:tr>`).join('')}</w:tbl>`
+  /** a b c / _ e f / _ _ i */
+  const steps = () => file(tbl(cell('a') + cell('b') + cell('c'), left(1) + cell('e') + cell('f'), left(2) + cell('i')))
+  const START = ['0,0 a', '0,1 b', '0,2 c', '1,1 e', '1,2 f', '2,2 i']
+  const before = async (d: Doc) => [...(await xmlOf(await d.client.call('save'))).matchAll(/<w:tr>(?:<w:trPr>(.*?)<\/w:trPr>)?/g)].map((m) => Number(/gridBefore w:val="(\d+)"/.exec(m[1] ?? '')?.[1] ?? 0))
+
+  test('read: the grid, and the empty places of each row', async () => {
+    const d = await open(await steps())
+    expect(grid(tableOf(d))).toEqual(START)
+    expect(gapsOf(tableOf(d))).toEqual([[], [[0, 1]], [[0, 2]]])
+  })
+
+  // [the cell of the caret, the command, the grid after it, the columns each row leaves out in the file]
+  for (const [name, at, kind, want, out] of [
+    ['a column left of the first', [0, 0], 'colLeft', ['0,0 ', '0,1 a', '0,2 b', '0,3 c', '1,2 e', '1,3 f', '2,3 i'], [0, 2, 3]],
+    ['a column right of the first', [0, 0], 'colRight', ['0,0 a', '0,1 ', '0,2 b', '0,3 c', '1,2 e', '1,3 f', '2,3 i'], [0, 2, 3]],
+    ['a column left of the first cell of a row', [1, 1], 'colLeft', ['0,0 a', '0,1 ', '0,2 b', '0,3 c', '1,1 ', '1,2 e', '1,3 f', '2,3 i'], [0, 1, 3]],
+    ['the first column deleted', [0, 0], 'delCol', ['0,0 b', '0,1 c', '1,0 e', '1,1 f', '2,1 i'], [0, 0, 1]],
+    ['a row below', [1, 1], 'rowBelow', ['0,0 a', '0,1 b', '0,2 c', '1,1 e', '1,2 f', '2,1 ', '2,2 ', '3,2 i'], [0, 1, 1, 2]],
+    ['the first row deleted', [0, 0], 'delRow', ['0,1 e', '0,2 f', '1,2 i'], [1, 2]],
+  ] as [string, [number, number], Parameters<Doc['ed']['tableOp']>[0], string[], number[]][]) test(name, async () => {
+    const d = await open(await steps())
+    op(d, at, kind)
+    await settle(d)
+    expect(grid(tableOf(d))).toEqual(want)
+    expect(await before(d)).toEqual(out)
+    expect(grid(await reopened(d))).toEqual(want)
+    d.ed.undo()
+    await settle(d)
+    expect(grid(tableOf(d))).toEqual(START)
+    expect(await before(d)).toEqual([0, 1, 2])
+  })
+
+  test('a cell merged down over one of the columns left out: the other one is an empty cell', async () => {
+    const d = await open(await file(tbl(cell('a') + cell('b') + cell('c'), left(2) + cell('f'), cell('g') + cell('h') + cell('i'))))
+    merge(d, [0, 0], [2, 0])
+    await settle(d)
+    expect(grid(tableOf(d))).toEqual(['0,0 ag 1x3', '0,1 b', '0,2 c', '1,2 f', '2,1 h', '2,2 i'])
+    expect(gapsOf(tableOf(d))).toEqual([[], [[1, 1]], []])
+    expect(grid(await reopened(d))).toEqual(['0,0 ag 1x3', '0,1 b', '0,2 c', '1,1 ', '1,2 f', '2,1 h', '2,2 i'])
+    // split again, or its first row deleted: the cells of the row stay where they are
+    for (const kind of ['split', 'delRow'] as const) {
+      const x = await open(await file(tbl(cell('a') + cell('b') + cell('c'), left(2) + cell('f'), cell('g') + cell('h') + cell('i'))))
+      merge(x, [0, 0], [2, 0])
+      select(x, [0, 0])
+      if (kind === 'split') x.ed.unmergeCell()
+      else x.ed.tableOp('delRow')
+      await settle(x)
+      const want = kind === 'split' ? ['0,0 ag', '0,1 b', '0,2 c', '1,0 ', '1,1 ', '1,2 f', '2,0 ', '2,1 h', '2,2 i'] : ['0,0 ag 1x2', '0,1 ', '0,2 f', '1,1 h', '1,2 i']
+      expect(grid(tableOf(x))).toEqual(want)
+      expect(grid(await reopened(x))).toEqual(want)
+    }
+  })
+
+  test('a row put in beside a merged cell that covers the columns left out starts at the first one', async () => {
+    const d = await open(await file(tbl(cell('a') + cell('b') + cell('c'), left(1) + cell('e') + cell('f'))))
+    merge(d, [0, 0], [1, 1])
+    op(d, [1, 2], 'rowBelow')
+    await settle(d)
+    const want = ['0,0 abe 2x2', '0,2 c', '1,2 f', '2,0  2x1', '2,2 ']
+    expect(grid(tableOf(d))).toEqual(want)
+    expect(grid(await reopened(d))).toEqual(want)
+  })
+
+  test('the empty cell made beside a merged one can be typed in', async () => {
+    const d = await open(await file(tbl(cell('a') + cell('b') + cell('c'), left(2) + cell('f'), cell('g') + cell('h') + cell('i'))))
+    merge(d, [0, 0], [2, 0])
+    op(d, [0, 0], 'delRow')
+    await settle(d)
+    expect(tableOf(d).rows[0].cells.map((c) => c.blocks.length)).toEqual([2, 1, 1])
+  })
+
+  test('two merged cells over the columns left out: each place left is one of its own', () => {
+    const c = (text: string, colSpan = 1, rowSpan = 1): TableCell => ({ blocks: [{ t: 'p', runs: [{ t: 'text', text, s: {} }], ps: {} } as Paragraph], colSpan, rowSpan, borders: {}, pad: [0, 0, 0, 0] })
+    const mk = () => ({ t: 'p', runs: [], ps: {} }) as unknown as Paragraph
+    const t: Table = { t: 'tbl', cols: [10, 10, 10, 10], rows: [{ cells: [c('a', 1, 3), c('b', 1, 3), c('c'), c('d')] }, { before: 3, cells: [c('e')] }, { cells: [c('g'), c('h')] }] }
+    expect(gapsOf(t)).toEqual([[], [[2, 1]], []])
+    expect(gapsOf({ ...t, rows: [{ cells: [c('a'), c('b', 1, 2), c('c'), c('d')] }, t.rows[1]] })).toEqual([[], [[0, 1], [2, 1]]])
+    // split: the other merged cell keeps its column, and one empty cell is left
+    const split = unmergeCell(t, 0, 0, mk)!
+    expect(gridOf(split).cells.filter((x) => x.ri === 1).map((x) => [x.g, x.cell.colSpan])).toEqual([[0, 1], [2, 1], [3, 1]])
+    expect(gridOf(split).nCols).toBe(4)
+  })
+
+  test('columns resized: the width left out is that of the columns', async () => {
+    const d = await open(await steps())
+    const bi = d.st.blocks.indexOf(tableOf(d))
+    d.ed.setColumnWidths(bi, [75, 225, 150])
+    await settle(d)
+    const xml = await xmlOf(await d.client.call('save'))
+    expect([...xml.matchAll(/<w:wBefore w:w="(\d+)"/g)].map((m) => m[1])).toEqual(['1500', '6000'])
+  })
+
+  test('as text and as a web page: under their columns', async () => {
+    const { st } = await open(await steps())
+    expect(docxToText(st.blocks)).toContain('a\tb\tc\n\te\tf\n\t\ti\n')
+    expect(docxBodyHtml(st.blocks)).toMatch(/<tr><td><\/td><td[^>]*>e<\/td>[\s\S]*<tr><td colspan="2"><\/td><td[^>]*>i<\/td>/)
+  })
 })

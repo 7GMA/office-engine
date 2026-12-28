@@ -11,7 +11,7 @@ import { chartUrl } from '../common/chart'
 import { useMediaUrl } from '../common/hooks'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
-import { gridOf, type GridCell } from './tables'
+import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
 import { highlight, languageOf, type Token } from '../../core/syntax'
 
 export interface RenderCtx {
@@ -503,17 +503,24 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         ))}
     </td>
   )
+  const gaps = gapsOf(t)
+  /** the columns a row leaves out before its first cell: a place without borders */
+  const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
   /** row `ri`, its merged cells cut at row `limit` */
   const rowView = (ri: number, limit: number, copy: boolean) => {
     const row = t.rows[ri]
     let cells: ReactNode[]
-    if (!cut) cells = row.cells.map((c, ci) => cellView(c, ri, ci, c.rowSpan, false))
+    if (!cut) {
+      cells = row.cells.map((c, ci) => cellView(c, ri, ci, c.rowSpan, false))
+      cells.unshift(...gaps[ri].map(gap))
+    }
     else {
       const at: { g: number; node: ReactNode }[] = []
       for (const gc of gridRowsOf(t)[ri]) at.push({ g: gc.g, node: cellView(gc.cell, ri, gc.ci, Math.min(gc.cell.rowSpan, limit - ri), copy) })
       // merged cells from the page before go on here, empty
       if (!copy && ri === from)
         for (const gc of gridCached(t).cells) if (gc.ri < from && gc.ri + gc.cell.rowSpan > from) at.push({ g: gc.g, node: cellView(gc.cell, ri, gc.ci, Math.min(gc.ri + gc.cell.rowSpan, limit) - ri, false, true, gc.g) })
+      for (const x of gaps[ri]) at.push({ g: x[0], node: gap(x) })
       cells = at.sort((a, b) => a.g - b.g).map((x) => x.node)
     }
     return (

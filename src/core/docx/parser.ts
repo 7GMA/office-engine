@@ -1226,7 +1226,9 @@ export class Converter {
       if (kid(trPr, 'tblHeader')) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
-      let col = num(kid(trPr, 'gridBefore')?.a.val, 0)!
+      // (Word's tables have 63 columns at most)
+      let col = Math.min(1000, Math.max(0, num(kid(trPr, 'gridBefore')?.a.val, 0)!))
+      if (col) row.before = col
       const cells: Tmp[] = []
       for (const [tci, tc] of flatten(tr, 'tc').entries()) {
         const tcPr = kid(tc, 'tcPr')
