@@ -109,8 +109,14 @@
  *   paste or a fill replaces those of the target, and empties what the empty end of the copied block is pasted on
  *   (`size`); a sort takes pictures and runs with their rows; a cleared cell loses its link, and an address typed over
  *   a linked cell becomes the link
+ * - 48: formulas compute other values from the same operations: one of a file without an array mark takes one value of a
+ *   range where one value goes, inside functions too; the relative parts of a defined name move with the cell that uses
+ *   it; references to other workbooks read the values the file keeps; a `_xludf.` function and a name the workbook
+ *   does not have are errors IFERROR catches, in every formula; the fits and add-in functions take arrays in a
+ *   formula without the mark; a table column with brackets in its name is read; rows hidden or shown by hand compute
+ *   SUBTOTAL and AGGREGATE again
  */
-export const OPS_REV = 47
+export const OPS_REV = 48
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

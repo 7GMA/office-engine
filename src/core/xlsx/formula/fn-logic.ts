@@ -2,7 +2,13 @@
 import { A, guard, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
 import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
-import { ArrayV, bool, compare, int, num, toBool, toNum, valueEq, type Val } from './values'
+import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
+
+/** N and T take a reference: in the older formula language a range gives them its first cell (not the one of the formula's row). */
+function firstCell(def: FnDef): FnDef {
+  if (def.kind !== 'eager') return def
+  return { ...def, fn: (a: Val[], ev: Ev, top: boolean) => def.fn(a[0] instanceof RangeV && ev.intersects() ? [ev.cell(a[0].sheet, a[0].r0, a[0].c0)] : a, ev, top) }
+}
 
 /** Evaluate an argument of a pass-through function (missing => 0). */
 const arg = (a: Ast, ev: Ev, top: boolean): Val => (a.type === 'missing' ? 0 : ev.evaluate(a, top))
@@ -74,7 +80,7 @@ function firstOf(a: Ast[], at: number[], tests: (Value | Value[][])[], holds: (t
 
 /** IF; element-wise when the condition is an array (array formulas). */
 const IF = L(2, 3, (a, ev, top) => {
-  const cond = ev.operand(ev.evaluate(a[0], top), top)
+  const cond = ev.operand(ev.evaluate(a[0], top), top || ev.intersects())
   const thenA = a[1]
   const elseA = a[2] as Ast | undefined
   if (!Array.isArray(cond)) {
@@ -100,7 +106,7 @@ const IF = L(2, 3, (a, ev, top) => {
 function iferror(naOnly: boolean) {
   return L(2, 2, (a, ev, top) => {
     const raw = ev.evaluate(a[0], top)
-    const v = ev.operand(raw, top)
+    const v = ev.operand(raw, top || ev.intersects())
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
     if (Array.isArray(v)) {
       if (!v.some((row) => row.some(hit))) return raw
@@ -165,7 +171,7 @@ export const LOGIC: Record<string, FnDef> = {
     return i < a.length ? arg(a[i], ev, top) : ERR.NA
   }),
   CHOOSE: L(2, INF, (a, ev, top) => {
-    const sel = ev.operand(ev.evaluate(a[0], top), top)
+    const sel = ev.operand(ev.evaluate(a[0], top), top || ev.intersects())
     if (!Array.isArray(sel)) {
       const i = int(sel)
       if (i < 1 || i >= a.length) return ERR.VALUE
@@ -196,9 +202,11 @@ export const LOGIC: Record<string, FnDef> = {
   ISODD: S(1, 1, ([x]) => Math.abs(Math.trunc(num(x))) % 2 === 1),
   NA: A(0, 0, () => ERR.NA),
   'ERROR.TYPE': S(1, 1, ([x]) => (x instanceof FormulaError ? (ERROR_TYPE_EXTRA[x.code] ?? ERROR_CODES.indexOf(x.code) + 1) : ERR.NA)),
-  N: S(1, 1, ([x]) => {
-    if (x instanceof FormulaError) return x
-    return typeof x === 'number' ? x : typeof x === 'boolean' ? (x ? 1 : 0) : 0
-  }),
-  T: S(1, 1, ([x]) => (x instanceof FormulaError ? x : typeof x === 'string' ? x : '')),
+  N: firstCell(
+    S(1, 1, ([x]) => {
+      if (x instanceof FormulaError) return x
+      return typeof x === 'number' ? x : typeof x === 'boolean' ? (x ? 1 : 0) : 0
+    }),
+  ),
+  T: firstCell(S(1, 1, ([x]) => (x instanceof FormulaError ? x : typeof x === 'string' ? x : ''))),
 }

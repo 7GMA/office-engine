@@ -548,8 +548,8 @@ describe('a formula that works on an array is saved as an array formula', () => 
     const names = '<definedName name="Found">LOOKUP(S!$A$1:$A$3,S!$A$1:$A$3,S!$C$1:$C$3)</definedName>'
     const o = await openBook(await book({ names, sheets: [{ name: 'S', rows: rows([['ab', 1.5, 10], second, ['ef', 3.5, 30]]) }] }))
     // (row 2: LOOKUP of "cd", SWITCH of "cd"; inside SUMPRODUCT the old formula language works on the arrays too.
-    // IFS takes the first of the array `B1:B3>2` computes.)
-    expect(await shown(o, ['D2', 'E2', 'F2', 'G2', 'H2', 'I2', 'J2'])).toEqual(['20', '0', '20', '1', '30', '111', '60'])
+    // the range IFS compares gives its row's cell too.)
+    expect(await shown(o, ['D2', 'E2', 'F2', 'G2', 'H2', 'I2', 'J2'])).toEqual(['20', '1', '20', '1', '30', '111', '60'])
   })
 })
 

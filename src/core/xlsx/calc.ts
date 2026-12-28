@@ -10,6 +10,7 @@ import {
   evaluateRange,
   FormulaError,
   isVolatile,
+  movedBy,
   readsSheetOrder,
   namesIn,
   parseFormula,
@@ -22,6 +23,7 @@ import {
   type Ast,
   type CellProvider,
   type CellRef,
+  type EvalContext,
   type RangeRef,
   type TableInfo,
   type Value,
@@ -31,6 +33,7 @@ import { isoToSerial } from './formula/dates'
 import { expandShared, formulaAt } from './structure'
 import type { Merge } from './types'
 import { filteredRow } from './filtered'
+import { externalKnown } from './external'
 import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
@@ -417,6 +420,8 @@ export class Calc {
   private spilt: { sheet: number; key: number }[] = []
   /** the defined names, parsed (null: text that is not a formula) */
   private nameAsts = new Map<string, Ast | null>()
+  /** those of them with relative parts, which move with the cell that uses the name */
+  private relative = new Set<Ast>()
 
   constructor(private wb: XlsxWorkbook) {}
 
@@ -442,6 +447,7 @@ export class Calc {
   /** the defined names or the tables changed: what the formulas read through them is looked up again */
   namesChanged() {
     this.nameAsts.clear()
+    this.relative.clear()
     if (this.indexed) this.invalidate()
   }
 
@@ -514,15 +520,18 @@ export class Calc {
     return how
   }
 
-  /** what a defined name stands for, for a formula on `sheet`: the name local to that sheet first, then the workbook's */
-  private defined(name: string, sheet: number): Ast | undefined {
+  /**
+   * What a defined name stands for, for a formula on `sheet`: the name local to that sheet first, then the workbook's.
+   * `key`: the formula's cell, which the relative parts move with (a file writes them as seen from A1).
+   */
+  private defined(name: string, sheet: number, key?: number): Ast | undefined {
     const list = this.wb.names.get(name.toLowerCase())
     if (!list) return undefined
     // (a name of the workbook may be written with a sheet before it too)
     const def = list.find((d) => d.local === sheet) ?? list.find((d) => d.local === undefined)
     if (!def) return undefined
-    const key = `${def.local ?? -1}:${name.toLowerCase()}`
-    let a = this.nameAsts.get(key)
+    const id = `${def.local ?? -1}:${name.toLowerCase()}`
+    let a = this.nameAsts.get(id)
     if (a === undefined) {
       try {
         a = parseFormula(def.text)
@@ -534,9 +543,11 @@ export class Calc {
           a = null
         }
       }
-      this.nameAsts.set(key, a)
+      this.nameAsts.set(id, a)
+      if (a && movedBy(a, 1, 1) !== a) this.relative.add(a)
     }
-    return a ?? undefined
+    if (!a) return undefined
+    return key !== undefined && this.relative.has(a) ? movedBy(a, Math.floor(key / MAX_COL), key % MAX_COL) : a
   }
 
   /** a table by its name, or the one holding a cell */
@@ -569,7 +580,7 @@ export class Calc {
         if (tb && rg && rg !== 'row') acc.refs.push({ sheet: tb.sheet, ...rg })
         continue
       }
-      const def = this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet)
+      const def = this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet, key)
       if (def) this.refs(def, sheet, key, acc, depth + 1)
       else if (!n.call) {
         const tb = this.table(n.name, sheet, r, c)
@@ -1486,15 +1497,19 @@ export class Calc {
     return {
       value: (sheetName, r, c) => {
         const s = this.sheetIndex(sheetName, this.cur)
-        if (s < 0) return new FormulaError('#REF!')
+        if (s < 0) {
+          const other = this.external(sheetName)
+          return other ? (other.cells.get(r * MAX_COL + c) ?? null) : new FormulaError('#REF!')
+        }
         const o = this.ask(s, r, c, pending, open)
         return o ? this.holding(o, s, r, c) : this.value(s, r, c)
       },
       read: (sheetName, r0, c0, r1, c1, cb) => {
         const s = this.sheetIndex(sheetName, this.cur)
         if (s >= 0) return this.read(s, r0, c0, r1, c1, pending, open, cb)
+        const other = this.external(sheetName)
         const err = new FormulaError('#REF!')
-        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cb(err, r - r0, c - c0)
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) cb(other ? (other.cells.get(r * MAX_COL + c) ?? null) : err, r - r0, c - c0)
       },
       ask: (sheetName, r0, c0, r1, c1) => {
         const s = this.sheetIndex(sheetName, this.cur)
@@ -1509,6 +1524,8 @@ export class Calc {
         return s < 0 ? undefined : this.run(s, r0, c0, r1, c1, pending, open)
       },
       bounds: (sheetName) => {
+        const other = this.external(sheetName)
+        if (other) return { rows: other.rows, cols: other.cols }
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
         return { rows: (d?.maxRow ?? -1) + 1, cols: (d?.maxCol ?? -1) + 1 }
       },
@@ -1519,7 +1536,14 @@ export class Calc {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
         return d ? formulaAt(d, r * MAX_COL + c) : undefined
       },
-      name: (name, sheetName) => this.defined(name, this.sheetIndex(sheetName, this.cur)),
+      name: (name, sheetName, _local, r, c) => this.defined(name, this.sheetIndex(sheetName, this.cur), r === undefined ? undefined : r * MAX_COL + c!),
+      // (the workbook's own name, not one of another sheet, was declared and could not be read)
+      elsewhere: (name, on) => {
+        const lc = name.toLowerCase()
+        const here = this.sheetIndex(on, this.cur)
+        return this.wb.macros || this.wb.converted || this.wb.skippedNames.has(lc) || !!this.wb.names.get(lc)?.some((d) => d.local === undefined || d.local === here)
+      },
+      external: (name, r0, c0, r1, c1) => externalKnown(this.wb.externals.get(name.toLowerCase()), r0, c0, r1, c1),
       table: (name, sheetName, r, c) => this.table(name, this.sheetIndex(sheetName, this.cur), r, c),
       rowHidden: (sheetName, r, filtered) => {
         const s = this.sheetIndex(sheetName, this.cur)
@@ -1554,6 +1578,11 @@ export class Calc {
   }
 
   private cur = 0
+
+  /** the sheet of a linked workbook (`[1]Sheet1`), as far as the file keeps its values */
+  private external(name: string | undefined) {
+    return name?.startsWith('[') ? this.wb.externals.get(name.toLowerCase()) : undefined
+  }
 
   /**
    * Runs `work` with a reader of the formulas of the conditional formats of `sheet`: each as an array formula of one
@@ -1664,7 +1693,9 @@ export class Calc {
     try {
       // text the parser does not read (a reference to another workbook…) is not computed either
       if (!a) throw new UnsupportedFormula()
-      const ctx = { provider: this.provider(pending, open), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, legacy: !dynamic && !rg }
+      // What the engine does not know stops a formula that has a value to keep (the file's: there is no better one).
+      // With none (typed, pasted, filled), or one made here without knowing all, it is an error the formula may catch.
+      const ctx: EvalContext = { provider: this.provider(pending, open), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, written: d.formulas.get(key), legacy: !dynamic && !rg }
       if (node) node.asks = this.volatile.has(node.id) ? [] : undefined
       const filled = dynamic ? evaluateDynamic(a, ctx) : rg ? evaluateArray(a, ctx, rg.r1 - rg.r0 + 1, rg.c1 - rg.c0 + 1) : undefined
       const v = filled ? filled[0][0] : evaluate(a, ctx)
@@ -1674,7 +1705,7 @@ export class Calc {
         node.want = h > 1 || w > 1 ? { r0: ctx.r, c0: ctx.c, r1: Math.min(ctx.r + h, MAX_ROWS) - 1, c1: Math.min(ctx.c + w, MAX_COL) - 1 } : undefined
         if (node.asks) this.listen(node.id, node.asks)
       }
-      return { v, filled, dynamic, rg }
+      return { v, filled, dynamic, rg, missed: ctx.missed }
     } catch (e) {
       if (e instanceof Deep) throw e
       if (node?.asks) this.listen(node.id, node.asks)
@@ -1695,7 +1726,9 @@ export class Calc {
   }
 
   /** stores what a formula gave */
-  private write(sheet: number, key: number, d: SheetData, { v, filled, dynamic, rg }: Result) {
+  private write(sheet: number, key: number, d: SheetData, { v, filled, dynamic, rg, missed }: Result) {
+    // nothing in the formula caught the error of what it could not have: the value there is says more
+    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
     // engine computed in its place (#NAME?) would be saved over it, and read by what does not compute for itself.
     if (v === undefined) {
@@ -2560,6 +2593,8 @@ interface Result {
   filled?: Value[][]
   dynamic: boolean
   rg: Merge | undefined
+  /** the errors it went on with in place of what the engine does not have or know */
+  missed?: Set<string>
 }
 
 /** the block of cells that holds both (each starting at its formula's cell) */

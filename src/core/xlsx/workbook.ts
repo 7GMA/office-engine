@@ -1,4 +1,5 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
+import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
@@ -8,6 +9,7 @@ import { toCsv } from '../convert'
 import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
+import { readExternalLinks, type ExternalSheet } from './external'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
@@ -1145,6 +1147,14 @@ export class XlsxWorkbook {
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
+  /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
+  externals = new Map<string, ExternalSheet>()
+  /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
+  macros = false
+  /** made from a file of another format, whose macros and some names are not here (`packXlsx`) */
+  converted = false
+  /** names the file declares that are not read as formulas (`loadNames`), in lower case, without `_xlnm.` */
+  skippedNames = new Set<string>()
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
   readonly loaders = new Map<string, SheetLoader>()
 
@@ -1191,7 +1201,13 @@ export class XlsxWorkbook {
       wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
     }
     wb.active = active
+    wb.macros = !!relOfType(rels, 'vbaProject')
+    wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
+    wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
+      console.warn('[office-engine] values of linked workbooks not read:', e.message)
+      return new Map<string, ExternalSheet>()
+    })
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1223,7 +1239,11 @@ export class XlsxWorkbook {
     for (const n of kids(kid(root, 'definedNames'), 'definedName')) {
       const name = n.a.name
       // (macros and the names Excel keeps for itself — print areas, filters — are not formulas to evaluate)
-      if (!name || n.a.function === '1' || n.a.vbProcedure === '1' || n.a.xlm === '1' || name.startsWith('_xlnm.')) continue
+      if (!name) continue
+      if (n.a.function === '1' || n.a.vbProcedure === '1' || n.a.xlm === '1' || name.startsWith('_xlnm.')) {
+        this.skippedNames.add(name.toLowerCase().replace('_xlnm.', ''))
+        continue
+      }
       const local = n.a.localSheetId !== undefined ? (listed[Number(n.a.localSheetId)] ?? -1) : undefined
       // (local to a sheet that is not a worksheet: no formula of a cell can use it)
       if (local !== undefined && local < 0) continue

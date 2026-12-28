@@ -1,4 +1,5 @@
 /** Formula text rewriting (fill/copy, row/col insert/delete, sheet rename) and dependency extraction. */
+import { bracketed } from './structured'
 import { tokenize, type Token } from './lexer'
 import { parseFormula, type Ast, type WrittenOut } from './parser'
 import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr } from './refs'
@@ -123,6 +124,24 @@ function shiftRef(ref: RefAddr, axis: 'row' | 'col', at: number, delta: number, 
   return a.r0 === ref.r0 && a.r1 === ref.r1 && a.c0 === ref.c0 && a.c1 === ref.c1 ? undefined : a
 }
 
+/**
+ * `shiftFormula` for the text of a defined name: its relative parts say how far from the cell that uses it, which
+ * rows and columns inserted or deleted do not change (see `movedBy`); only the `$` parts follow the cells.
+ */
+export function shiftName(text: string, op: ShiftOp): string {
+  if (!op.delta) return text
+  return rewrite(text, (t) => {
+    if (t.t !== 'ref' || t.ref.sheet === undefined || op.sheet === undefined || !sameSheet(t.ref.sheet, op.sheet)) return undefined
+    const [f0, f1] = op.axis === 'row' ? [t.ref.ar0, t.ref.ar1] : [t.ref.ac0, t.ref.ac1]
+    if (!f0 && !f1) return undefined
+    const a = shiftRef(t.ref, op.axis, op.at, op.delta, (op.rows ?? 0) > MAX_ROW + 1)
+    if (!a) return a === null ? refError(t) : undefined
+    if (op.axis === 'row') [a.r0, a.r1] = [f0 ? a.r0 : t.ref.r0, f1 ? a.r1 : t.ref.r1]
+    else [a.c0, a.c1] = [f0 ? a.c0 : t.ref.c0, f1 ? a.c1 : t.ref.c1]
+    return fmtRef(a, t.sheetText)
+  })
+}
+
 /** Rewrite references after inserting/deleting rows or columns. */
 export function shiftFormula(text: string, op: ShiftOp): string {
   if (!op.delta) return text
@@ -180,9 +199,9 @@ export function refsIn(text: string): RefAddr[] {
  * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
  * sweep), and follows only when all of those are in the block.
  */
-export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep): string {
+export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
   return rewrite(text, (t) => {
-    if (t.t !== 'ref') return undefined
+    if (t.t !== 'ref' || (only && !only(t.ref))) return undefined
     const a = t.ref
     const sheet = a.sheet ?? was
     const s = sweep ?? NO_SWEEP
@@ -305,7 +324,7 @@ export function columnRenamer(renames: ColumnRename[]): (text: string, here?: st
         return to ?? ''
       }
       let inner = t.v.slice(open + 1, -1)
-      if (inner.includes('[')) {
+      if (bracketed(inner)) {
         inner = inner.replace(/\[((?:'[\s\S]|[^[\]'])*)\]/g, (all, name: string) => {
           const to = name.trim().startsWith('#') ? undefined : renamed(name)
           return to === undefined ? all : `[${escapeColumn(to)}]`
