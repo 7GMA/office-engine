@@ -2,7 +2,7 @@ import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { PParaSpec, PRunSet, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { getSel, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { collapsed, formatRange, normalize, plen, runAt, sliceRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of a selection with fields or equations (see `copy`) */
@@ -29,6 +29,8 @@ export interface EPara {
   look?: { para: TPara; pp?: EPara['pp'] }
   k?: number
   caret?: RRun
+  /** counts up when the paragraph is to be drawn anew (see `ReplaceOpts.remount`) */
+  ver?: number
 }
 
 interface Entry {
@@ -56,7 +58,7 @@ export interface PptxFormat {
   lnPct?: number
 }
 
-const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, hl: r.hl })
+const styleOf = (r: TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, math: r.math, hl: r.hl })
 
 function toEdit(p: TPara): EPara {
   // (`rp`: runs that differ in the file, in anything, are not joined: a joined run is written as its first)
@@ -91,6 +93,38 @@ function drawnStyle(p: EPara, r: ERun): RunStyle {
   return { ...read, ...Object.fromEntries(since.map((k) => [k, own[k]])) } as RunStyle
 }
 
+/** the selection of the edited text `root` as HTML: the elements drawn, without the attributes of the viewer */
+function drawnHtml(root: HTMLElement): string {
+  const sel = getSel(root)
+  if (!sel?.rangeCount) return ''
+  const picked = sel.getRangeAt(0)
+  const doc = root.ownerDocument
+  const out = doc.createElement('div')
+  for (const p of root.querySelectorAll('[data-pa]')) {
+    if (!picked.intersectsNode(p)) continue
+    const line = p.cloneNode(false) as HTMLElement
+    for (const span of p.querySelectorAll(':scope > [data-o]')) {
+      const part = doc.createRange()
+      part.selectNodeContents(span)
+      if (picked.compareBoundaryPoints(Range.START_TO_START, part) > 0) part.setStart(picked.startContainer, picked.startOffset)
+      if (picked.compareBoundaryPoints(Range.END_TO_END, part) < 0) part.setEnd(picked.endContainer, picked.endOffset)
+      if (part.collapsed) continue
+      const piece = span.cloneNode(false)
+      piece.appendChild(part.cloneContents())
+      line.appendChild(piece)
+    }
+    // (tabs and runs of spaces stay)
+    line.style.whiteSpace = 'pre-wrap'
+    out.appendChild(line)
+  }
+  for (const el of out.querySelectorAll('*')) {
+    // (the gap of a laid tab means nothing elsewhere)
+    if (el.classList.contains('de-tabchar')) el.removeAttribute('style')
+    for (const { name } of Array.from(el.attributes)) if (name.startsWith('data-') || name === 'class' || name === 'contenteditable') el.removeAttribute(name)
+  }
+  return out.innerHTML
+}
+
 /** (a line break is no text: no number and no bullet for it) */
 const hasText = (p: EPara) => p.runs.some((r) => r.t === 'fld' || !!r.text?.replace(/\n/g, ''))
 
@@ -117,6 +151,7 @@ export function toTPara(p: EPara, num?: string): TPara {
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   return {
     ...base,
+    ver: p.ver,
     bullet,
     marL: Math.max(0, base.marL + shift + hang),
     indent: hang ? -hang : base.indent,
@@ -304,17 +339,23 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   /**
-   * A selection with a field or an equation in it is put on the clipboard as text, and as itself for pasting into the
-   * same text; any other is left to the browser.
+   * A selection with a field, an equation or a symbol font's characters in it is put on the clipboard as the model's
+   * text (the page shows other characters for those of a symbol font), and with those runs as they are for pasting into
+   * the same text; any other is left to the browser.
    */
   copy(sel: Sel, data: DataTransfer, cut: boolean): boolean {
     const [a, b] = ordered(this, sel)
     const first = Number(a.pa)
     const lines = this.paras.slice(first, Number(b.pa) + 1).map((p, i) => sliceRuns(p.runs, i ? 0 : a.o, first + i === Number(b.pa) ? b.o : plen(p.runs)))
-    if (!lines.some((runs) => runs.some((r) => r.t === 'fld'))) return false
+    const sym = (r: RRun) => !!(r.s as RunStyle | undefined)?.sym
+    const whole = (r: RRun) => r.t === 'fld' || sym(r)
+    if (!lines.some((runs) => runs.some(whole))) return false
+    // (for other programs, what the browser would have put there for a symbol font's text: the drawn characters with
+    // their look. A field or an equation goes as text alone, so that a document goes on taking its text)
+    if (lines.some((runs) => runs.some(sym)) && !lines.some((runs) => runs.some((r) => r.t === 'fld')) && this.input.root) data.setData('text/html', drawnHtml(this.input.root))
     data.setData('text/plain', lines.map((runs) => runs.map((r) => r.text ?? '').join('')).join('\n'))
-    // (text takes the look of where it is pasted, as pasted text does)
-    data.setData(CLIP, JSON.stringify({ of: this.clip, lines: lines.map((runs) => runs.map((r) => (r.t === 'fld' ? r : { t: 'text', text: r.text }))) }))
+    // (other text takes the look of where it is pasted, as pasted text does)
+    data.setData(CLIP, JSON.stringify({ of: this.clip, lines: lines.map((runs) => runs.map((r) => (whole(r) ? r : { t: 'text', text: r.text }))) }))
     if (cut) opDelete(this, sel)
     return true
   }
@@ -331,6 +372,8 @@ export class PptxEditor implements RichHost<EPara> {
   replace(pas: string[], next: EPara[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}) {
     const before = this.paras
     const i0 = Number(pas[0])
+    // (an input method wrote into the elements itself: React is given new ones, as in a document)
+    if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     this.paras = [...before.slice(0, i0), ...next, ...before.slice(i0 + pas.length)]
     if (opts.history !== false) {
       const now = Date.now()
@@ -450,6 +493,8 @@ export class PptxEditor implements RichHost<EPara> {
   // ---------------------------------------------------------------- formatting
 
   format(s: Partial<RunStyle>, d: PRunSet) {
+    // (underline switched on here is a single line: the kind the file had is not the one written)
+    if (d.u !== undefined) s = { ...s, uStyle: undefined }
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {

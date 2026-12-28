@@ -8,6 +8,9 @@ import { keepParas, rawItems, readItems } from './paras'
 import type { GeomPath, PathFill } from './geometry'
 import { patternMix } from './paint'
 import { ommlText } from '../math/linear'
+import { ommlMathml } from '../math/omml-mathml'
+import { isSymbolFont, symbolShown } from '../symbol'
+import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
@@ -15,7 +18,7 @@ import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
 import { decodeXml, kid, kids, num, path, textOf, type XEl } from '../xml'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
-import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   type RChild, type RNode,
@@ -165,12 +168,17 @@ interface RunProps {
   sz?: number
   b?: boolean
   i?: boolean
-  u?: boolean
+  /** the value of `u` */
+  u?: string
   strike?: boolean
   color?: string
   font?: string
+  /** the typeface `latin` names, and the one `sym` does: either may be a symbol font */
+  face?: string
+  sym?: string
   baseline?: number
-  caps?: boolean
+  cap?: string
+  spc?: number
   hl?: string
 }
 
@@ -185,7 +193,10 @@ interface LvlProps {
   bu?: { kind: 'none' | 'char' | 'auto'; char?: string; autoType?: string; startAt?: number }
   buClr?: string
   buFont?: string
-  buSzPct?: number
+  /** a bullet's size: a part of the text's, or its own in pt (neither: the text's) */
+  buSz?: { pct?: number; pts?: number }
+  tabs?: SlideTabStop[]
+  tabDef?: number
   r: RunProps
 }
 
@@ -221,6 +232,13 @@ const DASH: Record<string, string> = dict({
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',
 })
 
+const TAB_ALGN: Record<string, SlideTabStop['a']> = dict({ l: 'left', ctr: 'center', r: 'right', dec: 'decimal' })
+/** the schema allows a paragraph 32 tab stops */
+const MAX_TABS = 32
+/** the largest length the schema allows, EMU */
+const MAX_COORD = 51206400
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
+
 function nvPr(el: XEl): XEl | undefined {
   const nv = el.c[0]
   return nv ? kid(nv, 'nvPr') : undefined
@@ -234,13 +252,23 @@ function phOf(el: XEl): { type: string; idx?: string } | undefined {
 
 // A slide title as plain text: symbol-font characters (Wingdings arrows, check marks) have no glyph
 // outside their font, so the usual ones become their Unicode look-alikes and the rest are dropped.
-const TITLE_SYMBOLS: Record<string, string> = {
-  '\uF0E0': '➔', '\uF0E8': '➔', '\uF0F0': '⇨', '\uF0D8': '➢', '\uF0FC': '✓', '\uF0FB': '✗', '\uF0B7': '•', '\uF0A7': '▪', '\uF06C': '●',
-}
-const plainTitle = (paras: string[]) => paras.join(' ').replace(/[\uF000-\uF0FF]/g, (c) => TITLE_SYMBOLS[c] ?? '').replace(/\s+/g, ' ').trim()
+const plainTitle = (paras: string[]) => symbolShown(paras.join(' '), 'Wingdings').replace(/\uF0B7/g, '•').replace(/[\uF000-\uF0FF]/g, '').replace(/\s+/g, ' ').trim()
 
 /** the text a run or field (`a:r`, `a:fld`) shows at `now`: an automatic date, else the text in the file */
 const shownText = (c: XEl, now: Date) => (c.n === 'fld' ? dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, now) : undefined) ?? textOf(kid(c, 't'))
+
+/** what of a run's properties its model holds */
+function looks(rp: RunProps): Pick<TRun, 'b' | 'i' | 'u' | 'uStyle' | 'strike' | 'font' | 'baseline' | 'caps' | 'smallCaps' | 'spc' | 'sym' | 'hl'> {
+  const u = rp.u !== undefined && rp.u !== 'none'
+  const sym = isSymbolFont(rp.sym) ? rp.sym : isSymbolFont(rp.face) ? rp.face : undefined
+  return {
+    b: rp.b, i: rp.i, u: rp.u === undefined ? undefined : u, strike: rp.strike, font: rp.font, baseline: rp.baseline, caps: rp.cap === undefined ? undefined : rp.cap === 'all', hl: rp.hl,
+    ...(u && rp.u !== 'sng' ? { uStyle: rp.u } : {}),
+    ...(rp.cap === 'small' ? { smallCaps: true } : {}),
+    ...(rp.spc ? { spc: rp.spc } : {}),
+    ...(sym ? { sym } : {}),
+  }
+}
 
 /** the characters an item of a paragraph shows: a run's or field's text, a line break, an equation in linear form */
 function itemText(c: XEl, now: Date, br = '\n'): string {
@@ -1281,6 +1309,8 @@ class SlideRenderer {
     const wEmu = num(ln?.a.w) ?? num(refLn?.a.w) ?? 9525
     const dash = kid(ln, 'prstDash')?.a.val ?? kid(refLn, 'prstDash')?.a.val
     const s: Stroke = { c: color, w: Math.max(0.5, emuToPx(wEmu)) }
+    const cmpd = ln?.a.cmpd ?? refLn?.a.cmpd
+    if (isCompound(cmpd)) s.cmpd = cmpd
     if (dash && DASH[dash]) s.dash = DASH[dash].split(' ').map((d) => +(Number(d) * s.w).toFixed(2)).join(' ')
     const headEnd = kid(ln, 'headEnd') ?? kid(refLn, 'headEnd')
     const tailEnd = kid(ln, 'tailEnd') ?? kid(refLn, 'tailEnd')
@@ -1336,10 +1366,15 @@ class SlideRenderer {
     if (a.sz) out.sz = Number(a.sz) / 100
     if (a.b !== undefined) out.b = a.b === '1' || a.b === 'true'
     if (a.i !== undefined) out.i = a.i === '1' || a.i === 'true'
-    if (a.u !== undefined) out.u = a.u !== 'none'
+    if (a.u !== undefined) out.u = a.u
     if (a.strike !== undefined) out.strike = a.strike !== 'noStrike'
     if (a.baseline !== undefined) out.baseline = Number(a.baseline) / 1000
-    if (a.cap !== undefined) out.caps = a.cap === 'all'
+    if (a.cap !== undefined) out.cap = a.cap
+    // (hundredths of a point, within what the schema allows)
+    const spc = num(a.spc)
+    if (spc !== undefined) out.spc = clamp(spc, -400000, 400000) / 100
+    const sym = kid(rPr, 'sym')?.a.typeface
+    if (sym !== undefined) out.sym = sym
     const fill = kid(rPr, 'solidFill')
     if (fill) {
       const c = colorOf(fill, this.cc())
@@ -1353,7 +1388,7 @@ class SlideRenderer {
     if (hl) out.hl = hl
     const latin = kid(rPr, 'latin')?.a.typeface ?? kid(rPr, 'ea')?.a.typeface
     const f = this.font(latin)
-    if (f) out.font = f
+    if (f) (out.font = f), (out.face = latin)
     return out
   }
 
@@ -1364,6 +1399,8 @@ class SlideRenderer {
     if (a.algn) out.algn = ALGN[a.algn] ?? 'left'
     if (a.marL !== undefined) out.marL = emuToPx(Number(a.marL))
     if (a.indent !== undefined) out.indent = emuToPx(Number(a.indent))
+    const every = num(a.defTabSz)
+    if (every !== undefined) out.tabDef = emuToPx(clamp(every, 0, MAX_COORD))
     for (const c of pPr.c) {
       switch (c.n) {
         case 'lnSpc': {
@@ -1397,8 +1434,21 @@ class SlideRenderer {
         case 'buFont':
           out.buFont = c.a.typeface
           break
+        case 'buSzTx':
+          out.buSz = {}
+          break
         case 'buSzPct':
-          out.buSzPct = num(c.a.val, 100000)! / 100000
+          out.buSz = { pct: clamp(num(c.a.val, 100000)!, 25000, 400000) / 100000 }
+          break
+        case 'buSzPts':
+          out.buSz = { pts: clamp(num(c.a.val, 1800)!, 100, 400000) / 100 }
+          break
+        // (the stops of the nearest that lists any: they are not added to those it inherits)
+        case 'tabLst':
+          out.tabs = kids(c, 'tab')
+            .slice(0, MAX_TABS)
+            .map((t): SlideTabStop => ({ pos: emuToPx(clamp(num(t.a.pos, 0)!, -MAX_COORD, MAX_COORD)), a: TAB_ALGN[t.a.algn] ?? 'left' }))
+            .sort((x, y) => x.pos - y.pos)
           break
         case 'defRPr':
           this.readRun(c, out.r)
@@ -1495,12 +1545,13 @@ class SlideRenderer {
           runs.push({
             text,
             sz: (rp.sz ?? 18) * fontScale,
+            ...looks(rp),
             // (a link, to an address or a slide, is underlined in the theme's link color unless its run says otherwise; a
             // jump to the next or previous slide has no relationship)
-            b: rp.b, i: rp.i, u: rp.u || link, strike: rp.strike,
+            u: (rp.u !== undefined && rp.u !== 'none') || link,
             // (a link's color is over what is inherited, a style's included: only the run's own color is over it)
             color: link && !asText ? (this.readRun(kid(c, 'rPr')).color ?? this.theme.colors.hlink) : rp.color,
-            font: rp.font, baseline: rp.baseline, caps: rp.caps, href, hl: rp.hl, src, ...sigOfProps(kid(c, 'rPr')),
+            href, src, ...sigOfProps(kid(c, 'rPr')),
             ...(jump !== undefined ? { jump } : {}),
             ...(show ? { show } : {}),
             ...(c.n === 'fld' ? { fld: true } : {}),
@@ -1511,10 +1562,8 @@ class SlideRenderer {
         } else {
           // an equation is one thing in the text, as a field is: it looks as the first run of its math says
           const rp = this.readRun(drawingRPr(c), { ...L.r })
-          runs.push({
-            text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale,
-            b: rp.b, i: rp.i, u: rp.u, strike: rp.strike, color: rp.color, font: rp.font, baseline: rp.baseline, caps: rp.caps, hl: rp.hl, src, fld: true,
-          })
+          const math = ommlMathml(c)
+          runs.push({ text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color, src, fld: true, ...(math ? { math } : {}) })
         }
       }
       const endR = this.readRun(kid(p, 'endParaRPr'), { ...L.r })
@@ -1524,9 +1573,10 @@ class SlideRenderer {
       const numbered = count({ lvl, auto, plain: !L.bu || L.bu.kind === 'none', text: hasText })
       let marker: TPara['bullet']
       if (L.bu && L.bu.kind !== 'none') {
-        const sz = firstSz * (L.buSzPct ?? 1)
+        const sz = L.buSz?.pts !== undefined ? L.buSz.pts * fontScale : firstSz * (L.buSz?.pct ?? 1)
         const color = L.buClr ?? lead ?? runs[0]?.color ?? L.r.color
-        marker = numbered !== undefined ? { text: numbered, sz, color } : { text: L.bu.char ?? '•', sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
+        const char = L.bu.char ?? '•'
+        marker = numbered !== undefined ? { text: numbered, sz, color } : { text: isSymbolFont(L.buFont) ? symbolShown(char, L.buFont!) : char, sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
@@ -1544,13 +1594,18 @@ class SlideRenderer {
         buKind: L.bu?.kind === 'char' ? 'bullet' : L.bu?.kind === 'auto' ? 'number' : undefined,
         runs,
         endSz: (endR.sz ?? 18) * fontScale,
+        ...(L.tabs?.length ? { tabs: L.tabs } : {}),
+        ...(L.tabDef !== undefined && L.tabDef !== 96 ? { tabDef: L.tabDef } : {}),
         k: gm ? gm[pi]?.k : pi,
       }
     })
     const anchor = bodyAttrs.anchor === 'ctr' ? 'ctr' : bodyAttrs.anchor === 'b' ? 'b' : 't'
     const numCol = Math.min(16, Math.max(1, Math.floor(num(bodyAttrs.numCol, 1)!)))
+    const rot = (num(bodyAttrs.rot, 0)! / 60000) % 360
     return {
       anchor, ins, wrap: bodyAttrs.wrap !== 'none', vert: bodyAttrs.vert && bodyAttrs.vert !== 'horz' ? bodyAttrs.vert : undefined, paras: out, empty: empty || undefined,
+      ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
+      ...(rot ? { rot } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
       ...(fontScale !== 1 ? { fontScale } : {}),
@@ -1801,7 +1856,8 @@ class SlideRenderer {
     const tblPr = kid(tbl, 'tblPr')
     const flag = (k: string) => tblPr?.a[k] === '1' || tblPr?.a[k] === 'true'
     const styleId = kid(tblPr, 'tableStyleId')?.t.trim()
-    const ts = styleId ? this.tableStyles.get(styleId) : undefined
+    // (a style the file names and does not define is one of PowerPoint's own: the two with no style are known by id)
+    const ts = styleId ? (this.tableStyles.get(styleId) ?? plainTableStyle(styleId)) : undefined
     const trs = kids(tbl, 'tr')
     const nRows = trs.length
     const nCols = cols.length
@@ -1901,6 +1957,19 @@ class SlideRenderer {
 
 /** `v` under `key`, or nothing at all: what is not said does not hide what is inherited */
 const some = <K extends string>(key: K, v: string | undefined) => (v ? ({ [key]: v } as Record<K, string>) : {})
+
+const NO_STYLE_NO_GRID = '{2D5ABB26-0587-4C30-8999-92F81FD0307C}'
+const NO_STYLE_TABLE_GRID = '{5940675A-B579-460E-94D1-54222C63F5DA}'
+
+/** PowerPoint's "No Style, No Grid" and "No Style, Table Grid", as a `tableStyles.xml` would define them */
+function plainTableStyle(id: string): XEl | undefined {
+  const node = (n: string, c: XEl[] = [], a: Record<string, string> = {}): XEl => ({ n, a, c, t: '' })
+  if (id === NO_STYLE_NO_GRID) return node('tblStyle')
+  if (id !== NO_STYLE_TABLE_GRID) return undefined
+  const line = node('ln', [node('solidFill', [node('schemeClr', [], { val: 'tx1' })])], { w: '12700' })
+  const sides = ['left', 'right', 'top', 'bottom', 'insideH', 'insideV'].map((s) => node(s, [line]))
+  return node('tblStyle', [node('wholeTbl', [node('tcStyle', [node('tcBdr', sides)])])])
+}
 
 /** Approximation of PowerPoint's default "Medium Style 2 – Accent 1" when the style isn't embedded. */
 function defaultTableLook(theme: Theme, firstRow: boolean, bandRow: boolean) {

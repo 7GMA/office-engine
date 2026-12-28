@@ -1,3 +1,4 @@
+import type { MNode } from '../math/tex'
 import type { ChartModel } from '../xlsx/chart'
 import type { GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
@@ -39,6 +40,8 @@ export interface Stroke {
   c: string
   w: number
   dash?: string
+  /** a compound line: dbl, thickThin, thinThick, tri (absent: one line) */
+  cmpd?: string
   /** line ends: triangle, stealth, diamond, oval, arrow */
   head?: string
   tail?: string
@@ -93,6 +96,16 @@ export interface TRun {
   font?: string
   baseline?: number
   caps?: boolean
+  /** small capitals: the text keeps its letters */
+  smallCaps?: boolean
+  /** an underline other than a single line: the value of `u` in the file (`dbl`, `wavy`, `dottedHeavy`…) */
+  uStyle?: string
+  /** letter spacing, pt */
+  spc?: number
+  /** the symbol font the private-use characters are of (`symbolShown`): `text` keeps them as the file has them */
+  sym?: string
+  /** an equation, typeset as MathML; `text` is its linear form */
+  math?: MNode
   href?: string
   hl?: string
   br?: boolean
@@ -112,6 +125,8 @@ export interface TRun {
 }
 
 export interface TPara {
+  /** counts up when the editor draws the paragraph anew (editor state) */
+  ver?: number
   algn: 'left' | 'center' | 'right' | 'justify'
   marL: number
   indent: number
@@ -130,8 +145,16 @@ export interface TPara {
   buKind?: 'none' | 'bullet' | 'number'
   runs: TRun[]
   endSz: number
+  /** tab stops by position (px from the text margin), and how far apart they are after the last one (absent: 96) */
+  tabs?: SlideTabStop[]
+  tabDef?: number
   /** template paragraph index in the original shape XML */
   k?: number
+}
+
+export interface SlideTabStop {
+  pos: number
+  a: 'left' | 'center' | 'right' | 'decimal'
 }
 
 export interface TextBody {
@@ -139,6 +162,10 @@ export interface TextBody {
   ins: [number, number, number, number]
   wrap: boolean
   vert?: string
+  /** the block of text, as wide as its widest line, is centred between the sides */
+  anchorCtr?: boolean
+  /** the text is turned by this many degrees about the box's centre, on top of what the shape is turned by */
+  rot?: number
   paras: TPara[]
   /** placeholder without text (editable, invisible when viewing) */
   empty?: boolean

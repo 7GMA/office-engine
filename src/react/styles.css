@@ -489,12 +489,20 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }
 .de-math merror { border: 0; background: none; color: var(--de-status-error, #d93025); font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.85em; }
+/* mathematics, a document's and a slide's (`.de-txt`): a font with the tables that stretch brackets and roots */
+:is(.de-math, .de-txt) math { font-family: 'STIX Two Math', 'Cambria Math', 'Latin Modern Math', math; }
+/* a box around part of an equation, which the browser does not draw by itself */
+:is(.de-math, .de-txt) menclose[notation='box'] { border: 0.06em solid; padding: 0.15em; }
+:is(.de-math, .de-txt) menclose[notation~='top'] { border-top: 0.06em solid; padding-top: 0.15em; }
+:is(.de-math, .de-txt) menclose[notation~='bottom'] { border-bottom: 0.06em solid; padding-bottom: 0.15em; }
+:is(.de-math, .de-txt) menclose[notation~='left'] { border-left: 0.06em solid; padding-left: 0.15em; }
+:is(.de-math, .de-txt) menclose[notation~='right'] { border-right: 0.06em solid; padding-right: 0.15em; }
 /* table columns (aligned, cases, array) where the browser reads only CSS for them (Chromium) */
-.de-math mtd[columnalign='left'] { text-align: left; }
-.de-math mtd[columnalign='right'] { text-align: right; }
-.de-math mtable[columnspacing='0em 2em'] > mtr > mtd { padding-left: 0; padding-right: 0; }
-.de-math mtable[columnspacing='0em 2em'] > mtr > mtd[columnalign='right']:not(:first-child) { padding-left: 2em; }
-.de-math mtable[columnspacing='1em'] > mtr > mtd + mtd { padding-left: 1em; }
+:is(.de-math, .de-txt) mtd[columnalign='left'] { text-align: left; }
+:is(.de-math, .de-txt) mtd[columnalign='right'] { text-align: right; }
+:is(.de-math, .de-txt) mtable[columnspacing='0em 2em'] > mtr > mtd { padding-left: 0; padding-right: 0; }
+:is(.de-math, .de-txt) mtable[columnspacing='0em 2em'] > mtr > mtd[columnalign='right']:not(:first-child) { padding-left: 2em; }
+:is(.de-math, .de-txt) mtable[columnspacing='1em'] > mtr > mtd + mtd { padding-left: 1em; }
 
 /* ---------------------------------------------------------------- xlsx */
 .de-xlsx {

@@ -1,9 +1,10 @@
 import { awayLabel } from '../../core/docx/away'
-import { createElement, memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { cssColor } from '../../core/color'
-import type { Block, Inline, Paragraph, ParaStyle, PTab, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
-import { tabsAttr } from './tabs'
-import { texToMathml, type MNode } from '../../core/math/tex'
+import type { Block, Inline, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { tabPieces, tabsAttr } from './tabs'
+import { texToMathml } from '../../core/math/tex'
+import { mathEl } from '../common/math'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
@@ -151,11 +152,6 @@ function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: nu
   return <img src={url} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
 }
 
-/** a MathML tree as elements (React puts them in the MathML namespace under `math`) */
-function mathEl(n: MNode, key?: number): ReactElement {
-  return createElement(n.t, { key, ...n.a }, n.x ?? n.k?.map(mathEl))
-}
-
 /**
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
  * along as an annotation. A formula that cannot be drawn shows its source, its reason as the tooltip.
@@ -249,24 +245,6 @@ function tabsLaidOut(p: Paragraph): boolean {
   }
   if (!tab) return false
   return !!p.ps.tabs?.length || (p.code === undefined && (line || !!p.ps.indL || (p.ps.indFirst ?? 0) < 0))
-}
-
-/** text with each of its tabs an element of its own: given its width by `layoutTabs` (the first one of an absolute position tab says where it goes) */
-function tabPieces(text: string, ptab?: PTab): ReactNode {
-  if (!text.includes('\t')) return text
-  const out: ReactNode[] = []
-  text.split('\t').forEach((part, i) => {
-    if (i > 0) {
-      const abs = i === 1 ? ptab : undefined
-      out.push(
-        <span key={i} className="de-tabchar" data-ptab={abs?.a} data-rel={abs?.indent ? 'indent' : undefined} data-ld={abs?.ld}>
-          {'\t'}
-        </span>,
-      )
-    }
-    if (part) out.push(part)
-  })
-  return out
 }
 
 /**

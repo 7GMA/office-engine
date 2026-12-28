@@ -5,7 +5,7 @@
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { charsetCp, CP_SYMBOL, knownCp, trailsAscii } from './codepage'
-import { symbolToUnicode } from './symbol'
+import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
 import { Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'

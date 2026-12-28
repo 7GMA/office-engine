@@ -1,10 +1,16 @@
-import { memo, useId, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, useId, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
-import type { Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, TRun } from '../../core/pptx/types'
+import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
+import type { Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, TPara, TRun } from '../../core/pptx/types'
+import { underlineOf } from '../../core/pptx/underline'
+import { parsePath } from '../../core/draw/path'
+import { symbolShown } from '../../core/symbol'
 import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
-import { useMediaUrl } from '../common/hooks'
+import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
+import { mathEl } from '../common/math'
+import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { useStrings } from '../strings'
 import { LINE_GEOMS, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { LUMA, pathFill, patternMix, pictureLevels } from '../../core/pptx/paint'
@@ -68,14 +74,26 @@ function useFillCss(client: DocumentClient, fill: Fill | undefined, enabled: boo
   return fillCss(fill, useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, enabled))
 }
 
+/** an underline that CSS cannot put on the same element as a line through: the line through goes inside */
+const struckApart = (r: TRun) => !!(r.strike && r.u && r.uStyle && underlineOf(r.uStyle).style !== 'solid')
+
 function runStyle(r: TRun): CSSProperties {
   const s: CSSProperties = { fontSize: `${r.baseline ? r.sz * 0.65 : r.sz}pt` }
   if (r.b) s.fontWeight = 700
   if (r.i) s.fontStyle = 'italic'
-  const deco = [r.u ? 'underline' : '', r.strike ? 'line-through' : ''].filter(Boolean).join(' ')
+  const deco = [r.u ? 'underline' : '', r.strike && !struckApart(r) ? 'line-through' : ''].filter(Boolean).join(' ')
   if (deco) s.textDecoration = deco
+  if (r.u && r.uStyle) {
+    const { style, heavy } = underlineOf(r.uStyle)
+    if (style !== 'solid') s.textDecorationStyle = style
+    if (heavy) s.textDecorationThickness = '0.12em'
+  }
+  if (r.spc) s.letterSpacing = `${r.spc}pt`
+  if (r.smallCaps) s.fontVariantCaps = 'small-caps'
   if (r.color) s.color = cssColor(r.color)
-  if (r.font) s.fontFamily = r.font
+  // (a symbol font after the text's own, for the pictures that have no Unicode character; in the editor and in a
+  // picture of the slide alike)
+  if (r.font || r.sym) s.fontFamily = [r.font ?? (r.sym && 'Calibri'), r.sym && `"${r.sym}"`].filter(Boolean).join(', ')
   if (r.baseline) s.verticalAlign = r.baseline > 0 ? 'super' : 'sub'
   if (r.caps) s.textTransform = 'uppercase'
   if (r.hl) s.background = cssColor(r.hl)
@@ -94,8 +112,89 @@ export interface TextEdit {
   root: (el: HTMLDivElement | null) => void
 }
 
-export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean; edit?: TextEdit }) {
+/** what a run draws: its equation typeset (`alone` in its paragraph: on a line of its own), else its text */
+function runContent(r: TRun, tabbed: boolean, alone: boolean): ReactNode {
+  if (r.math) return mathEl(alone && r.math.a?.displaystyle ? { ...r.math, a: { ...r.math.a, display: 'block' } } : r.math)
+  const text = r.sym ? symbolShown(r.text, r.sym) : r.text
+  const out = tabbed ? tabPieces(text) : text
+  return struckApart(r) ? <span style={{ textDecoration: 'line-through' }}>{out}</span> : out
+}
+
+/** tabs of one text laid out to their stops: of more, the rest are left to the browser (each costs a layout) */
+const MAX_LAID_TABS = 1000
+
+/** the paragraphs of `text` whose tabs are laid out: those that have one, up to `MAX_LAID_TABS` tabs together */
+function tabbedParas(text: TextBody): Set<TPara> {
+  const out = new Set<TPara>()
+  // (vertical text keeps the browser's tabs: the layout goes across)
+  if (text.vert) return out
+  let left = MAX_LAID_TABS
+  for (const p of text.paras) {
+    let n = 0
+    for (const r of p.runs) for (let i = r.text.indexOf('\t'); i >= 0 && n <= left; i = r.text.indexOf('\t', i + 1)) n++
+    if (!n || n > left) continue
+    left -= n
+    out.add(p)
+  }
+  return out
+}
+
+/** lays out the tabs of `paras`, all read before any is written (one text after another would lay the page out once for each) */
+function layUpright(paras: Iterable<HTMLElement>) {
+  // (measured upright: the boxes of turned text are not those of its lines)
+  const turned = new Map<HTMLElement, string>()
+  for (const p of paras) for (let e = p.parentElement; e; e = e.parentElement) if (e.style.transform.includes('rotate')) turned.set(e, e.style.transform)
+  for (const e of turned.keys()) e.style.transform = 'none'
+  layoutParas(paras)
+  for (const [e, t] of turned) e.style.transform = t
+}
+
+/**
+ * Places the tabs of a slide's paragraphs at their stops: all of them when the slide is drawn, gets a size (a hidden one
+ * has nothing to measure by) or a font has loaded; while a text is edited, those of that text alone, so that a key costs
+ * nothing for the others.
+ */
+function useTabStops(model: SlideModel, edited: TextBody | undefined) {
+  const root = useRef<HTMLDivElement>(null)
+  useIsoLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    let laid = false
+    const lay = () => {
+      const paras = el.querySelectorAll<HTMLElement>('[data-tabs]')
+      laid = !paras.length || el.getBoundingClientRect().width > 0
+      if (laid && paras.length) layUpright(paras)
+    }
+    lay()
+    const sized = new ResizeObserver(() => laid || lay())
+    sized.observe(el)
+    const fonts = el.ownerDocument.fonts
+    fonts?.addEventListener('loadingdone', lay)
+    return () => {
+      sized.disconnect()
+      fonts?.removeEventListener('loadingdone', lay)
+    }
+  }, [model])
+  // the box being edited, and the one just left, which is drawn anew as well
+  const was = useRef<Element | null>(null)
+  useIsoLayoutEffect(() => {
+    const el = root.current
+    if (!el) return
+    const now = edited ? el.querySelector('.de-txt-edit') : null
+    const boxes = new Set([was.current, now])
+    was.current = now
+    const paras = Array.from(boxes).flatMap((b) => (b && el.contains(b) ? Array.from(b.querySelectorAll<HTMLElement>('[data-tabs]')) : []))
+    if (paras.length && el.getBoundingClientRect().width > 0) layUpright(paras)
+  }, [edited])
+  return root
+}
+
+const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
+
+/** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
+export const TextView = memo(function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean; edit?: TextEdit }) {
   const str = useStrings()
+  const tabbed = tabbedParas(text)
   const [l, t, r, b] = text.ins
   const style: CSSProperties = {
     ...(flow ? { position: 'relative', inset: 'auto', minHeight: '100%' } : {}),
@@ -103,14 +202,20 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
     justifyContent: text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
   }
   if (text.vert) style.writingMode = text.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl'
+  // (turned about the box's centre, the editor's caret and selection with it)
+  if (text.rot) style.transform = `rotate(${text.rot}deg)`
   // columns filled one after the other, as PowerPoint fills them. CSS columns are no flex box: they are in a block of
   // their own, no taller than the text box, which the box anchors as a whole (as the PDF does)
   const cols = text.cols && text.cols.n > 1 ? text.cols : undefined
   // (vertical text with columns is as it was, a block at the top: its columns run the other way, and "no taller than
   // the box" is not what bounds them)
-  const anchored = !!cols && !text.vert
+  // (a block centred between the sides, `anchorCtr`, is one of its own too: as wide as its widest line)
+  const centred = !!text.anchorCtr && !text.vert
+  const anchored = (!!cols && !text.vert) || centred
   if (cols && !anchored) Object.assign(style, { display: 'block', columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto' })
-  const colsStyle: CSSProperties | undefined = anchored ? { columnCount: cols!.n, columnGap: cols!.spc, columnFill: 'auto', maxHeight: '100%', ...(edit ? { outline: 'none' } : {}) } : undefined
+  const colsStyle: CSSProperties | undefined = anchored
+    ? { ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%' } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
+    : undefined
   if (text.empty && !edit) return <div className="de-txt" style={style} data-placeholder={str.pptx.placeholder} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
@@ -131,7 +236,11 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
           paddingTop: p.spcBef || undefined,
           paddingBottom: p.spcAft || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
+          // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
+          tabSize: `${p.tabDef ?? 96}px`,
         }
+        const laid = tabbed.has(p)
+        const alone = p.runs.length === 1
         if (!p.runs.length || p.runs.every((x) => !x.text && !x.br)) ps.fontSize = `${p.endSz}pt`
         const hang = p.indent < 0 ? -p.indent : 0
         let o = 0
@@ -142,12 +251,12 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
             if (r.fld)
               return (
                 <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
-                  {r.text}
+                  {runContent(r, laid, alone)}
                 </span>
               )
             return (
               <span key={k} data-o={at} style={runStyle(r)}>
-                {r.br ? '\n' : r.text}
+                {r.br ? '\n' : runContent(r, laid, alone)}
               </span>
             )
           }
@@ -156,18 +265,18 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
             <br key={k} />
           ) : href ? (
             <a key={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
-              <span style={runStyle(r)}>{r.text}</span>
+              <span style={runStyle(r)}>{runContent(r, laid, alone)}</span>
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
             <span key={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
-              {r.text}
+              {runContent(r, laid, alone)}
             </span>
           )
         })
         const empty = o === 0
         return (
-          <div key={i} style={ps} data-pa={edit ? String(i) : undefined}>
+          <div key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined}>
             {p.bullet && !empty && (
               <span
                 className="de-bul"
@@ -212,7 +321,7 @@ export function TextView({ text, flow, edit }: { text: TextBody; flow?: boolean;
       {body}
     </div>
   )
-}
+})
 
 const END_SIZE = { sm: 2, med: 3, lg: 5 }
 
@@ -284,6 +393,15 @@ export interface SlideEditing {
 const clipPathOf = (d: string | null) => (d !== null && /^[\sA-Za-z0-9.,+-]*$/.test(d) ? `path(evenodd, "${d}")` : undefined)
 
 const flipCss = (b: Box) => (b.flipH || b.flipV ? `scale(${b.flipH ? -1 : 1}, ${b.flipV ? -1 : 1})` : undefined)
+/** the same for a path of the box's own SVG */
+const flipPath = (b: Box) => (b.flipH || b.flipV ? `translate(${b.flipH ? b.w : 0} ${b.flipV ? b.h : 0}) scale(${b.flipH ? -1 : 1} ${b.flipV ? -1 : 1})` : undefined)
+
+/** the lines of a compound line along the path `d` */
+function CompoundLine({ d, line, transform }: { d: string; line: Stroke; transform?: string }) {
+  return compoundLines(parsePath(d), line.w, line.cmpd!).map((ln, i) => (
+    <path key={i} d={pathData(ln.d)} transform={transform} fill="none" stroke={cssColor(line.c) ?? 'none'} strokeWidth={ln.w} strokeDasharray={line.dash} strokeLinejoin="miter" />
+  ))
+}
 
 function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'shape' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   const id = useId().replace(/:/g, '')
@@ -291,8 +409,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const isLine = LINE_GEOMS.has(el.geom)
   const url = useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, live)
   const parts = shapeParts(el, box.w, box.h)
-  const flipped = box.flipH || box.flipV
-  const flip = flipped ? `translate(${box.flipH ? box.w : 0} ${box.flipV ? box.h : 0}) scale(${box.flipH ? -1 : 1} ${box.flipV ? -1 : 1})` : undefined
+  const flip = flipPath(box)
   const isRect = !isLine && !el.path && (el.geom === 'rect' || el.geom === 'flowChartProcess')
   // one color is painted by the SVG (which can name a url() too); what is more than a color, by a box of CSS under it
   const plain = !isLine && fill?.t === 'solid' && !fill.patt
@@ -336,7 +453,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                     transform={flip}
                     fill={paint ?? 'none'}
                     fillRule="evenodd"
-                    stroke={cssColor(line?.c) ?? 'none'}
+                    // (a compound line is the paths below: this one still carries the line's ends)
+                    stroke={isCompound(line?.cmpd) ? 'none' : (cssColor(line?.c) ?? 'none')}
                     strokeWidth={line?.w}
                     strokeDasharray={line?.dash}
                     strokeLinejoin="round"
@@ -345,6 +463,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                   />
                 )
               })}
+              {/* (over the fill) */}
+              {s && isCompound(s.cmpd) && lined.map((p, i) => <CompoundLine key={`c${i}`} d={p.d} line={s} transform={flip} />)}
             </svg>
           )}
         </>
@@ -376,7 +496,7 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   const top = el.top
   // a rectangle's line is a CSS outline; a shape's runs along it
   const line = el.stroke && cssColor(el.stroke.c)
-  if (el.stroke && !outline) style.outline = `${el.stroke.w}px solid ${line ?? 'transparent'}`
+  if (el.stroke && !outline) style.outline = el.stroke.cmpd ? strokeCss(el.stroke) : `${el.stroke.w}px solid ${line ?? 'transparent'}`
   let img: CSSProperties = { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }
   // (a cut picture is flipped with its outline, by the box that cuts it)
   const flip = outline ? undefined : flipCss(box)
@@ -425,7 +545,11 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
       )}
       {outline && line && (
         <svg width={Math.max(box.w, 1)} height={Math.max(box.h, 1)} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
-          <path d={outline.line} transform={box.flipH || box.flipV ? `translate(${box.flipH ? box.w : 0} ${box.flipV ? box.h : 0}) scale(${box.flipH ? -1 : 1} ${box.flipV ? -1 : 1})` : undefined} fill="none" stroke={line} strokeWidth={el.stroke!.w} strokeDasharray={el.stroke!.dash} strokeLinejoin="round" />
+          {isCompound(el.stroke!.cmpd) ? (
+            <CompoundLine d={outline.line} line={el.stroke!} transform={flipPath(box)} />
+          ) : (
+            <path d={outline.line} transform={flipPath(box)} fill="none" stroke={line} strokeWidth={el.stroke!.w} strokeDasharray={el.stroke!.dash} strokeLinejoin="round" />
+          )}
         </svg>
       )}
       {url === 'unsupported' && (
@@ -438,7 +562,8 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   )
 }
 
-const strokeCss = (s: Stroke | undefined) => (s ? `${Math.max(1, s.w)}px solid ${cssColor(s.c) ?? 'transparent'}` : undefined)
+// (a CSS `double` border needs three pixels to show as two lines)
+const strokeCss = (s: Stroke | undefined) => (s ? `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${s.cmpd ? 'double' : 'solid'} ${cssColor(s.c) ?? 'transparent'}` : undefined)
 
 function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; client: DocumentClient; live: boolean; h: number; sid?: number; at: [number, number]; editing?: SlideEditing }) {
   const fill = useFillCss(client, cell.fill, live)
@@ -509,8 +634,9 @@ export interface SlideViewProps {
 
 export const SlideView = memo(function SlideView({ model, client, scale, live = true, editing, overlay }: SlideViewProps) {
   const bg = useFillCss(client, model.bg, live)
+  const tabs = useTabStops(model, editing?.text)
   return (
-    <div className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
+    <div ref={tabs} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
       <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
         {model.els.map((el, i) => {
           const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
