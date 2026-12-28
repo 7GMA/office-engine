@@ -395,7 +395,7 @@ export const de: Strings = {
     mergedPaste: 'Hier kann nicht eingefügt werden: verbundene Zellen würden gefüllt. Verbindung aufheben oder in eine einzelne Zelle einfügen.',
     mergeDropped: (n: number, undo: string) => `Beim Verbinden bleibt nur der Wert oben links: ${n === 1 ? 'ein anderer Wert wurde' : `${n} andere Werte wurden`} entfernt. Rückgängig (${undo}) stellt ${n === 1 ? 'ihn' : 'sie'} wieder her.`,
     replacedCells: (n: number) => (n ? `${n} Zelle${n > 1 ? 'n' : ''} geändert.` : 'Keine Zelle wurde geändert.'),
-    replaceLeft: (n: number) => `${n} mit diesem Text ${n > 1 ? 'blieben' : 'blieb'} unverändert: Ergebnis einer Formel, ein Datum oder in einer vom Filter ausgeblendeten Zeile.`,
+    replaceLeft: (n: number) => `${n} mit diesem Text ${n > 1 ? 'blieben' : 'blieb'} unverändert: Ergebnis einer Formel, ein Datum, Teil eines Zahlenformats, eine Zahl, die gleich bleibt, oder in einer vom Filter ausgeblendeten Zeile.`,
     cell: 'Zelle',
     cellRange: (a: string, b: string) => `${a} bis ${b}`,
     cellBlank: 'leer',

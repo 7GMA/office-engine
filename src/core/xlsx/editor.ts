@@ -3459,8 +3459,8 @@ export class XlsxEditor {
     const asText = new Set<number>()
     /** cells that say what they are to say already */
     const same = new Set<number>()
-    const cells = at ? [at] : await this.wb.find(sheet, query, opts, 1e9)
-    for (const { r, c } of cells) {
+    const found = at ? [] : await this.wb.find(sheet, query, opts, 1e9)
+    for (const { r, c } of at ? [at] : found) {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
@@ -3493,10 +3493,13 @@ export class XlsxEditor {
     if (!typed.length) return null
     const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
     if (at) return res
-    // (a formula that reads a cell replaced in shows the new text too: what is left is what still has the old one)
-    const done = new Set([...typed.map(({ r, c }) => r * MAX_COL + c), ...same])
-    const left = cells.length > done.size ? (await this.wb.find(sheet, query, opts, 1e9)).filter(({ r, c }) => !done.has(r * MAX_COL + c)).length : 0
-    return { ...res, replaced: { cells: typed.length, left } }
+    // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
+    // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
+    const now = new Map((await this.wb.find(sheet, query, opts, 1e9)).map(({ r, c, text }) => [r * MAX_COL + c, text]))
+    const stayed = new Set(found.filter(({ r, c, text }) => now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
+    const changed = typed.filter(({ r, c }) => !stayed.has(r * MAX_COL + c)).length
+    for (const key of same) stayed.delete(key)
+    return { ...res, replaced: { cells: changed, left: stayed.size } }
   }
 
   private fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range): XlsxEditResult {

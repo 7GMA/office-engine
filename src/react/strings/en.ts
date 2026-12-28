@@ -408,7 +408,7 @@ export const en = {
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
-    replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date, or in a row the filter hides.`,
+    replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */
     cell: 'Cell',
     /** The selection read by a screen reader as the keyboard moves around the sheet. */
