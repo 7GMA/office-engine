@@ -14,6 +14,7 @@ import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
 import { awayLabel } from '../away'
+import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
@@ -589,12 +590,6 @@ const mcache = new WeakMap<Env, WeakMap<Paragraph, Map<string, MPara>>>()
 /** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
 const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
 
-/** true when a declared font file serves every character of `text` in the font list `font` */
-async function served(env: Env, text: string, font: string, s: RunStyle): Promise<boolean> {
-  const m = await env.fonts.measure({ text, font, size: 1, weight: s.b ? 700 : 400, italic: !!s.i })
-  return m.pieces.every((p) => p.font || !/\S/.test(text.slice(p.from, p.to)))
-}
-
 /**
  * A bulleted paragraph's marker as it can be set. Its own font list names the list's symbol font (Symbol, Wingdings),
  * whose codes are read as Unicode bullets: when no file of that list has the bullet, the paragraph's text fonts and then
@@ -608,7 +603,7 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   const texts = [...new Set([...p.runs.map((x) => ('s' in x ? x.s.font : undefined)), p.markFont, env.font])].filter((f): f is string => !!f && f !== own)
   // (found once for a bullet in these fonts: a list has the same one on every item, and each family asked is a file fetched)
   const key = [text, own, s.b ? 'b' : '', s.i ? 'i' : '', ...texts].join('\0')
-  const font = await foundOnce(env, key, () => bulletFont(env, text, own, texts, s))
+  const font = await foundOnce(env, key, () => servingFont(env.fonts, text, own, texts, runLook(env, s)))
   if (font === own) return marker
   if (font) return { ...marker, s: { ...s, font } }
   const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
@@ -626,33 +621,18 @@ function foundOnce(env: Env, key: string, find: () => Promise<string | undefined
   return found
 }
 
-/** the font list a declared file serves the bullet `text` in: its own, with the text's fonts, or with one declared family; none: undefined */
-async function bulletFont(env: Env, text: string, own: string, texts: string[], s: RunStyle): Promise<string | undefined> {
-  if (await served(env, text, own, s)) return own
-  // (a code of the private use area means what its own font says, and something else in any other)
-  if (/[\uE000-\uF8FF]/.test(text)) return undefined
-  let font = [own, ...texts].join(', ')
-  if (await served(env, text, font, s)) return font
-  // (one family at a time: a file is fetched only when it is asked)
-  for (const family of env.fonts.declared()) {
-    font = `${own}, "${family.replace(/"/g, '')}"`
-    if (await served(env, text, font, s)) return font
-  }
-  return undefined
-}
-
 /**
  * A symbol character as it can be set: by its own font when a file of that is there, as Word's PDF has it, else as the
  * Unicode character `text` it shows as, in the first declared font that has it.
  */
 async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: SymChar): Promise<[string, RunStyle]> {
   const code = parseInt(char, 16)
-  if (!isSymbolFont(font) || (code > 0xff && code >> 8 !== 0xf0)) return [text, s]
+  if (text === ' ' || !isSymbolFont(font) || (code > 0xff && code >> 8 !== 0xf0)) return [text, s]
   const glyph = String.fromCharCode(0xf000 | code)
   const own = `"${font}"`
-  const list = runLook(env, s).font
-  const key = [glyph, own, list, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0')
-  const got = await foundOnce(env, key, async () => ((await served(env, glyph, own, s)) ? own : bulletFont(env, text, list, [], s)))
+  const look = runLook(env, s)
+  const key = [glyph, own, look.font, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0')
+  const got = await foundOnce(env, key, async () => ((await served(env.fonts, glyph, own, look)) ? own : servingFont(env.fonts, text, look.font, [], look)))
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
@@ -750,7 +730,9 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           )
           break
         }
-        const measure = () => measureText(env, text.replace(/\u00ad/g, ''), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), base })
+        // (text in a symbol font read as Unicode, from an RTF file: the font's own glyphs, where its file is there)
+        const sym = symbolFontOf(x.s.font)
+        const measure = async () => measureText(env, (sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text).replace(/\u00ad/g, ''), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), base })
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
       }

@@ -1044,9 +1044,10 @@ export class Converter {
           const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
           const picture = isSymbolFont(font)
           const shown = picture ? symbolChar(font!, code) : String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code)
-          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too)
+          // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
+          // a space is as wide as that of the symbol font)
           const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
-          const style = { ...s, font: font && !plain ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
           sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
           break
         }

@@ -42,6 +42,8 @@ export const isSymbolFont = (font: string | undefined): boolean => /^(symbol|web
 
 /** what the character at code `c` (0x20-0xFF) of a symbol font shows as in Unicode; undefined: no counterpart here */
 function glyphOf(font: string, c: number): string | undefined {
+  // (the space of each is one)
+  if (c === 0x20) return ' '
   const f = font.toLowerCase().trim()
   const m = f === 'symbol' ? SYMBOL[c - 0x20] : (f === 'wingdings' ? WINGDINGS : f === 'wingdings 2' ? WINGDINGS_2 : f === 'wingdings 3' ? WINGDINGS_3 : f === 'webdings' ? WEBDINGS : undefined)?.[c]
   return m === ' ' ? undefined : m
@@ -54,6 +56,25 @@ function glyphOf(font: string, c: number): string | undefined {
  */
 export function symbolShown(text: string, font: string): string {
   return text.replace(/[\uF020-\uF0FF]/g, (c) => glyphOf(font, c.charCodeAt(0) - 0xf000) ?? c)
+}
+
+/** the codes the characters of a symbol font show as Unicode for, by font: the first of those that show alike */
+const CODES = new Map<string, Map<string, string>>()
+
+/** `text` of the symbol font `font` with each character that is one of its glyphs in Unicode as the font's code for it (U+F0xx) */
+export function symbolCodes(text: string, font: string): string {
+  const f = font.toLowerCase().trim()
+  let codes = CODES.get(f)
+  if (!codes) {
+    CODES.set(f, (codes = new Map()))
+    for (let c = 0xff; c > 0x20; c--) {
+      const g = glyphOf(f, c)
+      // (what is on a keyboard is typed as itself in a font that has letters there: Symbol)
+      if (g && g > '\u007F') codes.set(g, String.fromCharCode(0xf000 + c))
+    }
+  }
+  const map = codes
+  return text.replace(/[\u0080-\uDFFF]/g, (c) => map.get(c) ?? c)
 }
 
 /**
