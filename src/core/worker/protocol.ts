@@ -15,6 +15,7 @@ import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, F
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
+import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
@@ -235,7 +236,7 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   'pptx.slides'(op: SlideOp): PresentationMeta
   'pptx.image'(index: number, bytes: ArrayBuffer, ext: string): string

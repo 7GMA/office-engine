@@ -58,6 +58,7 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
+ * - 24: the text of a shape that grows to it carries the size it takes (`size`), and the shape gets it
  * - 27: rows frozen in a sheet that was scrolled are the ones from its first row in view on, and freezing others writes
  *   the view as not scrolled
  */
