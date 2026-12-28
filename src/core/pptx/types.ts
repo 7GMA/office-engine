@@ -124,6 +124,9 @@ export interface TRun {
   rp?: string
 }
 
+/** how the text of a run looks */
+export type RunLook = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'jump' | 'show' | 'rp' | 'math'>
+
 export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
@@ -145,6 +148,13 @@ export interface TPara {
   buKind?: 'none' | 'bullet' | 'number'
   runs: TRun[]
   endSz: number
+  /**
+   * How text looks here that says nothing of its own (what the level, the style and the layout give), and how the mark
+   * at the end of the paragraph does (`a:endParaRPr` over that): what text typed into an empty paragraph takes. Sizes as
+   * those of the runs. Only for a text that can be edited (editor state)
+   */
+  plain?: RunLook
+  end?: RunLook
   /** tab stops by position (px from the text margin), and how far apart they are after the last one (absent: 96) */
   tabs?: SlideTabStop[]
   tabDef?: number
@@ -283,6 +293,8 @@ export interface PRunSet {
   baseline?: number | null
   /** null: the link of the run it was made from is taken off */
   link?: null
+  /** what the run says of its own look is taken off (its language and its link stay); the values beside this go on top */
+  clear?: true
 }
 
 export interface PRunSpec {
@@ -301,4 +313,6 @@ export interface PParaSpec {
   /** line spacing multiplier */
   lnPct?: number
   runs: PRunSpec[]
+  /** of a paragraph without runs: the run its end mark (`a:endParaRPr`) is made from, as a run's `src` and `set` say it */
+  end?: Pick<PRunSpec, 'src' | 'set'>
 }

@@ -11,7 +11,7 @@ import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { opBackspace, opEnter, opInsert, ordered } from '../src/react/edit/input'
-import { plen, runAt, type Sel } from '../src/react/edit/rich'
+import { plen, type Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
@@ -86,9 +86,9 @@ async function session(box: number, readBack: boolean) {
     const whole = sel.a.pa === sel.f.pa && sel.a.o === sel.f.o
     const at = whole ? a.o : a.o + 1
     const pending = (editor as unknown as { pend: { s: { sz?: number } } | null }).pend?.s.sz
-    if (whole && pending !== undefined) return pending
-    // (in a text read shrunk to fit its box the toolbar says the run's own size, as with nothing read back)
-    if (el.text!.fontScale) return runAt(p.runs, at)?.s ? (runAt(p.runs, at)!.s as { sz?: number }).sz : undefined
+    // (in a box that shrinks its text the size is told as the file counts it, without the shrinking)
+    const file = (drawn: number) => Math.round((drawn / (el.text!.fontScale ?? 1)) * 100) / 100
+    if (whole && pending !== undefined) return file(pending)
     // the text run before `at`, as `runAt` picks it
     let from = 0
     let i = -1
@@ -96,7 +96,9 @@ async function session(box: number, readBack: boolean) {
       if (r.t === 'text' && (i < 0 || from < at)) i = k
       from += plen([r])
     }
-    return i < 0 ? undefined : editor.text()!.paras[Number(a.pa)].runs[i].sz
+    const drawn = editor.text()!.paras[Number(a.pa)]
+    // (a paragraph without text has the size of its end)
+    return file(i < 0 ? drawn.endSz : drawn.runs[i].sz)
   }
 
   /** `step`: the size a press of the size buttons sets, when it is not reckoned from what is drawn here */
@@ -258,11 +260,14 @@ describe('what is read back after a write is only drawn', () => {
     expect(c.editor.state()!.sz).toBe(18)
   })
 
-  test('in a text shrunk to fit its box the toolbar says what it did: the sizes read there are the shrunk ones', async () => {
+  test('in a text shrunk to fit its box the toolbar says the size of the file, the text drawn shrunk', async () => {
     const s = await session(7, true)
     await keys(s, ['pause'])
     expect(s.editor.text()!.paras[0].runs[0].sz).toBe(16)
+    expect(s.editor.state()!.sz).toBe(32)
+    // level 2 is 18 pt, drawn at half
     await keys(s, ['tab', 'pause'])
-    expect(s.editor.state()!.sz).toBe(16)
+    expect(s.editor.text()!.paras[0].runs[0].sz).toBe(9)
+    expect(s.editor.state()!.sz).toBe(18)
   })
 })

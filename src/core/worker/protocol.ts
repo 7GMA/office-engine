@@ -251,6 +251,15 @@ export interface Methods {
   'pptx.undo'(redo?: boolean): { index: number; model: SlideModel; meta?: PresentationMeta } | null
   /** how many edits `pptx.undo` can take back, and bring back */
   'pptx.history'(): { undo: number; redo: number }
+  /** how many of those it can take back are from before the text entered last (`pptx.setText` with `step`) */
+  'pptx.entered'(stamp?: number): number
+  /** what `pptx.entered` and `pptx.forget` are to be given: taken as a text is entered, it says when that was (in a room) */
+  'pptx.stamp'(): number
+  /**
+   * The text entered last is back to what it was: the steps made on it are dropped from the history. Its slide when that
+   * changed it
+   */
+  'pptx.forget'(stamp?: number): { index: number; model: SlideModel } | null
   /**
    * The font files text is measured in (the list DocViewer's `fonts` takes), instead of any set before. Nothing is
    * fetched until text asks for a file. No document has to be open.
