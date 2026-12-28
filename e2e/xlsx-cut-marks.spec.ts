@@ -6,8 +6,8 @@ import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
 
-const open = async (props = {}, grid: Parameters<typeof rows>[0] = [[1, { f: 'A1*2', v: 2 }], [3]]) => {
-  const b64 = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows(grid) }, { name: 'T', rows: rows([['t']]) }] })).arrayBuffer()).toString('base64')
+const open = async (props = {}, grid: Parameters<typeof rows>[0] = [[1, { f: 'A1*2', v: 2 }], [3]], tail = '') => {
+  const b64 = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows(grid), tail }, { name: 'T', rows: rows([['t']]) }] })).arrayBuffer()).toString('base64')
   return viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'b.xlsx', editable: true, onSave: true, ...props })
 }
 const marks = (v: Viewer) => v.page.locator('.de-taken')
@@ -118,6 +118,23 @@ test('cut, a sheet added for them, pasted there: moved, in one step', async () =
   await v.waitShown('A1', '1')
   await v.waitShown('A2', '3')
   expect(await v.btn('Undo').isDisabled()).toBe(true)
+  expect(v.errors).toEqual([])
+})
+
+test('a merged cell is marked as large as it is shown; a whole column only as wide as it is', async () => {
+  const v = await open({}, [[1, 'x'], ['wide'], [3]], '<mergeCells count="1"><mergeCell ref="A2:C3"/></mergeCells>')
+  for (const k of ['x', 'c']) {
+    await v.clickCell('A2')
+    await press(v, `ControlOrMeta+${k}`)
+    await marked(v, 'A2', 'C3')
+  }
+  await v.selectRange('A1', 'C3')
+  await press(v, 'ControlOrMeta+x')
+  await marked(v, 'A1', 'C3')
+  await v.page.locator('.de-head-c', { hasText: /^A$/ }).click()
+  await press(v, 'ControlOrMeta+x')
+  await v.page.waitForFunction(() => (document.querySelector<HTMLElement>('.de-taken')?.offsetWidth ?? 999) < 100)
+  await marked(v, 'A1', 'A3')
   expect(v.errors).toEqual([])
 })
 

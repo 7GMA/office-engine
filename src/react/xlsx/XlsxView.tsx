@@ -186,9 +186,10 @@ function shownNear(sheets: WorkbookMeta['sheets'], at: number): number {
 /**
  * The cells copied or cut, where they are now: they are marked, and a cut moves them when pasted (null: forgotten, and
  * the paste of a cut is that of a copy). One object for a clip and the copies made of it: what changes while a paste is
- * on its way is not lost. `sent`: edits of cells sent since and not answered yet, which will forget them.
+ * on its way is not lost. `sent`: edits of cells sent since and not answered yet, which will forget them. `whole`: taken
+ * by a column or row head, so not grown to the merged cells it crosses.
  */
-type ClipFrom = { pending: PendingCut | null; sent: number }
+type ClipFrom = { pending: PendingCut | null; sent: number; whole?: boolean }
 
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
 const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'gridlines', 'colWidth', 'rowHeight', 'freeze', 'filter', 'filterBy'])
@@ -1928,8 +1929,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // the cells copied or cut (as far as this pane goes: a border past it is not seen)
     const taken = store.clip?.from.pending?.at
     if (taken && taken.sheet === meta.sheets[sheet].path) {
-      const [r0, r1] = [Math.max(taken.r0, rr0 - 1), Math.min(taken.r0 + taken.h, rr1 + 2)]
-      const [c0, c1] = [Math.max(taken.c0, cc0 - 1), Math.min(taken.c0 + taken.w, cc1 + 2)]
+      // (what is copied ends with the last cell that holds something: a merged cell is marked as large as it is shown)
+      const cells = { r0: taken.r0, c0: taken.c0, r1: taken.r0 + taken.h - 1, c1: taken.c0 + taken.w - 1 }
+      const at = store.clip!.from.whole ? cells : withMerges(cells, s.merges)
+      const [r0, r1] = [Math.max(at.r0, rr0 - 1), Math.min(at.r1 + 1, rr1 + 2)]
+      const [c0, c1] = [Math.max(at.c0, cc0 - 1), Math.min(at.c1 + 1, cc1 + 2)]
       if (r0 < r1 && c0 < c1) out.push(<div key="taken" className="de-taken" style={{ left: colAxis.pos(c0) - ox - 1, top: rowAxis.pos(r0) - oy - 1, width: colAxis.pos(c1) - colAxis.pos(c0) + 1, height: rowAxis.pos(r1) - rowAxis.pos(r0) + 1 }} />)
     }
     // the fill handle: the corner of the selection, dragged to copy it down or to the right
@@ -3014,6 +3018,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const copySel = (e: React.ClipboardEvent, cut: boolean) => {
     e.preventDefault()
     const range = { ...rect }
+    const whole = !!sel.whole
     const local = tsv(cut)
     if (local !== null) e.clipboardData.setData('text/plain', local)
     store.clip = null
@@ -3024,7 +3029,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (local === null) await navigator.clipboard.writeText(data.text)
         const g = data.range
         const name = meta.sheets.find((x) => x.path === data.sheet)?.name ?? ''
-        const clip = (store.clip = { text: local ?? data.text, data, cut, from: { pending: cut ? pendingCut(data.cells, data.sheet, name, g.r0, g.c0) : copiedCells(data), sent: 0 } as ClipFrom })
+        const clip = (store.clip = { text: local ?? data.text, data, cut, from: { pending: cut ? pendingCut(data.cells, data.sheet, name, g.r0, g.c0) : copiedCells(data), sent: 0, whole } as ClipFrom })
         store.emit()
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
         if (cut) await client.call('xlsx.vet', store.indexOf(sid), [{ op: 'clear', range: g, hidden: true }]).catch((e) => ((clip.cut = false), sayRefused(e)))
