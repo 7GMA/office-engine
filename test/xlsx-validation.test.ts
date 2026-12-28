@@ -355,12 +355,12 @@ describe('xlsx data validation', () => {
     expect(await failure(op(locked, { op: 'validate', range, rule: { values: ['a'] } }))).toContain('protected')
   })
 
-  test('the lists a newer Excel keeps in the extension list stay as they are; a first list goes before it', async () => {
+  test('a list set on other cells leaves those of the extension list as they are written; it goes before them', async () => {
     const ext =
       `<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:dataValidations count="1" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">` +
       `<x14:dataValidation type="list" allowBlank="1"><x14:formula1><xm:f>Lists!$A$1:$A$2</xm:f></x14:formula1><xm:sqref>H2</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>`
     const o = await open(`<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>${ext}`)
-    expect(await rule(o, 'H2')).toBeUndefined()
+    expect((await rule(o, 'H2'))?.source).toBe('Lists!$A$1:$A$2')
     await op(o, { op: 'validate', range: { r0: 1, c0: 1, r1: 1, c1: 1 }, rule: { values: ['a', 'b'] } })
     const xml = await sheetXml(o)
     expect(xml).toMatch(/<\/sheetData><dataValidations count="1"><dataValidation type="list"[^>]* sqref="B2"><formula1>"a,b"<\/formula1><\/dataValidation><\/dataValidations><pageMargins /)

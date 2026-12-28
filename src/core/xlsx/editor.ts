@@ -4,6 +4,7 @@
  */
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
+import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
 import { writeXlsxComments } from './comments'
@@ -21,7 +22,7 @@ import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
 import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
-import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, withinRange, withoutRange, type DataValidation } from './validation'
+import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
@@ -4196,7 +4197,7 @@ export class XlsxEditor {
           const made = this.newSheets.get(path)
           let head = made ?? ''
           if (made === undefined) {
-            const reader = (await this.wb.pkg.stream(path)).getReader()
+            const reader = (await this.wb.pkg.plainStream(path)).getReader()
             const dec = new TextDecoder()
             while (!/<(?:[\w.-]+:)?worksheet\b[^>]*>/.test(head)) {
               const { done, value } = await reader.read()
@@ -4346,6 +4347,7 @@ export class XlsxEditor {
   async save(): Promise<Blob> {
     // rows still to come from an import are in the model before the sheets are written
     await this.wb.loadPending()
+    await this.wb.settled()
     const pkg = this.wb.pkg.fork()
     let any = false
     await this.linkDynamic(pkg)
@@ -4526,7 +4528,22 @@ export class XlsxEditor {
     for (const r of d.dirtyRows) if (!rowCols.has(r)) rowCols.set(r, new Set())
     for (const r of d.rewrite) if (!rowCols.has(r)) rowCols.set(r, new Set())
     // the cells edited, those whose shared formula lost its first cell, and those whose formula was computed again
-    for (const key of [...d.edited, ...fix.keys(), ...d.revalued]) {
+    // The cells whose value is written from the model: those computed again, and, in a sheet that is written anyway,
+    // the formulas the file gave no value for, as far as they have one by now (a function not supported gives none).
+    const valued = new Set<number>(d.revalued)
+    const unknown = d.valueless.length ? wb.calc.unknownIn(d) : undefined
+    for (const key of d.valueless) {
+      if (!d.formulas.has(key) || unknown!.has(key)) continue
+      const has = (k: number) => {
+        const e = getEntry(d, Math.floor(k / MAX_COL), k % MAX_COL)
+        if (e && e[0] !== T_EMPTY && !(e[0] === T_STR && e[1] === '=' + d.formulas.get(k))) valued.add(k)
+      }
+      has(key)
+      // (and the cells an array formula fills)
+      const a = d.arrays.get(key)
+      if (a && valued.has(key)) for (let r = a.r0; r <= a.r1; r++) for (let c = a.c0; c <= a.c1; c++) has(r * MAX_COL + c)
+    }
+    for (const key of [...d.edited, ...fix.keys(), ...valued]) {
       const r = Math.floor(key / MAX_COL)
       let s = rowCols.get(r)
       if (!s) rowCols.set(r, (s = new Set()))
@@ -4536,9 +4553,9 @@ export class XlsxEditor {
     const enc = new TextEncoder()
     return new ReadableStream<Uint8Array>({
       async start(ctrl) {
-        const rw = new RowPatcher(rows, rowCols, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '')
+        const rw = new RowPatcher(rows, rowCols, valued, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '')
         const base = self.newSheets.get(path)
-        const reader = (base !== undefined ? new Blob([base]).stream() : await pkg.zip.stream(path)).getReader()
+        const reader = (base !== undefined ? new Blob([base]).stream() : plainStream(await pkg.zip.stream(path))).getReader()
         const dec = new TextDecoder()
         for (;;) {
           const { done, value } = await reader.read()
@@ -5035,10 +5052,14 @@ class RowPatcher {
   private lastRow = -1
   private phase: 'head' | 'data' | 'skip' | 'tail' = 'head'
   private tail = ''
+  /** the rows written that the file has not passed: met later, its rows are out of order */
+  private made = new Set<number>()
 
   constructor(
     private rows: number[],
     private rowCols: Map<number, Set<number>>,
+    /** the cells the file has whose value is written from the model */
+    private valued: Set<number>,
     private d: SheetData,
     private fix: Map<number, string>,
     private wb: XlsxWorkbook,
@@ -5068,7 +5089,10 @@ class RowPatcher {
 
   private before(r: number): string {
     let out = ''
-    while (this.next < this.rows.length && this.rows[this.next] < r) out += this.newRow(this.rows[this.next++])
+    while (this.next < this.rows.length && this.rows[this.next] < r) {
+      this.made.add(this.rows[this.next])
+      out += this.newRow(this.rows[this.next++])
+    }
     return out
   }
 
@@ -5171,10 +5195,9 @@ class RowPatcher {
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
     }
-    if (d.structural) {
-      h = h.replace(new RegExp(`<${P}dimension\\b[^>]*\\/>`), `<${P}dimension ref="A1:${colName(Math.max(0, d.maxCol))}${Math.max(1, d.maxRow + 1)}"/>`)
-    }
-    return h
+    // (a reader may go by it: what the sheet holds now. A sheet that says none gets none.)
+    const dimension = new RegExp(`<${P}dimension\\b[^>]*?(?:/>|>\\s*</${P}dimension>)`)
+    return h.replace(dimension, (was) => `<${P}dimension ref="${usedRange(d, /\sref="([^"]*)"/.exec(was)?.[1])}"/>`)
   }
 
   private tailFix(tail: string): string {
@@ -5243,17 +5266,36 @@ class RowPatcher {
 
   /**
    * The sheet's <dataValidations> as the model has them, in the place of those of `tail`. `source`: the tail as the file
-   * has it, whose elements the rules that were read keep. (The ones a newer Excel keeps in the extension list are not
-   * read: they stay as they are.)
+   * has it, whose elements the rules that were read keep, each where it was: in the sheet or in its extension list.
+   * What was made here, and what an edit parted from a rule, goes into the sheet.
    */
   private validationsFix(tail: string, source: string): string {
     const find = (xml: string) => {
       const at = tailAfter(xml, 'sheetCalcPr|sheetProtection|protectedRanges|scenarios|autoFilter|sortState|dataConsolidate|customSheetViews|mergeCells|phoneticPr|conditionalFormatting')
       return { at, text: /^\s*<([\w.-]+:)?dataValidations\b(?:[^>"']|"[^"]*"|'[^']*')*?(?:\/>|>[\s\S]*?<\/\1dataValidations>)/.exec(xml.slice(at))?.[0] ?? '' }
     }
+    const follow = (n: RChild[]) => followRest(n, ...this.followed())
+    let list = this.d.validations
+    // the extension list's: the `<ext>` that holds them, as the file has it and as it is now
+    const EXT = /<((?:[\w.-]+:)?)ext\b[^>]*>\s*<((?:[\w.-]+:)?)dataValidations\b[^>]*>[\s\S]*?<\/\2dataValidations>\s*<\/\1ext>/
+    const held = EXT.exec(source)?.[0]
+    const there = EXT.exec(tail)
+    if (held && there) {
+      const places = new Set<number>()
+      const own = list.filter((v) => v.n !== undefined && v.n >= IN_EXT && !places.has(v.n) && !!places.add(v.n))
+      list = list.filter((v) => !own.includes(v))
+      const nodes = parseRaw(held)
+      const ext = rootEl(nodes)!
+      const rules = kidOf(ext, 'dataValidations')!
+      const written = validationsXml(own.map((v) => ({ ...v, n: v.n! - IN_EXT })), this.P, rules, follow)
+      ext.c = ext.c.map((c) => (c === rules ? written : c))
+      tail = tail.slice(0, there.index) + (written ? serialize(nodes) : '') + tail.slice(there.index + there[0].length)
+      // (an extension list left with nothing is not one)
+      tail = tail.replace(/<((?:[\w.-]+:)?)extLst>\s*<\/\1extLst>/, '')
+    }
     const was = find(source).text
     const now = find(tail)
-    const xml = validationsXml(this.d.validations, this.P, was ? rootEl(parseRaw(was)) : undefined, (n) => followRest(n, ...this.followed()))
+    const xml = validationsXml(list, this.P, was ? rootEl(parseRaw(was)) : undefined, follow)
     return tail.slice(0, now.at) + xml + tail.slice(now.at + now.text.length)
   }
 
@@ -5269,9 +5311,9 @@ class RowPatcher {
     }
     let i = 0
     if (this.phase === 'head') {
-      const m = /<([\w.-]+:)?sheetData(\s[^>]*)?(\/?)>/.exec(s)
+      const m = /<([\w.-]+:)?sheetData(\s[^>]*?)?(\/?)>/.exec(s)
       if (!m) {
-        if (final) out.push(this.headFix(s))
+        if (final) throw unwritable()
         else this.buf = s
         return out
       }
@@ -5298,6 +5340,7 @@ class RowPatcher {
     if (this.phase === 'skip') {
       const dc = s.indexOf(dataClose, i)
       if (dc < 0) {
+        if (final) throw unwritable()
         this.buf = s.slice(Math.max(i, s.length - dataClose.length))
         return out
       }
@@ -5336,6 +5379,8 @@ class RowPatcher {
       const r = m ? Number(m[1]) - 1 : this.lastRow + 1
       this.lastRow = r
       const self = tag.endsWith('/>')
+      // (a row that does not say its number is given it: rows written or taken out before it would move it)
+      const numbered = (xml: string) => (m ? xml : `${rowOpen} r="${r + 1}"${xml.slice(rowOpen.length)}`)
       let end: number
       if (self) end = gt + 1
       else {
@@ -5349,15 +5394,16 @@ class RowPatcher {
         end = ce + this.P.length + 6
       }
       chunk += s.slice(i, ro) + this.before(r)
+      if (this.made.has(r)) throw unwritable()
       if (this.next < this.rows.length && this.rows[this.next] === r) {
         this.next++
-        chunk += this.patchRow(s.slice(ro, end), r)
-      } else chunk += s.slice(ro, end)
+        chunk += this.patchRow(numbered(s.slice(ro, end)), r)
+      } else chunk += numbered(s.slice(ro, end))
       i = end
     }
+    if (final) throw unwritable()
     out.push(chunk)
     this.buf = s.slice(i)
-    if (final) out.push(this.buf)
     return out
   }
 
@@ -5396,6 +5442,8 @@ class RowPatcher {
       if (!isNode(n) || local(n.q) !== 'c') return
       const ref = getAttr(n, 'r')
       const c = ref ? parseRef(ref)[1] : prev + 1
+      // (nor a cell its place: one written or taken out before it would move it)
+      if (!ref) setAttr(n, 'r', colName(c) + (r + 1))
       if (c <= prev) unordered = true
       prev = Math.max(prev, c)
       pos.set(c, i)
@@ -5417,8 +5465,8 @@ class RowPatcher {
           f.c = [escText(this.fix.get(key)!)]
           f.self = false
         }
-        if (this.d.revalued.has(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
-      } else if (this.d.revalued.has(key)) {
+        if (this.valued.has(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
+      } else if (this.valued.has(key)) {
         // a cell an array formula fills that the file did not have
         const xml = cellXml(this.d, r, c, P, this.wb)
         if (xml) inserts.push({ c, node: xml })
@@ -5447,6 +5495,43 @@ class RowPatcher {
     }
     return bare(row) ? '' : serialize(nodes)
   }
+}
+
+const unwritable = () => new Error('The sheet could not be written: its rows are not as a worksheet has them. Nothing was saved.')
+
+/**
+ * The cells the sheet holds, as `<dimension>` names them. Of a sheet read by pages, not all of them in memory, what
+ * the file said (`was`) together with what was written since: it never shrinks.
+ */
+function usedRange(d: SheetData, was: string | undefined): string {
+  let [r0, c0, r1, c1] = [Infinity, Infinity, -1, -1]
+  const holds = (r: number, c: number) => {
+    if (r < r0) r0 = r
+    if (r > r1) r1 = r
+    if (c < c0) c0 = c
+    if (c > c1) c1 = c
+  }
+  if (d.pages) {
+    const old = was ? parseRange(was) : undefined
+    if (old) holds(old.r0, old.c0), holds(old.r1, old.c1)
+    for (const key of d.edited) holds(Math.floor(key / MAX_COL), key % MAX_COL)
+    if (d.structural) holds(0, 0), holds(Math.max(0, d.maxRow), Math.max(0, d.maxCol))
+  } else {
+    // (rows moved are written from the model, and the file's empty cells are not)
+    if (d.blank && !d.structural) holds(d.blank.r0, d.blank.c0), holds(d.blank.r1, d.blank.c1)
+    for (let r = 0; r < d.rows.length; r++) {
+      const row = d.rows[r]
+      if (!row) continue
+      for (let k = 0; k < row.length; k += 4) {
+        const c = row[k] as number
+        if (row[k + 1] !== T_EMPTY || row[k + 3] || d.formulas.has(r * MAX_COL + c)) holds(r, c)
+      }
+    }
+  }
+  if (r1 < 0) return 'A1'
+  const from = colName(c0) + (r0 + 1)
+  const to = colName(c1) + (r1 + 1)
+  return from === to ? from : `${from}:${to}`
 }
 
 /**

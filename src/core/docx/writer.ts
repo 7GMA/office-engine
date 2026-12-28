@@ -742,13 +742,14 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
 
 function attrOf(n: RNode | undefined, q: string): string | undefined {
   if (!n) return undefined
-  const m = new RegExp(`(?:^|\\s)${q.replace(':', '\\:')}="([^"]*)"`).exec(n.a)
-  return m?.[1]
+  const m = new RegExp(`(?:^|\\s)${q.replace(':', '\\:')}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(n.a)
+  return m?.[1] ?? m?.[2]
 }
 
 function readStyle(pPr: RNode): string | undefined {
   const ps = kidOf(pPr, 'pStyle')
-  return ps ? /="([^"]*)"/.exec(ps.a)?.[1] : undefined
+  const m = ps && /=\s*(?:"([^"]*)"|'([^']*)')/.exec(ps.a)
+  return m ? (m[1] ?? m[2]) : undefined
 }
 
 /** deleted text: w:delText instead of w:t */
@@ -1653,13 +1654,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<{
               const cy = run.size && String(Math.round(run.size[1] * 12700))
               walkOoxml(own, (n) => {
                 const l = local(n.q)
-                if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx=/.test(n.a)))) {
+                if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
                 }
-                if (run.alt !== undefined && (l === 'docPr' || (l === 'cNvPr' && /\sid=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
+                if (run.alt !== undefined && (l === 'docPr' || (l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
                 if (run.rid && l === 'blip') {
-                  const m = /([\w.-]+):embed="/.exec(n.a)
+                  const m = /([\w.-]+):embed\s*=/.exec(n.a)
                   setAttr(n, m ? `${m[1]}:embed` : 'r:embed', run.rid)
                 }
               })
@@ -2272,7 +2273,7 @@ function numberDrawings(xml: string, base: number): string {
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */
 function drawingBase(doc: DocxDocument): number {
   let max = 7000
-  for (const item of doc.items) for (const m of item.matchAll(/<(?:\w+:)?docPr\b[^>]*?\sid="(\d{1,9})"/g)) max = Math.max(max, Number(m[1]))
+  for (const item of doc.items) for (const m of item.matchAll(/<(?:\w+:)?docPr\b[^>]*?\sid\s*=\s*["'](\d{1,9})["']/g)) max = Math.max(max, Number(m[1]))
   return max + 1
 }
 
@@ -3384,12 +3385,12 @@ function hfParaXml(doc: DocxDocument, k: HFKind, line: HFLine, carry: string[] =
 /** the comments a header / footer part anchors that `now` (what it is rewritten as: no anchor of the old part) does not, with the text each covered */
 function lostAnchors(was: string, now: string): Map<string, string> {
   const out = new Map<string, string>()
-  const has = (xml: string, id: string) => new RegExp(`(?:commentRangeStart|commentReference)\\b[^>]*\\bid="${id}"`).test(xml)
-  for (const m of was.matchAll(/<([\w.-]+):(?:commentRangeStart|commentReference)\b[^>]*?\bid="([^"]*)"/g)) {
+  const has = (xml: string, id: string) => new RegExp(`(?:commentRangeStart|commentReference)\\b[^>]*\\bid\\s*=\\s*["']${id}["']`).test(xml)
+  for (const m of was.matchAll(/<([\w.-]+):(?:commentRangeStart|commentReference)\b[^>]*?\bid\s*=\s*["']([^"']*)["']/g)) {
     const id = m[2]
     if (out.has(id) || has(now, id)) continue
     const from = was.indexOf('>', m.index) + 1
-    const end = new RegExp(`<${m[1]}:commentRangeEnd\\b[^>]*\\bid="${id}"`).exec(was.slice(from))
+    const end = new RegExp(`<${m[1]}:commentRangeEnd\\b[^>]*\\bid\\s*=\\s*["']${id}["']`).exec(was.slice(from))
     const covered = end ? was.slice(from, from + end.index) : ''
     out.set(id, [...covered.matchAll(/<[\w.-]+:t\b[^>]*>([^<]*)</g)].map((t) => t[1]).join(''))
   }

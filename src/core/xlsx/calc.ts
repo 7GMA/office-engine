@@ -1665,6 +1665,7 @@ export class Calc {
       if (cached(d, key)) return
       v = new FormulaError('#NAME?')
       filled = undefined
+      d.uncomputed.add(key)
     }
     this.note(idOf(sheet, key), d, key)
     // a dynamic array formula gives the cells next to it their values, as many as it has
@@ -2254,6 +2255,29 @@ export class Calc {
     }
     for (const id of queue) sheets.add(Number(id.slice(0, id.indexOf(':'))))
     return sheets
+  }
+
+  /**
+   * The formulas of sheet `d` whose value here says nothing of theirs: those that could not be computed, and all that
+   * read them (an IFERROR around one is no more known than it is). By cell.
+   */
+  unknownIn(d: SheetData): Set<number> {
+    const cells: { sheet: number; key: number }[] = []
+    let own: number | undefined
+    for (const [sheet, x] of this.wb.sheetsData) {
+      if (x === d) own = sheet
+      for (const key of x.uncomputed) cells.push({ sheet, key })
+    }
+    const out = new Set(d.uncomputed)
+    if (!cells.length) return out
+    const indexed = this.indexed
+    this.index()
+    for (const id of this.affected(cells, [], false, false)) {
+      const [sheet, key] = id.split(':').map(Number)
+      if (sheet === own) out.add(key)
+    }
+    if (!indexed) this.invalidate()
+    return out
   }
 
   /**
