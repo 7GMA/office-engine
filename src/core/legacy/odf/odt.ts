@@ -489,6 +489,7 @@ export class OdtConverter implements DrawHost, TableHost {
       inst = { numId: this.num.restart(ls), counters: [], used: false }
       top.insts.set(ls, inst)
     }
+    const before = inst.numId
     if (start !== undefined) {
       if (!inst.used) this.num.setStart(inst.numId, lvl, start)
       else {
@@ -499,6 +500,7 @@ export class OdtConverter implements DrawHost, TableHost {
         top.insts.set(ls, inst)
       }
     }
+    this.num.counts(inst.numId, lvl, before)
     const c = inst.counters
     c[lvl] = c[lvl] === undefined ? (start ?? this.num.levels(ls)[lvl].start) : c[lvl]! + 1
     c.length = lvl + 1

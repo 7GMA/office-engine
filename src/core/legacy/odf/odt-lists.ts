@@ -44,7 +44,11 @@ interface Abstract {
 export class OdtNumbering {
   private abs = new Map<ONode, Abstract>()
   private absXml: string[] = []
-  private nums: { abs: number; starts: Record<number, number> | null }[] = []
+  /** `own`: the instance has a definition of its own, a copy of `abs` with this id */
+  private nums: { abs: number; starts: Record<number, number> | null; own?: number }[] = []
+  /** the instance of each abstract numbering that counted last, and those that ever did */
+  private last = new Map<number, number>()
+  private counted = new Set<number>()
   private shared = new Map<ONode, number>()
 
   /** `charProps`: the run properties of a character style (bullet and number labels) */
@@ -148,7 +152,8 @@ export class OdtNumbering {
 
   /** the list style an abstract numbering was made of */
   styleOf(abs: string | undefined): ONode | undefined {
-    for (const [ls, a] of this.abs) if (String(a.id) === abs) return ls
+    const id = this.nums.find((n) => n.own !== undefined && String(n.own) === abs)?.abs ?? abs
+    for (const [ls, a] of this.abs) if (String(a.id) === String(id)) return ls
     return undefined
   }
 
@@ -164,6 +169,18 @@ export class OdtNumbering {
     a.levels.forEach((lv, l) => (all[l] = starts[l] ?? lv.start))
     this.nums.push({ abs: a.id, starts: all })
     return this.nums.length
+  }
+
+  /**
+   * An item of an instance is counted at a level (`before`: the instance it goes on from). In a Word document the lists of
+   * one definition count together: one that goes on after another has counted gets a definition of its own.
+   */
+  counts(numId: number, level: number, before?: number) {
+    const n = this.nums[numId - 1]
+    const last = this.last.get(n.abs)
+    if (last !== undefined && last !== numId && (this.counted.has(numId) || (level > 0 && last !== before))) n.own ??= -1
+    this.last.set(n.abs, numId)
+    this.counted.add(numId)
   }
 
   /** the one instance of a list style whose numbers never restart (bullet lists) */
@@ -194,10 +211,17 @@ export class OdtNumbering {
   }
 
   xml(ns: string): string {
-    const nums = this.nums.map(({ abs, starts }, k) => {
+    // (the definitions are all known now: the copies are numbered after them)
+    const copies: string[] = []
+    for (const n of this.nums) {
+      if (n.own === undefined) continue
+      n.own = this.absXml.length + copies.length + 1
+      copies.push(this.absXml[n.abs - 1].replace(/w:abstractNumId="\d+"/, `w:abstractNumId="${n.own}"`))
+    }
+    const nums = this.nums.map(({ abs, starts, own }, k) => {
       const over = starts ? Object.entries(starts).map(([l, v]) => `<w:lvlOverride w:ilvl="${l}"><w:startOverride w:val="${v}"/></w:lvlOverride>`).join('') : ''
-      return `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${abs}"/>${over}</w:num>`
+      return `<w:num w:numId="${k + 1}"><w:abstractNumId w:val="${own ?? abs}"/>${over}</w:num>`
     })
-    return `<w:numbering ${ns}>${this.absXml.join('')}${nums.join('')}</w:numbering>`
+    return `<w:numbering ${ns}>${this.absXml.join('')}${copies.join('')}${nums.join('')}</w:numbering>`
   }
 }

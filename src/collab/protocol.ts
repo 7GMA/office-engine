@@ -66,8 +66,10 @@
  * - 27: more characters of Wingdings are read as Unicode in an RTF file, some of them as others than before (each copy
  *   converts the upload itself)
  * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
+ * - 36: lists that share a definition count together, those with a start of their own too (each copy numbers them itself),
+ *   and a file converted has more definitions for the lists that count apart
  */
-export const OPS_REV = 28
+export const OPS_REV = 36
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
