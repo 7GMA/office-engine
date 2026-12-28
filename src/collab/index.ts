@@ -13,10 +13,11 @@ import type { Methods } from '../core/worker/protocol'
 import { DocxCollab, type DocxPresence } from './docx'
 import { setPeers, type PeerView } from './hosts'
 import { needsRev, type PeerInfo, type UserInfo } from './protocol'
-import { CollabSession, type Adapter, type CollabStatus, type SessionEvents, type SessionState } from './session'
+import { CollabSession, type Adapter, type CollabStatus, type SessionEvents, type SessionState, type Unsent } from './session'
 import { WebSocketTransport, type Transport } from './transport'
 import { XlsxCollab } from './xlsx'
 import { PptxCollab } from './pptx'
+import { indexedUnsent, type UnsentStore } from './unsent'
 
 export interface CollabOptions {
   /** hub connection: a WebSocket URL or any Transport */
@@ -34,6 +35,12 @@ export interface CollabOptions {
    * at the same point and stops one that went out of step (`diverged`); default 1500.
    */
   digestDelay?: number
+  /**
+   * Keeps changes the room does not have yet on this device (IndexedDB), and puts them into the room the next time the
+   * same user opens it: typed while the connection was down, they survive a reload. Default true; false keeps and reads
+   * nothing. Or a store of your own.
+   */
+  keepUnsent?: boolean | UnsentStore
 }
 
 export interface Collab {
@@ -43,6 +50,14 @@ export interface Collab {
   readonly peers: PeerInfo[]
   /** local operations not yet confirmed by the hub */
   readonly pending: number
+  /** whether all of them are kept on this device (see `keepUnsent`) */
+  readonly kept: boolean
+  /** changes kept earlier that could not be put back into the document */
+  unsent(): Promise<Unsent[]>
+  /** has changes that were too large to reach the server tried again (see `CollabSession.retry`) */
+  retryUnsent(id: string): Promise<void>
+  /** removes one of them, for good */
+  discardUnsent(id: string): Promise<void>
   on<K extends keyof SessionEvents>(event: K, fn: (d: SessionEvents[K]) => void): () => void
   /** screen rectangles of a collaborator's DOCX selection (for custom overlays) */
   rects(root: HTMLElement, peer: PeerView): { caret: DOMRect | null; sel: DOMRect[] } | null
@@ -76,7 +91,9 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
   const resume = handed.get(client)
   handed.delete(client)
-  const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay })
+  const keep = opts.keepUnsent ?? true
+  const store = keep === true ? indexedUnsent() : keep || undefined
+  const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
   adapter.submit = (op) => session.submit(op)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
@@ -109,6 +126,12 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
     get pending() {
       return session.pending
     },
+    get kept() {
+      return session.kept
+    },
+    unsent: () => session.unsent(),
+    retryUnsent: (id) => session.retry(id),
+    discardUnsent: (id) => session.discard(id),
     on: (event, fn) => session.on(event, fn),
     rects: (root, peer) => {
       const p = peer.presence as DocxPresence | undefined
@@ -128,8 +151,9 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
 export { CollabHub, type HubOptions, type HubConnection, type RoomLog, type RoomState } from './hub'
 export { compact, downloadCopy, type CompactOptions } from './compact'
 export { RoomStore, MemoryBlobStore, olderBatches, type BlobStore, type RoomHead, type RoomStoreOptions, type Version } from './store'
-export { CollabSession, type Adapter, type CollabStatus } from './session'
-export { MemoryTransport, WebSocketTransport, type Transport, type TransportStatus } from './transport'
+export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './session'
+export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
+export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
 export { HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'
