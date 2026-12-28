@@ -4,7 +4,7 @@
  */
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
-import { fileBase, sheetName } from '../names'
+import { sheetName } from '../names'
 import { plainStream } from '../xmlform'
 import { relOfType, relsPathFor, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
@@ -32,7 +32,7 @@ import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
-import { loadDelimited, type DelimitedImport, type SheetLoader } from './import'
+import { importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
@@ -4132,6 +4132,7 @@ export class XlsxEditor {
     }
     let recalc: number[] | undefined
     let relocated: Relocation | undefined
+    let added: string | undefined
     let copied: { original: RNode; node: RNode; from: string; to: string } | undefined
     switch (op.op) {
       case 'add': {
@@ -4156,6 +4157,7 @@ export class XlsxEditor {
         sheetsEl.c.splice(at, 0, node)
         sheetsEl.self = false
         const info = { name, index: after + 1, path, hidden: false }
+        added = path
         const order = sheets.map((_, i) => i)
         sheets.push({ ...info, index: sheets.length })
         order.splice(after + 1, 0, sheets.length - 1)
@@ -4296,7 +4298,7 @@ export class XlsxEditor {
       if (op.op === 'rename') this.wb.calc.invalidate()
       recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]
     }
-    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
+    return { sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(added ? { added } : {}), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}) }
   }
 
   /**
@@ -4477,7 +4479,7 @@ export class XlsxEditor {
    * when none is.
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
-    const base = sheetName(name ?? fileBase(imp.source.name)) || 'Imported'
+    const base = sheetName(importName(imp.source, name)) || 'Imported'
     return this.bookOp({ op: 'add', name: base, after }, (d, report) => loadDelimited(d, imp, report))
   }
 

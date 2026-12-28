@@ -201,8 +201,8 @@ export class XlsxCollabWorker {
     // An edit that cuts through an array, a table or a pivot table is refused where it is made, before it is shared.
     // What is replayed or comes from the room was let through there and is applied alike by every copy; so are rows and
     // columns inserted or deleted, which are asked about before they are sent (`vet`) and applied here when the hub has
-    // ordered them, after what others did meanwhile.
-    this.ed.unchecked = kind !== 'local' || isStructural(op)
+    // ordered them, after what others did meanwhile. The parts of a file imported (`ordered`) wait for the hub too.
+    this.ed.unchecked = kind !== 'local' || isStructural(op) || (op.t === 'set' && !!op.ordered)
     try {
       res = await this.run(run)
     } catch (e) {

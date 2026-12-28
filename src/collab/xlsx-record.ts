@@ -58,7 +58,8 @@ export function cuts(r: Range, axis: 'row' | 'col', at: number, n: number): bool
 
 // ---------------------------------------------------------------- records
 
-const limit = (axis: 'row' | 'col') => (axis === 'row' ? MAX_ROWS : MAX_COL)
+/** how many rows / columns a sheet has */
+export const limit = (axis: 'row' | 'col') => (axis === 'row' ? MAX_ROWS : MAX_COL)
 
 // ---------------------------------------------------------------- what a peer says is a record
 
