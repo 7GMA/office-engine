@@ -1080,7 +1080,7 @@ export class Converter {
    * What a note reference of the run `r` shows, and the note it calls: its number, or nothing where the note has a mark of
    * its own (w:customMarkFollows: `*`, `†`), which is the text after it.
    */
-  private noteRef(c: XEl, r: XEl): { text: string; note?: NoteRef } {
+  private noteRef(c: XEl, r: XEl): { text: string; note?: NoteRef; own?: string } {
     const kind = c.n === 'footnoteReference' ? 'foot' : 'end'
     let own: string | undefined
     if (/^(1|true|on)$/.test(c.a.customMarkFollows ?? '')) {
@@ -1090,7 +1090,7 @@ export class Converter {
       own = /^\S*/.exec(own)![0]
     }
     const shown = this.hooks.note?.(kind, c.a.id, own)
-    return { text: own === undefined ? (shown ?? c.a.id ?? '*') : '', ...(c.a.id !== undefined ? { note: [kind, c.a.id] } : {}) }
+    return { text: own === undefined ? (shown ?? c.a.id ?? '*') : '', ...(c.a.id !== undefined ? { note: [kind, c.a.id] } : {}), ...(own === undefined ? {} : { own }) }
   }
 
   private target(id: string | undefined): string | undefined {

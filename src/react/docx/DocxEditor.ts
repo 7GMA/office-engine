@@ -11,7 +11,7 @@ import type {
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import type { DocumentClient } from '../../core/worker/client'
-import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { cellsIn, deleteCol, deleteRow, distributeCols, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, unmergeCell, type BorderPreset, type CellRect } from './tables'
@@ -1833,18 +1833,29 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
-  /** a note with a mark of its own: its reference (no text: see `noteRef` of the parser), then the mark, raised or of the same run */
-  markEnd(p: Paragraph, o: number): number | undefined {
+  /**
+   * The notes with a mark of their own (`own`): their references show nothing, the mark is the text after. It is what the
+   * file had there where that still stands, else (the mark was edited) the text of its run or runs up to a space.
+   */
+  noteMarks(p: Paragraph): NoteMark[] {
+    const out: NoteMark[] = []
     let at = 0
-    for (let i = 0; i < p.runs.length && at < o; i++) {
-      const r = p.runs[i]
+    p.runs.forEach((r, i) => {
+      const o = at
       at += plen([r as RRun])
-      if (at !== o || r.t !== 'ref' || !r.note || r.text) continue
-      const mark = p.runs[i + 1]
-      const one = mark?.t === 'text' && (mark.s.va === 'sup' || (!!r.src && mark.src?.[0] === r.src[0] && mark.src[1] === r.src[1]))
-      return one ? o + mark.text.length : undefined
-    }
-    return undefined
+      if (r.t !== 'ref' || r.own === undefined) return
+      let text = ''
+      const live: boolean[] = []
+      for (let k = i + 1; k < p.runs.length; k++) {
+        const x = p.runs[k]
+        if (x.t !== 'text' || (x.s.va !== 'sup' && !(r.src && x.src?.[0] === r.src[0] && x.src[1] === r.src[1]))) break
+        text += x.text
+        for (let n = x.text.length; n > 0; n--) live.push(x.tc?.k !== 'del')
+      }
+      const mark = r.own && text.startsWith(r.own) ? r.own : /^\S*/.exec(text)![0]
+      if (mark) out.push({ at: o, end: o + 1 + mark.length, live: live.slice(0, mark.length).flatMap((on, k) => (on ? [o + 1 + k] : [])) })
+    })
+    return out
   }
 
   /** ArrowRight after the last character of a table leaves it, as ArrowDown does */
@@ -2727,6 +2738,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (!span) return p
         a = span.a
         b = span.b
+      }
+      // (a selected mark is taken with its note's reference, which is not seen before it)
+      for (const m of this.noteMarks(p)) {
+        if (b > a && a === m.at + 1) a--
+        if (b === m.at + 1) b--
       }
       done += changeSpans({ ...p, runs: sliceRunsOf(p, a, b) }).filter((x) => !x.brk).length
       return { ...p, runs: resolveRuns(p.runs, a, b, accept), edited: true }

@@ -21,6 +21,16 @@ export interface ReplaceOpts {
   want?: boolean
 }
 
+/**
+ * A note whose mark is text: its reference is at `at` and shows nothing, the mark is [at + 1, end). `live`: the places of
+ * its letters that are not marked as deleted
+ */
+export interface NoteMark {
+  at: number
+  end: number
+  live: number[]
+}
+
 export interface RichHost<P extends RichPara = RichPara> {
   para(pa: string): P | undefined
   /** inclusive list of paragraph addresses from a to b in one container, or null */
@@ -53,13 +63,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   keepsLines?(p: P): boolean
   /** Enter on the empty last line of such a paragraph: leave it for a new paragraph; true when handled */
   leaveLines?(pa: string, p: P): boolean
-  /**
-   * The text at `o` is the mark of a note, whose reference stands right before it and shows nothing: where the mark ends.
-   * The two are one for whoever edits (see `markWhole`).
-   */
-  markEnd?(p: P, o: number): number | undefined
-  /** what is deleted stays, marked as deleted */
-  tracking?: boolean
+  /** the notes with a mark of their own in a paragraph: whoever edits has the reference and the mark for one (see `markWhole`) */
+  noteMarks?(p: P): NoteMark[]
   /** ArrowRight / ArrowLeft with a caret that may have to leave a container (a table); true when handled */
   arrow?(sel: Sel, dir: 1 | -1): boolean
   /** copy / cut: puts the selection on the clipboard from the model; true when handled (the browser's own copy is skipped) */
@@ -127,17 +132,24 @@ interface Plan<P extends RichPara> {
 }
 
 /** a place between a note's reference and its mark is the one before both: what is put in there would be read as the mark */
-const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (host.markEnd?.(p, o) === undefined ? o : o - 1)
+const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (host.noteMarks?.(p).some((m) => m.at + 1 === o) ? o - 1 : o)
 
-/** the range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen) */
+/**
+ * The range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen).
+ * What is left of a mark is what is not marked as deleted already.
+ */
 function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
-  const ahead = to === from + 1 ? host.markEnd?.(p, to) : undefined
-  if (ahead !== undefined) {
-    const next = Math.min(ahead, nextBoundary(runsText(p.runs), to))
-    return next < ahead || host.tracking ? [to, next] : [from, next]
+  if (from === to) return [from, to]
+  let [a, b] = [from, to]
+  for (const m of host.noteMarks?.(p) ?? []) {
+    if (b <= m.at || a >= m.end) continue
+    // (a key at the reference: the letter after it is meant)
+    if (a === m.at && b === a + 1) b = Math.min(m.end, nextBoundary(runsText(p.runs), b))
+    if (!m.live.some((o) => o < a || o >= b)) a = Math.min(a, m.at)
+    else if (b === m.at + 1) b = m.at
+    else if (a === m.at) a++
   }
-  const end = host.tracking ? undefined : host.markEnd?.(p, from)
-  return end !== undefined && to >= end ? [from - 1, to] : [from, to]
+  return [a, b]
 }
 
 /** Removes the selected content (in memory); null when the selection spans containers. */
@@ -157,9 +169,10 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   }
   const first = host.para(list[0])!
   const last = host.para(list[list.length - 1])!
-  const o = beforeMark(host, first, s.o)
-  const runs = normalize([...splitRuns(first.runs, o)[0], ...splitRuns(last.runs, e.o)[1]])
-  return { pas: list, paras: [host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - e.o] }
+  const [o] = markWhole(host, first, s.o, plen(first.runs))
+  const [, end] = markWhole(host, last, 0, e.o)
+  const runs = normalize([...splitRuns(first.runs, o)[0], ...splitRuns(last.runs, end)[1]])
+  return { pas: list, paras: [host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end] }
 }
 
 export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {

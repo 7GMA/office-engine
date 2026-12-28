@@ -53,10 +53,10 @@
  *   references; a rename of a sheet computes the formulas computed at every change; a sort refuses what a formula fills only
  *   where it is made, and empties and fills again what one has filled wherever it is applied
  * - 15: an undo or a redo takes no cell for an empty one without a format, and leaves a format an empty cell was given
- * - 16: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
+ * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
  */
-export const OPS_REV = 16
+export const OPS_REV = 18
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
