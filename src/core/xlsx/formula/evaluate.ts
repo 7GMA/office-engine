@@ -1,6 +1,6 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
 import { getDate1904, setDate1904 } from './dates'
-import { eachRef, guard, pick, type Ev } from './fn'
+import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
@@ -441,7 +441,9 @@ export class Evaluator implements Ev {
     } finally {
       if (summed) this.arrays--
     }
-    return guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
+    return out
   }
 
   hasSheet(name: string): boolean {
@@ -492,6 +494,22 @@ export class Evaluator implements Ev {
       if (c1 === MAX_COL) c1 = Math.max(rg.c0, Math.min(c1, Math.max(b.cols, ext.cols) - 1))
     }
     return { r1, c1 }
+  }
+
+  /**
+   * A function that stopped at an error has asked for the values of its other ranges all the same: an error ends its
+   * arithmetic, not the asking, or who reads whom would follow from where an error is. (Not of an argument it takes
+   * one cell of: by the formula's own row or column, or, XLOOKUP's results, by what it finds.)
+   */
+  private askRest(name: string, def: Extract<FnDef, { kind: 'eager' }>, vals: Val[], top: boolean) {
+    vals.forEach((v, i) => {
+      if ((name === 'XLOOKUP' && i === 2) || (top && def.single?.(i, vals.length))) return
+      const ranges = v instanceof UnionV ? v.areas : v instanceof RangeV ? [v] : v instanceof RefsV ? v.data.flat().filter((x) => x instanceof RangeV) : []
+      for (const rg of ranges) {
+        const { r1, c1 } = this.clip(rg)
+        this.provider.ask!(rg.sheet, rg.r0, rg.c0, r1, c1)
+      }
+    })
   }
 
   forEach(rg: RangeV, cb: (v: Value, i: number, j: number) => void): void {
@@ -593,6 +611,13 @@ export class Evaluator implements Ev {
     if (v instanceof LambdaV) return ERR.CALC
     return v
   }
+}
+
+/** the functions that only look at where a reference is, or pick cells of it */
+const LOOKS = new Set(['ANCHORARRAY', 'AREAS', 'CELL', 'COLUMN', 'COLUMNS', 'FORMULATEXT', 'GETPIVOTDATA', 'INDEX', 'ISFORMULA', 'ISREF', 'OFFSET', 'ROW', 'ROWS', 'SHEET', 'SHEETS'])
+
+function failed(v: Val): boolean {
+  return v instanceof FormulaError || (v instanceof ArrayV && v.data.some((row) => row.some((x) => x instanceof FormulaError)))
 }
 
 /** a value as a cell holds it: an empty one is 0, a number that is not one is #NUM! */

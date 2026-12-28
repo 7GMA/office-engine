@@ -326,10 +326,11 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   host.clearPending?.()
   const p = plan.paras[0]
   const o = plan.at.o
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
+  // (a vertical tab is a line break within its paragraph: PowerPoint and Word write Shift+Enter so in plain text)
+  const lines = text.replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\v/g, '\n'))
   if (lines.length === 1 || opts?.label === 'linebreak' || host.keepsLines?.(p)) {
     // (a code block keeps pasted lines as its own)
-    const t = lines.length > 1 ? lines.join('\n') : text
+    const t = lines.join('\n')
     const runs = insertText(p.runs, o, t, style, plainRun(host, p), within, kept)
     // (typed out of a link: how it looks without that is the document's to say)
     const look = linkOf(kept ?? lookAt(p.runs, o, within))
