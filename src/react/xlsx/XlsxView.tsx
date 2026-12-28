@@ -2430,12 +2430,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // (a reference pointed at is no word being typed: the arrows go on pointing, also at Q1 beside a name Q1_Sales)
   const typing = fctx?.word && !pointActive && edit?.noSuggest !== fctx.word.s && edit?.caret === edit?.caretEnd ? fctx.word : undefined
   const word = typing && edit?.chosen?.s === typing.s && edit.chosen.text === typing.text ? undefined : typing
-  // (before a parenthesis only a function can stand)
-  const offered = word?.call ? NO_NAMES : names
+  // (before a parenthesis only a function can stand; a reference typed, `=Q1` beside a name Q1_Sales, is one)
+  const offered = word?.call || word?.ref ? NO_NAMES : names
   // a formula that begins ("=" and nothing after it yet): the functions the reader enters most are offered
   const begun = !!edit && !!fctx && edit.noSuggest !== 0 && edit.caret === edit.caretEnd && edit.caret > 0 && !edit.value.slice(1).trim()
   // (TRUE and FALSE are values as they stand: no function is offered for them, Enter enters "=A1=TRUE")
-  const sugg: Suggestion[] = begun ? commonFunctions(recentFunctions(), 8) : word && !/^(true|false)$/i.test(word.text) ? suggestWords(word.text, offered, 8) : []
+  const wordText = word?.text ?? ''
+  const sugg = useMemo<Suggestion[]>(() => (begun ? commonFunctions(recentFunctions(), 8) : /^(true|false)$/i.test(wordText) ? [] : suggestWords(wordText, offered, 8)), [begun, wordText, offered])
   const hint = !sugg.length && fctx?.call ? functionInfo(fctx.call.name) : undefined
   const sugKey = begun ? '=' : word ? `${word.s}:${word.text}` : ''
   // The function the keys are on: the first one of a name being typed. Of the functions offered as a formula begins,

@@ -67,3 +67,62 @@ test('Enter enters a formula that ends in a defined name; Tab and the arrows com
   await v.waitShown('C6', '30')
   expect(v.errors).toEqual([])
 })
+
+test('a reference typed is no start of a name, and a table keeps its column (#414)', async () => {
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const def = (name: string, ref: string) => `<definedName name="${name}">Sheet1!${ref}</definedName>`
+  const v = await serve(
+    await book({
+      sheets: [{ name: 'Sheet1', rows: rows([['Qty'], [150], [30]]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' }],
+      names: def('A2_total', '$A$3') + def('A3_Sales', '$A$2'),
+      types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+      parts: {
+        'xl/tables/table1.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="Table1" displayName="Table1" ref="A1:A3" totalsRowShown="0"><autoFilter ref="A1:A3"/><tableColumns count="1"><tableColumn id="1" name="Qty"/></tableColumns></table>',
+        'xl/worksheets/_rels/sheet1.xml.rels': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/table" Target="../tables/table1.xml"/></Relationships>`,
+      },
+    }),
+    'names.xlsx',
+    true,
+  )
+  const editor = v.page.locator('textarea.de-cell-edit')
+  const offered = v.page.locator('.de-fsug')
+  // (the names are there: one is offered)
+  await v.clickCell('C1')
+  await v.page.keyboard.type('=A2_')
+  await offered.waitFor()
+  await v.page.keyboard.press('Escape')
+  await v.page.keyboard.press('Escape')
+  for (const [ref, text, key, shown] of [['C1', '=A2', 'Tab', '150'], ['C2', '=A3', 'ArrowDown', '30'], ['C3', '=A2+A3', 'Tab', '180']]) {
+    await v.clickCell(ref)
+    await v.page.keyboard.type(text)
+    expect(await offered.count()).toBe(0)
+    await v.page.keyboard.press(key)
+    await v.waitShown(ref, shown)
+    expect(await editor.count()).toBe(0)
+  }
+  // a function that looks like a reference is still offered
+  await v.clickCell('C4')
+  await v.page.keyboard.type('=log10')
+  await v.page.keyboard.press('Tab')
+  expect(await editor.inputValue()).toBe('=LOG10(')
+  await v.page.keyboard.press('Escape')
+  // the caret in the name of the table
+  await v.clickCell('C5')
+  await v.page.keyboard.type('=SUM(Table1[Qty])')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('C5', '180')
+  await v.clickCell('C5')
+  await v.page.keyboard.press('F2')
+  await editor.waitFor()
+  for (let i = 0; i < 9; i++) await v.page.keyboard.press('ArrowLeft')
+  expect(await editor.evaluate((el: HTMLTextAreaElement) => el.value.slice(0, el.selectionStart))).toBe('=SUM(Tab')
+  expect(await offered.count()).toBe(0)
+  await v.page.keyboard.press('Tab')
+  expect(await editor.count()).toBe(0)
+  await v.clickCell('C5')
+  await v.page.keyboard.press('F2')
+  await editor.waitFor()
+  expect(await editor.inputValue()).toBe('=SUM(Table1[Qty])')
+  await v.page.keyboard.press('Escape')
+  expect(v.errors).toEqual([])
+})
