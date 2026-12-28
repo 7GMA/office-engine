@@ -58,8 +58,6 @@
  *   link of an OpenDocument text is read from the folder of the file (each copy converts the upload itself)
  * - 18: a note of an OpenDocument text with a label of its own begins with it, where it began with a number (each copy
  *   converts the upload itself)
- * - 23: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
- *   of the language it was made in)
  * - 24: the text of a shape that grows to it carries the size it takes (`size`), and the shape gets it
  * - 25: a table grows by an operation of its own (`sheet` op `table`), made where a cell was typed beside it; taking a
  *   growth back gives up only what it took, and keeps a column a formula names
@@ -69,8 +67,10 @@
  *   converts the upload itself)
  * - 28: a table of a document whose grid held only placeholders gets a grid, and widths of its cells, with the first change
  * - 29: Replace works on a percentage as it is shown and typed (150%), not on the number held for it (1.5)
+ * - 37: a fill goes on with names of days and months, quarters, ordinals and dates whole months apart (`names`: those
+ *   of the language it was made in)
  */
-export const OPS_REV = 29
+export const OPS_REV = 37
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
