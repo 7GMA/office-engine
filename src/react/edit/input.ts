@@ -4,7 +4,7 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
-import { collapsed, deleteRange, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, runAt, runsText, shiftPa, splitRuns, outOfLink, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { collapsed, deleteRange, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, runAt, runsText, shiftPa, sliceRuns, splitRuns, outOfLink, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { cmd, isApple, keyOf } from '../common/keys'
 
 export interface RichPara {
@@ -177,10 +177,11 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
 
 export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
   const within = linkIn(host, sel)
+  const gone = goneFrom(host, sel)
   const plan = planDelete(host, sel)
   if (!plan || plan.applied) return
   const now = host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
-  mend(host, now ? now.f : plan.at, within)
+  mend(host, now ? now.f : plan.at, within, gone)
 }
 
 /**
@@ -188,6 +189,33 @@ export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
  * letter of it corrected) and is part of the link, unlike what is typed beside a link the caret was put next to.
  */
 const mending = new WeakMap<RichHost, { id: string; o: number; link: string }>()
+
+/**
+ * Where text was deleted, and the caret still is: the run its first character was in. What is typed there goes on in that
+ * look, though none of the text that had it is left (the first letter of a bold word corrected), as in Word.
+ */
+const goingOn = new WeakMap<RichHost, { id: string; o: number; run: RRun }>()
+
+/** the look of what starts at `a` of `runs` and is about to be deleted; undefined: an object, or a link (what is typed where one was is not in it) */
+function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
+  const run = sliceRuns(runs, a, b)[0]
+  if (run?.t !== 'text' || linkOf(run) !== undefined) return undefined
+  const { tc: _tc, cm: _cm, ...look } = run
+  return { ...look, text: '' }
+}
+
+/** the same for the selection `sel` */
+function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
+  const [s, e] = ordered(host, sel)
+  const runs = host.para(s.pa)?.runs ?? []
+  return lookGone(runs, s.o, e.pa === s.pa ? e.o : plen(runs))
+}
+
+/** the look the caret at `sel` keeps from what was deleted there (see `goingOn`) */
+function lookKept(host: RichHost, sel: Sel): RRun | undefined {
+  const g = goingOn.get(host)
+  return g && collapsed(sel) && g.o === sel.a.o && g.id === idAt(host, sel.a.pa) ? g.run : undefined
+}
 
 /**
  * What names the paragraph at `pa`: in a document its id, as someone else's paragraph put in above gives it another
@@ -217,16 +245,23 @@ function linkIn(host: RichHost, sel: Sel, text = ''): string | undefined {
 
 /** the run whose look text typed with the caret at `at` takes: what the toolbar shows there */
 export function lookTyped(host: RichHost, at: Pos): RRun | undefined {
-  return lookAt(host.para(at.pa)?.runs ?? [], at.o, linkIn(host, { a: at, f: at }))
+  const sel = caret(at)
+  return lookKept(host, sel) ?? lookAt(host.para(at.pa)?.runs ?? [], at.o, linkIn(host, sel))
 }
 
-function mend(host: RichHost, at: Pos, link: string | undefined) {
+/** an edit left the caret at `at`: in `link`, an end of it to be put right, and with the look `gone` of what it deleted there */
+function mend(host: RichHost, at: Pos, link: string | undefined, gone?: RRun) {
+  const id = link === undefined && !gone ? '' : idAt(host, at.pa)
   if (link === undefined) mending.delete(host)
-  else mending.set(host, { id: idAt(host, at.pa), o: at.o, link })
+  else mending.set(host, { id, o: at.o, link })
+  // (in a link that goes on, its look does)
+  if (link !== undefined || !gone) goingOn.delete(host)
+  else goingOn.set(host, { id, o: at.o, run: gone })
 }
 
-/** the caret is at `sel`: moved away from an end of a link being put right, that is over */
+/** the caret is at `sel`: moved away from an end of a link being put right, or from where text was deleted, that is over */
 function caretAt(host: RichHost, sel: Sel | null) {
+  if (sel && goingOn.has(host) && !lookKept(host, sel)) goingOn.delete(host)
   const m = mending.get(host)
   if (m && sel && (sel.a.o !== m.o || idAt(host, sel.a.pa) !== m.id)) mending.delete(host)
 }
@@ -249,12 +284,13 @@ function planAt(host: RichHost, sel: Sel): Plan<RichPara> | null {
  */
 export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: ReplaceOpts = {}, props?: ((p: RichPara) => RichPara)[]) {
   const within = linkIn(host, sel)
+  const kept = lookKept(host, sel)
   const plan = planAt(host, sel)
   if (!plan) return
   const p = plan.paras[0]
   const o = plan.at.o
   const [left, right] = splitRuns(p.runs, o)
-  const near = lookAt(p.runs, o, within) ?? plainRun(host, p)
+  const near = kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p)
   // the look of the neighbouring run, not its tracked change
   const fallback = near?.tc ? (({ tc: _tc, ...rest }) => rest as RRun)(near) : near
   // pasted runs join the comment threads covering both sides of the paste, nothing else
@@ -282,6 +318,8 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
 
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts) {
   const within = linkIn(host, sel, text)
+  const kept = lookKept(host, sel)
+  const gone = text ? undefined : (kept ?? goneFrom(host, sel))
   const plan = planAt(host, sel)
   if (!plan) return
   const style = host.pendingStyle?.()
@@ -292,16 +330,16 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   if (lines.length === 1 || opts?.label === 'linebreak' || host.keepsLines?.(p)) {
     // (a code block keeps pasted lines as its own)
     const t = lines.length > 1 ? lines.join('\n') : text
-    const runs = insertText(p.runs, o, t, style, plainRun(host, p), within)
+    const runs = insertText(p.runs, o, t, style, plainRun(host, p), within, kept)
     // (typed out of a link: how it looks without that is the document's to say)
-    const look = linkOf(lookAt(p.runs, o, within))
+    const look = linkOf(kept ?? lookAt(p.runs, o, within))
     const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look
     const at = { pa: plan.at.pa, o: o + t.length }
     const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o] })
-    mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined)
+    mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, gone)
     return
   }
-  const base = (style ? { ...(lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
   opInsertRuns(host, sel, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
@@ -343,7 +381,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
     if (at < o && !word) return opBackspace(host, caret({ pa, o: at }))
     const [a, b] = markWhole(host, p, from, o)
     const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, plen(p.runs) - b] })
-    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b))
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), lookGone(p.runs, a, b))
     return
   }
   if (host.backspaceAtStart?.(pa, p)) return
@@ -368,8 +406,10 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
       if (m) to = o + m[0].length
     }
     const [a, b] = markWhole(host, p, o, to)
+    const kept = lookKept(host, sel)
     const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, len - b] })
-    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b))
+    // (the look at the caret is not the one of what is after it)
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), kept)
     return
   }
   const next = host.next(pa)
@@ -739,6 +779,9 @@ export class RichInput {
   }
 
   clearSelection() {
+    // (text of another box, which may have a caret at the same place)
+    mending.delete(this.host)
+    goingOn.delete(this.host)
     this.override = null
     this.formatTarget = null
     this.lastSel = null
