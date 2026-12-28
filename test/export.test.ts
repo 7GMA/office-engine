@@ -38,9 +38,9 @@ describe('a document saved as HTML', () => {
     expect(html).toContain('<p>Some <strong>bold</strong> and <em>it</em> with a <a href="https://example.com">link</a> and <code>code</code>.</p>')
     expect(html).toContain('<ul>\n<li>one</li>\n<li>two</li></ul>\n<ol>\n<li>first</li>\n<li>second</li></ol>')
     expect(html).toMatch(/<p style="text-align:center"><img src="data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+" alt="Mermaid diagram" width="\d+" height="\d+"><\/p>/)
-    // read back, the page holds the same text
+    // read back, the page holds the same text, and the words of the picture (an HTML file loads none)
     const texts = htmlToParas(html).map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : '')).join(''))
-    expect(texts.filter(Boolean)).toEqual(['Title', 'Some bold and it with a link and code.', 'one', 'two', 'first', 'second'])
+    expect(texts.filter(Boolean)).toEqual(['Title', 'Some bold and it with a link and code.', 'one', 'two', 'first', 'second', '[Mermaid diagram]'])
     // Markdown keeps the picture too, and inline code
     const md = docxToMarkdown(blocks, images)
     expect(md).toContain('with a [link](https://example.com) and `code`.')

@@ -184,6 +184,20 @@ function toRun(text: string, c0: Ctx): Inline {
   return { t: 'text', text, s, d: Object.keys(d).length ? d : undefined, href, ...(mk ? { mk } : {}) } as Inline
 }
 
+/** an attribute or style that makes a picture a dot or a line: no width, or one pixel */
+const thin = (v: string | null | undefined): boolean => /^[01](?:\.\d*)?(?:p[xt])?(?![\w.%])/i.test((v ?? '').trim())
+
+/**
+ * What stands for a picture that is not loaded: its alternative text, in brackets, as mail programs show it. '' for one
+ * with nothing to say: without that text, one pixel wide or high (it counts who reads, or spaces the layout), or hidden.
+ */
+function altWords(img: HElement): string {
+  const alt = cleanAlt(img.getAttribute('alt') ?? '').trim()
+  const st = img.style
+  const unseen = thin(img.getAttribute('width') ?? st.width) || thin(img.getAttribute('height') ?? st.height) || /display\s*:\s*none/i.test(img.getAttribute('style') ?? '')
+  return alt && !unseen ? `[${alt}]` : ''
+}
+
 /** the text of a node and what is inside it (the light parser's elements have no textContent) */
 function textOf(n: HNode): string {
   return n.nodeType === 3 ? (n.textContent ?? '') : Array.from(n.childNodes).map(textOf).join('')
@@ -233,9 +247,9 @@ function styledBorder(style: string): boolean {
 
 /**
  * Converts HTML (clipboard from Word, Google Docs, web pages; .html files) into paragraphs of formatted runs (`dom`: false reads it with the light parser also where DOMParser exists, as the worker does).
- * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines and pictures are left out.
- * `paste`: a paste into the editor, where what our own clipboard says (`data-oe-*`) counts; in a file or a mail it
- * does not.
+ * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines. A picture that does not come out is its alternative text.
+ * `paste`: a paste into the editor, where what our own clipboard says (`data-oe-*`) counts and a picture that
+ * does not come out leaves nothing; in a file or a mail it does not.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
  * one after the other, the tables in them as tables; the background of a block (a cell, a box) is not the text's
  */
@@ -325,12 +339,13 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         ;(cur ?? para()).runs.push({ t: 'img', target: '', w: 0, h: 0, ...away, ...(linked ? { href: c.href } : {}), ...(mk ? { mk } : {}) } as Inline)
         continue
       }
-      if (el.tagName === 'IMG' && rich) {
+      if (el.tagName === 'IMG') {
         const src = (el.getAttribute('src') ?? '').trim()
-        if (DATA_IMG.test(src) && src.length <= MAX_IMG) {
+        const words = c.paste ? '' : altWords(el)
+        if (rich && DATA_IMG.test(src) && src.length <= MAX_IMG) {
           const st = el.style
-          ;(cur ?? para()).runs.push({ t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined } as Inline)
-        }
+          ;(cur ?? para()).runs.push({ t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste ? { href: c.href } : {}) } as Inline)
+        } else if (words) (cur ?? para()).runs.push(toRun(words, c))
         continue
       }
       if (el.tagName === 'TABLE' && tables) {
