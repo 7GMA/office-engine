@@ -4,6 +4,7 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'node:crypto
 import { AesDecrypter } from '../src/core/crypto/aes'
 import { md5 } from '../src/core/crypto/md5'
 import { Hmac, newHash, type HashName } from '../src/core/crypto/sha'
+import { xorKeys } from '../src/core/crypto/xor'
 
 const hex = (b: Uint8Array) => Buffer.from(b).toString('hex')
 const unhex = (s: string) => new Uint8Array(Buffer.from(s.replace(/\s/g, ''), 'hex'))
@@ -64,6 +65,26 @@ describe('MD5', () => {
       const b = new Uint8Array(randomBytes(n))
       expect(hex(md5(b))).toBe(createHash('md5').update(b).digest('hex'))
     }
+  })
+})
+
+describe('XOR obfuscation', () => {
+  test('the key and verifier of real files, and the bytes they are encrypted with', () => {
+    const FILES: [string, number, number, string][] = [
+      ['123456789012345', 0x8265, 0x9eb1, '2a582b5b285a295d2e592a582b5b289c'],
+      ['Password$456', 0xe810, 0xd3ef, '20c4b1cdb3c331461a6e926fd58bf729'],
+      // (the 16th byte of these two files is another: a2 and 92)
+      ['12345', 0x4560, 0xca9c, 'a8bba9b8aa7fcf5d6d5dcf7e70a26f25'],
+      ['123456', 0x2ef4, 0xc71f, 'e20ee30de00ca7e8854a85e8a6577a48'],
+    ]
+    for (const [password, key, verifier, bytes] of FILES) {
+      const keys = xorKeys(password)
+      expect([keys.key, keys.verifier, hex(keys.bytes)]).toEqual([key, verifier, bytes])
+    }
+  })
+
+  test('a password counts up to its 15th character', () => {
+    expect(xorKeys('123456789012345678')).toEqual(xorKeys('123456789012345'))
   })
 })
 

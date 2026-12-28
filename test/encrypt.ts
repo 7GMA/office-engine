@@ -114,7 +114,7 @@ export function encryptStandard(pkg: Bytes, password: string, opts: StandardOpti
 /** the compound file of the two streams (Office's also has a storage saying which transform they went through) */
 export const encryptedFile = (info: Bytes, stream: Bytes) => writeCfb({ EncryptionInfo: info, EncryptedPackage: stream })
 
-// ---------------------------------------------------------------- Office 97-2003 ([MS-OFFCRYPTO] 2.3.5, 2.3.6)
+// ---------------------------------------------------------------- Office 97-2003 ([MS-OFFCRYPTO] 2.3.5 - 2.3.7)
 
 const u16 = (...n: number[]) => new Uint8Array(Uint16Array.from(n).buffer)
 const sha1 = (...parts: Bytes[]) => new Uint8Array(createHash('sha1').update(cat(...parts)).digest())
@@ -221,3 +221,23 @@ export function cryptoApiXls(password: string, opts: CryptoApiOptions = {}) {
   }
   return { filePass, encrypt }
 }
+
+/** XOR obfuscation of a workbook stream that has a FILEPASS record right after BOF, with the 16 bytes of its password */
+export function xorXls(stream: Bytes, bytes: Bytes): Bytes {
+  const out = stream.slice()
+  const view = new DataView(out.buffer)
+  let encrypted = false
+  for (let pos = 0; pos + 4 <= out.length; ) {
+    const type = view.getUint16(pos, true)
+    const length = view.getUint16(pos + 2, true)
+    const next = pos + 4 + length
+    if (encrypted && type !== 0x0809) for (let i = pos + (type === 0x0085 ? 8 : 4); i < next; i++) out[i] = ((out[i] << 5) | (out[i] >> 3)) ^ bytes[(i + length) % 16]
+    if (type === 0x002f) encrypted = true
+    pos = next
+  }
+  return out
+}
+
+/** XOR obfuscation of a stream of a .doc, the first `plain` bytes left out */
+export const xorDoc = (data: Bytes, bytes: Bytes, plain = 0): Bytes =>
+  data.map((byte, i) => (i < plain || byte === 0 || byte === bytes[i % 16] ? byte : byte ^ bytes[i % 16]))

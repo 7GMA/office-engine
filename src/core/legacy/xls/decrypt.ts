@@ -3,6 +3,7 @@
  * not their headers. It is decrypted whole before it is read, so the reader sees a workbook without a password.
  */
 import { openRc4 } from '../../crypto/cryptoapi'
+import { openXor } from '../../crypto/xor'
 import { PASSWORD_MESSAGE } from '../../filetype'
 import { R } from './biff'
 
@@ -10,6 +11,8 @@ import { R } from './biff'
 const BLOCK = 1024
 /** records written as they are: BOF, FILEPASS, UsrExcl, FileLock, InterfaceHdr, RRDInfo, RRDHead */
 const PLAIN = new Set<number>([R.BOF, R.FILEPASS, 0x0194, 0x0195, 0x00e1, 0x0196, 0x0138])
+
+const damaged = () => new Error('The file is damaged: the description of its encryption cannot be read')
 
 /** where the FILEPASS record is, among the workbook's global records (write protection may come before it) */
 function filePass(dv: DataView): number {
@@ -24,7 +27,7 @@ function filePass(dv: DataView): number {
 
 /**
  * The stream decrypted (a copy), or as it is when it is not encrypted. `encrypted`: it took the password given.
- * Fails as `openRc4` does.
+ * Fails as `openRc4` and `openXor` do.
  */
 export function decryptXls(stream: Uint8Array, password: string | undefined): { stream: Uint8Array; encrypted: boolean } {
   const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
@@ -32,12 +35,20 @@ export function decryptXls(stream: Uint8Array, password: string | undefined): { 
   if (at < 0) return { stream, encrypted: false }
   const length = at + 4 <= stream.length ? dv.getUint16(at + 2, true) : 0
   const end = at + 4 + length
-  if (length < 4 || end > stream.length) throw new Error('The file is damaged: the description of its encryption cannot be read')
+  if (length < 4 || end > stream.length) throw damaged()
+  const out = stream.slice()
   // wEncryptionType 1 is RC4; 0 is XOR, as are the 4 bytes of a BIFF5 record, which has no type
-  if (length === 4 || dv.getUint16(at + 4, true) !== 1) throw new Error(PASSWORD_MESSAGE)
+  const type = length === 4 ? 0 : dv.getUint16(at + 4, true)
+  if (type === 0) {
+    const key = at + (length === 4 ? 4 : 6)
+    if (key + 4 > end) throw damaged()
+    const { bytes, byPassword } = openXor(dv.getUint16(key, true), dv.getUint16(key + 2, true), password)
+    decryptXor(out, end, bytes)
+    return { stream: out, encrypted: byPassword }
+  }
+  if (type !== 1) throw new Error(PASSWORD_MESSAGE)
   const rc4 = openRc4(stream.subarray(at + 6, end), password)
 
-  const out = stream.slice()
   let block = -1
   let cipher = rc4.block(0)
   let used = 0
@@ -57,12 +68,38 @@ export function decryptXls(stream: Uint8Array, password: string | undefined): { 
       from = stop
     }
   }
-  for (let pos = end; pos + 4 <= out.length; ) {
-    const type = dv.getUint16(pos, true)
-    const next = pos + 4 + dv.getUint16(pos + 2, true)
-    // a sheet's place in the stream (the first 4 bytes of BOUNDSHEET) is not encrypted
-    if (!PLAIN.has(type)) decrypt(pos + (type === R.BOUNDSHEET ? 8 : 4), Math.min(next, out.length))
-    pos = next
-  }
+  eachEncrypted(out, end, decrypt)
   return { stream: out, encrypted: rc4.byPassword }
+}
+
+/** calls `f` with the start and end of the encrypted data of each record from `pos` on, and the record's length */
+function eachEncrypted(stream: Uint8Array, pos: number, f: (from: number, to: number, length: number) => void) {
+  const dv = new DataView(stream.buffer, stream.byteOffset, stream.byteLength)
+  while (pos + 4 <= stream.length) {
+    const type = dv.getUint16(pos, true)
+    const length = dv.getUint16(pos + 2, true)
+    // a sheet's place in the stream (the first 4 bytes of BOUNDSHEET) is not encrypted
+    if (!PLAIN.has(type)) f(pos + (type === R.BOUNDSHEET ? 8 : 4), Math.min(pos + 4 + length, stream.length), length)
+    pos += 4 + length
+  }
+}
+
+/** XOR obfuscation, in place: which of the 16 bytes is used goes by the place in the stream and the record's length */
+function decryptXor(stream: Uint8Array, start: number, bytes: Uint8Array) {
+  // Some files have another 16th byte than [MS-OFFCRYPTO] gives. A 0, by far the most frequent byte of a
+  // workbook, is encrypted as the byte itself: so where another one clearly stands out there, it is that one.
+  const count = new Uint32Array(256)
+  let total = 0
+  eachEncrypted(stream, start, (from, to, length) => {
+    for (let i = from + ((15 - from - length) & 15); i < to; i += 16, total++) count[stream[i]]++
+  })
+  const most = count.indexOf(Math.max(...count))
+  if (count[most] >= 16 && count[most] * 4 >= total && count[bytes[15]] * 4 < count[most]) bytes[15] = most
+
+  eachEncrypted(stream, start, (from, to, length) => {
+    for (let i = from; i < to; i++) {
+      const x = stream[i] ^ bytes[(i + length) & 15]
+      stream[i] = (x << 3) | (x >> 5)
+    }
+  })
 }
