@@ -376,6 +376,8 @@ export class PptBuilder {
   fonts: string[] = ['Arial']
   private links: string[] = []
   private blips: Uint8Array[] = []
+  private zeroSize = new Set<number>()
+  private fbseIds = new Map<number, Uint8Array>()
   private masters: MasterSpec[] = []
   private slides: SlideSpec[] = []
   /** document-level text defaults and the "other" text style */
@@ -400,10 +402,12 @@ export class PptBuilder {
     return this.links.push(url)
   }
 
-  /** a picture (PNG, JPEG or DIB bytes): its BLIP index */
-  picture(data: Uint8Array, kind: 'png' | 'jpg' | 'dib' = 'png'): number {
+  /** a picture (PNG, JPEG or DIB bytes): its BLIP index. `zeroSize` leaves the FBSE size 0, as some writers store a delayed BLIP; `fbseId` overrides the FBSE's id. */
+  picture(data: Uint8Array, kind: 'png' | 'jpg' | 'dib' = 'png', opts: { zeroSize?: boolean; fbseId?: Uint8Array } = {}): number {
     const [type, inst] = kind === 'png' ? [0xf01e, 0x6e0] : kind === 'jpg' ? [0xf01d, 0x46a] : [0xf01f, 0x7a8]
     this.blips.push(rec(type, cat(new Uint8Array(16).fill(this.blips.length + 1), u8(0xff), data), inst))
+    if (opts.zeroSize) this.zeroSize.add(this.blips.length)
+    if (opts.fbseId) this.fbseIds.set(this.blips.length, opts.fbseId)
     return this.blips.length
   }
 
@@ -499,10 +503,11 @@ export class PptBuilder {
     const font = (name: string, i: number) => rec(0x0fb7, cat(chars16(name.slice(0, 31)), new Uint8Array(64 - Math.min(31, name.length) * 2), u8(0), u8(0), u8(4), u8(0x22)), i)
     // pictures: BLIPs in the Pictures stream, FBSEs in the drawing group
     let at = 0
-    const fbses = this.blips.map((b) => {
+    const fbses = this.blips.map((b, i) => {
       const type = b[2] | (b[3] << 8)
       const bt = type === 0xf01e ? 6 : type === 0xf01d ? 5 : type === 0xf01f ? 7 : type === 0xf01a ? 2 : 3
-      const r = rec(0xf007, cat(u8(bt), u8(bt), b.subarray(8, 24), u16(0xff), u32(b.length), u32(1), u32(at), u8(0), u8(0), u8(0), u8(0)), bt, 2)
+      const id = this.fbseIds.get(i + 1) ?? b.subarray(8, 24)
+      const r = rec(0xf007, cat(u8(bt), u8(bt), id, u16(0xff), u32(this.zeroSize.has(i + 1) ? 0 : b.length), u32(1), u32(at), u8(0), u8(0), u8(0), u8(0)), bt, 2)
       at += b.length
       return r
     })

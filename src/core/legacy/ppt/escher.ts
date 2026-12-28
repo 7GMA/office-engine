@@ -291,9 +291,10 @@ export class BlipStore {
       const inner = Rec.at(e.buf, e.start + at, e.end)
       if (inner && inner.type >= BLIP_FIRST && inner.type <= BLIP_LAST) return blipOf(inner)
     }
-    const off = e.u32(28)
-    if (!this.pictures || !e.u32(20)) return undefined
-    const r = Rec.at(this.pictures, off)
+    // an empty entry has no size, no reference and no id; some writers leave the size of a live one 0
+    const used = e.u32(20) || e.u32(24) || e.bytes(2, 16).some((b) => b)
+    if (!this.pictures || !used) return undefined
+    const r = Rec.at(this.pictures, e.u32(28))
     return r && r.type >= BLIP_FIRST && r.type <= BLIP_LAST ? blipOf(r) : undefined
   }
 }
