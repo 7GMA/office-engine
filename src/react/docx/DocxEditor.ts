@@ -3195,8 +3195,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const { rid, path } = await this.client.call('docx.image', await file.arrayBuffer(), ext)
     const dims = await imageSize(file)
     this.input.restore(sel)
-    this.patchImage((x) => {
-      // keep the current width, follow the new picture's proportions
+    this.patchImage(({ crop: _, ...x }) => {
+      // keep the current width, follow the new picture's proportions (its cut was the old picture's)
       const h = +(x.w * (dims.h / Math.max(1, dims.w))).toFixed(1)
       return { ...x, target: path, rid, repl: !!x.src, h, resized: true }
     })

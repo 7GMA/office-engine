@@ -1,8 +1,11 @@
 /** RTF control words: what each does to the reader's state. */
 import { knownCp } from './codepage'
 import { langTag } from './lang'
-import type { NoteProps, Shape } from './model'
-import { bookmark, dateTime, emitHeld, infoDate, fieldBegin, fieldResult, footnote, headerFooter, noteMark, pictBegin, shapeBegin, shapeResult, shapeText, drawingObject } from './dests'
+import type { NoteProps, TablePos } from '../word'
+import type { Shape } from './model'
+import { pageColor } from '../art/word'
+import { artShape } from './shapes'
+import { annotation, bookmark, commentMark, dateTime, emitHeld, infoDate, fieldBegin, fieldResult, footnote, headerFooter, noteMark, pictBegin, shapeBegin, shapeResult, shapeText, textDest, drawingObject } from './dests'
 import { pnFormat, type Level, type ListDef, type Override } from './lists'
 import { BORDER, tabKind, tabLeader, type Frame, type Pn, type Side } from './props'
 import type { RtfReader } from './reader'
@@ -26,11 +29,10 @@ const star = (names: string | string[], fn: Fn) => def(names, fn, false, true)
 
 dest(
   [
-    'xe', 'tc', 'tcn', 'txe', 'rxe', 'bxe', 'pntext', 'listtext', 'nonesttables', 'annotation', 'atnid', 'atnauthor',
-    'atndate', 'atnref', 'atnparent', 'atrfstart', 'atrfend', 'atnicn', 'atntime', 'comment', 'themedata', 'colorschememapping',
+    'xe', 'tc', 'tcn', 'txe', 'rxe', 'bxe', 'pntext', 'listtext', 'nonesttables', 'atnicn', 'atntime', 'comment', 'themedata', 'colorschememapping',
     'latentstyles', 'datastore', 'xmlnstbl', 'fldtype', 'datafield', 'listpicture', 'pgdsctbl',
     'rsidtbl', 'filetbl', 'protusertbl', 'userprops', 'docvar', 'template', 'ftnsep', 'ftnsepc', 'aftnsep', 'aftnsepc', 'ftncn',
-    'aftncn', 'keycode', 'falt', 'panose', 'fname', 'private', 'background', 'mmath', 'mmathPr', 'levelmarker', 'levelnumbers',
+    'aftncn', 'keycode', 'falt', 'panose', 'fname', 'private', 'mmath', 'mmathPr', 'levelmarker', 'levelnumbers',
     'listname', 'objdata', 'objclass', 'objname', 'objalias', 'objsect', 'objtime', 'blipuid', 'wgrffmtfilter', 'operator',
     'password', 'passwordhash', 'hlfr', 'hlloc', 'hlsrc', 'hl', 'txfieldtext', 'mmathPict', 'oldcprops', 'oldpprops', 'oldsprops',
     'oldtprops', 'ebcstart', 'ebcend', 'factoidname', 'xmlattrname', 'xmlattrvalue', 'xmlclose', 'xmlopen', 'xmlname', 'xmlattr',
@@ -56,6 +58,32 @@ dest('info', (r) => {
   const from = r.lx.pos
   r.skip()
   r.date = infoDate(new TextDecoder('latin1').decode(r.lx.b.subarray(from, Math.min(r.lx.pos, from + (1 << 16)))))
+})
+
+// the page's colour: the fill of the shape the background is. Its properties are read as a shape's; no shape is made
+dest('background', (r) => {
+  const named = new Map<string, string>()
+  r.st.dest = D_NONE
+  r.st.picProps = named
+  r.st.onEnd = () => {
+    r.doc.background = pageColor(artShape(named, 1))
+  }
+})
+
+def('revisions', (r) => {
+  r.doc.trackRevisions = true
+})
+def('hyphauto', (r, p, has) => {
+  r.doc.hyphenate = on(p, has)
+})
+for (const [w, v] of [['formprot', 'forms'], ['annotprot', 'comments'], ['revprot', 'trackedChanges']] as const) def(w, (r) => {
+  r.doc.protect = v
+})
+def('protlevel', (r, p) => {
+  r.doc.protectLevel = p
+})
+def('enforceprot', (r, p, has) => {
+  r.doc.enforced = on(p, has)
 })
 
 dest('NeXTGraphic', (r) => {
@@ -666,6 +694,21 @@ dest(['bkmkstart', 'bkmkend'], (r) => {
   st.onEnd = (s) => bookmark(r, start, s.acc!.text())
 })
 dest('footnote', (r) => footnote(r))
+
+// comments: who wrote one stands before it, the range it is about around the text
+dest('atrfstart', (r) => commentMark(r, 'Start'))
+dest('atrfend', (r) => commentMark(r, 'End'))
+dest('atnid', (r) => textDest(r, (s) => (r.atnBy.initials = s)))
+dest('atnauthor', (r) => textDest(r, (s) => (r.atnBy.author = s)))
+dest('annotation', (r) => annotation(r))
+// (inside an \annotation)
+dest(['atnref', 'atndate', 'atnparent'], (r) => {
+  const word = r.lx.word as 'atnref' | 'atndate' | 'atnparent'
+  textDest(r, (s) => r.st.story.atn?.(word, s.trim()))
+})
+def('chatn', (r) => {
+  if (r.st.story.atn) r.item(`<w:r>${r.rPrOf(r.st)}<w:annotationRef/></w:r>`)
+})
 for (const w of ['header', 'headerl', 'headerr', 'headerf', 'footer', 'footerl', 'footerr', 'footerf'] as const) dest(w, (r) => headerFooter(r, w))
 
 dest('upr', (r) => {
@@ -759,6 +802,9 @@ const VAL: Record<string, string> = dict({ vertalt: 'top', vertalc: 'center', ve
 for (const [w, v] of Object.entries(VAL)) def(w, sec((r) => {
   r.sect.vAlign = v === 'top' ? undefined : v
 }))
+def('stextflow', sec((r, p) => {
+  r.sect.textFlow = p
+}))
 
 // ---------------------------------------------------------------- notes
 
@@ -809,6 +855,33 @@ def('trqc', (r) => {
 })
 def('trqr', (r) => {
   r.row.jc = 'right'
+})
+def('rtlrow', (r) => {
+  r.row.rtl = true
+})
+def('ltrrow', (r) => {
+  r.row.rtl = false
+})
+// a table with text around it
+const tdist = (set: (t: TablePos, p: number) => void): Fn => (r, p) => {
+  set((r.row.pos ??= { hAnchor: 'text', vAnchor: 'margin', x: 0, y: 0, left: 0, right: 0, top: 0, bottom: 0 }), p)
+}
+/** a word that says where the table stands: it floats (the distances from the text alone do not) */
+const tpos = (set: (t: TablePos, p: number) => void): Fn => (r, p, has) => {
+  r.row.floats = true
+  tdist(set)(r, p, has)
+}
+for (const w of ['tposx', 'tposnegx']) def(w, tpos((t, p) => (t.x = p)))
+for (const w of ['tposy', 'tposnegy']) def(w, tpos((t, p) => (t.y = p)))
+const X_SPEC: Record<string, string> = dict({ tposxl: 'left', tposxc: 'center', tposxr: 'right', tposxi: 'inside', tposxo: 'outside' })
+for (const [w, v] of Object.entries(X_SPEC)) def(w, tpos((t) => (t.x = v)))
+const Y_SPEC: Record<string, string> = dict({ tposyil: 'inline', tposyt: 'top', tposyc: 'center', tposyb: 'bottom', tposyin: 'inside', tposyout: 'outside', tposyoutv: 'outside' })
+for (const [w, v] of Object.entries(Y_SPEC)) def(w, tpos((t) => (t.y = v)))
+for (const [w, v] of [['tphmrg', 'margin'], ['tphpg', 'page'], ['tphcol', 'text']] as const) def(w, tpos((t) => (t.hAnchor = v)))
+for (const [w, v] of [['tpvmrg', 'margin'], ['tpvpg', 'page'], ['tpvpara', 'text']] as const) def(w, tpos((t) => (t.vAnchor = v)))
+for (const [w, side] of [['tdfrmtxtLeft', 'left'], ['tdfrmtxtRight', 'right'], ['tdfrmtxtTop', 'top'], ['tdfrmtxtBottom', 'bottom']] as const) def(w, tdist((t, p) => (t[side] = p)))
+def('tabsnoovrlp', (r, p, has) => {
+  if (r.row.pos) r.row.pos.noOverlap = !has || p !== 0
 })
 def('trwWidth', (r, p) => {
   r.row.width = p
@@ -936,10 +1009,13 @@ dest('picprop', (r) => {
     r.sn = sn
   }
 })
-dest('shp', (r) => shapeBegin(r, false))
+dest('shp', (r) => {
+  // (the background's shape is not drawn)
+  if (!r.st.picProps) shapeBegin(r, false)
+})
 dest('shpgrp', (r) => shapeBegin(r, true))
 dest('shpinst', (r) => {
-  if (!r.shapes.length) r.skip()
+  if (!r.shapes.length && !r.st.picProps) r.skip()
   else r.st.dest = D_NONE
 })
 dest('sp', (r) => {
@@ -966,7 +1042,8 @@ dest(['sn', 'sv'], (r) => {
 dest('shptxt', (r) => shapeText(r))
 dest('do', (r) => drawingObject(r))
 dest('dptxbxtext', (r) => shapeText(r))
-dest('shprslt', (r) => shapeResult(r))
+// (of a page background, only its fill is taken)
+dest('shprslt', (r) => (r.st.picProps ? r.skip() : shapeResult(r)))
 const shp = (f: (r: RtfReader, p: number) => void): Fn => (r, p) => {
   if (r.shapes.length) f(r, p)
 }

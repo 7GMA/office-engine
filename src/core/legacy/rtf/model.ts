@@ -1,5 +1,6 @@
 /** What the reader builds: stories of paragraph content, group states, fields, shapes, sections. */
 import type { Part } from '../../ooxml'
+import { AutoNumbers, type NoteProps } from '../word'
 import type { ArtShape } from '../art/word'
 import type { Image } from './pictures'
 import type { Chp, Pap } from './props'
@@ -21,8 +22,12 @@ export class Story {
   pn: { key?: string; num?: number } = {}
   /** paragraphs ended so far */
   paras = 0
+  /** the numbers Word counts itself (AUTONUM, SEQ) */
+  numbers = new AutoNumbers()
   /** a note: `auto` it numbers its own mark (\chftn), `first` its first text */
   note?: { end: boolean; auto?: boolean; first?: string }
+  /** a comment: takes its \atnref, \atndate and \atnparent */
+  atn?: (word: 'atnref' | 'atndate' | 'atnparent', value: string) => void
   constructor(
     /** the part its relationships (pictures, links) belong to */
     public part: Part,
@@ -108,13 +113,6 @@ export interface Shape {
 
 export type HfKind = 'header' | 'headerl' | 'headerr' | 'headerf' | 'footer' | 'footerl' | 'footerr' | 'footerf'
 
-/** number format, first number and restart of footnotes or endnotes */
-export interface NoteProps {
-  fmt?: string
-  start?: number
-  restart?: 'continuous' | 'eachSect' | 'eachPage'
-}
-
 export interface Sect {
   ftn?: NoteProps
   aftn?: NoteProps
@@ -139,6 +137,7 @@ export interface Sect {
   pgnStart?: number
   pgnFmt?: string
   vAlign?: string
+  textFlow?: number
   hf: Partial<Record<HfKind, { xml: string; part: Part }>>
 }
 
@@ -154,6 +153,14 @@ export interface DocSetup {
   facing: boolean
   mirror: boolean
   deftab: number
+  trackRevisions?: boolean
+  hyphenate?: boolean
+  /** what the document is protected against (`\formprot`, `\annotprot`, `\revprot`; `\protlevel`) */
+  protect?: 'forms' | 'comments' | 'trackedChanges'
+  protectLevel?: number
+  enforced?: boolean
+  /** the page's colour (hex) */
+  background?: string
   ftn?: NoteProps
   aftn?: NoteProps
 }

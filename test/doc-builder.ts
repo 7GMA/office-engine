@@ -4,6 +4,8 @@
  * table, fonts, lists, sections, headers, notes, fields, drawings) and the Data stream (inline pictures).
  */
 
+import { writeCfb } from './cfb-writer'
+
 // ---------------------------------------------------------------- bytes
 
 class Buf {
@@ -150,7 +152,7 @@ export interface Run {
   float?: ShapeSpec
   /** a further anchor (\x08) of the floating shape with this id (the first shape of a document is 1026) */
   anchorOf?: number
-  comment?: { text: string; author: string; initials: string; range: number }
+  comment?: { text: string; author: string; initials: string; range: number; date?: number; parent?: number }
 }
 
 /** a drawn shape ([MS-ODRAW]): its type, place, property tables and, for a group, its shapes */
@@ -188,6 +190,10 @@ export interface Cell {
   /** vertical merge: 3 restart, 1 continue */
   vm?: number
   shd?: string
+  /** the text's direction (TextFlow, in the cell definition) */
+  flow?: number
+  /** the cell definition's four borders, 4 bytes each */
+  brc?: number[]
   /** nested table (written after the paragraphs) */
   table?: TableSpec
 }
@@ -198,6 +204,8 @@ export interface TableSpec {
   borders?: boolean
   header?: boolean
   rowHeight?: number
+  /** further table sprms of every row */
+  tap?: number[]
 }
 
 export interface StyleSpec {
@@ -291,7 +299,7 @@ export class DocBuilder {
   private atn = newStory()
   private boxes = newStory()
   private boxTexts: (string | Run[])[] = []
-  private comments: { cp: number; text: string; author: string; initials: string; range: number }[] = []
+  private comments: { cp: number; text: string; author: string; initials: string; range: number; date?: number; parent?: number }[] = []
   /** header stories of the (single) header set: [even hdr, odd hdr, even ftr, odd ftr, first hdr, first ftr] */
   private hdrStories: (string | Run[] | undefined)[][] = []
   private footRefs: number[] = []
@@ -311,11 +319,19 @@ export class DocBuilder {
   /** DOP: mirrored margins; changes are being tracked */
   mirrorMargins = false
   revMarking = false
+  /** further DOP bytes: offset → bits */
+  dopBits: Record<number, number> = {}
+  /** further streams in storages (ObjectPool/_1/…) */
+  storages?: Record<string, Uint8Array>
+  /** the page's background shape: its fill (a COLORREF) and fill booleans */
+  background?: { fill: number; flags?: number }
   /** with `splitPieces`: the second piece has this one sprm with its value (a Prm0: isprm, value) in place of the bold of a Prc */
   piecePrm0?: [number, number]
   /** FIB version written */
   nFib = 0xc1
   authors: string[] = []
+  /** with `splitPieces`: the sprms of the second piece's Prc (else bold) */
+  piecePrc?: number[]
   private cur: Story = this.main
   private pendingNotes: [number, string][] = []
 
@@ -371,8 +387,8 @@ export class DocBuilder {
   }
 
   /** a comment on the `range` characters before it (0: a point) */
-  comment(text: string, author: string, initials: string, range = 0): Run {
-    return { text: '\u0005', c: C.spec(), comment: { text, author, initials, range } }
+  comment(text: string, author: string, initials: string, range = 0, extra: { date?: number; parent?: number } = {}): Run {
+    return { text: '\u0005', c: C.spec(), comment: { text, author, initials, range, ...extra } }
   }
 
   /** an inline PNG picture (size in twips) */
@@ -392,6 +408,30 @@ export class DocBuilder {
     d.u16(w).u16(h).u16(1000).u16(1000).zeros(8).u8(0).u8(0).zeros(16).u16(0).u16(0).u16(0)
     d.bytes(sp).bytes(fbse)
     return { text: '\u0001', c: [...C.spec(), ...C.pic(fc)] }
+  }
+
+  /** a form field's data (FFData in the Data stream): the 0x01 character in its instruction */
+  formData(f: { type: 1 | 2; name?: string; def?: number; res?: number; items?: string[] }): Run {
+    const fc = this.data.length
+    const xstz = (b: Buf, s: string) => {
+      b.u16(s.length)
+      for (const ch of s) b.u16(ch.charCodeAt(0))
+      return b.u16(0)
+    }
+    const ff = new Buf().u32(0xffffffff).u16(f.type | ((f.res ?? 25) << 2) | (f.type === 2 ? 0x8000 : 0)).u16(0).u16(20)
+    xstz(ff, f.name ?? '')
+    ff.u16(f.def ?? 0)
+    for (let k = 0; k < 5; k++) xstz(ff, '')
+    if (f.type === 2) {
+      ff.u16(0xffff).u16(f.items!.length).u16(0)
+      for (const item of f.items!) {
+        ff.u16(item.length)
+        for (const ch of item) ff.u16(ch.charCodeAt(0))
+      }
+    }
+    const bytes = ff.done()
+    this.data.u32(0x44 + bytes.length).u16(0x44).zeros(0x44 - 6).bytes(bytes)
+    return { text: '\u0001', c: [...C.spec(), ...C.pic(fc), ...sprm(0x0806, 1)] }
   }
 
   /** a floating PNG picture anchored at its 0x08 character (rect in twips from the column / paragraph) */
@@ -456,7 +496,7 @@ export class DocBuilder {
       for (const cell of row) {
         const f = (cell.hm ?? 0) | ((cell.vm ?? 0) << 5)
         const b = t.borders === false ? [0, 0, 0, 0] : brc80(4)
-        tc.push(...le16(f), ...le16(0), ...b, ...b, ...b, ...b)
+        tc.push(...le16(f | ((cell.flow ?? 0) << 2)), ...le16(0), ...(cell.brc ?? [...b, ...b, ...b, ...b]))
       }
       const def = [row.length, ...centers.slice(0, row.length + 1).flatMap((x) => le16(x)), ...tc]
       let tap = [...sprm(0x9602, 108), ...sprm(0xd608, def)]
@@ -465,6 +505,7 @@ export class DocBuilder {
       if (t.rowHeight) tap.push(...sprm(0x9407, t.rowHeight))
       const shd = row.map((c) => [...cvOf('000000').slice(0, 3), 0xff, ...(c.shd ? cvOf(c.shd) : [0, 0, 0, 0xff]), 0, 0]).flat()
       if (row.some((c) => c.shd)) tap.push(...sprm(0xd612, shd))
+      tap.push(...(t.tap ?? []))
       tap = [...tableP, ...(inner ? P.innerTtp() : P.ttp()), ...tap]
       this.p('', 0, tap, inner ? '\r' : '\u0007')
     }
@@ -573,8 +614,10 @@ export class DocBuilder {
 
     // ---- WordDocument: FIB, text, FKPs, SEPXs
     const wd = new Buf()
-    wd.zeros(1024)
-    const textAt = 1024
+    // (the FIB with its Word 2002 pairs is longer)
+    const later = this.comments.some((c) => c.date !== undefined || c.parent !== undefined)
+    const textAt = later ? 1536 : 1024
+    wd.zeros(textAt)
     // pieces: one UTF-16 piece, or an 8-bit piece then a UTF-16 one
     const pieces: { cp0: number; cp1: number; fc: number; comp: boolean; prm: number }[] = []
     const fcOf: number[] = []
@@ -687,11 +730,12 @@ export class DocBuilder {
     }
     // DOP
     const dop = new Buf().u8(this.facingPages ? 1 : 0).zeros(4).u8(this.revMarking ? 0x80 : 0).u8(this.mirrorMargins ? 0x20 : 0).zeros(3).u16(720).zeros(488).done()
+    for (const [at, bits] of Object.entries(this.dopBits)) dop[Number(at)] |= bits
     put(31, dop)
     // Clx: one Prc (a piece's sprm), then the piece table
     const clx = new Buf()
     if (this.splitPieces) {
-      const g = C.bold()
+      const g = this.piecePrc ?? C.bold()
       clx.u8(1).u16(g.length).bytes(g)
     }
     clx.u8(2).u32((pieces.length + 1) * 4 + pieces.length * 8)
@@ -712,6 +756,12 @@ export class DocBuilder {
       })
       put(4, ref.done())
       put(5, [...atnStarts.flatMap((c) => le32(c)), ...le32(ccpAtn)])
+      // AtrdExtra: the date, and where the comment answered is
+      if (later) {
+        const x = new Buf()
+        this.comments.forEach((c, k) => x.u32(c.date ?? 0).u16(0).u32(c.parent === undefined ? 0 : 1).u32(c.parent === undefined ? 0 : c.parent - k).u32(0))
+        put(112, x.done())
+      }
       const own = new Buf()
       for (const a of authors) own.u16(a.length).utf16(a)
       put(36, own.done())
@@ -778,8 +828,8 @@ export class DocBuilder {
       if (main) put(40, main)
       const hdr = plc(this.hdd, ccpHdd)
       if (hdr) put(41, hdr)
-      put(50, this.officeArt())
     }
+    if (this.floats.length || this.background) put(50, this.officeArt())
 
     // ---- FIB
     const fib = new Buf()
@@ -789,8 +839,9 @@ export class DocBuilder {
     fib.u16(22)
     const lw = [wd.length, 0, 0, ccpText, ccpFtn, ccpHdd, 0, ccpAtn, 0, ccpTxbx, 0]
     for (let k = 0; k < 22; k++) fib.u32(lw[k] ?? 0)
-    fib.u16(93)
-    for (let k = 0; k < 93; k++) fib.u32(fc[k]?.[0] ?? 0).u32(fc[k]?.[1] ?? 0)
+    const pairs = later ? 136 : 93
+    fib.u16(pairs)
+    for (let k = 0; k < pairs; k++) fib.u32(fc[k]?.[0] ?? 0).u32(fc[k]?.[1] ?? 0)
     fib.u16(0)
     for (let k = 0; k < fib.length; k++) wd.b[k] = fib.b[k]
 
@@ -799,7 +850,7 @@ export class DocBuilder {
       ['1Table', tb.done()],
     ]
     if (this.data.length > 16) streams.push(['Data', this.data.done()])
-    return cfb(streams)
+    return this.storages ? writeCfb({ ...Object.fromEntries(streams), ...this.storages }) : cfb(streams)
   }
 
   /** moves the notes attached to runs into the footnote list (and records the reference CPs) */
@@ -880,6 +931,13 @@ export class DocBuilder {
     return out.b
   }
 
+  private backgroundShape(rec: (ver: number, inst: number, type: number, body: number[]) => number[]): number[] {
+    const b = this.background
+    if (!b) return []
+    const props = [...le16(0x181), ...le32(b.fill), ...(b.flags === undefined ? [] : [...le16(0x1bf), ...le32(b.flags)])]
+    return rec(0xf, 0, 0xf004, [...rec(2, 1, 0xf00a, [...le32(1025), ...le32(0xc00)]), ...rec(3, props.length / 6, 0xf00b, props)])
+  }
+
   /** OfficeArtContent: the DggContainer (with the BLIP store), then the drawings of the main text and the headers */
   private officeArt(): number[] {
     const drawing = (story: Story) =>
@@ -895,7 +953,7 @@ export class DocBuilder {
             : this.spContainer(spid, spec, false),
         )
     const patriarch = rec(0xf, 0, 0xf004, [...rec(1, 0, 0xf009, new Array(16).fill(0)), ...rec(2, 0, 0xf00a, [...le32(1024), ...le32(5)])])
-    const dg = (story: Story) => rec(0xf, 1, 0xf002, [...rec(0, 1, 0xf008, [...le32(this.floats.length + 1), ...le32(this.nextSpid - 1)]), ...rec(0xf, 0, 0xf003, [...patriarch, ...drawing(story)])])
+    const dg = (story: Story) => rec(0xf, 1, 0xf002, [...rec(0, 1, 0xf008, [...le32(this.floats.length + 1), ...le32(this.nextSpid - 1)]), ...rec(0xf, 0, 0xf003, [...patriarch, ...drawing(story)]), ...(story === this.main ? this.backgroundShape(rec) : [])])
     const main = dg(this.main)
     const hdr = this.floats.some((f) => f.story === this.hdd) ? [1, ...dg(this.hdd)] : []
     // (after the drawings, which put the pictures into the store)

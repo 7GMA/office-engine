@@ -84,6 +84,17 @@ export function colors(p: Props): ColorCtx {
 const fillOf = (s: ArtShape, image?: () => string) => (s.props.flag(P.fillBooleans, 4, painted(s)) ? fillXml(s.props, colors(s.props), image) : undefined)
 const lineOf = (s: ArtShape) => (s.props.flag(P.lineBooleans, 3, painted(s)) ? lineXml(s.props, colors(s.props)) : undefined)
 
+/**
+ * The page colour a document's background shape gives (undefined: white, or not filled). A page can only be given one
+ * colour: of a gradient, a picture or a texture it is the fill colour.
+ */
+export function pageColor(s: ArtShape): string | undefined {
+  // (9: filled with the background, so with nothing of its own)
+  if (!s.props.flag(P.fillBooleans, 4, true) || s.props.num(P.fillType, 0) === 9) return undefined
+  const color = colors(s.props).fill
+  return color === 'FFFFFF' ? undefined : color
+}
+
 /** brightness and contrast of a picture (Word's washout is +70% and -70%) */
 function lumXml(p: Props): string {
   // (in steps of 0.1%: the fractions of the file are not exact)

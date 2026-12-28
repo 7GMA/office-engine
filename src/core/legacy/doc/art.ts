@@ -241,6 +241,8 @@ export class Drawings {
   private shapes = new Map<number, Shape>()
   private cache = new Map<number, Blip | null>()
   private count = 0
+  /** the shape of the main text's page background (it stands beside the group of the drawn shapes) */
+  background?: Shape
 
   constructor(
     private tbl: Bytes,
@@ -261,11 +263,18 @@ export class Drawings {
     }
     let guard = 0
     while (p + 9 <= end && guard++ < 16) {
+      // (a byte says whose drawing follows: 0 the main text, 1 the headers)
+      const main = tbl.u8(p) === 0
       p++
       if (tbl.u16(p + 2) !== 0xf002) break
       const len = tbl.u32(p + 4)
       records(tbl, p + 8, Math.min(end, p + 8 + len), (type, _i, body, blen) => {
         if (type === 0xf003) this.group(body, body + blen, 0)
+        else if (type === 0xf004 && main)
+          records(tbl, body, body + blen, (t, _j, b2) => {
+            // (FSP flag fBackground)
+            if (t === 0xf00a && tbl.u32(b2 + 4) & 0x400) this.background = this.shape(body, body + blen)
+          })
       })
       p += 8 + len
     }

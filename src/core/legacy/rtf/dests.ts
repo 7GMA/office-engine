@@ -7,7 +7,8 @@ import { HexSink } from './lexer'
 import { type Field, type HfKind, type Item, type Shape, type State, Story } from './model'
 import { pictImage, type Image, type Pict } from './pictures'
 import type { Chp } from './props'
-import type { RtfReader } from './reader'
+import type { CommentOut } from '../word'
+import { dttm, type RtfReader } from './reader'
 import { inlinePicture, shapeEnd, shows } from './shapes'
 import { D_NONE, D_PICT, D_STORY, D_TEXT, runXml, TextAcc } from './text'
 
@@ -124,6 +125,60 @@ export function noteMark(r: RtfReader) {
   } else r.chftn = { rPr: r.rPrOf(st) }
 }
 
+/** a destination whose text is all it says */
+export function textDest(r: RtfReader, done: (text: string) => void) {
+  const st = r.st
+  st.dest = D_TEXT
+  st.acc = new TextAcc()
+  st.onEnd = (s) => done(s.acc!.text())
+}
+
+/** `{\*\atrfstart n}`, `{\*\atrfend n}`: where the text comment n is about begins and ends; its w:id is put in at the end */
+export function commentMark(r: RtfReader, end: 'Start' | 'End') {
+  textDest(r, (text) => {
+    const ref = /^\s*(-?\d{1,10})\s*$/.exec(text)?.[1]
+    // (the group's own end: the state is the one around it again)
+    if (ref && r.st.dest === D_STORY) r.item(`<w:commentRange${end} w:atn="${ref}"/>`)
+  })
+}
+
+/** `{\*\annotation …}`: a comment, referred to where the group stands */
+export function annotation(r: RtfReader) {
+  const st = r.st
+  const by = r.atnBy
+  r.atnBy = {}
+  if (st.dest !== D_STORY || st.story.atn || r.comments.length >= 100_000) {
+    r.skip()
+    return
+  }
+  r.flushRun()
+  const k = r.comments.length
+  const c: CommentOut = { author: by.author?.trim() ?? '', initials: by.initials?.trim() ?? '', blocks: '' }
+  r.comments.push(c)
+  // (Word has no comments in headers or text boxes: without a reference the comment is left out of the file)
+  if (st.story.kind === 'body' || st.story.kind === 'note') st.story.items.push({ xml: `<w:r><w:commentReference w:id="${k}"/></w:r>`, link: st.link })
+  const story = new Story(r.atnPart, 'note')
+  story.atn = (word, value) => {
+    if (word === 'atndate') c.date = dttm(Number(value) >>> 0)
+    else if (word === 'atnref') {
+      if (!r.atnRefs.has(value)) r.atnRefs.set(value, k)
+    } else {
+      // (\atnparent: the \atnref of the comment answered)
+      const to = r.atnRefs.get(value)
+      if (to !== undefined && to < k) c.parent = to
+    }
+  }
+  st.story = story
+  st.link = undefined
+  st.ch = {}
+  st.chOwn = true
+  st.pp = {}
+  st.ppOwn = true
+  st.onEnd = (s) => {
+    c.blocks = r.finishStory(story, s)
+  }
+}
+
 export function bookmark(r: RtfReader, start: boolean, name: string) {
   const st = r.st
   const n = markName(name)
@@ -191,7 +246,8 @@ function fieldEnd(r: RtfReader, f: Field) {
   const instr = f.instr.text().trim()
   const page = /^(PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(instr)
   if (!page) {
-    fieldValue(r, f, instr)
+    if (/^(AUTONUM(LGL|OUT)?|SEQ)\b/i.test(instr)) numberField(r, f, instr)
+    else fieldValue(r, f, instr)
     return
   }
   if (f.outer) return
@@ -204,6 +260,28 @@ function fieldEnd(r: RtfReader, f: Field) {
     const xml = inner.map((i) => i.xml).join('') || `<w:r>${r.rPrOf(st)}<w:t>1</w:t></w:r>`
     story.items.push({ xml: `<w:fldSimple w:instr="${attr}">${xml}</w:fldSimple>`, link: inner[0]?.link })
   } else if (!f.result) r.item(`<w:fldSimple w:instr="${attr}"><w:r>${r.rPrOf(st)}<w:t>1</w:t></w:r></w:fldSimple>`)
+}
+
+/** AUTONUM, SEQ: Word counts them itself; where the file has no result, the number is made and the field stays */
+function numberField(r: RtfReader, f: Field, instr: string) {
+  const st = r.st
+  if (f.outer || st.dest !== D_STORY) return
+  r.flushRun()
+  const story = st.story
+  // the result the file stores (of a field within one paragraph)
+  const here = !f.result || (f.story === story && f.para === story.paras && f.mark <= story.items.length)
+  const inner = f.result && here ? story.items.slice(f.mark).map((i) => i.xml).join('') : ''
+  const stored = [...inner.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('')
+  if (st.ch.del) return
+  const pp = { ...r.styles.unstatedPap(st.pp.s), ...st.pp }
+  const level = pp.outline ?? r.styles.paraBase(st.pp.s).pp.outline
+  const value = story.numbers.field(instr, level !== undefined && level < 9 ? level : undefined, stored)
+  if (value === undefined || !here || stored || inner.includes('<w:t') || inner.includes('<w:drawing>')) return
+  const attr = `w:instr="${escAttr(` ${instr} `)}"`
+  // (what the empty result holds stays: a bookmark's end, a comment's reference)
+  r.item(value ? `<w:fldSimple ${attr}>${runXml(value, r.rPrOf({ ...st, ch: f.rch ?? f.instr.ch ?? st.ch }))}</w:fldSimple>` : `<w:fldSimple ${attr}/>`)
+  // (where the result began: before what it holds, a bookmark's end among it)
+  if (f.result) story.items.splice(f.mark, 0, story.items.pop()!)
 }
 
 /** A field whose result the file leaves empty: what it shows is made from its instruction or its form field. */
@@ -453,6 +531,7 @@ export function shapeText(r: RtfReader) {
     return
   }
   const story = new Story(st.story.part, 'box')
+  story.numbers = st.story.numbers
   st.story = story
   st.dest = D_STORY
   st.link = undefined
