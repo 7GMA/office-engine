@@ -462,20 +462,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   // (an offset where a page cuts a paragraph is shown at the end of one page and the start of the next)
   for (const p of lastSel ? [lastSel.a, lastSel.f] : []) pinned.add(pageOfPos(p.pa, p.o)).add(pageOfPos(p.pa, Math.max(0, p.o - 1)))
-  /** where the pages cut the paragraphs holding the selection: the caret is put back when that changes */
-  const selCuts = lastSel
-    ? [lastSel.a.pa, lastSel.f.pa]
-        .map((pa) => {
-          const bi = Number(pa.split('.')[0])
-          const [a, b] = pagesOf(pages, bi)
-          const at = st.lines.get(st.blocks[bi])?.at
-          let sig = `${bi}`
-          for (let pi = a; pi >= 0 && pi < b; pi++) sig += `:${pages[pi].to === undefined ? '' : at?.[pages[pi].to!]}`
-          return sig
-        })
-        .join('|')
-    : ''
-  const lastCuts = useRef(selCuts)
+  /** where `cut` pages break each block holding the selection: the caret is put back when that changes */
+  const cutsOf = (cut: typeof pages) =>
+    new Map(
+      (lastSel ? [lastSel.a.pa, lastSel.f.pa] : []).map((pa) => {
+        const bi = Number(pa.split('.')[0])
+        const [a, b] = pagesOf(cut, bi)
+        const at = st.lines.get(st.blocks[bi])?.at
+        let sig = ''
+        for (let pi = a; pi >= 0 && pi < b; pi++) sig += `:${cut[pi].to === undefined ? '' : at?.[cut[pi].to!]}`
+        return [bi, sig]
+      }),
+    )
+  const selCuts = cutsOf(pages)
+  const lastCuts = useRef({ pages, cuts: selCuts })
 
   // then the paragraphs a page shown ends in (where their lines start is read), then the not-yet-measured tail
   // (time-sliced)
@@ -732,8 +732,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       relayout.current = false
       return
     }
-    const cutsMoved = lastCuts.current !== selCuts
-    lastCuts.current = selCuts
+    // (of a block the selection has just come to, against how the pages of the last draw cut it: a selection that
+    // moved is no cut that did, and putting the caret back then would take back what the reader has just done)
+    const { pages: before, cuts } = lastCuts.current
+    const was = cutsOf(before)
+    const cutsMoved = [...selCuts].some(([bi, sig]) => (cuts.get(bi) ?? was.get(bi)) !== sig)
+    lastCuts.current = { pages, cuts: selCuts }
     const sel = editor.pendingSel
     if (!sel || !pagesRef.current) {
       // a paragraph that moved to another page took the caret with it: it goes back to where it was; so does a caret

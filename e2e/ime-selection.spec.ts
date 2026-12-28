@@ -554,6 +554,21 @@ describe('the empty line after a line break that ends a paragraph', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('a draw of the view does not take back an arrow press the editor has not read yet', async () => {
+    const v = await open(para('Alpha beta') + para('Second line'))
+    // the caret goes to another paragraph, which no draw of the view has seen yet
+    await v.selectText('Second line', 'start')
+    // the frame in which the editor reads where the caret went does not come before the view is drawn again
+    await v.page.evaluate(() => {
+      window.requestAnimationFrame = () => 1
+    })
+    await v.page.keyboard.press('ArrowRight')
+    await v.page.evaluate(() => window.__setProps({ theme: 'dark' }))
+    await v.page.waitForTimeout(100)
+    expect(await v.page.evaluate(() => [getSelection()!.focusNode!.textContent, getSelection()!.focusOffset])).toEqual(['Second line', 1])
+    expect(v.errors).toEqual([])
+  })
+
   test('the arrows go through colored code, whose last line is empty, letter by letter', async () => {
     const v = await viewer({ editable: true }, { wait: false })
     await v.page.evaluate(() => window.__setProps({ src: new Blob(['```js\nconst a = 1\n\n```\n\nBeta\n']), name: 'code.md' }))
