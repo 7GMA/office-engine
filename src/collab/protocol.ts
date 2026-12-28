@@ -75,8 +75,10 @@
  * - 32: the data validations a sheet keeps in its extension list are read: a list set or removed on their cells takes
  *   those cells out of them, where it left them and put its own beside them
  * - 33: another paper size of a document leaves its landscape sections landscape (and portrait ones portrait)
+ * - 34: bold (or another toggle property) of a character style over a paragraph style that is bold too is written on the
+ *   run of a DOC, RTF or OpenDocument text, where Word turns it off (each copy converts the upload itself)
  */
-export const OPS_REV = 33
+export const OPS_REV = 34
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
