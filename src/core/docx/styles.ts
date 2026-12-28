@@ -1,3 +1,4 @@
+import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
@@ -14,9 +15,22 @@ export const HIGHLIGHT: Record<string, string> = dict({
 export const hexColor = (v: string | undefined): string | undefined =>
   v && v !== 'auto' && /^[0-9a-fA-F]{6}$/.test(v) ? '#' + v.toLowerCase() : undefined
 
+/** the share of `w:color` in a shading pattern (0 to 1; `pct12`, `pct37`… have a half more); stripes and crosses: a quarter, as from a DOC file */
+function patternShare(val: string | undefined): number {
+  if (val === 'solid') return 1
+  const pct = /^pct(\d{1,3})$/.exec(val ?? '')?.[1]
+  if (pct) return Math.min(100, Number(pct) + (/^(?:12|37|62|87)$/.test(pct) ? 0.5 : 0)) / 100
+  return /^(?:thin)?(?:horz|vert|diag|reverseDiag)(?:Stripe|Cross)$/i.test(val ?? '') ? 0.25 : 0
+}
+
+/** the color a `w:shd` shows: its fill, or for a pattern the mix of its two colors (`auto`: black on white) */
 export function shading(el: XEl | undefined): string | undefined {
   if (!el) return undefined
-  return hexColor(el.a.fill) ?? (el.a.val === 'solid' ? hexColor(el.a.color) : undefined)
+  const fill = hexColor(el.a.fill)
+  const share = patternShare(el.a.val)
+  if (!share) return fill
+  const [back, fore] = [hexToRgb(fill ?? WHITE_INK), hexToRgb(hexColor(el.a.color) ?? BLACK_INK)]
+  return rgbToHex(back.map((c, i) => c + (fore[i] - c) * share) as RGB)
 }
 
 const BORDER_STYLE: Record<string, string> = dict({
