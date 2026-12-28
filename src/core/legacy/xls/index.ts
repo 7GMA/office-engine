@@ -133,8 +133,6 @@ class XlsBook {
         case R.EOF:
           this.globalsEnd = pos
           return
-        case R.FILEPASS:
-          throw new Error('Password-protected Excel workbooks are not supported')
         case R.CODEPAGE:
           if (n >= 2) this.text8 = codepageDecoder(dv.getUint16(o, true))
           break
@@ -523,11 +521,11 @@ function commentsXml(notes: Note[]): string {
   )
 }
 
-/** Converts the workbook in a compound file to an XLSX file. */
-export async function xlsToXlsx(cfb: Cfb): Promise<Blob> {
+/** The workbook stream of a compound file (`Book`: Excel 5.0 / 95). */
+export function xlsStream(cfb: Cfb): Uint8Array {
   const stream = cfb.stream('Workbook') ?? cfb.stream('Book')
   if (!stream) throw new Error('Not an Excel workbook (no Workbook stream)')
-  return biffToXlsx(stream)
+  return stream
 }
 
 /** Converts a BIFF5 / BIFF8 workbook stream (the records, as some programs write them without a compound file) to an XLSX file. */

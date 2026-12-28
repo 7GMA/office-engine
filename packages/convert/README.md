@@ -23,7 +23,7 @@ office-convert deck.pptx deck.pdf --slides 1-3  # slides as PDF
 office-convert report.docx -t pdf               # a document as PDF (--slides picks its pages)
 office-convert sales.xlsx -t pdf --sheet Q3      # a sheet as PDF
 cat notes.md | office-convert - --name notes.md -t html -o - > notes.html
-office-convert plan.docx -t pdf --password-file pw.txt   # a protected file (.docx, .xlsx, .pptx)
+office-convert plan.docx -t pdf --password-file pw.txt   # a protected file (.docx, .xlsx, .pptx, .xls)
 office-convert serve -p 3000                    # the HTTP service
 ```
 
@@ -33,7 +33,7 @@ office-convert serve -p 3000                    # the HTTP service
 | `-o, --out`         | next to each input; a file (one input, `-` for stdout) or a directory                                           |
 | `--sheet`           | CSV / TSV: the sheet the file was saved on; PDF: every sheet but the hidden ones. Its name, or its index from 0 |
 | `--encoding`        | text files: a guess (UTF-8, UTF-16, Windows-1252…)                                                              |
-| `--password-file`   | protected .docx, .xlsx, .pptx: a file whose first line is their password (not an option of its own: a command line is seen by others and kept in the shell's history) |
+| `--password-file`   | protected .docx, .xlsx, .pptx, .xls: a file whose first line is their password (not an option of its own: a command line is seen by others and kept in the shell's history) |
 | `-f, --force`       | existing files are not overwritten; an input never is, under any name                                           |
 | `-j, --jobs`        | files at once: the number of CPUs                                                                               |
 | `--timeout`         | 120 s per file (0: no limit)                                                                                    |
@@ -58,7 +58,7 @@ The exit status is 1 when a file failed (the others are still written), 2 for a 
 
 A PDF file is not converted (it is shown as it is): the service tells this from the file's bytes before it waits for a thread or the font list, so a busy server still answers `400`. That early look runs on the server's own thread and is kept small: a ZIP of up to 4,096 entries whose parts naming the kind are up to 1 MB each, an old Office file up to 32 MB. A larger file waits its turn like any other, and the engine refuses it in a thread.
 
-A password-protected .docx, .xlsx or .pptx is converted when its password is given (the `password` option or field, `--password-file`; one for all the files of a request or a command, and files without protection ignore it). **What is written has no password.** Protected files of the older formats (.doc, .xls, .ppt, OpenDocument, Pages…) are not opened, with or without one.
+A password-protected .docx, .xlsx, .pptx or .xls (RC4 CryptoAPI) is converted when its password is given (the `password` option or field, `--password-file`; one for all the files of a request or a command, and files without protection ignore it). **What is written has no password.** Other protected files (.doc, .ppt, .xls of the older methods, OpenDocument, Pages…) are not opened, with or without one.
 
 The format is read from the file's bytes; the name only helps for text formats. An Office file keeps its variant (a `.docm` stays `.docm`). CSV output has the values as shown (formats applied), formulas computed when the file has no value for them, and a byte order mark so Excel reads it as UTF-8.
 

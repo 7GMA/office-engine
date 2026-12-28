@@ -12,7 +12,8 @@ import { docToDocx } from './doc'
 import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
 import { pptToPptx } from './ppt'
 import { rtfToDocx } from './rtf'
-import { biffToXlsx, xlsToXlsx } from './xls'
+import { biffToXlsx, xlsStream } from './xls'
+import { decryptXls } from './xls/decrypt'
 
 export { isCfb } from './cfb'
 import { dict } from '../dict'
@@ -83,6 +84,8 @@ export interface Converted {
   native?: boolean
   /** why it is not although that was asked for */
   notNative?: string
+  /** the file was encrypted and opened with the password given: the XLSX file has none */
+  encrypted?: true
 }
 
 /**
@@ -91,8 +94,11 @@ export interface Converted {
  */
 export const NATIVE_ODF = false
 
-/** Converts a compound file: a Word, Excel or PowerPoint 97-2003 file (also 95 and older where supported). */
-export async function convertCfb(bytes: Uint8Array): Promise<Converted> {
+/**
+ * Converts a compound file: a Word, Excel or PowerPoint 97-2003 file (also 95 and older where supported).
+ * `password` opens an encrypted workbook (`PasswordError` without the right one).
+ */
+export async function convertCfb(bytes: Uint8Array, password?: string): Promise<Converted> {
   let cfb: Cfb
   try {
     cfb = Cfb.open(bytes)
@@ -101,16 +107,17 @@ export async function convertCfb(bytes: Uint8Array): Promise<Converted> {
   }
   if (cfb.has('EncryptedPackage') || cfb.has('EncryptionInfo')) throw new Error(PASSWORD_MESSAGE)
   if (cfb.has('WordDocument')) return { file: await docToDocx(cfb), format: 'doc' }
-  if (cfb.has('Workbook') || cfb.has('Book')) return { file: await xlsToXlsx(cfb), format: 'xls' }
+  if (cfb.has('Workbook') || cfb.has('Book')) return convertBiff(xlsStream(cfb), password)
   if (cfb.has('PowerPoint Document')) return { file: await pptToPptx(cfb), format: 'ppt' }
   if (cfb.has('PP40')) throw new Error('PowerPoint 95 and older presentations are not supported')
   if (cfb.has('VisioDocument')) throw new Error('Visio 2003-2010 drawings (.vsd) are not supported: save the drawing as .vsdx')
   throw new Error('Not a Word, Excel or PowerPoint file (an OLE compound file without a document stream)')
 }
 
-/** Converts an Excel workbook stream that is not inside a compound file. */
-export async function convertBiff(bytes: Uint8Array): Promise<Converted> {
-  return { file: await biffToXlsx(bytes), format: 'xls' }
+/** Converts an Excel workbook stream (one not inside a compound file, as some programs write it). */
+export async function convertBiff(bytes: Uint8Array, password?: string): Promise<Converted> {
+  const { stream, encrypted } = decryptXls(bytes, password)
+  return { file: await biffToXlsx(stream), format: 'xls', ...(encrypted ? { encrypted } : {}) }
 }
 
 /** Converts an RTF file. */

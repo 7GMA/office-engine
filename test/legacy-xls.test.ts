@@ -452,7 +452,8 @@ describe('xls: records xlwt does not write', () => {
 describe('xls: other files', () => {
   test('a password-protected workbook says so', async () => {
     const file = xlsFile({ head: [rec(0x002f, u16(1), u16(1), u16(1), new Array(48).fill(0))], sheets: [{ name: 'S', records: [] }] })
-    await expect(convertCfb(file)).rejects.toThrow('Password-protected Excel workbooks are not supported')
+    // (RC4 of Office 97-2000, not read yet)
+    await expect(convertCfb(file)).rejects.toThrow('This file is password-protected')
   })
 
   test('Excel 5.0 / 95 (BIFF5): 8-bit strings in the code page, no shared strings', async () => {
