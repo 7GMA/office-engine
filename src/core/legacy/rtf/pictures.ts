@@ -1,4 +1,5 @@
 /** `\pict` data → images a browser shows (PNG, JPEG, GIF, BMP from a DIB), their size, and DrawingML for them. */
+import { placeable } from '../doc/art'
 import { crc32 } from '../../zipwrite'
 import { escAttr } from '../../raw'
 import { HexSink } from './lexer'
@@ -137,6 +138,12 @@ function metafileBitmap(b: Uint8Array, kind: 'wmf' | 'emf'): Uint8Array | undefi
   return count === 1 ? found : undefined
 }
 
+/** whether the data begins as a metafile of its kind does (a header, and room for a record) */
+function isMetafile(b: Uint8Array, kind: 'wmf' | 'emf'): boolean {
+  if (kind === 'emf') return b.length >= 88 && u32(b, 0) === 1 && u32(b, 40) === 0x464d4520
+  return b.length >= 24 && (u32(b, 0) === 0x9ac6cdd7 || ((b[0] === 1 || b[0] === 2) && u16(b, 1) === 0x900 && b[3] === 0))
+}
+
 /** the image of a picture, or undefined when it is not one a browser shows */
 export function pictImage(p: Pict): Image | undefined {
   let bytes: Uint8Array = p.data.bytes()
@@ -152,6 +159,8 @@ export function pictImage(p: Pict): Image | undefined {
   } else if (p.kind === 'wmf' || p.kind === 'emf') {
     const bmp = metafileBitmap(bytes, p.kind)
     if (bmp) [bytes, ext] = [bmp, 'bmp']
+    // one that draws is kept as it is, as from a .doc: the views show a placeholder
+    else if (isMetafile(bytes, p.kind)) ext = p.kind
   }
   if (!ext) return undefined
   bytes = bytes.slice()
@@ -171,6 +180,8 @@ export function pictImage(p: Pict): Image | undefined {
     w -= cl + cr
     h -= ct + cb
   }
+  // (a Windows metafile says its size in a header of its own, which the RTF data lacks)
+  if (ext === 'wmf') bytes = placeable(bytes, w, h)
   const sx = p.scalex && p.scalex > 0 ? p.scalex : 100
   const sy = p.scaley && p.scaley > 0 ? p.scaley : 100
   w = Math.max(1, Math.min(31680 * 4, Math.round((w * sx) / 100)))
