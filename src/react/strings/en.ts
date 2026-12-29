@@ -143,6 +143,18 @@ export const en = {
     },
   },
 
+  about: {
+    /** File → About, and the title of its dialog; `name`: the library's ("Office Engine") */
+    title: (name: string) => `About ${name}`,
+    what: 'Views and edits documents, spreadsheets and presentations in the browser.',
+    version: 'Version',
+    license: 'License',
+    website: 'Website',
+    source: 'Source code',
+    report: 'Report a problem',
+    reportNote: 'Opens GitHub, with the version, your browser and the kind of file filled in.',
+  },
+
   file: {
     dropNotHere: 'A picture cannot be inserted here',
     dropSheet: 'Pictures cannot be inserted into a spreadsheet',

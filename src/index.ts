@@ -16,6 +16,7 @@ export { StringsProvider, useStrings, resolveStrings, en, type Strings, type Str
 export { type ViewerController, createViewerController, useViewerState, type FormatCommand, type TextFormat, type ViewerState, type ViewerOutline, type OutlineItem } from './react/controller'
 export { FormatBar, OutlineList, SheetTabs, StatusText, ZoomBar } from './react/chrome'
 
+export { VERSION } from './about'
 export { DocumentClient, setDefaultWorker, type OpenOptions } from './core/worker/client'
 export { PasswordError, type PasswordErrorCode } from './core/filetype'
 export type { DocSource } from './core/source'

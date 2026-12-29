@@ -141,6 +141,20 @@ jobs:
 
       - run: bun install --frozen-lockfile
       - run: bun run build
+
+      # File → About shows the version, which the build takes from package.json only at the commit tagged with it
+      # (scripts/build-info.ts): a build of anything else calls itself "0.0.0-dev", and is not what is released
+      - name: Check the version the build names
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          built=$(bun -e "import { VERSION } from './dist/index.js'; console.log(VERSION)")
+          if [ "$built" != "$VERSION" ]; then
+            echo "::error::The build names its version '$built', not '$VERSION'"
+            exit 1
+          fi
+
       - run: bun run build:packages
 
       # one tarball per package, in $RUNNER_TEMP/packs (the library's first)

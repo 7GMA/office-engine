@@ -234,7 +234,7 @@ export class InternalViewerController {
     this.fileAction('print')
   }
 
-  /** a File menu action by its id: 'pdf', 'html', 'text:md', 'details', 'rename'… (see FileMenu) */
+  /** a File menu action by its id: 'pdf', 'html', 'text:md', 'details', 'rename', 'about'… (see FileMenu) */
   fileAction = (id: string) => {
     this.viewer?.fileAction(id)
   }

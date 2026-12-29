@@ -140,6 +140,17 @@ export const zhCn: Strings = {
     },
   },
 
+  about: {
+    title: (name: string) => `关于 ${name}`,
+    what: '在浏览器中查看和编辑文档、电子表格和演示文稿。',
+    version: '版本',
+    license: '许可证',
+    website: '网站',
+    source: '源代码',
+    report: '报告问题',
+    reportNote: '将打开 GitHub，并填好版本、浏览器和文件类型。',
+  },
+
   file: {
     dropNotHere: '无法在此处插入图片',
     dropSheet: '无法在电子表格中插入图片',

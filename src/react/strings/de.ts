@@ -138,6 +138,17 @@ export const de: Strings = {
     },
   },
 
+  about: {
+    title: (name: string) => `Über ${name}`,
+    what: 'Zeigt und bearbeitet Dokumente, Tabellen und Präsentationen im Browser.',
+    version: 'Version',
+    license: 'Lizenz',
+    website: 'Website',
+    source: 'Quellcode',
+    report: 'Problem melden',
+    reportNote: 'Öffnet GitHub; Version, Browser und Dateityp sind dort schon eingetragen.',
+  },
+
   file: {
     dropNotHere: 'Hier kann kein Bild eingefügt werden',
     dropSheet: 'In eine Tabelle können keine Bilder eingefügt werden',

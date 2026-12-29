@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { NAME } from '../../about'
 import { fileBase } from '../../core/names'
 import type { DocKind } from '../../core/opc'
 import type { FileKind } from '../../core/worker/protocol'
@@ -63,6 +64,8 @@ export interface FileActionsOptions {
   attachments?: { name: string; size: string; in?: { message: number; path: string[] }; download: () => Promise<void> }[]
   rename?: () => void
   details?: () => void
+  /** About the library: offered with or without a document */
+  about?: () => void
   close?: () => void
   extra: FileMenuItem[]
   notify: (message: string) => void
@@ -86,7 +89,7 @@ function attachmentsHead(word: string, path: string[] = []): string {
 const SAID_AFTER = 600
 
 /** actions that open a picker / dialog right away (no busy state) */
-const QUICK = /^(new:|open$|import$|rename$|details$|close$|extra:)/
+const QUICK = /^(new:|open$|import$|rename$|details$|about$|close$|extra:)/
 
 /** File menu entries and their actions (also used by the Ctrl+O / Ctrl+P shortcuts). */
 export function useFileActions(o: FileActionsOptions): FileActions {
@@ -152,6 +155,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
   if (kind && o.canDownload) tail.push({ value: 'print', label: t.file.print, icon: 'print', hint: shortcut('mod+p') })
   section(tail)
   section(o.extra.map((x, i) => ({ value: `extra:${i}`, label: x.label, icon: x.icon, hint: x.hint, disabled: x.disabled })))
+  if (o.about) section([{ value: 'about', label: t.about.title(NAME), icon: 'help' }])
   if (o.close) section([{ value: 'close', label: t.file.close, icon: 'close' }])
 
   const exec = async (action: string) => {
@@ -177,6 +181,8 @@ export function useFileActions(o: FileActionsOptions): FileActions {
         return c.kind ? c.rename?.() : undefined
       case 'details':
         return c.kind ? c.details?.() : undefined
+      case 'about':
+        return c.about?.()
       case 'close':
         return c.close?.()
       case 'save':

@@ -63,6 +63,7 @@ describe('File menu entries', () => {
       'Save', 'Rename…',
       'Word document', 'PDF document', 'Web page', 'Plain text', 'Markdown',
       'Document details', 'Print',
+      'About Office Engine',
     ])
   })
 
@@ -83,7 +84,7 @@ describe('File menu entries', () => {
   test('host entries and Close', async () => {
     const v = await viewer({ src: 'samples/sample.docx', items: true, close: true })
     const labels = await v.menuLabels()
-    expect(labels.slice(-3)).toEqual(['Share…', 'Version history', 'Close'])
+    expect(labels.slice(-4)).toEqual(['Share…', 'Version history', 'About Office Engine', 'Close'])
     await v.menu('Share…')
     await v.menu('Close')
     expect((await v.events('item')).map((e) => e.label)).toEqual(['Share'])
@@ -97,6 +98,52 @@ describe('File menu entries', () => {
     const labels = await w.menuLabels()
     expect(labels).not.toContain('Open…')
     expect(labels).not.toContain('Document')
+  })
+})
+
+describe('About', () => {
+  test('the version of the build, the links, and a report started with the version, the file and the browser', async () => {
+    const v = await viewer({ src: 'samples/sample.doc' })
+    await v.menu('About Office Engine')
+    const dlg = v.page.getByRole('dialog', { name: 'About Office Engine' })
+    await dlg.waitFor()
+    // (the version the fixture's build is given: see vite.e2e.config.ts)
+    expect(await dlg.locator('dl').innerText()).toMatch(/^Version\s+9\.8\.7\s+License\s+MIT\s+Website\s+p10node\.github\.io\/office-engine\s+Source code\s+github\.com\/p10node\/office-engine$/)
+    const links = await dlg.locator('a').evaluateAll((all) => all.map((a) => ({ text: a.textContent, href: (a as HTMLAnchorElement).href, target: (a as HTMLAnchorElement).target, rel: (a as HTMLAnchorElement).rel })))
+    expect(links.map((l) => l.text)).toEqual(['p10node.github.io/office-engine', 'github.com/p10node/office-engine', 'Report a problem'])
+    for (const l of links) expect([l.target, l.rel]).toEqual(['_blank', 'noopener noreferrer'])
+    const report = new URL(links[2].href)
+    expect(report.origin + report.pathname).toBe('https://github.com/p10node/office-engine/issues/new')
+    const agent = await v.page.evaluate(() => navigator.userAgent)
+    expect(report.searchParams.get('body')!.split('\n').slice(-4)).toEqual(['---', 'Office Engine 9.8.7', 'File: doc, shown as docx', `Browser: ${agent}`])
+    // nothing of the document: not its name either
+    expect(report.href).not.toContain('sample')
+    await v.page.keyboard.press('Escape')
+    await dlg.waitFor({ state: 'detached' })
+    expect(v.errors).toEqual([])
+  })
+
+  test('offered before a document is open, and for a file that does not open', async () => {
+    const v = await viewer({ src: 'samples/missing.docx', allowOpen: false }, { wait: false })
+    await v.page.getByRole('alert').waitFor()
+    expect(await v.menuLabels()).toEqual(['About Office Engine'])
+    await v.menu('About Office Engine')
+    const report = new URL(await v.page.getByRole('dialog').getByRole('link', { name: 'Report a problem' }).getAttribute('href') as string)
+    expect(report.searchParams.get('body')).not.toContain('File:')
+  })
+
+  test('about=false: not in the menu, nor by the controller', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', about: false, controller: true })
+    expect(await v.menuLabels()).not.toContain('About Office Engine')
+    await v.page.evaluate(() => (window as any).__ctl.fileAction('about'))
+    await v.page.waitForTimeout(200)
+    expect(await v.page.getByRole('dialog').count()).toBe(0)
+  })
+
+  test('without the File menu a host opens it by the controller', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', fileMenu: false, controller: true })
+    await v.page.evaluate(() => (window as any).__ctl.fileAction('about'))
+    await v.page.getByRole('dialog', { name: 'About Office Engine' }).waitFor()
   })
 })
 

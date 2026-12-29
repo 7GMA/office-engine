@@ -119,6 +119,7 @@ const initial: DocViewerProps = {
   allowDownload: flag('allowDownload'),
   fileMenu: flag('fileMenu'),
   allowOpen: flag('allowOpen'),
+  about: flag('about'),
   nativeOdf: flag('nativeOdf'),
   thumbnails: flag('thumbnails'),
   captureSelectAll: flag('captureSelectAll'),
