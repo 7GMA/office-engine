@@ -63,7 +63,7 @@ const pptx = async () => {
   const parts = new Map<string, string | Uint8Array>()
   for (const { name } of zip.list()) {
     const slide = /^ppt\/slides\/slide\d+\.xml$/.test(name)
-    parts.set(name, slide ? (await zip.text(name)).replace(/<a:t>[^<]+<\/a:t>/g, '<a:t>Qz text</a:t>') : await zip.bytes(name))
+    parts.set(name, slide ? (await zip.text(name)).replace(/<a:t>[^<]+<\/a:t>/g, '<a:t>Qz text</a:t>').replace(/ descr="[^"]*"/g, ' descr="Qz picture"') : await zip.bytes(name))
   }
   return writeZip(parts, 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
 }
