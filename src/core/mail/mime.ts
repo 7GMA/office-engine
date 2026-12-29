@@ -265,8 +265,8 @@ export function parseDate(raw: string): Date | undefined {
 
 /** what follows the boundary on a delimiter line: "--" on the last one, blanks, the end of the line */
 const DELIM_END = /(--)?[ \t]*(?:\r?\n|$)/y
-/** the same, or more than belongs on the line (`--b1;`) before the headers of a part */
-const LOOSE_END = /(--)?(?:[ \t]*(?:\r?\n|$)|[ \t;][^\r\n]*\r?\n(?=\s*Content-))/iy
+/** the same, or more than belongs on the line (`--b1;`) before the headers of a part; not looked for down a line that has thousands of them */
+const LOOSE_END = /(--)?(?:[ \t]*(?:\r?\n|$)|[ \t;][^\r\n]{0,200}\r?\n(?=\s*Content-))/iy
 
 /** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out. `loose`: a delimiter may also end a line that other text begins, or have more after it */
 export function splitMultipart(body: string, boundary: string, loose = false): string[] {

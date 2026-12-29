@@ -262,6 +262,8 @@ describe('how large the page gets', () => {
     html(mht([page(`<p style="${'url( '.repeat(n)}">` + `<p style="url(${' '.repeat(4000)}x)">`.repeat(500)), png('file:///C:/i.png')]))
     html(mht([page(Array.from({ length: n }, (_, k) => `<img src=${k}/i.png>`).join('')), ...Array.from({ length: 1000 }, (_, k) => png(`file:///D:/${k}/x/i.png`))]))
     html(`Content-Type: multipart/related; boundary=b\n\n${'--b\nContent-Type: multipart/related; boundary=b\n\n'.repeat(5000)}`)
+    html(mht([page('--b1 '.repeat(40_000)), png('i.png')]))
+    html(mht([page('x--b1;'.repeat(40_000)), png('i.png')]))
     expect(performance.now() - t).toBeLessThan(8000)
   })
 })
