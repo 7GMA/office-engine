@@ -177,7 +177,7 @@ export interface Methods {
    * accepts / rejects the tracked changes the editor's model does not have (headers, notes, tables of contents, changes
    * of format), under a name; null takes that back
    */
-  'docx.settle'(key: string, accept: boolean | null): DocxSettled
+  'docx.settle'(key: string, accept: boolean | null, same?: boolean): DocxSettled | null
   /** how many tracked changes a save would write, and whether there are some for `docx.settle` to accept / reject */
   'docx.changes'(accept: boolean): ChangesLeft
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */

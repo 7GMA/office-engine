@@ -10,6 +10,7 @@
  */
 import { asDateTime, CommentStore, hasZone, initialsOf, mentionsIn, momentOf, paraIdFrom, wallTime, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
+import { vMergeOf } from './changes'
 import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
 
@@ -362,8 +363,7 @@ function placeRefs(xml: string, found: Set<string>, lost: Lost[], store: DocxCom
     }
     if (inPara) return l === 'txbxContent'
     // (a cell merged into the one above it is not shown)
-    const merge = l === 'tc' ? kidOf(kidOf(n, 'tcPr'), 'vMerge') : undefined
-    return !BLOCKS_IN.has(l) || (!!merge && getAttr(merge, 'val', true) !== 'restart')
+    return !BLOCKS_IN.has(l) || (l === 'tc' && vMergeOf(kidOf(n, 'tcPr')) === 'continue')
   }
   for (const n of nodes) if (isNode(n)) walkOoxml(n, visit(false), DOCX_UNDERSTOOD)
   let had: Set<number> | undefined

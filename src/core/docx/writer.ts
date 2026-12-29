@@ -18,7 +18,7 @@ import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
-import { withoutGone } from './changes'
+import { APART, TCPR_ORDER, textFor, vMergeOf, withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
@@ -1113,31 +1113,6 @@ function allowed(chain: Around[]): Around[] {
 /** whether text written in `chain` is deleted text to the file: it is in a deletion, or where moved text was */
 const deletes = (chain: Around[]): boolean => chain.some((a) => a.k === 'tc' && /^(del|moveFrom)$/.test(elementOf(a)))
 
-const DELETED_NAME: Record<string, string> = { t: 'delText', instrText: 'delInstrText' }
-const KEPT_NAME: Record<string, string> = { delText: 't', delInstrText: 'instrText' }
-/** elements that hold no text of the runs around them: what is in a drawing has its own changes, and math its own text (m:t) */
-const APART = new Set(['rPr', 'pPr', 'sdtPr', 'sdtEndPr', 'drawing', 'pict', 'object', 'AlternateContent', 'oMath', 'oMathPara'])
-
-/**
- * `n` with its text in the elements the file wants where it is written: `w:delText` and `w:delInstrText` in a deletion
- * (`deleted`, or one inside `n`), `w:t` and `w:instrText` outside. Which it is follows from where it is written now,
- * never from the element it is copied from. `n` itself when every element is as it must be.
- */
-function textFor(n: RNode, deleted: boolean): RNode {
-  if (APART.has(local(n.q))) return n
-  let changed = false
-  const c = n.c.map((x): RChild => {
-    if (!isNode(x)) return x
-    const l = local(x.q)
-    if (APART.has(l)) return x
-    const name = (deleted ? DELETED_NAME : KEPT_NAME)[l]
-    const out = name ? { ...x, q: prefixOf(x.q) + name } : textFor(x, deleted || l === 'del' || l === 'moveFrom')
-    changed ||= out !== x
-    return out
-  })
-  return changed ? { ...n, c } : n
-}
-
 /** the changes all of a simple field's content is in, one inside the other: as if they stood around it */
 function changesInside(fld: RNode): RNode[] {
   const out: RNode[] = []
@@ -2220,14 +2195,17 @@ function homeOf(doc: DocxDocument, id: number): Place | undefined {
 
 /** where block `id` stands (see `BlockPlace`), or for a paragraph that is gone, stood; undefined for a table that is not in the document */
 function placeOf(doc: DocxDocument, id: number): Place | undefined {
+  const own = id < 0 ? homeOf(doc, tableOf(id)) : doc.info.get(id)
+  // (each place there is looked through only for one that was moved: a long document has many, of which many are written at once)
+  if (id < 0 && doc.itemXml.get(tableOf(id)) === '') return undefined
+  if (own && (doc.groups.get(keyOf(own))?.includes(id) ?? ownAt(doc, own) === id)) return { item: own.item, ord: own.ord }
   for (const [key, g] of doc.groups)
     if (g.includes(id)) {
       const [item, ord] = key.split(':').map(Number)
       return { item, ord }
     }
   // (no edit reached its place yet)
-  if (id >= 0) return doc.info.get(id)
-  const own = homeOf(doc, tableOf(id))
+  if (id >= 0) return own
   return own && !doc.groups.has(keyOf(own)) ? own : undefined
 }
 
@@ -2464,7 +2442,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const inBoxes = boxParas(doc, spec, x.file)
     const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.typed)
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
-    doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst, ...(prev?.ro ? { ro: true } : {}) })
+    doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
     if (op.want) blocks[spec.pid] = bl
   }
@@ -2733,7 +2711,6 @@ export function borderXml(W: string, side: string, css: string): string {
   return `<${W}${side} ${W}val="${CSS_TO_LINE[m[2]] ?? 'single'}" ${W}sz="${sz}" ${W}space="0" ${W}color="${color}"/>`
 }
 
-const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark', 'headers', 'cellIns', 'cellDel', 'cellMerge', 'tcPrChange']
 /** the tracked changes a cell, a row, its table properties and a paragraph's can hold: each has an id of its own */
 const CELL_CHANGES = new Set(['cellIns', 'cellDel', 'cellMerge', 'tcPrChange'])
 const ROW_CHANGES = new Set(['ins', 'del', 'trPrChange', 'tblPrExChange'])
@@ -3124,9 +3101,9 @@ function sourceCells(rows: RNode[], W: string, nCols: number): Map<RNode, Source
     for (const tc of rawCells(tr)) {
       const tcPr = kidOf(tc, 'tcPr')
       const gs = kidOf(tcPr, 'gridSpan')
-      const vm = kidOf(tcPr, 'vMerge')
+      const vm = vMergeOf(tcPr)
       const span = Math.max(1, gs ? count(getAttr(gs, W + 'val', true)) : 1)
-      const under = vm && getAttr(vm, W + 'val', true) !== 'restart' ? open.get(g) : undefined
+      const under = vm === 'continue' ? open.get(g) : undefined
       out.set(tc, { row, g, span, rows: 1, ...(under ? { under } : {}) })
       if (under) out.get(under)!.rows++
       if (vm) next.set(g, under ?? tc)

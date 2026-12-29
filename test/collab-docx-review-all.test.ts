@@ -1,7 +1,7 @@
 /** Accept all / Reject all in a room, headers, tables of contents and formats included: every copy ends as one document. */
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
-import { isSharedCall } from '../src/collab/docx'
+import { DocxCollab, isSharedCall } from '../src/collab/docx'
 import { decode, encode } from '../src/collab/codec'
 import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
@@ -14,6 +14,7 @@ import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/inpu
 import { bareDocx, para, wordPart } from './docx-builder'
 import { caret, load as open, textOf } from './docx-table-harness'
 import { problems } from './docx-valid'
+import { Disk, type Page } from './unsent-disk'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 
@@ -38,12 +39,16 @@ const src = () =>
     },
   )
 
-async function join(hub: CollabHub, name: string, file: Blob, base = 0) {
+/** a header with changes, written in the room */
+const HEAD = wordPart('hdr', `<w:p>${ins(1, 'Mine')}${del(2, 'Theirs')}</w:p>`)
+
+async function join(hub: CollabHub, name: string, file: Blob, base = 0, page?: Page) {
   const x = await open(file)
   x.ed.input.sel = () => x.ed.input.lastSel
   x.ed.input.readSel = () => null
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
-  return { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 1), room: 'd', user: { name }, base }) }
+  const line = new MemoryTransport(hub, () => 1)
+  return { ...x, line, collab: startCollab(x.client, { transport: line, room: 'd', user: { name }, base, keepUnsent: page ?? false }) }
 }
 type Copy = Awaited<ReturnType<typeof join>>
 async function settle(cs: Copy[]) {
@@ -139,6 +144,157 @@ describe('accept / reject all in a room', () => {
     for (const c of cs) c.close()
   })
 
+  test('while the connection is away it is done at once, and undo takes back that alone', async () => {
+    const file = await src()
+    const hub = new CollabHub()
+    const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+    await settle(cs)
+    const [a, b] = cs
+    const text = () => [textOf(a.st.blocks[0]), textOf((a.st.blocks as Block[]).at(-1)!)]
+    opInsert(a.ed, caret('6', 5), '!')
+    await settle(cs)
+    const before = said(b)
+    a.line.close()
+    expect((await a.ed.reviewAll(true)).left).toBe(0)
+    expect(await a.ed.reviewAll(true)).toEqual({ done: 0, left: 0 })
+    expect(await files(a)).not.toMatch(MAY_CHANGE)
+    opInsert(a.ed, caret('0', 0), 'typed ')
+    expect(text()).toEqual(['typed Alpha', 'Omega!'])
+    a.ed.undo()
+    expect([...text(), MAY_CHANGE.test(await files(a))]).toEqual(['Alpha', 'Omega!', false])
+    a.ed.undo()
+    await a.collab.session.idle()
+    expect([...text(), MAY_CHANGE.test(await files(a))]).toEqual(['Alpha', 'Omega!', true])
+    a.line.connect()
+    await settle(cs)
+    expect(cs.map(said)).toEqual([before, before])
+    await digests(cs)
+    a.line.close()
+    await a.ed.reviewAll(true)
+    a.line.connect()
+    await settle(cs)
+    expect(await files(b)).not.toMatch(MAY_CHANGE)
+    await digests(cs)
+    for (const c of cs) c.close()
+  })
+
+  const head = (c: Copy) => [c.ed.hfNow?.headers.header?.map(textOf), c.ed.pageNow]
+  const MEANWHILE: [string, (b: Copy) => Promise<unknown>][] = [
+    ['writes the header', (b) => b.client.call('docx.hf', { raw: { header: HEAD } })],
+    ['rejects all', (b) => b.ed.reviewAll(false)],
+    ['rejects all and takes it back', (b) => b.ed.reviewAll(false).then(() => b.ed.undo())],
+    ['changes the page', (b) => b.client.call('docx.page', { ml: 40 })],
+  ]
+  for (const [what, act] of MEANWHILE)
+    for (const [mine, then] of [['', () => {}], [', taken back', (a: Copy) => a.ed.undo()], [', taken back and done again', async (a: Copy) => (a.ed.undo(), await a.collab.session.idle(), a.ed.redo())]] as [string, (a: Copy) => unknown][])
+      test(`decided while the connection is away${mine}, and the other ${what}`, async () => {
+        const file = await src()
+        const hub = new CollabHub()
+        const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+        await settle(cs)
+        const [a, b] = cs
+        a.line.close()
+        await a.ed.reviewAll(true)
+        await then(a)
+        opInsert(a.ed, caret('0', 0), 'typed ')
+        await act(b)
+        await Bun.sleep(20)
+        a.line.connect()
+        await settle(cs)
+        await Bun.sleep(20)
+        await settle(cs)
+        const late = await join(hub, 'C', file)
+        await settle([...cs, late])
+        const shown = [...cs, late].map(said)
+        expect(shown).toEqual([shown[2], shown[2], shown[2]])
+        expect(head(a)).toEqual(head(b))
+        await digests([...cs, late])
+        for (const c of [...cs, late]) c.close()
+      })
+
+  test('decided while the connection is away, and the page loaded again', async () => {
+    const file = await src()
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const page = disk.page()
+    const [a, b] = [await join(hub, 'A', file, 0, page), await join(hub, 'B', file)]
+    await settle([a, b])
+    a.line.close()
+    await a.ed.reviewAll(true)
+    opInsert(a.ed, caret('0', 0), 'typed ')
+    while (!a.collab.kept) await Bun.sleep(4)
+    page.die()
+    a.close()
+    const again = await join(hub, 'A', file, 0, disk.page())
+    for (let i = 0; i < 200 && textOf(b.st.blocks[0]) !== 'typed Alpha'; i++) await Bun.sleep(5)
+    await settle([again, b])
+    expect(said(again)).toBe(said(b))
+    expect(await files(b)).not.toMatch(MAY_CHANGE)
+    await digests([again, b])
+    for (const c of [again, b]) c.close()
+  })
+
+  test('taken back while the connection is away, and the other decides what was written since', async () => {
+    const file = await src()
+    const hub = new CollabHub()
+    const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+    await settle(cs)
+    const [a, b] = cs
+    await a.ed.reviewAll(false)
+    await b.client.call('docx.hf', { raw: { header: HEAD } })
+    await settle(cs)
+    a.line.close()
+    a.ed.undo()
+    await b.ed.reviewAll(true)
+    a.line.connect()
+    await settle(cs)
+    expect(head(a)).toEqual([['Mine'], undefined])
+    expect(head(b)).toEqual(head(a))
+    await digests(cs)
+    for (const c of cs) c.close()
+  })
+
+  test('decided right after a header was written, which waits for the others', async () => {
+    const file = await src()
+    const hub = new CollabHub()
+    const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+    await settle(cs)
+    const [a, b] = cs
+    const wrote = a.client.call('docx.hf', { raw: { header: HEAD } })
+    await a.ed.reviewAll(true)
+    await wrote
+    await settle(cs)
+    expect(head(a)).toEqual([['Mine'], undefined])
+    expect(head(b)).toEqual(head(a))
+    await digests(cs)
+    for (const c of cs) c.close()
+  })
+
+  test('what was done in the file ahead of time, and is not put in the document after all, is taken back', async () => {
+    const x = await open(await src())
+    registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+    const adapter = new DocxCollab(x.client)
+    await adapter.ready()
+    const op = { t: 'call', method: 'docx.settle', args: ['k', true] } as const
+    const was = await adapter.digest()
+    await adapter.prepare([op as never], [])
+    adapter.taskDone()
+    expect(await adapter.digest()).toBe(was)
+    const { undo } = await adapter.apply(op as never, 'replay')
+    adapter.taskDone()
+    const now = await adapter.digest()
+    expect(now).not.toBe(was)
+    await adapter.revert(undo)
+    await adapter.apply(op as never, 'replay')
+    adapter.taskDone()
+    expect(await adapter.digest()).toBe(now)
+    await adapter.revert(undo)
+    adapter.taskDone()
+    expect(await adapter.digest()).toBe(was)
+    adapter.dispose()
+    x.close()
+  })
+
   test('the call is taken as a client makes it, and nothing else', () => {
     expect(isSharedCall('docx.settle', ['k', true])).toBe(true)
     expect(isSharedCall('docx.settle', ['k', null])).toBe(true)
@@ -166,7 +322,7 @@ describe('random edits, all changes decided and taken back among them: every cop
           const pas = (c.st.blocks as Block[]).flatMap((b, bi) => (b.t === 'p' ? [String(bi)] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((x, ci) => x.blocks.flatMap((_, pi) => (c.ed.para(`${bi}.${ri}.${ci}.${pi}`) ? [`${bi}.${ri}.${ci}.${pi}`] : [])))) : [])).filter((pa) => c.ed.para(pa))
           const pa = pas[rnd(pas.length)]
           const n = textOf(c.ed.para(pa)!).length
-          const [o, what] = [rnd(n + 1), rnd(12)]
+          const [o, what] = [rnd(n + 1), rnd(14)]
           log.push(`${'AB'[who]} ${what} ${pa}:${o}`)
           c.ed.input.lastSel = caret(pa, o)
           if (what < 3) opInsert(c.ed, caret(pa, o), 'xyz'[what])
@@ -178,6 +334,10 @@ describe('random edits, all changes decided and taken back among them: every cop
           else if (what === 8) c.ed.redo()
           else if (what === 9) acts.push(c.ed.reviewAll(!!rnd(2)))
           else if (what === 10) c.ed.tableOp((['rowAbove', 'rowBelow', 'delRow', 'colLeft', 'delCol', 'delTable'] as const)[rnd(6)])
+          else if (what === 11) {
+            c.line.close()
+            setTimeout(() => c.line.connect(), rnd(30))
+          } else if (what === 12) acts.push(c.client.call('docx.hf', { raw: { header: HEAD } }))
           else {
             // (a selection from a paragraph over a table)
             const top = pas.filter((x) => !x.includes('.'))

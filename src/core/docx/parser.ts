@@ -1595,7 +1595,7 @@ export class Converter {
           pad: [0, 5.4, 0, 5.4],
           ...(put ? { tc: put } : {}),
           gs: col,
-          vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
+          vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : ({ rest: 'restart', cont: 'continue' } as const)[kid(tcPr, 'cellMerge')?.a.vMerge ?? ''],
           said: saidWidth(tcW),
         })
         col += span
@@ -1768,8 +1768,8 @@ export class DocxDocument {
   prefix = ''
   suffix = ''
   info = new Map<number, PInfo>()
-  /** where each original paragraph lives in the source (never changes); `inner`: in a table or a text box, not in the body itself */
-  origLoc = new Map<number, { item: number; ord: number; inner?: boolean }>()
+  /** where each original paragraph lives in the source (never changes); `inner`: in a table or a text box, not in the body itself; `read`: what it was read as */
+  origLoc = new Map<number, { item: number; ord: number; inner?: boolean; read: PInfo }>()
   /** original paragraph id per (item, ord) */
   ordPid = new Map<string, number>()
   itemParas = new Map<number, number[]>()
@@ -2196,7 +2196,7 @@ export class DocxDocument {
         info.item = item
         info.ord = ord
         this.info.set(pid, info)
-        this.origLoc.set(pid, inner ? { item, ord, inner } : { item, ord })
+        this.origLoc.set(pid, { item, ord, read: info, ...(inner ? { inner } : {}) })
         this.ordPid.set(`${item}:${ord}`, pid)
         let list = this.itemParas.get(item)
         if (!list) this.itemParas.set(item, (list = []))

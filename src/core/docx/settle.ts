@@ -23,6 +23,8 @@ interface Step {
   /** the paragraphs whose XML in the file changed (deleted ones too), and those that hold runs of such a one */
   pids: number[]
   drop: number[]
+  /** it was taken back: kept to be done again exactly */
+  off?: boolean
   /** the runs a change of format is decided of (see `DocxDocument.decided`) */
   looks: string[]
   /** what the editor had written then: paragraphs and new tables, tables of the file */
@@ -32,7 +34,7 @@ interface Step {
 const stepsOf = new WeakMap<DocxDocument, Map<string, Step>>()
 
 /** the changes of a paragraph written by the editor that are not of its text: they came with the runs of the file */
-const CARRIED = /<(?:[\w.-]+:)?(?:\w+Change|(?:moveFrom|moveTo)Range\w+|txbxContent|oMath|fldSimple)[\s/>]/
+const CARRIED = /<(?:[\w.-]+:)?(?:\w+Change|(?:moveFrom|moveTo)Range\w+|txbxContent|oMath|fldSimple)[\s/>]|<(?:[\w.-]+:)?numPr>(?:(?!numPr>)[^])*?<(?:[\w.-]+:)?ins[\s/]/
 /** the parts beside the body that hold text */
 const TEXT_PART = /\/(header|footer|footnotes|endnotes|comments)$/
 
@@ -85,10 +87,14 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     }
     return x.list
   }
-  const readOnly = (p: RNode) => !!doc.info.get(pidOf.get(p) ?? -1)?.ro
+  const readOnly = (p: RNode) => !!doc.origLoc.get(pidOf.get(p) ?? -1)?.read.ro
   const settler = new ChangeSettler(accept, { places: true, readOnly, emptied: (p) => step.drop.push(pidOf.get(p)!) })
   const may = doc.items.flatMap((xml, i) => (MAY_CHANGE.test(xml) ? [i] : []))
-  for (const i of may) settler.shallow(holder(read(i)))
+  for (const i of may) {
+    const all = holder(read(i))
+    settler.shallow(all)
+    nodes.get(i)!.list = all.c
+  }
   // the marks of read-only paragraphs of the body itself: the next one may be in the next item
   const own = may.filter((i) => read(i).some((n) => isNode(n) && local(n.q) === 'p' && readOnly(n) && holdsMark(n)))
   if (own.length) {
@@ -140,16 +146,17 @@ const isEmpty = (s: Step) => !s.items.size && !s.parts.size && !s.comments.size
 /**
  * Accepts (or rejects) all the changes the editor's model does not have, under the name `key`; null takes back what was
  * done under it. Every copy of a shared document does it, in the same order: the answer is made from the document alone.
+ * `same`: what was taken back is done again as it was, whatever else could be decided now. Null: there was nothing to do.
  */
-export async function settleChanges(doc: DocxDocument, key: string, accept: boolean | null): Promise<DocxSettled> {
+export async function settleChanges(doc: DocxDocument, key: string, accept: boolean | null, same = false): Promise<DocxSettled | null> {
   if (!doc.ready) throw new Error('Document is still loading')
   let steps = stepsOf.get(doc)
   if (!steps) stepsOf.set(doc, (steps = new Map()))
-  const none: DocxSettled = { count: 0, pids: [], drop: [], tables: [], markers: {} }
-  const back = steps.get(key)
-  if (accept === null ? !back : back) return none
-  const step = back ?? (await planned(doc, accept!))
-  if (isEmpty(step)) return none
+  const known = steps.get(key)
+  const back = !!known && !known.off
+  if (accept === null ? !back : back) return null
+  const step = back || same ? known! : await planned(doc, accept!)
+  if (isEmpty(step)) return null
   const [from, to] = back ? [1, 0] : [0, 1]
   const items: number[] = []
   for (const [i, x] of step.items) if (doc.items[i] === x[from]) (doc.items[i] = x[to]), items.push(i)
@@ -167,9 +174,10 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
     if (c?.text === o.text) doc.comments.map.set(id, { ...c, text })
     o.text = text
   }
-  if (back) steps.delete(key)
-  else (step.wrote = { paras: new Map(doc.genXml), items: new Map(doc.itemXml) }), steps.set(key, step)
-  doc.settled = steps.size > 0
+  step.off = back
+  if (!back) step.wrote = { paras: new Map(doc.genXml), items: new Map(doc.itemXml) }
+  steps.set(key, step)
+  doc.settled = [...steps.values()].some((s) => !s.off)
   doc.markEdited()
   // (one deleted when it was decided may be there again when that is taken back)
   const present = new Set(doc.order())

@@ -1089,7 +1089,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const noRefocus = this.input.formatting
     const answer = (this.client.call as (m: string, op: EditOp | TableOp) => Promise<EditResult>)(method, op)
     // (the look of a table new to the file is taken in by its own id: see `applyResult`)
-    if (!this.batch || (op as TableOp).tid !== undefined) return this.answered(answer, seq, noRefocus, (op as TableOp).tid, 1)
+    if (!this.batch || ((op as TableOp).tid !== undefined && (op as TableOp).item === undefined)) return this.answered(answer, seq, noRefocus, (op as TableOp).tid, 1)
     this.batch.answers.push(answer.then((res) => ({ res, seq })))
     this.batch.seq = seq
     this.batch.noRefocus ||= noRefocus
@@ -1921,7 +1921,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // the state published while an entry is applied comes before its move to the other stack: publish again after
   undo() {
-    if (this.settles(this.history, () => this.undo(), false)) return
+    if (this.settles(() => this.undo(), false)) return
     this.undoStep()
     this.moving = undefined
     this.forget()
@@ -1929,7 +1929,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   redo() {
-    if (this.settles(this.future, () => this.redo(), true)) return
+    if (this.settles(() => this.redo(), true)) return
     this.redoStep()
     this.moving = undefined
     this.forget()
@@ -3606,26 +3606,37 @@ export class DocxEditor implements RichHost<Paragraph> {
       const before = await this.client.call('docx.changes', accept)
       let done = 0
       let settle: Entry['settle']
-      const top = this.history[this.history.length - 1]
+      let top: Entry | undefined
       if (before?.rest) {
         settle = { key: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, accept }
         const res = await this.client.call('docx.settle', settle.key, accept)
-        if (!res) return { done: 0, left: before.all }
-        this.settle(res)
-        done += res.count
-        const drop = new Set(res.drop)
+        // (what was typed meanwhile is a step of its own)
+        top = this.history[this.history.length - 1]
+        if (res) this.settle(res)
+        done += res?.count ?? 0
+        const drop = new Set(res?.drop)
+        // (not one that keeps two tables apart, nor the last of a cell or the document after one)
+        const goes = (list: Block[], i: number) => {
+          const [b, next] = [list[i], list[i + 1]]
+          if (b.t !== 'p' || !drop.has(b.pid!)) return false
+          if (next?.t === 'p') return true
+          const prev = list.slice(0, i).reverse().find((x) => x.t !== 'p' || !drop.has(x.pid!))
+          return next?.t === 'tbl' ? prev?.t !== 'tbl' : prev?.t === 'p'
+        }
         this.together(() => {
           for (let i = this.st.blocks.length - 1; i >= 0; i--) {
             const b = this.st.blocks[i]
-            if (b.t !== 'p' || !drop.has(b.pid!) || this.st.blocks.length < 2) continue
             const at = { pa: String(Math.max(0, i - 1)), o: 0 }
-            this.replaceBlocks(i, 1, [], { a: at, f: at })
+            if (goes(this.st.blocks, i)) this.replaceBlocks(i, 1, [], { a: at, f: at })
+            if (b.t !== 'tbl' || !parasIn(b).some((p) => drop.has(p.pid!))) continue
+            const rows = b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.filter((_, k) => !goes(c.blocks, k)) })) }))
+            this.replaceBlocks(i, 1, [{ ...b, rows, tid: b.tid ?? this.nextPid++ }], { a: at, f: at })
           }
         })
       }
       done += this.review(accept, true)
       if (settle) {
-        const group = this.history.splice(this.history.lastIndexOf(top) + 1)
+        const group = this.history.splice(this.history.lastIndexOf(top!) + 1)
         const sel = this.input.lastSel ?? { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
         const last: Entry = group[group.length - 1] ?? { pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: accept ? 'accept' : 'reject', t: Date.now() }
         this.history.push({ ...last, group, settle })
@@ -3649,30 +3660,35 @@ export class DocxEditor implements RichHost<Paragraph> {
   private deciding?: Promise<void>
 
   /**
-   * Undo (`redo`: redo) of the next step of `list`, where it has something of `reviewAll`: that part first, so that what is
+   * Undo (`redo`: redo) of the next step, where it has something of `reviewAll`: that part first, so that what is
    * written after it is written from what the document has then; `go` does the rest. Also holds a step back while one is
    * under way. False: nothing of that, the step is to be made.
    */
-  private settles(list: Entry[], go: () => void, redo: boolean): boolean {
+  private settles(go: () => void, redo: boolean): boolean {
     if (this.deciding) {
       void this.deciding.then(go)
       return true
     }
-    const e = list[list.length - 1]
+    const e = (redo ? this.future : this.history).at(-1)
     const s = e?.settle
     if (!s || this.turned === e) return ((this.turned = undefined), false)
     this.inflight++
-    this.deciding = this.client
-      .call('docx.settle', s.key, redo ? s.accept : null)
-      .then((res) => {
-        if (res) this.settle(res)
+    let made = false
+    const decide = async (back: boolean) => {
+      const res = await this.client.call('docx.settle', s.key, back ? null : s.accept)
+      if (res) this.settle(res)
+    }
+    this.deciding = decide(!redo)
+      // (something was typed meanwhile: the step is not made, or is gone, and neither may be the half of it)
+      .then(() => {
+        made = (redo ? this.future : this.history).at(-1) === e
+        return made ? undefined : decide(redo)
       })
       .catch((err) => console.error('[office-engine] accept / reject all failed', err))
       .then(() => {
         this.inflight--
         this.deciding = undefined
-        // (a step made meanwhile stays on top of this one)
-        if (list[list.length - 1] !== e) return
+        if (!made) return
         this.turned = e
         go()
       })

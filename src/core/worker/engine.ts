@@ -317,7 +317,7 @@ export class Engine {
         return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
       }
       case 'docx.settle':
-        return settleChanges(this.need(this.docx), args[0] as string, args[1] as boolean | null)
+        return settleChanges(this.need(this.docx), args[0] as string, args[1] as boolean | null, args[2] as boolean | undefined)
       case 'docx.changes':
         return changesLeft(this.need(this.docx), args[0] as boolean)
       case 'docx.notes': {

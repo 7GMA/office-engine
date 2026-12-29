@@ -204,6 +204,10 @@ function checkOp(op: DocxOp): void {
   } else if ((op.t === 'paras' || op.t === 'blocks') && !hasIds(op.next)) throw bad()
 }
 
+type CallOp = Extract<DocxOp, { t: 'call' }>
+/** accept / reject all: done at once and taken back exactly, which no other call is */
+const isSettle = (op: DocxOp | null): op is CallOp => op?.t === 'call' && op.method === 'docx.settle'
+
 export const bkey = (b: Block): BKey | null =>
   b.t === 'p' ? (b.pid !== undefined ? { p: b.pid } : null) : b.t === 'tbl' ? { tid: b.tid, item: b.item } : b.from !== undefined ? { s: b.from } : null
 
@@ -540,6 +544,12 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** this client's rid / link key → resource key */
   private resKey = new Map<string, string>()
   private results = new WeakMap<DocxOp, unknown>()
+  /** what a call shows, where some of ours that come after it were made again (see `runCalls`) */
+  private shows = new WeakMap<DocxOp, [CallOp, unknown][]>()
+  /** accepts / rejects of all changes that are done in the file and are not applied: taken back when the task ends */
+  private loose = new Set<CallOp>()
+  /** … which are done one after the other */
+  private turn: Promise<unknown> = Promise.resolve()
   private snap: { a: DPos; f: DPos; text: Map<string, string>; focused: boolean; all: boolean } | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
   private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
@@ -789,7 +799,52 @@ export class DocxCollab implements Adapter<DocxOp> {
       // bound: `direct` reads the client's state
       const direct = this.client.direct.bind(this.client) as (m: string, ...a: unknown[]) => Promise<unknown>
       this.results.set(op, await direct(op.method, ...op.args))
+      if (isSettle(op)) this.loose.add(op)
     }
+  }
+
+  private inTurn<T>(go: () => Promise<T>): Promise<T> {
+    const done = this.turn.then(go)
+    this.turn = done.catch(() => {})
+    return done
+  }
+
+  /** what an accept / reject of all changes did in the file is taken back (or that it was taken back), exactly */
+  private async opposite(op: CallOp): Promise<unknown> {
+    const did = this.results.get(op)
+    this.results.delete(op)
+    return did ? this.client.direct('docx.settle', op.args[0] as string, op.args[1] === null ? true : null, true) : null
+  }
+
+  /**
+   * Runs the calls among `ops`. An accept / reject of all changes of ours (`later`) is done at once, as any edit, and
+   * comes after them: it is done again on what they left. Only the file has to know of that order, not the model: what is
+   * typed meanwhile is not held up.
+   */
+  private async runCalls(ops: DocxOp[], later: DocxOp[]) {
+    const calls = ops.filter((op): op is CallOp => op.t === 'call' && op.method !== 'docx.style' && op.method !== 'docx.styleSet')
+    const again = calls.length ? later.filter(isSettle) : []
+    const shows: [CallOp, unknown][] = []
+    for (const op of [...again].reverse()) shows.push([op, await this.opposite(op)])
+    try {
+      for (const op of ops) await this.fetchRes(op)
+    } finally {
+      for (const op of again) {
+        await this.fetchRes(op)
+        this.loose.delete(op)
+      }
+    }
+    if (again.length) this.shows.set(calls[calls.length - 1], [...shows, ...[...calls, ...again].map((op): [CallOp, unknown] => [op, this.results.get(op)])])
+  }
+
+  private show(op: CallOp, result: unknown) {
+    if (!result || typeof result !== 'object' || !this.host) return
+    // a style added to the document, or one given another look: the editor shows it (once, whoever asked)
+    if (op.method === 'docx.style' || op.method === 'docx.styleSet') this.ed.styled(result as { styles: StyleInfo[] })
+    // the page setup changed: every editor lays the pages out again
+    if (op.method === 'docx.page') this.ed.paged(result as PageSetResult)
+    if (op.method === 'docx.hf') this.ed.hfed(result as HFSetResult)
+    if (op.method === 'docx.settle') this.ed.settle(result as DocxSettled)
   }
 
   // ---------------------------------------------------------------- local capture
@@ -919,6 +974,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!ed) return undefined
     for (let i = 0; ed.busy && i < 300; i++) await new Promise((r) => setTimeout(r, 10))
     if (ed.busy) return undefined
+    await this.turn
     const d = await this.client.direct('collab.digest')
     // (a write started meanwhile: the fingerprint may be of half of it)
     return ed.busy ? undefined : (d ?? undefined)
@@ -940,13 +996,13 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   pessimistic(op: DocxOp): boolean {
-    return op.t === 'call'
+    return op.t === 'call' && !isSettle(op)
   }
 
-  async prepare(ops: DocxOp[]) {
+  async prepare(ops: DocxOp[], later: DocxOp[]) {
     // never rebuild paragraphs under an active IME composition
     while (this.host?.editor.input.isComposing) await new Promise((r) => setTimeout(r, 50))
-    for (const op of ops) await this.fetchRes(op)
+    await this.inTurn(() => this.runCalls(ops, later))
     this.capture()
   }
 
@@ -959,15 +1015,13 @@ export class DocxCollab implements Adapter<DocxOp> {
         await this.fetchRes(op)
         return { result: this.res.get(op.key) }
       case 'call': {
-        await this.fetchRes(op)
+        if (!this.results.has(op)) await this.inTurn(() => this.fetchRes(op))
         const result = this.results.get(op)
-        // a style added to the document, or one given another look: the editor shows it (once, whoever asked)
-        if ((op.method === 'docx.style' || op.method === 'docx.styleSet') && result && typeof result === 'object' && this.host) this.ed.styled(result as { styles: StyleInfo[] })
-        // the page setup changed: every editor lays the pages out again
-        if (op.method === 'docx.page' && result && typeof result === 'object' && this.host) this.ed.paged(result as PageSetResult)
-        if (op.method === 'docx.hf' && result && typeof result === 'object' && this.host) this.ed.hfed(result as HFSetResult)
-        if (op.method === 'docx.settle' && result && typeof result === 'object' && this.host) this.ed.settle(result as DocxSettled)
-        return { result }
+        for (const x of this.shows.get(op) ?? [[op, result] as const]) this.show(...x)
+        this.shows.delete(op)
+        if (!isSettle(op)) return { result }
+        this.loose.delete(op)
+        return { result, undo: op }
       }
     }
     checkOp(op)
@@ -1162,7 +1216,19 @@ export class DocxCollab implements Adapter<DocxOp> {
     return [{ t: 'paras', before: [p], next }]
   }
 
+  /** what was done in the file ahead of time, or taken off, and was not put (back) in the document after all */
+  taskDone() {
+    if (!this.loose.size) return
+    const ops = [...this.loose].reverse()
+    this.loose.clear()
+    void this.inTurn(async () => {
+      for (const op of ops) this.show(op, await this.opposite(op))
+    }).catch((e) => console.error('[office-engine collab] revert failed', e))
+  }
+
   revert(undo: unknown) {
+    // (it changed nothing of the model: it can stay as it is while the model goes back, and is mostly put back at once)
+    if (isSettle(undo as DocxOp | null)) return void this.loose.add(undo as CallOp)
     const cm = revertComment(this.client, undo)
     if (cm) return cm
     const u = undo as Undo

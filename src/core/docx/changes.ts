@@ -25,14 +25,13 @@ const FORMATS: Record<string, ((l: string) => boolean) | undefined> = {
 }
 /** those that stand after the others in their element */
 const LAST = new Set(['rPr', 'sectPr', 'ins', 'del'])
-const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark', 'headers', 'cellIns', 'cellDel', 'cellMerge']
+export const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 'tcBorders', 'shd', 'noWrap', 'tcMar', 'textDirection', 'tcFitText', 'vAlign', 'hideMark', 'headers', 'cellIns', 'cellDel', 'cellMerge', 'tcPrChange']
 /** the ends of moved text, and of changes of custom XML: they say nothing once the change is decided */
 const MOVE_RANGE = /^(moveFrom|moveTo|customXml(Ins|Del|MoveFrom|MoveTo))Range(Start|End)$/
 /** marks between runs that are of no change: they stay where text they stand in goes */
 const POINTS = new Set(['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd', 'permStart', 'permEnd'])
 /** what shows nothing: a run of these alone leaves a paragraph empty */
 const UNSEEN = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak'])
-const TEXT_NAME: Record<string, string> = { delText: 't', delInstrText: 'instrText' }
 /** what is around blocks, or around runs, and shows nothing of its own */
 const WRAPS = new Set(['sdt', 'sdtContent', 'customXml', 'smartTag'])
 const HOLDERS = new Set([...WRAPS, 'r', 'hyperlink', 'fldSimple', 'ins', 'del', 'moveFrom', 'moveTo'])
@@ -84,6 +83,39 @@ function members(n: RNode, l: 'tr' | 'tc', out: { node: RNode; list: RNode }[] =
     else if (WRAPS.has(local(c.q))) members(c, l, out)
   }
   return out
+}
+
+const DELETED_NAME: Record<string, string> = { t: 'delText', instrText: 'delInstrText' }
+const KEPT_NAME: Record<string, string> = { delText: 't', delInstrText: 'instrText' }
+/** elements that hold no text of the runs around them: what is in a drawing has its own changes, and math its own text (m:t) */
+export const APART = new Set(['rPr', 'pPr', 'sdtPr', 'sdtEndPr', 'drawing', 'pict', 'object', 'AlternateContent', 'oMath', 'oMathPara'])
+
+/**
+ * `n` with its text in the elements the file wants where it is written: `w:delText` and `w:delInstrText` in a deletion
+ * (`deleted`, or one inside `n`), `w:t` and `w:instrText` outside. Which it is follows from where it is written now,
+ * never from the element it is copied from. `n` itself when every element is as it must be.
+ */
+export function textFor(n: RNode, deleted: boolean): RNode {
+  if (APART.has(local(n.q))) return n
+  let changed = false
+  const c = n.c.map((x): RChild => {
+    if (!isNode(x)) return x
+    const l = local(x.q)
+    if (APART.has(l)) return x
+    const name = (deleted ? DELETED_NAME : KEPT_NAME)[l]
+    const out = name ? { ...x, q: prefixOf(x.q) + name } : textFor(x, deleted || l === 'del' || l === 'moveFrom')
+    changed ||= out !== x
+    return out
+  })
+  return changed ? { ...n, c } : n
+}
+
+/** how a cell is merged down: a tracked merge says so itself, and is shown made (`was`: what it was before) */
+export function vMergeOf(tcPr: RNode | undefined, was = false): 'restart' | 'continue' | undefined {
+  const own = kidOf(tcPr, 'vMerge')
+  if (own && !was) return getAttr(own, 'val', true) === 'restart' ? 'restart' : 'continue'
+  const said = getAttr(kidOf(tcPr, 'cellMerge') ?? el(''), was ? 'vMergeOrig' : 'vMerge', true)
+  return said === 'rest' ? 'restart' : said === 'cont' ? 'continue' : undefined
 }
 
 /** the tracked change of a paragraph's mark, of a row or of a cell */
@@ -184,9 +216,11 @@ export class ChangeSettler {
       n.c = !this.accept && now.length === was.length ? was.map(clone) : now
       return
     }
-    // (a merge that is rejected would have to give back cells the file has not: it stays, to be decided in Word)
-    if (l === 'tcPr' && this.accept && kidOf(n, 'cellMerge')) {
+    if (l === 'tcPr' && kidOf(n, 'cellMerge')) {
       this.changed = true
+      const vm = vMergeOf(n, !this.accept)
+      const W = prefixOf(n.q)
+      setOrdered(n, vm && el(`${W}vMerge`, vm === 'restart' ? { [`${W}val`]: vm } : {}), 'vMerge', TCPR_ORDER)
       removeKids(n, 'cellMerge')
     }
     const stays = FORMATS[l]
@@ -245,8 +279,7 @@ export class ChangeSettler {
         if (this.goes(c)) out.push(...this.left(c))
         else {
           this.walk(c, true)
-          if (k === 'del' || k === 'moveFrom') for (const x of c.c) if (isNode(x)) this.undelete(x)
-          out.push(...c.c)
+          out.push(...textFor(c, false).c)
         }
         continue
       }
@@ -280,7 +313,8 @@ export class ChangeSettler {
         continue
       }
       const joins = isPara(after) && this.o.readOnly(after) && !holdsMark(after)
-      if (!markIn(markPr(p)).some((c) => this.goes(c))) this.decide(p)
+      // (nor does the last one of a cell go: see `marks`)
+      if (!after || !markIn(markPr(p)).some((c) => this.goes(c))) this.decide(p)
       else {
         const kept = joins ? this.join(p, after!) : undefined
         const gone = kept ? (kept === p ? after! : p) : !inPara(p).length && !kidOf(kidOf(p, 'pPr'), 'sectPr') ? p : undefined
@@ -296,13 +330,6 @@ export class ChangeSettler {
       }
       after = p
     }
-  }
-
-  /** deleted text that is text again */
-  private undelete(n: RNode): void {
-    const name = TEXT_NAME[local(n.q)]
-    if (name) n.q = prefixOf(n.q) + name
-    for (const c of n.c) if (isNode(c)) this.undelete(c)
   }
 
   /**
@@ -377,6 +404,7 @@ export class ChangeSettler {
       let g = Number(getAttr(kidOf(kidOf(node, 'trPr'), 'gridBefore') ?? node, 'val', true)) || 0
       return members(node, 'tc').map((c) => {
         const pr = kidOf(c.node, 'tcPr')
+        if (pr) this.format(pr)
         const at = { ...c, g, vm: kidOf(pr, 'vMerge') }
         g += Math.max(1, Number(getAttr(kidOf(pr, 'gridSpan') ?? pr ?? c.node, 'val', true)) || 1)
         return at

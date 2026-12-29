@@ -68,7 +68,8 @@ export function resolveRows(t: Table, rows: ReadonlySet<number>, accept: boolean
  * file, read again after its XML changed. `look`: the look of its rows and cells too, while it is as the file has it.
  */
 export function withNested(t: Table, now: Table, look = false): Table {
-  const cell = (c: TableCell, own: TableCell | undefined): TableCell => {
+  const cell = (c: TableCell | undefined, own: TableCell | undefined): TableCell => {
+    if (!c) return own!
     const blocks = c.blocks.map((b) => {
       if (b.t !== 'tbl' || !b.nest) return b
       const [ri, ci, k] = b.nest
@@ -80,7 +81,7 @@ export function withNested(t: Table, now: Table, look = false): Table {
   const asRead = look && t.tid === undefined && t.rows.length === now.rows.length
   const rows = t.rows.map((r, ri): TableRow => {
     const own = asRead ? now.rows[ri] : undefined
-    return { ...(own ?? r), tc: r.tc, cells: r.cells.map((c) => cell(c, own?.cells.find((o) => o.src?.[1] === c.src?.[1]))) }
+    return { ...(own ?? r), tc: r.tc, cells: own ? own.cells.map((o) => cell(r.cells.find((c) => c.src?.[1] === o.src?.[1]), o)) : r.cells.map((c) => cell(c, undefined)) }
   })
   return asRead ? { ...now, rows } : { ...t, rows }
 }
