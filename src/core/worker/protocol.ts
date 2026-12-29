@@ -1,5 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
-import type { CoreProps } from '../coreprops'
+import type { CoreProps, SaveMark } from '../coreprops'
 import type { SheetOutline } from '../xlsx/outline'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
@@ -218,9 +218,12 @@ export interface Methods {
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
   'comments.set'(id: string, c: DocComment | null): DocComment | null
-  /** builds the edited file */
-  /** the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document it is edited as */
-  save(as?: 'docx'): Blob
+  /**
+   * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
+   * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by
+   * whom (see `markSaved`); without it the save writes no date and no name
+   */
+  save(as?: 'docx', mark?: SaveMark): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
