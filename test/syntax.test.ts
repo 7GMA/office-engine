@@ -357,6 +357,9 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('shell', `echo "\${dir#"\${root}"/}" \${x%'}'} "\${y:-"a"}" \${z:-$(awk '{print $1}' f)}`, ['${dir#"${root}"/}', 'a'], ["${x%'}'}", 'a'])
     check('shell', `x="$(case $y in a) echo "it's";; (b|c) echo "$(d)";; esac) z"`, ["it's", 's'], [' z"', 's'])
     check('shell', 'x="$(echo case)"')
+    // (a command that ends in ")" right before the ";;" of its branch)
+    check('shell', `v="$(case $a in x) echo $(b);; *) echo $(c);; esac)" # it's\nif true`, ["# it's", 'c'], ['if', 'k'])
+    check('shell', `v=$(case $a in x) n=$((1+2));; y) arr=(1 2);; esac) # it's\nif true`, ["# it's", 'c'], ['if', 'k'])
     check('shell', 'find . -exec rm {} \\; -print', ['\\; -print', ''])
   })
 

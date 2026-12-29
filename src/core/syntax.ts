@@ -1511,7 +1511,8 @@ const shell: Lexer = (line, st, out) => {
       let j = i + 1
       while (j < n && j < i + 3 && '|&;<>'.includes(line[j]) && !(ch !== '<' && line.startsWith('<<', j))) j++
       put(out, ch === '(' || ch === ')' ? '' : 'o', line.slice(i, j))
-      cmd = ch !== ')' && ch !== '>' && ch !== '<' && k !== 'A'
+      // ($(x);; esac: the ")" and what ends the command are one token)
+      cmd = (ch !== ')' || ';&|'.includes(line[j - 1])) && ch !== '>' && ch !== '<' && (k !== 'A' || (ch === ')' && top === 'A1'))
       if ((ch === '(' || ch === ')') && (k === 'c' || k === 'A' || k === 'K')) {
         const d = Number(top.slice(1)) + (ch === '(' ? 1 : -1)
         if (d < 0) start = j
