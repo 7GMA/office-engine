@@ -7,19 +7,44 @@ import type { Block, CellSpec, Inline, ParaDirty, Paragraph, ParaSpec, SpecRun, 
  */
 export const PAGE_FIELD = /^(PAGE|NUMPAGES|SECTIONPAGES)((?:\s+\\\*\s+[A-Za-z]+|\s+\\#\s+"[^"\\]{0,64}")*)$/i
 
+/** the name of a field by its instruction: `DATE`, `SECTIONPAGES` */
+export const fieldName = (instr: string): string | undefined => /^\s*([A-Za-z]{1,20})(?![A-Za-z])/.exec(instr)?.[1].toUpperCase()
+
+/**
+ * What a header / footer field is told apart by in the dialog's text, `{…}`: its instruction (`MERGEFIELD City`,
+ * `DATE \@ "d MMM"`) without the switches about its look; its name where the instruction cannot stand between braces
+ */
+export function fieldLabel(instr: string): string | undefined {
+  const name = fieldName(instr)
+  if (!name) return undefined
+  const said = instr.replace(/\\\*\s*(MERGEFORMAT|CHARFORMAT)\b/gi, '').replace(/\s+/g, ' ').trim()
+  const label = name + said.slice(name.length)
+  return /[{}]/.test(label) || label.length > 80 ? name : label
+}
+
+/** the tokens of the fields of a part, one for each in their order: those that are alike are numbered (`DATE #2`) */
+export function fieldTokens(labels: string[]): string[] {
+  const seen = new Map<string, number>()
+  return labels.map((label) => {
+    const n = (seen.get(label) ?? 0) + 1
+    seen.set(label, n)
+    return n > 1 ? `{${label} #${n}}` : `{${label}}`
+  })
+}
+
 export function inlineSpec(x: Inline): SpecRun {
-  if (x.t === 'text') return { text: x.text, src: x.src, set: x.d && Object.keys(x.d).length ? x.d : undefined, lk: x.lk, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}), ...(x.mk ? { mk: x.mk } : {}) }
-  // what every kind of object carries: the link it is in and the tracked change it is part of
-  const wear = { ...(x.lk ? { lk: x.lk } : {}), ...(x.tc ? { tc: x.tc } : {}) }
+  if (x.t === 'text') return { ...(x.in ? { in: x.in } : {}), text: x.text, src: x.src, set: x.d && Object.keys(x.d).length ? x.d : undefined, lk: x.lk, cm: x.cm?.length ? x.cm : undefined, ...(x.tc ? { tc: x.tc } : {}), ...(x.mk ? { mk: x.mk } : {}) }
+  // what every kind of object carries: the link it is in, the tracked change it is part of and the comment ranges over it
+  const wear = { ...(x.lk ? { lk: x.lk } : {}), ...(x.tc ? { tc: x.tc } : {}), ...(x.cm?.length ? { cm: x.cm } : {}), ...(x.in ? { in: x.in } : {}) }
   // (a field, a note's mark, a symbol, an equation: formatted as text is)
   const set = (x.t === 'field' || x.t === 'ref') && x.d && Object.keys(x.d).length ? { set: x.d } : {}
   switch (x.t) {
     case 'field':
       return { ...set, obj: 'field', kind: x.kind, ...(x.instr ? { instr: x.instr } : {}), ...(x.src ? { src: x.src } : {}), ...(x.other ? { other: x.other } : {}), ...(x.result !== undefined ? { result: x.result } : {}), ...wear }
     case 'img':
-      if (x.away !== undefined) return { obj: 'away', at: x.away, ...(x.alt ? { alt: x.alt } : {}), ...(x.href ? { linked: true } : {}), ...(x.mk ? { mk: x.mk } : {}), cm: x.cm?.length ? x.cm : undefined, ...wear }
-      if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, cm: x.cm?.length ? x.cm : undefined, ...wear }
-      return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, cm: x.cm?.length ? x.cm : undefined, ...wear } : { text: '' }
+      if (x.away !== undefined) return { obj: 'away', at: x.away, ...(x.alt ? { alt: x.alt } : {}), ...(x.href ? { linked: true } : {}), ...(x.mk ? { mk: x.mk } : {}), ...wear }
+      if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, ...wear }
+      return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, ...wear } : { text: '' }
     default:
       if (x.src) return { obj: 'copy', src: x.src, ...set, ...wear }
       // a pasted formula: made from its TeX
@@ -131,7 +156,8 @@ export function tableSpec(t: Table): TableSpec {
         colSpan: c.colSpan,
         rowSpan: c.rowSpan,
         shd: c.set?.shd ? (c.shd ?? 'none') : undefined,
-        borders: c.set?.borders ? c.borders : undefined,
+        // (the lines the cell says itself: those the table gives it go by where it stands)
+        borders: c.set?.borders ? (t.look ? c.own?.borders : c.borders) : undefined,
         vAlign: c.set?.vAlign ? (c.vAlign ?? 'top') : undefined,
         ...(c.made ? { made: true } : {}),
         ...cellContent(c.blocks),

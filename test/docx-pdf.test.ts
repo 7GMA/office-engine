@@ -124,6 +124,99 @@ describe('line breaking', () => {
     expect(text).toEqual(['xx abcd ', 'well-', 'known'])
   })
 
+  describe('soft hyphens (#871)', () => {
+    /** the lines, a hyphen a line ends with as `-` */
+    const cut = async (runs: Paragraph['runs'], width: number, ps: Paragraph['ps'] = {}) => {
+      const { text, lines } = await broken(p0(runs, ps), width)
+      for (const l of lines) expect(l.inked).toBeLessThanOrEqual(Math.max(l.w, 16) + 0.01)
+      return text.map((t, i) => t + (lines[i].hyphen ? '-' : ''))
+    }
+
+    test('a line ends at one, with a hyphen; those inside a line are not seen', async () => {
+      const word = [run('Donau\u00addampf\u00adschiff\u00adfahrt')]
+      expect(await cut(word, 16 * 11)).toEqual(['Donaudampf-', 'schifffahrt'])
+      // (no room for the hyphen after "dampf": the line ends at the one before)
+      expect(await cut(word, 16 * 10.5)).toEqual(['Donau-', 'dampf-', 'schiff-', 'fahrt'])
+      expect(await cut(word, 16 * 30)).toEqual(['Donaudampfschifffahrt'])
+      // a part longer than the line is cut as before
+      expect(await cut(word, 16 * 5)).toEqual(['Donau', 'dampf', 'schif', 'f-', 'fahrt'])
+      // after a word: the part that fits stays on its line
+      expect(await cut([run('ab cdef\u00adghij kl')], 16 * 8)).toEqual(['ab cdef-', 'ghij kl'])
+    })
+
+    test('in runs of their own, at the start or end of a run, twice, at the ends of the text', async () => {
+      const soft = run('\u00ad')
+      const bold = (t: string) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, b: true } })
+      expect(await cut([run('abc'), soft, run('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc'), soft, soft, bold('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc\u00ad'), bold('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc'), bold('\u00addef')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('\u00adabc\u00ad'), run(' def\u00ad')], 16 * 5)).toEqual(['abc ', 'def'])
+      // a hard hyphen before one is not doubled
+      expect(await cut([run('abc-\u00addef')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([soft], 16 * 5)).toEqual([''])
+      // (many of them, in text of changing directions: one pass)
+      const many = await cut([run('ab\u00adאב\u00ad'.repeat(20000))], 16 * 7)
+      expect(many.slice(0, 2)).toEqual(['abאבab-', 'אבabאב-'])
+    })
+
+    test('in capitals (ß is two), small capitals, and right-to-left text', async () => {
+      const with_ = (t: string, s: object) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, ...s } })
+      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([run('אבג\u00adדהו')], 200, { bidi: true })).toEqual(['אבגדהו'])
+    })
+
+    /** the pieces of the line at each baseline, from the left: [text, x, end] */
+    const drawnLines = async (body: string, parts: DocxParts = {}) => lines((await layout(body, parts))[0])
+
+    test('drawn: the hyphen has the look of the letter before it, stands at the end of the text, and is part of a link', async () => {
+      const cell = (body: string, w = 16 * 5.5 * 15) => `<w:tbl><w:tblPr><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${w}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${body}</w:tc></w:tr></w:tbl>`
+      const word = (rPr: string, pPr = '') => cell(`<w:p>${pPr}<w:r><w:rPr>${rPr}</w:rPr><w:t>abc</w:t></w:r><w:r><w:rPr>${rPr}</w:rPr><w:softHyphen/><w:t>def</w:t></w:r></w:p>`)
+      const [page] = await layout(word('<w:color w:val="FF0000"/><w:u w:val="single"/>'))
+      const all = texts(page.items)
+      expect(all.map((t) => t.text)).toEqual(['abc', '\u00ad', 'def'])
+      expect(all[1]).toMatchObject({ y: all[0].y, fill: all[0].fill, size: all[0].size })
+      expect(all[1].x).toBeCloseTo(all[0].x + 48, 5)
+      expect(all[1].advances).toEqual([16])
+      const link = word('').replace(/(<w:p>)(.*)(<\/w:p>)/, '$1<w:hyperlink r:id="rL">$2</w:hyperlink>$3')
+      const [linked] = await layout(link, { rels: `<Relationship Id="rL" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>` })
+      const areas = linked.items.filter((i) => i.t === 'link') as Extract<DrawItem, { t: 'link' }>[]
+      expect(areas.map((l) => l.w)).toEqual([48, 16, 48])
+      expect(new Set(areas.map((l) => l.url)).size).toBe(1)
+      // right-aligned and centred with its hyphen
+      const at = async (jc: string) => (await drawnLines(word('', `<w:pPr><w:jc w:val="${jc}"/></w:pPr>`))).map((l) => [l.x, l.end])
+      const [left] = await at('left')
+      expect((await at('right'))[0][1]).toBeCloseTo(left[0] + 88, 3)
+      expect((await at('center'))[0][0]).toBeCloseTo(left[0] + 12, 3)
+    })
+
+    test('a justified line is stretched to its hyphen', async () => {
+      // "aa bbbb cc" and a hyphen: 8 spaces' worth short of 624 px
+      const body = para(`${'aaaa '.repeat(8)}bb\u00adbbbbbbbbbb end`, '<w:jc w:val="both"/>')
+      const [first] = await drawnLines(body)
+      expect(first.text.endsWith('bb\u00ad')).toBe(true)
+      expect(first.end).toBeCloseTo(720, 3)
+    })
+
+    test('a search and a copy of the PDF find the word: the hyphen is read as a soft one', async () => {
+      const pages = await layout(para(`${'aaaa '.repeat(7)}Donau\u00addampfschiff a-b`))
+      const text = lines(pages[0]).map((l) => l.text)
+      expect(text).toEqual([`${'aaaa '.repeat(7)}Donau\u00ad`, 'dampfschiff a-b'])
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      const pdf = await writePdf(pages)
+      // the hyphen at the end of the line is said to be a soft one: a reader joins the word again
+      const ops = await inflated(pdf)
+      expect(ops.match(/ActualText ?<FEFF00AD>/gi)?.length).toBe(1)
+      const doc = await pdfjs.getDocument({ data: pdf, useSystemFonts: false, isEvalSupported: false }).promise
+      const tc = await (await doc.getPage(1)).getTextContent()
+      await doc.destroy()
+      const read = tc.items.map((x) => ('str' in x ? x.str + (x.hasEOL ? '\n' : '') : '')).join('')
+      // (for a reader that does not know ActualText it is a hyphen; that of "a-b" is the same glyph, and read as one)
+      expect(read).toBe(`${'aaaa '.repeat(7)}Donau-\ndampfschiff a-b`)
+    })
+  })
+
   test('a hyphen at the start of a direction run still lets the line break after it', async () => {
     // (in a right-to-left paragraph "abc-אבגדה" is "abc" and "-אבגדה": the letter before the hyphen is in the run before it)
     const w = 100
@@ -434,6 +527,40 @@ describe('lines on the page', () => {
     expect(spread[spread.length - 1].text).toBe('eee fff')
     expect(spread[spread.length - 1].x).toBe(96)
     expect(spread[spread.length - 1].end).toBeCloseTo(96 + 144, 1)
+  })
+
+  test('a justified line that ends with a line break is stretched, unless the document says not to (#863)', async () => {
+    // 468 pt of text: 624 px from 96
+    const both = (text: string, more = '') => para(text, `${more}<w:jc w:val="both"/>`)
+    const ends = async (body: string, settings?: string) => lines((await layout(body, settings === undefined ? {} : { settings }))[0]).map((l) => [l.text, Math.round(l.x), Math.round(l.end)])
+    const off = '<w:compat><w:doNotExpandShiftReturn/></w:compat>'
+    expect(await ends(both('aa bb\ncc dd ee'))).toEqual([['aa bb', 96, 720], ['cc dd ee', 96, 96 + 112]])
+    expect(await ends(both('aa bb\ncc dd ee'), off)).toEqual([['aa bb', 96, 96 + 72], ['cc dd ee', 96, 96 + 112]])
+    for (const val of ['0', 'false', 'off']) expect((await ends(both('aa bb\ncc'), `<w:compat><w:doNotExpandShiftReturn w:val="${val}"/></w:compat>`))[0][2]).toBe(720)
+    // a line the width ends is stretched all the same, also in a table cell; a distributed one before a break too, as its last line is
+    const long = Array.from({ length: 30 }, () => 'aa').join(' ')
+    const wrapped = await ends(both(`${long}\nbb cc`), off)
+    // (the space the line ends with stands past the margin)
+    expect(wrapped.map((l) => l[2])).toEqual([728, 96 + 15 * 32 + 14 * 8, 96 + 72])
+    expect((await ends(para('aa bb\ncc', '<w:jc w:val="distribute"/>'), off))[0][2]).toBe(720)
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4320"/></w:tblGrid><w:tr><w:tc>${both('aa bb\ncc')}</w:tc></w:tr></w:tbl>`
+    expect((await ends(cell, off))[0].slice(1)).toEqual([(await ends(cell))[0][1], (await ends(cell))[0][1] as number + 72])
+  })
+
+  test('the lines of a justified right-to-left paragraph that are not stretched begin at the right (#863)', async () => {
+    const rtl = para('אב גד\nהו זח', '<w:bidi/><w:jc w:val="both"/>')
+    const edges = async (settings?: string) => {
+      const ts = texts((await layout(rtl, { settings }))[0].items)
+      return [...new Set(ts.map((t) => t.y))].map((y) => {
+        const on = ts.filter((t) => t.y === y)
+        return [Math.min(...on.map((t) => t.x)), Math.max(...on.map((t) => t.x + t.advances.reduce((a, b) => a + b, 0)))].map(Math.round)
+      })
+    }
+    const [first, last] = await edges('<w:compat><w:doNotExpandShiftReturn/></w:compat>')
+    expect([first[1], last[1]]).toEqual([720, 720])
+    expect(first[0]).toBeGreaterThan(600)
+    // (stretched without the setting)
+    expect((await edges(''))[0]).toEqual([96, 720])
   })
 
   test('tab stops: a right stop with a dot leader, a centered one, a decimal one, the default stops', async () => {
@@ -781,6 +908,53 @@ describe('balanced columns', () => {
     expect(t('p7').x).toBeCloseTo(96 + 288 + 48)
     expect(t('after').x).toBe(96)
     expect(t('after').y).toBeCloseTo(t('p6').y + 16)
+  })
+
+  /** a paragraph of `n` lines, "A1" to "An" */
+  const lines = (name: string, n: number, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}<w:r>${Array.from({ length: n }, (_, i) => `${i ? '<w:br/>' : ''}<w:t>${name}${i + 1}</w:t>`).join('')}</w:r></w:p>`
+  /** what each column holds, "A1-3 B1", of a section that ends with the empty paragraph of its continuous break */
+  const columns = async (body: string, cols = 2) => {
+    const pages = await layout(`${body}<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, `<w:cols w:num="${cols}" w:space="720"/>`)}</w:sectPr></w:pPr></w:p>` + para('after'), { sectPr: `<w:type w:val="continuous"/>${sect()}` })
+    expect(pages.length).toBe(1)
+    const all = texts(pages[0].items).filter((t) => t.text !== 'after')
+    // (the text of a table cell stands a little to the right of its column's)
+    const col = (x: number) => Math.floor((x - 95) / ((624 + 48) / cols))
+    const xs = [...new Set(all.map((t) => col(t.x)))].sort((a, b) => a - b)
+    const after = texts(pages[0].items).find((t) => t.text === 'after')!
+    // (what follows starts below the longest column)
+    for (const t of all) expect(t.y).toBeLessThan(after.y - 15)
+    return xs.map((x) => {
+      const out: string[] = []
+      for (const t of all.filter((t) => col(t.x) === x).sort((a, b) => a.y - b.y)) {
+        const [, name, n] = /^(\D+)(\d+)$/.exec(t.text)!
+        const last = out[out.length - 1]
+        if (last?.startsWith(name)) out[out.length - 1] = `${last.split('-')[0]}-${n}`
+        else out.push(name + n)
+      }
+      return out.join(' ')
+    })
+  }
+
+  test('no line of a paragraph stands alone in a balanced column (#862)', async () => {
+    // a paragraph of three lines is not cut at all
+    expect(await columns(lines('A', 3) + lines('B', 3) + lines('C', 3))).toEqual(['A1-3 B1-3', 'C1-3'])
+    // neither its first line alone at the bottom, nor its last at the top
+    expect(await columns(lines('A', 3) + lines('B', 4))).toEqual(['A1-3 B1-2', 'B3-4'])
+    expect(await columns(lines('A', 1) + lines('B', 4) + lines('C', 1))).toEqual(['A1 B1-2', 'B3-4 C1'])
+    expect(await columns(lines('A', 9), 3)).toEqual(['A1-4', 'A5-7', 'A8-9'])
+    // without the rule every line goes where the columns are shortest
+    const off = '<w:widowControl w:val="0"/>'
+    expect(await columns(lines('A', 3) + lines('B', 3, off) + lines('C', 3))).toEqual(['A1-3 B1-2', 'B3 C1-3'])
+  })
+
+  test('a balanced column keeps lines together, and a heading with what comes after it (#862)', async () => {
+    expect(await columns(lines('A', 2) + lines('B', 6, '<w:keepLines/>'))).toEqual(['A1-2', 'B1-6'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + lines('B', 3))).toEqual(['A1-3', 'H1 B1-3'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3']]))).toEqual(['A1-3 H1 r1', 'r2-3'])
+    expect(await columns(lines('A', 4) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2']]))).toEqual(['A1-4', 'H1 r1-2'])
+    // (a page has room for 54 lines: what is longer than a column is cut, as between pages)
+    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-36', 'A37-70'])
+    expect(await columns(Array.from({ length: 70 }, (_, i) => lines(`K${String.fromCharCode(65 + (i % 26))}`, 1, '<w:keepNext/>')).join('')).then((c) => c.length)).toBe(2)
   })
 })
 
@@ -1343,6 +1517,35 @@ describe('headers, footers and fields', () => {
     const body = para('a') + `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>${sect()}</w:sectPr></w:pPr></w:p>` + para('b')
     const pages = await layout(body, parts)
     expect(pages.map((p) => lines(p)[0].text)).toEqual(['HDR', 'HDR'])
+  })
+
+  test('a page\'s header, footer, borders and notes keep the margins they began with when a continuous section starts on it (#860)', async () => {
+    // section 1 between 72 pt margins, section 2 from 144 pt to 216 pt before the right edge
+    const other = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2000" w:right="4320" w:bottom="1440" w:left="2880" w:header="100" w:footer="100"/>'
+    const hf = (text: string) => para('') + `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr><w:r><w:t>${text}</w:t></w:r><w:r><w:tab/><w:t>END</w:t></w:r></w:p>`
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/><w:footerReference w:type="default" r:id="rF1"/>'
+    const line = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>`
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', hf('HEAD')), 'word/footer1.xml': HDR('footer', hf('FOOT')), 'word/footnotes.xml': wordPart('footnotes', [1, 2].map((n) => `<w:footnote w:id="${n}">${para(`N${n}`)}</w:footnote>`).join('')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/><Relationship Id="rF1" Type="${R}/footer" Target="footer1.xml"/><Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+      sectPr: `<w:type w:val="continuous"/>${other}`,
+    }
+    const first = `<w:p><w:pPr><w:sectPr>${refs}${sect()}<w:pgBorders w:offsetFrom="text">${line('left')}${line('right')}</w:pgBorders></w:sectPr></w:pPr><w:r><w:t>First</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`
+    const pages = await layout(first + `<w:p><w:r><w:t>Second</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` + many(60), parts)
+    expect(pages.length).toBe(2)
+    const at = (p: Page, text: string) => {
+      const t = texts(p.items).find((x) => x.text === text)
+      return t && Math.round(t.x)
+    }
+    // (the tab to the right margin ends there, the text on one line)
+    expect(['HEAD', 'FOOT', 'First', 'N1'].map((t) => at(pages[0], t))).toEqual([96, 96, 96, 96])
+    expect(texts(pages[0].items).filter((t) => t.text === 'END').map((t) => Math.round(t.x + 48))).toEqual([720, 720])
+    expect(['Second', 'N2'].map((t) => at(pages[0], t))).toEqual([192, 192])
+    // the page's borders are the first section's, at its margins
+    const bars = pages[0].items.flatMap((i) => (i.t === 'path' && i.stroke && i.d[0].k === 'M' && i.d[1].k === 'L' && i.d[0].x === i.d[1].x ? [Math.round(i.d[0].x)] : []))
+    expect(bars).toEqual([96, 720])
+    // the next page begins in the second section: all of it has that one's
+    expect(['HEAD', 'FOOT'].map((t) => at(pages[1], t))).toEqual([192, 192])
   })
 
   test('a header taller than the top margin pushes the text down', async () => {
@@ -2193,4 +2396,34 @@ test('the mark behind a page break takes no line in the body, and keeps it in a 
   const cell = await layout(tbl(tr(tc(`<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}`))))
   const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
   expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
+})
+
+describe('a picture wider than its table cell (#777)', () => {
+  const parts: DocxParts = { files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' }
+  const pic = (pt: number) => `<w:r><w:drawing><wp:inline><wp:extent cx="${pt * 12700}" cy="457200"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+  // two cells 100 pt wide, margins 5.4 pt
+  const two = (first: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${first}</w:tc><w:tc><w:tcPr/>${para('1,250')}</w:tc></w:tr></w:tbl>${para('')}`
+  const found = async (body: string) => {
+    const [page] = await layout(body, parts)
+    const group = page.items.find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.items.some((x) => x.t === 'image'))
+    const image = (group?.items ?? page.items).find((i): i is Extract<DrawItem, { t: 'image' }> => i.t === 'image')!
+    return { group, image }
+  }
+  const clipped = (g: Extract<DrawItem, { t: 'group' }>) => {
+    const xs = (g.clip as { x?: number }[]).flatMap((s) => (s.x === undefined ? [] : [s.x]))
+    return Math.max(...xs) - Math.min(...xs)
+  }
+
+  test('is cut at the inner edge of the cell, and keeps its size', async () => {
+    const { group, image } = await found(two(`<w:p>${pic(255)}</w:p>`))
+    expect(image.w).toBeCloseTo(255 * (96 / 72), 0)
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8) * (96 / 72), 1)
+  })
+
+  test('the indents of its paragraph are not its room; one that fits is not cut', async () => {
+    const { group } = await found(two(`<w:p><w:pPr><w:ind w:left="200" w:right="200"/></w:pPr>${pic(255)}</w:p>`))
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8 - 20) * (96 / 72), 1)
+    expect((await found(two(`<w:p>${pic(80)}</w:p>`))).group).toBeUndefined()
+    expect((await found(`<w:p>${pic(700)}</w:p>`)).group).toBeUndefined()
+  })
 })

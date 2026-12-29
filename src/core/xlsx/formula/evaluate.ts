@@ -1,5 +1,5 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, setDate1904 } from './dates'
+import { getDate1904, getDayFirst, setDate1904, setDayFirst, writtenOrder } from './dates'
 import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
@@ -648,13 +648,67 @@ function settle(x: Value): Value {
   return x
 }
 
+/** the texts written in a formula, those of its array constants too */
+function eachText(a: Ast, on: (text: string) => void): void {
+  switch (a.type) {
+    case 'str':
+      return on(a.value)
+    case 'array':
+      for (const row of a.rows) for (const v of row) if (typeof v === 'string') on(v)
+      return
+    case 'unary':
+    case 'percent':
+      return eachText(a.arg, on)
+    case 'binary':
+    case 'range':
+      eachText(a.left, on)
+      return eachText(a.right, on)
+    case 'union':
+      for (const x of a.items) eachText(x, on)
+      return
+    case 'invoke':
+    case 'call':
+      if (a.type === 'invoke') eachText(a.fn, on)
+      for (const x of a.args) eachText(x, on)
+  }
+}
+
+const orders = new WeakMap<Ast, boolean>()
+
+/**
+ * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
+ * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
+ * second says what the first means. It goes by the formula alone, never by who looks at it: every copy of a shared
+ * workbook computes for itself, and all have to come to the same value.
+ */
+function dayFirst(ast: Ast): boolean {
+  let day = orders.get(ast)
+  if (day === undefined) {
+    const found = new Set<'day' | 'month' | undefined>()
+    eachText(ast, (text) => found.add(writtenOrder(text)))
+    orders.set(ast, (day = found.has('day') && !found.has('month')))
+  }
+  return day
+}
+
+/** the date system and the order of day and month `ast` is evaluated with; what is given back puts back those before */
+function readDates(ast: Ast, ctx: EvalContext): () => void {
+  const system = getDate1904()
+  const order = getDayFirst()
+  setDate1904(!!ctx.provider.date1904)
+  setDayFirst(dayFirst(ast))
+  return () => {
+    setDate1904(system)
+    setDayFirst(order)
+  }
+}
+
 /**
  * Evaluate a parsed formula for the cell at ctx.{sheet,r,c}. Errors come back as FormulaError; it throws nothing but
  * an `EvalSignal` (one the provider throws, or `UnsupportedFormula` when `ctx.strict`).
  */
 export function evaluate(ast: Ast, ctx: EvalContext): Value {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, true)
@@ -663,7 +717,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -672,8 +726,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
  * each cell. A result of one row / column / value repeats over the cells; cells past a larger one are #N/A.
  */
 export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number): Value[][] {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   const fill = (f: (i: number, j: number) => Value) => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => f(i, j)))
   try {
     const ev = new Evaluator(ctx, ast)
@@ -685,7 +738,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
     const err = e instanceof FormulaError ? e : ERR.VALUE
     return fill(() => err)
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -694,8 +747,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
  * value when it gives a single one). Those spill over the cells next to the formula's.
  */
 export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const ev = new Evaluator(ctx, ast)
     const v = ev.evaluate(ast, false)
@@ -707,7 +759,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
     if (e instanceof EvalSignal) throw e
     return [[e instanceof FormulaError ? e : ERR.VALUE]]
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 
@@ -716,8 +768,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
  * of a list names. `sheet` as the formula says it (undefined: its own). Undefined when it gives values, or an error.
  */
 export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | undefined; r0: number; c0: number; r1: number; c1: number } | undefined {
-  const prev = getDate1904()
-  setDate1904(!!ctx.provider.date1904)
+  const leave = readDates(ast, ctx)
   try {
     const v = new Evaluator(ctx, ast).evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
@@ -725,7 +776,7 @@ export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | und
     if (e instanceof EvalSignal) throw e
     return undefined
   } finally {
-    setDate1904(prev)
+    leave()
   }
 }
 

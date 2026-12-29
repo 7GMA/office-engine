@@ -28,6 +28,35 @@ interface Entry {
 /** the order of a storage's names: shorter first, then by upper-cased code units */
 const order = (a: string, b: string) => a.length - b.length || (a.toUpperCase() < b.toUpperCase() ? -1 : a.toUpperCase() > b.toUpperCase() ? 1 : 0)
 
+const sectors = (bytes: number) => Math.ceil(bytes / SECTOR)
+
+/** the sectors of each kind a file takes: of `entries` directory entries (the root's too) and streams of these lengths */
+function plan(entries: number, lengths: number[]) {
+  let miniCount = 0
+  let used = 0
+  for (const n of lengths) {
+    if (n >= CUTOFF) used += sectors(n)
+    else miniCount += Math.ceil(n / MINI)
+  }
+  const dirSectors = sectors(entries * 128)
+  const miniFatSectors = sectors(miniCount * 4)
+  const miniSectors = sectors(miniCount * MINI)
+  used += dirSectors + miniFatSectors + miniSectors
+  // the FAT counts its own sectors and those of the list of them past the header's 109
+  let fatSectors = 1
+  let difSectors = 0
+  for (;;) {
+    difSectors = Math.ceil(Math.max(0, fatSectors - 109) / 127)
+    const need = Math.ceil((used + fatSectors + difSectors) / (SECTOR / 4))
+    if (need <= fatSectors) break
+    fatSectors = need
+  }
+  return { miniCount, dirSectors, miniFatSectors, miniSectors, fatSectors, difSectors, total: used + fatSectors + difSectors }
+}
+
+/** the length of what `writeCfb` writes (the header is a sector of its own) */
+export const cfbSize = (entries: number, lengths: number[]) => (plan(entries, lengths).total + 1) * SECTOR
+
 export function writeCfb(root: CfbStorage): Uint8Array {
   // directory order: breadth first; each storage's entries as a balanced tree
   const all: Entry[] = [{ name: 'Root Entry', node: root, start: END, left: NONE, right: NONE, child: NONE }]
@@ -50,22 +79,10 @@ export function writeCfb(root: CfbStorage): Uint8Array {
   const small: Entry[] = []
   const big: Entry[] = []
   for (const e of all) if ('data' in e.node) (e.node.data.length >= CUTOFF ? big : e.node.data.length ? small : []).push(e)
-  const miniCount = small.reduce((n, e) => n + Math.ceil((e.node as { data: Uint8Array }).data.length / MINI), 0)
-  const sectors = (bytes: number) => Math.ceil(bytes / SECTOR)
-  const dirSectors = sectors(all.length * 128)
-  const miniFatSectors = sectors(miniCount * 4)
-  const miniSectors = sectors(miniCount * MINI)
-  const used = big.reduce((n, e) => n + sectors((e.node as { data: Uint8Array }).data.length), 0) + dirSectors + miniFatSectors + miniSectors
-  // the FAT counts its own sectors and those of the list of them past the header's 109
-  let fatSectors = 1
-  let difSectors = 0
-  for (;;) {
-    difSectors = Math.ceil(Math.max(0, fatSectors - 109) / 127)
-    const need = Math.ceil((used + fatSectors + difSectors) / (SECTOR / 4))
-    if (need <= fatSectors) break
-    fatSectors = need
-  }
-  const total = used + fatSectors + difSectors
+  const { miniCount, dirSectors, miniFatSectors, miniSectors, fatSectors, difSectors, total } = plan(
+    all.length,
+    [...big, ...small].map((e) => (e.node as { data: Uint8Array }).data.length),
+  )
   const out = new Uint8Array((total + 1) * SECTOR)
   const v = new DataView(out.buffer)
   const fat = new Uint32Array(fatSectors * (SECTOR / 4)).fill(FREE)

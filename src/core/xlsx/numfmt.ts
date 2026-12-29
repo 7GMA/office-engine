@@ -65,7 +65,8 @@ type Tok = { fill?: string } & (
   | { k: 'pct' }
   | { k: 'exp'; sign: boolean }
   | { k: 'slash' }
-  | { k: 'date'; v: string }
+  /** `at`: where the code of a field stands in its section, for those written with `y m d h s` */
+  | { k: 'date'; v: string; at?: number }
   | { k: 'text' }
   /** the word `General` inside a longer section: the number in the General format, at that place */
   | { k: 'general' }
@@ -292,7 +293,7 @@ function parseSection(src: string): Section {
       while (lower[j] === lc) j++
       if (lc === 'b' || lc === 'g') lit('')
       else {
-        toks.push({ k: 'date', v: lower.slice(i, j) })
+        toks.push({ k: 'date', v: lower.slice(i, j), at: i })
         isDate = true
       }
       i = j
@@ -338,6 +339,28 @@ function compile(fmt: string): Section[] {
 export function isDateFormat(fmt: string): boolean {
   if (!fmt || fmt === 'General') return false
   return compile(fmt)[0].isDate
+}
+
+/**
+ * The format a sum of times (`v` days) is shown in, made of the cells' format `fmt`: a time of day runs round after 24
+ * hours (31:12 reads 7:12), which is wrong of a duration, so the largest unit the format writes goes on counting: the
+ * hours from a day on (`[h]`); where it writes none, the minutes from an hour on (`[mm]`), the seconds from a minute on.
+ * A format of a date, one that counts on already and one with AM / PM (a time of the clock: an average of them is one,
+ * a sum runs round as it does in a cell) stay as they are.
+ */
+export function elapsedFormat(fmt: string, v: number): string {
+  if (!fmt || fmt === 'General') return fmt
+  const { isDate, toks } = compile(fmt)[0]
+  if (!isDate) return fmt
+  const fields = toks.flatMap((t) => (t.k === 'date' ? [t] : []))
+  if (toks.some((t) => t.k === 'elapsed') || fields.some((t) => !/^[hms.]/.test(t.v))) return fmt
+  const of = (unit: string) => fields.find((t) => t.v.startsWith(unit))
+  const seconds = of('s')
+  // (an `m` with neither hours nor seconds is the month)
+  const [code, from] = of('h') ? [of('h'), 1] : seconds && of('m') ? [of('m'), 1 / 24] : [seconds, 1 / 1440]
+  if (!code || v < from) return fmt
+  const [first, ...rest] = splitSections(fmt)
+  return [`${first.slice(0, code.at)}[${first.slice(code.at, code.at! + code.v.length)}]${first.slice(code.at! + code.v.length)}`, ...rest].join(';')
 }
 
 /** whether `fmt` shows a number as a percentage: a `%` that is not quoted, nor the width of one (`0_%`) */

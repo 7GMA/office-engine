@@ -80,7 +80,7 @@ export function FindBar(props: {
             }
           }}
         />
-        <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : '0 / 0') : ''}</span>
+        <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : props.more ? '0+' : '0 / 0') : ''}</span>
         <Btn icon="up" title={t.find.prev} onClick={() => props.onNav(-1)} disabled={!props.count} />
         <Btn icon="down" title={t.find.next} onClick={() => props.onNav(1)} disabled={!props.count} />
         {props.editable && <Btn icon="replace" title={t.find.replace} active={showRep} onClick={() => setShowRep((v) => !v)} />}
@@ -93,7 +93,7 @@ export function FindBar(props: {
           <button type="button" className="de-btn" disabled={!props.count} onClick={() => replace(false)}>
             {t.find.replace}
           </button>
-          <button type="button" className="de-btn" disabled={!props.count} onClick={() => replace(true)}>
+          <button type="button" className="de-btn" disabled={!props.count && !props.more} onClick={() => replace(true)}>
             {t.find.replaceAll}
           </button>
         </div>

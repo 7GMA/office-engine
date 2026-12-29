@@ -491,4 +491,35 @@ describe('in a room, every copy computes the same', () => {
     expect(await values()).toEqual([['57', '40', '14', '7'], ['57', '40', '14', '7']])
     copies.forEach((c) => c.client.destroy())
   })
+  test('dates written in a formula, whatever the locale of each, and in the copy a server makes', async () => {
+    const src = await book({ sheets: [{ name: 'S', rows: rows([[46037, 100], [46361, 1000], [46376, 2000], [46154, 50]]) }] })
+    const hub = new CollabHub()
+    const copies: { client: DocumentClient; collab: Collab }[] = []
+    for (const name of ['a', 'b']) {
+      const client = await DocumentClient.open(src, { worker: false })
+      const collab = startCollab(client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name } })
+      for (let i = 0; i < 300 && collab.status !== 'live'; i++) await new Promise((r) => setTimeout(r, 5))
+      copies.push({ client, collab })
+    }
+    const [a, b] = copies.map((c) => c.client)
+    await a.call('xlsx.set', 0, [{ r: 0, c: 3, input: '=SUMIFS(B1:B4,A1:A4,">=01/12/2026",A1:A4,"<=31/12/2026")' }], { locale: 'en-GB' })
+    await b.call('xlsx.set', 0, [{ r: 1, c: 3, input: '=SUMIF(A1:A4,">=05/12/2026",B1:B4)' }, { r: 3, c: 1, input: '60' }], { locale: 'en-US' })
+    for (let i = 0; i < 400; i++) {
+      await new Promise((r) => setTimeout(r, 5))
+      await Promise.all(copies.map((c) => c.collab.session.idle()))
+      if (copies.every((c) => c.collab.pending === 0) && new Set(copies.map((c) => c.collab.session.rev)).size === 1) break
+    }
+    const server = await DocumentClient.open(src, { worker: false })
+    await compact(server, { batches: hub.rooms.get('r')!.log })
+    const values = await Promise.all([a, b, server].map(async (c) => {
+      const xml = await (await unzip(await c.call('save'))).text(SHEET)
+      return ['D1', 'D2'].map((r) => new RegExp(`<c r="${r}"[^>]*>.*?<v>([^<]*)</v>`).exec(xml)?.[1] ?? '')
+    }))
+    expect(values).toEqual([['3000', '3060'], ['3000', '3060'], ['3000', '3060']])
+    // the file saved and opened again computes them alike
+    const o = await openBook(await a.call('save') as Blob)
+    await o.set(0, 'B4', '70')
+    expect(await shown(o, ['D1', 'D2'])).toEqual(['3000', '3070'])
+    ;[a, b, server].forEach((c) => c.destroy())
+  })
 })
