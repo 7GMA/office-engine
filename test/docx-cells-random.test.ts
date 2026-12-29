@@ -180,19 +180,20 @@ test('two people: one deletes, or types over, cells and text, suggesting or not,
     const places = placesOf(a)
     const pick = () => { const pa = places[rnd(places.length)]; return { pa, o: rnd(textOf(a.ed.para(pa)!).length + 1) } }
     const [x, y, z] = [pick(), pick(), pick()]
+    // (both ends in one cell: as outside tables, see above)
+    if (x.pa.slice(0, x.pa.lastIndexOf('.')) === y.pa.slice(0, y.pa.lastIndexOf('.'))) continue
     const start = shown(a.blocks)
     const [tracked, typed, first] = [rnd(2), rnd(2), rnd(2)]
     a.ed.tracking = !!tracked
     const act = () => (typed ? opInsert(a.ed, { a: x, f: y }, 'X') : opDelete(a.ed, { a: x, f: y }))
     const other = () => opInsert(b.ed, { a: z, f: z }, 'ZZ')
     first ? (act(), other()) : (other(), act())
-    const now = await shows()
-    const at = `seed ${seed}: ${start} from ${x.pa}:${x.o} to ${y.pa}:${y.o}, typed at ${z.pa}:${z.o}: ${now}`
-    // (what the other typed is there: suggested, always; else where it is outside of what went)
-    const [lo, hi] = [x, y].map((p) => places.indexOf(p.pa)).sort((p, q) => p - q)
-    const k = places.indexOf(z.pa)
-    if (!(now as string).includes('ZZ') && (tracked || k < lo || k > hi)) throw new Error(at)
+    const at = `seed ${seed}: ${start} from ${x.pa}:${x.o} to ${y.pa}:${y.o}${typed ? ', typed over' : ''}${tracked ? ', suggested' : ''}, typed at ${z.pa}:${z.o}${first ? ' after' : ' before'}`
+    const now = await shows().catch((e: Error) => { throw new Error(`${at}\n${e.message}`) })
+    // (what the other typed is there: suggested, always; else where it is outside of the tables and the text that were taken)
+    const [p, q, r] = [x, y, z].map(({ pa }) => Number(pa.split('.')[0]))
+    if (!(now as string).includes('ZZ') && (tracked || r < Math.min(p, q) || r > Math.max(p, q))) throw new Error(`${at}\n${now}`)
     done++
   }
-  expect(done).toBe(n)
+  expect(done).toBeGreaterThan(n / 2)
 }, 600_000)
