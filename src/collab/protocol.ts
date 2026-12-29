@@ -214,8 +214,9 @@
  *   (`given` of `text` and `paras`)
  * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
  *   given for one
+ * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
  */
-export const OPS_REV = 101
+export const OPS_REV = 102
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

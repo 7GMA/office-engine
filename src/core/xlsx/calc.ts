@@ -36,6 +36,7 @@ import type { Merge } from './types'
 import { filteredRow } from './filtered'
 import { externalKnown } from './external'
 import { MAX_CELL_TEXT } from './limits'
+import { dataTableHeld, dataTablesOf, type DataTable } from './datatable'
 import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 type Id = string // `${sheet}:${key}`
@@ -311,6 +312,19 @@ class NotHeld extends EvalSignal {
   }
 }
 
+/** a result of a what-if data table cannot be computed here (see `whatIf`) */
+class NoTable extends EvalSignal {}
+
+/**
+ * The work a what-if data table may take, counted as `ITERATION_WORK` is, and that of all of a workbook: one past it
+ * keeps the values it has. It is found from the formulas before the table is begun (see `light`); what cannot be seen
+ * there (what an OFFSET reads, a formula begun again) may come to as much again.
+ */
+const TABLE_WORK = 1_500_000
+const TABLES_WORK = 2 * TABLE_WORK
+/** times one of them is computed for one change (its formula may read another one, computed after it) */
+const TABLE_ROUNDS = 3
+
 /** a running range met an error: it is read as it is, cell by cell, up to where the formula stops */
 class Stop extends Error {}
 
@@ -429,6 +443,7 @@ export class Calc {
 
   /** the sheets changed (one loaded, added, moved, renamed, deleted) or formulas did under the index: it is built anew */
   invalidate(keepWaiting = false) {
+    this.edition++
     this.indexed = false
     this.asts.clear()
     this.reading.clear()
@@ -677,6 +692,7 @@ export class Calc {
   formulaChanged(sheet: number, key: number, dynamic?: boolean) {
     const d = this.wb.sheetsData.get(sheet)
     if (d) this.redefine(sheet, d, key, dynamic)
+    this.edition++
     if (!this.indexed) return
     const id = idOf(sheet, key)
     this.asts.delete(id)
@@ -2531,6 +2547,441 @@ export class Calc {
    * are noted for the next save (not when the values are those a file left out).
    */
   recalc(changed: { sheet: number; key: number }[], formulas: { sheet: number; key: number }[] = [], track = true, volatile = false): Set<number> {
+    const sheets = this.pass(changed, formulas, track, volatile)
+    // what-if data tables: computed after what they read, then what reads their results, which may be another one of them
+    const times = new Map<object, number>()
+    for (let now = changed; ; ) {
+      const cells: { sheet: number; key: number }[] = []
+      this.ends.clear()
+      const due = this.tablesDue(now, now === changed)
+      const light = due.length ? this.light() : undefined
+      for (const t of due) {
+        if (!light!.has(idOf(t.sheet, t.key))) continue
+        const n = times.get(t.dt) ?? 0
+        times.set(t.dt, n + 1)
+        if (n >= TABLE_ROUNDS) continue
+        const values = this.whatIf(t)
+        if (!values) continue
+        for (const key of this.fillTable(t, values, track)) cells.push({ sheet: t.sheet, key })
+        this.ends.clear()
+      }
+      if (!cells.length) return sheets
+      for (const s of this.pass(cells, [], track, false, false)) sheets.add(s)
+      for (const c of cells) sheets.add(c.sheet)
+      now = cells
+    }
+  }
+
+  /** the formulas of the last pass */
+  private queued: Id[] = []
+
+  /**
+   * The data tables with a formula or a value at their edge that the last pass reached, in their order in the workbook;
+   * `back`: and those that are among the cells changed (cleared, and brought back after what they read has changed).
+   */
+  private tablesDue(changed: { sheet: number; key: number }[], back: boolean): (DataTable & { sheet: number })[] {
+    const out: (DataTable & { sheet: number })[] = []
+    let typed: Set<Id> | undefined
+    let queued: Set<Id> | undefined
+    for (const [sheet, d] of this.wb.sheetsData) {
+      for (const t of dataTablesOf(d)) {
+        typed ??= new Set(changed.map((c) => idOf(c.sheet, c.key)))
+        queued ??= new Set(this.queued)
+        let due = back && typed.has(idOf(sheet, t.key))
+        // (one that reads the time or an OFFSET is computed at every change, as those are)
+        for (const key of [...edge(t.range, 'top'), ...edge(t.range, 'left'), ...edge(t.range, 'corner')]) {
+          const own = idOf(sheet, key)
+          const id = this.filledBy.get(own) ?? own
+          if (due) break
+          due = typed.has(own) || queued.has(id)
+        }
+        if (due) out.push({ ...t, sheet })
+      }
+    }
+    return out.sort(inOrder)
+  }
+
+  /** counts the changes of the formulas */
+  private edition = 0
+  /** the data tables found light, and what that was found from (`ends`: how far the sheets went that are read by whole columns or rows) */
+  private weighed: { of: string; ends: [number, Axis, number][]; light: Set<Id> } | undefined
+  /** see `endOf` */
+  private ends = new Map<string, number>()
+
+  /**
+   * The last row or column of a sheet with a value or a formula, -1 without one. `maxRow` and `maxCol` do not say it:
+   * they stay where a cell was that is cleared again, which a copy opened from the file does not know.
+   */
+  private endOf(sheet: number, axis: Axis): number {
+    const k = `${sheet}:${axis}`
+    const had = this.ends.get(k)
+    if (had !== undefined) return had
+    const d = this.wb.sheetsData.get(sheet)
+    const rows = d?.rows ?? []
+    let end = -1
+    for (let r = rows.length - 1; r >= 0; r--) {
+      const row = rows[r]
+      if (!row) continue
+      for (let i = row.length - 4; i >= 0 && (axis === 'row' || (row[i] as number) > end); i -= 4) {
+        if (row[i + 1] === T_EMPTY && !d!.formulas.has(r * MAX_COL + (row[i] as number))) continue
+        end = axis === 'row' ? r : (row[i] as number)
+        break
+      }
+      if (axis === 'row' && end >= 0) break
+    }
+    this.ends.set(k, end)
+    return end
+  }
+
+  /**
+   * The data tables that are computed, by their first cell: those within `TABLE_WORK`, in their order in the workbook
+   * and as far as `TABLES_WORK` goes. That follows from what the workbook holds alone, and is found again when the
+   * formulas, the tables or the ends of the sheets are other ones. What an earlier change came to is not asked for: a copy that joined a room later has not
+   * seen it, and must have the same values.
+   */
+  private light(): Set<Id> {
+    const tables: (DataTable & { sheet: number })[] = []
+    const of: unknown[] = [this.edition]
+    for (const [sheet, d] of this.wb.sheetsData) {
+      for (const key of d.dynamic) of.push(key, d.arrays.get(key))
+      for (const t of dataTablesOf(d)) {
+        tables.push({ ...t, sheet })
+        of.push(sheet, t.range, t.inputs)
+      }
+    }
+    const is = JSON.stringify(of)
+    if (this.weighed?.of === is && this.weighed.ends.every(([s, axis, end]) => this.endOf(s, axis) === end)) return this.weighed.light
+    const ends: [number, Axis, number][] = []
+    const endOf = (s: number, axis: Axis) => {
+      const end = this.endOf(s, axis)
+      ends.push([s, axis, end])
+      return end
+    }
+    const light = new Set<Id>()
+    const models = new Map<string, Model | undefined>()
+    let all = 0
+    for (const t of tables.sort(inOrder)) {
+      const p = partsOf(t)
+      if (!p || p.runs > TABLE_WORK) continue
+      const k = `${t.sheet}:${p.input}`
+      if (!models.has(k)) models.set(k, this.modelOf(t.sheet, p.input))
+      const model = models.get(k)
+      const work = model ? this.workOf(t.sheet, p, model, endOf) : Infinity
+      if (work > TABLE_WORK || all + work > TABLES_WORK) continue
+      all += work
+      light.add(idOf(t.sheet, t.key))
+    }
+    this.weighed = { of: is, ends, light }
+    return light
+  }
+
+  /** about the work of a data table: its formulas and those they follow from, with the cells each reads, for each of its results (past `TABLE_WORK` it is not counted on) */
+  private workOf(sheet: number, { runs, asked, input }: Parts, { model, over }: Model, endOf: (sheet: number, axis: Axis) => number): number {
+    let each = 0
+    // (what follows from the input cells is gone through a few times before)
+    let once = runs + 8 * model.size
+    const seen = new Set<Id>()
+    const met = new Set<string>()
+    const todo = asked.map((key) => this.ownerOf(sheet, key))
+    let any = false
+    while (todo.length && each * runs + once <= TABLE_WORK) {
+      const id = todo.pop()!
+      if (seen.has(id) || !model.has(id)) continue
+      seen.add(id)
+      each += FORMULA_COST
+      const { sheet: self, key } = at(id)
+      const a = this.ast(self, key)
+      if (!a) continue
+      const read = this.refs(a, self, key)
+      // (an OFFSET may read any of them)
+      if (read.volatile && !any) {
+        any = true
+        for (const m of model) todo.push(m)
+      }
+      // (whole columns are read as far as the longest of their sheets goes, and rows: see `clip` in evaluate.ts)
+      const last = { row: -1, col: -1 }
+      for (const axis of ['row', 'col'] as const) {
+        const open = read.refs.filter((ref): ref is RangeRef => 'r1' in ref && (ref.r1 >= MAX_ROWS - 1 || ref.c1 === MAX_COL - 1))
+        if (!open.some((ref) => (axis === 'row' ? ref.r1 >= MAX_ROWS - 1 : ref.c1 === MAX_COL - 1))) continue
+        for (const s of new Set(open.flatMap((ref) => this.sheetsOf(ref.sheet, self)))) last[axis] = Math.max(last[axis], endOf(s, axis), s === sheet ? endOfInput(input, axis) : -1)
+      }
+      for (const ref of read.refs) for (const s of this.sheetsOf(ref.sheet, self)) {
+        const set = over.get(s)
+        if ('r' in ref) {
+          each++
+          if (set?.has(ref.r * MAX_COL + ref.c)) todo.push(this.ownerOf(s, ref.r * MAX_COL + ref.c))
+          continue
+        }
+        const r1 = ref.r1 >= MAX_ROWS - 1 ? Math.max(ref.r0, last.row) : ref.r1
+        const c1 = ref.c1 === MAX_COL - 1 ? Math.max(ref.c0, last.col) : ref.c1
+        const area = (r1 - ref.r0 + 1) * (c1 - ref.c0 + 1)
+        const inside: number[] = []
+        if (set) {
+          each += Math.min(area, set.size)
+          if (each * runs + once > TABLE_WORK) break
+          if (area <= set.size) {
+            for (let r = ref.r0; r <= r1; r++) for (let c = ref.c0; c <= c1; c++) if (set.has(r * MAX_COL + c)) inside.push(r * MAX_COL + c)
+          } else for (const k of set) if (k % MAX_COL >= ref.c0 && k % MAX_COL <= c1 && k >= ref.r0 * MAX_COL && k < (r1 + 1) * MAX_COL) inside.push(k)
+        }
+        if (inside.length) {
+          each += area
+          for (const k of inside) todo.push(this.ownerOf(s, k))
+        } else {
+          // (read once and kept: no result has another value there)
+          each++
+          const k = `${s}:${ref.r0}:${ref.c0}:${r1}:${c1}`
+          if (!met.has(k)) once += area
+          met.add(k)
+        }
+      }
+    }
+    return each * runs + once
+  }
+
+  /** the formula that gives a cell its value: its own, or the array formula that fills it */
+  private ownerOf(sheet: number, key: number): Id {
+    const own = idOf(sheet, key)
+    return this.filledBy.get(own) ?? own
+  }
+
+  /** the formulas that follow from the input cells of a data table; undefined where an array among them is too large to look into */
+  private modelOf(sheet: number, input: number[]): Model | undefined {
+    const model = new Set(this.affected(input.map((key) => ({ sheet, key })), [], true))
+    const over: Model['over'] = new Map([[sheet, new Set(input)]])
+    for (const id of model) {
+      const { sheet: s, key } = at(id)
+      let set = over.get(s)
+      if (!set) over.set(s, (set = new Set()))
+      set.add(key)
+      const rg = this.arrayAt(s, key)
+      if (rg && (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > MAX_FILL) return undefined
+      if (rg) for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) set.add(r * MAX_COL + c)
+    }
+    return { model, over }
+  }
+
+  /** gives the cells of a data table their values; returns those that got another one */
+  private fillTable(t: DataTable & { sheet: number }, values: Value[][], track: boolean): number[] {
+    const d = this.wb.sheetsData.get(t.sheet)!
+    const out: number[] = []
+    this.track = track
+    values.forEach((row, i) =>
+      row.forEach((v, j) => {
+        const key = (t.range.r0 + i) * MAX_COL + t.range.c0 + j
+        if (store(d, key, v)) out.push(key)
+        this.noted(d, key)
+      }),
+    )
+    this.track = true
+    dataTableHeld(d, t)
+    return out
+  }
+
+  /**
+   * The results of a what-if data table: each value at its edge is put in the place of the input cell, and what the
+   * formula at the edge then gives is computed on the side, with the formulas between the two; no cell changes. All of
+   * them, or undefined where one cannot be known: the formula reads the table itself or a circle, or not the input
+   * cell, a function this engine does not have, a spill whose size may be another, a file read by pages, or it is too
+   * much work.
+   */
+  private whatIf(t: DataTable & { sheet: number }): Value[][] | undefined {
+    const { sheet, range, dt } = t
+    const d = this.wb.sheetsData.get(sheet)!
+    const parts = partsOf(t)
+    if (!parts) return undefined
+    const { both, across, h, w, input, top, left, asked } = parts
+    for (let r = range.r0; d.formulas.size && r <= range.r1; r++) for (let c = range.c0; c <= range.c1; c++) if (d.formulas.has(r * MAX_COL + c)) return undefined
+    const cells = input.map((key) => ({ sheet, key }))
+    // (a value at the edge that follows from the input cell itself: what would be put there is another one each time)
+    const follows = new Set(this.affected(cells, [], false, false))
+    if ([...(both || across ? top : []), ...(both || !across ? left : [])].some((key) => follows.has(this.ownerOf(sheet, key)))) return undefined
+    // (an input cell none of the formulas follows from, as one that was cut and pasted elsewhere: the results would all be alike)
+    if (cells.some((c) => { const own = new Set(this.affected([c], [], false, false)); return !asked.some((key) => own.has(this.ownerOf(sheet, key))) })) return undefined
+    const found = this.modelOf(sheet, input)
+    if (!found) return undefined
+    const { model, over } = found
+    const cover = (s: number, key: number) => {
+      let set = over.get(s)
+      if (!set) over.set(s, (set = new Set()))
+      set.add(key)
+    }
+    // (the results themselves, and those of another table whose formula or values follow from the input)
+    for (const [s, x] of this.wb.sheetsData) {
+      for (const o of dataTablesOf(x)) {
+        const own = o.dt === dt
+        if (!own && ![...edge(o.range, 'top'), ...edge(o.range, 'left'), ...edge(o.range, 'corner')].some((key) => over.get(s)?.has(key))) continue
+        for (let r = o.range.r0; r <= o.range.r1; r++) for (let c = o.range.c0; c <= o.range.c1; c++) cover(s, r * MAX_COL + c)
+      }
+    }
+
+    let given = new Map<number, Value>()
+    let known = new Map<Id, Value>()
+    const open = new Set<Id>()
+    let depth = 0
+    let spent = 0
+    const spend = (n: number) => {
+      spent += n
+      if (spent > 2 * TABLE_WORK) throw new NoTable()
+    }
+    const base = this.provider(new Set(), new Map())
+    const valueOf = (s: number, key: number): Value => {
+      if (s === sheet && given.has(key)) return given.get(key)!
+      const own = idOf(s, key)
+      const v = known.get(own)
+      if (v !== undefined) return v
+      const id = this.filledBy.get(own) ?? own
+      if (!model.has(id)) throw new NoTable()
+      run(id)
+      return known.get(own) ?? null
+    }
+    const touches = (s: number, r0: number, c0: number, r1: number, c1: number): boolean => {
+      const set = over.get(s)
+      if (!set) return false
+      spend(Math.min((r1 - r0 + 1) * (c1 - c0 + 1), set.size))
+      if ((r1 - r0 + 1) * (c1 - c0 + 1) <= set.size) {
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (set.has(r * MAX_COL + c)) return true
+        return false
+      }
+      for (const key of set) {
+        const r = Math.floor(key / MAX_COL)
+        const c = key % MAX_COL
+        if (r >= r0 && r <= r1 && c >= c0 && c <= c1) return true
+      }
+      return false
+    }
+    // (whether a row is in memory is another matter in each copy of a workbook)
+    const whole = (s: number) => {
+      if (this.wb.sheetsData.get(s)?.pages) throw new NoTable()
+    }
+    const provider: CellProvider = {
+      ...base,
+      // (as far as there is something now, see `endOf`; an input cell may be past that)
+      bounds: (name) => {
+        const s = this.sheetIndex(name, this.cur)
+        if (s < 0) return base.bounds!(name)
+        const size = (axis: Axis) => Math.max(this.endOf(s, axis), s === sheet ? endOfInput(input, axis) : -1) + 1
+        return { rows: size('row'), cols: size('col') }
+      },
+      value: (name, r, c) => {
+        spend(1)
+        const s = this.sheetIndex(name, this.cur)
+        whole(s)
+        return over.get(s)?.has(r * MAX_COL + c) ? valueOf(s, r * MAX_COL + c) : base.value(name, r, c)
+      },
+      read: (name, r0, c0, r1, c1, cb) => {
+        spend((r1 - r0 + 1) * (c1 - c0 + 1))
+        const s = this.sheetIndex(name, this.cur)
+        whole(s)
+        const set = over.get(s)
+        base.read!(name, r0, c0, r1, c1, set ? (v, i, j) => cb(set.has((r0 + i) * MAX_COL + c0 + j) ? valueOf(s, (r0 + i) * MAX_COL + c0 + j) : v, i, j) : cb)
+      },
+      ask: () => {},
+      block: (name, r0, c0, r1, c1, all) => {
+        const s = this.sheetIndex(name, this.cur)
+        whole(s)
+        return touches(s, r0, c0, r1, c1) ? undefined : base.block!(name, r0, c0, r1, c1, all)
+      },
+      running: (name, r0, c0, r1, c1) => {
+        const s = this.sheetIndex(name, this.cur)
+        whole(s)
+        return touches(s, r0, c0, r1, c1) ? undefined : base.running!(name, r0, c0, r1, c1)
+      },
+    }
+    /** computes a formula of the model with the inputs given, and what it reads before it */
+    const run = (id: Id) => {
+      if (open.has(id)) throw new NoTable()
+      if (depth >= MAX_DEPTH) throw new Deep(id)
+      const { sheet: s, key } = at(id)
+      const x = this.wb.sheetsData.get(s)!
+      const a = this.ast(s, key)
+      const dynamic = x.dynamic.has(key)
+      const rg = dynamic ? undefined : this.arrayAt(s, key)
+      if (!a || (dynamic && x.arrays.has(key))) throw new NoTable()
+      spend(FORMULA_COST)
+      const prev = this.cur
+      this.cur = s
+      depth++
+      open.add(id)
+      try {
+        const ctx: EvalContext = { provider, sheet: this.wb.sheets[s]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, written: x.formulas.get(key), legacy: !dynamic && !rg }
+        const filled = dynamic ? evaluateDynamic(a, ctx) : rg ? evaluateArray(a, ctx, rg.r1 - rg.r0 + 1, rg.c1 - rg.c0 + 1) : [[evaluate(a, ctx)]]
+        const v = filled[0][0]
+        if ((dynamic && (filled.length > 1 || filled[0].length > 1)) || (v instanceof FormulaError && ctx.missed?.has(v.code))) throw new NoTable()
+        // (as a cell holds it: nothing is 0)
+        if (rg) filled.forEach((row, i) => row.forEach((v, j) => known.set(idOf(s, (rg.r0 + i) * MAX_COL + rg.c0 + j), v ?? 0)))
+        else known.set(id, v ?? 0)
+      } catch (e) {
+        if (e instanceof EvalSignal) throw e
+        if (e instanceof UnsupportedFormula) throw new NoTable()
+        known.set(id, new FormulaError('#VALUE!'))
+      } finally {
+        open.delete(id)
+        depth--
+        this.cur = prev
+      }
+    }
+    /** what a cell at the edge gives with these inputs (a long chain of formulas from its far end, see `MAX_DEPTH`) */
+    const result = (key: number): Value => {
+      if (!over.get(sheet)!.has(key)) return base.value(undefined, Math.floor(key / MAX_COL), key % MAX_COL) ?? 0
+      for (const stack: Id[] = []; ; ) {
+        try {
+          if (!stack.length) return valueOf(sheet, key) ?? 0
+          if (!known.has(stack[stack.length - 1])) run(stack[stack.length - 1])
+          stack.pop()
+        } catch (e) {
+          if (!(e instanceof Deep)) throw e
+          stack.push(e.id)
+        }
+      }
+    }
+
+    const [prev, was] = [this.cur, this.at]
+    this.cur = sheet
+    this.at = undefined
+    this.columns = undefined
+    this.forget()
+    // (no cell changes meanwhile: a range outside the model is read once)
+    this.passing = true
+    const values = (keys: number[]) => keys.map((key) => this.value(sheet, Math.floor(key / MAX_COL), key % MAX_COL))
+    try {
+      const [ups, sides] = [values(top), values(left)]
+      const out: Value[][] = Array.from({ length: h }, () => new Array<Value>(w))
+      const with_ = (...v: Value[]) => {
+        given = new Map(input.map((key, i) => [key, v[i]]))
+        known = new Map()
+      }
+      if (both) {
+        const [corner] = edge(range, 'corner')
+        for (let i = 0; i < h; i++) for (let j = 0; j < w; j++) {
+          with_(ups[j], sides[i])
+          out[i][j] = result(corner)
+        }
+      } else if (across) {
+        for (let j = 0; j < w; j++) {
+          with_(ups[j])
+          for (let i = 0; i < h; i++) out[i][j] = result(left[i])
+        }
+      } else {
+        for (let i = 0; i < h; i++) {
+          with_(sides[i])
+          for (let j = 0; j < w; j++) out[i][j] = result(top[j])
+        }
+      }
+      return out
+    } catch (e) {
+      if (e instanceof EvalSignal) return undefined
+      throw e
+    } finally {
+      this.cur = prev
+      this.at = was
+      this.passing = false
+      this.columns = undefined
+      this.forget()
+    }
+  }
+
+  /** a recalculation but for the what-if data tables; `wake`: with what is computed at every change */
+  private pass(changed: { sheet: number; key: number }[], formulas: { sheet: number; key: number }[], track: boolean, volatile: boolean, wake = true): Set<number> {
     this.index()
     // the cells a formula gave back when it stopped being a dynamic array changed too
     const emptied = this.spilt.splice(0)
@@ -2554,9 +3005,9 @@ export class Calc {
     const rounds = this.startPass()
     const given = emptied.length || gone.length ? [...changed, ...emptied, ...gone] : changed
     const asked = again.length ? [...formulas, ...again] : formulas
-    let reached = this.affected(given, asked, volatile, true, this.volatile.size ? this.dirty : undefined)
+    let reached = this.affected(given, asked, volatile, wake, this.volatile.size ? this.dirty : undefined)
     const owned = this.ownedBy(reached)
-    if (owned.length) reached = this.affected([...given, ...owned], asked, volatile, true, this.volatile.size ? this.dirty : undefined)
+    if (owned.length) reached = this.affected([...given, ...owned], asked, volatile, wake, this.volatile.size ? this.dirty : undefined)
     const queue = this.fillsFirst(reached)
     const pending = new Set<Id>(queue)
     this.woken = new Set(this.volatile.size ? queue.filter((id) => !this.dirty.has(id)) : [])
@@ -2587,6 +3038,7 @@ export class Calc {
       this.forget()
     }
     for (const id of queue) sheets.add(Number(id.slice(0, id.indexOf(':'))))
+    this.queued = queue
     return sheets
   }
 
@@ -2628,6 +3080,46 @@ export class Calc {
  * computed they go in this order: not in the one they were entered in, which a copy opened from the file does not know.
  */
 export const inOrder = (a: { sheet: number; key: number }, b: { sheet: number; key: number }) => a.sheet - b.sheet || a.key - b.key
+
+type Axis = 'row' | 'col'
+const endOfInput = (input: number[], axis: Axis) => Math.max(...input.map((key) => (axis === 'row' ? Math.floor(key / MAX_COL) : key % MAX_COL)))
+
+/** what follows from the input cells of a data table: the formulas, and by sheet the cells that have another value with other inputs */
+interface Model {
+  model: Set<Id>
+  over: Map<number, Set<number>>
+}
+
+/** a data table taken apart: `asked`, the formulas at its edge; `runs`, how many times they are computed */
+interface Parts {
+  both: boolean
+  across: boolean
+  h: number
+  w: number
+  input: number[]
+  top: number[]
+  left: number[]
+  asked: number[]
+  runs: number
+}
+
+/** undefined: it has no input cell any more, or no room for its edge */
+function partsOf({ range, inputs, dt }: DataTable): Parts | undefined {
+  const yes = (v: string | undefined) => v === '1' || v === 'true'
+  const [both, across] = [yes(dt.dt2D), yes(dt.dtr)]
+  const [h, w] = [range.r1 - range.r0 + 1, range.c1 - range.c0 + 1]
+  if (inputs.length !== (both ? 2 : 1) || !range.r0 || !range.c0 || h * w * FORMULA_COST > TABLE_WORK) return undefined
+  const [top, left] = [[...edge(range, 'top')], [...edge(range, 'left')]]
+  return { both, across, h, w, input: inputs.map((i) => i.r0 * MAX_COL + i.c0), top, left, asked: both ? [...edge(range, 'corner')] : across ? left : top, runs: both ? h * w : across ? w : h }
+}
+
+/** the cells a data table over `rg` reads beside it: the row above, the column to the left, the cell where they meet */
+function* edge(rg: Merge, side: 'top' | 'left' | 'corner'): Generator<number> {
+  if (side === 'corner') {
+    if (rg.r0 && rg.c0) yield (rg.r0 - 1) * MAX_COL + rg.c0 - 1
+  } else if (side === 'top') for (let c = rg.c0; rg.r0 && c <= rg.c1; c++) yield (rg.r0 - 1) * MAX_COL + c
+  else for (let r = rg.r0; rg.c0 && r <= rg.r1; r++) yield r * MAX_COL + rg.c0 - 1
+}
 
 /** what a formula gave */
 interface Result {
