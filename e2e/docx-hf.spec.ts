@@ -199,15 +199,15 @@ describe('docx header of several looks (#184)', () => {
   const p = (jc: string, rPr: string, text: string) => `<w:p><w:pPr><w:jc w:val="${jc}"/></w:pPr><w:r><w:rPr>${rPr}</w:rPr><w:t>${text}</w:t></w:r></w:p>`
   const ACME = p('center', '<w:b/><w:sz w:val="28"/>', 'ACME draft')
   const INTERNAL = p('right', '<w:i/><w:color w:val="C00000"/>', 'Internal only')
-  const doc = () =>
+  const doc = (body: string) =>
     bareDocx(para('one'), {
       sectPr: '<w:headerReference w:type="default" r:id="h1"/>',
-      files: { 'word/h1.xml': wordPart('hdr', ACME + INTERNAL) },
+      files: { 'word/h1.xml': wordPart('hdr', body) },
       rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
     })
-  const openDoc = async () => {
+  const openDoc = async (body = ACME + INTERNAL) => {
     const v = await viewer({ editable: true, onSave: true }, { wait: false })
-    const b64 = Buffer.from(await (await doc()).arrayBuffer()).toString('base64')
+    const b64 = Buffer.from(await (await doc(body)).arrayBuffer()).toString('base64')
     await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'looks.docx' }), b64)
     await v.ready('docx')
     await v.page.locator('.de-page[data-page="1"] .de-hf').first().waitFor()
@@ -251,6 +251,44 @@ describe('docx header of several looks (#184)', () => {
     await v.page.waitForTimeout(300)
     const m = await metaOf((await v.save()).bytes)
     expect(m.header?.map((b) => [lineOf(b), b.t === 'p' && b.ps.align])).toEqual([['{PAGE}', 'right']])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a size taken away, a preset, and all of the text deleted, in a header with a shape', async () => {
+    const shape = '<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" id="r1" style="width:40pt;height:20pt" fillcolor="red"/></w:pict></w:r></w:p>'
+    const { v, dlg, part } = await openDoc(p('left', '', '') + p('right', '<w:i/><w:sz w:val="28"/>', 'Internal only') + shape)
+    const apply = async (change: () => Promise<unknown>) => {
+      await v.btn('Header & footer').click()
+      await change()
+      await dlg.getByRole('button', { name: 'Apply' }).click()
+      await v.page.waitForTimeout(300)
+      return part()
+    }
+    const size = dlg.getByLabel('Font size (pt)')
+    const area = dlg.locator('textarea')
+    const small = await apply(async () => {
+      expect(await size.inputValue()).toBe('14')
+      await size.fill('')
+    })
+    expect(small).toContain(p('right', '<w:i/>', 'Internal only'))
+    // (it is at the right already, but the line it goes in is not)
+    const numbered = await apply(async () => {
+      expect(await dlg.getByLabel('Right', { exact: true }).isChecked()).toBe(true)
+      await dlg.locator('select[aria-label="Page number preset"]').selectOption({ label: 'Top right: 1' })
+    })
+    expect(numbered).toContain('PAGE')
+    expect(numbered).not.toContain('Internal')
+    expect(numbered).toMatch(/<w:jc w:val="right"\/>(?:(?!<\/w:p>).)*PAGE/)
+    // the text deleted, one typed, that one deleted: the shape is there all along
+    for (const text of ['', 'typed', '']) {
+      const xml = await apply(async () => {
+        expect(await dlg.locator('.de-dialog-note').innerText()).toContain('They stay when the text is changed or deleted.')
+        await area.fill(text)
+      })
+      expect(xml).toContain('<v:rect')
+      expect(xml.includes('typed')).toBe(!!text)
+      expect(xml).not.toContain('PAGE')
+    }
     expect(v.errors).toEqual([])
   })
 })

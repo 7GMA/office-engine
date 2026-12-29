@@ -362,7 +362,7 @@ export const zhCn: Strings = {
     kinds: { header: '页眉', footer: '页脚', firstHeader: '首页页眉', firstFooter: '首页页脚' },
     text: (part: string) => `${part}文本`,
     placeholder: '输入文本；每段一行',
-    rich: '此部分还包含图片、表格或形状，此处不显示。修改文本时会保留它们；删除全部文本时会一并删除。',
+    rich: '此部分还包含图片、表格、形状或公式，此处不显示。修改或删除文本时会保留它们。',
     stray: (tokens: string) => `此部分没有对应的域：${tokens}。将按文本写入。`,
     aligns: { left: '左', center: '居中', right: '右' },
     bold: '加粗',

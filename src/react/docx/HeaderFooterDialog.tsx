@@ -26,7 +26,7 @@ interface Part {
   sz: string
   /** the alignment goes to every line, also where it is the one shown (a preset's) */
   aligned?: boolean
-  /** holds pictures, tables or shapes the dialog can't show: they stay */
+  /** holds pictures, tables, shapes or equations the dialog can't show: they stay */
   rich: boolean
   /** the fields of the part, as its text shows them */
   tokens: string[]
@@ -74,8 +74,8 @@ const linesOf = (p: Part, was: Part, locale?: string): HFLine[] => {
   const n = parseNumber(p.sz, locale)
   const sz = p.sz === was.sz ? undefined : !p.sz.trim() ? 0 : n !== null && n >= 4 ? n : undefined
   const look = { ...(p.align && (p.aligned || p.align !== was.align) ? { align: p.align } : {}), ...(p.b !== was.b ? { b: !!p.b } : {}), ...(sz !== undefined ? { sz } : {}) }
-  // (all of the text deleted empties the part, what the dialog does not show too)
-  return p.text.trim() || !was.text.trim() ? p.text.split('\n').map((text) => ({ text, ...look })) : []
+  // (all of the text deleted is a line of none, not `[]`: that would take what the dialog does not show too)
+  return p.text.split('\n').map((text) => ({ text, ...look }))
 }
 
 /**

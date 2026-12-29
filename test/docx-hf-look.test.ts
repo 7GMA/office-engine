@@ -16,15 +16,16 @@ afterEach(() => {
   for (const c of clients.splice(0)) c.destroy()
 })
 
-const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 const part = (body: string) => `<w:hdr ${NS}>${body}</w:hdr>`
 
-/** a document with the header `body` */
-async function header(body: string, comments = 0) {
+/** a document with the header `body`, comments 1 to `comments` and the `styles` */
+async function header(body: string, comments = 0, styles = '') {
   const cm = comments ? commentParts(comments) : { files: {}, rels: '', types: '' }
   const d = await open(p(run('body')), {
     sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
     files: { ...cm.files, 'word/header1.xml': part(body) },
+    styles,
     rels: cm.rels + '<Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
     types: cm.types + '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
   })
@@ -151,6 +152,118 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect((await (await header(tbl + ACME)).apply([])).xml).toBe('<w:p/>')
   })
 
+  test('an equation is an object: its letters are no text, it stays whole where it is and takes bold and size as an equation does', async () => {
+    const mr = (t: string) => `<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>${t}</m:t></m:r>`
+    const math = `<m:oMath><m:f><m:num>${mr('1')}</m:num><m:den>${mr('2')}</m:den></m:f></m:oMath>`
+    const line = p(run('half '), math, run(' tail'))
+    expect(await (await header(line)).shown()).toMatchObject({ text: 'half  tail', rich: true })
+    expect((await (await header(line)).apply(['half', 'tail'])).xml).toBe(p(run('half'), math) + p(run('tail')))
+    expect((await (await header(line)).apply(['half  tail', 'half  tail'])).xml).toBe(line + p(run('half '), run(' tail')))
+    expect((await (await header(line)).apply(['half\t{PAGE} tail'])).xml.split(math)).toHaveLength(2)
+    expect((await (await header(line + ACME)).apply(['ACME draft'])).xml).toBe(p(math) + ACME)
+    const { xml } = await (await header(line)).apply(['half  tail'], { b: true, sz: 9 })
+    expect(problems(part(xml))).toEqual([])
+    expect(xml.split('<m:rPr><m:sty m:val="p"/></m:rPr><w:rPr><w:b/><w:bCs/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr><m:t>')).toHaveLength(3)
+    expect(xml).not.toMatch(/<m:(b|bCs|sz|szCs)\b/)
+    // (one that is the result of a field goes with it)
+    const f = p(run('a '), field('QUOTE', math), run(' b'))
+    expect((await (await header(f)).apply(['a {QUOTE}', 'b'])).xml).toBe(p(run('a '), field('QUOTE', math)) + p(run('b')))
+    expect((await (await header(f)).apply(['a b'])).xml).toBe(p(run('a '), run('b')))
+  })
+
+  test('a line moved and typed over at once keeps its look, its link and what is on it', async () => {
+    const pict = '<w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r>'
+    const at = p(run('12 Main Street, ', '<w:color w:val="808080"/>'), `<w:hyperlink w:anchor="x">${run('our site')}</w:hyperlink>`, pict)
+    expect((await (await header(ACME + at)).apply(['99 Main Street, our site', 'ACME draft'])).xml).toBe(at.replace('12', '99') + ACME)
+    expect((await (await header(ACME + at)).apply(['99 Main Street, our site', 'ACME last draft'])).xml).toBe(at.replace('12', '99') + ACME.replace('draft', 'last draft'))
+    // all of the lines, in another order
+    const three = [1, 2, 3].map((n) => styled(`<w:ind w:left="${n}"/>`, run(`${'abc'[n - 1].repeat(4)} ${n}${n} same`)))
+    expect((await (await header(three.join(''))).apply(['cccc 33 other', 'bbbb 22 other', 'aaaa 11 other'])).xml).toBe([...three].reverse().join('').replace(/same/g, 'other'))
+    // (also where each has as much of the line at its place as makes the two of them more than one that stays)
+    const same = 'k l m n o'
+    const two = [styled('<w:ind w:left="1"/>', run(`${same} a b c d e f`)), styled('<w:ind w:left="2"/>', run(`${same} p q r s t u`))]
+    expect((await (await header(two.join(''))).apply([`${same} p q r s t`, `${same} a b c d e`])).xml).toBe(two[1].replace(' u<', '<') + two[0].replace(' f<', '<'))
+  })
+
+  test('three lines put in one have each its look, and what stood on them', async () => {
+    const pict = '<w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r>'
+    for (const [blank, third] of [['', 'third'], [p(), 'third'], ['', 'the third is the longest of all']]) {
+      const { xml, shown } = await (await header(ACME + INTERNAL + blank + p(run(third, '<w:u w:val="single"/>'), pict))).apply([`ACME draft Internal only ${third}`])
+      expect(shown.text).toBe(`ACME draft Internal only ${third}`)
+      expect(xml.match(/<w:p>/g)).toHaveLength(1)
+      for (const x of [BOLD, RED, '<w:u w:val="single"/>', pict]) expect(xml.split(x)).toHaveLength(2)
+    }
+  })
+
+  test('tracked changes, ids of paragraphs and ranges are there once after a line is split or a field typed twice', async () => {
+    const change = (id: number, inside = '') => `<w:b/><w:rPrChange w:id="${id}" w:author="a"><w:rPr>${inside}</w:rPr></w:rPrChange>`
+    const mark = '<w:bookmarkStart w:id="4" w:name="here"/>'
+    const line = `<w:p w14:paraId="0A0A0A0A" w14:textId="77777777"><w:pPr><w:rPr><w:ins w:id="8" w:author="a"/></w:rPr></w:pPr>${mark}${run('one two', change(9))}<w:bookmarkEnd w:id="4"/><w:ins w:id="10" w:author="a">${run(' three')}</w:ins> ${field('DATE', run('1', change(11)))}</w:p>`
+    for (const lines of [['one', 'two three{DATE}'], ['one two three{DATE} and {DATE}'], ['one\ttwo three{DATE}'], ['one two', 'three {DATE}', 'one two three{DATE}']]) {
+      const { xml } = await (await header(line)).apply(lines)
+      expect(problems(part(xml))).toEqual([])
+      const ids = [...xml.matchAll(/<w:(?:ins|rPrChange) w:id="(\d+)"/g)].map((m) => m[1])
+      expect(new Set(ids).size).toBe(ids.length)
+      for (const once of ['paraId', 'textId', 'bookmarkStart', 'bookmarkEnd', 'w:id="9"']) expect(xml.split(once)).toHaveLength(2)
+    }
+  })
+
+  test('a page number typed in a tracked insertion is a field with marks: an insertion holds no simple one', async () => {
+    const line = p(`<w:ins w:id="10" w:author="a">${run('page of', RED)}</w:ins>`)
+    const { xml, shown } = await (await header(line)).apply(['page {PAGE} of'])
+    expect(shown.text).toBe('page {PAGE} of')
+    expect(problems(part(xml))).toEqual([])
+    expect(xml).not.toContain('fldSimple')
+    expect(xml.split(`<w:rPr>${RED}</w:rPr>`)).toHaveLength(1 + 3 + 5)
+  })
+
+  test('breaks, hyphens and spaces', async () => {
+    const line = p('<w:r><w:t>a</w:t><w:cr/><w:t>b</w:t><w:softHyphen/><w:t>c</w:t></w:r>')
+    const h = await header(line)
+    expect((await h.shown()).text).toBe('a b\u00ADc')
+    expect((await h.apply(['a b\u00ADcd'])).xml).toBe(line.replace('>c<', '>cd<'))
+    expect((await h.apply(['a bcd'])).xml).toBe(p('<w:r><w:t>a</w:t><w:cr/><w:t>b</w:t><w:t>cd</w:t></w:r>'))
+    expect((await h.apply(['abcd'])).xml).toBe(p('<w:r><w:t>a</w:t><w:t>b</w:t><w:t>cd</w:t></w:r>'))
+    // (a space at an end of a text is read only where the file says so)
+    const plain = await header(p('<w:r><w:t>one</w:t></w:r>'))
+    expect((await plain.apply(['one '])).xml).toBe(p(run('one ')))
+    // typed: the elements a run has for them
+    expect((await (await header(p(run('ab')))).apply(['a\u00ADb'])).xml).toContain('<w:softHyphen/>')
+    expect((await (await header(p(run('Alpha')))).apply(['Al\npha'])).xml).toContain('<w:br/>')
+  })
+
+  test('alignment and bold are compared with those of the style', async () => {
+    const styles = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="H"/><w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+    const line = styled('<w:pStyle w:val="H"/>', run('x'))
+    const now = async (look: Omit<HFLine, 'text'>) => (await (await header(line, 0, styles)).apply(['x'], look)).xml
+    expect(await (await header(line, 0, styles)).shown()).toMatchObject({ align: 'center', b: true })
+    expect(await now({ align: 'center' })).toBe(line)
+    expect(await now({ align: 'left' })).toBe(line.replace('</w:pPr>', '<w:jc w:val="left"/></w:pPr>'))
+    expect(await now({ b: false })).toContain('<w:b w:val="0"/>')
+  })
+
+  test('all of the text deleted: what the dialog does not show stays', async () => {
+    const pict = '<w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r>'
+    const symbol = '<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>'
+    const h = await header(p(pict) + ACME + p(symbol, run('x')))
+    expect((await h.apply([''])).xml).toBe(p(pict) + p(symbol))
+  })
+
+  test('fields begun and ended far apart: the time grows with the part, not with its square', async () => {
+    const far = async (n: number) => {
+      const h = await header(p(fld('begin').repeat(n)) + p().repeat(n) + p(fld('end').repeat(n)) + p(run('x')))
+      let best = Infinity
+      for (let k = 0; k < 3; k++) {
+        const t0 = performance.now()
+        expect((await h.shown()).text.trim()).toBe('x')
+        best = Math.min(best, performance.now() - t0)
+      }
+      return best
+    }
+    await far(1000)
+    expect((await far(16_000)) / (await far(4000))).toBeLessThan(9)
+  }, 60_000)
+
   test('a header of an RTF file, saved as DOCX', async () => {
     const rtf = String.raw`{\rtf1\ansi{\colortbl;\red192\green0\blue0;}{\header\pard\qc\b ACME draft\par\pard\qr\plain\i\cf1 Internal only\par}\pard body\par}`
     const client = await DocumentClient.open(new File([rtf], 'a.rtf'), { worker: false })
@@ -186,6 +299,8 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
         () => `<w:ins w:id="${id}" w:author="a">${r}</w:ins>`,
         () => `<w:del w:id="${id}" w:author="a"><w:r><w:delText>gone</w:delText></w:r></w:del>`,
         () => `<w:bookmarkStart w:id="${id}" w:name="b${id}"/>${r}<w:bookmarkEnd w:id="${id}"/>`,
+        () => `<m:oMath><m:f><m:num><m:r><m:t>${id}</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>`,
+        () => run('fmt change', `<w:b/><w:rPrChange w:id="${id}" w:author="a"><w:rPr/></w:rPrChange>`),
         () => '<w:r><w:t>q</w:t><w:pict><v:shape id="s" style="width:9pt;height:9pt"/></w:pict><w:t>r</w:t></w:r>',
       ])()
     }
@@ -221,7 +336,10 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       // (a line typed over can hold what is a token only now, or take a number: read as text, the words are the same)
       const plain = (t: string) => t.replace(/ #\d+\}/g, '}').split('\n').filter((l) => l.trim() || !lineOps).join('\n').trimEnd()
       const kept = lines.filter((l, i) => !lineOps && i !== at && was[i]?.trim() && !got.xml.includes(l))
-      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || problems(part(got.xml)).length) failed.push(`${problems(part(got.xml)).join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
+      // (pictures and equations are never lost)
+      const objects = lines.join('').match(/<m:oMath>.*?<\/m:oMath>|<w:pict>/g) ?? []
+      const lost = objects.filter((o) => got.xml.split(o).length !== lines.join('').split(o).length)
+      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || problems(part(got.xml)).length) failed.push(`${problems(part(got.xml)).join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
       for (const c of clients.splice(0)) c.destroy()
     }
     if (failed.length) console.log(`${failed.length} failed\n` + failed.slice(0, 3).join('\n'))

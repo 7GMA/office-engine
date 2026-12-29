@@ -3841,28 +3841,32 @@ const parentMap = (root: RNode): Map<RNode, RNode> => {
 /** the ends of ranges, which outlive the paragraph they stand in when the other end does not go with it */
 const HF_RANGE = /^(commentRange|bookmark|perm|moveFromRange|moveToRange)(Start|End)$/
 
+/** `n`, a copy that stands beside what it was made from: the tracked changes in it with ids of their own */
+function renewed(n: RNode, id: () => number): RNode {
+  if (/^(ins|del|moveFrom|moveTo)$|Change$/.test(local(n.q))) setAttr(n, `${prefixOf(n.q)}id`, String(id()))
+  for (const c of kidsOf(n)) renewed(c, id)
+  return n
+}
+
 /** whether nothing stands in `n` any more: an element of properties alone */
 const hollow = (n: RNode): boolean => kidsOf(n).every((c) => /Pr$/.test(local(c.q)))
 
 /**
  * A line made from `line`, to be typed over: the look of its paragraph and of the runs that show, without what is there
- * once (ranges, pictures, controls). `id`: that of a tracked insertion in it
+ * once (ranges, pictures, controls). `id`: that of a tracked change in it
  */
 function hfCopy(line: RawLine, id: () => number): RawLine {
   const now = new Map<RChild, RNode>()
   const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
-  const rec = (n: RNode): RChild[] => {
+  /** `all`: in a field, of which all goes along */
+  const rec = (n: RNode, all = false): RChild[] => {
     const l = local(n.q)
     if (HF_RANGE.test(l) || l === 'del' || l === 'moveFrom') return []
-    if (l === 'sdt') return kidsOf(kidOf(n, 'sdtContent')).flatMap(rec)
-    let own: RNode = { ...n, c: n.c }
-    if (l === 'r') {
-      own.c = n.c.filter((c) => shown.has(c) || (isNode(c) && local(c.q) === 'rPr')).map((c) => (isNode(c) ? rec(c)[0] : c))
-      if (hollow(own)) return []
-    } else if (shown.has(n)) own = clone(n)
-    else if (RUN_LIKE.has(l) && l !== 'fldSimple') return []
-    else own.c = n.c.flatMap((c) => (isNode(c) ? rec(c) : [c]))
-    if (l === 'ins' || l === 'moveTo') setAttr(own, `${prefixOf(n.q)}id`, String(id()))
+    if (l === 'sdt') return kidsOf(kidOf(n, 'sdtContent')).flatMap((c) => rec(c, all))
+    all ||= shown.has(n)
+    if (RUN_LIKE.has(l) && !all && l !== 'r' && l !== 'fldSimple') return []
+    const own: RNode = { ...n, c: n.c.flatMap((c) => (!isNode(c) ? [c] : l !== 'r' || all || shown.has(c) || local(c.q) === 'rPr' ? rec(c, all) : [])) }
+    if (l === 'r' && hollow(own)) return []
     now.set(n, own)
     return [own]
   }
@@ -3870,14 +3874,15 @@ function hfCopy(line: RawLine, id: () => number): RawLine {
   p.a = p.a.replace(/\s+[\w.-]+:(paraId|textId)\s*=\s*("[^"]*"|'[^']*')/g, '')
   const pPr = kidOf(p, 'pPr')
   for (const pr of [pPr, kidOf(pPr, 'rPr')]) if (pr) unchanged(pr, PARA_CHANGES)
-  return { p, text: line.text, spots: line.spots.map((s) => ({ ...s, nodes: s.nodes.map((x) => ({ run: now.get(x.run)!, node: now.get(x.node)! })) })), holds: false }
+  renewed(p, id)
+  return { p, text: line.text, spots: line.spots.map((s) => ({ ...s, nodes: s.nodes.filter((x) => now.has(x.node)).map((x) => ({ run: now.get(x.run)!, node: now.get(x.node)! })) })), holds: false }
 }
 
 /** a `w:fldSimple` as the runs of a field with marks */
 function complexField(n: RNode): RChild[] {
   const W = prefixOf(n.q)
   const rPr = kidOf(kidOf(n, 'r'), 'rPr')
-  const mark = (c: RNode) => el(`${W}r`, {}, [...(rPr ? [clone(rPr)] : []), c])
+  const mark = (c: RNode) => el(`${W}r`, {}, [...(rPr ? [unchanged(clone(rPr), PARA_CHANGES)] : []), c])
   const char = (type: string) => mark(el(`${W}fldChar`, { [`${W}fldCharType`]: type }))
   return [char('begin'), mark(el(`${W}instrText`, { 'xml:space': 'preserve' }, [escText(getAttr(n, 'instr', true) ?? '')])), char('separate'), ...n.c, char('end')]
 }
@@ -3890,9 +3895,9 @@ interface RunPlace {
 
 /**
  * Types `text` over a line of the part: what is the same stays as the file has it; what is typed has the look of what it
- * takes the place of, else of what is before it, as in Word.
+ * takes the place of, else of what is before it, as in Word. `id`: that of a tracked change in a run cut in two
  */
-function typeLine(line: RawLine, text: string, field: (token: string) => RNode[] | undefined): void {
+function typeLine(line: RawLine, text: string, field: (token: string) => RNode[] | undefined, id: () => number): void {
   const p = line.p as RNode
   const W = prefixOf(p.q)
   const up = parentMap(p)
@@ -3924,7 +3929,7 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
     if (!run.c.slice(0, i).some(content)) return { list, i: at }
     if (run.c.slice(i).some(content)) {
       const rPr = kidOf(run, 'rPr')
-      const rest: RNode = { ...run, c: [...(rPr ? [clone(rPr)] : []), ...run.c.slice(i)] }
+      const rest: RNode = { ...run, c: [...(rPr ? [renewed(clone(rPr), id)] : []), ...run.c.slice(i)] }
       run.c.length = i
       for (const c of kidsOf(rest)) up.set(c, rest)
       up.set(rest, list)
@@ -3955,7 +3960,7 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
     const link = gone.length ? undefined : linkOf(from)
     const out = link && (from === next || linkOf(next) !== link) ? link : undefined
     for (let n = from && up.get(from.nodes[0].run); n && n !== p; n = up.get(n)) if (local(n.q) === 'sdt') for (const pr of kidsOf(n, 'sdtPr')) removeKids(pr, 'showingPlcHdr')
-    const plain = !!from && !out && isText(from) && !new RegExp(`[\\t\u2011\u00AD]|${FIELD_TOKEN}`).test(ins)
+    const plain = !!from && !out && isText(from) && !new RegExp(`[\\t\\n\u2011\u00AD]|${FIELD_TOKEN}`).test(ins)
     /** where in the first text the edit begins */
     const off = from === gone[0] ? at - (from?.at ?? 0) : from === prev ? from.now.length : 0
     for (const s of gone) if (isText(s)) setText(s, s.now.slice(0, Math.max(0, at - s.at)) + s.now.slice(Math.max(0, at + del - s.at)))
@@ -4008,6 +4013,8 @@ function setLineLook(doc: DocxDocument, p: RNode, { align, b, sz }: HFLine): voi
   if (b === undefined && sz === undefined) return
   const styled = !!(doc.styles.para(style).rs.b ?? doc.styles.docRs.b)
   const each = (n: RNode) => {
+    // (not `m:b`: what an equation has of a run stands behind what it has of mathematics)
+    if (/^oMath/.test(local(n.q))) return formatRuns(n, { ...(b === undefined ? {} : { b: b || (styled ? false : null) }), ...(sz === undefined ? {} : { sz: sz || null }) }, W)
     if (local(n.q) !== 'r') return kidsOf(n).forEach((c) => /Pr$/.test(local(c.q)) || each(c))
     let rPr = kidOf(n, 'rPr')
     const off = styled || !!kidOf(rPr, 'rStyle') ? false : null
@@ -4029,7 +4036,9 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   const root = rootEl(nodes)
   if (!root || !/^(hdr|ftr)$/.test(local(root.q))) return hfXml(doc, k, lines)
   const had = partFields(was)
-  const field = (token: string) => had.get(token)
+  let lastId = Math.max(0, ...[...was.matchAll(/<[\w.-]+:(?:ins|del|moveTo|moveFrom|\w+Change)\s[^>]*?\bid\s*=\s*["'](\d{1,9})["']/g)].map((m) => Number(m[1])))
+  const id = () => ++lastId
+  const field = (token: string) => had.get(token)?.map((n) => renewed(clone(n), id))
   const all = partLines<RChild>([root], RAW_TREE, doc.styles)
   if (!all.length) {
     root.c.push(...parseRaw(lines.map((l) => hfParaXml(doc, k, l)).join('')))
@@ -4043,50 +4052,65 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   while (n > 1 && !all[n - 1].text.trim()) n--
   const old = all.slice(0, n)
   const from = pairLines(old.map((l) => l.text), lines.map((l) => l.text))
+  // a line that is another one's more than the one's at its place was moved there, as it was or typed over
+  const like = (i: number, j: number) => likeness(old[i].text, lines[j].text)
+  const sure = from.map((i, j) => i >= 0 && like(i, j) >= 0.5)
+  const taken = new Set(from.filter((_, j) => sure[j]))
+  const moved = lines.flatMap((_, j) => (sure[j] ? [] : old.flatMap((_, i) => (taken.has(i) ? [] : [{ i, j, like: like(i, j) }]))))
   const inPlace = new Set(from.filter((i) => i >= 0))
+  for (const { i, j } of moved.filter((m) => m.like >= 0.5).sort((a, b) => b.like - a.like)) {
+    if (sure[j] || taken.has(i)) continue
+    inPlace.delete(from[j])
+    const other = from.indexOf(i)
+    if (other >= 0) from[other] = -1
+    inPlace.delete(i)
+    from[j] = i
+    sure[j] = true
+    taken.add(i)
+  }
+  if (!inPlace.size) inPlace.add(from.find((i) => i >= 0)!)
   const left = new Set(old.keys())
-  for (const i of inPlace) left.delete(i)
-  from.forEach((i, j) => {
-    // a line that is the same somewhere else was moved there
-    const at = i < 0 ? [...left].find((x) => old[x].text === lines[j].text) : undefined
-    if (at !== undefined) from[j] = at, left.delete(at)
-  })
-  let lastId = Math.max(0, ...[...was.matchAll(/<[\w.-]+:(?:ins|del|moveTo|moveFrom|\w+Change)\s[^>]*?\bid\s*=\s*["'](\d{1,9})["']/g)].map((m) => Number(m[1])))
+  for (const i of from) left.delete(i)
   const now = from.map((i, j): RawLine => {
     if (i >= 0) return old[i]
     const near = [from.slice(0, j).reverse(), from.slice(j)].flatMap((side) => side.find((x) => x >= 0) ?? [])
     const like = near.map((x) => likeness(old[x].text, lines[j].text))
-    return hfCopy(old[near[like[1] > like[0] ? 1 : 0]], () => ++lastId)
+    return hfCopy(old[near[like[1] > like[0] ? 1 : 0]], id)
   })
   const drop = (p: RNode) => {
     const at = up.get(p)!
     at.c.splice(at.c.indexOf(p), 1)
     if (at !== root && hollow(at)) drop(at)
   }
-  // a line put behind another: one paragraph, of the runs of both
-  for (const i of [...left]) {
-    for (const other of [i - 1, i + 1]) {
-      const j = from.indexOf(other)
-      if (j < 0 || !old[i].text.trim()) continue
-      const [a, b] = other < i ? [now[j], old[i]] : [old[i], now[j]]
-      if (likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(now[j].text, lines[j].text)) continue
+  // lines put one behind the other: one paragraph, of the runs of all
+  const into = new Map(from.flatMap((i, j) => (i < 0 ? [] : [[i, j]])))
+  const join = (i: number): boolean =>
+    !!old[i].text.trim() &&
+    [-1, 1].some((by) => {
+      let other = i + by
+      while (left.has(other) && !old[other].text.trim()) other += by
+      const j = into.get(other)
+      if (j === undefined) return false
+      const [a, b] = by < 0 ? [now[j], old[i]] : [old[i], now[j]]
+      if (likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(now[j].text, lines[j].text)) return false
       const [to, gone] = [node(now[j]), node(old[i])]
       const more = gone.c.filter((c) => !isNode(c) || local(c.q) !== 'pPr')
       const pPr = kidOf(to, 'pPr')
-      to.c.splice(other < i ? to.c.length : pPr ? to.c.indexOf(pPr) + 1 : 0, 0, ...more)
+      to.c.splice(by < 0 ? to.c.length : pPr ? to.c.indexOf(pPr) + 1 : 0, 0, ...more)
       now[j] = { p: to, text: a.text + b.text, spots: [...a.spots, ...b.spots.map((s) => ({ ...s, at: s.at + a.text.length }))], holds: a.holds || b.holds }
       drop(gone)
-      left.delete(i)
-      break
-    }
-  }
-  now.forEach((l, j) => typeLine(l, lines[j].text, field))
+      into.set(i, j)
+      return left.delete(i)
+    })
+  // (one that has a joined one beside it only now, too)
+  while ([...left].filter(join).length);
+  now.forEach((l, j) => typeLine(l, lines[j].text, field, id))
   // the lines taken out; the ends of ranges that go on elsewhere, and comments, go to the line next to them
   const stay = [...from.keys()].filter((j) => inPlace.has(from[j]))
   const first = new Map<RNode, RChild[]>()
   for (const i of [...left].sort((a, b) => a - b)) {
     if (old[i].holds) {
-      typeLine(old[i], '', field)
+      typeLine(old[i], '', field, id)
       continue
     }
     const p = node(old[i])

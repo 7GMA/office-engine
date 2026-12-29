@@ -113,11 +113,11 @@ export interface PartLine<N> {
   text: string
   /** where the text is, in its order */
   spots: LineSpot<N>[]
-  /** it holds what the dialog does not show and only it has: a picture, a shape, an end of a field that goes on in another paragraph */
+  /** it holds what the dialog does not show and only it has: a picture, a shape, an equation, a symbol, an end of a field that goes on in another paragraph */
   holds: boolean
 }
 
-const OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'contentPart'])
+const OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'contentPart', 'sym', 'oMath', 'oMathPara'])
 
 /** the lines of the part `root` as its dialog shows them: no text that is hidden or that a tracked change deletes */
 export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: StyleSheet): PartLine<N>[] {
@@ -143,13 +143,15 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
       const name = tree.name(c)
       if (!name || APART.has(name)) continue
       if (name === 'r') fn(c, gone)
-      else if (fields.has(c) || covered.has(c)) fn(c, gone)
+      // (an equation is an object: its letters are not a line's, but places in fractions, roots…)
+      else if (fields.has(c) || covered.has(c) || OBJECTS.has(name)) fn(c, gone)
       else eachRun(c, fn, gone || name === 'del' || name === 'moveFrom')
     }
   }
   // the marks of the fields that are not in the list (a link, one over several paragraphs): one never ended hides nothing
   const ended = new Set<N>()
-  const across = new Set<number>()
+  /** how many of them go on in a paragraph: for each, what it has more than the one before it */
+  const across = new Int32Array(paras.length + 1)
   const begun: { mark: N; i: number }[] = []
   const mark = (c: N) => (tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined)
   paras.forEach((p, i) =>
@@ -160,19 +162,21 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
         else if (type === 'end') {
           const b = begun.pop()
           if (b) ended.add(b.mark).add(c)
-          for (let k = b?.i ?? i; k <= i; k++) if (b?.i !== i) across.add(k)
+          if (b?.i !== i) across[b?.i ?? i]++, across[i + 1]--
         }
       }
     }),
   )
-  for (const { i } of begun) across.add(i)
+  for (const { i } of begun) across[i]++, across[i + 1]--
+  for (let i = 1; i < paras.length; i++) across[i] += across[i - 1]
   const objects = (n: N): boolean => tree.kids(n).some((c) => OBJECTS.has(tree.name(c)) || objects(c))
-  /** the open fields, each whether it is in its result */
+  /** the open fields, each whether it is in its result, and how many are not */
   const open: boolean[] = []
+  let asking = 0
   return paras.map((p, i) => {
     const spots: LineSpot<N>[] = []
     let text = ''
-    let holds = across.has(i)
+    let holds = across[i] > 0
     const style = styles.para(val(kid(kid(p, 'pPr'), 'pStyle')))
     const base = overStyles({ ...styles.docRs }, style.rs, styles.docRs)
     const hidden = (run: N) => {
@@ -190,17 +194,22 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
       if (f && all) put(f.token, all, true)
     }
     eachRun(p, (run, gone) => {
-      if (tree.name(run) !== 'r') return putField(fields.get(run))
+      if (tree.name(run) !== 'r') {
+        holds ||= OBJECTS.has(tree.name(run)) && !covered.has(run)
+        return putField(fields.get(run))
+      }
       holds ||= objects(run)
       const none = gone || hidden(run)
       for (const c of tree.kids(run)) {
         putField(fields.get(c))
         const type = mark(c)
         if (covered.has(c)) continue
-        if (type === 'begin' && ended.has(c)) open.push(false)
-        else if (type === 'separate' && open.length) open[open.length - 1] = true
-        else if (type === 'end' && ended.has(c)) open.pop()
-        if (none || open.includes(false)) continue
+        if (type === 'begin' && ended.has(c)) open.push(false), asking++
+        else if (type === 'separate' && open.length) {
+          if (!open[open.length - 1]) asking--
+          open[open.length - 1] = true
+        } else if (type === 'end' && ended.has(c) && !open.pop()) asking--
+        if (none || asking) continue
         switch (tree.name(c)) {
           case 't': put(tree.text(c).replace(/\r\n|[\t\r\n]/g, ' '), [{ run, node: c }]); break
           case 'tab': put('\t', [{ run, node: c }]); break
