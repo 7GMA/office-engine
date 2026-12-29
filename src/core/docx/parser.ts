@@ -320,12 +320,14 @@ export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): Pa
   const uneven = own.length > 1 && own.length <= 12 && own.every(([cw, gap]) => cw >= 1 && cw < 1584 && gap < 1584)
   const n = own.length > 1 ? own.length : Number(cols?.a.num ?? 1)
   const gutter = num(mar?.a.gutter, 0)! / 20
+  const [mt, mb] = [t(mar?.a.top, 72), t(mar?.a.bottom, 72)]
   // (facing pages have it between them, never at the top)
   const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
   return {
     w, h,
-    mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
+    mt, mr: t(mar?.a.right ?? mar?.a.end, 72), mb, ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
+    ...(Number(mar?.a.top) < 0 ? { fixedTop: mt } : {}), ...(Number(mar?.a.bottom) < 0 ? { fixedBottom: mb } : {}),
     ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
     ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36), ...(uneven ? { colOwn: own } : {}) } : {}),
     ...(['1', 'true', 'on'].includes(cols?.a.sep ?? '') ? { colSep: true } : {}),

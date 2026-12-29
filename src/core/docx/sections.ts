@@ -69,7 +69,24 @@ export function sidesOf(page: PageSetup, number = 1): PageSetup {
   const inner = page.ml + (page.gutterAt ? 0 : g)
   const outer = page.mr + (page.gutterAt === 'right' ? g : 0)
   const turned = page.mirror && number % 2 === 0
-  return { ...page, gutter: undefined, mt: page.mt + (top ? g : 0), ml: turned ? outer : inner, mr: turned ? inner : outer }
+  return { ...page, gutter: undefined, mt: page.mt + (top ? g : 0), ...(top && page.fixedTop !== undefined ? { fixedTop: page.fixedTop + g } : {}), ml: turned ? outer : inner, mr: turned ? inner : outer }
+}
+
+/** whether the header (`foot`: the footer) moves the text when it reaches past the margin: not where the margin is an exact one */
+export const movesText = (page: PageSetup, foot = false) => (foot ? page.fixedBottom !== page.mb : page.fixedTop !== page.mt)
+
+/** the least room a tall header and footer leave the text (px): a line of it, on the page (over the header, where that is as tall as the page) */
+export const LEAST_TEXT = 24
+const LEAST_PT = LEAST_TEXT * 0.75
+
+/**
+ * The margins above and below the text of a page (pt) whose header and footer are `header` and `footer` high (pt): one
+ * that reaches past its margin moves the text.
+ */
+export function textArea(page: PageSetup, header: number, footer: number): { mt: number; mb: number } {
+  const most = (own: number, asked: number, other: number) => Math.max(own, Math.min(asked, page.h - other - LEAST_PT))
+  const mt = header && movesText(page) ? most(page.mt, page.header + header, page.mb) : page.mt
+  return { mt, mb: footer && movesText(page, true) ? most(page.mb, page.footer + footer, mt) : page.mb }
 }
 
 /** the header and footer a page shows: its section's first, even or default ones */

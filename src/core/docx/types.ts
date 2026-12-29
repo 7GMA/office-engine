@@ -873,6 +873,9 @@ export interface PageSetup {
   ml: number
   header: number
   footer: number
+  /** the margin above and below the file sets as an exact one (a negative number): while it is the margin, a tall header or footer does not move the text (see `textArea`) */
+  fixedTop?: number
+  fixedBottom?: number
   /** room for the binding beside a margin, in pt, and where it is (absent: on the left); see `sidesOf` */
   gutter?: number
   gutterAt?: 'top' | 'right'
