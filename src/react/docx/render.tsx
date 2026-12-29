@@ -120,6 +120,27 @@ function lineHeight(ps: ParaStyle): string | number | undefined {
   return +(ps.line * 1.17).toFixed(3)
 }
 
+/**
+ * Lines of an exact height are that high whatever is in them. A line box of the browser holds the paragraph's own font
+ * at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
+ * baseline, and the line grows. So the runs take no height of their own (`EXACT`), each in the middle of its letters, and
+ * the paragraph has the font of its text (of several sizes, one in the middle), so that they are inside its line.
+ */
+function exactFont(p: Paragraph): CSSProperties | undefined {
+  if (p.ps.lineRule !== 'exact' || !p.ps.line) return undefined
+  const text = p.runs.filter((x): x is Extract<Inline, { t: 'text' | 'field' | 'ref' }> => x.t === 'field' || ((x.t === 'text' || x.t === 'ref') && !!x.text))
+  if (!text.length) return {}
+  // (raised or lowered text is smaller, and in the line of the text beside it)
+  const own = text.some((x) => !x.s.va) ? text.filter((x) => !x.s.va) : text
+  const sizes = [...new Set(own.map((x) => (x.s.sz ? `${x.s.sz}pt` : EXACT.fontSize)))]
+  return { fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].s.font ?? EXACT.fontFamily }
+}
+/** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
+const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
+const inExact = (css: CSSProperties, exact: boolean | undefined): CSSProperties => (exact ? { ...EXACT, ...css } : css)
+/** (what has lines of its own in it: the font only) */
+const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
+
 /** contextual spacing flags: 'b' drop space before, 'a' drop space after */
 export type Spacing = '' | 'b' | 'a' | 'ba'
 
@@ -170,11 +191,11 @@ function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; 
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
  * along as an annotation. A formula that cannot be drawn shows its source, its reason as the tooltip.
  */
-function MathView({ math, sz, attrs, style }: { math: TexMath; sz?: number; attrs: { title?: string }; style: CSSProperties }) {
+function MathView({ math, sz, attrs, style, exact }: { math: TexMath; sz?: number; exact?: boolean; attrs: { title?: string }; style: CSSProperties }) {
   const display = math.delim === '$$'
   const { node, error } = useMemo(() => texToMathml(math.tex, display), [math.tex, display])
   return (
-    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
+    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...objExact(exact), ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
       {mathEl(node)}
     </span>
   )
@@ -284,7 +305,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; /** in lines of an exact height (see `exactFont`) */ exact?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = {
@@ -299,7 +320,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       const span = (
         <span
           data-o={o}
-          style={tc ? trackCss(tc, runCss(x.s)) : runCss(x.s)}
+          style={inExact(tc ? trackCss(tc, runCss(x.s)) : runCss(x.s), exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
@@ -312,16 +333,16 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
     case 'field': {
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={runCss(x.s)}>
+        <span {...obj} style={inExact(runCss(x.s), exact)}>
           {v}
         </span>
       )
     }
     case 'ref':
-      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} />
+      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s)}>
+        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
           {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
         </span>
       )
@@ -336,7 +357,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
           <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={pictureKey(ctx.client, x)} />
         )
       return (
-        <span {...obj} data-cm={x.cm?.join(' ')}>
+        <span {...obj} data-cm={x.cm?.join(' ')} style={exact ? EXACT : undefined}>
           {linked(ctx, x.href, img)}
         </span>
       )
@@ -346,7 +367,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
         <span
           {...obj}
           className="de-tbox"
-          style={{ width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), ...inkOver(x.fill), border: x.border }}
+          style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, minHeight: x.h ? `${x.h}pt` : undefined, background: cssColor(x.fill), ...inkOver(x.fill), border: x.border }}
         >
           {x.blocks.map((b, i) => (
             <BlockView key={i} block={b} ctx={ctx} />
@@ -369,7 +390,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
           {x.label}
         </span>
       ) : (
-        <span {...obj} />
+        <span {...obj} style={exact ? EXACT : undefined} />
       )
     }
   }
@@ -396,7 +417,7 @@ function inkCss(s: RunStyle | undefined): CSSProperties {
  * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
  * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`.
  */
-function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editable: boolean }) {
+function MarkerView({ m, ps, editable, exact }: { m: ListMarker; ps: ParaStyle; editable: boolean; exact?: boolean }) {
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
@@ -405,7 +426,7 @@ function MarkerView({ m, ps, editable }: { m: ListMarker; ps: ParaStyle; editabl
       className="de-marker"
       contentEditable={editable ? false : undefined}
       data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
-      style={{ ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined }}
+      style={{ ...objExact(exact), ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { marginBlock: `${-ps.line! / 2}pt` } : {}) }}
     >
       {m.jc ? (
         // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
@@ -454,6 +475,9 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     style.boxSizing = 'border-box'
     style.height = height
   }
+  const strut = visible ? exactFont(p) : undefined
+  const exact = !!strut
+  Object.assign(style, strut)
   const editable = ctx.editable && pa !== undefined
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
   const end = last ? p.end : undefined
@@ -477,7 +501,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} />)
+      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
     }
     o += n
   })
@@ -497,7 +521,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       contentEditable={ctx.editable && !editable ? false : undefined}
     >
       {first && p.marker && (
-        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} />
+        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} />
       )}
       {outlined && p.bm?.map((name) => (boxed?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
@@ -510,7 +534,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
           '\u200B'
         ))}
       {last && endsInBreak(p) && (
-        <span data-o={o} data-empty="" style={{ fontSize: pt(p.markSz), fontFamily: p.markFont }}>
+        <span data-o={o} data-empty="" style={{ ...(exact ? EXACT : {}), fontSize: pt(p.markSz) ?? (exact ? EXACT.fontSize : undefined), fontFamily: p.markFont ?? (exact ? EXACT.fontFamily : undefined) }}>
           {'\u200B'}
         </span>
       )}
