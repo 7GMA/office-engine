@@ -356,9 +356,9 @@ describe('what counts as a change made in between (#513)', () => {
     }
     for (const wait of [false, true]) {
       const when = wait ? 'a moment after it was closed' : 'at once after it was closed'
-      test(`${file}: ${Object.keys(k.same).join(', ')}: none, ${when}`, async () => {
+      test(`${file}: a save, ${Object.keys(k.same).join(', ')}: none, ${when}`, async () => {
         const [a, b] = await room()
-        for (const [name, f] of [['nothing', async () => {}] as const, ...Object.entries(k.same)]) {
+        for (const [name, f] of [['nothing', async () => {}] as const, ['a save', (c: DocumentClient) => c.call('save')] as const, ...Object.entries(k.same)]) {
           a.collab.close()
           if (wait) await sleep(30)
           await f(a.client)

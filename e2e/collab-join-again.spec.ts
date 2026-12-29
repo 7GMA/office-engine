@@ -32,9 +32,9 @@ async function pair(name = 'a.docx', body?: Blob) {
   }
   return { id, ann: await join('Ann'), bob: await join('Bob') }
 }
-/** gives Ann's viewer each of these rooms in turn (null: none), without waiting for one to be joined */
-const rooms = (v: Viewer, list: (string | null)[]) =>
-  v.page.evaluate(
+/** gives Ann's viewer each of these rooms in turn (null: none), without waiting for one to be joined; the last one left is left when it returns */
+const rooms = async (v: Viewer, list: (string | null)[]) => {
+  await v.page.evaluate(
     async ([list, transport]) => {
       for (const room of list) {
         window.__setProps({ collab: room ? { transport, room, base: 0, user: { name: 'Ann' } } : undefined } as never)
@@ -43,6 +43,8 @@ const rooms = (v: Viewer, list: (string | null)[]) =>
     },
     [list, `ws://localhost:${PORT}/collab`] as const,
   )
+  if (list.at(-1) === null) await v.page.locator('.de-collab-status').waitFor({ state: 'detached' })
+}
 const shows = (v: Viewer, want: string) =>
   v.page
     .waitForFunction((w) => document.querySelector('.de-pages')!.textContent!.replace(/\u200b|\ufeff/g, '').trim() === w, want, { timeout: 8000 })
