@@ -386,6 +386,17 @@
   position: relative;
   transform-origin: 0 0;
 }
+/* a line between text columns, as long as the longest of them */
+.de-col-sep { position: relative; }
+.de-col-sep::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--docx-col-gap, 0pt));
+  border-left: 0.5pt solid currentColor;
+  pointer-events: none;
+}
 .de-page-skeleton {
   position: absolute;
   background: var(--de-page);

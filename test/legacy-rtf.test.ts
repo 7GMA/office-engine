@@ -710,8 +710,11 @@ describe('paragraph formatting', () => {
     const rtf = doc(String.raw`\pard one\line two\page three\column four\tab five\emdash\endash\bullet\lquote\rquote\ldblquote\rdblquote soft\-hyphen non\_breaking\par`)
     expect(await part(rtf)).toContain('<w:br w:type="column"/>')
     const { paras } = await open(rtf)
-    expect(texts(paras)).toEqual(['one\ntwo', 'three[\n]four\tfive\u2014\u2013\u2022\u2018\u2019\u201c\u201dsoft\u00adhyphen non\u2011breaking'])
+    expect(texts(paras)).toEqual(['one\ntwo', 'three', 'four\tfive\u2014\u2013\u2022\u2018\u2019\u201c\u201dsoft\u00adhyphen non\u2011breaking'])
     expect(paras[1].pb).toBe(true)
+    expect(paras[1].br?.col).toBeUndefined()
+    // (a column break starts the next column)
+    expect([paras[2].pb, paras[2].br?.col]).toEqual([true, true])
   })
 })
 

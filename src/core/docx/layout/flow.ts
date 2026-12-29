@@ -9,7 +9,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection } from '../sections'
+import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
@@ -84,6 +84,10 @@ interface PageState extends PageNumbering {
   units: Unit[]
   /** the first unit of the columns of the section on the page */
   region: number
+  /** a column break is in them: they are as long as it makes them */
+  broken?: boolean
+  /** lines stand between them */
+  sep?: boolean
   /** the sections whose text is on the page */
   secs: Set<number>
   /** the header's and the footer's heights the text was placed by */
@@ -417,11 +421,27 @@ class Flow {
     const gap = n > 1 ? (s.colGap ?? 36) * PX : 0
     const width = (s.w - s.ml - s.mr) * PX
     const w = Math.max(1, (width - gap * (n - 1)) / n)
-    page.frames = Array.from({ length: n }, (_, k) => ({ x: s.ml * PX + k * (w + gap), w, top }))
+    this.separate(page)
+    page.frames = s.colOwn ? columnsIn(s).map((c) => ({ x: (s.ml + c.x) * PX, w: Math.max(1, c.w * PX), top })) : Array.from({ length: n }, (_, k) => ({ x: s.ml * PX + k * (w + gap), w, top }))
+    page.sep = s.colSep
     page.col = 0
     page.y = top
     page.used = page.frames.map(() => top)
     page.region = page.units.length
+    page.broken = false
+  }
+
+  /** the lines between the columns the text of a section reached on the page, as long as the longest of them */
+  private separate(page: PageState) {
+    if (!page.sep || !page.col) return
+    const top = page.frames[0].top
+    const bottom = Math.max(page.y, ...page.used)
+    if (bottom <= top) return
+    for (let k = 1; k <= page.col; k++) {
+      const a = page.frames[k - 1]
+      const x = (a.x + a.w + page.frames[k].x) / 2
+      page.body.push({ t: 'path', d: [{ k: 'M', x, y: top }, { k: 'L', x, y: bottom }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.5 * PX } })
+    }
   }
 
   /** something of the text is on the page: the page is one of its section's (SECTIONPAGES) */
@@ -454,7 +474,8 @@ class Flow {
     const n = page.frames.length
     const units = page.units.slice(page.region).filter((u) => u.h > 0 || u.items[1] > u.items[0])
     this.keptNext = false
-    if (n < 2 || units.length < 2) return
+    // (lines cannot be moved between columns of different widths)
+    if (n < 2 || units.length < 2 || page.broken || page.setup.colOwn) return
     const top = page.frames[0].top
     /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
     let runs: number[] = []
@@ -498,6 +519,7 @@ class Flow {
       y += u.h
       bottom = Math.max(bottom, top + y)
     }
+    page.col = col
     page.y = bottom
     page.used = page.used.map(() => bottom)
   }
@@ -691,7 +713,10 @@ class Flow {
   /** Places paragraph `i` of a section (and returns the index placed last). */
   private async placeParas(blocks: Block[], i: number): Promise<number> {
     const p = blocks[i] as Paragraph
-    if (p.pb && this.page.content) await this.newPage(this.curSec())
+    if (p.br?.col) {
+      this.page.broken = true
+      await this.advance()
+    } else if (p.pb && this.page.content) await this.newPage(this.curSec())
     // the mark left behind a page break takes no line of the new page (a number of its own would be drawn there)
     if (markOnly(p)) {
       for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
@@ -728,6 +753,12 @@ class Flow {
           const base: number = old.lines[k].top
           pb = { ...old, m, lines: [...old.lines.slice(0, k), ...rest.map((l) => ({ ...l, top: l.top + base }))] }
         }
+      }
+      // the rest of it in a column of another width: its lines are broken again from there
+      if (k > 0 && pb && Math.abs(pb.width - frame.w) > 0.01) {
+        const old: PBox = pb
+        const base: number = old.lines[k].top
+        pb = { ...old, width: frame.w, lines: [...old.lines.slice(0, k), ...breakPara(old.m, frame.w, undefined, old.lines[k].from, this.past).map((l) => ({ ...l, top: l.top + base }))] }
       }
       if (k === 0) {
         // its floats first: they stand by the paragraph's top, and its own lines go around them
@@ -1196,6 +1227,7 @@ class Flow {
       }
     }
     // the text between the margins of a section that centers it (or puts it at the bottom)
+    this.separate(p)
     let body: DrawItem[] = p.body
     const dy = dropOf(sec.sx, p.bottom - p.notesH - Math.max(p.y, ...p.used))
     if (dy > 0) {

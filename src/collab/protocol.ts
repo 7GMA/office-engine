@@ -194,8 +194,9 @@
  * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
  *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
  * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
+ * - 90: a column break of a document cuts its paragraph in two parts, as a page break does (it was a character of it)
  */
-export const OPS_REV = 89
+export const OPS_REV = 90
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
