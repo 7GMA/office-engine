@@ -705,7 +705,7 @@ describe('xlsx arrays over several cells', () => {
     await v.clickCell('A1')
     await v.page.keyboard.press('Shift+ArrowDown')
     // (the Name box says which name they have, #420)
-    expect(await v.page.locator('.de-fx-ref').innerText()).toBe('Vals')
+    await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-fx-ref')?.innerText === 'Vals')
     await v.page.keyboard.press('ControlOrMeta+x')
     await v.page.locator('.de-taken').waitFor()
     await v.clickCell('E1')
