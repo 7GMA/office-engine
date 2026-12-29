@@ -946,6 +946,64 @@ describe('gutter and facing pages (#752)', () => {
   })
 })
 
+describe('tab stops past the end of the line (#768)', () => {
+  const stops = (...t: [string, number][]) => `<w:tabs>${t.map(([a, pos]) => `<w:tab w:val="${a}" w:pos="${pos * 20}"/>`).join('')}</w:tabs>`
+  const tabbed = (pPr: string, ...parts: string[]) => `<w:p><w:pPr>${pPr}</w:pPr><w:r>${parts.map((t, i) => `${i ? '<w:tab/>' : ''}<w:t xml:space="preserve">${t}</w:t>`).join('')}</w:r></w:p>`
+  /** the lines of the page: their text, and where the last piece of it ends (pt from the text margin) */
+  const ends = async (body: string, parts: DocxParts = {}) => lines((await layout(body, parts))[0]).map((l) => [l.text, Math.round((l.end - 96) * 0.75)])
+  const right = (pos: number) => stops(['right', pos])
+  const indR = (pt: number) => `<w:ind w:right="${pt * 20}"/>`
+
+  test('the text at a right stop past the right indent, or in the margin, stays on its line and ends there', async () => {
+    const line = (pos: number, pt = 0) => tabbed(right(pos) + indR(pt), 'Chapter 1', '15')
+    expect(await ends(line(468) + line(468, 36) + line(470) + line(500))).toEqual([['Chapter 115', 468], ['Chapter 115', 468], ['Chapter 115', 470], ['Chapter 115', 500]])
+    // with a space in it, and in runs
+    expect(await ends(tabbed(right(468) + indR(36), 'Chapter', 'page 15'))).toEqual([['Chapterpage 15', 468]])
+    // a title longer than a line still ends at the indent: only its last line has the number
+    const long = await ends(tabbed(right(468) + indR(60), 'aaaaaaaaa '.repeat(6).trim(), '15'))
+    expect(long.length).toBe(2)
+    expect(long[0][1]).toBeLessThanOrEqual(408)
+    expect(long[1]).toEqual(['aaaaaaaaa aaaaaaaaa aaaaaaaaa15', 468])
+  })
+
+  test('a tab after such text that has no room ends the line: the text at the stop stays, what follows starts the next line', async () => {
+    expect(await ends(tabbed(stops(['center', 490], ['right', 500]) + indR(36), 'a', 'b', 'c'))).toEqual([['ab', 496], ['c', 12]])
+    expect(await ends(tabbed(right(468) + indR(36), 'a', 'bb', 'c'))).toEqual([['abb', 468], ['c', 12]])
+  })
+
+  test('a line full to its end, with a space before the tab: the tab on the next line goes to its stop, as without such text', async () => {
+    const full = 'b'.repeat(39) + ' '
+    expect(await ends(tabbed(right(468), full, '15'))).toEqual([[full, 474], ['15', 468]])
+    expect(await ends(tabbed(stops(['left', 72]), full, '15'))).toEqual([[full, 474], ['15', 96]])
+    expect(await ends(tabbed('', full, '15'))).toEqual([[full, 474], ['15', 60]])
+  })
+
+  test('centre and decimal stops, and several stops after another', async () => {
+    expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
+    expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])
+    expect(await ends(tabbed(stops(['right', 440], ['right', 490]) + indR(36), 'a', '1', '2'))).toEqual([['a12', 490]])
+  })
+
+  test('as before: no room at the stop, a stop off the page, in a cell or beside a text column', async () => {
+    // (the title reaches so far that the number has no room before the stop: it goes to the next line)
+    expect((await ends(tabbed(right(440) + indR(36), 'a'.repeat(35), '12345'))).length).toBe(2)
+    expect((await ends(tabbed(right(600), 'a', '15'))).length).toBe(2)
+    expect((await ends(table([['x']], { widths: [4000] }).replace(para('x'), tabbed(right(230), 'a', '15')))).length).toBe(2)
+    const cols = { sectPr: sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>') }
+    expect((await ends(tabbed(right(230), 'a', '15'), cols)).length).toBe(2)
+    // past the indent of the cell or column only: on the line
+    expect((await ends(tabbed(right(200) + indR(36), 'a', '15'), cols))).toEqual([['a15', 200]])
+    // a left stop past the end: its text goes to the next line
+    expect((await ends(tabbed(stops(['left', 460]) + indR(36), 'a', '15'))).length).toBe(2)
+  })
+
+  test('in a header, with the margin of its page', async () => {
+    const header = `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${tabbed(right(500), 'left', '7')}</w:hdr>`
+    const parts: DocxParts = { files: { 'word/header1.xml': header }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` }
+    expect((await ends(para('body'), parts))[0]).toEqual(['left7', 500])
+  })
+})
+
 describe('balanced columns', () => {
   test('columns that a continuous break ends are balanced; the next section starts below them', async () => {
     const body = many(10) + `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')}</w:sectPr></w:pPr></w:p>` + para('after')
