@@ -22,6 +22,8 @@ interface Part {
   at: string
   url: string
   cid?: string
+  /** its address was the picture itself, a data: URL */
+  own?: true
   /** the picture as a data: URL, null for what is none (made when it is asked for) */
   data?: string | null
 }
@@ -58,45 +60,106 @@ const loosely = (url: string) => url.normalize('NFC').toLowerCase().replace(/\s+
 /** a relative address (or one of a file on a disk) without the way up or down to it */
 const pathOf = (at: string) => loosely(fullAddress(at, NOWHERE)).replace(/^[a-z]+:\/\/[^/]*/, '')
 
-/** the parts of a message that are no multipart, those of nested ones in their place */
-function leaves(e: Entity, base: string, out: Part[] = [], depth = 0): Part[] {
-  const { value: type, params } = parseParams(header(e, 'content-type'))
+/** a header's value up to what may follow it: also where the `;` is left out (`text/html charset=utf-8`) */
+const typeOf = (e: Entity) => /^[^\s;,(]*/.exec((header(e, 'content-type') ?? '').trim())![0].toLowerCase()
+
+/** the boundary a header names, read as programs that keep to no rules write it: a `(` in it without quotes, a line of its own */
+function looseBoundary(head: string): string | undefined {
+  const m = /boundary=(?:"([^"\r\n]+)"|"?([^"\s;]+))/i.exec(head)
+  return m?.[1] ?? m?.[2]
+}
+
+/** the parts of a multipart that are none themselves, those of nested ones in their place */
+function leaves(raw: string, base: string, out: Part[], depth = 0): Part[] {
+  const e = parseEntity(raw)
+  const type = typeOf(e)
+  const { params } = parseParams(header(e, 'content-type'))
   const at = headerText(e, 'content-location').trim()
-  if (type.startsWith('multipart/') && params.boundary) {
-    if (depth < MAX_DEPTH) for (const p of splitMultipart(e.body, params.boundary)) leaves(parseEntity(p), at ? fullAddress(at, base) : base, out, depth + 1)
-    return out
+  if (type.startsWith('multipart/')) {
+    if (depth >= MAX_DEPTH) return out
+    for (const boundary of [params.boundary, looseBoundary(header(e, 'content-type')!)]) {
+      const inside = boundary ? splitMultipart(e.body, boundary, true) : []
+      for (const p of inside) leaves(p, at ? fullAddress(at, base) : base, out, depth + 1)
+      if (inside.length) return out
+    }
   }
   const cid = unbracketed(header(e, 'content-id'))
+  // (a picture given as its data: URL has no other address, and is wherever it is named)
   const named = at || (params.name ?? parseParams(header(e, 'content-disposition')).params.filename ?? '')
-  out.push({ e, type, charset: params.charset, at: named, url: named && fullAddress(named, base), ...(cid ? { cid } : {}) })
+  const own = /^data:/i.test(named)
+  const charset = params.charset ?? /charset="?([^"\s;]+)/i.exec(header(e, 'content-type') ?? '')?.[1]
+  out.push({ e, type, charset, at: own ? '' : named, url: own || !named ? '' : fullAddress(named, base), ...(cid ? { cid } : {}), ...(own ? { own: true as const } : {}) })
   return out
 }
 
-/** the part an address of the page names, or undefined */
+const isPage = (p: Part) => /^(?:text\/html|application\/xhtml\+xml)$/.test(p.type)
+
+/**
+ * The parts of the file, and which of them is the page. Exports are written by hand more often than not, and opened in
+ * Word all the same: a boundary that does not begin its line, or no empty line after the first headers, is taken for
+ * what it means. The ways to read the file are tried from the strictest on, until one finds a page.
+ */
+function readParts(raw: string): { parts: Part[]; page?: Part } {
+  const top = parseEntity(raw)
+  const { params } = parseParams(header(top, 'content-type'))
+  const at = headerText(top, 'content-location').trim()
+  const base = at ? fullAddress(at, NOWHERE) : NOWHERE
+  const start = unbracketed(params.start)
+  const found = (parts: Part[]) => parts.find((p) => start && p.cid === start && isPage(p)) ?? parts.find(isPage)
+  const blank = /\r?\n\r?\n/.exec(raw)?.index
+  const loose = looseBoundary(raw.slice(0, blank ?? 2048))
+  // (from the start of the file: with no empty line after its headers, the first part is among them)
+  const ways = [params.boundary && splitMultipart(raw, params.boundary, true), loose && splitMultipart(raw, loose, true), loose && raw.split(`--${loose}`).slice(1).map((p) => p.replace(/^[ \t]*\r?\n/, ''))]
+  for (const way of ways) {
+    const parts: Part[] = []
+    if (way) for (const p of way) leaves(p, base, parts)
+    const page = found(parts)
+    if (page) return { parts, page }
+  }
+  // one that is the page alone, or does not say what is between its parts
+  const parts = leaves(raw, NOWHERE, [])
+  return { parts, page: found(parts) ?? (loose || blank === undefined ? undefined : parts[0]) }
+}
+
+/** the folders of an address that are compared where only its end is */
+const MAX_FOLDERS = 16
+
+/** the ends of a path that begin at a `/`, the longest first; the last folders of a deep one */
+function endsOf(path: string): string[] {
+  const out: string[] = []
+  for (let k = path.lastIndexOf('/'); k >= 0 && out.length < MAX_FOLDERS; k = k ? path.lastIndexOf('/', k - 1) : -1) if (k < path.length - 1) out.unshift(path.slice(k))
+  return out
+}
+
+/** the part an address of the page names, or undefined. Of two with one address the first counts. */
 function finder(parts: Part[], base: string): (ref: string) => Part | undefined {
   const exact = new Map<string, Part>()
   const loose = new Map<string, Part>()
-  const byName = new Map<string, { part: Part; path: string }[]>()
-  const last = (path: string) => path.slice(path.lastIndexOf('/') + 1)
+  const byPath = new Map<string, Part>()
+  /** by an end of their path; null: of two paths that end so */
+  const byEnd = new Map<string, Part | null>()
+  const add = <T>(map: Map<string, T>, key: string, p: T) => void (map.has(key) || map.set(key, p))
   for (const p of parts) {
     for (const url of [p.url, p.cid && fullAddress('cid:' + p.cid, NOWHERE)]) {
       if (!url) continue
-      if (!exact.has(url)) exact.set(url, p)
-      if (!loose.has(loosely(url))) loose.set(loosely(url), p)
+      add(exact, url, p)
+      add(loose, loosely(url), p)
     }
     const path = p.at && pathOf(p.at)
-    const same = byName.get(last(path))
-    if (same) same.push({ part: p, path })
-    else if (last(path)) byName.set(last(path), [{ part: p, path }])
+    if (!path || path.endsWith('/') || byPath.has(path)) continue
+    byPath.set(path, p)
+    for (const end of endsOf(path)) byEnd.set(end, byEnd.has(end) ? null : p)
   }
   return (ref) => {
     const url = fullAddress(ref, base)
     const found = exact.get(url) ?? loose.get(loosely(url))
     if (found || /^\s*(?:\/\/|(?!file:)[a-z][a-z\d+.-]+:)/i.test(ref)) return found
-    // (the page, or the picture, does not say its folder, or says another one: the one whose path ends like this one)
+    // the page, or the picture, does not say its folder, or says another one: the one of this path, else the only one
+    // whose path ends like this one, else the one whose path this one ends like
     const path = pathOf(ref)
-    const near = byName.get(last(path))?.filter((p) => p.path.endsWith(path) || path.endsWith(p.path))
-    return near?.length === 1 ? near[0].part : undefined
+    const end = byPath.get(path) ?? byEnd.get(path)
+    if (end !== undefined) return end ?? undefined
+    for (const e of endsOf(path)) if (byPath.has(e)) return byPath.get(e)
   }
 }
 
@@ -217,7 +280,7 @@ function shownOtherwise(html: string, written: number[], find: (ref: string) => 
 const PICTURE_NAME = /\.(?:png|jpe?g|gif|bmp|webp|svg|tiff?|[ew]m[fz])$/i
 
 /** what a picture is called in a message: the last of its address */
-const nameOf = (p: Part) => fileName(p.at ? fullAddress(p.at, NOWHERE).replace(/^.*\//s, '') : p.cid ?? '').slice(0, 80) || p.type
+const nameOf = (p: Part) => fileName(p.at ? fullAddress(p.at, NOWHERE).replace(/^.*\//s, '') : p.cid ?? '').slice(0, 80) || p.type.slice(0, 80)
 
 /** the names for a message: the first ten, and that there are more */
 const listed = (parts: Iterable<Part>) => {
@@ -227,20 +290,17 @@ const listed = (parts: Iterable<Part>) => {
 
 /**
  * The page of an MHTML file, its pictures in it (unless `pictures` is false: a workbook takes none); the file's text
- * when it has no page. `encoding`: of a part that does not say its own. `warn` is told which pictures could not be put in.
+ * when it has no page. `encoding`: of a part that does not say its own. `decoded`: the bytes are the UTF-8 of a file
+ * read as text, in the encoding it was saved in whole: what stands in them as it is, is in no other one any more.
+ * `warn` is told which pictures could not be put in.
  */
-export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encoding?: string; warn?: (text: string) => void } = {}): string {
+export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encoding?: string; decoded?: boolean; warn?: (text: string) => void } = {}): string {
   if (bytes.length > ZIP_LIMITS.string) throw tooLarge('The file', ZIP_LIMITS.string, 'of text')
   // (an export may begin with an empty line)
-  const top = parseEntity(binary(bytes).replace(/^\s+/, ''))
-  const { value, params } = parseParams(header(top, 'content-type'))
-  const parts = leaves(top, NOWHERE)
-  const isPage = (p: Part) => /^(?:text\/html|application\/xhtml\+xml)$/.test(p.type)
-  const start = unbracketed(params.start)
-  // (a multipart that does not say what is between its parts: all of it is the page)
-  const page = parts.find((p) => start && p.cid === start && isPage(p)) ?? parts.find(isPage) ?? (value.startsWith('multipart/') && !params.boundary ? parts[0] : undefined)
+  const { parts, page } = readParts(binary(bytes).replace(/^\s+/, ''))
+  const asItIs = !page || !/^\s*(?:base64|quoted-printable)\s*$/i.test(header(page.e, 'content-transfer-encoding') ?? '')
   // (one that says UTF-8 and is not is read as what it is)
-  const charset = page?.charset && !/^utf-?8$/i.test(page.charset) ? page.charset : page?.charset ? undefined : opts.encoding
+  const charset = opts.decoded && asItIs ? 'utf-8' : page?.charset ? (/^utf-?8$/i.test(page.charset) ? undefined : page.charset) : opts.decoded ? undefined : opts.encoding
   const html = readText(page ? partBytes(page.e) : bytes, charset && `text/html; charset=${charset}`, undefined, opts.warn, true).text
   if (!page || opts.pictures === false || parts.length < 2) return html
 
@@ -273,7 +333,9 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
   out.push(html.slice(at))
 
   const elsewhere = shownOtherwise(html, written, find)
-  const lost = others.filter((p) => (p.type.startsWith('image/') || PICTURE_NAME.test(p.at)) && !inPage.has(p) && !elsewhere.has(p))
+  // (a program may write one as often as the page names it: any of them is all of them)
+  const shown = new Set(Array.from(inPage, (p) => p.url))
+  const lost = others.filter((p) => !p.own && !(p.url && shown.has(p.url)) && (p.type.startsWith('image/') || PICTURE_NAME.test(p.at)) && !inPage.has(p) && !elsewhere.has(p))
   if (lost.length) opts.warn?.(`Pictures of this web page that are not shown, and that a save leaves out: ${listed(lost)}`)
   if (onlyOnce.size) opts.warn?.(`Pictures of this web page that are used too often to be shown everywhere, or to be saved everywhere: ${listed(onlyOnce)}`)
   return out.join('')

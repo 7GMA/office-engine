@@ -10,7 +10,7 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, MALFORMED, MARKDOWN_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { checkClientMsg, MALFORMED, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -305,7 +305,7 @@ export class CollabHub {
       if (rev > (this.opts.maxRev ?? OPS_REV)) return send({ t: 'error', message: OLDER })
       // (before the room moves to this client's revision: those who made what it holds go on editing it)
       const needs = msg.needs ?? 0
-      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: earlier(needs === MARKDOWN_REV ? 'Markdown' : 'HTML') })
+      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: earlier(needs === HTML_REV ? 'HTML' : 'Markdown') })
       let from: number
       let snap: Snapshot | undefined
       let reset: boolean

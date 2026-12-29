@@ -155,5 +155,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { HTML_REV, MARKDOWN_REV, MHTML_REV, OPS_REV } from './protocol'
+export { HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

@@ -138,7 +138,7 @@
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
  * - 60: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
- *   itself). The history of a room of one made before cannot be applied to it: see `MHTML_REV`
+ *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
  */
 export const OPS_REV = 60
 
@@ -148,15 +148,12 @@ export const OPS_REV = 60
  */
 export const MARKDOWN_REV = 10
 
-/** the same for the document an HTML file opens as */
-export const HTML_REV = 49
-
-/** the same for the document a web page saved as one file (MHTML) opens as */
-export const MHTML_REV = 60
+/** the same for the document an HTML file opens as (49 and 60 changed it, with no release between them) */
+export const HTML_REV = 60
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; mhtml?: boolean } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? (info.mhtml ? MHTML_REV : HTML_REV) : 0
+export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

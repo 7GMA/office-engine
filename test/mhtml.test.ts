@@ -5,11 +5,12 @@ import { PAGE_LIMITS, ZIP_LIMITS } from '../src/core/limits'
 import { mhtmlToHtml } from '../src/core/mhtml'
 import { bytesOf } from '../src/core/mail/mime'
 import { Engine } from '../src/core/worker/engine'
+import type { OpenParams } from '../src/core/worker/protocol'
 import { DocumentClient } from '../src/core/worker/client'
 import { startCollab } from '../src/collab'
 import { docxHost } from '../src/collab/docx-host'
 import { CollabHub } from '../src/collab/hub'
-import { MHTML_REV } from '../src/collab/protocol'
+import { HTML_REV } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { opInsert } from '../src/react/edit/input'
 
@@ -41,10 +42,10 @@ function html(file: string, opts: Parameters<typeof mhtmlToHtml>[1] = {}) {
 /** `ref` in the page, of a picture at `at`: as it is written, its quotes off */
 const written = (ref: string, at: string, from = 'file:///C:/a.htm') => /src="([^"]*)"/.exec(html(mht([page(`<img src="${ref}">`, from), png(at)])).text)![1]
 
-async function open(file: string | Uint8Array, name = 'page.doc') {
+async function open(file: string | Uint8Array, name = 'page.doc', params: OpenParams = {}) {
   const events: { event: string; data: any }[] = []
   const engine = new Engine((event, data) => events.push({ event, data }))
-  const info = await engine.open(typeof file === 'string' ? bytesOf(file) : file, { name })
+  const info = await engine.open(typeof file === 'string' ? bytesOf(file) : file, { name, ...params })
   if (info.kind === 'docx') await engine.call('docx.start', [])
   const paras: Paragraph[] = events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data)
   const saved = (await engine.call('plain.file', [])) as { bytes: Blob } | null
@@ -56,7 +57,7 @@ const REPORT = mht([page('<p>Weekly report</p><p>Chart: <img src="a_files/image0
 describe('the pictures of an MHTML page', () => {
   test('are on the page and in the file that is saved, unedited too', async () => {
     const { info, paras, saved, source, warnings } = await open(REPORT)
-    expect(info).toMatchObject({ kind: 'docx', imported: 'html', mhtml: true })
+    expect(info).toMatchObject({ kind: 'docx', imported: 'html' })
     expect(paras.map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : r.t)).join(''))).toEqual(['Weekly report', 'Chart: img'])
     expect(paras[1].runs.find((r) => r.t === 'img')).toMatchObject({ w: 225, h: 112.5 })
     expect(saved).toBe(`<html><body><p>Weekly report</p><p>Chart: <img src="${DATA}" width=300 height=150></p></body></html>`)
@@ -65,7 +66,6 @@ describe('the pictures of an MHTML page', () => {
     // (saved and opened again: as any HTML file)
     const again = await open(new TextEncoder().encode(saved!), 'page.html')
     expect(again.paras[1].runs.some((r) => r.t === 'img')).toBe(true)
-    expect(again.info.mhtml).toBeUndefined()
   })
 
   test('are found by any address that names them', () => {
@@ -151,6 +151,27 @@ describe('the pictures of an MHTML page', () => {
     expect(warnings).toEqual([])
   })
 
+  test('two parts of one address: the first counts, and nothing is said of the other', () => {
+    for (const at of ['http://x.org/img/a.png', 'img/a.png']) {
+      const { text, said } = html(mht([page('<img src="img/a.png"><img src="img/a.png">', 'http://x.org/a.htm'), png(at), png(at)]))
+      expect([at, text.split(DATA).length - 1, said]).toEqual([at, 2, []])
+    }
+    // (of parts that say no folder, the one whose path is the same, else the longest)
+    const near = html(mht([page('<img src="b/i.png"><img src="c/i.png">', 'http://x.org/a.htm'), png('i.png'), part({ type: 'image/gif', at: 'b/i.png', how: 'base64', body: GIF })])).text
+    expect(near).toContain(`<img src="${DATA_GIF}"><img src="${DATA}">`)
+  })
+
+  test('one that is in the page already, its part of the same data: address, is not said to be missing', () => {
+    for (const data of [DATA, `data:image/bmp;base64,${'A'.repeat(20_000)}`]) {
+      const file = mht([page(`<img src="${data}">`), png(data, { type: 'image/bmp' })])
+      expect(html(file)).toEqual({ text: `<html><body><img src="${data}"></body></html>`, said: [] })
+    }
+    // a name in a message is short, whatever stands for it
+    const long = html(mht([page('x'), png('x'.repeat(5000) + '.png'), png(undefined, { type: `image/${'y'.repeat(5000)}` }), png(undefined, { cid: 'z'.repeat(5000) })])).said
+    expect(long).toHaveLength(1)
+    expect(long[0].length).toBeLessThan(400)
+  })
+
   test('one that cannot be put in the page is named', async () => {
     const file = mht([
       page('<!--[if gte vml 1]><v:imagedata src="only.png"/><![endif]--><img src="damaged.png">'),
@@ -221,6 +242,19 @@ describe('how large the page gets', () => {
     expect(said).toEqual(['Pictures of this web page that are not shown, and that a save leaves out: i.png'])
   })
 
+  test('many pictures of one name take no longer than as many of their own', () => {
+    const n = 40_000
+    const time = (name: (k: number) => string) => {
+      const file = mht([page(Array.from({ length: n }, (_, k) => `<img src="z${k}/${name(k)}">`).join('')), ...Array.from({ length: n }, (_, k) => `Content-Location: d/${k}/${name(k)}\r\n\r\n`)])
+      const t = performance.now()
+      html(file)
+      return performance.now() - t
+    }
+    const own = Math.max(time((k) => `i${k}.png`), time((k) => `i${k}.png`))
+    // (each looked for among all the others: 40 times as long)
+    expect(time(() => 'i.png')).toBeLessThan(own * 10)
+  })
+
   test('hostile ones are read once', () => {
     const t = performance.now()
     const n = 30_000
@@ -257,6 +291,47 @@ describe('the text of an MHTML page', () => {
     expect(html(none).text).toBe(none)
   })
 
+  test('exports written with little care are read as what they mean', async () => {
+    const image = `Content-Type: image/png\nContent-Transfer-Encoding: base64\nContent-Location: i.png\n\n${PNG}\n`
+    const body = '<html><body><p>x<img src="i.png"></p></body></html>'
+    const file = (o: { top?: string; gap?: string; line?: string; type?: string; end?: string } = {}) => {
+      const line = o.line ?? '--b1'
+      return `MIME-Version: 1.0\n${o.top ?? 'Content-Type: multipart/related; boundary="b1"'}${o.gap ?? '\n\n'}${line}\nContent-Type: ${o.type ?? 'text/html; charset=utf-8'}\n\n${body}${o.end ?? '\n'}${line}\n${image}${line}--\n`
+    }
+    const paren = 'Content-Type: multipart/related; boundary=x(1; type="text/html"'
+    const cases: Record<string, string> = {
+      'as it should be': file(),
+      'no line break before the boundary': file({ end: '' }),
+      'no empty line after the first headers': file({ gap: '\n' }),
+      'the first Content-Type indented': file({ top: '   Content-Type: multipart/related; boundary=b1' }),
+      'the boundaries indented': file({ line: '   --b1' }),
+      'a boundary with ( and no quotes': file({ top: paren, line: '--x(1' }),
+      'more after the boundary': file().replaceAll('--b1\n', '--b1;\n'),
+      'the boundary on a line of its own, not indented': file({ top: 'Content-Type: multipart/related;\nboundary="b1"' }),
+      'a type without its ;': file({ type: 'text/html charset=utf-8' }),
+    }
+    for (const [name, text] of Object.entries(cases))
+      for (const f of [text, text.replace(/\n/g, '\r\n')]) {
+        const { paras, saved, warnings } = await open(f)
+        expect([name, saved!.trim(), warnings]).toEqual([name, body.replace('i.png', DATA), []])
+        expect([name, paras.map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : r.t)).join(''))]).toEqual([name, ['ximg']])
+      }
+    // the boundary's letters in the page are the page's
+    const inside = '<!--b1--><p>a --b1 b --b11</p>'
+    expect(html(mht([part({ type: 'text/html', body: inside })])).text).toBe(inside)
+  })
+
+  test('a file in UTF-16 is read as text once: what the host or a part says of its encoding is not asked again', async () => {
+    const wide = (type: string, body: string, how?: string) => new Uint8Array(Uint16Array.from('\uFEFF' + mht([part({ type, how, body })]), (c) => c.charCodeAt(0)).buffer)
+    const read = async (b: Uint8Array) => (await open(b, 'page.doc', { encoding: 'utf-16le' })).paras.map((p) => p.runs.map((x) => (x.t === 'text' ? x.text : '')).join(''))
+    expect(await read(wide('text/html', '<p>Café</p>'))).toEqual(['Café'])
+    expect(await read(wide('text/html; charset=unicode', '<p>Café</p>'))).toEqual(['Café'])
+    expect(await read(wide('text/html; charset=windows-1252', '<p>Café</p>'))).toEqual(['Café'])
+    expect(await read(wide('text/html; charset=windows-1251', '<p>=CF=F0</p>', 'quoted-printable'))).toEqual(['Пр'])
+    // (it is asked for a part that says nothing, in a file read as its bytes)
+    expect((await open(mht([part({ type: 'text/html', how: '8bit', body: '<p>\xcf\xf0</p>' })]), 'page.doc', { encoding: 'windows-1251' })).source).toContain('Пр')
+  })
+
   test('Excel\'s: a workbook of the first page, as before, its pictures not written into it', async () => {
     const book = mht([page('<table><tr><td>Name</td><td>12</td></tr></table><img src=i.png>', 'file:///C:/b.htm'), page('<table><tr><td>second</td></tr></table>', 'file:///C:/b_files/sheet002.htm'), png('file:///C:/i.png')])
     const { info, saved, warnings } = await open(book, 'book.xls')
@@ -290,14 +365,14 @@ describe('a room of an MHTML page', () => {
   test('one edited before its pictures were read is not joined, and stays as it was', async () => {
     const hub = new CollabHub()
     const old = hub.connect(() => {})
-    old.receive({ t: 'hello', room: 'r', user: { name: 'before' }, rev: MHTML_REV - 1 })
+    old.receive({ t: 'hello', room: 'r', user: { name: 'before' }, rev: HTML_REV - 1 })
     await sleep(5)
     old.receive({ t: 'ops', id: 'x1', base: 0, ops: [{ t: 'del', pid: 1 }] })
     await sleep(5)
     const now = await join(hub, 'now')
     expect(now.collab.status).toBe('error')
     expect(String(now.collab.session.error)).toContain('cannot be applied to this HTML file as it is read now')
-    expect([hub.rooms.get('r')!.rev, hub.rooms.get('r')!.seq]).toEqual([MHTML_REV - 1, 1])
+    expect([hub.rooms.get('r')!.rev, hub.rooms.get('r')!.seq]).toEqual([HTML_REV - 1, 1])
     now.close()
   })
 })

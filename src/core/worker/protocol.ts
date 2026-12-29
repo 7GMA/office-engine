@@ -122,8 +122,6 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
-  /** the HTML file (`imported` 'html') was a web page saved as one file (MHTML): it is saved as the HTML file, its pictures in it */
-  mhtml?: true
   /** a source file (`imported` 'code'): its language ("typescript", "python"…; a hint's own word when the language is not known) */
   language?: string
   /**
