@@ -678,7 +678,7 @@ export type SheetOp =
    * The link of the cells of `range` (`null`: none), one on each, in place of what they had: cells that had none get
    * the look of a link, cells that lose theirs lose that look. `text`: what the first cell says when it is empty.
    */
-  | { op: 'link'; range: Range; link: LinkHeld | null; text?: string }
+  | { op: 'link'; range: Range; link: LinkHeld | null; text?: string; skip?: SkipRows }
   /**
    * The sheet's filter: on over `range` (its first row is the header row, the rows under it are what it filters), or,
    * `range: null`, off (every row it hid is shown, its criteria are gone). The range is cut to the cells the sheet has

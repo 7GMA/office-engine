@@ -1247,10 +1247,11 @@ export class PptxEditor implements RichHost<EPara> {
 
   /**
    * Links the selected text to `url` (as typed: `site.test` too), or takes its links off (null). A caret in a link means
-   * all of that link; elsewhere the address is put in as text. `at`: the selection it is for, a dialog having the focus.
+   * all of that link; elsewhere the address is put in as text. `at`: the selection it is for, a dialog having the focus. False: nothing
+   * changed (the text has this link already).
    */
-  setLink(url: string | null, at: Sel | null = this.input.sel()) {
-    if (!at || this.sid < 0 || !this.para(at.a.pa) || !this.para(at.f.pa)) return
+  setLink(url: string | null, at: Sel | null = this.input.sel()): boolean {
+    if (!at || this.sid < 0 || !this.para(at.a.pa) || !this.para(at.f.pa)) return false
     const to = url === null ? null : typedHref(url)
     if (to !== null && (!safeHref(to) || to[0] === '#')) throw new Error('This link cannot be used: a presentation takes web, mail and phone links, and files by a relative path')
     let [a, b] = ordered(this, at)
@@ -1258,29 +1259,33 @@ export class PptxEditor implements RichHost<EPara> {
       const p = this.para(a.pa)
       const span = spanAt(p.runs, a.o)
       if (!span) {
-        if (to === null) return
+        if (to === null) return false
         const there = lookTyped(this, a) ?? this.mark(p)
-        return opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
+        opInsertRuns(this, at, [[this.pastedRun(p, there, { t: 'text', text: url!.trim(), d: { link: to } })]], { label: 'link' })
+        return true
       }
       const start = p.runs.slice(0, span[0]).reduce((n, r) => n + rlen(r), 0)
       a = { pa: a.pa, o: start }
       b = { pa: a.pa, o: start + span.reduce((n, i) => n + rlen(p.runs[i]), 0) }
     }
     const pas = this.span(a.pa, b.pa)
+    let changed = false
     const next = pas.map((pa, i) => {
       const p = this.para(pa)
       if (!p.runs.length) return p
       const plain = drawn(p).base.plain
       const put = (r: RRun): RRun => {
-        if (!formats(r) || (to === null && r.lk === undefined)) return r
+        if (!formats(r) || r.lk === (to === null ? undefined : `url:${to}`)) return r
+        changed = true
         const { lk: _, ...rest } = r
         // (the look of a link is its deck's: what the slide says once it is read again, see `adopt`)
         return { ...formatted(rest as RRun, to === null ? { u: !!plain?.u, color: plain?.color } : { u: true, uStyle: undefined }, { link: to }), ...(to === null ? {} : { lk: `url:${to}` }) }
       }
       return this.withRuns(p, mapRange(p.runs, i === 0 ? a.o : 0, i === pas.length - 1 ? b.o : plen(p.runs), put))
     })
-    if (next.every((p, i) => p.runs.every((r, k) => r === this.para(pas[i]).runs[k]))) return
+    if (!changed) return false
     this.replace(pas, next, at, { label: 'link' })
+    return true
   }
 
   onSelection(sel: Sel | null) {

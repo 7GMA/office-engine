@@ -683,7 +683,7 @@ const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.
  * the rows hidden when it applies it, so a filter on the other side goes before or after it, the same for all.
  */
 const byFilter = (o: XOp) =>
-  o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
+  o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || o.op.op === 'link' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
 
 /** what changes which rows the filter hides */
 const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'sort')

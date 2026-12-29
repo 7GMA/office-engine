@@ -422,7 +422,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const had = editor.state(at)?.link
     const set = (url: string | null) => {
       try {
-        editor.setLink(url, at)
+        if (!editor.setLink(url, at)) back()
       } catch {
         setToast(str.edit.badLink)
         back()

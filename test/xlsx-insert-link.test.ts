@@ -68,6 +68,38 @@ describe('a link put in', () => {
     expect(await o.shown(0, 1, 1)).toBe('')
   })
 
+  test('on a filtered list: only on the rows that are shown, and only from those is it taken off', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'Data', rows: '<row r="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"><c r="A2"><v>2</v></c></row><row r="3"><c r="A3"><v>3</v></c></row>', tail: '<autoFilter ref="A1:A3"><filterColumn colId="0"><filters><filter val="3"/></filters></filterColumn></autoFilter>' }] }))
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'link', range: range('A1', 'A3'), link: { at: 'Data!C1' } }])
+    expect((await saved(o)).links).toEqual(['<hyperlink ref="A1" location="Data!C1"/>', '<hyperlink ref="A3" location="Data!C1"/>'])
+    await o.engine.call('xlsx.undo', [])
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'link', range: range('A1', 'A3'), link: { at: 'Data!C1' }, skip: [] }])
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'link', range: range('A1', 'A3'), link: null }])
+    expect((await saved(o)).links).toEqual(['<hyperlink ref="A2" location="Data!C1"/>'])
+  })
+
+  test('not put with a text into an empty cell of an array formula: that is one formula', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'Data', rows: '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="array" ref="B1:B3">A1:A3*1</f><v>1</v></c></row><row r="3"><c r="B3"><v>0</v></c></row>' }] }))
+    const { xml } = await saved(o)
+    await expect(link(o, 'B2', { to: 'https://site.test' })).rejects.toThrow('part of an array formula')
+    expect((await saved(o)).xml).toBe(xml)
+    // (on a cell that shows something it is a look and an address only)
+    await link(o, 'B3', { to: 'https://site.test' })
+    expect((await saved(o)).xml).toContain('<f t="array" ref="B1:B3">A1:A3*1</f>')
+  })
+
+  test('of a cell that a merge empties: gone with its text, back with it by Undo', async () => {
+    const o = await openBook(await book({ sheets: sheets({ tail: '<hyperlinks><hyperlink ref="B1:B2" location="Data!A2"/></hyperlinks>' }) }))
+    const before = (await saved(o)).links
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'merge', range: range('A1', 'B1') }])
+    const merged = (await saved(o)).links
+    expect(merged).toEqual(['<hyperlink ref="B2" location="Data!A2"/>'])
+    await o.engine.call('xlsx.undo', [])
+    expect([(await saved(o)).links, await o.shown(0, 0, 1)]).toEqual([before, 'Two'])
+    await o.engine.call('xlsx.redo', [])
+    expect((await saved(o)).links).toEqual(merged)
+  })
+
   test('refused: a link that runs code or names another scheme, one to nothing, too many cells; nothing is changed', async () => {
     const o = await openBook(await book({ sheets: sheets() }))
     for (const to of ['javascript:alert(1)', ' java\tscript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', '']) expect(link(o, 'A1', { to }), to).rejects.toThrow('cannot be used')

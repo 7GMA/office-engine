@@ -4279,7 +4279,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * starts from is the link of the active cell, else the address its text is.
    */
   const askLink = async () => {
-    const range = { ...rect }
+    const range = fmtRange()
     // (at once where the cell is known: what is typed next is for the dialog)
     const links = (detailReady ? detail : await client.call('xlsx.cell', place(), act.r, act.c).catch(() => undefined))?.links
     if (!editableNow.current) return

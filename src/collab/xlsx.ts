@@ -678,7 +678,7 @@ export class XlsxCollab implements Adapter<XOp> {
       const skip = carried.skip
       if (op.t === 'fmt') op.patch = { ...op.patch, skip }
       else if (op.t === 'replace') op.skip = skip
-      else if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste')) op.op = { ...op.op, skip }
+      else if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste' || op.op.op === 'link')) op.op = { ...op.op, skip }
     }
     // the values of a filter column, with the rows they hid here: the same rows hide for everyone
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filterBy' && !op.op.hidden && res?.filtered) op.op = { ...op.op, hidden: res.filtered }

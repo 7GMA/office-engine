@@ -1223,7 +1223,7 @@ export class XlsxEditor {
         return this.denySheet(d, 'dataValidation', 'changing the data validation')
       case 'link':
         this.denySheet(d, 'insertHyperlinks', 'changing links')
-        return this.denyLocked(d, wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range)
+        return rowsLeft(wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
       case 'filterBy':
         return this.denySheet(d, 'autoFilter', 'filtering')
       case 'table':
@@ -1315,7 +1315,7 @@ export class XlsxEditor {
    * In a room it goes to the others so, and every copy writes the same cells, whatever it filters at that moment.
    */
   private leavingOut(d: SheetData, op: SheetOp): SheetOp {
-    if (op.op !== 'clear' && op.op !== 'fill' && op.op !== 'paste') return op
+    if (op.op !== 'clear' && op.op !== 'fill' && op.op !== 'paste' && op.op !== 'link') return op
     // (cells cut go all, and are pasted as the one block they are)
     if ((op.op === 'clear' && op.hidden) || (op.op === 'paste' && (op.moved || op.kept))) return op.skip === undefined ? op : { ...op, skip: undefined }
     if (isRuns(op.skip, d.rowLimit)) return op
@@ -3881,6 +3881,8 @@ export class XlsxEditor {
             const last = this.undoStack.pop()!
             const merged = this.undoStack[this.undoStack.length - 1]
             merged.cells = last.cells
+            // (and with the values the links of the cells, for Undo too)
+            Object.assign(merged, { links: last.links, relinked: last.relinked })
             if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
           }
         }
@@ -3956,7 +3958,7 @@ export class XlsxEditor {
         return { sheet, range }
       }
       case 'link':
-        return this.link(sheet, d, op)
+        return skipping(await this.link(sheet, d, op), op.skip)
       case 'filter':
       case 'filterBy':
         return this.filter(sheet, d, op)
@@ -3971,12 +3973,13 @@ export class XlsxEditor {
     // (the file is read by other programs: a link that runs code is not written into it)
     if (op.link && (!next || !(next.to || next.at) || (next.to && !safeHref(next.to)))) throw new Error(BAD_LINK)
     const links = await this.sheetLinks(sheet, !!next)
-    const linked = links?.within([R], MAX_CELLS_AT_ONCE) ?? []
-    const first = R.r0 * MAX_COL + R.c0
+    const areas = rowsLeft(R, op.skip ?? [])
+    const linked = links?.within(areas, MAX_CELLS_AT_ONCE) ?? []
+    const first = areas.length ? areas[0].r0 * MAX_COL + R.c0 : -1
     const keys = new Set<number>(linked)
     if (next) {
-      if ((R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1) > MAX_LINKED) throw new Error(`Too many cells to link at once (over ${MAX_LINKED.toLocaleString()}): select fewer`)
-      for (let r = R.r0; r <= R.r1; r++) for (let c = R.c0; c <= R.c1; c++) keys.add(r * MAX_COL + c)
+      if (areas.reduce((n, g) => n + g.r1 - g.r0 + 1, 0) * (R.c1 - R.c0 + 1) > MAX_LINKED) throw new Error(`Too many cells to link at once (over ${MAX_LINKED.toLocaleString()}): select fewer`)
+      for (const g of areas) for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) keys.add(r * MAX_COL + c)
     }
     if (!keys.size) return { sheet, range: R }
     if (links) partsNone(links, keys)
@@ -3993,6 +3996,11 @@ export class XlsxEditor {
     const xfs = this.wb.styles.xfs
     const before = xfs.length
     const said = text(op.text) ?? next?.to ?? next?.at ?? ''
+    const [r0, c0] = [Math.floor(first / MAX_COL), first % MAX_COL]
+    const had = first < 0 ? undefined : getEntry(d, r0, c0)
+    // (an empty header stays empty: the columns are named by what they hold)
+    const says = !!next && !!said && first >= 0 && (!had || had[0] === T_EMPTY) && !d.formulas.has(first) && !this.headerCells(sheet)(r0, c0)
+    if (says) this.denyCut(sheet, d, { kind: 'cells', cells: [{ r: r0, c: c0, input: said }] })
     const cells: CellChange[] = []
     const changes: LinkChange[] = []
     const restyle: { key: number; before: number; after: number }[] = []
@@ -4007,7 +4015,7 @@ export class XlsxEditor {
       const st = e?.[2] ?? this.lockStyleAt(d, r, c)
       // (a link that has a look already keeps it: only its address is another one)
       const look = to && !prev ? ed.derive(st, LINK_LOOK) : !to && prev && this.looksLinked(st) ? ed.derive(st, { color: null, u: false }) : st
-      if (to && key === first && said && (!e || e[0] === T_EMPTY) && !d.formulas.has(key)) cells.push({ key, prev: e, prevF: undefined, next: [T_STR, said, look], nextF: undefined })
+      if (to && says && key === first) cells.push({ key, prev: e, prevF: undefined, next: [T_STR, said, look], nextF: undefined })
       else if (look !== st) restyle.push({ key, before: e ? st : -1, after: look })
     }
     if (!changes.length && !cells.length && !restyle.length) return { sheet, range: R }

@@ -16,7 +16,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
-import { DELETED_PART, dropDeleted, dropThumbnail, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
+import { DELETED_PART, dropDeleted, dropThumbnail, idleLinks, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
@@ -1246,6 +1246,7 @@ export class PptxPresentation {
     const pkg = this.pkg.fork()
     if (this.keepDeleted) writeDeleted(pkg, this.deleted)
     else {
+      for (const s of this.meta.slides) if (this.pkg.has(s.path)) await pkg.removeRels(s.path, idleLinks(await pkg.rels(s.path), await pkg.text(s.path)))
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
     }

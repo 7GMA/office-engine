@@ -103,7 +103,7 @@ function relId(type: string, target: string, external: boolean, k: number): stri
 }
 
 /** whether a relationship id is one made here (`relId`), from what the relationship is */
-const madeId = (id: string) => /^R[0-9a-f]{16}$/.test(id)
+export const madeId = (id: string) => /^R[0-9a-f]{16}$/.test(id)
 
 const cmpKey = (a: string, b: string) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : a < b ? -1 : a > b ? 1 : 0)
 

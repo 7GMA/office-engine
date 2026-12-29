@@ -151,6 +151,37 @@ test('a slide: the selected text gets a link, a caret in it means all of it, and
   expect(v.errors).toEqual([])
 })
 
+test('the address it has already, given again, is no step of Undo, and typing goes on at the caret', async () => {
+  const v = await openDeck(p(run('See our site')))
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.press('Control+a')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'site.test')
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'https://site.test')
+  await v.page.waitForFunction(() => !!document.activeElement?.closest('.de-txt-edit') && getSelection()!.anchorOffset > 0)
+  await v.page.keyboard.press('Control+z')
+  await v.page.waitForTimeout(300)
+  expect(await savedLinks(v, SLIDE)).toEqual([])
+  expect(v.errors).toEqual([])
+  const x = await openSheet()
+  await x.clickCell('B2')
+  await x.page.keyboard.press('Control+Space')
+  await x.page.keyboard.press('Control+k')
+  await answer(x, 'site.test')
+  expect(await x.toast()).toContain('10,000')
+  expect(await savedLinks(x, SHEET)).toEqual([])
+  await x.clickCell('A1')
+  for (const text of ['site.test', 'https://site.test']) {
+    await x.page.keyboard.press('Control+k')
+    await answer(x, text)
+  }
+  await card(x).waitFor()
+  await x.page.keyboard.press('Control+z')
+  await card(x).waitFor({ state: 'detached' })
+})
+
 test('a slide: with nothing selected the address is put in, and what is typed after it is no link; one refused says why', async () => {
   const v = await openDeck(p(run('Mail: ')))
   await v.page.keyboard.press('End')
