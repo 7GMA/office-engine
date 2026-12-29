@@ -193,38 +193,65 @@ export function markBox(note: PdfNote, pw: number, ph: number): Box {
   return [on(x, pw), on(y, ph), size, size]
 }
 
-const meets = ([x, y, w, h]: Box, view: HTMLElement) => x < view.scrollLeft + view.clientWidth && x + w > view.scrollLeft && y < view.scrollTop + view.clientHeight && y + h > view.scrollTop
+/** how much of a box is in view: 0 nothing, 1 a part, 2 all of it */
+const inView = ([x, y, w, h]: Box, { scrollLeft: l, scrollTop: t, clientWidth: vw, clientHeight: vh }: HTMLElement) =>
+  x >= l && y >= t && x + w <= l + vw && y + h <= t + vh ? 2 : x < l + vw && x + w > l && y < t + vh && y + h > t ? 1 : 0
 
-/** whether something of an open note is in view, its mark (`at`, in the pixels of `scroller`) or its card */
-export const noteInView = (card: HTMLElement, at: Box, scroller: HTMLElement) => meets(at, scroller) || meets([card.offsetLeft, card.offsetTop, card.offsetWidth, card.offsetHeight], scroller)
+/** an open note as it was last placed, or scrolled to */
+export interface Placed {
+  note: PdfNote
+  /** its mark, in the pixels of the box that scrolls, and the scale of its page */
+  at: Box
+  scale: number
+  /** how much of the mark is in view, and whether all of the card is (see `lookAtNote`) */
+  mark: 0 | 1 | 2
+  card: boolean
+}
+
+/** what of an open note is in view now */
+export function lookAtNote(el: HTMLElement, at: Box, scroller: HTMLElement): Pick<Placed, 'mark' | 'card'> {
+  return { mark: inView(at, scroller), card: inView([el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight], scroller) === 2 }
+}
 
 /**
- * Puts the card of a note under its mark or over it. `follow`: the note was in view before what moved its mark (a zoom,
- * a narrower window): it stays there, and the view goes as far as that takes. One scrolled away stays with its mark.
+ * Puts the card of a note under its mark or over it, in the view. `was`: it is open already, and a zoom or another size
+ * of the window moved its mark. A mark that was in view stays there, and the view goes as far as that takes. One that was
+ * not is left alone: the view stays, the card where it is beside the mark (in the view, if all of it was).
  */
-export function placeCard(el: HTMLElement, [x, y, w, h]: Box, scroller: HTMLElement, follow: boolean) {
+export function placeCard(el: HTMLElement, at: Box, scale: number, scroller: HTMLElement, was?: Placed) {
+  const [x, y, w, h] = at
   const { clientWidth: vw, clientHeight: vh } = scroller
+  // (from where it was put last: its size does not depend on that, and it is asked before the size may change)
+  const [dx, dy] = was ? [el.offsetLeft - was.at[0], el.offsetTop - was.at[1]] : [0, 0]
   el.style.maxWidth = `${vw - EDGE * 2}px`
   el.style.maxHeight = `${Math.min(360, vh - EDGE * 2)}px`
+  // (where it was, it may keep the view from being as narrow as the pages are now)
+  el.style.left = el.style.top = '0px'
   const [cw, ch] = [el.offsetWidth, el.offsetHeight]
-  if (follow) {
-    // (only as far as it takes: nothing, where the mark is in view)
-    const near = (from: number, at: number, side: number, view: number) => Math.max(Math.min(from, at - EDGE), at + side + EDGE - view)
+  if (was && inView(at, scroller) < was.mark) {
+    const near = (from: number, at: number, side: number, view: number) => (at < from || at + side > from + view ? Math.max(Math.min(from, at - EDGE), at + side + EDGE - view) : from)
     const [left, top] = [near(scroller.scrollLeft, x, w, vw), near(scroller.scrollTop, y, h, vh)]
-    if (x < scroller.scrollLeft || x + w > scroller.scrollLeft + vw) scroller.scrollLeft = left
-    if (y < scroller.scrollTop || y + h > scroller.scrollTop + vh) scroller.scrollTop = top
+    scroller.scrollLeft = left
+    scroller.scrollTop = top
   }
   const [sx, sy] = [scroller.scrollLeft, scroller.scrollTop]
   const under = y + h + 6
   const over = y - 6 - ch
-  if (!meets([x, y, w, h], scroller)) {
-    el.style.left = `${Math.max(EDGE, x + w - cw)}px`
-    el.style.top = `${over > EDGE ? over : under}px`
-    return
+  let [left, top] = [x, under + ch <= sy + vh - EDGE || over < sy + EDGE ? under : over]
+  const away = was && !inView(at, scroller)
+  if (away) {
+    const same = was.scale === scale
+    // (no farther than the pages go: they would scroll on)
+    left = Math.max(EDGE, Math.min(same ? x + dx : x + Math.min(0, Math.max(dx, w - cw)), scroller.scrollWidth - cw - EDGE))
+    top = Math.max(EDGE, Math.min(same ? y + dy : dy < 0 && over > EDGE ? over : under, scroller.scrollHeight - ch - EDGE))
   }
-  el.style.left = `${Math.max(sx + EDGE, Math.min(x, sx + vw - cw - EDGE))}px`
-  // (the mark in view, and room for the card neither under it nor over it: beside, as far down as it goes)
-  el.style.top = `${under + ch <= sy + vh - EDGE || over < sy + EDGE ? Math.max(sy + EDGE, Math.min(under, sy + vh - ch - EDGE)) : over}px`
+  if (!away || was.card) {
+    // (the mark in view, and room for the card neither under it nor over it: beside, as far down as it goes)
+    left = Math.max(sx + EDGE, Math.min(left, sx + vw - cw - EDGE))
+    top = Math.max(sy + EDGE, Math.min(top, sy + vh - ch - EDGE))
+  }
+  el.style.left = `${left}px`
+  el.style.top = `${top}px`
 }
 
 /**

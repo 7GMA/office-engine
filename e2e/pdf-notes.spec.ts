@@ -241,6 +241,218 @@ describe('the notes of a PDF file (#392)', () => {
     expect(v.errors).toEqual([])
   })
 
+  /** the view and the open note, in the pixels of the pages: how much of the mark is in view (0 none, 1 a part, 2 all), and of the card */
+  const look = (v: Viewer) =>
+    v.page.evaluate(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const s = document.querySelector<HTMLElement>('.de-pdf')!
+      const o = s.getBoundingClientRect()
+      const box = (e: Element | null) => {
+        if (!e) return null
+        const r = e.getBoundingClientRect()
+        return { x: r.left - o.left + s.scrollLeft, y: r.top - o.top + s.scrollTop, w: r.width, h: r.height }
+      }
+      const c = document.querySelector('.de-pdf-card')
+      return { x: s.scrollLeft, y: s.scrollTop, w: s.clientWidth, h: s.clientHeight, mark: box(document.querySelector('.de-pdf-note-beside'))!, card: box(c), keys: !!c?.contains(document.activeElement) }
+    })
+  type Look = Awaited<ReturnType<typeof look>>
+  const seen = (l: Look, r: { x: number; y: number; w: number; h: number } | null, x = l.x, y = l.y) =>
+    !r ? -1 : r.x >= x - 1 && r.y >= y - 1 && r.x + r.w <= x + l.w + 1 && r.y + r.h <= y + l.h + 1 ? 2 : r.x < x + l.w && r.x + r.w > x && r.y < y + l.h && r.y + r.h > y ? 1 : 0
+  const scrollTo = (v: Viewer, x: number, y: number) => v.page.evaluate(([x, y]) => document.querySelector('.de-pdf')!.scrollTo(x, y), [x, y])
+  const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\\n')
+
+  test('opened by a click on its text while its mark is out of view, the card is in the view', async () => {
+    // a phone, scrolled to the right of … the left part of a highlighted line
+    const wide = highlight('/Contents (Which May?)').replace('[100 695 220 720]', '[100 695 480 720]').replace('100 720 220 720 100 695 220 695', '100 720 480 720 100 695 480 695')
+    const v = await open(notedPdf([[wide]]), {}, { width: 390, height: 600 })
+    await marks(v).waitFor()
+    await zoomed(v, 2)
+    await scrollTo(v, 200, 0)
+    let l = await look(v)
+    expect(seen(l, l.mark)).toBe(0)
+    const p = await at(v, 150, 707)
+    await v.page.mouse.click(p.x, p.y)
+    await card(v).waitFor()
+    l = await look(v)
+    expect([seen(l, l.card), l.keys, l.x, l.y]).toEqual([2, true, 200, 0])
+
+    // the second of two lines, the first above the view
+    const two = highlight('/Contents (Which May?)').replace('[100 695 220 720]', '[100 595 220 720]').replace('100 695 220 695]', '100 695 220 695 100 620 220 620 100 595 220 595]')
+    const w = await open(notedPdf([[two]]), {}, { width: 800, height: 500 })
+    await marks(w).waitFor()
+    await zoomed(w, 2)
+    l = await look(w)
+    await scrollTo(w, 0, l.mark.y + 60)
+    l = await look(w)
+    expect(seen(l, l.mark)).toBe(0)
+    const q = await at(w, 150, 607)
+    await w.page.mouse.click(q.x, q.y)
+    await card(w).waitFor()
+    const m = await look(w)
+    expect([seen(m, m.card), m.keys, m.x, m.y]).toEqual([2, true, l.x, l.y])
+  })
+
+  test('a long note scrolled until its mark is out of view: a lower or a narrower window does not move the view, nor the card', async () => {
+    const v = await open(notedPdf([[highlight(`/Contents (${lines(80)})`)], []]), {}, { width: 800, height: 600 })
+    await marks(v).waitFor()
+    await zoomed(v, 2)
+    await marks(v).click()
+    await card(v).waitFor()
+    let l = await look(v)
+    await scrollTo(v, l.x, l.mark.y + 99)
+    l = await look(v)
+    expect([seen(l, l.mark), seen(l, l.card)]).toEqual([0, 1])
+    for (const [width, height] of [[800, 540], [760, 540], [760, 600], [800, 600]]) {
+      await v.page.setViewportSize({ width, height })
+      await v.page.waitForTimeout(150)
+      const m = await look(v)
+      expect([m.y, Math.round(m.card!.y - m.mark.y), Math.round(m.card!.x - m.mark.x)]).toEqual([l.y, Math.round(l.card!.y - l.mark.y), Math.round(l.card!.x - l.mark.x)])
+    }
+    // (a zoom has it at the mark again, which stays out of view)
+    await zoomed(v, 1.7)
+    l = await look(v)
+    expect([seen(l, l.mark), Math.round(l.card!.y - l.mark.y - l.mark.h)]).toEqual([0, 6])
+    await scrollTo(v, l.x, l.mark.y - 100)
+    expect(await beside(v)).toBe('beside')
+  })
+
+  test('every way to open a note, wherever its mark is: the card is in the view, which only a mark that would leave it moves', async () => {
+    // a large part of the page is highlighted; its mark is at the upper right corner, or at the lower left one where the others have links
+    const link = (x: number, y: number) => `<< /Type /Annot /Subtype /Link /Rect [${x - 4} ${y - 4} ${x + 4} ${y + 4}] /Border [0 0 0] /A << /S /URI /URI (https://example.net/) >> >>`
+    const file = (low: boolean, text: string) =>
+      notedPdf([[`<< /Type /Annot /Subtype /Highlight /Rect [120 200 480 680] /QuadPoints [120 680 480 680 120 200 480 200] /C [1 1 0] /Contents (${text}) >>`, '<< /Type /Annot /Subtype /Text /Rect [40 740 60 760] /Contents (another) >>', ...(low ? [link(480, 680), link(120, 680), link(480, 200)] : [])], []])
+    /** where the middle of the mark is put, from the upper left corner of the view */
+    const places: Record<string, [low: boolean, at: (w: number, h: number) => [number, number]]> = {
+      'in view': [false, (w, h) => [w / 2, h / 2]],
+      above: [false, (w) => [w / 2, -70]],
+      below: [true, (w, h) => [w / 2, h + 50]],
+      left: [true, (_, h) => [-70, h / 2]],
+      right: [false, (w, h) => [w + 50, h / 2]],
+      'cut above': [false, (w) => [w / 2, 0]],
+      'cut below': [true, (w, h) => [w / 2, h]],
+      'cut at the left': [true, (_, h) => [0, h / 2]],
+      'cut at the right': [false, (w, h) => [w, h / 2]],
+    }
+    const size = { width: 390, height: 500 }
+    const text = async (v: Viewer) => {
+      const p = await v.page.evaluate(() => {
+        const s = document.querySelector('.de-pdf')!.getBoundingClientRect()
+        const page = document.querySelector('.de-pdf-page')!.getBoundingClientRect()
+        const [k, l] = [page.width / 595, page.height / 842]
+        for (let y = s.top + 12; y < s.bottom - 60; y += 12)
+          for (let x = s.left + 12; x < s.right - 20; x += 12) {
+            const [px, py] = [(x - page.left) / k, 842 - (y - page.top) / l]
+            if (px > 125 && px < 475 && py > 205 && py < 675 && document.elementFromPoint(x, y)?.closest('.de-pdf-page') && !document.elementFromPoint(x, y)!.closest('button, a')) return { x, y }
+          }
+        return null
+      })
+      if (!p) throw new Error('no marked text in view')
+      await v.page.mouse.click(p.x, p.y)
+    }
+    const enter = async (v: Viewer, sel: string) => {
+      await v.page.locator(sel).evaluate((el) => (el as HTMLElement).focus({ preventScroll: true }))
+      await v.page.keyboard.press('Enter')
+    }
+    const ways: Record<string, (v: Viewer, shown: boolean) => Promise<void>> = {
+      'a click on the mark': async (v, shown) => {
+        // (what is not in view is not clicked: by its text again)
+        if (!shown) return text(v)
+        const p = await v.page.locator('.de-pdf-note-beside').evaluate((el) => {
+          const [r, s] = [el, document.querySelector('.de-pdf')!].map((e) => e.getBoundingClientRect())
+          return { x: (Math.max(r.left, s.left) + Math.min(r.right, s.right)) / 2, y: (Math.max(r.top, s.top) + Math.min(r.bottom, s.bottom)) / 2 }
+        })
+        await v.page.mouse.click(p.x, p.y)
+      },
+      'a click on the text': text,
+      'Enter on the mark': (v) => enter(v, '.de-pdf-note-beside'),
+      'a second note': async (v) => {
+        await enter(v, '.de-pdf-note-note')
+        await card(v).waitFor()
+        await text(v)
+        await v.page.waitForFunction(() => !document.querySelector('.de-pdf-card')?.textContent?.includes('another'))
+      },
+      'the same again': async (v) => {
+        await text(v)
+        await card(v).waitFor()
+        await v.page.keyboard.press('Escape')
+        await card(v).waitFor({ state: 'detached' })
+        await text(v)
+      },
+    }
+    const resized = async (v: Viewer, width: number, height: number) => {
+      await v.page.setViewportSize({ width, height })
+      await v.page.waitForFunction((w) => innerWidth === w, width)
+      await v.page.waitForTimeout(60)
+    }
+    const thens: Record<string, (v: Viewer) => Promise<unknown>> = {
+      'a lower window': (v) => resized(v, 390, 440),
+      'a narrower window': (v) => resized(v, 350, 500),
+      'a wider window': (v) => resized(v, 700, 560),
+      'a larger zoom': (v) => zoomed(v, 2.6),
+      'a smaller zoom': (v) => zoomed(v, 0.8),
+    }
+    const wrong: string[] = []
+    let n = 0
+    for (const low of [false, true]) {
+      for (const long of [false, true]) {
+        const v = await open(file(low, long ? lines(80) : 'Which May?'), {}, size)
+        await marks(v).first().waitFor()
+        for (const [place, [is, at]] of Object.entries(places)) {
+          if (is !== low) continue
+          const put = async () => {
+            await resized(v, size.width, size.height)
+            await zoomed(v, 2)
+            const l = await look(v)
+            const [x, y] = at(l.w, l.h)
+            await scrollTo(v, Math.round(l.mark.x + 9 - x), Math.round(l.mark.y + 9 - y))
+            return look(v)
+          }
+          /** where the view goes with no note open */
+          const alone: Record<string, Look> = {}
+          for (const [then, go] of Object.entries(thens)) {
+            await put()
+            await go(v)
+            alone[then] = await look(v)
+          }
+          for (const [i, [way, openIt]] of Object.entries(ways).entries())
+            for (const [j, [then, go]] of Object.entries(thens).entries()) {
+              // (all with a short text or a long one, every other time)
+              if (!process.env.NOTES_ALL && (i + j) % 2 !== Number(long)) continue
+              const say = (what: string, ...ls: Look[]) => wrong.push(`${place}, ${way}, ${then}${long ? ', long' : ''}: ${what} ${ls.map((l) => JSON.stringify(l)).join(' ')}`)
+              n++
+              const from = await put()
+              const was = seen(from, from.mark)
+              if (was !== (place === 'in view' ? 2 : place.startsWith('cut') ? 1 : 0)) say('the mark is not there', from)
+              await openIt(v, was > 0)
+              await card(v).waitFor()
+              const opened = await look(v)
+              if (seen(opened, opened.card) !== 2 || !opened.keys) say('opened outside the view', opened)
+              if (opened.x !== from.x || opened.y !== from.y) say('opening moved the view', from, opened)
+              await go(v)
+              const l = await look(v)
+              const now = seen(l, l.mark)
+              if (seen(l, l.mark, alone[then].x, alone[then].y) >= was) {
+                if (Math.abs(l.x - alone[then].x) > 1 || Math.abs(l.y - alone[then].y) > 1) say('the view moved', alone[then], l)
+              } else if (now !== 2) say('the mark left the view', l)
+              if (seen(l, l.card) !== 2) say('the card left the view', l)
+              if (!l.keys) say('the keyboard left the card', l)
+              // back to the mark: the view is where it was put, and the next zoom has the card at it
+              await scrollTo(v, Math.max(0, l.mark.x - l.w / 2), Math.max(0, l.mark.y - l.h / 2))
+              const back = await look(v)
+              if (seen(back, back.mark) !== 2) say('not scrolled back', back)
+              const b = await zoomed(v, 1.4)
+              if (b !== 'beside') say(`after a zoom there: ${b}`)
+              await v.page.keyboard.press('Escape')
+              await card(v).waitFor({ state: 'detached' })
+            }
+        }
+        expect(v.errors).toEqual([])
+      }
+    }
+    expect(wrong).toEqual([])
+    expect(n).toBeGreaterThanOrEqual(225)
+  }, 240_000)
+
   test('a note far outside its page: its mark at the edge of the page, and the card at the mark', async () => {
     const far = (rect: string, more = '') => `<< /Type /Annot /Subtype /Text /Rect [${rect}] /Contents (far) ${more} >>`
     const v = await open(notedPdf([[far('100 -5000 120 -4980'), far('9000 600 9020 620'), far('-900 5000 -880 5020'), far('100 -900 120 -880', '/AP << /N 4 0 R >>'), highlight('/Contents (x)').replace('/Rect [100 695 220 720]', '/Rect [100 -3000 220 -2975]')], []]), {}, { width: 700, height: 600 })

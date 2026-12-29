@@ -16,7 +16,7 @@ import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
 import { formatNumber, langOf, useStrings, type Strings } from '../strings'
 import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
-import { markBox, NoteCard, noteAt, noteInView, NoteMarks, notesOf, placeCard, type OpenNote, type PdfNote } from './notes'
+import { markBox, NoteCard, lookAtNote, noteAt, NoteMarks, notesOf, placeCard, type OpenNote, type PdfNote, type Placed } from './notes'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
 import { printPdf } from './print'
 import { Ranges, type Fault } from './ranges'
@@ -623,11 +623,12 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   const leftOf = (i: number) => Math.max(PAD, (size.w - sizeOf(i).w * scaleOf(sizeOf(i).w)) / 2)
   // ---- its card: at the mark, which a zoom and a narrower window move ----
   const cardRef = useRef<HTMLDivElement>(null)
-  const noteAtRef = useRef<{ note: PdfNote; box: [number, number, number, number]; seen: boolean } | null>(null)
-  let noteBox: [number, number, number, number] | null = null
+  const noteAtRef = useRef<Placed | null>(null)
+  let noteBox: Placed['at'] | null = null
+  let noteScale = 0
   if (note) {
     const sz = sizeOf(note.page)
-    const k = scaleOf(sz.w)
+    const k = (noteScale = scaleOf(sz.w))
     const [x, y, w, h] = markBox(note.note, sz.w * k, sz.h * k)
     noteBox = [leftOf(note.page) + x, layout.tops[note.page] + y, w, h]
   }
@@ -635,8 +636,8 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   useLayoutEffect(() => {
     const [el, card, was] = [scrollRef.current, cardRef.current, noteAtRef.current]
     if (!el || !card || !note || !noteBox) return void (noteAtRef.current = null)
-    placeCard(card, noteBox, el, was?.note === note.note ? was.seen : false)
-    noteAtRef.current = { note: note.note, box: noteBox, seen: noteInView(card, noteBox, el) }
+    placeCard(card, noteBox, noteScale, el, was?.note === note.note ? was : undefined)
+    noteAtRef.current = { note: note.note, at: noteBox, scale: noteScale, ...lookAtNote(card, noteBox, el) }
   }, [note, notes, noteBox?.join(), size.w, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const el = scrollRef.current
@@ -644,7 +645,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     const on = () => {
       const [card, at] = [cardRef.current, noteAtRef.current]
       if (!card || !at) return
-      at.seen = noteInView(card, at.box, el)
+      Object.assign(at, lookAtNote(card, at.at, el))
       // (as far away as pages are let go: closed, or the keys would go to something nobody sees)
       const { pageAt } = layoutRef.current
       if (note.page < pageAt(el.scrollTop - AHEAD * el.clientHeight) || note.page > pageAt(el.scrollTop + (1 + AHEAD) * el.clientHeight)) setNote(null)
