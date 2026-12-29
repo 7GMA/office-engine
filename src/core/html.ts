@@ -65,7 +65,7 @@ export interface PastedCell {
 
 /** `rich` only: pictures are runs with the data: URL as `target` (size 0 when the HTML gives none) */
 const DATA_IMG = /^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml)[;,]/i
-const MAX_IMG = 25_000_000
+export const MAX_IMG = 25_000_000
 
 type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationLine' | 'color' | 'backgroundColor' | 'fontSize' | 'fontFamily' | 'verticalAlign' | 'width' | 'height'
 type HStyle = Partial<Record<StyleKey, string>>

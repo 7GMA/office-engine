@@ -88,6 +88,10 @@ describe('the pictures of an MHTML page', () => {
       ['file:///C:/docs/a_files/x.png', 'a_files/x.png', ''],
     ])
       expect([ref, written(new TextDecoder('latin1').decode(new TextEncoder().encode(ref)), loc, from)]).toEqual([ref, DATA])
+    // a blank is a letter of a name, but where a header or a tag goes on in the next line
+    expect(written('a_files/ab.png', 'file:///C:/a_files/a b.png')).toBe('a_files/ab.png')
+    expect(written('a_files/a b.png', 'file:///C:/a_files/a\r\n b.png')).toBe(DATA)
+    expect(written('a_files/\r\n   ab.png', 'file:///C:/a_files/ab.png')).toBe(DATA)
     // another picture's, one of another place, one of two that could be meant
     expect(written('image001.png', 'file:///C:/a_files/ximage001.png')).toBe('image001.png')
     expect(written('http://x.org/image001.png', 'image001.png')).toBe('http://x.org/image001.png')
@@ -95,6 +99,42 @@ describe('the pictures of an MHTML page', () => {
     // two that differ in case only
     const two = html(mht([page('<img src="a.png"><img src="A.png">'), png('file:///C:/A.png'), part({ type: 'image/gif', at: 'file:///C:/a.png', how: 'base64', body: GIF })])).text
     expect(two).toContain(`<img src="${DATA_GIF}"><img src="${DATA}">`)
+  })
+
+  test('another site\'s is not taken for one that is not in the file', () => {
+    const from = 'https://site.example/news/a.htm'
+    const logo = (ref: string, at: string, page = from) => written(ref, at, page) !== ref
+    const cases: [ref: string, at: string, page: string, found: boolean][] = [
+      ['logo.png', 'https://ads.other.example/banners/logo.png', from, false],
+      ['/img/logo.png', 'https://cdn.other.example/x/img/logo.png', from, false],
+      ['users/bob/avatar.png', 'https://site.example/avatar.png', from, false],
+      ['logo.png', '//ads.other.example/logo.png', from, false],
+      ['logo.png', 'blob:https://ads.other.example/logo.png', from, false],
+      ['https://site.example/news/logo.png', 'logo.png', from, false],
+      // its own, and one that does not say where it is from
+      ['logo.png', 'https://site.example/news/logo.png', from, true],
+      ['img/logo.png', 'img/logo.png', from, true],
+      ['img/logo.png', 'file:///C:/x/img/logo.png', from, true],
+      // the page does not say its site: by folder and name, not by a name that every site has
+      ...['', 'file:///C:/docs/a.htm'].flatMap((page): [string, string, string, boolean][] => [
+        ['img/logo.png', 'https://site.example/app/img/logo.png', page, true],
+        ['/img/logo.png', 'https://site.example/img/logo.png', page, true],
+        ['logo.png', 'https://ads.other.example/logo.png', page, false],
+        ['logo.png', 'https://ads.other.example/banners/logo.png', page, false],
+        ['users/bob/avatar.png', 'https://site.example/avatar.png', page, false],
+      ]),
+    ]
+    for (const [ref, at, page, found] of cases) expect([ref, at, page, logo(ref, at, page)]).toEqual([ref, at, page, found])
+    // (a <base> says it as well; pictures of two sites say nothing of the page's)
+    expect(html(mht([page('<base href="https://site.example/"><img src="logo.png">', ''), png('https://ads.other.example/logo.png')])).text).toContain('src="logo.png"')
+    const { text, said } = html(mht([page('<img src="img/logo.png">', ''), png('https://a.example/x/img/logo.png'), png('https://b.example/z.png')]))
+    expect(text).toContain('src="img/logo.png"')
+    expect(said).toEqual(['Pictures of this web page that are not shown, and that a save leaves out: logo.png, z.png'])
+  })
+
+  test('a folder with a # in its name, a page with a query', () => {
+    expect(written('i.png', 'https://x.org/a%23b/i.png', 'https://x.org/a%23b/p.htm')).toBe(DATA)
+    expect(written('?chart=1', 'https://x.org/r/p.jsp?chart=1', 'https://x.org/r/p.jsp?id=7')).toBe(DATA)
   })
 
   test('are found by cid:, by the page\'s <base>, by a name', () => {
@@ -131,6 +171,34 @@ describe('the pictures of an MHTML page', () => {
         `<table background="${DATA}"><tr><td style='background-image:url("${DATA}")' title="a>b"></table><p style="background:url(&quot;${DATA}&quot;) red">` +
         `<img alt="src=i.png" src="${DATA}" width=1><IMG SRC = '${DATA}' src="other.png"><input type=image src="${DATA}"><a href="i.png">x</a><iframe src="i.png"></iframe></body></html>`,
     )
+  })
+
+  test('an address in quotes in a style ends at its quote', () => {
+    const at = 'file:///C:/a (1).png'
+    for (const [open, close] of [['"', '"'], ["'", "'"], [' "', '" ']]) {
+      const { text, said } = html(mht([page(`<style>p{background:url(${open}a (1).png${close}) red} q{content:"x"}</style>`), png(at)]))
+      expect([text, said]).toEqual([`<html><body><style>p{background:url(${open}${DATA}${close}) red} q{content:"x"}</style></body></html>`, []])
+    }
+    expect(html(mht([page('<p style="background:url(&quot;a (1).png&quot;)">'), png(at)])).text).toContain(`url(&quot;${DATA}&quot;)`)
+  })
+
+  test('a srcset keeps the pictures that are in the file, or a browser would show a broken one before the src', () => {
+    const gif = part({ type: 'image/gif', at: 'file:///C:/b.gif', how: 'base64', body: GIF })
+    const of = (tag: string) => html(mht([page(tag), png('file:///C:/a.png'), gif])).text.replace(/^<html><body>|<\/body><\/html>$/g, '')
+    expect(of('<img src="a.png" srcset="a.png 1x, a@2x.png 2x" width=5>')).toBe(`<img src="${DATA}"  width=5>`)
+    expect(of('<img srcset="a.png 100w, b.gif 200w,https://x.org/c.png 300w" src="a.png">')).toBe(`<img srcset="${DATA} 100w, ${DATA_GIF} 200w" src="${DATA}">`)
+    expect(of('<img src="gone.png" srcset="gone.png, b.gif 2x">')).toBe(`<img src="gone.png" srcset="${DATA_GIF} 2x">`)
+    expect(of(`<img src="${DATA}" srcset='gone.png 2x, ${DATA_GIF} 3x'>`)).toBe(`<img src="${DATA}" srcset="${DATA_GIF} 3x">`)
+    expect(of('<picture><source srcset="a.webp" type="image/webp"><img src="a.png"></picture>')).toBe(`<picture><source  type="image/webp"><img src="${DATA}"></picture>`)
+    // none of them is here: as it was
+    expect(of('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')).toBe('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')
+  })
+
+  test('one that is saved and that the document cannot show is named', async () => {
+    const svg = part({ type: 'image/svg+xml', at: 'file:///C:/drawing.svg', how: 'base64', body: btoa('<svg xmlns="http://www.w3.org/2000/svg"/>') })
+    const { warnings, saved } = await open(mht([page('<p>x<img src="drawing.svg"><img src="a.png"></p>'), svg, png('file:///C:/a.png')]))
+    expect(saved).toContain('src="data:image/svg+xml;base64,')
+    expect(warnings).toEqual(['Pictures of this web page that are not shown, and that a save keeps: drawing.svg'])
   })
 
   test('Word writes one twice, for itself and for others: it is shown once, and nothing is said', async () => {
@@ -253,6 +321,41 @@ describe('how large the page gets', () => {
     const own = Math.max(time((k) => `i${k}.png`), time((k) => `i${k}.png`))
     // (each looked for among all the others: 40 times as long)
     expect(time(() => 'i.png')).toBeLessThan(own * 10)
+  })
+
+  test('an address, a base or a boundary far too long is taken for none, not read again with each picture', () => {
+    const long = `https://x.org/${'a/'.repeat(500_000)}`
+    // (what is put together of a long base is as long, for each picture: the memory says it whatever the machine)
+    const count = 20_000
+    const imgs = Array.from({ length: count }, (_, k) => `<img src="${k}.png">`).join('')
+    const pics = Array.from({ length: count }, (_, k) => `Content-Location: ${k}.png\r\n\r\n`)
+    const lengths: number[] = []
+    const Real = globalThis.URL
+    globalThis.URL = class extends Real {
+      constructor(url: string, base?: string) {
+        super(url, base)
+        lengths.push(url.length + (base?.length ?? 0))
+      }
+    } as typeof URL
+    try {
+      for (const file of [
+        mht([page(`<base href="${long}">${imgs}`), png('i.png')]),
+        mht([page(imgs, long), ...pics]),
+        mht([page(imgs), ...pics]).replace('MIME-Version', `Content-Location: ${long}\r\nMIME-Version`),
+        mht([page(imgs), png(undefined, { cid: long }), png(long), png(undefined, { type: `image/png; name="${long}"` })]),
+      ]) {
+        lengths.length = 0
+        html(file)
+        expect(Math.max(...lengths)).toBeLessThan(6000)
+        expect(lengths.reduce((a, b) => a + b, 0)).toBeLessThan(count * 1000)
+      }
+    } finally {
+      globalThis.URL = Real
+    }
+    const line = '-'.repeat(200_000)
+    const t = performance.now()
+    html(`MIME-Version: 1.0\nContent-Type: multipart/related; boundary="${line}"\n\n${line.repeat(10)}`)
+    expect(performance.now() - t).toBeLessThan(8000)
   })
 
   test('hostile ones are read once', () => {
