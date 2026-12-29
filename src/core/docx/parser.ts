@@ -1795,6 +1795,7 @@ export class DocxDocument {
       const decimal = kid(settings, 'decimalSymbol')?.a.val
       if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
+      doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
         const fmt = kid(pr, 'numFmt')?.a.val
@@ -1830,6 +1831,8 @@ export class DocxDocument {
   decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
+  /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
+  breakShort = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
@@ -2090,6 +2093,7 @@ export class DocxDocument {
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
+      ...(this.breakShort ? { breakShort: true } : {}),
     }
     let pending: Block[] = []
     let finalSect: XEl | undefined

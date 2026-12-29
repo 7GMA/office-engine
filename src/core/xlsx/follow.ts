@@ -23,7 +23,8 @@
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
-import { relsPathFor, type OpcPackage } from '../opc'
+import { relsPathFor, type OpcPackage, type Rel } from '../opc'
+import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import { quoteSheet } from './formula/refs'
@@ -818,10 +819,48 @@ function replay(nodes: RChild[], log: RefChange[], path: string, name: string): 
   return nodes
 }
 
-/** what follows `</sheetData>` in the sheet at `path` (called `name` now), after the changes of `log` */
-export function followTail(xml: string, log: RefChange[], path: string, name: string): string {
+/**
+ * The places in the workbook a sheet's links name by a relationship (`Target="#Other!A1"`, what openpyxl writes for
+ * `cell.hyperlink = "#Other!A1"`), by its id: a link with one is read as one with that `location`.
+ */
+export function placeRels(rels: Map<string, Rel> | undefined): Map<string, string> {
+  const out = new Map<string, string>()
+  for (const r of rels?.values() ?? []) {
+    if (!r.external || !/^\s*#\s*\S/.test(r.target)) continue
+    const text = r.target.trim().slice(1)
+    let place = text
+    try {
+      // (a target is an address: some write the space of a sheet's name as `%20`)
+      place = decodeURIComponent(text)
+    } catch {
+      // (a `%` of the name itself)
+    }
+    out.set(r.id, /[\0-\x1f]/.test(place) ? text : place)
+  }
+  return out
+}
+
+/** `xml` with the links whose relationship is one of `places` saying the place themselves */
+export function withPlaces(xml: string, places: Map<string, string>): string {
+  if (!places.size) return xml
+  return xml.replace(/<(?:[\w.-]+:)?hyperlink\b(?:[^>"']|"[^"]*"|'[^']*')*>/g, (el) => {
+    const m = /\s[\w.-]+:id\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(el)
+    const place = m ? places.get(decodeEntities(m[1] ?? m[2])) : undefined
+    if (!m || place === undefined) return el
+    // (one that says a place beside it goes to that)
+    if (/\slocation\s*=\s*(?:"[^"]|'[^'])/.test(el)) return el.replace(m[0], '')
+    return el.replace(/\slocation\s*=\s*(?:""|'')/, '').replace(m[0], () => ` location="${escAttr(place)}"`)
+  })
+}
+
+/**
+ * What follows `</sheetData>` in the sheet at `path` (called `name` now), after the changes of `log`; `places`: see
+ * `placeRels`.
+ */
+export function followTail(xml: string, log: RefChange[], path: string, name: string, places: Map<string, string>): string {
   // (changes of other sheets' sections say nothing here: the text is written as it is, unparsed)
   if (!tailSteps(log, path, name).length) return xml
+  xml = withPlaces(xml, places)
   // the tail ends with the tag that closes the sheet: not part of what is parsed
   const end = xml.lastIndexOf('</')
   if (end < 0) return xml

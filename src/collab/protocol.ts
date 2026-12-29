@@ -137,13 +137,21 @@
  * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
- * - 59: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
+ * - 59: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
+ * - 60: a whole column stays one when rows are inserted or deleted in it meanwhile
+ * - 61: a fill counts the numbered texts of a mixed block on; a change of what a cell asks of its row takes away a
+ *   height the file gave without saying it was set by hand; two lines typed in a cell write no row height; a paint format
+ *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
+ * - 62: a link of a sheet whose relationship names a place in the workbook (`#Other!A1`) follows the changes of sheets,
+ *   rows and columns as one with that `location`
+ * - 63: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
+ * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
- * - 60: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
+ * - 70: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
  *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  */
-export const OPS_REV = 60
+export const OPS_REV = 70
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
