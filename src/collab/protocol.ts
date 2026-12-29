@@ -144,8 +144,9 @@
  *   gives a block of formats (`patch.block`); Wrap text on merged cells sends their heights as one operation (`rowHeights`)
  * - 62: a link of a sheet whose relationship names a place in the workbook (`#Other!A1`) follows the changes of sheets,
  *   rows and columns as one with that `location`
+ * - 63: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
  */
-export const OPS_REV = 62
+export const OPS_REV = 63
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

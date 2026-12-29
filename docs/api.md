@@ -474,7 +474,7 @@ Document content stays in its original language. Default new sheet names, the au
 - What is saved is the number (`<v>1.5</v>`), the same in every locale; changing `locale` changes no value of a workbook. A number edited again shows the locale's decimal separator (`1,5` in the formula bar and the cell), which reads back as the same number.
 - Cells show numbers with the same separators, and the built-in formats 14 and 22 the locale's short date ([Features](features.md#numbers-typed-in-a-locale)). The worker is told per call: `xlsx.block`, `xlsx.copy`, `xlsx.listValues` and `xlsx.filterValues` (`labels`) take a last argument, and `xlsx.find` / `xlsx.replace` the option `shown`, of the shape `{ decimal: ',', group: '.', date: 'dd.mm.yyyy' }`; left out, cells read as the file has them.
 - `CellInput.value` is a number written as it is, in place of reading `input` (which a Text cell takes).
-- Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale.
+- Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale. Neither are the dates written as text in them ([Features](features.md#numbers-typed-in-a-locale)).
 - With `locale`, the Page setup and Header & footer fields are text fields read by the same rules; without it they stay the browser's number fields.
 - Collaboration: a number is read where it is typed and the shared `set` operation carries it, so every participant, and a server replaying the log with `compact`, holds the same whatever their number data.
 
