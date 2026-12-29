@@ -270,6 +270,11 @@ export const de: Strings = {
     larger: 'Größer',
     fitWidth: 'An Seitenbreite anpassen',
     fitWidthMenu: 'An Seitenbreite anpassen',
+    pictureHeld: {
+      group: 'Eine Bildgruppe hat keine Originalgröße, und ihr kann hier kein anderes Bild zugewiesen werden',
+      canvas: 'Ein Zeichenbereich kann hier weder in der Größe geändert noch mit einem anderen Bild versehen werden',
+      vmlGroup: 'Ein Bild in einer Gruppe einer Zeichnung im alten Format kann hier nicht geändert werden',
+    },
     originalSize: 'Originalgröße',
     replaceImage: 'Bild ersetzen',
     replaceImageMenu: 'Bild ersetzen…',

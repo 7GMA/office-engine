@@ -1840,7 +1840,21 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               const cy = run.size && String(Math.round(run.size[1] * 12700))
               // (of VML, the first picture is the one shown; one in a group has its size in the group's own units)
               let vml = true
-              walkOoxml(own, (n) => void (local(n.q) === 'group' && (vml = false)), DOCX_UNDERSTOOD)
+              // (a group or a canvas has a size and a name of its own, and its members keep theirs: they are placed in
+              // the group's units, which scale with its size)
+              let group: RNode | undefined
+              let canvas: RNode | undefined
+              let members = 0
+              walkOoxml(own, (n) => {
+                const l = local(n.q)
+                if (l === 'group') vml = false
+                else if (l === 'wgp') group ??= n
+                else if (l === 'wpc') canvas = n
+                else if (l === 'pic' || l === 'wsp' || l === 'graphicFrame') members++
+              }, DOCX_UNDERSTOOD)
+              const several = !!canvas && members > 1
+              // (the one picture of the group a new one takes the place of: the first, which is the run's)
+              let replaced = false
               walkOoxml(own, (n, parent) => {
                 const l = local(n.q)
                 if (l === 'imagedata' && vml) {
@@ -1848,14 +1862,20 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   editVmlPicture(parent, n, run)
                 }
                 // (the cut of the old picture says nothing of the new one)
-                if (run.rid && l === 'blipFill') removeKids(n, 'srcRect')
-                if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx\s*=/.test(n.a)))) {
+                if (run.rid && l === 'blipFill' && !replaced) removeKids(n, 'srcRect')
+                if (cx && cy && !several && (l === 'extent' || (!group && l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
                 }
-                if (run.alt !== undefined && (l === 'docPr' || (l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
-                if (run.rid && l === 'blip') replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
+                if (run.alt !== undefined && (l === 'docPr' || (!group && !several && l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
+                if (run.rid && l === 'blip' && !replaced) {
+                  replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
+                  replaced = !!group || several
+                }
               }, DOCX_UNDERSTOOD)
+              const frame = group && kidOf(kidOf(group, 'grpSpPr'), 'xfrm')
+              const ext = frame && kidOf(frame, 'ext')
+              if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
             }
             if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)

@@ -8,6 +8,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { placeFloat } from './place'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
@@ -534,23 +535,7 @@ class Flow {
   /** where a float stands on the page: the frames its position is from */
   private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup): Placed {
     const fl = fo.inl.fl!
-    const W = s.w * PX
-    const H = s.h * PX
-    const ml = s.ml * PX
-    const mr = s.mr * PX
-    const mt = s.mt * PX
-    const mb = s.mb * PX
-    const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: [0, ml], outsideMargin: [W - mr, mr] } as Record<string, [number, number]>
-    const v = { page: [0, H], margin: [mt, H - mt - mb], paragraph: [paraTop, 0], line: [paraTop, 0], text: [paraTop, 0], topMargin: [0, mt], bottomMargin: [H - mb, mb], insideMargin: [0, mt], outsideMargin: [H - mb, mb] } as Record<string, [number, number]>
-    const [hx, hw] = h[fl.hRel] ?? h.column
-    const [vy, vh] = v[fl.vRel] ?? v.paragraph
-    const al = (a: string | undefined, start: number, size: number, w: number, off: number) =>
-      a === 'center' ? start + (size - w) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - w : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-    let x = al(fl.hAlign, hx, hw, fo.w, fl.x * PX)
-    let y = al(fl.vAlign, vy, vh, fo.h, fl.y * PX)
-    // (a float of a paragraph stays on its page)
-    if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + fo.h > H) y = Math.max(0, H - fo.h)
-    if (x + fo.w > W && fl.hRel !== 'page') x = Math.max(0, W - fo.w)
+    const { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s)
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 
@@ -667,7 +652,7 @@ class Flow {
       if (k > 0 && pb && hasFields(p) && this.spend(p.runs.length + pb.m.segs.length + (mixedDirections(p) ? textLength(p) : 0))) {
         // (the lines placed stay; the rest is drawn with the page's values: where they break as before, the lines are
         // kept, else broken again from where the page broke, while the work stays bounded)
-        const m = await measurePara(this.env, p, this.fields(page, this.curSec()))
+        const m = await measurePara(this.env, p, this.fields(page, this.curSec()), frame.w - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
         const was: PBox = pb
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {

@@ -1,4 +1,5 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
+import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
@@ -283,8 +284,8 @@ type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: 
 
 function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures): Seg[] {
   const out: Seg[] = []
-  for (const r of runs) {
-    if (r.tc?.k === 'del') continue
+  for (const r of groupPictures(runs)) {
+    if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden)) continue
     if (r.t === 'img' && r.away !== undefined) {
       // (an address no picture has goes out as words)
       out.push(refusedAddress(r.away) ? { t: 'raw', md: mdEsc(awayWords({ alt: r.alt, away: r.away })) } : { t: 'raw', md: `![${mdEsc(cleanAlt(r.alt ?? ''))}](${destination(r.away)})` })
@@ -636,10 +637,10 @@ const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.
 function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false): string {
   let out = ''
   let i = 0
-  runs = merged(runs)
+  runs = merged(groupPictures(runs))
   while (i < runs.length) {
     const r = runs[i++]
-    if (r.tc?.k === 'del') continue
+    if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden && !clipboard)) continue
     // (not in the document: its words, linked where it is of the web, so that nothing is fetched by who opens this; on
     // the clipboard it says what it is, for a Markdown file it is pasted into)
     if (r.t === 'img' && r.away !== undefined) {
@@ -907,8 +908,8 @@ export async function pictureData(blocks: Block[], part: (target: string) => Pro
   const walk = (bs: Block[]) => {
     for (const b of bs) {
       if (b.t === 'p')
-        for (const r of b.runs) {
-          if (r.t === 'img') targets.add(r.target)
+        for (const r of groupPictures(b.runs)) {
+          if (r.t === 'img' && !r.hidden) targets.add(r.target)
           if (r.t === 'box') walk(r.blocks)
         }
       if (b.t === 'tbl') for (const row of b.rows) for (const c of row.cells) walk(c.blocks)
