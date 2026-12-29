@@ -329,6 +329,15 @@ function Viewer(props: DocViewerProps) {
   // (a preview of the edited source keeps the picture it has, while its pane is there to say why)
   const keep = !opened?.live ? false : codeOpen ? true : 'all'
   const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, keep, askPassword, () => untouched.current())
+  // The host's font files measure and draw the engine's own pages too (paper, PDF). A host that names none may have
+  // set fonts on the client itself: they are left as they are.
+  const fontsIn = useRef<DocumentClient | null>(null)
+  useEffect(() => {
+    if (!client || (!fonts.length && fontsIn.current !== client)) return
+    fontsIn.current = fonts.length ? client : null
+    // (a client already closed has no pages to write)
+    client.call('fonts.set', [...fonts]).catch(() => {})
+  }, [client, fonts])
   // Save ownership follows the document, including a source change before its client is ready. A preview of the edited
   // source replaces the client, not the document: what was edited and saved of it stays, a save under way goes on.
   const owned = useRef({ client, src, opened })
@@ -1386,6 +1395,14 @@ function Viewer(props: DocViewerProps) {
         {cmCtl && cmState.open && <CommentsPanel ctl={cmCtl} />}
       </div>
       {toast && <Toast text={toast} onDone={clearToast} />}
+      {fileActions.cancel && (
+        <div className="de-toast de-preparing" role="status">
+          {t.file.preparing}
+          <button type="button" className="de-btn" onClick={fileActions.cancel}>
+            {t.common.cancel}
+          </button>
+        </div>
+      )}
       {confirm && <ConfirmDialog title={t.bar.discardTitle} message={confirm.message} ok={t.bar.discardOk} onOk={confirm.run} onClose={() => setConfirm(null)} />}
       {passwordPrompt && <PromptDialog key={passwordPrompt.n} spec={passwordPrompt.spec} onClose={() => setPasswordPrompt(null)} />}
       {renaming && client && (

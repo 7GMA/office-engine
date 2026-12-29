@@ -41,7 +41,7 @@ import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawin
 import { photoTurn } from '../edit/picture'
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
-import { indentOf, tiltsOut } from '../../core/xlsx/fit'
+import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
@@ -52,7 +52,7 @@ import { useDocFonts } from '../common/fonts'
 import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, writeCopy, type CopyOnClipboard } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
-import { sheetPrintable } from './print'
+import { sheetPaper, sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -814,6 +814,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
+    paper: (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
     printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
@@ -1765,8 +1766,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const key = `${fontsKey} ${f.fit}`
       let text = measured.current.get(key)
       if (text === undefined) measured.current.set(key, (text = Math.ceil(textWidth(f.fit!, {}, meta.baseFont as Record<string, string>, basePx))))
-      // (6 px are the cell's padding: a text the guess holds leaves the width as it is)
-      const px = text + 6 > f.w ? text + 12 : f.w
+      const px = widenedColumn(text, f.w)
       for (let c = f.min; c <= f.max; c++) {
         const now = s.colAxis.own(c)
         // (only a width that is still the file's guess, or what was given here before: not one a drag is setting)

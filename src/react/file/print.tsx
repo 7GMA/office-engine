@@ -4,6 +4,7 @@ import { StringsProvider, type Strings } from '../strings'
 import { stylesText } from '../injectStyles'
 import { copyFonts } from '../common/fonts'
 import { layoutTabs } from '../docx/tabs'
+import type { SvgPages } from '../../core/worker/protocol'
 
 /** Content laid out for paper: PDF / print and standalone HTML. */
 export interface Printable {
@@ -21,7 +22,14 @@ export interface Printable {
   notice?: string
   /** the language of the text, when the document says it */
   lang?: string
+  /** font files the content names by family, which the page printed from does not have */
+  fonts?: SvgPages['fonts']
+  /** pages that are SVG pictures, in place of `node`: added a few at a time, so that the tab answers */
+  paper?: SvgPages['pages']
 }
+
+/** pictures of pages added to the print frame at a time */
+const PAGES_A_TURN = 20
 
 const PRINT_CSS = `
 html, body { margin: 0; padding: 0; background: #fff; }
@@ -40,6 +48,12 @@ html, body { margin: 0; padding: 0; background: #fff; }
 /* a page of a document taller than the sheet runs over several: the box shows all of it */
 .de-print-tall { overflow: visible; }
 .de-print-page > .de-page { left: 0; top: 0; box-shadow: none; }
+/* (inline, a picture of a whole page would stand on a text baseline and run over its page) */
+.de-print-page > svg { display: block; }
+/* (hundreds of pictured pages are not laid out to be looked at, which nobody does: only for the paper) */
+@media screen {
+  .de-print-paper { content-visibility: auto; }
+}
 /* position: own paint layer, so clipping cells after layout (fitText) stays cheap */
 .de-print-table { position: relative; border-collapse: collapse; table-layout: fixed; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
@@ -90,6 +104,11 @@ async function settle(doc: Document, host: HTMLElement) {
     // pictures of the document only (blob: / data:): nothing is requested from an address the document names
     for (const m of el.style.backgroundImage.matchAll(/url\(["']?([^"')]+)["']?\)/g)) if (/^(?:blob|data):/i.test(m[1])) urls.add(m[1])
   }
+  // the pictures inside a page drawn as SVG
+  for (const el of host.querySelectorAll('image')) {
+    const href = el.getAttribute('href')
+    if (href && /^(?:blob|data):/i.test(href)) urls.add(href)
+  }
   const loads: Promise<unknown>[] = [...host.querySelectorAll('img')].map((img) =>
     img.complete ? null : new Promise((r) => ((img.onload = r), (img.onerror = r))),
   ) as Promise<unknown>[]
@@ -106,8 +125,6 @@ async function settle(doc: Document, host: HTMLElement) {
   await Promise.race([doc.fonts?.ready, sleep(3000)])
 }
 
-const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
-
 /** first index in [lo, hi) where `ok` holds (`ok` false then true), hi when none */
 function search(lo: number, hi: number, ok: (i: number) => boolean) {
   while (lo < hi) {
@@ -117,6 +134,8 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
   }
   return lo
 }
+
+const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
 
 /**
  * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###).
@@ -197,8 +216,25 @@ interface Mounted {
   dispose(): void
 }
 
+/** adds the content's own font files to the frame, and reads them before it is laid out */
+async function addFonts(doc: Document, fonts: NonNullable<Printable['fonts']>) {
+  const { FontFace: Face } = doc.defaultView as Window & typeof globalThis
+  await Promise.all(
+    fonts.map(async (f) => {
+      try {
+        const face = new Face(f.family, f.bytes as Uint8Array<ArrayBuffer>, { weight: String(f.weight), style: f.italic ? 'italic' : 'normal' })
+        doc.fonts.add(face)
+        await face.load()
+      } catch (e) {
+        // a file the browser refuses: its text is drawn in another font
+        console.warn(`[office-engine] a font of the printed pages could not be read: ${(e as Error).message}`)
+      }
+    }),
+  )
+}
+
 /** renders the printable into an off-screen same-origin iframe (keeps host page CSS out) */
-async function mount(p: Printable, title: string, strings: Strings): Promise<Mounted> {
+async function mount(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<Mounted> {
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
@@ -216,22 +252,30 @@ async function mount(p: Printable, title: string, strings: Strings): Promise<Mou
   const host = doc.createElement('div')
   host.className = 'de-print'
   doc.body.appendChild(host)
-  const root = createRoot(host)
-  root.render(<StringsProvider strings={strings}>{p.node}</StringsProvider>)
+  // (pictured pages are written as they are: React, rendering into the host later, would take them out again)
+  const root = p.paper ? undefined : createRoot(host)
+  root?.render(<StringsProvider strings={strings}>{p.node}</StringsProvider>)
   let disposed = false
   const dispose = () => {
     if (disposed) return
     disposed = true
-    root.unmount()
+    root?.unmount()
     frame.remove()
   }
   try {
     // the host's fonts, as the pages were laid out with them (waited for with the document's own fonts)
     copyFonts(doc)
+    if (p.fonts?.length) await addFonts(doc, p.fonts)
+    for (let i = 0; i < (p.paper?.length ?? 0); i += PAGES_A_TURN) {
+      signal?.throwIfAborted()
+      host.insertAdjacentHTML('beforeend', p.paper!.slice(i, i + PAGES_A_TURN).map((s) => `<div class="de-print-page de-print-paper" style="width:${s.w}px;height:${s.h}px">${s.svg}</div>`).join(''))
+      await sleep(0)
+    }
     await settle(doc, host)
     fitText(host)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
+    signal?.throwIfAborted()
   } catch (e) {
     dispose()
     throw e
@@ -242,9 +286,9 @@ async function mount(p: Printable, title: string, strings: Strings): Promise<Mou
 let printing: Mounted | null = null
 
 /** Opens the browser print dialog for the content (choose "Save as PDF" there). */
-export async function printDocument(p: Printable, title: string, strings: Strings): Promise<void> {
+export async function printDocument(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<void> {
   printing?.dispose()
-  const m = await mount(p, title, strings)
+  const m = await mount(p, title, strings, signal)
   printing = m
   const w = m.frame.contentWindow!
   const cleanup = () => {
