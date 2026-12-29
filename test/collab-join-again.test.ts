@@ -280,6 +280,110 @@ describe('a session closed and started again on the same open document (#513)', 
   })
 })
 
+describe('closed while the session waits for the view (#513)', () => {
+  const inTime = <T>(what: string, p: Promise<T>) => Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(`${what} hangs`)), 2000))])
+  const slides = async () => {
+    const hub = new CollabHub()
+    const src = new File([await Bun.file(`${import.meta.dir}/../playground/public/samples/sample.pptx`).arrayBuffer()], 'a.pptx')
+    const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
+    await settle(a, b)
+    const sid = (await a.client.call('pptx.slide', 0)).els.flatMap((e) => (e.t === 'shape' && e.text && e.sid !== undefined ? [e.sid] : []))[0]
+    const write = (text: string) => a.client.call('pptx.setText', 0, sid, [{ runs: [{ t: 'text', text }] }] as never)
+    return { a, b, write }
+  }
+
+  for (const again of [false, true])
+    test(`slides: text on its way is written in two parts, and it is closed between them${again ? ', and started again at once' : ''}: nothing waits for good`, async () => {
+      const { a, b, write } = await slides()
+      const wrote: string[] = []
+      const flushed = new Promise<void>((done) => {
+        const off = registerHost(a.client, 'pptx', {
+          endEditing() {},
+          async flushText() {
+            off()
+            await write('one').then(() => wrote.push('one'))
+            a.collab.close()
+            if (again) a.collab = a.start()
+            // (a session that has not begun takes no edit: the editor keeps the text, and writes it later)
+            await write('two').then(() => wrote.push('two'), () => {})
+            done()
+          },
+        })
+      })
+      await b.client.call('pptx.slides', { op: 'add', after: -1 })
+      await inTime('the text', flushed)
+      // (a save writes the text first, and waits for that)
+      await inTime('a save', a.client.call('save'))
+      expect(wrote).toEqual(again ? ['one'] : ['one', 'two'])
+      if (!again) a.collab = a.start()
+      // (what was written without a session is no operation)
+      expect(await inTime('joining', outcome(a))).toEqual(again ? 'live' : expect.stringMatching(REFUSED))
+      if (!again) return
+      await settle(a, b)
+      expect(await digest(a)).toBe(await digest(b))
+    })
+
+  test('slides: closed while others` batches are applied: a call goes to the slide it was made for', async () => {
+    const { a, b, write } = await slides()
+    // (the engine takes its time for the first of them)
+    const direct = a.client.direct.bind(a.client) as (m: string, ...x: unknown[]) => Promise<unknown>
+    const busy = new Promise<void>((begun) => {
+      a.client.direct = (async (m: string, ...x: unknown[]) => {
+        if (m === 'collab.pptx.apply') (begun(), await sleep(60))
+        return direct(m, ...x)
+      }) as never
+    })
+    await b.client.call('pptx.slides', { op: 'add', after: -1 })
+    await busy
+    a.collab.close()
+    const at = a.client.info.pptx!.slides.length
+    await inTime('the text', write('mine'))
+    await a.collab.session.idle()
+    a.collab = a.start()
+    expect(await inTime('joining', outcome(a))).toMatch(REFUSED)
+    const all = await Promise.all(a.client.info.pptx!.slides.map((_, i) => a.client.call('pptx.slide', i)))
+    expect(JSON.stringify(all[all.length - at])).toContain('mine')
+  })
+
+  test('left in the middle of an edit, started and left again, and changed before the first is through: refused', async () => {
+    for (const kind of ['slides', 'text'] as const) {
+      const { a } = kind === 'slides' ? await slides() : await pair()
+      const direct = a.client.direct.bind(a.client) as (m: string, ...x: unknown[]) => Promise<unknown>
+      a.client.direct = (async (m: string, ...x: unknown[]) => {
+        if (m === 'collab.pptx.apply' || m === 'docx.page') await sleep(20)
+        return direct(m, ...x)
+      }) as never
+      const change = (n: number) => (kind === 'slides' ? a.client.call('pptx.slides', { op: 'hide', index: n, hidden: true }) : a.client.call('docx.page', { ml: 40 + n })).catch(() => {})
+      void change(0)
+      await sleep(5)
+      a.collab.close()
+      await sleep(1)
+      a.collab = a.start()
+      if (kind === 'text') opInsert(a.ed, at(0), 'Q')
+      a.collab.close()
+      if (kind === 'slides') void change(1)
+      a.collab = a.start()
+      expect([kind, await inTime('joining', outcome(a))]).toEqual([kind, expect.stringMatching(REFUSED)])
+    }
+  })
+
+  test('a document: closed while text is being composed: calls are answered, and it goes on once that is over', async () => {
+    const { a, b } = await pair()
+    const input = a.ed.input as unknown as { composing: Sel | null }
+    input.composing = at(0)
+    opInsert(b.ed, at(5), 'Z')
+    await sleep(20)
+    a.collab.close()
+    await inTime('the page', a.client.call('docx.page', { ml: 40 }))
+    await inTime('a save', a.client.call('save'))
+    a.collab = a.start()
+    await sleep(80)
+    expect(a.collab.status).toBe('connecting')
+    input.composing = null
+    expect(await inTime('joining', outcome(a))).toMatch(REFUSED)
+  })
+})
+
 type Do = (c: DocumentClient) => Promise<unknown>
 const set = (input: string, r = 3): Do => (c) => c.call('xlsx.set', 0, [{ r, c: 3, input }])
 const box = (x = 10): Do => (c) => c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x, y: 10, w: 50, h: 50 } }])
