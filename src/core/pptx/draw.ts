@@ -22,6 +22,9 @@ import { frameOfText, heightFor, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
+/** the directions of text that is laid out turned (`a:bodyPr vert`, `a:tcPr vert`) */
+const VERTICAL = new Set(['vert', 'eaVert', 'vert270', 'mongolianVert', 'wordArtVertRtl'])
+
 /** characters of a symbol font as the file has them (split by it, they come out on their own) */
 const SYMBOLS = /([\uF020-\uF0FF])/
 
@@ -377,6 +380,8 @@ class SlideDrawer {
     const xs = [0]
     for (const w of cols) xs.push(xs[xs.length - 1] + w)
     const right = (ci: number, n: number) => xs[Math.min(cols.length, ci + Math.max(1, n))] ?? xs[xs.length - 1]
+    // (in a right-to-left table the columns are counted from its right)
+    const left = (ci: number, n: number) => (el.rtl ? xs[xs.length - 1] - right(ci, n) : (xs[ci] ?? 0))
     // each cell's text laid out first: rows grow to their text, as a table's rows do in the viewer
     const heights = rows.map((r) => r.h)
     const laid = new Map<TCell, { items: DrawItem[]; height: number }>()
@@ -384,7 +389,8 @@ class SlideDrawer {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
         const cell = rows[ri].cells[ci]
         const t = cell.text
-        if (cell.hidden || !t || t.empty) continue
+        // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
+        if (cell.hidden || !t || t.empty || VERTICAL.has(t.vert ?? '')) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const out = await layoutParagraphs(this.opts.fonts, await this.paras(t), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })
         laid.set(cell, out)
@@ -407,9 +413,9 @@ class SlideDrawer {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
         const cell = rows[ri].cells[ci]
         if (cell.hidden) continue
-        const x = xs[ci] ?? 0
+        const x = left(ci, cell.colSpan)
         const y = ys[ri]
-        const w = right(ci, cell.colSpan) - x
+        const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const h = ys[Math.min(rows.length, ri + Math.max(1, cell.rowSpan))] - y
         if (cell.fill) fills.push(...(await this.fill(cell.fill, rectPath(x, y, w, h), { x, y, w, h })))
         const own = laid.get(cell)
@@ -419,6 +425,9 @@ class SlideDrawer {
           const free = Math.max(0, h - t.ins[1] - t.ins[3] - own.height)
           texts.push({ t: 'group', transform: translate(x + t.ins[0], y + t.ins[1] + (t.anchor === 'ctr' ? free / 2 : t.anchor === 'b' ? free : 0)), items: own.items })
         }
+        else if (t && VERTICAL.has(t.vert ?? '')) texts.push({ t: 'group', transform: translate(x, y), items: (await this.text(t, w, h)).items })
+        edge(cell.tlbr, x, y, x + w, y + h)
+        edge(cell.bltr, x, y + h, x + w, y)
         edge(cell.bt, x, y, x + w, y)
         edge(cell.bb, x, y + h, x + w, y + h)
         edge(cell.bl, x, y, x, y + h)
@@ -552,6 +561,7 @@ class SlideDrawer {
       tabDef: p.tabDef ?? 96,
       ...(p.tabs ? { tabs: p.tabs } : {}),
       align: p.algn,
+      ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
@@ -568,7 +578,7 @@ class SlideDrawer {
    */
   private async text(t: TextBody, w: number, h: number, upended?: boolean, frame?: Margins): Promise<{ items: DrawItem[]; needed: number; vertical: boolean }> {
     if (t.empty) return { items: [], needed: 0, vertical: false }
-    const vertical = t.vert === 'vert' || t.vert === 'eaVert' || t.vert === 'vert270' || t.vert === 'mongolianVert' || t.vert === 'wordArtVertRtl'
+    const vertical = VERTICAL.has(t.vert ?? '')
     // the text rectangle is the outline's: its sides are turned into those of text that is laid out turned
     let [rl, rt, rr, rb] = frame ?? [0, 0, 0, 0]
     if (vertical) [rl, rt, rr, rb] = t.vert === 'vert270' ? [rb, rl, rt, rr] : [rt, rr, rb, rl]
