@@ -4,7 +4,8 @@
  */
 import { findLinks } from '../url'
 import { parseFormula, type Ast } from './formula'
-import { linksAfter, type RefChange } from './follow'
+import type { Rel } from '../opc'
+import { linksAfter, placeRels, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
 import { parseRange, type SheetData, type XlsxWorkbook } from './workbook'
 
@@ -13,6 +14,17 @@ type Placed = { link: SheetData['links'][number]; range: Merge | null }
 
 /** where the links of the file are now, by sheet: worked out again when cells moved since (`followRev`) */
 const placed = new WeakMap<SheetData, { key: string; at: Placed[]; log: RefChange[]; count: number; links: SheetData['links'] }>()
+
+/** the links of the sheet `d` as read, with the relationships of its part: one that names a place by one says it itself */
+export function readPlaces(d: SheetData, rels: Map<string, Rel> | undefined) {
+  const places = placeRels(rels)
+  if (!places.size || !d.links.some((l) => l.rid !== undefined && places.has(l.rid))) return
+  d.links = d.links.map((l) => {
+    const place = l.rid === undefined ? undefined : places.get(l.rid)
+    return place === undefined ? l : { ...l, rid: undefined, location: l.location ?? place }
+  })
+  placed.delete(d)
+}
 
 /** the links of the file, on the cells each is on now (null: they were deleted), naming the places as they are now */
 function linksNow(wb: XlsxWorkbook, sheet: number, d: SheetData): Placed[] {

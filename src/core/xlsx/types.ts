@@ -36,6 +36,11 @@ export interface ColInfo {
   w: number
   /** width before hiding (px) */
   prevW?: number
+  /**
+   * `w` is a guess for this text, the longest of the column of an imported text file: a view makes the column wide
+   * enough for it in the font it draws with. Not written to a file; gone once a width is set.
+   */
+  fit?: string
   /** attributes of the <col> the model does not edit (style, outlineLevel, collapsed, bestFit, phonetic), kept as read */
   x?: Record<string, string>
 }
@@ -117,11 +122,17 @@ export interface SheetProgress {
   /** only when done: where Tab adds a row to a table of the sheet */
   tableEnds?: TableEnd[]
   error?: string
+  /** the sheet's rows are read from its file by pages as they are shown (a text file too large to be held in memory) */
+  paged?: boolean
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
   /** the sheet has conditional formats, read now that it is all in: cached rows are read again */
   restyled?: boolean
 }
+
+/** whether a sheet can be taken as a whole: still being read, read from its file by pages as it is shown, or all there */
+export type SheetExtent = 'loading' | 'paged' | 'whole'
+export const extentOf = (done: boolean, paged: unknown): SheetExtent => (!done ? 'loading' : paged ? 'paged' : 'whole')
 
 /** the filter of a sheet: its cells (the first row is the header row) and the columns that have a criterion */
 export interface SheetFilter {
@@ -385,6 +396,22 @@ export interface FmtPatch {
   clear?: boolean
   /** apply this exact style index (paint format) */
   xf?: number
+  /** apply the formats of a block of cells, repeated over the range (paint format; see `xlsx.formats`) */
+  block?: FmtBlock
+}
+
+/**
+ * The formats of a block of cells (`xlsx.formats`), to be given to other cells (`FmtPatch.block`): `xfs[i][j]` is the
+ * style index of the block's i-th row shown and j-th column. Over a larger range the block is repeated.
+ */
+export interface FmtBlock {
+  xfs: number[][]
+  /** the block is of whole columns: the format each column has of its own, which its rows past `xfs` show */
+  cols?: number[]
+  /** the block is of whole rows: the format each row has of its own, which its columns past `xfs[i]` show */
+  rows?: number[]
+  /** the formats as content, by style index: what an operation sent to a room carries (an index is one workbook's) */
+  styles?: Record<number, XfSpec>
 }
 
 export interface Range {
@@ -402,6 +429,16 @@ export interface RangeStats {
   numericCount: number
   /** the sum of the numbers in the range */
   sum: number
+  /** cells that hold an error: the sum and the average are of the others, and are not to be taken for the range's */
+  errors?: number
+  /**
+   * The sum and the average as a cell of the range shows a number: in the format of the active cell (`xlsx.stats` `at`)
+   * when it holds one, else of the first one that does. Left out where that format is General, or writes nothing.
+   */
+  sumText?: string
+  averageText?: string
+  /** the format (a style) of the first number counted, for `xlsx.figures` */
+  format?: number
   /** the range is too long to be read whole (a sheet read by pages): the figures are those of its first rows */
   partial?: true
 }
@@ -580,6 +617,12 @@ export type SheetOp =
    */
   | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
+  /**
+   * The heights an edit's rows are given where none follows by itself (Wrap text on merged cells), each `[r0, r1, px]`.
+   * `joins`: as of `widen`, the step of that edit, which they become part of. A row whose height was set since keeps it; in a
+   * room, of a height set by hand and one of these made at the same time, the later one in the room's order counts.
+   */
+  | { op: 'rowHeights'; rows: [number, number, number][]; joins?: number | string }
   | { op: 'freeze'; rows: number; cols: number }
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
@@ -675,6 +718,35 @@ export interface FindMatch {
   text: string
 }
 
+/** which of the matches of a search are asked for */
+export interface FindPart {
+  /** rows before this one are not searched: they were, while the sheet was still being read */
+  r0?: number
+  /** the first match returned, counted from 0 among those found */
+  from?: number
+  /** the most matches returned */
+  limit?: number
+  /**
+   * search for about this long (ms), at least a block of rows, and say how far (`FindResult.rows`): the rest is asked
+   * for from there. A search that is no longer wanted is simply not asked on, and edits and scrolling get between.
+   */
+  ms?: number
+  /** stop when the matches asked for are found: `total` is not of all of them then */
+  first?: boolean
+}
+
+export interface FindResult {
+  /** the matches from `from` on, as many as are returned at once */
+  matches: FindMatch[]
+  from: number
+  /** how many there are in the rows searched */
+  total: number
+  /** the rows searched: all those before this one */
+  rows: number
+  /** false while rows are left: not searched yet (`FindPart.ms`), or still being read */
+  done: boolean
+}
+
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
 export const TABLE_FILTER = 'These cells are part of a table, which has a filter of its own.'
 
@@ -692,5 +764,8 @@ export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here w
 export const LINK_PART = 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.'
 export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.'
 export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.'
+/** why a sheet cannot be duplicated: memory has no room for its rows twice (or has not even all of them once), or an Excel sheet has none for them */
+export const COPY_LARGE = 'This sheet is too large to be duplicated: there is not enough memory for its rows twice.'
+export const COPY_LONG = 'This sheet has more rows than an Excel sheet can hold, so it cannot be duplicated.'
 /** why rows / columns inserted in a room are not taken out again by an undo */
 export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'

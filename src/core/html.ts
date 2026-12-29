@@ -48,6 +48,8 @@ export interface Read {
   /** set by the reading: what of the page is not shown, and where the table cell being read stands */
   hidden?: (el: HElement) => boolean
   place?: Place
+  /** a mail's: whether the message carries a picture of this address (`cid:…`), which then comes out with it as `target` */
+  picture?: (src: string) => boolean
 }
 
 /** a cell of a pasted table, with the paragraphs it holds */
@@ -311,10 +313,11 @@ function styledBorder(style: string): boolean {
  * does not come out leaves nothing; in a file or a mail it does not.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
  * one after the other, the tables in them as tables; the background of a block (a cell, a box) is not the text's
+ * `picture` (a mail message): see `Read`
  */
-export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean; paste?: boolean }): PastedPara[] {
+export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; layout?: boolean; paste?: boolean; picture?: Read['picture'] }): PastedPara[] {
   const body: HNode = dom && typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html').body : parseHtml(html)
-  return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout)
+  return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout, { picture: rich?.picture })
 }
 
 /** the paragraphs of a file, from the tree of the light parser: the one reading of it, for the view and for the save */
@@ -430,7 +433,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const words = c.paste || file ? '' : altWords(el, c)
         // a picture of the document it is pasted into, by the key its page gave it (see react/docx/own-pictures.ts)
         const own = c.paste ? el.getAttribute('data-oe-own') : null
-        const data = DATA_IMG.test(src) && src.length <= MAX_IMG
+        const data = (DATA_IMG.test(src) && src.length <= MAX_IMG) || !!read.picture?.(src)
         if (data || own) {
           const st = el.style
           const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}), ...(own ? { own } : {}) } as Extract<Inline, { t: 'img' }>
@@ -457,7 +460,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           continue
         }
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
-        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden })
+        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
         if (!file || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
@@ -621,7 +624,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: 
     return cellsOf(tr).filter(shown).map((el) => {
       const fill = hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')) ?? hex(tr.style.backgroundColor) ?? hex(tr.getAttribute('bgcolor'))
       // a table inside a cell comes out as lines of text
-      const paras = convert(el, styleIn(el, rc, layout), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden })
+      const paras = convert(el, styleIn(el, rc, layout), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden, picture: read.picture })
       if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
       return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })

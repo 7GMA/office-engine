@@ -212,6 +212,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const s = span(op.r0, op.r1, 'row')
       return s ? { ...op, r0: s[0], r1: s[1] } : null
     }
+    case 'rowHeights': {
+      const rows = op.rows.flatMap(([r0, r1, px]): [number, number, number][] => {
+        const s = span(r0, r1, 'row')
+        return s ? [[s[0], s[1], px]] : []
+      })
+      return rows.length ? { ...op, rows } : null
+    }
     default:
       return op
   }
@@ -617,6 +624,7 @@ export function footprints(op: XOp): Foot[] {
       if (o.op === 'hideCols') return [{ sheet: op.sheet, range: { ...ALL, c0: o.a, c1: o.b } }]
       if (o.op === 'colWidth') return [{ sheet: op.sheet, range: { ...ALL, c0: o.c0, c1: o.c1 } }]
       if (o.op === 'rowHeight') return [{ sheet: op.sheet, range: { ...ALL, r0: o.r0, r1: o.r1 } }]
+      if (o.op === 'rowHeights') return o.rows.map(([r0, r1]) => ({ sheet: op.sheet, range: { ...ALL, r0, r1 } }))
       return [{ sheet: op.sheet, range: ALL }]
     }
     default:
