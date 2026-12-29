@@ -48,6 +48,12 @@ export const ZIP_LIMITS = {
   run: 2 ** 29 - 24,
 }
 
+/** What is read of the files embedded whole in a document (`w:altChunk`; an object, so that the tests can lower it). */
+export const CHUNK_LIMITS = {
+  /** bytes of all of them, unpacked, each counted as often as it is shown */
+  bytes: 128 * MIB,
+}
+
 /** What is read of the calendar files of a mail message into its header (the files themselves are saved whole). */
 export const CALENDAR_LIMITS = {
   /** bytes of a calendar that is read */

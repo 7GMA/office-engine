@@ -1,4 +1,5 @@
 import { DocxDocument } from '../docx/parser'
+import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
@@ -202,7 +203,7 @@ export class Engine {
     else if (isLegacyIwork(zip)) throw new Error('iWork ’09 (and older) Pages, Keynote and Numbers files are not supported')
     // Microsoft Visio drawings: converted to a PowerPoint presentation (a slide per page), shown read-only
     else if (isVisioZip(zip)) ({ zip, from } = await openVisio(zip))
-    const pkg = (this.pkg = new OpcPackage(zip))
+    let pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
@@ -217,6 +218,12 @@ export class Engine {
       ...(mail ? { mail: mail.info } : {}),
     }
     if (main.kind === 'docx') {
+      // (files embedded in its text become part of it, as in Word: the document is the one with them)
+      if (await hasChunks(pkg, main.path)) {
+        const read = await withChunks(pkg, main.path)
+        this.pkg = pkg = read.pkg
+        if (read.notes.length) this.notice = [this.notice, ...read.notes].filter(Boolean).join('\n')
+      }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown
     }
