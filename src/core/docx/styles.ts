@@ -62,14 +62,17 @@ export function border(el: XEl | undefined): Border | undefined | null {
 export const borderCss = (b: Border | null | undefined): string | undefined =>
   b === null ? 'none' : b ? `${b.w}pt ${b.style} ${b.color}` : undefined
 
-/** the font an rFonts element names (theme fonts resolved) */
+/** the font an rFonts element names for Latin text (theme fonts resolved) */
 export function fontName(rf: XEl, theme: Theme): string | undefined {
-  const th = rf.a.asciiTheme ?? rf.a.hAnsiTheme
-  if (th) return th.startsWith('major') ? theme.major : theme.minor
-  return rf.a.ascii ?? rf.a.hAnsi ?? rf.a.cs ?? rf.a.eastAsia
+  return themeFont(rf.a.asciiTheme ?? rf.a.hAnsiTheme, theme) ?? rf.a.ascii ?? rf.a.hAnsi
+}
+/** the font of the theme such an attribute stands for: `minorHAnsi`, `majorEastAsia`, `minorBidi`, … */
+function themeFont(name: string | undefined, theme: Theme): string | undefined {
+  if (!name) return undefined
+  const kind = name.startsWith('major') ? 'major' : 'minor'
+  return (/EastAsia$/.test(name) ? theme.ea?.[kind] : /Bidi$/.test(name) ? theme.cs?.[kind] : undefined) || theme[kind]
 }
 
-const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
 /*
  * "None" is a value: a color `auto`, a highlight `none`, a shading that shows nothing, a border `nil`, a letter spacing
@@ -91,7 +94,22 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'u': s.u = c.a.val ?? 'single'; break
       case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
-      case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }
+      case 'rFonts': {
+        // (each script on its own: what the element leaves out the style says)
+        const f = cssFont(fontName(c, theme))
+        if (f) s.font = f
+        const ea = cssFont((c.a.eastAsiaTheme && theme.ea?.[c.a.eastAsiaTheme.startsWith('major') ? 'major' : 'minor']) || c.a.eastAsia)
+        if (ea) s.fontEa = ea
+        const cs = cssFont((c.a.cstheme && theme.cs?.[c.a.cstheme.startsWith('major') ? 'major' : 'minor']) || c.a.cs)
+        if (cs) s.fontCs = cs
+        if (c.a.hint) s.hintEa = c.a.hint === 'eastAsia'
+        break
+      }
+      case 'szCs': { const v = num(c.a.val); if (v) s.szCs = v / 2; break }
+      case 'bCs': s.bCs = onOff(c); break
+      case 'iCs': s.iCs = onOff(c); break
+      case 'rtl': s.rtl = onOff(c); break
+      case 'cs': s.cs = onOff(c); break
       case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
       case 'shd': s.shd = shading(c); break
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break

@@ -11,6 +11,7 @@ import { decimalOf } from '../number-input'
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
+import { latinLook, wholeLook } from './scripts'
 import { emuToPt } from '../units'
 import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
@@ -774,9 +775,10 @@ export class Converter {
     if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
     const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
+    const markLook = wholeLook(markRs)
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
     const code = this.styles.code(sid)
-    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, sid, ...(code !== undefined ? { code } : {}) }
+    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markLook.sz, markFont: markLook.font, sid, ...(code !== undefined ? { code } : {}) }
     if (ps.pageBreakBefore) cur.pb = true
     // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
     const bm = this.bookmarks
@@ -883,7 +885,7 @@ export class Converter {
       },
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
+        cur = { t: 'p', ps, runs: [], markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -1080,7 +1082,7 @@ export class Converter {
         case 'oMathPara': {
           const text = ommlText(c)
           // (the runs of an equation say their look each for itself: it is shown as the first says)
-          const s = { ...kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
+          const s = { ...latinLook(kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base)), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
           // a formula of a Markdown file (ours): its TeX comes along, to be drawn and saved as it was written
           const math = mathOf(c.a)
           // an equation is one object: it is written back as it was, not as the flat text shown here
@@ -1313,7 +1315,7 @@ export class Converter {
           // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
           // a space is as wide as that of the symbol font)
           const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
-          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, fontEa: undefined, fontCs: undefined, ...(picture ? { caps: false, smallCaps: false } : {}) }
           sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           break
         }
@@ -1997,7 +1999,10 @@ export class DocxDocument {
   static async open(pkg: OpcPackage, mainPath: string): Promise<DocxDocument> {
     const rels = await pkg.rels(mainPath)
     const themeRel = relOfType(rels, 'theme')
-    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
+    const setRel = relOfType(rels, 'settings')
+    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
+    const langs = kid(settings, 'themeFontLang')?.a
+    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined, { ea: langs?.eastAsia, cs: langs?.bidi })
     const stylesRel = relOfType(rels, 'styles')
     const numRel = relOfType(rels, 'numbering')
     const styles = new StyleSheet(stylesRel ? await pkg.xml(stylesRel.target) : undefined, theme)
@@ -2009,8 +2014,6 @@ export class DocxDocument {
     const doc = new DocxDocument(pkg, mainPath, rels, styles, numbering, theme, comments)
     await doc.readCharts()
     await doc.readDiagrams(mainPath, rels)
-    const setRel = relOfType(rels, 'settings')
-    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))

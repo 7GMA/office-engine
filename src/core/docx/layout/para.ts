@@ -20,6 +20,7 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
+import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
 import type { Block, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
@@ -310,6 +311,13 @@ async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra
 
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
 async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
+  // the characters of other scripts, in their fonts and sizes
+  const parts = scriptParts(text, s)
+  if (parts) {
+    const out: TextSeg[] = []
+    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, extra, lvl, around(text, p.from, p.to, outer)))
+    return out
+  }
   // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
   if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
     const out: TextSeg[] = []

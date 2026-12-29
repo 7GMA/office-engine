@@ -4,6 +4,7 @@ import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, borderRoom, framed, joins, type Framed } from '../../core/docx/borders'
+import { scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -125,6 +126,28 @@ export function runCss(s: RunStyle | undefined): CSSProperties {
   return css
 }
 
+/**
+ * The text of a run with the characters of other scripts in their fonts and sizes: the style of all of it, and what
+ * goes in it. `show` draws a stretch of it (`alone`: all of it).
+ */
+function inScripts(text: string, s: RunStyle, show: (text: string, alone?: boolean) => ReactNode = (t) => t): [RunStyle, ReactNode] {
+  const parts = scriptParts(text, s)
+  if (!parts || parts.length === 1) return [parts?.[0].s ?? s, show(text, true)]
+  return [
+    s,
+    parts.map((p, i) => {
+      const css: CSSProperties = {
+        ...(p.s.font !== s.font ? { fontFamily: p.s.font } : {}),
+        ...(p.s.sz !== s.sz ? { fontSize: runCss(p.s).fontSize } : {}),
+        ...(!p.s.b !== !s.b ? { fontWeight: p.s.b ? 700 : 400 } : {}),
+        ...(!p.s.i !== !s.i ? { fontStyle: p.s.i ? 'italic' : 'normal' } : {}),
+      }
+      const drawn = show(text.slice(p.from, p.to))
+      return <Fragment key={i}>{Object.keys(css).length ? <span style={css}>{drawn}</span> : drawn}</Fragment>
+    }),
+  ]
+}
+
 function lineHeight(ps: ParaStyle): string | number | undefined {
   if (!ps.line) return 1.17
   if (ps.lineRule === 'exact') return `${ps.line}pt`
@@ -143,9 +166,9 @@ function exactFont(p: Paragraph): CSSProperties | undefined {
   const text = p.runs.filter((x): x is Extract<Inline, { t: 'text' | 'field' | 'ref' }> => x.t === 'field' || ((x.t === 'text' || x.t === 'ref') && !!x.text))
   if (!text.length) return {}
   // (raised or lowered text is smaller, and in the line of the text beside it)
-  const own = text.some((x) => !x.s.va) ? text.filter((x) => !x.s.va) : text
-  const sizes = [...new Set(own.map((x) => (x.s.sz ? `${x.s.sz}pt` : EXACT.fontSize)))]
-  return { fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].s.font ?? EXACT.fontFamily }
+  const own = (text.some((x) => !x.s.va) ? text.filter((x) => !x.s.va) : text).flatMap((x) => scriptParts(x.t === 'field' ? '1' : x.text, x.s)?.map((part) => part.s) ?? [x.s])
+  const sizes = [...new Set(own.map((s) => (s.sz ? `${s.sz}pt` : EXACT.fontSize)))]
+  return { fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].font ?? EXACT.fontFamily }
 }
 /** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
 const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
@@ -502,15 +525,16 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
   switch (x.t) {
     case 'text': {
       const tc = x.tc
+      const [s, text] = inScripts(x.text, x.s, tabs ? (t) => tabPieces(t) : undefined)
       const span = (
         <span
           data-o={o}
-          style={inExact(tc ? trackCss(tc, runCss(x.s)) : runCss(x.s), exact)}
+          style={inExact(tc ? trackCss(tc, runCss(s)) : runCss(s), exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {pieces ?? (tabs ? tabPieces(x.text) : x.text)}
+          {pieces ?? text}
         </span>
       )
       return linked(ctx, x.href, span)
@@ -518,19 +542,22 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
     case 'field': {
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={inExact(runCss(x.s), exact)}>
+        <span {...obj} style={inExact(runCss(wholeLook(x.s)), exact)}>
           {v}
         </span>
       )
     }
-    case 'ref':
+    case 'ref': {
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
+      // (tabs of its own are counted over all of its text; text beside a tab is in an element, which can be moved to a stop past the edge)
+      const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined)
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
-          {tabs ? tabPieces(x.text, x.ptab, x.tabs, true) : x.text}
+        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact)}>
+          {text}
         </span>
       )
+    }
     case 'img': {
       // (hidden: the run is there, and nothing of it is shown)
       if (x.hidden && !x.beside) return <span {...obj} />
@@ -608,20 +635,21 @@ function MarkerView({ m, ps, editable, exact }: { m: ListMarker; ps: ParaStyle; 
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
+  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s)
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span
         className="de-marker-box"
         data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
-        style={{ ...objExact(exact), ...runCss(m.s), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { marginBlock: `${-ps.line! / 2}pt` } : {}) }}
+        style={{ ...objExact(exact), ...runCss(look), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { marginBlock: `${-ps.line! / 2}pt` } : {}) }}
       >
         {m.jc ? (
           // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
           <span className="de-marker-num" data-jc={m.jc}>
-            <span style={inkCss(m.s)}>{space ? m.text.slice(0, -1) : m.text}</span>
+            <span style={inkCss(m.s)}>{text}</span>
           </span>
         ) : (
-          m.text
+          text
         )}
         {space}
       </span>
