@@ -1,7 +1,7 @@
 import { memo, useId, useMemo, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
-import type { Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, TPara, TRun } from '../../core/pptx/types'
 import { frameOfText, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parsePath } from '../../core/draw/path'
@@ -253,6 +253,31 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
   return url ? <img src={url} alt={text} style={{ display: 'inline-block', verticalAlign: 'baseline', height: '0.7em', maxWidth: '2.1em', objectFit: 'contain' }} /> : null
 }
 
+/** the look of a list's mark: as wide as the hanging indent at least */
+const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
+
+/**
+ * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
+ * an element before the text takes the caret (Home, a click on it, ← at the start), and what is typed there reaches
+ * nothing; a copy takes its character along.
+ */
+function EditPara({ bullet, hang = 0, client, live = false, style, ...rest }: { bullet?: Bullet; hang?: number; client?: DocumentClient; live?: boolean; style: CSSProperties; children: ReactNode; 'data-pa'?: string; 'data-tabs'?: string }) {
+  const picture = bullet?.img
+  const url = useMediaUrl(client!, client ? picture : undefined, live)
+  const shown = picture && url && url !== 'unsupported' ? url : undefined
+  const vars: Record<string, string | number | undefined> = {}
+  if (bullet) {
+    const look = bulletStyle(bullet, hang)
+    Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingInlineEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-img': shown && `url("${shown}")` })
+  }
+  // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
+  if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)
+  return <div {...rest} style={{ ...style, ...vars } as CSSProperties} data-bul={bullet ? (shown ? '' : bullet.text) : undefined} data-bul-img={shown ? '' : undefined} />
+}
+
+/** the text of each box of a slide that is shown, not edited: what a copy of it is read from (see viewCopy.ts) */
+export const shownText = new WeakMap<Element, TextBody>()
+
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
@@ -287,7 +312,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
-      ref={edit?.root}
+      ref={edit?.root ?? ((el) => void (el && shownText.set(el, text)))}
       className={anchored ? undefined : box + (edit ? ' de-txt-edit' : '')}
       style={anchored ? colsStyle : style}
       data-placeholder={prompt}
@@ -299,7 +324,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
       {text.paras.map((p, i) => {
         const ps: CSSProperties = {
           textAlign: p.algn,
-          paddingLeft: p.marL || undefined,
+          // (`marL` is from the side the paragraph begins at)
+          direction: p.rtl ? 'rtl' : undefined,
+          paddingLeft: (!p.rtl && p.marL) || undefined,
+          paddingRight: (p.rtl && p.marL) || undefined,
           textIndent: p.indent || undefined,
           paddingTop: p.spcBef || undefined,
           paddingBottom: p.spcAft || undefined,
@@ -333,14 +361,14 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           }
           const href = openHref(r.href)
           return r.br ? (
-            <br key={k} />
+            <br key={k} data-r={k} />
           ) : href ? (
-            <a key={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
+            <a key={k} data-r={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
               <span style={runStyle(r)}>{runContent(r, laid, alone)}</span>
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
-            <span key={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
+            <span key={k} data-r={k} style={runStyle(r)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
               {runContent(r, laid, alone)}
             </span>
           )
@@ -350,15 +378,13 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
         // `endsInBreak` in docx/render.tsx)
         const end = [...p.runs].reverse().find((r) => r.fld || r.br || r.text)
         const broken = !!end && !end.fld && (end.br || end.text.endsWith('\n'))
+        const bullet = !empty ? p.bullet : undefined
+        const Para = edit ? EditPara : 'div'
         return (
-          <div key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined}>
-            {p.bullet && !empty && (
-              <span
-                className="de-bul"
-                contentEditable={edit ? false : undefined}
-                style={{ minWidth: hang || undefined, paddingRight: hang ? undefined : '0.4em', fontSize: `${p.bullet.sz}pt`, color: cssColor(p.bullet.color), fontFamily: p.bullet.font }}
-              >
-                {p.bullet.img && client ? <BulletPicture client={client} live={live} target={p.bullet.img} text={p.bullet.text} /> : p.bullet.text}
+          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, hang, client, live } : {})}>
+            {bullet && !edit && (
+              <span className="de-bul" style={bulletStyle(bullet, hang)}>
+                {bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text}
               </span>
             )}
             {nodes}
@@ -376,7 +402,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
                 {'\u200B'}
               </span>
             )}
-          </div>
+          </Para>
         )
       })}
     </div>
@@ -630,7 +656,8 @@ function ChartView({ el }: { el: Extract<SlideEl, { t: 'chart' }> }) {
   )
 }
 
-function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; client: DocumentClient; live: boolean }) {
+/** `own`: the key a document's picture carries to the clipboard (see docx/own-pictures.ts) */
+export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: 'pic' }>; client: DocumentClient; live: boolean; own?: string }) {
   const file = useMediaUrl(client, el.target, live)
   // (one color made another is worked into the pixels, the rest of the effects with it; others are a filter)
   const keyed = el.fx?.change ? el.fx : undefined
@@ -665,7 +692,7 @@ function PicView({ el, client, live }: { el: Extract<SlideEl, { t: 'pic' }>; cli
   const levels = keyed ? undefined : pictureSteps(el.fx)
   if (levels) img.filter = `url(#${id})`
   if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
-  const shown = url && url !== 'unsupported' ? <img src={url} alt="" style={img} draggable={false} /> : null
+  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} alt="" style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top} data-de-painting={(file && !url) || undefined}>
       {levels && (
@@ -734,6 +761,19 @@ function strokeCss(s: Stroke | undefined) {
   return `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${style} ${cssColor(s.c) ?? 'transparent'}`
 }
 
+/** the lines from corner to corner of a cell, under its text */
+function Diagonals({ cell }: { cell: TCell }) {
+  const lines = [[cell.tlbr, 0, 100] as const, [cell.bltr, 100, 0] as const].filter(([s]) => s)
+  if (!lines.length) return null
+  return (
+    <svg className="de-diag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
+      {lines.map(([s, y1, y2]) => (
+        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" stroke={cssColor(s!.c)} strokeWidth={Math.max(1, s!.w)} strokeDasharray={s!.dash?.split(' ').map((n) => Number(n) * Math.max(1, s!.w)).join(' ')} />
+      ))}
+    </svg>
+  )
+}
+
 function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; client: DocumentClient; live: boolean; h: number; sid?: number; at: [number, number]; editing?: SlideEditing }) {
   const { url, painting } = useFillUrl(client, cell.fill, live)
   const fill = fillCss(cell.fill, url)
@@ -745,9 +785,11 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
       data-cell={sid !== undefined && cell.text ? `${at[0]},${at[1]}` : undefined}
       colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
       rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
-      style={{ ...(fill ?? {}), borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
+      // (the table says which way its columns go; the text of a cell goes by its paragraphs)
+      style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
     >
-      {own ? <TextView text={editing.text} flow edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} flow client={client} live={live} />}
+      <Diagonals cell={cell} />
+      {own ? <TextView text={editing.text} flow={!editing.text.vert} edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} flow={!cell.text.vert} client={client} live={live} />}
     </td>
   )
 }
@@ -755,7 +797,7 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table className="de-stbl">
+      <table className="de-stbl" dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />
@@ -777,21 +819,21 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
  * A diagram's drawing: one object, at its frame. What it holds is placed in the space it was laid out for, and has no
  * `data-top` of its own, so a click on any of it is a click on the frame.
  */
-export function DiagramView({ el, client, live }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean }) {
+export function DiagramView({ el, client, live, own }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean; own?: { at: number; key: string } }) {
   const at = fitDiagram(el)
   return (
     <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top}>
       <div style={{ position: 'absolute', left: 0, top: 0, width: el.w, height: el.h, transformOrigin: '0 0', transform: at.k === 1 ? undefined : `translate(${at.x}px, ${at.y}px) scale(${at.k})` }}>
-        <Els els={el.els} client={client} live={live} />
+        <Els els={el.els} client={client} live={live} own={own} />
       </div>
     </div>
   )
 }
 
 /** elements one over the other, each with what a click on it does in a slide show */
-function Els({ els, client, live, editing }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
   return els.map((el, i) => {
-    const view = <ElView key={i} el={el} client={client} live={live} editing={editing} />
+    const view = own && own.at === i && el.t === 'pic' ? <PicView key={i} el={el} client={client} live={live} own={own.key} /> : <ElView key={i} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)
     return data ? (

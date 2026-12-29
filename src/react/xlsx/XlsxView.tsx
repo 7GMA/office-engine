@@ -43,7 +43,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
-import { acrossEnd, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
+import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { lineWidth } from './measure'
@@ -1364,7 +1364,7 @@ const BOXES = new WeakMap<object, CSSProperties>()
 function boxOf(css: Record<string, string | number>): CSSProperties {
   let box = BOXES.get(css)
   if (!box) {
-    const { textAlign: _a, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
+    const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
     for (const [side, pad] of PADS) {
@@ -2088,7 +2088,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (one shrunk to its cell is shown whole; what a rule writes has its own number format)
       const fitted = kind === 1 && raw && (rot || !shrinkToFit) ? fittedNumber(raw, cw - taken, ch, css, look?.text === undefined ? meta.formats[si] : '0') : undefined
       const text = shownText(fitted?.text ?? raw, css)
-      const justify = (textAlign && JUSTIFY[textAlign as string]) || (kind === 1 ? 'flex-end' : kind === 2 ? 'center' : 'flex-start')
+      // (the side of the cell its text is at, and whether it reads right to left: `textrun.ts`)
+      const rtl = readsRtl(css, kind, raw)
+      const justify = JUSTIFY[cellAlign(css, kind, raw)] || 'flex-start'
       // a line of text wider than its cell, or centred over the cells after it, runs over the empty ones (`textrun.ts`)
       let over: { clipPath: string; shift: number } | undefined
       const textW = () => lineWidth(text, css as Record<string, string | number>, meta.baseFont as Record<string, string>, basePx, runs?.map((p) => ({ t: oneLine(p.t), css: runCss(p) })))
@@ -2142,9 +2144,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         top: rowAxis.pos(r) - oy,
         width: cw,
         height: ch,
-        justifyContent: justify,
+        // (`direction: rtl` turns the box's main axis around too)
+        justifyContent: rtl ? (justify === 'flex-start' ? 'flex-end' : justify === 'flex-end' ? 'flex-start' : justify) : justify,
         alignItems: (alignItems as string) ?? 'flex-end',
-        textAlign: (textAlign as CSSProperties['textAlign']) ?? undefined,
+        textAlign: (textAlign as CSSProperties['textAlign']) ?? (rtl ? (cellAlign(css, kind, raw) as CSSProperties['textAlign']) : undefined),
+        direction: rtl ? 'rtl' : css.direction ? 'ltr' : undefined,
       }
       if (color) style.color = cssColor(color)
       if (taken) style.paddingLeft = padding(css, 'borderLeft', 'paddingLeft') + (parseBorder(css.borderLeft)?.w ?? 0) + taken
@@ -2183,7 +2187,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         css.distributed || spreadLines ? { flex: 'none', width: '100%', ...spreadLines, ...(css.distributed ? { textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' } : {}) } : undefined
       // a line that does not fit stays at the side it is aligned to, as on paper (`textStart`): shrunk to its cell by
       // the flex box, it would show its start
-      const anchored: CSSProperties | undefined = !whiteSpace && justify !== 'flex-start' ? { flex: 'none' } : undefined
+      // (and a right-to-left one that is at the left: shrunk, it would show its end)
+      const anchored: CSSProperties | undefined = !whiteSpace && (rtl || justify !== 'flex-start') ? { flex: 'none' } : undefined
       // the web and mail addresses of a text: links, as the card under the cell says when it is selected
       // (found in the text as it is, where a line break ends an address, and placed in the text as shown)
       const links = kind === 0 && !runs && text ? findLinks(raw).map((l) => (whiteSpace ? l : { ...l, start: oneLineAt(raw, l.start), end: oneLineAt(raw, l.end) })) : undefined
@@ -3164,7 +3169,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** Enter enters what is typed (`=Rate`, not a function it is the start of), but for a function the keys went to in the list */
   const keyed = sugAt?.key === sugKey && sugAt.keyed
   const setSugIdx = (idx: number, by?: 'keys') => setSugAt({ key: sugKey, idx, keyed: by === 'keys' || keyed })
-  useEffect(() => setSugAt(null), [sugKey])
+  // (the list opened with the keys is over cells: another sheet is shown to click in it)
+  useEffect(() => setSugAt(null), [sugKey, sid])
 
   const naming = !!fctx
   const nameSheet = edit?.sheet
@@ -4825,11 +4831,25 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   // autocomplete list / argument hint under the active input
   let assist: ReactNode = null
-  if (edit && (sugg.length || hint)) {
+  // The functions offered as a formula begins, which nobody asked for: in the formula bar, beside the "=". Under the cell
+  // they would lie over cells, and a cell is what is clicked next most often. Alt+Down opens the list itself there.
+  let offer: ReactNode = null
+  if (edit && begun && sugIdx < 0) {
+    offer = (
+      <div className="de-foffer" role="listbox" aria-label={str.xlsx.functions}>
+        {sugg.map((f) => (
+          // (the field keeps the keyboard)
+          <div key={f.name} role="option" aria-selected={false} className="de-fsug" title={f.desc} onMouseDown={(e) => e.preventDefault()} onClick={() => accept(f)}>
+            <span className="de-fsug-name">{f.name}</span>
+          </div>
+        ))}
+      </div>
+    )
+  } else if (edit && (sugg.length || hint)) {
     const slot = hint && fctx?.call ? argSlot(hint, fctx.call.arg) : -1
     assist = sugg.length ? (
       <div
-        className={'de-fassist' + (begun ? ' de-fbegin' : '') + (sugIdx < 0 ? ' de-fidle' : '')}
+        className={'de-fassist' + (begun ? ' de-fbegin' : '')}
         role="listbox"
         // the field keeps the keyboard, and the list is not the cells under it: a click picks a function, it does not point at a cell or end the edit
         onMouseDown={(e) => {
@@ -4840,8 +4860,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         {sugg.map((f, i) => {
           const on = i === sugIdx
           return (
-            // (while the keys are not in the list, the pointer over it does not take them there: Enter still enters the cell)
-            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} title={sugIdx < 0 ? f.desc : undefined} onMouseEnter={() => sugIdx >= 0 && setSugIdx(i)} onClick={() => accept(f)}>
+            <div key={f.of === undefined ? f.name : `name ${f.name}`} role="option" aria-selected={on} className={on ? 'de-fsug on' : 'de-fsug'} onMouseEnter={() => setSugIdx(i)} onClick={() => accept(f)}>
               <span className="de-fsug-name">{f.name}</span>
               {f.of === undefined && <span className="de-fsug-args">({[...f.args, ...(f.variadic ? ['...'] : [])].join(', ')})</span>}
               {on && <div className="de-fsug-desc">{f.desc}</div>}
@@ -5077,6 +5096,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {fx}
           </div>
         )}
+        {offer}
         {edit && !inCell && assist && <div className="de-fassist-at" style={{ left: 88, top: 30 }}>{assist}</div>}
       </div>
       <div
