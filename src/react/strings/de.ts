@@ -34,6 +34,7 @@ export const de: Strings = {
     toEdit: 'Dokument bearbeiten',
     saveTitle: 'Kopie speichern (Ctrl+S)',
     saving: 'Speichern…',
+    notStored: 'Die Seite hat die Datei nicht gespeichert.',
     save: 'Speichern',
     download: 'Herunterladen',
     sourceStale: 'Änderungen im Dokument sind nicht in diesem Quelltext: Wird er bearbeitet, entsteht das Dokument neu aus dem Quelltext.',

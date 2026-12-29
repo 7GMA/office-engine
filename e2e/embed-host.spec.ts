@@ -8,7 +8,7 @@ useBrowser()
 type Heard = [string, unknown][]
 
 /** the fixture page's element with a sheet of one cell, and its events noted; `take`: what the page does with a saved file */
-async function embedded(take: 'waitUntil' | 'preventDefault' | 'reject' | 'nobody', attrs: Record<string, string> = {}) {
+async function embedded(take: 'waitUntil' | 'preventDefault' | 'reject' | 'reasons' | 'nobody', attrs: Record<string, string> = {}) {
   const v = await viewer({}, { page: 'embed.html' })
   await v.page.locator('#wc .de-page-inner').first().waitFor()
   await v.page.evaluate(
@@ -27,6 +27,7 @@ async function embedded(take: 'waitUntil' | 'preventDefault' | 'reject' | 'nobod
         if (take === 'preventDefault') e.preventDefault()
         if (take === 'waitUntil') waitUntil(new Promise((r) => (w.stored = r)))
         if (take === 'reject') waitUntil(Promise.reject('no room left'))
+        if (take === 'reasons') waitUntil(Promise.reject(w.reason))
       })
       for (const [k, x] of Object.entries(attrs as Record<string, string>)) el.setAttribute(k, x)
       el.setAttribute('name', 'numbers.csv')
@@ -88,8 +89,40 @@ describe('<office-viewer> and the page that embeds it (#427)', () => {
 
     const x = await embedded('nobody')
     await edit(x, 'changed')
-    expect(await save(x)).toContain('No listener of the save event took the file')
+    const said: string[] = []
+    x.page.on('console', (m) => said.push(m.text()))
+    expect(await save(x)).toBe('The page did not save the file.')
     await saysDirty(x, true)
+    // (why is for the one who wrote the page)
+    await x.page.locator('#wc .de-toast', { hasText: 'The page did not save the file.' }).waitFor()
+    expect(said.some((t) => t.includes('No listener of the save event took the file'))).toBe(true)
+  })
+
+  test('a page that could not store the file, and says why in no words: the reader gets the text of the language', async () => {
+    const v = await embedded('reasons')
+    await edit(v, 'changed')
+    const said = await v.page.evaluate(async () => {
+      const w = window as any
+      const el = document.getElementById('wc') as any
+      const out: unknown[] = []
+      const save = async (reason: unknown) => {
+        w.reason = reason
+        const e = await el.controller.save().then(() => null, (e: Error) => e)
+        out.push([e?.message, e === reason, e?.cause === reason])
+      }
+      for (const reason of [{ status: 500 }, undefined, '', new Error('')]) await save(reason)
+      const own = new Error('no room left')
+      await save(own)
+      el.strings = { bar: { notStored: 'Nicht gespeichert.' } }
+      await save({ status: 500 })
+      return out
+    })
+    const text = 'The page did not save the file.'
+    expect(said).toEqual([[text, false, true], [text, false, true], [text, false, true], [text, false, true], ['no room left', true, false], ['Nicht gespeichert.', false, true]])
+    await v.page.locator('#wc .de-toast', { hasText: 'Nicht gespeichert.' }).waitFor()
+    await saysDirty(v, true)
+    // each failed save is an `error` of the element, too
+    expect((await heard(v)).filter(([type]) => type === 'error').length).toBe(6)
   })
 
   test('without save="host" the file is downloaded, as before; renaming and changes are heard', async () => {
