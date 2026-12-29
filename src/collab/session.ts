@@ -591,6 +591,8 @@ export class CollabSession<Op = unknown> {
     this.listeners.clear()
     // (the record is let go once what was queued is in it: before `handoff`, which waits for the same)
     void this.queue.then(() => {
+      // (one asked right before came in after the others were told)
+      this.abandon('Collaboration closed')
       if (this.keeping && this.joined) void this.keeping.keeper.keep(this.record())
       this.keeping?.keeper.close()
     })

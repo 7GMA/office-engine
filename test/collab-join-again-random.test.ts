@@ -169,7 +169,10 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
       const hub = new CollabHub()
       const a = await person(hub, src, 'Ann', r(4), r)
       const b = await person(hub, src, 'Bob', r(4), r)
-      const run = (p: Person, tag: string) => void Promise.resolve(act(p, r, tag)).catch(() => {})
+      const acts: Promise<unknown>[] = []
+      const run = (p: Person, tag: string) => void acts.push(Promise.resolve(act(p, r, tag)).catch(() => {}))
+      /** (a text is typed once its slide is read: before that there is nothing to write) */
+      const acted = () => inTime(Promise.all(acts.splice(0)), () => at('an edit is not done'))
       const mark = async () => `${await a.client.direct('collab.digest')} ${JSON.stringify(a.st.blocks.map((x) => (x.t === 'p' ? x.pid : x.t === 'tbl' ? x.tid : '')))}`
       const at = (what: string) => `${file}, seed ${seed}: ${what}; ${a.collab.status} ${a.collab.session.error ?? ''}, ${b.collab.status} ${b.collab.session.error ?? ''}`
       try {
@@ -202,6 +205,7 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
           }
           const calm = r(2) > 0
           if (calm) {
+            await acted()
             await until(() => stopped() || quiet([a, b])(), () => at('did not settle before'))
             await Promise.all([a, b].map(written))
             await until(() => stopped() || quiet([a, b])(), () => at('did not settle before'))
@@ -222,6 +226,7 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
             if (r(2)) await sleep(r(5))
             if (r(6) === 0) a.collab.close()
           }
+          if (calm) await acted()
           if (calm) await a.view?.flush()
           if (calm) await until(() => !a.ed?.busy, () => at('busy'))
           const after = calm ? await mark() : ''

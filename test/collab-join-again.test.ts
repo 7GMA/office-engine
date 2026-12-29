@@ -345,6 +345,20 @@ describe('closed while the session waits for the view (#513)', () => {
     expect(JSON.stringify(all[all.length - at])).toContain('mine')
   })
 
+  test('slides: closed at any point of a slide being moved: whoever asked is told', async () => {
+    const { a } = await slides()
+    for (const again of [false, true])
+      for (let ticks = 0; ticks < 40; ticks++) {
+        const moved = a.client.call('pptx.slides', { op: 'move', from: 0, to: 2 }).then(() => 'told', () => 'told')
+        for (let i = 0; i < ticks; i++) await Promise.resolve()
+        a.collab.close()
+        if (again) a.collab = a.start()
+        expect(await inTime(`the move, closed after ${ticks}`, moved)).toBe('told')
+        if (!again) a.collab = a.start()
+        expect(await inTime('joining', outcome(a))).toBe('live')
+      }
+  })
+
   test('left in the middle of an edit, started and left again, and changed before the first is through: refused', async () => {
     for (const kind of ['slides', 'text'] as const) {
       const { a } = kind === 'slides' ? await slides() : await pair()
