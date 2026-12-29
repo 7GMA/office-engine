@@ -7,6 +7,7 @@ import { addImagePart, idOf, layoutsOf, setLayoutRel, shapeOps, slideImageRel, s
 import type { PptxPresentation } from '../core/pptx/parser'
 import type { PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../core/pptx/types'
 import { relOfType } from '../core/opc'
+import { idleLinks } from '../core/pptx/prune'
 import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
 import { isNode, kidOf, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../core/raw'
@@ -508,8 +509,9 @@ export async function pptxDigest(pres: PptxPresentation): Promise<string> {
   for (const s of pres.meta.slides) {
     const rels = await pkg.rels(s.path)
     const what = new Map<string, string>()
+    const idle = await idleLinks(pkg, s.path)
     for (const r of rels.values()) {
-      if (isCommentRel(r.type)) continue
+      if (isCommentRel(r.type) || idle.has(r.id)) continue
       let to = r.target
       if (!r.external) {
         const b = await bytes(r.target)

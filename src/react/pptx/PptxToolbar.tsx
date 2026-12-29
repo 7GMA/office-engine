@@ -88,6 +88,8 @@ export function PptxToolbar(props: {
   onDelete: () => void
   onBackground: (c: string | null) => void
   onSlide: (k: SlideCmd) => void
+  /** asks for the link of the selected text */
+  onLink: () => void
   onPresent: (fromStart: boolean) => void
 }) {
   const { editor } = props
@@ -141,6 +143,7 @@ export function PptxToolbar(props: {
           <Btn icon="numbers" title={t.edit.numbers} active={st.bullet === 'number'} onClick={() => cmds.toggleBullet('number')} />
           <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab', t))} disabled={!st.lvl} onClick={() => cmds.indentLevel(-1)} />
           <Btn icon="indent" title={t.edit.indentMore} onClick={() => cmds.indentLevel(1)} />
+          {whole && <Btn icon="link" title={kb(st.link === undefined ? t.edit.link : t.edit.editLink, shortcut('mod+k', t))} active={st.link !== undefined} onClick={props.onLink} />}
           <Btn icon="clear" title={t.edit.clearFormat} onClick={() => cmds.clearFormat()} />
       </>
     )

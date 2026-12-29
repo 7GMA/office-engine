@@ -41,6 +41,8 @@ export interface RoomState {
   keys: Map<number, string>
   /** snapshots clients can join from, by seq (their context, and what brings the base file to them: see `Snapshot`) */
   snaps: Map<number, Snapshot>
+  /** reads one from storage that the room did not load with (see `RoomLog.snapshotAt`) */
+  snapshotAt?: RoomLog['snapshotAt']
   /**
    * batches based below this are refused: a client that joins from the latest snapshot holds the batches of its
    * context only, and could not merge one based further back (nor could anyone who replays the log later)
@@ -66,6 +68,12 @@ interface Tally {
 export interface RoomLog {
   log: Batch[]
   snapshot?: Snapshot & { sites?: number }
+  /**
+   * An earlier snapshot, when a client joins from one the room does not hold: a room that is loaded has the latest
+   * only, and offered the `keep` latest before it left memory (a page may have opened the file of one of them since).
+   * Asked for one the batches loaded reach back to; nothing when `seq` is not among the `keep` latest stored.
+   */
+  snapshotAt?: (seq: number, keep: number) => Promise<Snapshot | undefined>
 }
 
 type Loaded = Batch[] | RoomLog | undefined
@@ -158,6 +166,18 @@ export class CollabHub {
       this.loading.set(id, p)
     }
     return p
+  }
+
+  /**
+   * Gets the room the snapshot a client joins from, when it does not hold it and storage may (see `RoomLog.snapshotAt`);
+   * undefined: there is nothing to wait for
+   */
+  private earlier(r: RoomState, msg: Extract<ClientMsg, { t: 'hello' }>): Promise<void> | undefined {
+    const base = msg.base ?? 0
+    if (!r.snapshotAt || msg.have !== undefined || base <= 0 || base < r.start || base > r.published || r.snaps.has(base)) return undefined
+    return r.snapshotAt(base, this.opts.keep ?? 3).then((snap) => {
+      if (snap?.seq === base) r.snaps.set(base, snap)
+    })
   }
 
   /** forgets a room (its log and peers) — e.g. when a new base file is uploaded */
@@ -407,19 +427,25 @@ export class CollabHub {
       if (msg.t === 'hello') {
         if (room) return
         queued = []
-        this.room(msg.room).then(
-          (r) => {
-            const rest = queued!
-            queued = null
-            if (closed) return
-            join(r, msg)
-            rest.forEach(receive)
-          },
-          (e) => {
-            queued = null
-            send({ t: 'error', message: `Room failed to load: ${(e as Error).message}` })
-          },
-        )
+        const enter = (r: RoomState) => {
+          const rest = queued!
+          queued = null
+          if (closed) return
+          join(r, msg)
+          rest.forEach(receive)
+        }
+        const failed = (e: unknown) => {
+          queued = null
+          send({ t: 'error', message: `Room failed to load: ${(e as Error).message}` })
+        }
+        const open = (): void =>
+          void this.room(msg.room).then((r) => {
+            const reading = closed ? undefined : this.earlier(r, msg)
+            if (!reading) return enter(r)
+            // (reset or unloaded while the snapshot was read: join the room there is now)
+            reading.then(() => (this.rooms.get(r.id) === r ? enter(r) : open()), failed)
+          }, failed)
+        open()
         return
       }
       if (!room) return send({ t: 'error', message: 'Not joined' })
@@ -510,6 +536,8 @@ function createRoom(id: string, loaded: Loaded): RoomState {
     peers: new Map(),
     keys: new Map(),
     snaps: new Map(snap ? [[snap.seq, snap]] : []),
+    // (a host's own may be a method, and may throw before it gives a promise)
+    snapshotAt: rl.snapshotAt && (async (at, keep) => rl.snapshotAt!(at, keep)),
     floor: snap ? mergeFloor(snap) : 0,
     digests: new Map(),
   }

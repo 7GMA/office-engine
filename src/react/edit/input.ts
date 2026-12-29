@@ -1216,11 +1216,30 @@ function inParas(root: HTMLElement): boolean {
   return !!s && !!paraOf(s.anchorNode) && !!paraOf(s.focusNode)
 }
 
+/**
+ * Whether a press is on a picture, text box or shape of a header or footer. By where they are drawn: the zone for the
+ * double click lies over them, and some take no pointer at all (what floats, the shapes under a text box).
+ */
+function onDrawn(t: Element, x: number, y: number): boolean {
+  if (t.closest('.de-hf [data-drawn]')) return true
+  const drawn = t.closest('.de-hf, .de-hf-zone')?.closest('.de-page')?.querySelectorAll('.de-hf [data-drawn], .de-hf [data-drawn] *')
+  return Array.from(drawn ?? []).some((el) => {
+    const r = el.getBoundingClientRect()
+    return x >= r.left && x < r.right && y >= r.top && y < r.bottom
+  })
+}
+
 const sameLine = (a: DOMRect | null, b: DOMRect | null) => !!a && !!b && a.top < b.bottom && b.top < a.bottom
 
 export class RichInput {
   root: HTMLElement | null = null
   private out = new WayOut()
+  /**
+   * A press on an object of a header or footer left the text without a selection. The browser keeps a caret of its own
+   * on the page container, and one at the top of the pages shown once they are scrolled: nothing is read from it, typed
+   * at it or moved, until there is a selection in the text or a command selects (see `landed`, `restore`).
+   */
+  private left = false
   private composing: Sel | null = null
   /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
   private takenBack = false
@@ -1236,6 +1255,7 @@ export class RichInput {
   set lastSel(sel: Sel | null) {
     this.last = sel
     this.expected = null
+    if (sel) this.left = false
   }
   /** A live formatting target remains valid while a focused host control owns DOM focus. */
   private formatTarget: Sel | null = null
@@ -1304,11 +1324,13 @@ export class RichInput {
     root.addEventListener('compositionend', this.onCompEnd)
     root.addEventListener('keydown', this.onKeyDown)
     root.addEventListener('mousedown', this.onMouseDown)
+    root.addEventListener('contextmenu', this.onMenu)
     root.addEventListener('pointerdown', this.onAct)
     root.addEventListener('selectstart', this.onSelectStart)
     root.addEventListener('focus', this.onFocus)
     root.addEventListener('copy', this.onCopy)
     root.addEventListener('cut', this.onCopy)
+    root.addEventListener('paste', this.onPaste)
     root.addEventListener('dragstart', this.onDragStart)
     root.addEventListener('drop', this.onDrop)
     // (on the document: the element dragged may be drawn anew before its drag ends)
@@ -1334,11 +1356,13 @@ export class RichInput {
     r.removeEventListener('compositionend', this.onCompEnd)
     r.removeEventListener('keydown', this.onKeyDown)
     r.removeEventListener('mousedown', this.onMouseDown)
+    r.removeEventListener('contextmenu', this.onMenu)
     r.removeEventListener('pointerdown', this.onAct)
     r.removeEventListener('selectstart', this.onSelectStart)
     r.removeEventListener('focus', this.onFocus)
     r.removeEventListener('copy', this.onCopy)
     r.removeEventListener('cut', this.onCopy)
+    r.removeEventListener('paste', this.onPaste)
     r.removeEventListener('dragstart', this.onDragStart)
     r.removeEventListener('drop', this.onDrop)
     document.removeEventListener('dragend', this.onDragEnd, true)
@@ -1367,6 +1391,7 @@ export class RichInput {
     // (text of another box, which may have a caret at the same place)
     mending.delete(this.host)
     goingOn.delete(this.host)
+    this.left = false
     this.override = null
     this.whole = null
     this.back = null
@@ -1408,7 +1433,7 @@ export class RichInput {
   readSel(): Sel | null {
     const root = this.root
     const s = root ? selPoints(root) : null
-    if (!root || !s || !s.anchorNode || !s.focusNode) return null
+    if (this.gone() || !root || !s || !s.anchorNode || !s.focusNode) return null
     if (!root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
     let a = posFromDom(root, s.anchorNode, s.anchorOffset)
     let f = posFromDom(root, s.focusNode, s.focusOffset)
@@ -1569,9 +1594,33 @@ export class RichInput {
     return true
   }
 
+  /** the text is left without a selection (see `left`), nor is one asked for; a key can come before the change of one is told */
+  private gone(): boolean {
+    if (this.left) this.landed()
+    return this.left && !this.expected
+  }
+
   /** the caret an edit asked for, which key presses go by until the view shows it (see `expected`) */
   expect(sel: Sel) {
     this.expected = sel
+  }
+
+  /** the edit was someone else's, and there is no caret here for it to keep */
+  unexpect() {
+    this.expected = null
+  }
+
+  /**
+   * There is a selection in the text again (a press, a drag, a long press, a script): what the browser keeps by itself
+   * is on an element around the pages' paragraphs, never in one
+   */
+  private landed() {
+    const s = this.root && selPoints(this.root)
+    const inText = (n: Node | null) => {
+      const el = paraOf(n)
+      return !!el && this.root!.contains(el) && !el.closest('.de-hf')
+    }
+    if (s && inText(s.anchorNode) && inText(s.focusNode)) this.left = false
   }
 
   /** where the caret is going to be: the one an edit asked for, else the last known */
@@ -1732,6 +1781,7 @@ export class RichInput {
   restore(sel: Sel | null, focus: boolean | 'preserve' = this.formatting ? 'preserve' : true): boolean {
     const root = this.root
     if (!root || !sel) return false
+    this.left = false
     const active = (root.getRootNode() as Document | ShadowRoot).activeElement
     if (focus === 'preserve' && active !== root && !root.contains(active)) {
       this.lastSel = sel
@@ -1788,6 +1838,13 @@ export class RichInput {
     const t = e.inputType
     // (the browser tells of a selection a moment after it made it)
     this.keepIn()
+    if (this.gone()) {
+      if (e.cancelable) e.preventDefault()
+      // (Undo and Redo of the browser's menu)
+      if (t === 'historyUndo') this.host.undo()
+      else if (t === 'historyRedo') this.host.redo()
+      return
+    }
     if (this.composing || t === 'insertCompositionText') {
       // (Ctrl+B while composing: for the text composed. Left to the browser it would be written into the page alone)
       const key = FORMAT_INPUT[t]
@@ -1875,6 +1932,8 @@ export class RichInput {
 
   private onCompStart = () => {
     this.keepIn()
+    // (with nowhere to write, the input method writes nothing; it cannot be told no)
+    if (this.gone() && this.root) getSel(this.root)?.removeAllRanges()
     const sel = this.live()
     this.composing = sel
     const was = this.last
@@ -2013,6 +2072,7 @@ export class RichInput {
     if (text) this.expected = null
     // a modified arrow or Tab is not the plain key
     const mod = e.metaKey || e.ctrlKey
+    if (this.gone()) return this.leftKey(e, text)
     // (where the caret is going to be, not where the view still shows it: the letter typed before may not be drawn yet)
     const due = this.expected
     const at = NAV.has(e.key) || text ? this.live() : null
@@ -2041,6 +2101,24 @@ export class RichInput {
       if (!sel) return
       if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) this.type(sel, '\t')
     }
+  }
+
+  /**
+   * A key while there is no caret (see `left`): one that would move it, Shift held or not, scrolls, and one that would
+   * edit does nothing. The browser would make a caret of its own, far from where the reader is.
+   */
+  private leftKey(e: KeyboardEvent, textKey: boolean) {
+    // (a button in the pages keeps its Enter)
+    if (e.target !== this.root) return
+    if (textKey || e.key === 'Tab' || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') return e.preventDefault()
+    // (Alt+arrows are the browser's history, Ctrl+PageDown its next tab)
+    if (!NAV.has(e.key) || e.altKey || (cmd(e) && e.key.startsWith('Page'))) return
+    e.preventDefault()
+    const view = this.root!.closest('.de-scroll')
+    if (!view) return
+    const page = view.clientHeight * 0.9
+    const by: Record<string, number> = { ArrowUp: -40, ArrowDown: 40, PageUp: -page, PageDown: page, Home: -view.scrollHeight, End: view.scrollHeight }
+    view.scrollBy({ top: by[e.key] ?? 0, left: e.key === 'ArrowLeft' ? -40 : e.key === 'ArrowRight' ? 40 : 0 })
   }
 
   /**
@@ -2245,8 +2323,15 @@ export class RichInput {
     this.out.arm(false)
     this.expected = null
     this.pressed = performance.now()
-    if (!e || !this.host.goTo) return
+    if (!e || !this.host.goTo || this.leave(e)) return
     const t = e.target as Element
+    // (Shift+click with no caret: the browser would select from its own, at the top of the pages shown)
+    if (this.gone() && e.shiftKey && !e.button) {
+      e.preventDefault()
+      const at = posAtPoint(this.root!, e.clientX, e.clientY)
+      if (at && this.restore(caret(at))) this.host.moved?.(caret(at))
+      return
+    }
     const area = !!t.closest('.de-hf-zone')
     const at: [number, number] = [e.clientX, e.clientY]
     // (Shift: the selection grows from where it began)
@@ -2264,6 +2349,34 @@ export class RichInput {
       const end = this.press === press && !e.defaultPrevented && this.root && !this.activeHost() && placeBeside(this.root, ...press.to, this.takes)
       if (end) this.put(from ?? end.pos, end)
     })
+  }
+
+  /** a long press opens the menu without a mouse press */
+  private onMenu = (e: MouseEvent) => void this.leave(e)
+
+  /**
+   * A press on an object of a header or footer, which is not edited here: the text is left without a selection, also a
+   * remembered one, so that no key and no command acts at a place the reader does not see. The keyboard stays with the
+   * text, for Undo, Save and Find.
+   */
+  private leave(e: MouseEvent): boolean {
+    const root = this.root
+    if (!root || !this.host.goTo || !onDrawn(e.target as Element, e.clientX, e.clientY)) return false
+    e.preventDefault()
+    // (what an input method composes is put in first, where it was typed)
+    if (this.composing) root.blur()
+    // (focus gives the text a caret of its own: taken away after it)
+    root.focus({ preventScroll: true })
+    this.clearSelection()
+    getSel(root)?.removeAllRanges()
+    this.left = true
+    // (a long press comes without a mouse press: the one before it says nothing any more)
+    this.press = null
+    this.step = null
+    // (nor does an edit still to be drawn put a caret back)
+    this.host.moved?.(null)
+    this.host.onSelection?.(null)
+    return true
   }
 
   private onPressAnywhere = () => {
@@ -2321,6 +2434,8 @@ export class RichInput {
   private onDrop = (e: DragEvent) => {
     const src = this.dragged
     this.dragged = null
+    // (a file dropped is not put in here either, but is left to whoever opens files: see `beforeinput`)
+    if (this.gone() && !e.dataTransfer?.types.includes('Files')) return e.preventDefault()
     if (!src || !this.root) return
     e.preventDefault()
     // (a drop on what is not edited here, a header, a text box, a table in a cell: nothing, as the browser has it)
@@ -2373,7 +2488,12 @@ export class RichInput {
     if (lost) h.undo(), h.dropRedo?.()
   }
 
+  private onPaste = (e: ClipboardEvent) => {
+    if (this.gone()) e.preventDefault()
+  }
+
   private onCopy = (e: ClipboardEvent) => {
+    if (this.gone() && e.type === 'cut') return e.preventDefault()
     const sel = this.live()
     if (!e.clipboardData || !sel || collapsed(sel)) return
     if (this.host.copy?.(sel, e.clipboardData, e.type === 'cut')) e.preventDefault()

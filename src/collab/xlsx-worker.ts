@@ -674,6 +674,6 @@ const stableObj = (x: Record<string, string>) => Object.entries(x).sort(([a], [b
 function leaving(op: XOp, skip: SkipRows): XOp {
   if (op.t === 'fmt') return { ...op, patch: { ...op.patch, skip } }
   if (op.t === 'replace') return { ...op, skip }
-  if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste')) return { ...op, op: { ...op.op, skip } }
+  if (op.t === 'sheet' && (op.op.op === 'clear' || op.op.op === 'fill' || op.op.op === 'paste' || op.op.op === 'link')) return { ...op, op: { ...op.op, skip } }
   return op
 }

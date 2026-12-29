@@ -9,7 +9,7 @@ import { PeersAt } from '../PeersAt'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
 import { officePicture, refusedFormat } from '../edit/picture'
-import { Toast } from '../common/Dialog'
+import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel, opInsert } from '../edit/input'
@@ -312,6 +312,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const [presenting, setPresenting] = useState<number | null>(null)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  /** the address of a link of the text is asked for */
+  const [linkAsk, setLinkAsk] = useState<PromptSpec | null>(null)
   /** shape edits that can be undone */
   // what Undo / Redo can take back and bring back outside a text: shape, text and slide list edits (the worker's count)
   const [hist, setHist] = useState({ undo: 0, redo: 0 })
@@ -405,6 +407,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }
   useEffect(() => {
     editor.onChange = bump
+    editor.onHeldGone = () => {
+      setLinkAsk(null)
+      setToast(str.edit.linkGone)
+    }
     // (what is typed is written a moment later: until then it counts as being typed, the room has not heard of it)
     editor.onDirty = () => {
       viewer.setTyping(true)
@@ -428,6 +434,10 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     editor.shortcut = (e) => {
       if (cmd(e) && keyOf(e) === 's') {
         void viewer.save()
+        return true
+      }
+      if (cmd(e) && keyOf(e) === 'k' && !e.shiftKey && !e.altKey) {
+        askLink()
         return true
       }
       if (newSlideKey(e)) {
@@ -457,7 +467,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   })
   useEffect(() => () => viewer.setTyping(false), [viewer.setTyping])
   useEffect(() => {
-    if (!viewer.editable) stopEditing()
+    if (!viewer.editable) {
+      // (a link asked for is let go of: its dialog does not come back)
+      editor.letGo()
+      setLinkAsk(null)
+      stopEditing()
+    }
     return () => editor.end()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor, viewer.editable])
@@ -478,6 +493,34 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     scrollRef.current?.focus({ preventScroll: true })
   })
 
+  const askLink = () => {
+    // (the selection now, which goes with what others write from here on: the dialog takes the focus)
+    if (!editor.holdLink()) return
+    const had = editor.state()?.link
+    // (nothing changed: the caret goes back to where it was, once the dialog is gone)
+    const back = () => {
+      const at = editor.letGo()
+      if (at) setTimeout(() => editor.active && editor.input.restore(at))
+    }
+    const set = (url: string | null) => {
+      try {
+        if (editor.setLink(url)) return void editor.letGo()
+      } catch {
+        setToast(str.edit.badLink)
+      }
+      back()
+    }
+    setLinkAsk({
+      title: had === undefined ? str.edit.link : str.edit.editLink,
+      placeholder: str.edit.linkPlaceholder,
+      initial: had,
+      ok: str.common.apply,
+      // (a link given back as it was stays; so does one to a slide, which has no address, left empty)
+      onOk: (v) => (v === had ? back() : v.trim() ? set(v) : had ? set(null) : back()),
+      onCancel: back,
+      extra: had === undefined ? undefined : { label: str.common.remove, run: () => set(null) },
+    })
+  }
   const stopEditing = () => {
     if (!editor.active) return
     editor.end()
@@ -2048,10 +2091,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             onDelete={shapeCmd.remove}
             onBackground={shapeCmd.background}
             onSlide={(k) => slideCmd(k)}
+            onLink={askLink}
             onPresent={(fromStart) => setPresenting(fromStart ? 0 : current)}
           />
         )}
         {viewer.editable && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
+        {linkAsk && editor.active && <PromptDialog spec={linkAsk} onClose={() => setLinkAsk(null)} />}
         {toast && <Toast text={toast} onDone={() => setToast(null)} />}
         {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={endShow} />}
       </div>

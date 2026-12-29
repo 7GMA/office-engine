@@ -4599,7 +4599,10 @@ function setLineLook(doc: DocxDocument, p: RNode, { align, b, sz }: HFLine): voi
     }
   }
   if (b === undefined && sz === undefined) return
-  const styled = !!(doc.styles.para(style).rs.b ?? doc.styles.docRs.b)
+  // (the bold of complex scripts is a property of its own, which a style may give alone: text of one shows it, and the
+  // dialog has it ticked, so unticked it is written as off, not taken out of the run)
+  const { rs } = doc.styles.para(style)
+  const styled = !!(rs.b ?? doc.styles.docRs.b) || !!(rs.bCs ?? doc.styles.docRs.bCs)
   const each = (n: RNode) => {
     // (not `m:b`: what an equation has of a run stands behind what it has of mathematics)
     if (/^oMath/.test(local(n.q))) return formatRuns(n, { ...(b === undefined ? {} : { b: b || (styled ? false : null) }), ...(sz === undefined ? {} : { sz: sz || null }) }, W, doc.styles)

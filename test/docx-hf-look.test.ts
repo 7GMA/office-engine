@@ -26,12 +26,13 @@ const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/mai
 const part = (body: string) => `<w:hdr ${NS}>${body}</w:hdr>`
 
 /** a document of `pages` with the header `body`, comments 1 to `comments` and the `styles` */
-async function header(body: string, comments = 0, styles = '', pages = p(run('body'))) {
+async function header(body: string, comments = 0, styles = '', pages = p(run('body')), rPrDefault?: string) {
   const cm = comments ? commentParts(comments) : { files: {}, rels: '', types: '' }
   const d = await open(pages, {
     sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
     files: { ...cm.files, 'word/header1.xml': part(body) },
     styles,
+    rPrDefault,
     rels: cm.rels + '<Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
     types: cm.types + '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
   })
@@ -526,6 +527,19 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     const got = await h.apply(['שלום'], { b: false, sz: 11 })
     expect(got.shown).toMatchObject({ b: false, sz: '11' })
     expect(got.xml).toMatch(/<w:szCs w:val="22"\/>/)
+  })
+
+  test('bold a style or the defaults give to complex scripts only is taken off (#1134)', async () => {
+    const line = (ppr: string) => styled(ppr, run('שלום', '<w:rtl/>'))
+    const off = '<w:b w:val="0"/><w:bCs w:val="0"/><w:rtl/>'
+    const bCs = '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="H"/><w:rPr><w:bCs/></w:rPr></w:style>'
+    for (const [styles, ppr, rPrDefault] of [[bCs, '<w:pStyle w:val="H"/>'], ['', '', '<w:bCs/>']] as const) {
+      const h = await header(line(ppr), 0, styles, undefined, rPrDefault)
+      expect(await h.shown()).toMatchObject({ b: true })
+      const got = await h.apply(['שלום'], { b: false })
+      expect(got.xml).toContain(off)
+      expect(got.shown).toMatchObject({ b: false })
+    }
   })
 
   test('a line of no text: what the dialog does not show stays', async () => {

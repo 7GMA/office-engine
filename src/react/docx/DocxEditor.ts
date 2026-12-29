@@ -504,6 +504,17 @@ const callsNote = (blocks: Block[]): boolean => textBlocks(blocks).some((b) => (
 /** the fonts of code, as a save of Markdown tells them */
 const CODE_FONT = /courier|mono|consolas|menlo|fira code|source code/i
 
+/**
+ * What a link is asked for while its dialog has the focus (`DocxEditor.holdLink`), where it is now: the caret or the
+ * selection, and the text the link is for (none: a caret beside links). `said`: that text. `gone`: none of it is left.
+ */
+export interface LinkHeld {
+  sel: Sel
+  text?: Sel
+  said: string
+  gone?: boolean
+}
+
 export class DocxEditor implements RichHost<Paragraph> {
   readonly input: RichInput
   private pendSel: Sel | null = null
@@ -565,6 +576,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   onPainter?: (on: boolean) => void
   /** pictures of a paste that only are an address, left out */
   onPicturesLeft?: (n: number) => void
+  /** what links are asked for: in a room it goes with what others change meanwhile (`collab/docx.ts`) */
+  readonly linkHolds = new Set<LinkHeld>()
+  /** what a link was asked for is gone */
+  onHeldGone?: (held: LinkHeld) => void
   /** what is changed as it is typed: addresses to links, quotes, dashes and signs to those of the language `lang` (see autoformat.ts) */
   autoFormat: { links: boolean; typography: boolean; lang?: string } = { links: true, typography: false }
   /** every model change, after it was mirrored to the worker (collaboration hook) */
@@ -1921,16 +1936,32 @@ export class DocxEditor implements RichHost<Paragraph> {
    * A collaborator's edit brought back paragraph `pid` with the text `now` (collaboration hook). It was taken away
    * - by an edit made at the same time: two people joined it, one to the paragraph before it, the other with the one after
    *   it. `had`: which of the text it held here their edit was made from (undefined: not known)
-   * - before (`had` null): they undid a join of theirs. It has the text it went with, or an older one.
+   * - before (`had` null): they undid a join of theirs. It has the text it went with, or an older one. It went with their
+   *   edit (see `tookAway`), or with ours: two people who both deleted it, and undo one after the other. Theirs brought it
+   *   back then, and ours, undone, does not put it in again.
    */
   cameBack(pid: number, now: string, had: Known | null | undefined) {
     const t = ++this.tick
-    const went = this.went.get(pid)
+    const went = this.went.get(pid) ?? (had === null ? this.tookOurselves(pid) : undefined)
     if (had === null) had = went && { text: went.text, had: stillIn(went.text, now) }
     const lost = this.back.get(pid)?.lost ?? []
     this.went.delete(pid)
     this.back.delete(pid)
     this.back.set(pid, { t, lost: had?.had.every(Boolean) ? lost : [...lost, { t, ...had }] })
+  }
+
+  /** the text paragraph `pid` held when the last step of ours that took it away did so */
+  private tookOurselves(pid: number): { text: string } | undefined {
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      const parts = this.history[i].group ?? [this.history[i]]
+      for (let j = parts.length - 1; j >= 0; j--) {
+        const { before, after } = parts[j].blocks ?? parts[j]
+        const is = (b: Block) => b.t === 'p' && b.pid === pid
+        const had = before.filter(is)
+        if (had.length && !after.some(is)) return { text: linesOf(had) }
+      }
+    }
+    return undefined
   }
 
   /** whether paragraph `pid` came back since `t` without all the text it held */
@@ -2170,7 +2201,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   withTheirs?: (from: Block[], list: Block[], now: Block[], moving: Moved) => Block[] | undefined
 
   /** the same for top-level blocks, those of `side` in place of the `n` at `bi` */
-  private bringBlocks(e: Entry, side: 'before' | 'after', bi: number, n: number): Entry {
+  private bringBlocks(e: Entry, side: 'before' | 'after', bi: number, n: number): Entry | undefined {
     const { [side]: list, [side === 'before' ? 'after' : 'before']: from } = e.blocks!
     const now = this.st.blocks.slice(bi, bi + n)
     const last = list[list.length - 1]
@@ -2193,6 +2224,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (theirs && notElsewhere(this.st.blocks, bi, n, theirs).length < theirs.length) theirs = undefined
     let next = theirs ?? this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
     if (this.gone.size && !this.unreviewing) next = this.stayGone(next)
+    // (all it would put in is there, brought back by a collaborator who undid the same deletion: nothing to do, and
+    // nothing to redo. A redo would take out what is left of the step, a table without the paragraphs around it)
+    if (back.held.length && !theirs && !cut.length && next.length === now.length && next.every((b, i) => b === now[i])) return undefined
     this.replaceBlocks(bi, n + cut.length, next, side === 'before' ? e.selBefore : e.selAfter, false, true)
     // (the step with their text in it, on both sides; without the paragraphs that stay elsewhere, which may have a part of it)
     if (theirs || (e.moved && back.stayed.size && !back.held.length)) return { ...(e.whole ?? e), blocks: { bi, before: next, after: next, [side === 'before' ? 'after' : 'before']: now }, at: ++this.tick }
@@ -2337,7 +2371,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!at) return
       // (what comes back never comes between the parts of a paragraph a page break cuts, as when its text was left out)
       if (!at.n) while (this.st.blocks[at.bi]?.t === 'p' && samePara(this.st.blocks[at.bi - 1], this.st.blocks[at.bi] as Paragraph)) at.bi++
-      this.future.push(this.bringBlocks(e, 'before', at.bi, at.n))
+      const done = this.bringBlocks(e, 'before', at.bi, at.n)
+      if (done) this.future.push(done)
       return
     }
     // a style on its own: no paragraph changed with it
@@ -2399,7 +2434,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (e.blocks) {
       const at = this.placeOf(e.blocks.before, e.blocks.bi)
       if (!at) return
-      this.history.push(this.bringBlocks(e, 'after', at.bi, at.n))
+      const done = this.bringBlocks(e, 'after', at.bi, at.n)
+      if (done) this.history.push(done)
       return
     }
     if (!e.pas.length) return this.styleOnly(e, this.history, e.selAfter)
@@ -4094,24 +4130,53 @@ export class DocxEditor implements RichHost<Paragraph> {
     })
   }
 
-  /** `at`: the selection the link is for (the dialog takes the focus, and the page's selection may not be known by then) */
-  async setLink(url: string | null, at: Sel | null = this.input.sel()) {
-    let sel = at
+  /** the paragraphs of a selection */
+  pasOf(sel: Sel): string[] {
+    return this.selectedParas(sel)?.pas ?? []
+  }
+
+  /** the text from one place to another, a line for each paragraph */
+  textOf(sel: Sel): string {
+    const r = this.selectedParas(sel)
+    return (r?.pas ?? [])
+      .map((pa, i, pas) => runsText((this.para(pa)?.runs ?? []) as RRun[]).slice(i ? 0 : r!.s.o, i < pas.length - 1 ? undefined : r!.e.o))
+      .join('\n')
+  }
+
+  /** Holds the selection for a link that is asked for (`setLink`); let go of with `linkHolds.delete`. Undefined: there is none. */
+  holdLink(): LinkHeld | undefined {
+    const sel = this.input.sel()
+    if (!sel) return undefined
+    const { pa, o } = sel.a
+    const link = collapsed(sel) ? linkSpan((this.para(pa)?.runs ?? []) as RRun[], o) : null
+    const text = link ? { a: { pa, o: link[0] }, f: { pa, o: link[1] } } : collapsed(sel) ? undefined : sel
+    const held: LinkHeld = { sel, text, said: text ? this.textOf(text) : '' }
+    this.linkHolds.add(held)
+    return held
+  }
+
+  /** `at`: the selection the link is for; `held`: what it was asked for, where that is by then */
+  async setLink(url: string | null, at: Sel | null = this.input.sel(), held?: LinkHeld) {
+    const was = at && this.state(at)?.link
+    const href = !url ? undefined : url === was ? url : typedHref(url, was ?? undefined)
+    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
+    const lk = href === undefined ? undefined : await this.client.call('docx.link', href)
+    if (held?.gone) return
+    // (a collaborator may have written before it while the worker answered)
+    let sel = held ? held.sel : at
     if (!sel) return
     // a caret inside a link: the whole link is meant (Remove, a new address), the caret stays where it is
     const caret = sel
-    const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
-    if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
+    const span = !held && collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
+    const inLink = span ? { a: { pa: sel.a.pa, o: span[0] }, f: { pa: sel.a.pa, o: span[1] } } : held?.text
+    if (inLink) sel = inLink
     if (!collapsed(sel)) sel = this.wholeFieldLinks(sel)
     // (a new link at the caret is text put in; on text that is there it is a format of it)
     if ((!url || !collapsed(sel) || inLink) && this.untracked()) return
-    if (!url) {
+    if (!url || href === undefined || lk === undefined) {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
     }
-    const href = typedHref(url)
-    // (refused by the worker when following it could run code, javascript:, data:…, or reach outside: file:, C:\…)
-    const lk = await this.client.call('docx.link', href)
     const style: RunSet = { ...LINK_LOOK }
     if (collapsed(sel) && !inLink) {
       const near = runAt((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o)

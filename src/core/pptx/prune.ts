@@ -9,7 +9,7 @@
  * and the parts that nothing in the package then leads to. Nothing is decided by looks: what was never noted
  * (a relationship a file came with and does not use) stays.
  */
-import { dirOf, type OpcPackage, type Rels } from '../opc'
+import { dirOf, madeId, type OpcPackage, type Rels } from '../opc'
 import { escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode, takenBranch } from '../raw'
 import { parseXml, SLIDE_UNDERSTOOD } from '../xml'
 
@@ -47,6 +47,19 @@ export const relPrefixes = (xml: string) =>
 export function namedIn(xml: string): Set<string> {
   const prefixes = [...relPrefixes(xml)].map((p) => p.replace(/\./g, '\\.')).join('|')
   return new Set([...xml.matchAll(new RegExp(`\\s(?:(?:${prefixes}):[\\w.-]+|o:relid)\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'g'))].map((m) => m[1] ?? m[2]))
+}
+
+/**
+ * The relationships of links put in here that `slide` does not name: of a link taken off or undone, or put in by an
+ * edit that was rolled back and is nothing now (its shape was deleted by someone else). Which of them a copy of a room
+ * has hangs on what it went through, so they are no part of the slide: not saved, and not compared.
+ */
+export async function idleLinks(pkg: OpcPackage, slide: string): Promise<Set<string>> {
+  // (few slides have one: the slide, which may be large, is read only then)
+  const made = [...(await pkg.rels(slide)).values()].filter((r) => r.external && r.type.endsWith('/hyperlink') && madeId(r.id))
+  if (!made.length) return new Set()
+  const named = namedIn(await pkg.text(slide))
+  return new Set(made.filter((r) => !named.has(r.id)).map((r) => r.id))
 }
 
 /** the relationship ids `n` and what is below it name (attributes in the relationships' namespace) */

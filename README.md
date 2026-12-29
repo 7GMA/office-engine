@@ -5,7 +5,7 @@
 [![CI](https://github.com/p10node/office-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/p10node/office-engine/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/npm/l/@p10node/office-engine)](LICENSE)
 
-View + edit **DOCX / XLSX / PPTX** directly in the browser, open and edit **DOC / XLS / PPT** (Office 97-2003), **RTF** and **OpenDocument** (ODT / ODS / ODP), view Apple **Pages**, **Keynote** and **Numbers** files, Microsoft **Visio** drawings, **e-mail** messages (`.eml`, Outlook `.msg`) and **PDF** files (with your pdf.js), open **CSV**, text, Markdown, HTML and SVG as editable sheets / documents and source code with syntax colors, and draw **Mermaid**, **PlantUML** and **Graphviz** diagrams (no server, no extra library). Loads progressively like Google Docs, handles heavy files, one-line React embed, saves back to the original format.
+View + edit **DOCX / XLSX / PPTX** directly in the browser, open and edit **DOC / XLS / PPT** (Office 97-2003), **RTF** and **OpenDocument** (ODT / ODS / ODP), view Apple **Pages**, **Keynote** and **Numbers** files, Microsoft **Visio** drawings, **e-mail** messages (`.eml`, Outlook `.msg`) and **PDF** files (with your pdf.js), open **CSV**, text, Markdown, HTML and SVG as editable sheets / documents and source code with syntax colors, and draw **Mermaid**, **PlantUML** and **Graphviz** diagrams (no server, no extra library). Loads progressively like Google Docs, handles heavy files, one-line React embed, saves DOCX / XLSX / PPTX back in their own format.
 
 **Zero runtime dependencies, zero servers.** Parsing, layout, formulas, diagrams and ZIP are all in the library, running in a Web Worker: nothing leaves the browser.
 
@@ -66,10 +66,11 @@ Also online at [p10node.github.io/office-engine](https://p10node.github.io/offic
 
 - **Progressive loading**: lazy ZIP, HTTP Range requests, streaming XML parser in a Web Worker → UI never blocks
 - **Virtualized views**: only visible pages, cells and slides render
-- **DOCX pages cut like Word's**: a paragraph goes on at the top of the next page between two lines, a table between two rows with its header rows repeated; widow / orphan control, keep with next, keep lines together; editing goes on across the page end
-- **Editing** with a Google Docs-style toolbar: DOCX text, styles, lists, images, tables; XLSX cells, formulas (540+ functions of Excel and Google Sheets, dynamic arrays, `LET` / `LAMBDA`), formats, borders, rows/columns, sheets; PPTX text, shapes, images, slides, slideshow
+- **DOCX pages cut like Word's**: a paragraph goes on at the top of the next page between two lines, a table between rows or inside one, its header rows repeated; widow / orphan control, keep with next, keep lines together; footnotes and endnotes on their pages; editing goes on across the page end
+- **Editing** with a Google Docs-style toolbar: DOCX text, styles, lists, images, tables, tracked changes; XLSX cells, formulas (540+ functions of Excel and Google Sheets, dynamic arrays, `LET` / `LAMBDA`), formats, borders, rows/columns, sheets (charts, shapes, text boxes and sparklines on a sheet are drawn); PPTX text, shapes, images, slides, slideshow
 - **Fast save**: only edited parts are regenerated, everything else keeps its original bytes
-- **Word, Excel and PowerPoint 97-2003, RTF, OpenDocument**: `.doc` / `.xls` / `.ppt`, `.rtf` and `.odt` / `.ods` / `.odp` (also templates and flat XML) are converted in the worker to DOCX / XLSX / PPTX and open **editable**: styles, lists, tables, pictures, headers and footers, notes and comments; formulas with their values, number formats, merged cells, frozen panes; masters, shapes, text and pictures of slides. Saved as `.docx` / `.xlsx` / `.pptx`
+- **Word, Excel and PowerPoint 97-2003, RTF, OpenDocument**: `.doc` / `.xls` / `.ppt`, `.rtf` and `.odt` / `.ods` / `.odp` (also templates and flat XML) are converted in the worker to DOCX / XLSX / PPTX and open **editable**: styles, lists, tables, pictures, headers and footers, notes and comments; formulas with their values, number formats, merged cells, frozen panes; masters, shapes, text and pictures of slides. Saved as `.docx` / `.xlsx` / `.pptx`; an `.odt` can be saved as `.odt` (`nativeOdf`)
+- **Password-protected files**: Word, Excel and PowerPoint files (`.docx` / `.xlsx` / `.pptx` and `.doc` / `.xls` / `.ppt`) open with their password; what is saved has none
 - **Apple Pages, Keynote and Numbers (view only)**: `.pages` / `.key` / `.numbers` files open read-only, converted to Word / PowerPoint / Excel in the worker (styles, lists, tables, images, shapes, header/footer, footnotes, master slides, typed and formatted cells); *Download as* Word / PowerPoint / Excel saves the converted file
 - **Microsoft Visio (view only)**: `.vsdx` drawings (also `.vsdm`, templates and stencils) open read-only, a slide per page: shapes with their geometry (lines, arcs, ellipses, Béziers, NURBS), masters, groups, connectors with line ends, fills, gradients, themes, text, pictures, background pages and layers; *Download as* PowerPoint saves the converted file
 - **PDF (view only)**: `.pdf` files are shown as they are, drawn by [pdf.js](https://mozilla.github.io/pdf.js/) that the host passes in (`pdfjs`: optional, the library still ships no dependency): the text over each page is selected with the mouse, copied and found; links are followed, bookmarks are the outline, pages zoom and only those near the view are drawn; the bytes are read as pdf.js asks, so a large file served with ranges is not downloaded whole first. *Download as* gives the file itself and its text; Print prints the file ([API](docs/api.md#pdf-files))
@@ -81,11 +82,11 @@ Also online at [p10node.github.io/office-engine](https://p10node.github.io/offic
 - **Syntax highlighting**: Markdown code blocks are colored by their fence's language (JavaScript / TypeScript / JSX, JSON, Python, CSS, HTML / XML, YAML, shell, SQL, Go, Rust, Java, C / C++ / C#, and more), stay editable, and are saved back with their language and exact code; the colors are only drawn, never stored. Source files (`main.ts`, `script.py`, `config.json`…, or any text with the `language` prop) open in a **code view** with line numbers, in light and dark, editable and saved as plain text. One built-in tokenizer, no dependency ([Features](docs/features.md#syntax-highlighting))
 - **File menu**: new, open (also DOC / XLS / PPT / RTF / OpenDocument / Pages / Keynote / Numbers / Visio / e-mail / PDF / CSV / text / Markdown / HTML / SVG / diagrams / source code), import CSV, rename, download as PDF / HTML / text / CSV, document details, print
 - **Comments**: threads with replies, resolve, edit / delete, @mentions; on DOCX text, XLSX cells and PPTX slides, stored in the file the way Word, Excel and PowerPoint store them
-- **Real-time collaboration**: live edits, avatars, collaborators' cursors, offline edits sync on reconnect
+- **Real-time collaboration**: live edits, avatars, collaborators' cursors; offline edits are kept in the browser and sync on reconnect, also after a reload
 - **Fonts**: hand the viewer font files (the OFL fallbacks Carlito, Caladea, Liberation, or the originals) and documents are laid out once they are loaded, so lines and pages break as with the fonts the document names ([API](docs/api.md#fonts))
 - **Dark mode and theming**: `theme="dark"` or `"auto"` (follows the OS), or a theme object with design tokens for colors, type and shape ([Theming](docs/theming.md)); documents keep their own colors
-- **Translatable UI**: every text of the bars, menus and dialogs from one typed table; only English bundled by default; German available through an optional import with `de-DE` formatting (see [UI texts](docs/api.md#ui-texts)); any text replaceable through `strings`
-- **Numbers typed in a locale**: `locale="de-DE"` reads `1,5` and `1.234,5` typed into cells and fields (font size, margins); the whole entry or nothing, saved as the number itself, formulas unchanged ([API](docs/api.md#numbers-typed-in-a-locale))
+- **Translatable UI**: every text of the bars, menus and dialogs from one typed table; only English bundled by default; German (with `de-DE` formatting) and Simplified Chinese available through optional imports (see [UI texts](docs/api.md#ui-texts)); any text replaceable through `strings`
+- **Numbers and dates in a locale**: `locale="de-DE"` reads `1,5` and `1.234,5` typed into cells and fields (font size, margins) and dates in its order, and shows cells with its separators; the file holds the values, formulas are unchanged ([API](docs/api.md#numbers-typed-in-a-locale))
 - **Embed anywhere**: React component, hook, vanilla `mount()`, `<office-viewer>` web component, single `<script>` file
 
 Full list, format coverage and limitations: [Features](docs/features.md).
@@ -108,11 +109,11 @@ The renderers also ship on their own, to show diagrams and Markdown in any page 
 
 | Package                                  | For                                                                 | Size (gzip) |
 |------------------------------------------|---------------------------------------------------------------------|-------------|
-| [`@p10node/diagram`](packages/diagram)   | Mermaid, PlantUML and Graphviz; draws every diagram block of a page | 40 KB       |
-| [`@p10node/mermaid`](packages/mermaid)   | Mermaid → SVG                                                       | 28 KB       |
-| [`@p10node/plantuml`](packages/plantuml) | PlantUML → SVG (no Java)                                            | 32 KB       |
-| [`@p10node/graphviz`](packages/graphviz) | Graphviz DOT → SVG (no WebAssembly)                                 | 17 KB       |
-| [`@p10node/markdown`](packages/markdown) | Markdown → safe HTML, diagrams drawn, code colored, TeX as MathML   | 84 KB       |
+| [`@p10node/diagram`](packages/diagram)   | Mermaid, PlantUML and Graphviz; draws every diagram block of a page | 55 KB       |
+| [`@p10node/mermaid`](packages/mermaid)   | Mermaid → SVG                                                       | 33 KB       |
+| [`@p10node/plantuml`](packages/plantuml) | PlantUML → SVG (no Java)                                            | 42 KB       |
+| [`@p10node/graphviz`](packages/graphviz) | Graphviz DOT → SVG (no WebAssembly)                                 | 21 KB       |
+| [`@p10node/markdown`](packages/markdown) | Markdown → safe HTML, diagrams drawn, code colored, TeX as MathML   | 104 KB      |
 
 ```ts
 import { render } from '@p10node/mermaid'
@@ -121,7 +122,7 @@ document.getElementById('out')!.innerHTML = render('graph LR\n  A --> B').svg
 
 ## On a server
 
-[`@p10node/convert`](packages/convert) runs the engine in Node or Bun, on worker threads, to convert files without LibreOffice: DOC / XLS / PPT, RTF, OpenDocument, Pages / Keynote / Numbers, Visio, CSV, Markdown and HTML to DOCX / XLSX / PPTX, presentations, documents and spreadsheets to PDF, and documents to text, Markdown, HTML or CSV. A function, a command and an HTTP service with Gotenberg's routes, in a Docker image of Node, the bundle and fonts.
+[`@p10node/convert`](packages/convert) runs the engine in Node or Bun, on worker threads, to convert files without LibreOffice: DOC / XLS / PPT, RTF, OpenDocument, Pages / Keynote / Numbers, Visio, CSV, Markdown and HTML to DOCX / XLSX / PPTX, presentations, documents and spreadsheets to PDF, documents to text, Markdown or HTML, spreadsheets to CSV / TSV and presentations to text. A function, a command and an HTTP service with Gotenberg's routes, in a Docker image of Node, the bundle and fonts.
 
 ```sh
 office-convert report.doc                                   # report.docx

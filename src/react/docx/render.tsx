@@ -650,6 +650,8 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
   const obj = {
     'data-o': o,
     'data-obj': '',
+    // (a picture, a text box or a drawn shape, not an object that reads as text: see `onDrawn` in edit/input.ts)
+    'data-drawn': x.t === 'img' || x.t === 'box' || x.t === 'shape' ? '' : undefined,
     contentEditable: ctx.editable ? false : undefined,
     ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
