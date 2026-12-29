@@ -13,6 +13,7 @@ import type {
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
+import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
@@ -3239,6 +3240,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     opInsertRuns(this, sel, lines, { label: 'paste', want: true }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
   }
 
+  /**
+   * Whether the save writes what a table pasted has beside its text: the fill of its cells, their alignment, lists and
+   * headings, the widths of its columns. That of a Markdown or HTML file does not: the table is not shown with them.
+   */
+  private keepsCells(): boolean {
+    const as = this.client.info?.imported
+    return !as || !SAVES_SOURCE.has(as)
+  }
+
   /** a table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted */
   private pasteTable(sel: Sel, rows: PastedCell[][]): Sel | null {
     const [s] = ordered(this, sel)
@@ -3246,10 +3256,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     const p = this.para(s.pa)
     if (!rows.length || s.pa.includes('.') || !p || p.pid === undefined) return null
     const mk = () => this.emptyPara(p)
+    const kept = this.keepsCells()
     const cellBlocks = (paras: PastedPara[]): Block[] =>
       paras
         .filter((q) => !q.table)
-        .map((q) => this.aligned({ ...mk(), runs: q.runs, edited: true }, q.align))
+        .map((q) => this.aligned({ ...mk(), runs: q.runs, edited: true }, kept ? q.align : undefined))
     const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), this.widthAt(bi), mk), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)

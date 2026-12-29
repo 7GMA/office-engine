@@ -5,7 +5,10 @@ import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { htmlToParas } from '../src/core/html'
+import { saveHtml } from '../src/core/htmlcheck'
+import { saveMarkdown } from '../src/core/markdown/save'
 import type { Paragraph } from '../src/core/docx/types'
+import { docxBodyHtml } from '../src/react/file/text'
 import { bareDocx, para } from './docx-builder'
 import { caret, load, tableAt, textOf } from './docx-table-harness'
 
@@ -219,4 +222,57 @@ test('in a room both have the heading, its style and the alignment', async () =>
   expect(xml).toContain('<w:pStyle w:val="Heading2"/>')
   expect(await b.xml()).toBe(xml)
   all.forEach((x) => (x.collab.close(), x.close()))
+})
+
+describe('a document of another kind shows what its save writes', () => {
+  const PAGES: Record<string, string> = {
+    heading: '<h2>Head</h2><p>text</p>',
+    'a heading alone': '<h3>Head</h3>',
+    colors: "<p><span style='color:red'>red</span> <span style='background:yellow'>mark</span></p><p>x</p>",
+    spaces: '<p>A&nbsp;&nbsp;&nbsp;&nbsp;B</p><p>x</p>',
+    centered: '<p align=center>mid</p><p style="text-align:right">r</p><p>x</p>',
+    justified: '<p style="text-align:justify">j</p><p>x</p>',
+    'the last one centered': '<p>x</p><p align=center>mid</p>',
+    'one of its own in a centered box': '<div align=center><p>c</p><p align=left>l</p></div>',
+    'a centered heading, a centered item': '<h2 align=center>Head</h2><ul><li align=center>it</li></ul><p>x</p>',
+    'the cells of a table': '<table><tr><td align=right>a</td><td style="text-align:center">b</td><td align=justify>c</td></tr><tr><td>1</td><td>2</td><td><p align=right>x</p><p align=center>y</p></td></tr></table>',
+    'a style sheet': '<style>.q{font-style:italic;color:#404040;text-align:center;font-size:20pt;font-family:Georgia}</style><p class=q>quote</p><p>x</p>',
+  }
+  const shown = (blocks: any[]): string[] =>
+    blocks.flatMap((b) => {
+      if (b.t === 'tbl') return b.rows.map((r: any) => r.cells.map((c: any) => shown(c.blocks).join('/')).join(' | '))
+      const lines = b.runs.map((r: any) => (r.t === 'text' ? r.text.split('\n').map((x: string) => `${x}{${[r.s.color, r.s.hl, r.s.i, r.s.sz, r.s.font].join(' ')}}`).join(`/${b.ps.align ?? ''}|`) : r.t)).join('')
+      // (the paragraph below a table that ends the text is empty)
+      return lines ? [`${b.ps.outline ?? ''}${b.marker?.text ?? ''}${b.ps.align ?? ''}|${lines}`] : []
+    })
+  for (const [what, html] of Object.entries(PAGES)) {
+    for (const [name, src] of [['a.html', '<h1>T</h1>\n<p>here</p>\n<p>end</p>\n'], ['a.md', '# T\n\nhere\n\nend\n']])
+      test(`${name}: ${what}`, async () => {
+        const d = await load(new File([src], name))
+        docs.push(d)
+        d.ed.input.sel = () => d.ed.input.lastSel
+        d.ed.input.readSel = () => null
+        give(d, html, '1', 4)
+        await Bun.sleep(5)
+        await d.settle()
+        const reopen = (text: string) => d.client.call('text.reread', text, name) as Promise<any[]>
+        const { text, lost } = name === 'a.html' ? await saveHtml(src, d.st.blocks, (t) => docxBodyHtml([t], new Map(), 'file'), new Map(), reopen) : saveMarkdown(src, d.st.blocks)
+        // (Markdown has no colors and one line in a cell: the save names what it leaves out)
+        if (name === 'a.html' || !lost.length) expect([lost, shown(await reopen(text))]).toEqual([[], shown(d.blocks)])
+        else expect(['colors', 'a style sheet', 'the cells of a table']).toContain(what)
+      })
+  }
+  test('a text file is saved as a Word document, with the alignment of cells', async () => {
+    const d = await load(new File(['here\n'], 'a.txt'))
+    docs.push(d)
+    d.ed.input.sel = () => d.ed.input.lastSel
+    d.ed.input.readSel = () => null
+    give(d, PAGES['the cells of a table'], '0', 4)
+    await Bun.sleep(5)
+    await d.settle()
+    const again = await d.reopen()
+    docs.push(again)
+    const row = (x: D) => tableAt(x.blocks).rows[0].cells.map((c) => (c.blocks[0] as Paragraph).ps.align)
+    expect([row(d), row(again)]).toEqual([['right', 'center', 'justify'], ['right', 'center', 'justify']])
+  })
 })
