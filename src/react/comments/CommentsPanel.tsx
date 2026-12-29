@@ -92,6 +92,13 @@ export function Composer(props: {
   const [busy, setBusy] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
   const query = useRef(0)
+  // another box in the place of the one that was (the text of the comment changed in the file): what it holds is shown
+  const [from, setFrom] = useState(props.keep)
+  if (from !== props.keep) {
+    setFrom(props.keep)
+    setText(props.keep.text)
+    setMentions(props.keep.mentions)
+  }
   /** caret to put back once a picked mention is in the text (before anything typed next lands) */
   const caretNext = useRef<number | null>(null)
   const canMention = !!ctl.opts.mentions

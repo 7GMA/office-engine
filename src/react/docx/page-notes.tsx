@@ -117,6 +117,8 @@ export interface PageNotesInput {
   fontKey: string
   /** the numbers of the pages last laid out */
   numbers: { current: NoteNumbers | undefined }
+  /** raised when the text of notes changed in the file: all are read again */
+  textAt: number
 }
 
 export interface NoteMeasure {
@@ -147,7 +149,7 @@ export interface NotesState {
   view(key: string, nums: NoteNumbers | undefined, width?: number): { blocks: Block[]; box: NoteBox; label: string; shift: number; width: number } | undefined
 }
 
-export function usePageNotes({ client, blocks, version, meta, secs, done, laidOut, fonts, fontKey, numbers }: PageNotesInput): NotesState {
+export function usePageNotes({ client, blocks, version, meta, secs, done, laidOut, fonts, fontKey, numbers, textAt }: PageNotesInput): NotesState {
   const s = useRef({
     client,
     fontKey,
@@ -159,6 +161,9 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
     notes: undefined as Notes | undefined,
     asked: '',
     asking: false,
+    textAt,
+    /** what was read may be old */
+    stale: false,
     boxes: new Map<string, Measured>(),
     labeled: new WeakMap<Block[], Map<string, Block[]>>(),
     batch: 30,
@@ -174,6 +179,7 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
   const [, rerender] = useForceUpdate()
   const [boxVersion, setBoxVersion] = useState(0)
   if (s.client !== client) Object.assign(s, { client, notes: undefined, asked: '', asking: false, boxes: new Map(), wanted: new Map(), last: undefined })
+  if (s.textAt !== textAt) (s.textAt = textAt), (s.stale = true)
   if (s.fontKey !== fontKey) (s.fontKey = fontKey), s.boxes.clear()
   if (s.at !== version || s.length !== blocks.length) {
     s.at = version
@@ -211,11 +217,13 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
   }
   const ask = missing ? `${done}|${missing}` : ''
   // (while the document is still coming, once: what it brings is asked for when it is all there)
-  const toAsk = !!ask && ask !== s.asked && !s.asking && (!s.notes || done)
+  // (and what was read, when the file has another text for it: one asked before that may still be on its way)
+  const toAsk = !s.asking && ((!!ask && ask !== s.asked && (!s.notes || done)) || (s.stale && !!s.notes))
   useIsoLayoutEffect(() => {
     if (!toAsk) return
     s.asked = ask
     s.asking = true
+    s.stale = false
     void client
       .call('docx.notes', true)
       .then(
@@ -325,7 +333,7 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
     ends,
     endOf,
     version: boxVersion,
-    pending: toAsk || s.asking || queue.length > 0 || waiting,
+    pending: toAsk || s.asking || s.stale && !!s.notes || queue.length > 0 || waiting,
     queue,
     fontsReady,
     measured,
@@ -335,8 +343,11 @@ export function usePageNotes({ client, blocks, version, meta, secs, done, laidOu
       if (!m || !c) return undefined
       const label = nums?.labels.get(key) ?? c.label
       const own = labeled(key, label)
+      if (!own) return undefined
+      // (its text changed and is not measured yet: what was measured is shown until it is, its lines are of that)
+      if (labeled(key, m.label) !== m.blocks) return { blocks: m.blocks, box: m.box, label: m.label, shift: 0, width: m.width }
       // (the offsets of its lines were read with the mark it was measured with)
-      return own && { blocks: own, box: m.box, label, shift: label.length - m.label.length, width: m.width }
+      return { blocks: own, box: m.box, label, shift: label.length - m.label.length, width: m.width }
     },
   }
 }

@@ -200,10 +200,27 @@ test('with changes tracked the text of the cells is struck out', async () => {
   d.close()
 })
 
+for (const [name, sel, , left] of cases)
+  test(`${name}, with changes tracked: accepted, it is as deleted; rejected, as it was`, async () => {
+    const d = await open()
+    const was = shown(d.blocks)
+    d.ed.tracking = true
+    opDelete(d.ed, sel)
+    await d.settle()
+    expect((await reviewed(d, true)).shows).toEqual(left as never)
+    expect((await reviewed(d, false)).shows).toEqual(was)
+    d.ed.undo()
+    await d.settle()
+    expect(shown(d.blocks)).toEqual(was)
+    expect(await d.xml()).not.toMatch(/<w:(del|ins) /)
+    expect(d.ed.canUndo).toBe(false)
+    d.close()
+  })
+
 /** the document of the saved file with all that is suggested in it rejected, or accepted */
 async function reviewed(d: Awaited<ReturnType<typeof open>>, accept: boolean) {
   const again = await d.reopen()
-  again.ed.review(accept, true)
+  await again.ed.reviewAll(accept)
   await again.settle()
   const xml = await again.xml()
   expect(xml).not.toMatch(/<w:(del|ins) /)
@@ -214,13 +231,13 @@ const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/><
 const cells = (...inner: string[]) => `<w:tbl><w:tblPr/><w:tblGrid>${inner.map(() => '<w:gridCol w:w="2000"/>').join('')}</w:tblGrid><w:tr>${inner.map(cell).join('')}</w:tr></w:tbl>`
 
 const between = table([['a', 'b']]) + para('p') + table([['BETWEEN']]) + para('q') + table([['c', 'd']]) + para('z')
-for (const [name, sel, text, struck] of [
-  ['from a table over another into a third', range('0.0.0.0', 0, '4.0.0.0', 1), between, ['a', 'b', 'p', 'BETWEEN', 'q', 'c']],
-  ['tables side by side', range('0.0.1.0', 0, '2.0.0.0', 1), table([['a', 'b']]) + table([['BETWEEN']]) + table([['c', 'd']]) + para('z'), ['b', 'BETWEEN', 'c']],
-  ['from text to text, over a table', range('0', 1, '2', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'm']],
-  ['from text over a table into the next', range('0', 1, '3.0.0.0', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'mid', 'd1']],
-  ['over a section break', range('0.0.0.0', 0, '3', 1), table([['a', 'b']]) + '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>s</w:t></w:r></w:p>' + para('zz'), ['a', 'b', 's', 'z']],
-  ['a cell with a table in it', range('0.0.0.0', 0, '1', 1), cells(para('x') + table([['in']]) + para('y'), para('b')) + para('zz'), ['x', 'y', 'b', 'z']],
+for (const [name, sel, text, struck, tables] of [
+  ['from a table over another into a third', range('0.0.0.0', 0, '4.0.0.0', 1), between, ['a', 'b', 'p', 'BETWEEN', 'q', 'c'], 2],
+  ['tables side by side', range('0.0.1.0', 0, '2.0.0.0', 1), table([['a', 'b']]) + table([['BETWEEN']]) + table([['c', 'd']]) + para('z'), ['b', 'BETWEEN', 'c'], 2],
+  ['from text to text, over a table', range('0', 1, '2', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'm'], 1],
+  ['from text over a table into the next', range('0', 1, '3.0.0.0', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'mid', 'd1'], 1],
+  ['over a section break', range('0.0.0.0', 0, '3', 1), table([['a', 'b']]) + '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>s</w:t></w:r></w:p>' + para('zz'), ['a', 'b', 's', 'z'], 1],
+  ['a cell with a table in it', range('0.0.0.0', 0, '1', 1), cells(para('x') + table([['in']]) + para('y'), para('b')) + para('zz'), ['x', 'y', 'b', 'z'], 1],
 ] as const)
   test(`with changes tracked nothing between the two ends leaves: ${name}`, async () => {
     for (const typed of ['', 'X']) {
@@ -232,9 +249,9 @@ for (const [name, sel, text, struck] of [
       expect(JSON.stringify(shown(d.blocks)).replace('X', '')).toBe(JSON.stringify(was))
       expect([...(await d.xml()).matchAll(/<w:delText[^>]*>([^<]*)/g)].map((m) => m[1])).toEqual([...struck])
       expect((await reviewed(d, false)).shows).toEqual(was)
-      // (accepted, the text is gone and the tables are there)
+      // (accepted, the text is gone, and the tables all of which it took)
       const { shows, xml } = await reviewed(d, true)
-      expect(shows.filter((x) => typeof x !== 'string').length).toBe(was.filter((x) => typeof x !== 'string').length)
+      expect(shows.filter((x) => typeof x !== 'string').length).toBe(tables)
       for (const t of struck) if (t.length > 1) expect(xml).not.toContain(`>${t}<`)
       while (d.ed.canUndo) d.ed.undo()
       await d.settle()
@@ -279,17 +296,18 @@ for (const [name, first] of [
       }
   })
 
-test('with changes tracked hidden text between stays too, from text to text', async () => {
+test('with changes tracked hidden text between is deleted too, from text to text', async () => {
   const d = await open(para('top') + cells(hidden('secret') + para('aaaa'), para('b')) + hidden('more') + para('zz'))
   d.ed.tracking = true
   opDelete(d.ed, range('0', 1, '3', 1))
   await d.settle()
-  for (const accept of [false, true]) expect((await reviewed(d, accept)).xml).toMatch(/secret.*more/)
+  expect((await reviewed(d, false)).xml).toMatch(/secret.*more/)
+  expect((await reviewed(d, true)).shows).toEqual(['tz'])
   expect((await reviewed(d, false)).shows).toEqual(['top', ['/aaaa|b'], '', 'zz'])
   d.close()
 })
 
-test('with changes tracked the hidden text of a cell stays, and what is typed does not go in it', async () => {
+test('with changes tracked the hidden text of a cell is deleted too, and what is typed is seen', async () => {
   const d = await open(cells(hidden('secret') + para('aaaa'), para('b')) + para('zz'))
   d.ed.tracking = true
   opInsert(d.ed, range('0.0.0.1', 4, '0.0.1.0', 1), 'X')
@@ -297,7 +315,10 @@ test('with changes tracked the hidden text of a cell stays, and what is typed do
   const again = await d.reopen()
   expect(textOf((again.blocks[0] as Table).rows[0].cells[0].blocks[1])).toContain('X')
   again.close()
-  for (const accept of [false, true]) expect((await reviewed(d, accept)).xml).toContain('secret')
+  expect((await reviewed(d, false)).xml).toContain('secret')
+  const { shows, xml } = await reviewed(d, true)
+  expect(shows).toEqual([['X|'], 'zz'])
+  expect(xml).not.toContain('secret')
   d.close()
 })
 

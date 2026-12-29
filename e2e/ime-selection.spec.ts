@@ -173,7 +173,11 @@ describe('composing over a selection (#446)', () => {
   test('a long document selected whole while its first page is not shown', async () => {
     const body = Array.from({ length: 1500 }, (_, i) => para(`Line ${i + 1}`)).join('')
     const v = await open(body)
-    await v.page.evaluate(() => (document.querySelector('.de-scroll')!.scrollTop = 1e6))
+    // (the pages below are still being laid out when the first ones show: the end moves on until they all are)
+    await v.page.waitForFunction(() => {
+      document.querySelector('.de-scroll')!.scrollTop = 1e6
+      return document.querySelector('.de-pages [data-pa="1499"]')
+    })
     await v.page.locator('.de-pages [data-pa="1499"]').click()
     // (the page the caret was on is drawn until the view draws again without it: the click is read a frame later)
     await v.page.waitForTimeout(150)

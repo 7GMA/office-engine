@@ -505,7 +505,8 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     ...(own?.gone.size ? { gone: [...own.gone] } : {}),
     ...(moved.length ? { moved } : {}),
     ...(next.some((x) => x.t === 'tbl' && found(keyOf(x)!) >= 0) ? { cells: true } : {}),
-    ...(own?.into.size ? { into: [...own.into] } : {}),
+    ...(own?.into.size ? { into: [...own.into.values()] } : {}),
+    ...(own?.put.size ? { put: [...own.put] } : {}),
   }
 }
 

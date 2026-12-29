@@ -10,6 +10,7 @@
  */
 import { asDateTime, CommentStore, hasZone, initialsOf, mentionsIn, momentOf, paraIdFrom, wallTime, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
+import { vMergeOf } from './changes'
 import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
 import { isSymbolFont, symbolChar } from '../symbol'
 import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
@@ -101,6 +102,8 @@ const paraText = (p: XEl): string => {
   rec(p)
   return s
 }
+/** the text of a w:comment as the list of comments shows it */
+export const commentText = (c: XEl): string => kids(c, 'p').map(paraText).join('\n')
 
 /** a durable id for a comment the file gives none (the same every time the file is read) */
 const synthId = (num: number) => (0x10000000 + (num % 0x60000000)).toString(16).toUpperCase()
@@ -162,7 +165,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
     const paraId = paras.length ? paras[paras.length - 1].a.paraId?.toUpperCase() : undefined
     const id = (paraId && durable.get(paraId)) || synthId(num)
     if (store.map.has(id)) continue
-    const text = paras.map(paraText).join('\n')
+    const text = commentText(c)
     const name = c.a.author || 'Unknown'
     const author: DocComment['author'] = { name }
     if (c.a.initials) author.initials = c.a.initials
@@ -373,8 +376,7 @@ function placeRefs(xml: string, found: Set<string>, lost: Lost[], store: DocxCom
     }
     if (inPara) return l === 'txbxContent'
     // (a cell merged into the one above it is not shown)
-    const merge = l === 'tc' ? kidOf(kidOf(n, 'tcPr'), 'vMerge') : undefined
-    return !BLOCKS_IN.has(l) || (!!merge && getAttr(merge, 'val', true) !== 'restart')
+    return !BLOCKS_IN.has(l) || (l === 'tc' && vMergeOf(kidOf(n, 'tcPr')) === 'continue')
   }
   for (const n of nodes) if (isNode(n)) walkOoxml(n, visit(false), DOCX_UNDERSTOOD)
   let had: Set<number> | undefined

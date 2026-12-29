@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import type { Paragraph } from '../src/core/docx/types'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
 import { wordDocx } from '../test/comments-builder'
-import { bareDocx } from '../test/docx-builder'
+import { bareDocx, wordPart } from '../test/docx-builder'
 import { docxParas, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -205,5 +207,134 @@ describe('docx tracked changes', () => {
     await v.page.waitForTimeout(400)
     expect(await read()).toEqual(['Alpha!Beta', 'Gamma'])
     expect(v.errors).toEqual([])
+  })
+  test('Accept all takes the changes of the header, a table in a cell and a row too, and one Undo brings them back (#350)', async () => {
+    const by = (id: number) => `w:id="${id}" w:author="Ann" w:date="2024-01-01T00:00:00Z"`
+    const ins = (id: number, t: string) => `<w:p><w:ins ${by(id)}><w:r><w:t>${t}</w:t></w:r></w:ins></w:p>`
+    const table = (rows: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${rows}</w:tbl>`
+    const row = (x: string, pr = '') => `<w:tr>${pr}<w:tc><w:tcPr/>${x}</w:tc></w:tr>`
+    const P = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+    const body = P('Alpha') + table(row(table(row(ins(1, 'Nested'))) + P('Cell')) + row(P('Gone'), `<w:trPr><w:del ${by(2)}/></w:trPr>`)) + P('Omega')
+    const blob = await bareDocx(body, {
+      files: { 'word/header1.xml': wordPart('hdr', ins(3, 'Heading')) },
+      rels: '<Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+      sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
+    })
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`)
+    const marks = async () => {
+      const zip = await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart])))
+      return ((await zip.text('word/document.xml')) + (await zip.text('word/header1.xml'))).match(/<w:(ins|del) /g)?.length ?? 0
+    }
+    const text = () => v.page.evaluate(() => document.querySelector('.de-pages')!.textContent!)
+    expect(await marks()).toBe(3)
+    await v.selectText('Alpha', 'end')
+    await v.pick('Review changes', 'Accept all changes')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]') && !document.querySelector('.de-pages')!.textContent!.includes('Gone'))
+    expect(await v.toast()).toContain('3 changes accepted')
+    expect(await marks()).toBe(0)
+    expect(await text()).toContain('Heading')
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('Gone'))
+    expect(await marks()).toBe(3)
+    expect(v.errors).toEqual([])
+  })
+  test('a row deleted and a row put in, and Delete over the table, stay on the page, marked and tinted (#667)', async () => {
+    const row = (...t: string[]) => `<w:tr>${t.map((x) => `<w:tc><w:tcPr/><w:p><w:r><w:t>${x}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
+    const P = (t: string) => `<w:p><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`
+    const body = P('Fees, VAT included.') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${row('Item', 'Price')}${row('North', 'ten')}<w:tr><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${P('Wide')}</w:tc></w:tr></w:tbl>` + P('Deposit is 30 percent.')
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    const cellOf = (t: string) => v.page.locator('.de-pages td', { hasText: t }).first()
+    const menu = async (t: string, item: string) => {
+      await cellOf(t).click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: item }).click()
+      await v.page.waitForTimeout(250)
+    }
+    await menu('North', 'Delete row')
+    await menu('Item', 'Insert row above')
+    const rows = () => v.page.evaluate(() => [...document.querySelectorAll('.de-pages tr')].map((r) => `${r.getAttribute('data-tc') ?? ''}|${r.textContent!.replace(/\u200b/g, '')}|${getComputedStyle(r.querySelector('td')!).backgroundImage !== 'none'}`))
+    expect(await rows()).toEqual(['ins||true', '|ItemPrice|false', 'del|Northten|true', '|Wide|false'])
+    expect(await cellOf('North').evaluate((el) => getComputedStyle(el.querySelector('[data-tc]')!).textDecorationLine)).toContain('line-through')
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/tracked-rows.png` })
+    // (a column under a cell that goes over two: said, and nothing done)
+    await menu('Item', 'Delete column')
+    expect(await v.toast()).toContain('Nothing was changed')
+    expect(await rows()).toHaveLength(4)
+
+    // typed over text, table and text
+    await v.selectText('VAT', 'start')
+    await v.page.keyboard.down('Shift')
+    for (let i = 0; i < 40 && !(await v.page.evaluate(() => getSelection()!.toString().includes('Deposit'))); i++) await v.page.keyboard.press('ArrowDown')
+    await v.page.keyboard.up('Shift')
+    await v.page.keyboard.type('X')
+    await v.page.waitForTimeout(300)
+    // (the row put in here went for good)
+    expect(await rows()).toEqual(['del|ItemPrice|true', 'del|Northten|true', 'del|Wide|true'])
+    expect(await v.page.evaluate(() => document.querySelector('.de-pages')!.textContent)).toContain('VAT included.')
+    await v.pick('Review changes', 'Reject all changes')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]'))
+    expect((await docxParas((await v.save()).bytes)).map(show)).toContain('Fees, VAT included.')
+    expect(await rows()).toEqual(['|ItemPrice|false', '|Northten|false', '|Wide|false'])
+    expect(v.errors).toEqual([])
+  })
+  test('a deleted row rejected at the caret stays in the columns that are changes, a column is rejected whole (#667)', async () => {
+    const row = (...t: string[]) => `<w:tr>${t.map((x) => `<w:tc><w:tcPr/><w:p><w:r><w:t>${x}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
+    const body = `<w:p><w:r><w:t>Fees</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${row('Item', 'Note')}${row('North', 'box')}${row('South', 'bag')}</w:tbl><w:p/>`
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    const cellOf = (t: string) => v.page.locator('.de-pages td', { hasText: t }).first()
+    const rows = () => v.page.evaluate(() => [...document.querySelectorAll('.de-pages tr')].map((r) => [r, ...r.querySelectorAll('td')].map((x) => x.getAttribute('data-tc') ?? '').join('|')))
+    for (const [t, item] of [['North', 'Delete row'], ['Item', 'Insert column right'], ['Note', 'Delete column']]) {
+      await cellOf(t).click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: item }).click()
+      await v.page.waitForTimeout(250)
+    }
+    expect((await rows()).map((r) => r[0])).toEqual(['|', 'd', '|'])
+    const columns = ['||ins|del', '||ins|del', '||ins|del']
+    await cellOf('North').click()
+    await v.pick('Review changes', 'Reject change')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(columns)
+    await cellOf('bag').click()
+    await v.pick('Review changes', 'Reject change')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(['||ins|', '||ins|', '||ins|'])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(columns)
+    expect(v.errors).toEqual([])
+  })
+  test('a table in a cell of a deleted column is struck through with it (#667)', async () => {
+    const tbl = (cells: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>`
+    const cell = (x: string) => `<w:tc><w:tcPr/>${x}</w:tc>`
+    const P = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+    const blob = await bareDocx(P('Alpha') + tbl(cell(tbl(cell(P('Nested'))) + P('Under')) + cell(P('Beside'))) + P('Omega'))
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    await v.page.locator('.de-pages p, .de-pages .de-p', { hasText: 'Under' }).last().click({ button: 'right' })
+    await v.page.getByRole('menuitem', { name: 'Delete column' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-pages td[data-tc="del"]'))
+    const lines = () => v.page.evaluate(() => ['Nested', 'Under', 'Beside'].map((t) => getComputedStyle([...document.querySelectorAll('.de-pages span[data-o]')].find((x) => x.textContent === t)!).textDecorationLine))
+    expect(await lines()).toEqual(['line-through', 'line-through', 'none'])
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/tracked-nested.png` })
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]'))
+    expect(await lines()).toEqual(['none', 'none', 'none'])
+    expect(v.errors).toEqual([])
+  })
+  test('a row deleted in a Markdown or HTML file while changes are tracked is not in the file saved (#667)', async () => {
+    const files = { 'a.md': '| Item | Price |\n| --- | --- |\n| North | 10 |\n| South | 20 |\n', 'a.html': '<table>\n<tr><td>Item</td><td>Price</td></tr>\n<tr><td>North</td><td>10</td></tr>\n<tr><td>South</td><td>20</td></tr>\n</table>\n' }
+    for (const [name, table] of Object.entries(files)) {
+      const text = name === 'a.md' ? `one\n\n${table}\nlast\n` : `<p>one</p>\n${table}<p>last</p>\n`
+      const v = await viewer({ src: `data:text/${name === 'a.md' ? 'markdown' : 'html'};base64,${btoa(text)}`, name, editable: true, onSave: true })
+      await v.btn('Track changes').click()
+      await v.page.locator('.de-pages td', { hasText: 'North' }).first().click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: 'Delete row' }).click()
+      await v.page.waitForFunction(() => document.querySelector('.de-pages tr[data-tc="del"]'))
+      const out = new TextDecoder().decode((await v.save()).bytes)
+      expect(out).toBe(text.replace(/.*North.*\n/, ''))
+      expect(v.errors).toEqual([])
+    }
   })
 })

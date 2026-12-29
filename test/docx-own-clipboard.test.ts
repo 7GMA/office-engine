@@ -7,6 +7,7 @@ import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { Clipboard } from '../src/react/docx/own-clipboard'
 import { readOwnPara } from '../src/core/docx/own-para'
+import { opEnter } from '../src/react/edit/input'
 import { bareDocx, para, wordPart, type DocxParts } from './docx-builder'
 import { problems } from './docx-valid'
 
@@ -306,5 +307,23 @@ test('a drag whose target is lost leaves nothing to undo or redo', async () => {
   d.ed.redo()
   await idle(d)
   expect(await xml(d)).toBe(was)
+  d.client.destroy()
+})
+
+test('a copied table keeps its lines when it is changed after the paste', async () => {
+  const cell = (x: string) => `<w:tc><w:tcPr><w:tcBorders><w:top w:val="single" w:sz="12" w:color="FF0000"/></w:tcBorders></w:tcPr>${para(x)}</w:tc>`
+  const d = await load(`${para('one')}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell('a')}</w:tr><w:tr>${cell('b')}</w:tr></w:tbl>${para('two')}${para('here')}`)
+  const data = new Map<string, string>()
+  const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+  d.ed.copy({ a: { pa: '0', o: 0 }, f: { pa: '2', o: 3 } }, dt, false)
+  const at = { a: { pa: '3', o: 0 }, f: { pa: '3', o: 0 } }
+  d.ed.input.lastSel = at
+  d.ed.pasteRich(at, dt)
+  const lines = async () => (await xml(d)).split('<tbl>')[2].match(/<top w:val="single" w:sz="12"/g)?.length
+  expect(await lines()).toBe(2)
+  const inside = { a: { pa: '4.1.0.0', o: 1 }, f: { pa: '4.1.0.0', o: 1 } }
+  d.ed.input.lastSel = inside
+  opEnter(d.ed, inside)
+  expect(await lines()).toBe(2)
   d.client.destroy()
 })

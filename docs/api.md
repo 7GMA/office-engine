@@ -732,7 +732,7 @@ await doc.call('xlsx.text', 0, 'csv') // the same in the form of the CSV it was 
 // that is never closed) and when formulas show #VALUE! for want of rows of a paged sheet (the viewer shows it as a message).
 // `save` and `xlsx.text` reject while a sheet's load has failed: what they would write lacks the rows that did not arrive
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
-doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator
+doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator; also sent when Accept all, Reject all or their Undo changes its text
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
 const blob = await doc.call('save')        // edited file
 await doc.call('save', undefined, { time: new Date(), by: 'Ann' }) // …that says when it was changed, and by whom

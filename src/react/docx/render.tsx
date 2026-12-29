@@ -9,6 +9,7 @@ import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
 import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
+import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
 import { spacingTrim } from './paginate'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -104,6 +105,9 @@ function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
   const line = tc.k === 'ins' ? 'underline' : 'line-through'
   return { ...run, color, textDecorationLine: [...new Set([...own, line])].join(' '), textDecorationColor: color, textDecorationStyle: 'solid' }
 }
+
+/** the fill of a cell of a row, or column, that was put in or deleted: Word's light blue and pink, over its own */
+const tint = (tc: TrackMark | null | undefined) => tc && `linear-gradient(${CHANGED_FILL[tc.k]}, ${CHANGED_FILL[tc.k]})`
 
 /**
  * The color of automatic text over a fill, for the element with the fill: white on a dark one, black on a light one.
@@ -998,6 +1002,8 @@ function crossed(c: TableCell): string | undefined {
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
 function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number } & RowParts) {
+  // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
+  if (!t.rows.length) return null
   const { fit } = t
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
   /** a width of the columns in CSS: those of `fit` are shares of the table's */
@@ -1029,11 +1035,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
    * one it ends at here (`end`), the paragraph cut as one of the body is
    */
   const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
+    const blocks = shownIn(t.rows, ri, c)
     const found = units?.[ri]?.cells[ci]
-    const places = listPlaces(c.blocks)
+    const places = listPlaces(blocks)
     const out: ReactNode[] = []
-    for (let i = start?.b ?? 0; i < c.blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
-      const b = c.blocks[i]
+    for (let i = start?.b ?? 0; i < blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
+      const b = blocks[i]
       const lines = found?.blocks[i]
       const a = start?.b === i ? start.l : 0
       const z = stop?.b === i ? stop.l : 0
@@ -1057,9 +1064,9 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
           // (what the copy shows is no second heading, list item or bookmark)
           ctx={copy ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-          {...spaceAround(b, beside(c.blocks, i, -1), beside(c.blocks, i, 1), ctx.addSpace, true)}
-          frame={frameOf(c.blocks, i)}
-          gone={gone(c.blocks, i)}
+          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, true)}
+          frame={frameOf(blocks, i)}
+          gone={gone(blocks, i)}
           place={placeOf(places, b)}
           nested
           {...part}
@@ -1081,10 +1088,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
     const shown = rest ? [] : cellBlocks(c, ri, ci, start, stop, copy)
     // (what goes on stands at the top of its part, and so does what is cut off here)
     const goesOn = !!start && (start.b > 0 || start.l > 0)
-    const lines = crossed(c)
+    const lines = [tint(c.tc ?? t.rows[ri].tc), crossed(c)].filter(Boolean).join(', ')
     const look = shownCell(t, c)
     return (
     <td
+      data-tc={c.tc?.k}
+      title={c.tc ? tcTitle(ctx, c.tc, true) : undefined}
       role={ri < heads && !rest ? 'columnheader' : undefined}
       key={rest ? `m${gcol}` : ci}
       data-ci={rest ? undefined : ci}
@@ -1142,7 +1151,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }
     return (
       // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
       // header without it, and the page the rows stand on may not be drawn)
-      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined }}>
+      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined }}>
         {cells}
       </tr>
     )

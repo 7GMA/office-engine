@@ -14,7 +14,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
@@ -212,14 +212,24 @@ export interface Methods {
   'docx.page'(set: PageSet): PageSetResult
   /** changes the headers / footers (text, page numbers, different first page) */
   'docx.hf'(set: HFSet): HFSetResult
+  /**
+   * accepts / rejects the tracked changes the editor's model does not have (headers, notes, tables of contents, changes
+   * of format), under a name; null takes that back
+   */
+  'docx.settle'(key: string, accept: boolean | null, same?: boolean): DocxSettled | null
+  /** how many tracked changes a save would write, and whether there are some for `docx.settle` to accept / reject */
+  'docx.changes'(accept: boolean): ChangesLeft
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
   /** the footnotes and endnotes by their w:id, in the order of their references; `marks`: each starts with its own mark */
   'docx.notes'(marks?: boolean): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
-  /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
-  'comments.set'(id: string, c: DocComment | null): DocComment | null
+  /**
+   * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
+   * `kept`: the text and mentions of the comment stay as they are (`keptText`)
+   */
+  'comments.set'(id: string, c: DocComment | null, kept?: boolean): DocComment | null
   /**
    * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
    * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by

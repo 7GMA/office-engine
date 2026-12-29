@@ -292,7 +292,7 @@ const beforeMark = <P extends RichPara>(host: RichHost<P>, p: P, o: number) => (
  * The range to delete, such that a note's reference goes with the last of its mark, and not without it (it is not seen).
  * What is left of a mark is what is not marked as deleted already.
  */
-function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
+export function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: number, to: number): [number, number] {
   if (from === to) return [from, to]
   let [a, b] = [from, to]
   for (const m of host.noteMarks?.(p) ?? []) {
@@ -1341,6 +1341,11 @@ export class RichInput {
     this.seen = null
     this.press = null
     this.step = null
+  }
+
+  /** the look of what was deleted at the caret is not that of the text any more (see `goingOn`) */
+  forgetLook() {
+    goingOn.delete(this.host)
   }
 
   clearSelection() {

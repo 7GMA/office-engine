@@ -20,13 +20,14 @@ const T = table([['a', 'b']])
 const shown = (blocks: Block[]) => blocks.map((b) => (b.t === 'p' ? (b.pb ? '^' : '') + textOf(b) : b.t === 'tbl' ? '[table]' : '§'))
 const range = (a: string, o: number, f: string, e: number): Sel => ({ a: { pa: a, o }, f: { pa: f, o: e } })
 
-for (const [name, body, sel, want] of [
+const BESIDE = [
   ['from the part after a break', cut('First', 'Second') + T + para('Two') + para('End'), range('1', 3, '3', 2), ['First', '^Seco', 'End']],
   ['to the part before a break', para('One') + T + cut('First', 'Second') + para('End'), range('0', 2, '2', 3), ['Onst', '^Second', 'End']],
   ['both', cut('A', 'B', 'C') + T + para('x') + T + cut('D', 'E', 'F') + para('End'), range('1', 1, '7', 0), ['A', '^BE', '^F', 'End']],
   ['over another one a page break cuts', para('One') + T + cut('x', 'y') + T + cut('First', 'Second'), range('0', 2, '5', 3), ['Onst', '^Second']],
   ['the last paragraph ends a section', cut('A', 'B') + T + ends(cut('C', 'D')) + para('End'), range('1', 1, '3', 1), ['A', '^B', '^D', '§', 'End']],
-] as const)
+] as const
+for (const [name, body, sel, want] of BESIDE)
   test(`${name}: deleted, saved, taken back and done again`, async () => {
     const d = await load(await bareDocx(body))
     const start = shown(d.blocks)
@@ -86,6 +87,23 @@ test('with changes tracked the text is struck out, in the table too, and all of 
   expect(await d.xml()).not.toContain('w:del')
   d.close(), again.close()
 })
+
+for (const [name, body, sel, want] of BESIDE.slice(0, 4))
+  test(`${name}, with changes tracked: accepted, the same is left; rejected, nothing went`, async () => {
+    const d = await load(await bareDocx(body))
+    const start = shown(d.blocks)
+    d.ed.tracking = true
+    opDelete(d.ed, sel)
+    for (const [accept, left] of [[true, want], [false, start]] as const) {
+      const again = await d.reopen()
+      await again.ed.reviewAll(accept)
+      await again.settle()
+      expect(shown(again.blocks)).toEqual([...left])
+      expect(await again.xml()).not.toMatch(/<w:(ins|del) /)
+      again.close()
+    }
+    d.close()
+  })
 
 for (const [name, body, sel] of [
   ['the end of a section', ends(cut('AAA', 'BBB')) + cut('CCC', 'DDD'), range('0', 1, '3', 1)],

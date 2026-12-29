@@ -417,7 +417,7 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit 
     const both = lost && A.styled && B.styled && given && won.pid === lost.pid
     let row = both ? bothParas(lost, won, given) : won.pd?.mark || !lost?.pd?.mark ? won : { ...won, pd: markedAs(won.pd, lost.pd.mark) }
     // (a change of the paragraph mark that one of the two made is not lost to the other's look)
-    if (!row.end && lost?.end) row = { ...row, end: lost.end }
+    if (!row.end && lost?.end) row = { ...row, end: lost.end, edited: true }
     rows.push({ p: row, part: isPart(ids, i), made: false, runs: [] })
   }
   const insert = (s: Side, at: number, ins: number) =>

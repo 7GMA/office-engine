@@ -59,9 +59,12 @@ export interface Adapter<Op> {
   nothing?(op: Op): Op | null
   /**
    * Async work before ops get applied (fetching resources, waiting for IME composition to end…),
-   * so that `revert` / `apply` during a rebase can run without yielding to user input.
+   * so that `revert` / `apply` during a rebase can run without yielding to user input. `later`: our own, applied
+   * already, that come after them all the same.
    */
-  prepare?(ops: Op[]): Promise<void> | void
+  prepare?(ops: Op[], later: Op[]): Promise<void> | void
+  /** ops are about to be applied one after the other: until what it returns is called */
+  hold?(): (() => void) | undefined
   /** applies `op` to the local document */
   apply(op: Op, kind: ApplyKind): Promise<ApplyResult> | ApplyResult
   /**
@@ -1493,9 +1496,9 @@ export class CollabSession<Op = unknown> {
    * processed would block the room for good: everyone replays it): `apply` then fails for the op concerned and only
    * that op is lost.
    */
-  private async prepare(ops: Op[]) {
+  private async prepare(ops: Op[], later: Item<Op>[] = []) {
     try {
-      const work = this.adapter.prepare?.(ops)
+      const work = this.adapter.prepare?.(ops, later.filter((it) => it.applied && it.op).map((it) => it.op as Op))
       if (!work) return
       let over = false
       const done = work.finally(() => {
@@ -1520,7 +1523,16 @@ export class CollabSession<Op = unknown> {
   }
 
   private async remote(ops: Op[]) {
-    await this.prepare(ops)
+    await this.prepare(ops, [...(this.inflight?.items ?? []), ...this.buffer])
+    const done = this.adapter.hold?.()
+    try {
+      await this.merge(ops)
+    } finally {
+      done?.()
+    }
+  }
+
+  private async merge(ops: Op[]) {
     const pending = [...(this.inflight?.items ?? []), ...this.buffer]
     if (!pending.length) {
       this.adapter.follow?.(ops)
@@ -1574,7 +1586,7 @@ export class CollabSession<Op = unknown> {
       // them, and are moved past them before they are replayed and sent (a row typed in while a row insert above it
       // waited went to the row below it: the one the insert had pushed down to where it was typed)
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
-      await this.prepare(waited)
+      await this.prepare(waited, [...items.slice(hole), ...this.buffer])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
       const tail = [...items.slice(hole), ...this.buffer]
       await this.revertAll(tail)

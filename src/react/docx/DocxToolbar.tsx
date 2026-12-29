@@ -161,7 +161,7 @@ export function DocxToolbar(props: {
               { value: 'delTable', label: t.table.delTable, icon: 'trash' },
               { value: 'distribute', label: t.table.distribute, icon: 'colAdd', sep: true },
             ]}
-            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]))}
+            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : void (editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]) || props.onNotice?.(t.docx.columnNotTracked)))}
           />
           <Btn
             icon="merge"
@@ -259,11 +259,15 @@ export function DocxToolbar(props: {
         ]}
         onPick={(v) => {
           if (v === 'next' || v === 'prev') {
-            if (!editor.gotoChange(v === 'next' ? 1 : -1)) props.onNotice?.(v === 'next' ? t.docx.noMoreAfter : t.docx.noneBefore)
+            if (editor.gotoChange(v === 'next' ? 1 : -1)) return
+            void editor.changesElsewhere().then((yes) => props.onNotice?.(yes ? t.docx.changesElsewhere : v === 'next' ? t.docx.noMoreAfter : t.docx.noneBefore))
             return
           }
-          const n = editor.review(v.startsWith('accept'), v.endsWith('All'))
-          props.onNotice?.(n ? (v.startsWith('accept') ? t.docx.accepted(n) : t.docx.rejected(n)) : t.docx.noChanges)
+          const accept = v.startsWith('accept')
+          const told = (n: number, left = 0) =>
+            props.onNotice?.([...(n ? [accept ? t.docx.accepted(n) : t.docx.rejected(n)] : left ? [] : [t.docx.noChanges]), ...(left ? [t.docx.changesLeft(left)] : [])].join(' · '))
+          if (v.endsWith('All')) void editor.reviewAll(accept).then(({ done, left }) => told(done, left))
+          else told(editor.review(accept))
         }}
       />
       <Btn icon="headerFooter" title={t.docx.headerFooter} disabled={!props.onHeaderFooter} onClick={() => props.onHeaderFooter?.()} />
