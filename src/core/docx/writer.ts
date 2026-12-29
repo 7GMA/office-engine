@@ -25,6 +25,7 @@ import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, plac
 import { partFieldList } from './hf-fields'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
+import { saidSpace } from './spacing'
 import type {
   SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
@@ -531,10 +532,11 @@ type LookKey = (typeof LOOK_KEYS)[number]
 
 /** a resolved style as a look: every property has a value (the font as the CSS stack it renders with) */
 function resolvedLook({ rs, ps }: { rs: RunStyle; ps: ParaStyle }): StyleLook {
+  const said = saidSpace(ps)
   return {
     b: !!rs.b, i: !!rs.i, u: rs.u ?? 'none', strike: !!rs.strike, color: rs.color ?? 'auto', sz: rs.sz ?? 10, font: rs.font ?? null,
     align: ps.align ?? 'left', line: ps.line ?? 1, lineRule: ps.lineRule === 'exact' || ps.lineRule === 'atLeast' ? ps.lineRule : undefined,
-    before: ps.before ?? 0, after: ps.after ?? 0,
+    before: said.before ?? 0, after: said.after ?? 0,
   }
 }
 
@@ -555,8 +557,9 @@ function ownLook(s: XEl, theme: Theme): StyleLook {
   const pPr = kid(s, 'pPr')
   const ps = readPPr(pPr).ps
   if (kid(pPr, 'jc')) out.align = ps.align
-  if (ps.before !== undefined) out.before = ps.before
-  if (ps.after !== undefined) out.after = ps.after
+  const { before, after } = saidSpace(ps)
+  if (before !== undefined) out.before = before
+  if (after !== undefined) out.after = after
   if (ps.line !== undefined) {
     out.line = ps.line
     if (ps.lineRule === 'exact' || ps.lineRule === 'atLeast') out.lineRule = ps.lineRule

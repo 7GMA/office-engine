@@ -111,3 +111,27 @@ test('a table between two paragraphs taken out (#665)', async () => {
   await v.page.waitForFunction(() => document.querySelectorAll('.de-page').length === 1)
   expect((await gaps(v)).slice(0, 2)).toEqual([26, 0])
 })
+
+test('no space above or below a page break inside a paragraph, also when its text is changed (#665)', async () => {
+  const cut = `<w:p><w:pPr>${space(pt(24, 8))}</w:pPr><w:r><w:t>one</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>two</w:t></w:r></w:p>`
+  const v = await open(cut + line('three', pt(24)), {}, { editable: true, onSave: true })
+  /** the space above and below each paragraph, pt */
+  const pads = () => v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-page .de-p')].map((p) => [p.textContent!.trim(), parseFloat(p.style.paddingTop) || 0, parseFloat(p.style.paddingBottom) || 0]))
+  expect(await pads()).toEqual([['one', 24, 0], ['two', 0, 8], ['three', 16, 0]])
+  await v.page.locator('.de-p', { hasText: 'two' }).click()
+  await v.page.keyboard.press('End')
+  await v.page.keyboard.type('!')
+  await v.page.waitForFunction(() => document.body.textContent!.includes('two!'))
+  expect(await pads()).toEqual([['one', 24, 0], ['two!', 0, 8], ['three', 16, 0]])
+  // Enter in the first part: the paragraph the break is in now begins with what follows
+  await v.page.locator('.de-p', { hasText: 'one' }).click()
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.press('Enter')
+  await v.page.waitForFunction(() => document.querySelectorAll('.de-page .de-p').length === 4)
+  const now = [['o', 24, 8], ['ne', 16, 0], ['two!', 0, 8], ['three', 16, 0]]
+  expect(await pads()).toEqual(now)
+  const w = await open('', {}, {}, (await v.save()).bytes)
+  expect(await w.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-page .de-p')].map((p) => [p.textContent!.trim(), parseFloat(p.style.paddingTop) || 0, parseFloat(p.style.paddingBottom) || 0]))).toEqual(now)
+  expect(v.errors).toEqual([])
+})

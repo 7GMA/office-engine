@@ -5,6 +5,7 @@
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { saidSpace } from '../../core/docx/spacing'
 import { mirrored } from '../../core/docx/styles'
 import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
@@ -214,8 +215,8 @@ const paraLook = (ps: ParaStyle) => ({
   align: mirrored(ps.align, ps.bidi) ?? 'left',
   // a multiple of the line height only: fixed heights are not part of the look taken over
   line: !ps.lineRule || ps.lineRule === 'auto' ? (ps.line ?? 1) : undefined,
-  before: ps.before ?? 0,
-  after: ps.after ?? 0,
+  before: saidSpace(ps).before ?? 0,
+  after: saidSpace(ps).after ?? 0,
 })
 
 /** the look of each character of a paragraph (an object counts as one) */
