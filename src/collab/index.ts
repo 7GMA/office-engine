@@ -75,6 +75,12 @@ interface AnyAdapter extends Adapter<unknown> {
   onPresence?: (p: never) => void
   setSite?(site: number): void
   dispose?(): void
+  /** `digest` as it is at this moment, with what else a document has to have in common with the room's to go on in it */
+  mark?(): Promise<string | undefined>
+  /** a view has writes on their way to the document */
+  writing?(): boolean
+  /** after `dispose`: calls `fn` when a view changes the document without a call `captures` tells of; returns how to stop that */
+  watch?(fn: () => void): () => void
 }
 
 /**
@@ -82,7 +88,96 @@ interface AnyAdapter extends Adapter<unknown> {
  * of the hub starts a new session on the same document: it goes on from where the last one was, instead of having
  * the room's history applied again over the changes the document already holds.
  */
-const handed = new WeakMap<DocumentClient, Promise<SessionState>>()
+const handed = new WeakMap<DocumentClient, { take(typed: () => boolean): Promise<SessionState>; left: Left; session: CollabSession<unknown> }>()
+
+/** what is known of the document as a session left it */
+interface Left {
+  /** its fingerprint is asked for: what is done from here on is not in it */
+  asked: boolean
+  /** something was done before that: what it was is not known */
+  early: boolean
+  /** something was typed in the session that began since */
+  typed?: () => boolean
+  /** of the session before, as long as that is not asked for */
+  before?: Left
+}
+
+/** calls that put something in the file nothing refers to yet: the change is the edit that follows */
+const ALONE = new Set<keyof Methods>(['docx.image', 'docx.link'])
+
+/** calls a session answers, which change nothing by themselves */
+const READS = new Set<keyof Methods>(['pptx.history', 'pptx.stamp', 'pptx.entered'])
+
+/** how long the writes of an editor are waited for (ms) */
+const WRITES_MS = 3000
+
+/**
+ * What the session gave, for the next one; it says whether the document was changed after `close`: such a change is in
+ * no operation, and a session that goes on with it would have another document than the room.
+ *
+ * The document itself is compared, as it was at `close` and as it is when the next session starts, by what the room
+ * compares too (`Adapter.digest`): a call that changed nothing is no change, nor is one taken back since, and an edit is
+ * seen whichever way it was made. The engine takes the fingerprint between two writes, in the order asked, so asking for
+ * it at once is enough. Where that cannot be (what the session was still doing, or the editor was still writing) it is
+ * waited for. Not to be told all the same, what was seen being called or edited counts as a change.
+ *
+ * No call waits here for the session: it may be waiting for the view (`Adapter.prepare`: the text of a slide written
+ * before the slides are renumbered, a composition in a document), and the view for the call. And a call names a slide or
+ * a cell by where it is now, not by where it will be once the session is through.
+ */
+function leave(client: DocumentClient, adapter: AnyAdapter, session: CollabSession<unknown>, before?: Left) {
+  const state = session.idle().then(() => session.handoff())
+  const now = () => (adapter.mark ? adapter.mark() : client.direct('collab.digest')).then((d) => d ?? undefined, () => undefined)
+  const free = async () => {
+    for (let i = 0; adapter.writing?.() && i < WRITES_MS / 10; i++) await new Promise((r) => setTimeout(r, 10))
+    return !adapter.writing?.()
+  }
+  /** the document as it was left, once that is asked for */
+  let was: Promise<string | undefined> | undefined
+  let seen = false
+  const left: Left = { asked: false, early: false, before }
+  // (closed and started again before the first of them was through: that one is still to be asked for too)
+  const touch = () => {
+    seen = true
+    for (let x: Left | undefined = left; x; x = x.before) x.early ||= !x.asked
+  }
+  let sameTurn = true
+  void Promise.resolve().then(() => (sameTurn = false))
+  const look = (known: boolean) => {
+    was = known && !left.early && !left.typed?.() ? now() : Promise.resolve(undefined)
+    left.asked = true
+    left.before = undefined
+  }
+  let looked = Promise.resolve()
+  if (session.working) looked = state.catch(() => {}).then(free).then(look)
+  else if (adapter.writing?.()) looked = free().then(look)
+  else look(true)
+
+  const off = adapter.watch?.(touch)
+  const watch: DocumentClient['interceptor'] = (method) => {
+    if (adapter.captures(method) && !ALONE.has(method) && !READS.has(method)) touch()
+    return undefined
+  }
+  client.interceptor = watch
+  const take = (typed: () => boolean) => {
+    left.typed = typed
+    off?.()
+    if (client.interceptor === watch) client.interceptor = undefined
+    const same = sameTurn && !seen
+    // (asked before anything typed from here on, which the new session sends)
+    const is = was && !same && !adapter.writing?.() ? now() : undefined
+    return state.then(async (st) => {
+      const touched = seen || st.touched
+      await looked
+      // (one that did not go on passes on what it was given, known or not)
+      const next = { ...st, was: 'was' in st ? st.was : await was, touched, changed: false }
+      if (same && !st.touched) return next
+      const at = is ? await is : (await free()) && !typed() ? await now() : undefined
+      return { ...next, changed: next.was === undefined || at === undefined ? !!touched : next.was !== at }
+    })
+  }
+  handed.set(client, { take, left, session })
+}
 
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
   // (what such a file is edited as is not the document the others of the room, or its server, have of it)
@@ -90,11 +185,13 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const transport = typeof opts.transport === 'string' ? new WebSocketTransport(opts.transport) : opts.transport
   const docx = client.kind === 'docx' ? new DocxCollab(client) : undefined
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
-  const resume = handed.get(client)
+  const prior = handed.get(client)
+  const resume = prior?.take(() => session.pending > 0)
   handed.delete(client)
   const keep = opts.keepUnsent ?? true
   const store = keep === true ? indexedUnsent() : keep || undefined
-  const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
+  const session: CollabSession<unknown> = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
+  prior?.session.followedBy(session)
   adapter.submit = (op) => session.submit(op)
   adapter.submitAll = (ops) => session.submitAll(ops)
   adapter.push = (op, undo) => session.push(op, undo)
@@ -122,6 +219,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
       if (s === 'live' || s === 'offline') adapter.setSite?.(session.site)
     }),
   ]
+  let closed = false
   return {
     session,
     get status() {
@@ -145,11 +243,13 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
       return docx && p?.k === 'docx' ? docx.rects(root, p) : null
     },
     close() {
+      // (closed already: what is done to the document since is watched, or another session has it)
+      if (closed) return
+      closed = true
       offs.forEach((f) => f())
       session.close()
-      handed.set(client, session.idle().then(() => session.handoff()))
-      if (client.interceptor) client.interceptor = undefined
       adapter.dispose?.()
+      leave(client, adapter, session, prior?.left)
       setPeers(client, [])
     },
   }

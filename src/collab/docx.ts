@@ -547,10 +547,14 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
 
 // ---------------------------------------------------------------- adapter
 
+/**
+ * Documents whose editor a session drives at this moment (its commits are not local ops). Of the document and not of one
+ * adapter: a session closed in the middle of a batch applies the rest of it when the editor tells the next one already.
+ */
+const driven = new WeakSet<DocumentClient>()
+
 export class DocxCollab implements Adapter<DocxOp> {
   private host?: DocxHost
-  /** > 0 while this adapter drives the editor (its commits are not local ops) */
-  private suppress = 0
   /** resource key → this client's value ({ rid, path } for images, link key for links) */
   private res = new Map<string, { rid: string; path: string } | string>()
   /** this client's rid / link key → resource key */
@@ -574,6 +578,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** the comments that changed, or are about to, in this room, as the worker has them once it did all it was asked (null: deleted) */
   private notes = new Map<string, DocComment | null>()
   private offHost?: () => void
+  /** ends the wait of `ready` */
+  private given?: () => void
   /** sends presence (set by the session owner) */
   onPresence?: (p: DocxPresence) => void
   private lastPresence = ''
@@ -610,6 +616,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   ready(): Promise<void> {
     this.readComments()
     return new Promise((resolve) => {
+      this.given = resolve
       this.offHost = watchHost<DocxHost>(this.client, 'docx', (h) => {
         if (this.host?.editor === h.editor) return
         if (this.host) this.host.editor.onCommit = undefined
@@ -641,16 +648,42 @@ export class DocxCollab implements Adapter<DocxOp> {
   dispose() {
     this.offHost?.()
     this.offRead?.()
+    // (closed before the document was shown: what waits for that would wait for good, and the next session for it)
+    this.given?.()
     if (this.host) this.host.editor.onCommit = undefined
     if (typeof document !== 'undefined') document.removeEventListener('selectionchange', this.onSel)
     if (this.raf) cancelAnimationFrame(this.raf)
+  }
+
+  writing(): boolean {
+    return !!this.host?.editor.busy
+  }
+
+  /** see `AnyAdapter.mark`: the ids are not in the file, and the others name the paragraphs by them (one typed again in place of one deleted has another) */
+  mark(): Promise<string | undefined> {
+    const ids = this.host ? JSON.stringify([pidsOf(this.st.blocks), this.st.blocks.map(bkey)]) : ''
+    return this.client.direct('collab.digest').then((d) => (d === null ? undefined : `${d} ${ids}`))
+  }
+
+  /** see `AnyAdapter.watch` (not what a session still applies itself: see `drive`) */
+  watch(fn: () => void): () => void {
+    let host: DocxHost | undefined
+    const told = () => void (driven.has(this.client) || fn())
+    const off = watchHost<DocxHost>(this.client, 'docx', (h) => {
+      host = h
+      h.editor.onCommit = told
+    })
+    return () => {
+      off()
+      if (host?.editor.onCommit === told) host.editor.onCommit = undefined
+    }
   }
 
   captures(method: keyof Methods): boolean {
     if (method === 'comments.set') return true
     // paragraph / table writes mirror model changes (captured by DocxEditor.onCommit)
     const is = (DOCX_CALLS as Partial<Record<keyof Methods, string>>)[method]
-    return !this.suppress && (is === 'resource' || is === 'call')
+    return !driven.has(this.client) && (is === 'resource' || is === 'call')
   }
 
   /** client.call interceptor: package resources and document-level calls become ops */
@@ -921,7 +954,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   // ---------------------------------------------------------------- local capture
 
   private onCommit(c: DocxCommit) {
-    if (this.suppress || !this.push) return
+    if (driven.has(this.client) || !this.push) return
     if (c.kind === 'paras') {
       const { before: b, next: n } = this.whole(c.before, c.next)
       if (b.length === 1 && n.length === 1 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
@@ -1143,9 +1176,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!this.host) throw new Error('Document editor not ready')
     if (kind === 'remote' || kind === 'replay') this.capture()
     this.touchedModel = true
-    this.suppress++
     try {
-      const undo = this.run(op)
+      const undo = this.drive(() => this.run(op))
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
       if (kind === 'remote' && undo) {
         this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])), joinOf(op))
@@ -1154,7 +1186,16 @@ export class DocxCollab implements Adapter<DocxOp> {
       return { undo }
     } finally {
       this.merges.delete(op)
-      this.suppress--
+    }
+  }
+
+  /** `fn` changes the document through the editor, at once: nobody's own edit comes in between (see `driven`) */
+  private drive<T>(fn: () => T): T {
+    driven.add(this.client)
+    try {
+      return fn()
+    } finally {
+      driven.delete(this.client)
     }
   }
 
@@ -1354,12 +1395,9 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!u || !this.host) return
     this.capture()
     this.touchedModel = true
-    this.suppress++
-    try {
+    this.drive(() => {
       for (let i = u.length - 1; i >= 0; i--) this.undoStep(u[i])
-    } finally {
-      this.suppress--
-    }
+    })
   }
 
   private undoStep(u: Step) {
