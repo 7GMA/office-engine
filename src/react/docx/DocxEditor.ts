@@ -16,7 +16,7 @@ import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
-import { htmlToParas, type PastedPara } from '../../core/html'
+import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
@@ -3110,7 +3110,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     let at = sel
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
-        const caret = this.pasteTable(at, items[i])
+        const caret = this.pasteTable(at, items[i].table!, items[i].cols)
         if (caret) at = caret
         i++
         continue
@@ -3158,7 +3158,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** a table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted */
-  private pasteTable(sel: Sel, { table: rows = [], cols }: PastedPara): Sel | null {
+  private pasteTable(sel: Sel, rows: PastedCell[][], cols?: PastedPara['cols']): Sel | null {
     const [s] = ordered(this, sel)
     const bi = Number(s.pa)
     const p = this.para(s.pa)
