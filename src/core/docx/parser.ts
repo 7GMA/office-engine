@@ -7,7 +7,7 @@ import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } fro
 import { chartTheme } from '../xlsx/chart-theme'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
-import { OpcPackage, relOfType, type Rels } from '../opc'
+import { OpcPackage, relOfType, SKIP_EXT, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
@@ -34,6 +34,7 @@ import { dressTable, partsAt } from './table-look'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
+import { BoundText } from './bound'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -1915,6 +1916,7 @@ export class DocxDocument {
       }
     }
     doc.decimal ??= decimalOf(styles.lang)
+    doc.bound = await BoundText.read(pkg, rels)
     return doc
   }
 
@@ -1934,6 +1936,8 @@ export class DocxDocument {
   sectPids = new Set<number>()
   /** the parts of even pages (shown when `evenOdd`); the editor does not change them */
   evenRefs: { header?: string; footer?: string } = {}
+  /** what the content controls bound to a property or to custom XML show, where the file has such places */
+  bound?: BoundText
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
   /** how the margins of every section are meant */
@@ -2055,7 +2059,9 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const root = await this.pkg.xml(rel.target)
+    const was = this.bound && (await this.pkg.text(rel.target))
+    const now = was && this.bound!.fill(was)
+    const root = now !== was ? parseXml(now!, SKIP_EXT) : await this.pkg.xml(rel.target)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2219,6 +2225,13 @@ export class DocxDocument {
     let held = true
     const onItem = (index: number, els: XEl[]) => {
       item = index
+      // (a control bound to a value shows that, whatever text the file left in it)
+      const was = capture!.items[index]
+      const now = this.bound?.fill(was, true) ?? was
+      if (now !== was) {
+        capture!.items[index] = now
+        els = parseXml(`<x>${now}</x>`, undefined, DOCX_UNDERSTOOD)!.c
+      }
       // (read again when the document is streamed a second time)
       this.itemParas.delete(index)
       this.tables.delete(index)
