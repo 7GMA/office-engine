@@ -737,6 +737,8 @@ function placeOnLine(root: HTMLElement, el: HTMLElement, x: number, y: number): 
   return { pos: { pa, o }, wrapped: o === to || last.box.top > mid }
 }
 
+const elementAt = (root: HTMLElement, x: number, y: number) => (root.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y)
+
 /** what the browser has at a point of the window */
 function pointIn(root: HTMLElement, x: number, y: number): [Node, number] | null {
   const scope = root.getRootNode()
@@ -749,10 +751,13 @@ function pointIn(root: HTMLElement, x: number, y: number): [Node, number] | null
 
 /**
  * The place in the text for a point beside it (a page margin, a header, between two pages): on the nearest line of the
- * page and the column there, at the end the point is beside. `takes`: which paragraph elements take text.
+ * page and the column there, at the end the point is beside; in the empty part of a cell, of that cell. `takes`: which
+ * paragraph elements take text.
  */
 export function placeBeside(root: HTMLElement, x: number, y: number, takes: (el: HTMLElement) => boolean): Place | null {
-  const all = Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter(takes)
+  const cell = elementAt(root, x, y)?.closest<HTMLElement>('td')
+  const inCell = cell && root.contains(cell) ? Array.from(cell.querySelectorAll<HTMLElement>('[data-pa]')).filter(takes) : []
+  const all = inCell.length ? inCell : Array.from(root.querySelectorAll<HTMLElement>('[data-pa]')).filter(takes)
   const nearest = (els: HTMLElement[], across: boolean) => {
     let best: HTMLElement | undefined
     let least = [Infinity, Infinity]
@@ -996,8 +1001,8 @@ export class RichInput {
   }
   /** the pointer is down in the text */
   private held = false
-  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text */
-  private press: { to: [x: number, y: number]; base?: Pos; clicks: number } | null = null
+  /** the press of the mouse that made the selection there is: where the mouse is now, and the end that stays put when that was made beside the text; `fresh`: the browser's own answer to it is not looked at yet; `off`: it was made outside the pages */
+  private press: { to: [x: number, y: number]; base?: Pos; clicks: number; fresh: boolean; off: boolean } | null = null
   /** the key that is about to move the caret, and from where */
   private step: { by: 'char' | 'line' | 'page'; dir: 1 | -1; extend: boolean; from: Sel } | null = null
   private onAct = () => {
@@ -1160,18 +1165,23 @@ export class RichInput {
       return
     }
     const press = this.press
-    if (!press || !s?.anchorNode || !s.focusNode) return
+    // (a dialog the press opened has the focus: it is not taken from there)
+    if (!press || !s?.anchorNode || !s.focusNode || this.activeHost()) return
     // text that is only shown can be selected to be copied
     const shut = (s.anchorNode.nodeType === 1 ? (s.anchorNode as Element) : s.anchorNode.parentElement)?.closest('[contenteditable="false"]')
     if (shut && root.contains(shut) && !shut.matches('.de-hf-zone')) return
     const [a, f] = [inText(s.anchorNode), inText(s.focusNode)]
-    if (a && f && (!this.held || !press.base)) return
+    // (beside the text, but the browser found a place in it: in the empty part of a cell, below the last line. That one
+    // counts, as for a press that is let go at once)
+    if (press.fresh && a) press.base = undefined
+    press.fresh = false
+    if (a && f && !press.off && (!this.held || !press.base)) return
     // (three clicks end the selection before the next block, which is read as it is)
     if (press.clicks > 1 && this.readSel()) return
     const base = press.base ?? (a ? posFromDom(root, s.anchorNode, s.anchorOffset) : null)
     const end = f ? { pos: posFromDom(root, s.focusNode, s.focusOffset)! } : placeBeside(root, ...press.to, this.takes)
     if (!end) return
-    this.put(base ?? end.pos, end)
+    this.put(press.off ? end.pos : (base ?? end.pos), end)
   }
 
   /** selects from `a` to a place found from a point; a caret at the end of a wrapped line is shown there, not on the next line */
@@ -1769,14 +1779,17 @@ export class RichInput {
     const at: [number, number] = [e.clientX, e.clientY]
     // (Shift: the selection grows from where it began)
     const base = !e.button && !e.shiftKey && (area || !paraOf(t)) ? placeBeside(this.root!, ...at, this.takes)?.pos : undefined
-    const press = { to: at, base, clicks: e.detail }
+    // (beside the page itself, or between two: a drag from there selects nothing that a letter would replace, as before)
+    const off = !e.button && !e.shiftKey && !t.closest('.de-page')
+    // (in a header or footer the browser leaves the selection where it was: that says nothing of the press)
+    const press = { to: at, base, clicks: e.detail, fresh: !area, off }
     this.press = press
     if (this.seen && !this.seen.isConnected) this.seen = null
     if (!area || e.button) return
     const from = e.shiftKey ? this.live()?.a : base
     // the browser leaves the selection as it is on a press in the header or the footer
     setTimeout(() => {
-      const end = this.press === press && !e.defaultPrevented && this.root && placeBeside(this.root, ...press.to, this.takes)
+      const end = this.press === press && !e.defaultPrevented && this.root && !this.activeHost() && placeBeside(this.root, ...press.to, this.takes)
       if (end) this.put(from ?? end.pos, end)
     })
   }

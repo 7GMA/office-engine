@@ -201,6 +201,83 @@ describe('the pointer (#186)', () => {
     expect([...v.errors, ...c.errors]).toEqual([])
   })
 
+  test('two presses on the header or the footer: the dialog they open keeps the focus and what is typed', async () => {
+    const zone = (tag: string) => `<w:${tag} xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${para(`The ${tag}`)}</w:${tag}>`
+    for (const [parts, dy] of [[{}, -60], [{ files: { 'word/header1.xml': zone('hdr') }, rels: '<Relationship Id="rId50" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>', sectPr: `<w:headerReference xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" w:type="default" r:id="rId50"/>${SMALL}` }, -30]] as const) {
+      const v = await open(four, parts as DocxParts)
+      const at = await point(v, 'First', 5, dy)
+      await v.page.mouse.dblclick(...at)
+      const field = v.page.getByRole('dialog').locator('input, textarea, [contenteditable]').first()
+      await field.waitFor()
+      await v.page.waitForTimeout(200)
+      await v.page.keyboard.type('HEAD')
+      expect(await v.page.evaluate(() => (document.activeElement as HTMLInputElement).value ?? document.activeElement!.textContent)).toContain('HEAD')
+      expect(await v.page.locator('.de-pages [data-pa="0"]').first().textContent()).toBe('First paragraph here.')
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('below the last line a press goes to its end, held, moved or let go at once', async () => {
+    const v = await open(four)
+    const at = await point(v, 'Fourth', 3, 120)
+    for (const way of ['at once', 'held', 'moved'] as const) {
+      await click(v, ['Short', 2], '1:2')
+      await v.page.mouse.move(...at)
+      await v.page.mouse.down()
+      if (way === 'moved') await v.page.mouse.move(at[0] + 1, at[1])
+      if (way !== 'at once') await v.page.waitForTimeout(200)
+      await v.page.mouse.up()
+      await v.page.waitForTimeout(100)
+      await shows(v, '3:7')
+    }
+    // a field that gets the keyboard after a press keeps it
+    await v.page.mouse.dblclick(...(await point(v, 'Short', 2)))
+    await v.page.locator('.de-size-input').focus()
+    await v.page.waitForTimeout(200)
+    expect(await v.page.evaluate(() => document.activeElement!.className)).toContain('de-size-input')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a press in the empty part of a cell stays in that cell, held, moved or dragged', async () => {
+    const lines = Array.from({ length: 5 }, (_, i) => para(`line ${i + 1}`)).join('')
+    const cell = (inner: string, pr = '') => `<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/>${pr}</w:tcPr>${inner}</w:tc>`
+    const v = await open(`${para('Above')}<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>${cell(para('aa'))}${cell(lines)}${cell(para('zz'), '<w:vAlign w:val="bottom"/>')}</w:tr></w:tbl>${para('Below')}`)
+    /** in the column of `text`, level with `line` of the middle cell */
+    const beside = async (text: string, line: string): Promise<[number, number]> => [(await point(v, text, 0))[0] + 40, (await point(v, line, 0))[1]]
+    // (above the text the browser takes its start, below it its end: held or not, it is the same place)
+    for (const [text, line, pa, o] of [['aa', 'line 4', '1.0.0.0', 2], ['zz', 'line 1', '1.0.2.0', 0]] as const) {
+      const at = await beside(text, line)
+      for (const way of ['at once', 'held', 'moved'] as const) {
+        await click(v, ['Below', 2], '2:2')
+        await v.page.mouse.move(...at)
+        await v.page.mouse.down()
+        if (way === 'moved') await v.page.mouse.move(at[0] + 1, at[1])
+        if (way !== 'at once') await v.page.waitForTimeout(200)
+        await v.page.mouse.up()
+        await v.page.waitForTimeout(100)
+        await shows(v, `${pa}:${o}`)
+      }
+      // a drag from there to the text of the same cell
+      await v.page.mouse.move(...at)
+      await v.page.mouse.down()
+      await v.page.mouse.move(...(await point(v, text, 1)), { steps: 5 })
+      await v.page.waitForTimeout(100)
+      await v.page.mouse.up()
+      await shows(v, `${pa}:${o} ${pa}:1`)
+    }
+    await v.page.mouse.click(...(await beside('aa', 'line 4')), { delay: 200 })
+    await v.page.keyboard.type('X')
+    // from the empty part of one cell into another
+    await v.page.mouse.move(...(await beside('aa', 'line 4')))
+    await v.page.mouse.down()
+    await v.page.mouse.move(...(await point(v, 'line 2', 3)), { steps: 5 })
+    await v.page.waitForTimeout(100)
+    await v.page.mouse.up()
+    expect((await shown(v)).split(' ')[0]).toStartWith('1.0.0.0:')
+    expect(await v.page.locator('.de-pages td [data-pa]').allTextContents()).toEqual(['aaX', 'line 1', 'line 2', 'line 3', 'line 4', 'line 5', 'zz'])
+    expect(v.errors).toEqual([])
+  })
+
   test('three clicks select the paragraph as before, and text that is only shown can be selected', async () => {
     const field = (kind: string) => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`
     const toc = `<w:p>${field('begin')}<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" </w:instrText></w:r>${field('separate')}<w:r><w:t>Contents one</w:t></w:r></w:p><w:p><w:r><w:t>Contents two</w:t></w:r>${field('end')}</w:p>`
