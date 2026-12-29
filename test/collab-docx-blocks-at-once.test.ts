@@ -8,6 +8,7 @@ import type { Paragraph } from '../src/core/docx/types'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { plen, runsText, type RRun } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
+import { idsTwice } from './collab-fuzz-docx'
 import { at, bodyOf, closeAll, line, load, room, settle, shape, type Copy } from './docx-copies'
 
 afterEach(closeAll)
@@ -160,6 +161,32 @@ async function random(seed: number, undoes: boolean, hidden = false) {
     closeAll()
   }
 }
+
+describe('two copied lines pasted over a line, while another deletes across the table that was there (#1130)', () => {
+  /** text over the two lines around the table, as two lines of its own, which are then copied over the second */
+  const over: Act = (c) => {
+    const clip = new Map<string, string>()
+    const data = { files: [], getData: (k: string) => clip.get(k) ?? '', setData: (k: string, v: string) => clip.set(k, v) } as unknown as DataTransfer
+    opInsert(c.ed, at('0', 2, '2', 2), 'one\ntwo ')
+    c.ed.copy((c.ed.input.lastSel = at('0', 2, '1', 4)), data, false)
+    c.ed.pasteRich((c.ed.input.lastSel = at('1', 0, '1', 7)), data)
+  }
+
+  for (const first of [0, 1])
+    test(`no two paragraphs have one id, order ${first}`, async () => {
+      const { copies, atOnce, late } = await room(await bareDocx(para('Alpha') + table([['x']]) + para('Gamma') + para('End')))
+      const [a, b] = copies
+      const acts: [Copy, () => void][] = [[a, () => void opDelete(a.ed, at('0', 2, '2', 3))], [b, () => over(b)]]
+      await atOnce(...(first ? [acts[1]!, acts[0]!] : acts))
+      for (const c of copies) expect(idsTwice(c.st.blocks)).toEqual([])
+      // (it showed once one of the two was changed: the other was not written)
+      opEnter(b.ed, at('1', 1))
+      await settle(a, b)
+      opInsert(b.ed, at('3', 4), 'z')
+      await settle(a, b)
+      await same(copies, late, 'Alone o ne two z End')
+    })
+})
 
 describe('three at once: what one typed is there once', () => {
   const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]

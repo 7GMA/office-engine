@@ -241,13 +241,23 @@ function asRow(ps: Paragraph[], all: Paragraph[]): { runs: RRun[]; starts: numbe
   return { runs, starts }
 }
 
-/** the paragraphs of such a text, the first being `p` */
-function ofRow(p: Paragraph, runs: RRun[], all: Paragraph[]): Paragraph[] {
+/**
+ * the paragraphs of such a text, the first being `p`; what `e` did is in it. Where `e` put another paragraph in front of
+ * the first it took (lines pasted over one, whose id the last of them keeps), the one that was there is that one now:
+ * with the old id still it would be there twice, and two paragraphs of one id are one to the engine.
+ */
+function ofRow(p: Paragraph, runs: RRun[], all: Paragraph[], e: ParaEdit): Paragraph[] {
   const out: [Paragraph, RRun[]][] = [[p, []]]
   for (const r of runs) {
     const start = r.t === 'text' && r.text === BREAK ? (r.s as { start?: number } | undefined)?.start : undefined
     if (start === undefined) out[out.length - 1][1].push(r)
     else out.push([all[start], []])
+  }
+  const front = e.next[0]
+  if (front && front.pid !== e.before[0]) {
+    // (the first of its parts where a page break cuts it, and not the one `e` itself put further on)
+    const was = out.find(([q]) => q.pid === e.before[0] && !e.next.includes(q))
+    if (was) was[0] = front
   }
   return out.map(([q, rs]) => ({ ...q, runs: normalize(rs) as Inline[], edited: true }))
 }
@@ -342,7 +352,7 @@ function blocksOverStarts(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
   const next = out.next.flatMap((b): Block[] => {
     const row = isPara(b) && b.pid !== undefined ? j.rows.get(b.pid) : undefined
     if (!row) return [b]
-    const ps = ofRow(row.ps[0], (b as Paragraph).runs as RRun[], j.all)
+    const ps = ofRow(row.ps[0], (b as Paragraph).runs as RRun[], j.all, e)
     rows.set(row.ps[0].pid!, startsIn(ps))
     // (those it only keeps in place are as they were)
     return ps.map((p) => (set.has(p.pid!) ? p : (row.ps.find((q) => q.pid === p.pid && textOf(q) === textOf(p)) ?? p)))
@@ -418,7 +428,7 @@ export function startsOverBlocks(op: ParasOp, prior: BlocksOp): ParaEdit | null 
     const at = c.at - starts[from]
     runs = [...sliceRuns(runs, 0, at), ...(c.ins as RRun[]), ...sliceRuns(runs, at + c.del, plen(runs))]
   }
-  const next = ofRow(ps[from], runs, j.all).map((p) => ({ ...(e.next.find((q) => q.pid === p.pid) ?? p), runs: p.runs, edited: true }))
+  const next = ofRow(ps[from], runs, j.all, e).map((p) => ({ ...(e.next.find((q) => q.pid === p.pid) ?? p), runs: p.runs, edited: true }))
   return {
     before: were.map((p) => p.pid!),
     base: were.map(textOf),
