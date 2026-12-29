@@ -239,7 +239,7 @@ export interface Methods {
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (the cells cut have them) */
+  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them) */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */

@@ -154,7 +154,8 @@
  *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
  *   presentation has its time in UTC
  * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
- * - 71: FORMULATEXT of a formula that a protected sheet hides is #N/A
+ * - 71: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
+ *   when its cell is cut and pasted on a sheet that is not protected
  */
 export const OPS_REV = 71
 

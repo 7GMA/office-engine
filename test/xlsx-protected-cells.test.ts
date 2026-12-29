@@ -1,6 +1,12 @@
 /** A protected sheet: which cells can be typed in (Tab goes from one to the next), and what a hidden cell holds (#419) */
 import { describe, expect, test } from 'bun:test'
-import type { UnlockedRows } from '../src/core/xlsx/types'
+import { startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { DocumentClient } from '../src/core/worker/client'
+import { movedCells } from '../src/core/xlsx/clip'
+import { Engine } from '../src/core/worker/engine'
+import type { UnlockedRows, XlsxClip } from '../src/core/xlsx/types'
 import { isUnlocked, nextUnlocked, type Form } from '../src/react/xlsx/unlocked'
 import { book, openBook, rows, type Opened } from './xlsx-builder'
 
@@ -30,17 +36,102 @@ describe('a hidden formula', () => {
     expect((await cell(open, 1, 2)).hidden).toBeUndefined()
   })
 
-  test('is not found, not replaced in, and is copied as its value; cut and filled it is a formula', async () => {
+  test('is not found, not replaced in, and is copied as its value, also when it is cut; filled it is a formula', async () => {
     const o = await openBook(await make())
     expect(await o.engine.call('xlsx.find', [0, '1234', { formulas: true }])).toEqual([])
     expect(await o.engine.call('xlsx.find', [0, '3702', { formulas: true }])).toMatchObject([{ r: 1, c: 2 }])
     expect(await o.engine.call('xlsx.replace', [0, '2', '9', { formulas: true }])).toBeNull()
     const copy = async (...more: unknown[]) => ((await o.engine.call('xlsx.copy', [0, FROM, ...more] as never)) as any).cells.map((r: any[]) => r[0][3] ?? r[0][1])
     expect(await copy()).toEqual([3702, 10])
-    expect(await copy(true)).toEqual(['B2*1234', 'B3*2'])
+    expect(await copy(true)).toEqual([3702, 10])
+    // (for the move alone, and not of the locked cell, which cannot be moved)
+    const cut: any = await o.engine.call('xlsx.copy', [0, FROM, true])
+    expect(cut.hidden).toEqual([[1, 0, [cut.cells[1][0][0], 10, 3, 'B3*2']]])
     expect(await copy(false, undefined, true)).toEqual(['B2*1234', 'B3*2'])
     const open = await openBook(await make({ tail: '' }))
     expect(((await open.engine.call('xlsx.copy', [0, FROM])) as any).cells[0][0][3]).toBe('B2*1234')
+  })
+
+  test('is not told by a duplicate of the sheet, nor by a cell it was filled into', async () => {
+    const o = await openBook(await make())
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'fill', range: { r0: 2, c0: 2, r1: 2, c1: 3 }, dir: 'right' }] as never).then(() => expect('locked').toBe('refused'), () => {})
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }] as never)
+    await o.load(1)
+    expect(await cell(o, 1, 2)).toMatchObject({ hidden: true, value: '' })
+    expect((await o.engine.call('xlsx.cell', [1, 1, 2])) as any).toMatchObject({ hidden: true, value: '' })
+    expect(await o.engine.call('xlsx.find', [1, '1234', { formulas: true }])).toEqual([])
+    const free = await openBook(await make({ rows: rows([[{ s: 3, f: 'B1*2', v: 10 }, { s: 1, v: 5 }], [{ s: 1 }]]) }))
+    await free.engine.call('xlsx.sheetOp', [0, { op: 'fill', range: { r0: 0, c0: 0, r1: 1, c1: 0 }, dir: 'down' }] as never)
+    expect(await cell(free, 1, 0)).toMatchObject({ hidden: true, value: '' })
+    expect(await (await free.save()).text('xl/worksheets/sheet1.xml')).toContain('B2*2')
+  })
+
+  const move = async (call: (m: 'xlsx.copy' | 'xlsx.sheetOp', args: any) => Promise<any>, to: number, r: number, c: number) => {
+    const clip: XlsxClip = await call('xlsx.copy', [0, { r0: 2, c0: 2, r1: 2, c1: 2 }, true])
+    await call('xlsx.sheetOp', [to, { op: 'paste', range: { r0: r, c0: c, r1: r, c1: c }, cells: movedCells(clip), from: { sheet: clip.sheet, r0: 2, c0: 2 }, moved: true, clears: true }])
+  }
+
+  test('moved within the sheet is the formula still, and is not told; on a sheet that is not protected it is its value', async () => {
+    const o = await openBook(await make())
+    await o.load(1)
+    const call = (m: 'xlsx.copy' | 'xlsx.sheetOp', args: any) => o.engine.call(m, args)
+    await move(call, 0, 1, 1)
+    expect(await o.shown(0, 1, 1)).toBe('10')
+    expect(await cell(o, 1, 1)).toMatchObject({ hidden: true, value: '' })
+    expect(await (await o.save()).text('xl/worksheets/sheet1.xml')).toContain('<f>B3*2</f>')
+    await o.engine.call('xlsx.undo', [])
+    await move(call, 1, 4, 4)
+    const there = async () => [await o.shown(0, 2, 2), await o.shown(1, 4, 4), await o.formula(1, 4, 4)]
+    expect(await there()).toEqual(['', '10', undefined])
+    const saved = await o.save()
+    expect((await saved.text('xl/worksheets/sheet1.xml')) + (await saved.text('xl/worksheets/sheet2.xml'))).not.toContain('B3*2')
+    await o.engine.call('xlsx.undo', [])
+    expect(await there()).toEqual(['10', '', undefined])
+    expect(await (await o.save()).text('xl/worksheets/sheet1.xml')).toContain('B3*2')
+    await o.engine.call('xlsx.redo', [])
+    expect(await there()).toEqual(['', '10', undefined])
+  })
+
+  test('moved to an open sheet in a shared room is its value in every copy', async () => {
+    const hub = new CollabHub()
+    const file = await make()
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(file, { worker: false })
+      await client.call('xlsx.load', 0)
+      await client.call('xlsx.load', 1)
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 5), room: 'form', user: { name } }) }
+    }
+    const all = [await join('Ann'), await join('Bo')]
+    await new Promise((r) => setTimeout(r, 100))
+    await move((m, args) => all[0].client.call(m, ...(args as [any, any])), 1, 4, 4)
+    for (let i = 0; i < 300 && !all.every((x) => x.collab.pending === 0 && x.collab.status === 'live' && x.collab.session.rev > 0); i++) await new Promise((r) => setTimeout(r, 10))
+    await Promise.all(all.map((x) => x.collab.session.idle()))
+    for (const { client } of all) {
+      const o = await openBook((await client.call('save')) as Blob)
+      await o.load(1)
+      expect([await o.shown(0, 2, 2), await o.shown(1, 4, 4), await o.formula(1, 4, 4)]).toEqual(['', '10', undefined])
+    }
+  })
+
+  test('is not told, nor found, while the sheet is read: whether it is protected comes after the rows', async () => {
+    const many = (tail: string) => make({ tail, rows: FORM + Array.from({ length: 40_000 }, (_, i) => `<row r="${i + 4}"><c r="A${i + 4}"><v>${i}</v></c><c r="B${i + 4}"><v>1</v></c></row>`).join('') })
+    for (const tail of [PROTECT, '']) {
+      const early: any[] = []
+      let read = false
+      const engine: Engine = new Engine((event, data: any) => {
+        read ||= event === 'xlsx:progress' && data.done
+        if (event !== 'xlsx:progress' || data.done || data.rows < 5 || early.length) return
+        early.push(engine.call('xlsx.cell', [0, 1, 2]), engine.call('xlsx.find', [0, '1234', { formulas: true }]), engine.call('xlsx.find', [0, '3702', { formulas: true }]))
+      })
+      await engine.open(await many(tail), {})
+      await engine.call('xlsx.load', [0])
+      while (!read) await new Promise((r) => setTimeout(r, 5))
+      expect(early.length).toBe(3)
+      expect(await early[0]).toMatchObject({ hidden: true, value: '', formula: undefined })
+      expect(await early[1]).toEqual([])
+      expect(await early[2]).toHaveLength(1)
+      expect(((await engine.call('xlsx.cell', [0, 1, 2])) as any).formula).toBe(tail ? undefined : '=B2*1234')
+    }
   })
 
   test('is #N/A for FORMULATEXT, and computes as before', async () => {
@@ -116,9 +207,28 @@ describe('Tab', () => {
   })
 
   test('back from the first cell of an unlocked column is its last filled row, not the end of the sheet', () => {
-    const s = form([{ r0: 0, r1: 99, cols: [[1, 1]] }])
+    const s = form([{ r0: 0, r1: 1048575, cols: [[1, 1]] }])
     expect(nextUnlocked(s, { r: 0, c: 1 }, true)).toEqual({ r: 9, c: 1 })
     expect(nextUnlocked(s, { r: 9, c: 1 }, false)).toEqual({ r: 10, c: 1 })
     expect(nextUnlocked(s, { r: 99, c: 1 }, false)).toEqual({ r: 0, c: 1 })
+  })
+
+  test('goes to the rows that are unlocked below the last cell too, both ways', () => {
+    const s = form([{ r0: 1, r1: 1, cols: [[1, 1]] }, { r0: 140, r1: 140, cols: [[0, 16383]] }])
+    expect(nextUnlocked(s, { r: 1, c: 1 }, true)).toEqual({ r: 140, c: 5 })
+    expect(nextUnlocked(s, { r: 1, c: 1 }, false)).toEqual({ r: 140, c: 0 })
+    // (under it an unlocked column: that goes to the end of the sheet)
+    const column = form([{ r0: 0, r1: 139, cols: [[1, 1]] }, { r0: 140, r1: 140, cols: [[0, 16383]] }, { r0: 141, r1: 1048575, cols: [[1, 1]] }])
+    expect(nextUnlocked(column, { r: 0, c: 1 }, true)).toEqual({ r: 140, c: 5 })
+  })
+
+  test('is quick where the unlocked column is hidden, or merged from top to bottom, with many merged cells', () => {
+    const merges = Array.from({ length: 2000 }, (_, i) => ({ r0: i * 400, r1: i * 400 + 399, c0: 1, c1: 2 }))
+    const rowAxis = { count: 1048576, size: () => 20 } as Form['rowAxis']
+    const list: UnlockedRows[] = [{ r0: 0, r1: 1048575, cols: [[2, 2]] }]
+    const t = performance.now()
+    expect(nextUnlocked(form(list, { merges, rowAxis }), { r: 5, c: 0 }, false)).toEqual({ r: 800000, c: 2 })
+    expect(nextUnlocked(form(list, { merges, rowAxis, hidden: { cols: [2] } }), { r: 5, c: 0 }, false)).toBeUndefined()
+    expect(performance.now() - t).toBeLessThan(2000)
   })
 })

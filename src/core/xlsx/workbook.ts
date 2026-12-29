@@ -1318,9 +1318,12 @@ export class XlsxWorkbook {
     return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
   }
 
-  /** whether the sheet is protected and what cell `key` holds is not to be told: its format says "Hidden" */
+  /**
+   * Whether the sheet is protected and what cell `key` holds is not to be told: its format says "Hidden". A file says
+   * after the rows whether a sheet is protected: until it was read to its end, it is taken for one that is.
+   */
   hides(d: SheetData, key: number): boolean {
-    if (!d.protection) return false
+    if (!d.protection && d.done && !d.error) return false
     const r = Math.floor(key / MAX_COL)
     const row = d.rows[r]
     const k = row ? colAt(row, key % MAX_COL) : 0
@@ -2083,7 +2086,7 @@ export class XlsxWorkbook {
       const xf = this.styles.xfs[row[k + 3] as number]
       // (not in a cell formatted as Text, which keeps an apostrophe typed as part of the text)
       const quoted = type === 'string' && !formula && xf?.quote && xf.numFmt !== '@'
-      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}), ...(d!.protection && xf?.hidden ? { hidden: true } : {}) }
+      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}), ...(this.hides(d!, r * MAX_COL + c) ? { hidden: true } : {}) }
       break
     }
     if (!d) return out

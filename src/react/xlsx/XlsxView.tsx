@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
-import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
+import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
 import { closeFormula, formulaContext, isBookName, isFormula, rangeText, suggestWords, type FormulaContext, type Suggestion } from '../../core/xlsx/formula/assist'
@@ -1414,6 +1414,8 @@ interface EditState {
   mode: 'enter' | 'edit'
   /** opened by Backspace: whether the cell held something (one that was empty and is left so is not written: no step of Undo) */
   held?: Promise<boolean>
+  /** what the cell holds is hidden by its sheet: `initial` is empty for that, and is not what the cell is to hold */
+  hidden?: boolean
   /** what the cell's list did not take, put back to be put right: entered again as it is, it is let go */
   refused?: string
   caret: number
@@ -2766,9 +2768,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (w && (w.sheet !== at.sheet || w.r !== at.r || w.c !== at.c)) opening.current = null
     return opening.current
   }
+  const locked = () => !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)
   /** the active cell cannot be typed in: said at the first key, not once a value was typed */
   const refuseLocked = () => {
-    const no = editable && s.done && !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)
+    const no = editable && s.done && locked()
     if (no) setToast(str.xlsx.cellLocked)
     return no
   }
@@ -2777,19 +2780,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (editable && !s.done && !edit) setToast(str.xlsx.sheetLoading)
     if (!editable || !s.done || edit || refuseLocked()) return
     const { r: ar, c: ac } = act
-    const begin = (value: string, initialText: string, mode: EditState['mode']) =>
-      setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, held, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
+    const begin = (value: string, initialText: string, mode: EditState['mode'], hidden?: boolean) =>
+      setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, held, hidden, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
     // typing replaces the content: no need to know the current value
     if (initial !== undefined) {
       opening.current = null
       return begin(initial, '\u0000', 'enter')
     }
-    let d = detailState && detailState.r === ar && detailState.c === ac ? detailState.d : undefined
+    // (hidden, on a sheet that is not protected: read while that was not known yet)
+    const known = !!detailState && detailState.r === ar && detailState.c === ac && !(detailState.d?.hidden && !s.unlocked)
+    let d = known ? detailState.d : undefined
     // (asked again for the same cell, F2 twice or the formula bar after it: what was typed so far goes on to this one,
     // and the first is not called back)
     let typed = pendingEdit()?.typed ?? ''
     opening.current = null
-    if (!detailState || detailState.r !== ar || detailState.c !== ac) {
+    if (!known) {
       const wait = { typed, sheet: sid, r: ar, c: ac }
       opening.current = wait
       d = await client.call('xlsx.cell', place(), ar, ac).catch(() => undefined)
@@ -2799,7 +2804,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       typed = wait.typed
     }
     const current = shown(d, ar, ac)
-    begin(current + typed, current, 'edit')
+    begin(current + typed, current, 'edit', d?.hidden)
   }
 
   /** what was typed, written; a value the cell's list does not take is back in its cell, to be put right (Escape lets it go) */
@@ -3089,8 +3094,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         cells.push({ r, c, input })
       }
     }
-    noteFunctions(value)
-    lastRun.current = write(e, cells, R)
+    // (nothing was typed, and what the cell holds is not said: the empty text shown for it is not written in its place)
+    if (!e.hidden || value !== e.initial) {
+      noteFunctions(value)
+      lastRun.current = write(e, cells, R)
+    }
     if (e.sheet !== sid) return backTo(e)
     focusGrid()
   }
@@ -3796,7 +3804,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         clip.data = data
         clip.text ??= data.text
         clip.from.cells = copiedBlock(data, name)
-        clip.from.pending = clip.from.escaped ? null : clip.cut ? pendingCut(data.cells, data.sheet, name, g.r0, g.c0) : copiedCells(data)
+        clip.from.pending = clip.from.escaped ? null : clip.cut ? pendingCut(movedCells(data), data.sheet, name, g.r0, g.c0) : copiedCells(data)
         store.emit()
         const failed = (err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message)
         // (not over what was copied since)
@@ -4609,7 +4617,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const newer = !!store.clip && store.clip.id !== clip.id
       if (newer && moved) clip.from.pending = null
       // their formulas as they are by now: for where the block is (the move takes them on), or for where they go
-      const carried = pending && moved && pasteCut(pending, moved, pending.name)
+      const carried = pending && moved && pasteCut(s.unlocked ? pending : { ...pending, cells: movedCells(clip.data, pending.cells) }, moved, pending.name)
       let step: XlsxEditResult['step']
       const pasted = run(client.call('xlsx.sheetOp', place(), { op: 'paste', range: dest, cells: carried ?? cells, from, ...(size ? { size } : {}), ...(moved ? { moved: true, clears: true } : {}), grow: true }).then((r) => ((step = r?.step), r)), 'edit', moved && !newer ? 'forgets' : 'keeps')
       // (their numbers may be too long for the columns they are in now)
@@ -5107,15 +5115,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             wrap="off"
             spellCheck={false}
             // (what a locked cell holds can still be selected there, to be copied)
-            readOnly={!edit && !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)}
+            readOnly={!edit && locked()}
             aria-label={str.xlsx.cellContent}
             onFocus={() => {
               end()
-              if (!edit) void startEdit(undefined, true)
+              // (a locked cell: said at the first key, not to one who clicks here to read or copy it)
+              if (!edit && !locked()) void startEdit(undefined, true)
             }}
             onChange={(e) => onInput(e.target)}
             onSelect={(e) => readCaret(e.currentTarget)}
-            onKeyDown={editKeys}
+            onKeyDown={(e) => {
+              if (!edit && !e.metaKey && !e.ctrlKey && (e.key.length === 1 || /^(Backspace|Delete|F2)$/.test(e.key))) refuseLocked()
+              editKeys(e)
+            }}
+            onPaste={() => void (!edit && refuseLocked())}
             onScroll={(e) => {
               // one line shows at a time: the caret's, whole (the browser scrolls just enough to reveal the caret)
               const el = e.currentTarget

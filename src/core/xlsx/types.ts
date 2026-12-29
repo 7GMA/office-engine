@@ -591,6 +591,11 @@ export interface XlsxClip {
   range: Range
   /** by row, then column */
   cells: ClipCell[][]
+  /**
+   * Of cells cut: those whose formula the sheet hides, each as [row, column, the cell] of `cells`, where it has its value
+   * alone. Moved they take the formula along (`movedCells`), copied they do not.
+   */
+  hidden?: [number, number, ClipCell][]
   /** where rows the filter hides were left out of `range`: the row of the sheet each row of `cells` is (`from.rows` of a paste) */
   rows?: number[]
   /**
