@@ -130,6 +130,44 @@ describe('collab docx: two formats at the same moment (#431)', () => {
   both('a heading, and bold', heading(), bold(), ['pStyle Heading1|The |quick{b}| brown fox', REST])
   both('a heading, and Enter with the second half centred', heading(), (c) => (opEnter(c.ed, at(0, 9)), center(at(1, 0, 1, 1))(c)), ['pStyle Heading1|The quick', 'pStyle Heading1,jc center| brown fox', REST])
 
+  describe('a link made in the room', () => {
+    const [OLD, NEW] = ['https://old.example/', 'https://new.example/']
+    const link = (url: string | null, sel: Sel) => (c: Copy) => c.ed.setLink(url, sel)
+    /** the text of the saved file with the address of each link, and whether it is bold */
+    async function links(c: Copy): Promise<string[]> {
+      const zip = await ZipArchive.open(new BlobSource(await c.client.call('save')))
+      const [xml, rels] = await Promise.all(['word/document.xml', 'word/_rels/document.xml.rels'].map(async (p) => new TextDecoder().decode(await zip.bytes(p))))
+      const to = new Map([...rels.matchAll(/<Relationship [^>]*>/g)].map(([r]) => [/ Id="([^"]*)"/.exec(r)![1], / Target="([^"]*)"/.exec(r)![1]]))
+      return [...xml.matchAll(/<w:hyperlink r:id="([^"]*)"[^>]*>(.*?)<\/w:hyperlink>|<w:r>.*?<\/w:r>/g)].flatMap(([all, id, inner]) =>
+        [...(inner ?? all).matchAll(/<w:r>(.*?)<w:t[^>]*>(.*?)<\/w:t><\/w:r>/g)].map(([, look, t]) => `${t}${/<w:b\/>/.test(look) ? '{b}' : ''}${id ? ` ${to.get(id)}` : ''}`))
+    }
+    const DOC = para('abcdefghi') + para('end')
+    /** in both orders: the file of each, `want` (of who was first), and what is on screen says the same of the links */
+    const linked = (name: string, before: ((c: Copy) => Promise<void>) | undefined, a: (c: Copy) => unknown, b: (c: Copy) => unknown, want: string[] | ((first: number) => string[])) =>
+      test(name, async () => {
+        for (const first of [0, 1])
+          await room(DOC, 2, async (cs) => {
+            await before?.(cs[0])
+            await settle(cs)
+            cs[1 - first].wire.ms = 15
+            await Promise.all([a(cs[0]), b(cs[1])])
+            await settle(cs)
+            for (const c of cs) {
+              const file = await links(c)
+              expect([first, ...file]).toEqual([first, ...(typeof want === 'function' ? want(first) : want), 'end'])
+              const seen = (c.st.blocks[0] as Paragraph).runs.map((r) => `${runsText([r] as RRun[])}${(r as { s?: RunStyle }).s?.b ? '{b}' : ''}${(r as { href?: string }).href ? ` ${(r as { href?: string }).href}` : ''}`)
+              expect(seen).toEqual(file.slice(0, -1))
+            }
+            const digests = await Promise.all(cs.map((c) => c.client.direct('collab.digest')))
+            expect(digests[0]).toBe(digests[1])
+          })
+      })
+    linked('given a new address, and made bold', link(OLD, at(0, 0, 0, 6)), link(NEW, at(0, 0, 0, 6)), bold(at(0, 0, 0, 6)), [`abcdef{b} ${NEW}`, 'ghi'])
+    linked('taken off, and a part of it made bold with the text after it', link(OLD, at(0, 0, 0, 6)), link(null, at(0, 0, 0, 6)), bold(at(0, 3, 0, 9)), ['abc', 'defghi{b}'])
+    linked('two addresses for one text: the later one', undefined, link(OLD, at(0, 0, 0, 6)), link(NEW, at(0, 0, 0, 6)), (first) => [`abcdef ${first ? OLD : NEW}`, 'ghi'])
+    linked('made of a text that is made bold', undefined, link(NEW, at(0, 0, 0, 6)), bold(at(0, 0, 0, 6)), [`abcdef{b} ${NEW}`, 'ghi'])
+  })
+
   test('three people', async () => {
     for (const order of [[0, 1, 2], [2, 0, 1], [1, 2, 0]])
       await room(DOC, 3, async (cs) => {

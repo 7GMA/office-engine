@@ -89,6 +89,8 @@ function put(theirs: Look, mine: Look, names: string[]): Look {
 /** the text of both, with the look of `theirs` and over it what `mine` was given */
 export function bothRuns(theirs: Inline[], mine: Inline[], given: string[]): Inline[] {
   const names = given.filter((n) => !n.startsWith(PARA))
+  // (a link made in the room is named by its tag as well, which goes with it: the address is read by the tag)
+  if (names.includes('lk')) names.push('lck')
   const out: Inline[] = []
   along(theirs, mine, (x, y, from, n) => {
     const text = y.t === 'text' ? { text: y.text.slice(from, from + n) } : {}
