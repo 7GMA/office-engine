@@ -4040,6 +4040,14 @@ export class XlsxEditor {
         if (kept !== undefined) await this.emptyRow(d, kept, emptied, inEmptied)
         const at = kept === undefined ? op.at : op.at + 1
         const delta = op.op.startsWith('insert') ? op.n : -(kept === undefined ? op.n : op.n - 1)
+        // a dynamic array formula whose own row or column goes takes along what it filled: in the rows that stay it would be
+        // left as typed values (after all that may refuse, and for what is really deleted)
+        if (delta < 0) {
+          for (const key of [...d.dynamic]) {
+            const pos = axis === 'row' ? Math.floor(key / MAX_COL) : key % MAX_COL
+            if (pos >= at && pos < at - delta) this.wb.calc.release(sheet, key)
+          }
+        }
         const edits = shiftSheet(d, name, axis, at, delta, others)
         if (delta > 0) dressInserted(d, axis, at, delta, this.wb.tables.filter((t) => t.sheet === name))
         // (the sizes the drawing is written for move with the rows: it is fitted to them as they were and are)
