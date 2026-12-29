@@ -90,6 +90,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
 }
 @media print {
   .de-print-fit { zoom: var(--de-fit, 1); }
+  .de-print-page a[href^="#note"] { color: inherit; text-decoration: none; }
 }
 `
 
@@ -373,6 +374,8 @@ export async function printDocument(p: Printable, title: string, strings: String
   printing?.dispose()
   const m = await mount(p, title, strings, { signal })
   printing = m
+  // (notes at the feet of their pages: a PDF made of this leads from a mark to its note and back)
+  linkNotes(m.host)
   const w = m.frame.contentWindow!
   const cleanup = () => {
     if (printing === m) printing = null

@@ -53,6 +53,12 @@ export interface RenderCtx {
   inHeading?: boolean
   /** a header or footer: it is on every page, its headings are none of the document's */
   edge?: boolean
+  /** the notes are shown: a mark leads to its own (read only) */
+  notes?: boolean
+  /** before the id of the note a mark leads to */
+  noteId?: string
+  /** drawing a note, by its `data-note`: its own mark leads back to the reference ('' while it is measured) */
+  noteBack?: string
   /** editing: a column edge of the top-level table `bi` was dragged */
   colResize?: (bi: number, cols: number[]) => void
   /** UI texts (tooltips); English when absent */
@@ -601,6 +607,16 @@ function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
   return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
 }
 
+/** a note's mark while reading, where the view shows the notes: a link to its text (which the view follows itself) */
+const noteLink = (ctx: RenderCtx, note: readonly string[] | undefined, named: object | undefined, child: ReactNode): ReactNode =>
+  ctx.notes && note && !ctx.editable && !ctx.measuring ? (
+    <a data-note-to={note[1]} role="link" tabIndex={0} {...named}>
+      {child}
+    </a>
+  ) : (
+    child
+  )
+
 /**
  * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
  * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
@@ -650,6 +666,15 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
           {letters(s, pieces ?? text, exact)}
         </span>
       )
+      // a note's own mark leads back to where the note is called
+      if (x.nm && ctx.noteBack !== undefined) {
+        if (ctx.web) return <a href={`#noteref-${ctx.noteBack}`}>{span}</a>
+        return (
+          <button type="button" className="de-note-back" aria-label={(ctx.t ?? en).docx.backToMark(x.text)}>
+            {span}
+          </button>
+        )
+      }
       return linked(ctx, x.href, span)
     }
     case 'field': {
@@ -665,9 +690,17 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
       // (tabs of its own are counted over all of its text; text beside a tab is in an element, which can be moved to a stop past the edge)
       const [s, text] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined)
-      return (
+      // what the mark of a note says of it to a screen reader, on the link to it while reading
+      const named =
+        x.note && x.text && ctx.noteId !== undefined && !ctx.repeat
+          ? { 'aria-label': (ctx.t ?? en).docx[x.note[0] === 'foot' ? 'footnote' : 'endnote'](x.text), 'aria-details': `${ctx.noteId}note-${x.note.join('-')}` }
+          : undefined
+      return noteLink(
+        ctx,
+        x.note,
+        named,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} lang={x.s.lang} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact, s), s, box)}>
+        <span {...obj} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s), outline: 'none' } : runCss(s), exact, s), s, box)}>
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
@@ -679,7 +712,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
           ) : (
             letters(s, text, exact)
           )}
-        </span>
+        </span>,
       )
     }
     case 'img': {

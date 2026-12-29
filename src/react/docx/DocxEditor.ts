@@ -414,14 +414,16 @@ const sameContent = (a: Paragraph, b: Paragraph) => {
 
 /** lines of a paragraph whose text went from `a` to `b`: the lines starting after the change move with the text */
 function shifted(l: Lines, a: string, b: string): Lines {
-  if (!l.at) return { ys: l.ys }
+  // (its footnote marks are taken as they were until it is measured: their room stays)
+  const notes = l.notes && { notes: l.notes }
+  if (!l.at) return { ys: l.ys, ...notes }
   let pre = 0
   while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++
   let suf = 0
   while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++
   const at = l.at.map((x) => (x === undefined || x <= pre ? x : x >= a.length - suf ? x + b.length - a.length : pre))
-  for (let k = 1; k < at.length; k++) if (at[k] === undefined || at[k]! <= at[k - 1]! || at[k]! >= b.length) return { ys: l.ys }
-  return { ys: l.ys, at }
+  for (let k = 1; k < at.length; k++) if (at[k] === undefined || at[k]! <= at[k - 1]! || at[k]! >= b.length) return { ys: l.ys, ...notes }
+  return { ys: l.ys, at, ...notes }
 }
 
 /**

@@ -622,6 +622,15 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-line-nos > span::before { content: attr(data-n); }
 /* (what stands behind the text is over the page's paper, not under it) */
 .de-page-inner { isolation: isolate; }
+/* footnotes at the foot of a page: read, not edited. Selecting and copying their text is by the mouse, from inside them */
+.de-page-notes { position: absolute; }
+.de-page-notes, .de-endnote { user-select: none; }
+.de-page-notes[data-pick], .de-endnote[data-pick] { user-select: text; }
+.de-note-sep { position: relative; }
+.de-note-sep::before { content: ''; position: absolute; left: 0; top: 50%; width: min(144pt, 33.333%); border-top: 1px solid currentColor; }
+.de-doc a[data-note-to], .de-note-back { cursor: pointer; }
+/* (the number of a note, as the text it is) */
+.de-note-back { padding: 0; border: 0; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-align: inherit; }
 .de-rule { display: inline-block; vertical-align: bottom; }
 /* a diagram: its shapes' text is its own, not the paragraph's around it */
 .de-ddgm {
