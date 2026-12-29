@@ -39,6 +39,7 @@ import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { fitCell, fontPx, forgetWidths } from './fit'
+import { useEditBox } from './editbox'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
@@ -1546,6 +1547,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const dragging = useRef(false)
   const editRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLDivElement>(null)
+  const rulerRef = useRef<HTMLDivElement>(null)
   const fxRef = useRef<HTMLTextAreaElement>(null)
   /** the function the keys are on in the list offered, for the text it was offered for (`key`); `keyed`: the keys went there */
   const [sugAt, setSugAt] = useState<{ key: string; idx: number; keyed: boolean } | null>(null)
@@ -4865,17 +4867,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   // in-cell editor geometry (shared by the textarea and its highlight layer)
-  const edStyle: CSSProperties | undefined =
-    edit && box
-      ? {
-          left: box.x - 1,
-          top: box.y - 1,
-          minWidth: box.w + 2,
-          width: Math.max(box.w + 2, Math.min(480, edit.value.length * 8 + 16)),
-          height: Math.max(box.h + 2, edit.value.split('\n').length * 18 + 4),
-          ...(meta.baseFont as CSSProperties),
-        }
-      : undefined
+  const edBox = useEditBox(rulerRef, edit?.value ?? '', inCell ? box : null, size)
+  const edScrolls = !!edBox?.scrolls
+  // (what does not fit is scrolled to; the highlight layer has the bar too: its lines break where the field's do)
+  const edStyle: CSSProperties | undefined = edBox && { left: edBox.left, top: edBox.top, width: edBox.width, height: edBox.height, ...(edScrolls ? { overflowY: 'scroll' } : {}), ...(meta.baseFont as CSSProperties) }
+  // (the field took the caret when it was not that size yet: the end of a text longer than the grid is scrolled to again)
+  useLayoutEffect(() => {
+    const el = editRef.current
+    if (el && edScrolls && el.selectionEnd === el.value.length) el.scrollTop = el.scrollHeight
+  }, [edScrolls, edBox?.width]) // eslint-disable-line react-hooks/exhaustive-deps
   const hlParts: ReactNode[] = []
   if (edit && refSpans.length) {
     let at = 0
@@ -4891,11 +4891,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     hlParts.push(edit.value.slice(at) + '\u200b')
   }
   /** the cell is being edited in its own box (not in the formula bar, not on another sheet) */
-  const editing = !!edit && inCell && !!edStyle
+  const editing = !!edit && !!edStyle
   const assistPos = (() => {
     if (!edStyle || !assist) return undefined
-    const top = (edStyle.top as number) + (edStyle.height as number) + 2
-    return top + 200 > size.h && (edStyle.top as number) > 200 ? { left: edStyle.left as number, bottom: size.h - (edStyle.top as number) + 2 } : { left: edStyle.left as number, top }
+    const above = edStyle.top as number
+    const top = above + (edStyle.height as number) + 2
+    // (over the editor, where there is more room than under it)
+    return top + 200 > size.h && above > Math.min(200, size.h - top) ? { left: edStyle.left as number, bottom: size.h - above + 2 } : { left: edStyle.left as number, top }
   })()
 
   // the links of the selected cell: a card under it (above it, where there is no room under it)
@@ -5165,7 +5167,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {fr > 0 && <div className="de-freeze-h" style={{ left: 0, top: HH + fh - 1, width: size.w, height: 2 }} />}
             {fc > 0 && <div className="de-freeze-v" style={{ left: HW + fw - 1, top: 0, width: 2, height: size.h }} />}
             <div className="de-corner" style={{ width: HW, height: HH }} />
-            {edit && inCell && edStyle && hlParts.length > 0 && (
+            {editing && <div ref={rulerRef} className="de-cell-edit de-cell-ruler" style={meta.baseFont as CSSProperties} aria-hidden />}
+            {editing && hlParts.length > 0 && (
               <div ref={hlRef} className="de-cell-edit de-cell-hl" style={edStyle} aria-hidden>
                 {hlParts}
               </div>
