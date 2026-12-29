@@ -650,7 +650,7 @@ describe('the order of day and month in the texts of a formula', () => {
       // a name that is only a text is one of the formula's own
       ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4], ['CountFrom(A2:A5)+0*DAY("25/12/2026")', 4],
     ] as const) expect([text, f(text, named as typeof p)]).toEqual([text, want])
-    f(`Loop&${DAY}`, named as typeof p)
+    expect(f(`Loop&${DAY}`, named as typeof p)).toEqual(E('#NUM!'))
     expect(getDayFirst()).toBe(false)
   })
 
