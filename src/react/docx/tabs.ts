@@ -181,7 +181,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const stops = stopsOf(pel.dataset.tabs ?? '')
   // (nothing of the page is read before the first write: that would lay it out once more)
   const doc = pel.classList.contains('de-p')
-  const rtl = !!pel.closest('[dir="rtl"]')
+  // (what is in a cell of a right-to-left table says its own direction)
+  const rtl = !!pel.closest('[dir="rtl"]:not(table)')
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
   // with the line at the margin; so do those of a centred or right-aligned paragraph of a document)
   const align = !doc || (!rtl && /^(center|right)$/.test(pel.style.textAlign)) ? pel.style.textAlign : undefined
@@ -189,7 +190,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const plain = doc && !rtl && pel.style.textAlignLast !== 'justify'
   const early = plain && parseFloat(pel.style.paddingRight) > 0 && (stops.length ? stops[stops.length - 1].a : tabs[0].dataset.ptab) === 'right'
   yield () => {
-    if (align !== undefined) pel.style.textAlign = 'left'
+    if (align !== undefined) pel.style.textAlign = 'start'
     for (const t of tabs) {
       t.dataset.on = ''
       t.style.setProperty('--docx-gap', '0px')
@@ -199,11 +200,12 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
-  const edge = px(cs.borderLeftWidth)
+  // (in a right-to-left paragraph everything is measured from the right)
+  const edge = px(rtl ? cs.borderRightWidth : cs.borderLeftWidth)
   // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
   const width = pel.clientWidth
-  const indL = px(cs.paddingLeft)
-  const indR = px(cs.paddingRight)
+  const indL = px(rtl ? cs.paddingRight : cs.paddingLeft)
+  const indR = px(rtl ? cs.paddingLeft : cs.paddingRight)
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
   /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
@@ -223,7 +225,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     if (shift && (brokenBetween(pel, tabs[i - 1], t) || (own.top + own.bottom) / 2 > tabs[i - 1].getBoundingClientRect().bottom)) shift = 0
     /** the place of the tab, and of its stop; `out`: how far the line has it to the left of where it is */
     const place = (out: number) => {
-      const x = (t.getBoundingClientRect().left - box.left) / (scale || 1) - edge + out
+      const at = t.getBoundingClientRect()
+      const x = (rtl ? box.right - at.right : at.left - box.left) / (scale || 1) - edge + out
       const abs = t.dataset.ptab
       if (abs) {
         const [a, b] = t.dataset.rel === 'indent' ? [indL, width - indR] : [0, width]

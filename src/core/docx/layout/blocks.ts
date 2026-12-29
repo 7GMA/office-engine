@@ -7,6 +7,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
 import { columnWidths } from '../table-fit'
+import { shownCell, tableSide } from '../table-look'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
@@ -448,7 +449,9 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   const edges = [0]
   for (const c of cols) edges.push(edges[edges.length - 1] + c)
   const total = edges[edges.length - 1]
-  const x = t.align === 'center' ? (width - total) / 2 : t.align === 'right' ? width - total : (t.indL ?? 0) * PX
+  const side = tableSide(t)
+  const indent = t.align ? 0 : (t.indL ?? 0) * PX
+  const x = side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
   // the grid: which columns each row's cells start at (cells merged from rows above take theirs)
   // (per grid column, the row after the last that a merge from above covers: not a grid of rows × columns)
   const covered = new Int32Array(nCols)
@@ -463,9 +466,11 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const span = Math.max(1, Math.min(cell.colSpan, nCols - g))
       const rspan = Math.max(1, Math.min(cell.rowSpan, t.rows.length - ri))
       if (rspan > 1) for (let k = g; k < g + span; k++) covered[k] = Math.max(covered[k], ri + rspan)
-      const cx = edges[Math.min(g, cols.length)]
-      const cw = edges[Math.min(g + span, cols.length)] - cx
-      const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
+      const from = edges[Math.min(g, cols.length)]
+      const cw = edges[Math.min(g + span, cols.length)] - from
+      // (the columns of a right-to-left table stand from the right)
+      const cx = t.bidi ? total - from - cw : from
+      const pad = shownCell(t, cell).pad.map((v) => v * PX) as [number, number, number, number]
       const inner = Math.max(1, cw - pad[1] - pad[3])
       const content = await stack(over(inCell(env, inner), cell.shd), cell.blocks, inner, f, depth)
       cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}) })
@@ -527,7 +532,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         sink.items.push({ t: 'group', clip: rectPath(cx - 1, top, c.w + 2, h), items: inner.items })
       } else part.draw(cx + c.pad[3], top + padT + off, sink)
     }
-    const b = cell.borders
+    const b = shownCell(t, cell).borders
     const t0 = cssBorder(b.t)
     const r0 = cssBorder(b.r)
     const b0 = cssBorder(b.b)

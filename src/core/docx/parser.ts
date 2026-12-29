@@ -1614,6 +1614,7 @@ export class Converter {
       rows,
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
+      ...(onOff(kid(tblPr, 'bidiVisual')) ? { bidi: true } : {}),
     })
   }
 }

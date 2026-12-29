@@ -254,7 +254,7 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
 }
 
 /** the look of a list's mark: as wide as the hanging indent at least */
-const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingRight: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
+const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font })
 
 /**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
@@ -268,7 +268,7 @@ function EditPara({ bullet, hang = 0, client, live = false, style, ...rest }: { 
   const vars: Record<string, string | number | undefined> = {}
   if (bullet) {
     const look = bulletStyle(bullet, hang)
-    Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingRight, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-img': shown && `url("${shown}")` })
+    Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingInlineEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-img': shown && `url("${shown}")` })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)
@@ -324,7 +324,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
       {text.paras.map((p, i) => {
         const ps: CSSProperties = {
           textAlign: p.algn,
-          paddingLeft: p.marL || undefined,
+          // (`marL` is from the side the paragraph begins at)
+          direction: p.rtl ? 'rtl' : undefined,
+          paddingLeft: (!p.rtl && p.marL) || undefined,
+          paddingRight: (p.rtl && p.marL) || undefined,
           textIndent: p.indent || undefined,
           paddingTop: p.spcBef || undefined,
           paddingBottom: p.spcAft || undefined,
@@ -782,7 +785,8 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
       data-cell={sid !== undefined && cell.text ? `${at[0]},${at[1]}` : undefined}
       colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
       rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
-      style={{ ...(fill ?? {}), borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
+      // (the table says which way its columns go; the text of a cell goes by its paragraphs)
+      style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
     >
       <Diagonals cell={cell} />
       {own ? <TextView text={editing.text} flow={!editing.text.vert} edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} flow={!cell.text.vert} client={client} live={live} />}
@@ -793,7 +797,7 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table className="de-stbl">
+      <table className="de-stbl" dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />

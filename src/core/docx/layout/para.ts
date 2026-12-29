@@ -7,6 +7,8 @@
  * room floats leave), `drawLine` (the commands of one line at its place on the page).
  */
 import type { Font } from '../../font/font'
+import { mirrored, orderLine, resolveBidi, RTL } from '../../bidi'
+import { around, type Around } from '../../font/joining'
 import { composedAt, isHidden } from '../../font/text'
 import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
@@ -215,71 +217,6 @@ export interface Line {
   notes: NoteRef[]
 }
 
-/**
- * Characters that are strong right to left: the blocks of the right-to-left scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko,
- * Samaritan, Mandaic…; their presentation forms), those of the supplementary planes (Phoenician, Adlam, Mende Kikakui,
- * Arabic mathematical symbols…), and the marks U+200F and U+061C. Every test of a direction goes by these ranges.
- */
-const RTL_RANGES: [number, number][] = [[0x590, 0x8ff], [0x200f, 0x200f], [0xfb1d, 0xfdff], [0xfe70, 0xfeff], [0x10800, 0x10fff], [0x1e800, 0x1efff]]
-const isRtlCp = (cp: number) => cp >= 0x590 && RTL_RANGES.some(([a, b]) => cp >= a && cp <= b)
-/** text with a right-to-left character in it (a surrogate pair is one character: the `u` flag) */
-const RTL = new RegExp(`[${RTL_RANGES.map(([a, b]) => `\\u{${a.toString(16)}}-\\u{${b.toString(16)}}`).join('')}]`, 'u')
-const isDigitCp = (cp: number) => (cp >= 0x30 && cp <= 0x39) || (cp >= 0x660 && cp <= 0x669) || (cp >= 0x6f0 && cp <= 0x6f9)
-
-/**
- * The direction of each UTF-16 unit of `text` by the basic rules of the Unicode bidirectional algorithm (no explicit
- * embeddings): 1 for right-to-left letters, 2 for numbers (digits with `. , : / -` between them: drawn left to right, but
- * after right-to-left text standing in its sequence), 0 for the rest. A number after left-to-right text is left to
- * right; a neutral (space, punctuation) between two of one direction goes the way they do, otherwise the way of the
- * paragraph (`base`: 1 when it is right to left). The two units of a surrogate pair go alike.
- */
-function resolveBidi(text: string, base: 0 | 1): Uint8Array {
-  const n = text.length
-  // 0 left to right, 1 right to left, 2 number, 3 neutral
-  const cls = new Uint8Array(n).fill(3)
-  let prev = 3
-  for (let i = 0; i < n; ) {
-    const cp = text.codePointAt(i)!
-    const w = cp > 0xffff ? 2 : 1
-    let c: number
-    if (isDigitCp(cp)) c = 2
-    else if (isRtlCp(cp)) c = 1
-    else if ((cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a) || cp === 0x200e) c = 0
-    else if (cp < 0xaa) c = 3
-    // (a mark goes the way of the letter it is on)
-    else c = cp >= 0x300 && /\p{M}/u.test(String.fromCodePoint(cp)) ? prev : /\p{L}/u.test(String.fromCodePoint(cp)) ? 0 : 3
-    for (let k = 0; k < w; k++) cls[i + k] = c
-    prev = c
-    i += w
-  }
-  // a separator between two digits is part of the number
-  for (let i = 1; i + 1 < n; i++) if (cls[i] === 3 && cls[i - 1] === 2 && cls[i + 1] === 2 && '.,:/-'.includes(text[i])) cls[i] = 2
-  // a number after left-to-right text (or at the start of a left-to-right paragraph) is left to right
-  let strong: number = base
-  for (let i = 0; i < n; i++) {
-    if (cls[i] < 2) strong = cls[i]
-    else if (cls[i] === 2 && strong === 0) cls[i] = 0
-  }
-  // neutrals: a number counts as right to left next to them
-  const side = (c: number) => (c === 0 ? 0 : 1)
-  for (let i = 0; i < n; ) {
-    if (cls[i] !== 3) {
-      i++
-      continue
-    }
-    let j = i
-    while (j < n && cls[j] === 3) j++
-    const left = i > 0 ? side(cls[i - 1]) : base
-    const right = j < n ? side(cls[j]) : base
-    cls.fill(left === right ? left : base, i, j)
-    i = j
-  }
-  return cls
-}
-
-/** the embedding level of text of direction `d` (see `resolveBidi`) in a paragraph of level `base` */
-const levelOf = (d: number, base: 0 | 1) => (d === 1 ? 1 : d === 2 ? 2 : base ? 2 : 0)
-
 /** where the directions of a text change (to tell whether text measured for other neighbours is still the same) */
 function dirSig(d: Uint8Array): string {
   let out = sigs.get(d)
@@ -305,33 +242,7 @@ export function mixedDirections(p: Paragraph): boolean {
 }
 const rtlText = new WeakMap<Paragraph, boolean>()
 /** the directions a paragraph's text was last resolved to, and the texts of its fields then (they change by the page) */
-const resolved = new WeakMap<Paragraph, { fields: string; dirs: Map<number, Uint8Array> }>()
-
-/** the items of a line in the order they are drawn from the left: the reversals of the bidirectional algorithm's rule L2 */
-function visualOrder<T>(items: T[], levels: number[]): T[] {
-  let max = 0
-  let minOdd = Infinity
-  for (const l of levels) {
-    if (l > max) max = l
-    if (l & 1 && l < minOdd) minOdd = l
-  }
-  const out = items.slice()
-  const lv = levels.slice()
-  for (let l = max; l >= minOdd; l--) {
-    for (let i = 0; i < out.length; ) {
-      if (lv[i] < l) {
-        i++
-        continue
-      }
-      let j = i
-      while (j < out.length && lv[j] >= l) j++
-      out.splice(i, j - i, ...out.slice(i, j).reverse())
-      lv.splice(i, j - i, ...lv.slice(i, j).reverse())
-      i = j
-    }
-  }
-  return out
-}
+const resolved = new WeakMap<Paragraph, { fields: string; dirs: Map<number, Uint8Array>; joins: Map<number, Around> }>()
 
 /** appends a list to another one item by item (a spread of a long list would pass the runtime's limit of arguments) */
 function add<T>(to: T[], from: T[]) {
@@ -375,35 +286,35 @@ function orderOf(clusters: number[]): 'asc' | 'desc' | null {
   return asc ? 'asc' : desc ? 'desc' : null
 }
 
-type TextExtra = { href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean }
+type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean }
 
 /**
  * Text in one style measured, one segment for each stretch of one direction (`dirs`: the directions of its units as the
  * paragraph's text gives them, else worked out from the text alone; `base`: the paragraph's level, 1 when it is right to left).
  */
 async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra & { dirs?: Uint8Array; base?: 0 | 1 }): Promise<TextSeg[]> {
-  const { dirs: given, base = 0, ...rest } = extra
+  const { dirs: given, base = 0, around: outer, ...rest } = extra
   const dirs = given && given.length === text.length ? given : base || RTL.test(text) ? resolveBidi(text, base) : undefined
-  if (!dirs) return measureOne(env, text, s, rest)
+  if (!dirs) return measureOne(env, text, s, rest, undefined, outer)
   const out: TextSeg[] = []
   for (let a = 0; a < text.length; ) {
     let b = a + 1
     while (b < text.length && dirs[b] === dirs[a]) b++
-    add(out, await measureOne(env, text.slice(a, b), s, rest, levelOf(dirs[a], base)))
+    add(out, await measureOne(env, text.slice(a, b), s, rest, dirs[a], around(text, a, b, outer)))
     a = b
   }
   return out
 }
 
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
-async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number): Promise<TextSeg[]> {
+async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
   // small capitals: lower case letters as capitals of 4/5 the size (each stretch measured alone)
   if (s.smallCaps && !s.caps && /\p{Ll}/u.test(text)) {
     const out: TextSeg[] = []
     // (a letter's combining marks stay with it)
     for (const m of text.matchAll(/(?:\p{Ll}\p{M}*)+|[^\p{Ll}]+/gu)) {
       const lower = /\p{Ll}/u.test(m[0])
-      add(out, await measureOne(env, lower ? m[0].toUpperCase() : m[0], lower ? { ...s, smallCaps: false, sz: (s.sz ?? env.size) * 0.8 } : { ...s, smallCaps: false }, extra, lvl))
+      add(out, await measureOne(env, lower ? m[0].toUpperCase() : m[0], lower ? { ...s, smallCaps: false, sz: (s.sz ?? env.size) * 0.8 } : { ...s, smallCaps: false }, extra, lvl, around(text, m.index, m.index + m[0].length, outer)))
     }
     return out
   }
@@ -416,7 +327,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   // character spacing as Word allows it (-1584 to 1584 pt)
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing })
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -462,7 +373,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         // (a letter and its marks that Helvetica has as one character)
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
-        const code = stdCode(cp)
+        const code = stdCode(lvl !== undefined && lvl & 1 ? mirrored(cp) : cp)
         const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
@@ -718,6 +629,8 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   // the directions of the paragraph's text, worked out over all of it (a space between two runs goes the way both sides do)
   const base = ps.bidi ? 1 : 0
   let dirs = new Map<number, Uint8Array>()
+  /** for each run with letters of another next to them that they join with */
+  let joins = new Map<number, Around>()
   if (mixedDirections(p)) {
     // (the text of every run but its fields' is the same on every page: the directions are those of the last time
     // while the fields show the same)
@@ -728,7 +641,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
       else if (x.t === 'ref' && x.fld && !x.ptab) fields += `${ri}:${f.late(x.fld, x.text) ?? x.text}\0`
     })
     const known = resolved.get(p)
-    if (known && known.fields === fields) dirs = known.dirs
+    if (known && known.fields === fields) ({ dirs, joins } = known)
     else {
       const parts: [number, string][] = []
       if (p.marker?.text) parts.push([-1, p.marker.text + (p.marker.tab ? '\t' : '')])
@@ -740,20 +653,25 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         // (a picture or box; one that floats takes no room in the line)
         else if (!x.fl) parts.push([ri, '\uFFFC'])
       })
-      const all = resolveBidi(parts.map((x) => x[1]).join(''), base)
+      const whole = parts.map((x) => x[1]).join('')
+      const all = resolveBidi(whole, base)
       let at = 0
-      for (const [ri, t] of parts) dirs.set(ri, all.subarray(at, (at += t.length)))
-      resolved.set(p, { fields, dirs })
+      for (const [ri, t] of parts) {
+        const near = around(whole, at, at + t.length)
+        if (near) joins.set(ri, near)
+        dirs.set(ri, all.subarray(at, (at += t.length)))
+      }
+      resolved.set(p, { fields, dirs, joins })
     }
   }
   /** a run's cache key: its text, and the directions it is measured with */
-  const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}` : text)
+  const keyOf = (ri: number, text: string) => (dirs.size ? `${text}\0${base}${dirSig(dirs.get(ri) ?? new Uint8Array(0))}\0${joins.get(ri)?.join('\0') ?? ''}` : text)
   // (how far the first line starts before its place, for a number that ends there or is centred on it)
   let early = 0
   if (p.marker && p.marker.text) {
     add(segs, await once(p.marker, async () => {
       const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
-      return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), base })
+      return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), around: joins.get(-1), base })
     }))
     if (p.marker.jc) {
       for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
@@ -821,13 +739,13 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         // (text in a symbol font read as Unicode, from an RTF file: the font's own glyphs, where its file is there)
         const sym = symbolFontOf(x.s.font)
-        const measure = async () => measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), base })
+        const measure = async () => measureText(env, unsoft(sym ? await symbolText(env.fonts, text, sym, runLook(env, x.s)) : text), x.s, { href: linkOf(x.href), tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base })
         add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         if (text.includes(SOFT)) await addSoft(segAt[ri], softAt(text, x.s))
         break
       }
       case 'field':
-        add(segs, await measureText(env, fieldText(x, f), x.s, { tc: x.tc, dirs: dirs.get(ri), base }))
+        add(segs, await measureText(env, fieldText(x, f), x.s, { tc: x.tc, dirs: dirs.get(ri), around: joins.get(ri), base }))
         break
       case 'ref': {
         // a run with an alignment tab is kept as one object: here its text is set around its tabs, each of its kind
@@ -847,12 +765,12 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
         const math = !!x.math || !!x.eq
-        const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
+        const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), around: joins.get(ri), base })
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
         if (!text && x.note) {
           const look = runLook(env, x.s)
           const d = dirs.get(ri)?.[0]
-          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: d } : {}) })
         }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
@@ -880,7 +798,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
           const d = dirs.get(ri)?.[0]
-          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
         }
         break
       }
@@ -1301,21 +1219,30 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   // (right-to-left text, and numbers and left-to-right text in it, stand in the order the bidirectional algorithm gives)
   const base = rtl ? 1 : 0
   if (rtl || parts.some(([s]) => s.lvl)) {
-    // (the spaces that end the line stand at the paragraph's end of it, whatever text they follow)
-    const ordered: typeof parts = []
-    const levels: number[] = []
-    let trail = 0
-    for (const part of parts) {
-      const [s, a, b, si] = part
-      const own = s.lvl !== undefined ? s.lvl : base
-      const cut = s.k === 'obj' || si < inkEnd.s ? b : si > inkEnd.s ? a : Math.min(b, Math.max(a, inkEnd.i))
-      if (cut > a) ordered.push([s, a, cut, si]), levels.push(own)
-      if (cut < b) {
-        ordered.push([s, cut, b, si]), levels.push(base)
-        if (s.k === 'text') for (let i = cut; i < b; i++) trail += s.adv[i]
+    // (a tab stands between what it parts, also inside a run all of one direction)
+    parts = parts.flatMap(([s, a, b, si]) => {
+      if (s.k !== 'text') return [[s, a, b, si] as (typeof parts)[number]]
+      const cut: typeof parts = []
+      // (the part's own characters only: a run can go on for many lines)
+      for (let i = a; i < b; i++) {
+        if (s.text[i] !== '\t') continue
+        if (i > a) cut.push([s, a, i, si])
+        cut.push([s, i, i + 1, si])
+        a = i + 1
       }
-    }
-    parts = visualOrder(ordered, levels)
+      if (b > a) cut.push([s, a, b, si])
+      return cut
+    })
+    // (the spaces that end the line stand at the paragraph's end of it, whatever text they follow)
+    const line = orderLine(
+      parts,
+      base,
+      ([s]) => s.lvl ?? base,
+      ([s, a, b, si]) => (s.k === 'obj' || si < inkEnd.s ? b : si > inkEnd.s ? a : Math.min(b, Math.max(a, inkEnd.i))),
+    )
+    let trail = 0
+    for (const [s, a, b] of line.trail) if (s.k === 'text') for (let i = a; i < b; i++) trail += s.adv[i]
+    parts = line.parts
     // (in a right-to-left paragraph they hang out at the left)
     if (rtl) x -= trail
   }

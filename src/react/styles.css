@@ -822,7 +822,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-bul { display: inline-block; text-indent: 0; white-space: pre; }
 /* the same mark of a paragraph that is being edited (see EditPara) */
-.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-width: var(--bul-w, 0); padding-right: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); }
+.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-width: var(--bul-w, 0); padding-inline-end: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); }
 /* (a picture as the mark: as large as `BulletPicture` shows it) */
 .de-txt-edit [data-bul-img]::before { height: 0.7em; min-width: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {

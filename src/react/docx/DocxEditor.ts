@@ -2649,7 +2649,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
     const t = this.tableAt(bi)
     if (!t) return
-    const g = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
+    const at = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)
+    const g = at?.g ?? 0
     const mk = (tpl: { blocks: Block[] }) => this.cellPara(tpl)
     let next: Table | null = t
     let caret = `${bi}.${ri}.${ci}.0`
@@ -2663,12 +2664,14 @@ export class DocxEditor implements RichHost<Paragraph> {
         caret = `${bi}.${ri + 1}.0.0`
         break
       case 'colLeft':
-        next = insertCol(t, g, false, mk)
+      case 'colRight': {
+        // (the sides are those seen: of a right-to-left table the column at the left is the one after)
+        const after = (kind === 'colRight') !== !!t.bidi
+        // (after a merged cell: after the last column it covers)
+        next = insertCol(t, after ? g + Math.max(1, at?.cell.colSpan ?? 1) - 1 : g, after, mk)
+        if (after) caret = `${bi}.${ri}.${ci + 1}.0`
         break
-      case 'colRight':
-        next = insertCol(t, g, true, mk)
-        caret = `${bi}.${ri}.${ci + 1}.0`
-        break
+      }
       case 'delRow':
         next = deleteRow(t, ri, mk)
         if (next) {
@@ -2754,7 +2757,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** Borders of the selected cells; `css` is the line drawn ('0.5pt solid #000000'). */
   setCellBorders(preset: BorderPreset, css = '0.5pt solid #000000') {
     const r = this.cellRange()
-    if (r) this.putTable(r.bi, r.t, setBorders(r.t, r.rect, preset, css), r.rect.r0, r.rect.g0)
+    // (left and right are the sides seen: a right-to-left table says them the other way round)
+    const side = r?.t.bidi && preset === 'left' ? 'right' : r?.t.bidi && preset === 'right' ? 'left' : preset
+    if (r) this.putTable(r.bi, r.t, setBorders(r.t, r.rect, side, css), r.rect.r0, r.rect.g0)
   }
 
   /** Fill of the selected cells (null: no fill). */
@@ -4064,7 +4069,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       hl: rs.hl ?? rs.shd,
       sz: rs.sz ?? p.markSz ?? this.defaultSz,
       font: rs.font ?? p.markFont ?? this.defaultFont,
-      align: p.ps.align ?? 'left',
+      align: p.ps.align ?? (p.ps.bidi ? 'right' : 'left'),
       style: p.sid,
       lst: pendingList ? listOf(p) : p.lst,
       canUndo: this.canUndo,

@@ -75,7 +75,7 @@ export interface ParaStyle {
   pageBreakBefore?: boolean
   outline?: number
   contextual?: boolean
-  /** a right-to-left paragraph (w:bidi): read for the PDF layout */
+  /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
 
@@ -774,6 +774,11 @@ export interface Table {
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'
   indL?: number
+  /**
+   * a right-to-left table (w:bidiVisual): its columns from the right, and all it says about left and right the other way
+   * round, `align` and `indL` too (see `shownCell`, `tableSide`)
+   */
+  bidi?: boolean
   w?: number
 }
 
