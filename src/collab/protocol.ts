@@ -253,6 +253,9 @@
  * - 119: *Replace* in a cell whose text has parts with fonts of their own keeps those parts (`replaceInRuns`): a copy of
  *   before would make the cell plain. A sheet that hides the rows its file does not list (`zeroHeight`) hides them, its
  *   digest tells which were shown since, and unhiding all from a row on says so of the sheet
+ * - 119: in a workbook, deleting a thread of comments deletes its replies, and a reply to a thread that is not there
+ *   is not kept (a copy of before keeps them aside); an Undo or Redo of a comment with nothing left to take back goes on
+ *   to the step before
  */
 export const OPS_REV = 119
 

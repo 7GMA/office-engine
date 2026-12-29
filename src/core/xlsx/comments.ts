@@ -67,6 +67,36 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
     return guidOf(id)
   }
 
+  /**
+   * A thread is kept whole: deleted, its replies go with it, and a reply to a thread that is not there is not kept. A
+   * file has no place for a reply without its thread: the copies that were there would hold what one that joined since,
+   * from the workbook as it was saved then, does not, and would show it the day the thread is set again.
+   */
+  override put(id: string, c: DocComment | null, kept?: boolean): DocComment | null {
+    const k = this.key(id)
+    const was = this.map.get(k) ?? null
+    if (c?.parent) {
+      const under = this.threaded(c, (i) => this.map.get(i))
+      if (!under) return was
+      c = under
+    }
+    const prev = super.put(id, c, kept)
+    if (!c && was && !was.parent) for (const r of [...this.map.values()]) if (r.parent === k) this.set(r.id, null)
+    return prev
+  }
+
+  /**
+   * Reply `c` under its thread, among the comments `at` knows: one that answers a comment which became a reply itself
+   * (two threads started on one cell) goes to the thread that one answers. Null: there is no thread for it.
+   */
+  threaded(c: DocComment, at: (id: string) => DocComment | null | undefined): DocComment | null {
+    const parent = at(this.key(c.parent!))
+    if (!parent) return null
+    if (!parent.parent) return c
+    const root = at(parent.parent)
+    return root && !root.parent ? { ...c, parent: parent.parent } : null
+  }
+
   protected override canon(c: DocComment): DocComment {
     const text = fileText(c.text)
     const out: DocComment = { id: guidOf(c.id), author: userOf(c.author), time: readTime(writeTime(fileText(c.time))), text }

@@ -11,6 +11,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
+import { checkedComment } from '../core/comments'
 import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
@@ -293,9 +294,14 @@ export class XlsxCollabWorker {
   private async run(op: XOp): Promise<XlsxEditResult | null> {
     const ed = this.ed
     switch (op.t) {
-      // comments are set through the engine (main-thread adapter)
-      case 'comment':
-        return null
+      case 'comment': {
+        const c = op.c === null ? null : checkedComment(op.c)
+        const key = (id: string) => this.wb.comments.key(id)
+        if (op.c !== null && (!c || key(c.id) !== key(op.cid))) throw new Error('Invalid comment')
+        const was = this.wb.comments.get(key(op.cid)) ?? null
+        const res = ed.setComment(op.cid, c, op.kept)
+        return res && { ...res, was }
+      }
       case 'set': {
         const at = await this.sheet(op.sheet)
         // (rows inserted meanwhile can push a cell past the end of the sheet: dropped, as they drop what is there)

@@ -315,7 +315,7 @@ Comments are offered where the open file can hold them. Pictures, PDF files, sou
 
 `focus` shows a thread when the document opens (a link from a notification): the panel opens on it and the document scrolls to its place.
 
-`onEvent` is called for the changes made in this viewer (not for collaborators' — each of them reports their own):
+`onEvent` is called for the changes made in this viewer (not for collaborators' — each of them reports their own). It is not called for what Undo and Redo do to comments (in a workbook they take back and make again comments as they do edits of cells): a host that keeps its own copy of the comments follows the document's `comment` event, or `comments.list`.
 
 | `CommentEvent` | Meaning                                                                                     |
 |----------------|---------------------------------------------------------------------------------------------|
@@ -759,6 +759,7 @@ await doc.call('xlsx.text', 0, 'csv') // the same in the form of the CSV it was 
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator; also sent when Accept all, Reject all or their Undo changes its text
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
+// in a workbook a thread is kept whole: deleting it (`null`) deletes its replies, and a reply to a thread that is not there is not kept
 const blob = await doc.call('save')        // edited file
 await doc.call('save', undefined, { time: new Date(), by: 'Ann' }) // …that says when it was changed, and by whom
 const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as

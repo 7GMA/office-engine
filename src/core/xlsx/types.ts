@@ -1,3 +1,4 @@
+import type { DocComment } from '../comments'
 import type { ColumnRename } from './formula/transform'
 import type { Fill, ShownSigns } from './numfmt'
 
@@ -591,6 +592,8 @@ export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
 export interface XlsxEditResult {
+  /** `xlsx.comment` in a room: what the comment was */
+  was?: DocComment | null
   /** the chart sheets, where the sheets changed: they stand among them */
   chartSheets?: ChartSheetInfo[]
   /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
@@ -615,6 +618,8 @@ export interface XlsxEditResult {
   imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
+  /** in a room: an Undo or Redo of a comment with nothing left to take back (others deleted or answered it) */
+  stale?: boolean
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
