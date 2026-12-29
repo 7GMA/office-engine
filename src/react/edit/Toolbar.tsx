@@ -812,7 +812,7 @@ const subscribeCustom = (f: () => void) => {
   }
 }
 
-export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: string[]; noneLabel?: string }) {
+export function ColorBtn(props: { icon: IconName; title: string; value?: string; onPick: (c: string | null) => void; palette?: string[]; noneLabel?: string; disabled?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLSpanElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
@@ -853,12 +853,12 @@ export function ColorBtn(props: { icon: IconName; title: string; value?: string;
   )
   return (
     <span ref={ref} className="de-tb-color" onMouseDownCapture={onMouseDownCapture}>
-      <ToolButton title={props.title} iconName={props.icon} expanded={open} onClick={() => setOpen((o) => !o)}>
+      <ToolButton title={props.title} iconName={props.icon} expanded={open} disabled={props.disabled} onClick={() => setOpen((o) => !o)}>
         <span className="de-tb-swatch" style={{ background: cssColor(props.value) ?? 'transparent' }} />
       </ToolButton>
       {/* kept mounted while the OS picker is open (the popover closes) */}
       <input ref={pickerRef} type="color" className="de-tb-native" tabIndex={-1} aria-hidden />
-      {open && (
+      {open && !props.disabled && (
         <PopBox onMouseDown={keep}>
           <button type="button" className="de-tb-none" onClick={() => (props.onPick(null), setOpen(false))}>
             {props.noneLabel ?? t.common.none}

@@ -6,9 +6,10 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { startCollab } from '../src/collab'
+import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
-import type { SlideModel } from '../src/core/pptx/types'
+import type { SlideModel, SlideOp } from '../src/core/pptx/types'
 import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
@@ -494,11 +495,11 @@ describe('Undo in a text that has nothing more to take back (#818)', () => {
 
 describe('in a room, only what a person typed and undid again, with nobody else in between, leaves their history (#818)', () => {
   /** two people on one box; `settle` waits until both have all of it */
-  async function room() {
+  async function room(transport = (hub: CollabHub): MemoryTransport => new MemoryTransport(hub)) {
     const hub = new CollabHub()
     const open = async (name: string) => {
       const client = await DocumentClient.open(new Blob([deck(para(run('Title'))) as BlobPart]), { worker: false, name: 'a.pptx' })
-      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub), room: 'r', user: { name } }) }
+      return { client, collab: startCollab(client, { transport: transport(hub), room: 'r', user: { name } }) }
     }
     const a = await open('Ann')
     const b = await open('Bob')
@@ -531,6 +532,285 @@ describe('in a room, only what a person typed and undid again, with nobody else 
     s.editor.end()
     await s.editor.flush()
   }
+
+  const read = async (x: Room['a']) => (await x.client.call('pptx.slide', 0)) as SlideModel
+
+  /** holds back what it is given to send, until `release` */
+  class Held extends MemoryTransport {
+    private held?: Parameters<MemoryTransport['send']>[0][]
+    hold() {
+      this.held = []
+    }
+    release() {
+      for (const m of this.held!.splice(0)) super.send(m)
+      this.held = undefined
+    }
+    override send(m: Parameters<MemoryTransport['send']>[0]) {
+      if (this.held) this.held.push(m)
+      else super.send(m)
+    }
+  }
+  /** an input method's composition in the box, ended with `data` by `end` */
+  const compose = (s: Box) => {
+    const input = s.editor.input as unknown as { composing: Sel | null; onCompEnd(e: { data: string }): void }
+    input.composing = s.editor.input.lastSel
+    return (data: string) => (input.onCompEnd({ data }), s.after())
+  }
+
+  test('no view hears of the slide with what was typed here taken off, while it is put on again over another’s change (#690)', async () => {
+    const lines: Held[] = []
+    const r = await room((hub) => (lines.push(new Held(hub)), lines.at(-1)!))
+    const s = await editorOn(r.a.client)
+    const heard: string[] = []
+    r.a.client.on('collab:pptx', ({ slide, model }) => {
+      if (slide !== 0 || !model) return
+      s.editor.incoming(model)
+      s.after()
+      const el = model.els.find((e) => e.t === 'shape' && e.sid === 900)
+      heard.push(el?.t === 'shape' ? el.text!.paras[0].runs.map((x) => x.text).join('') : '')
+      heard.push(s.editor.paras[0].runs.map((x) => x.text).join(''))
+    })
+    // Ann's words are on their way when Bob's change of the same slide arrives
+    lines[0].hold()
+    s.select(0, 5)
+    s.type(' ann')
+    await s.editor.flush()
+    await r.b.client.call('pptx.shapes', 0, [{ op: 'fill', top: 900, color: '#ff0000' }])
+    for (let i = 0; i < 300 && !r.a.collab.session.rev; i++) await new Promise((ok) => setTimeout(ok, 2))
+    await r.a.collab.session.idle()
+    expect(r.a.collab.pending).toBeGreaterThan(0)
+    lines[0].release()
+    await r.settle()
+    expect(heard.length).toBeGreaterThan(0)
+    expect([...new Set(heard)]).toEqual(['Title ann'])
+    expect(await r.text(r.a)).toBe('Title ann')
+    expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+    r.close()
+  }, 30_000)
+
+  test('a composition that ends with nothing writes nothing, and the box then takes what another wrote meanwhile (#690)', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    s.select(0, 5)
+    const end = compose(s)
+    const other = await editorOn(r.b.client)
+    other.type('BOB ')
+    await other.editor.flush()
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    end('')
+    await s.editor.flush()
+    await r.settle()
+    s.after()
+    expect(await r.text(r.a)).toBe('BOB Title')
+    expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+    expect(s.editor.paras[0].runs.map((x) => x.text).join('')).toBe('BOB Title')
+    r.close()
+  }, 30_000)
+
+  test('typing taken back before it was sent writes nothing, and the box then takes what another wrote meanwhile (#690)', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    s.select(0, 5)
+    s.type('!')
+    const other = await editorOn(r.b.client)
+    other.type('BOB ')
+    await other.editor.flush()
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    s.backspace()
+    await s.editor.flush()
+    await r.settle()
+    s.after()
+    expect(await r.text(r.a)).toBe('BOB Title')
+    expect(s.editor.paras[0].runs.map((x) => x.text).join('')).toBe('BOB Title')
+    r.close()
+  }, 30_000)
+
+  /** what a view keeps of the slides, by number, and drops as `PptxView` does: on news of a new list, and on its own */
+  const viewOf = (client: DocumentClient) => {
+    const slides = new Map<number, SlideModel>()
+    client.on('collab:pptx', (res) => {
+      if (res.meta) slides.clear()
+      else if (res.model && res.slide !== undefined) slides.set(res.slide, res.model)
+    })
+    const run = async (op: SlideOp) => {
+      Object.assign(client.info.pptx!, await client.call('pptx.slides', op))
+      slides.clear()
+    }
+    return { slides, run }
+  }
+
+  for (const [name, op] of [
+    ['deletes an earlier slide', { op: 'delete', index: 0 }],
+    ['adds a slide before it', { op: 'add', after: 0 }],
+    ['moves it', { op: 'move', from: 2, to: 0 }],
+    ['duplicates an earlier slide', { op: 'duplicate', index: 0 }],
+  ] as const)
+    test(`one who ${name} and edits a shape before the room answered is shown each slide under its number (#690)`, async () => {
+      const lines: Held[] = []
+      const r = await room((hub) => (lines.push(new Held(hub)), lines.at(-1)!))
+      const view = viewOf(r.a.client)
+      lines[0].hold()
+      const listed = view.run(op)
+      const top = ((await r.a.client.call('pptx.slide', 2)) as SlideModel).els.find((e) => e.top !== undefined)!.top!
+      const edit = r.a.client.call('pptx.shapes', 2, [{ op: 'fill', top, color: '#ff0000' }])
+      await r.a.collab.session.idle()
+      lines[0].release()
+      await Promise.all([listed, edit])
+      await r.settle()
+      for (const [i, model] of view.slides) expect(model).toEqual((await r.a.client.call('pptx.slide', i)) as SlideModel)
+      expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+      r.close()
+    }, 30_000)
+
+  /** the box of `s` as the view has it in a room: its text written before the slides are renumbered */
+  const hosted = (client: DocumentClient, s: Box) => registerHost(client, 'pptx', { endEditing: () => s.editor.end(), flushText: () => s.editor.flush() })
+  /** `settle`, failing and not waiting for ever when a session does not go on */
+  const goesOn = (r: Room) => Promise.race([r.settle(), new Promise((_, no) => setTimeout(() => no(new Error('a session hangs')), 3000))])
+
+  test('another adds a slide while something typed is not yet written: it is written, and both go on', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    const off = hosted(r.a.client, s)
+    s.select(0, 5)
+    s.type(' ann')
+    await r.b.client.call('pptx.slides', { op: 'add', after: -1 })
+    await goesOn(r)
+    expect(r.a.client.info.pptx!.slides).toEqual(r.b.client.info.pptx!.slides)
+    // (the slide of the box is the second one now)
+    const title = async (x: Room['a']) => JSON.stringify(await x.client.call('pptx.slide', 1))
+    expect(await title(r.a)).toContain('Title ann')
+    expect(await title(r.b)).toContain('Title ann')
+    off()
+    r.close()
+  }, 30_000)
+
+  test('catching up tells of a deleted slide before another gets its part name: what is typed then is not written there', async () => {
+    const lines: MemoryTransport[] = []
+    const r = await room((hub) => (lines.push(new MemoryTransport(hub)), lines.at(-1)!))
+    const slides = () => r.a.client.info.pptx!.slides
+    const last = slides().length - 1
+    const part = slides()[last].path
+    const seen: boolean[] = []
+    r.a.client.on('collab:pptx', () => seen.push(slides().some((s) => s.path === part)))
+    lines[0].drop()
+    await r.b.client.call('pptx.slides', { op: 'delete', index: last })
+    await r.b.client.call('pptx.slides', { op: 'add', after: last - 1 })
+    expect(r.b.client.info.pptx!.slides[last].path).toBe(part)
+    await r.b.client.call('pptx.shapes', 0, [{ op: 'fill', top: 900, color: '#ff0000' }])
+    lines[0].connect()
+    await r.settle()
+    // (one notice for each batch: a box open on the slide is closed by the first)
+    expect(seen).toEqual([false, true, true])
+    expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+    r.close()
+  }, 30_000)
+
+  test('text typed while one’s own slide command waits for the room is written to its slide, and the session goes on', async () => {
+    const lines: Held[] = []
+    const r = await room((hub) => (lines.push(new Held(hub)), lines.at(-1)!))
+    const view = viewOf(r.a.client)
+    lines[0].hold()
+    // (the slide before the box's goes: there is none before the first, so one is added there)
+    const listed = view.run({ op: 'add', after: -1 })
+    await r.a.collab.session.idle()
+    const s = await editorOn(r.a.client)
+    const off = hosted(r.a.client, s)
+    s.select(0, 5)
+    s.type(' ann')
+    lines[0].release()
+    await goesOn(r)
+    await listed
+    // (and more once the box's slide has its new number)
+    s.type(' more')
+    await s.editor.flush()
+    await goesOn(r)
+    const title = async (x: Room['a']) => JSON.stringify(await x.client.call('pptx.slide', 1))
+    expect(await title(r.a)).toContain('Title ann more')
+    expect(await title(r.b)).toContain('Title ann more')
+    expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+    off()
+    r.close()
+  }, 30_000)
+
+  test('an open box takes what another typed meanwhile, its caret where it was, and keeps it when typed on (#690)', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    s.select(0, 5)
+    const other = await editorOn(r.b.client)
+    other.type('BOB ')
+    await other.editor.flush()
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    s.after()
+    expect(s.editor.input.lastSel).toEqual({ a: { pa: '0', o: 9 }, f: { pa: '0', o: 9 } })
+    s.type(' ALICE')
+    await s.editor.flush()
+    await r.settle()
+    expect(await r.text(r.a)).toBe('BOB Title ALICE')
+    expect(await r.xml(r.a)).toBe(await r.xml(r.b))
+    // Undo takes back this one's typing alone
+    s.editor.undo()
+    await s.editor.flush()
+    s.editor.end()
+    await s.editor.flush()
+    await r.settle()
+    expect(await r.text(r.a)).toBe('BOB Title')
+    r.close()
+  }, 30_000)
+
+  test('a paragraph another added is taken too, and after typing that was written: it stays in the history', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    s.select(0, 5)
+    s.type(' one')
+    await s.editor.flush()
+    await r.settle()
+    const other = await editorOn(r.b.client)
+    other.select(0, 0)
+    other.enter()
+    other.select(0, 0)
+    other.type('New')
+    await other.editor.flush()
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    s.after()
+    expect(s.editor.paras).toHaveLength(2)
+    expect(s.editor.input.lastSel?.a).toEqual({ pa: '1', o: 9 })
+    expect(s.editor.typed).toBe(false)
+    s.editor.end()
+    await s.editor.flush()
+    await r.settle()
+    expect(await r.text(r.a)).toBe('NewTitle one')
+    // (leaving the box does not take what was typed before out of the history)
+    expect(await r.history(r.a)).toBe(1)
+    r.close()
+  }, 30_000)
+
+  test('a change of the slide that leaves the text as it is keeps the typing to undo', async () => {
+    const r = await room()
+    const s = await editorOn(r.a.client)
+    s.select(0, 5)
+    s.type(' one')
+    await s.editor.flush()
+    await r.settle()
+    await r.b.client.call('pptx.shapes', 0, [{ op: 'fill', top: 900, color: '#ff0000' }])
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    expect(s.editor.typed).toBe(true)
+    // (with something typed and not yet written, the box keeps its own)
+    s.type(' two')
+    const other = await editorOn(r.b.client)
+    other.type('BOB ')
+    await other.editor.flush()
+    await r.settle()
+    s.editor.incoming(await read(r.a))
+    expect(s.editor.paras[0].runs.map((x) => x.text).join('')).toBe('Title one two')
+    s.editor.end()
+    await s.editor.flush()
+    r.close()
+  }, 30_000)
 
   test('a step on a slide that another deletes does not take the earlier typing with it', async () => {
     const r = await room()

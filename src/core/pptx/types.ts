@@ -246,20 +246,26 @@ export type SlideEl = (
    * px, the size the drawing was laid out for (see `fitDiagram`); none of them is selected or edited by itself.
    */
   | { t: 'diagram'; box: Box; w: number; h: number; els: SlideEl[] }
-) & { top?: number; action?: ClickAction }
+) & {
+  top?: number
+  action?: ClickAction
+  /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
+  framed?: true
+}
 
 /** 'text', 'line', 'image' or any DrawingML preset geometry name (rect, ellipse, star5, chevron…) */
 export type ShapeKind = 'text' | 'line' | 'image' | (string & {})
 
 export type ShapeOp =
-  | { op: 'xfrm'; top: number; box: Box }
+  /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
+  | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
   | { op: 'line'; top: number; color?: string | null; w?: number; dash?: string }
   | { op: 'order'; top: number; to: 'front' | 'back' | 'forward' | 'backward' }
   | { op: 'duplicate'; top: number; dx?: number; dy?: number }
-  /** vertical text anchor of a text shape (by shape id) */
-  | { op: 'anchor'; sid: number; anchor: 't' | 'ctr' | 'b' }
+  /** vertical text anchor of a text shape (by shape id), or of the cell [row, column] of table `sid` */
+  | { op: 'anchor'; sid: number; anchor: 't' | 'ctr' | 'b'; cell?: [number, number] }
   /** slide background color (null = follow layout) */
   | { op: 'bg'; color: string | null }
   | { op: 'insert'; kind: ShapeKind; box: Box; text?: string; rid?: string }

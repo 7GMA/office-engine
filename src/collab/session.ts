@@ -95,6 +95,12 @@ export interface Adapter<Op> {
   /** after a remote batch / rebase was applied (views refresh here) */
   settled?(): void
   /**
+   * After each task of the session that may have applied or taken back operations, whatever came of it, and after each
+   * batch of a catch-up. A rebase is done in one go: an adapter that tells its views of each operation holds that back
+   * until here, so that nobody hears of the document with what was typed in this copy taken off and not yet put back.
+   */
+  taskDone?(): void
+  /**
    * A fingerprint of the document (a short string), the same on every replica that holds the same document: called
    * only when no local op is pending, so it is that of the room's document after batch `rev`. The hub compares the
    * clients' fingerprints of one `rev`, and a client whose copy differs from the others' stops (`diverged`) instead
@@ -294,6 +300,10 @@ export class CollabSession<Op = unknown> {
   private log: Entry<Op>[] = []
   private inflight: { id: string; base: number; items: Item<Op>[] } | null = null
   private buffer: Item<Op>[] = []
+  /** local ops submitted and not yet made, in order */
+  private asked = new Set<() => Promise<void>>()
+  /** told of one more, and of the end of the `prepare` that is waiting */
+  private wake?: () => void
   private queue: Promise<void>
   private joined = false
   private online = false
@@ -465,8 +475,10 @@ export class CollabSession<Op = unknown> {
 
   /** applies a local op (through the adapter) and shares it; resolves with the adapter's result */
   submit(op: Op): Promise<unknown> {
-    return new Promise((resolve, reject) =>
-      this.enqueue(async () => {
+    return new Promise((resolve, reject) => {
+      // made once: by its own task, or before that by a `prepare` that waits for it (see there)
+      const make = async () => {
+        if (!this.asked.delete(make)) return
         if (this.status === 'error') return reject(new Error(this.error ?? 'Collaboration stopped'))
         if (this.closed) return reject(new Error('Collaboration closed'))
         if (this.adapter.pessimistic?.(op)) {
@@ -499,9 +511,14 @@ export class CollabSession<Op = unknown> {
           this.keeping?.keeper.touch()
           resolve(res.result)
         }
+      }
+      this.asked.add(make)
+      this.wake?.()
+      this.enqueue(async () => {
+        await make()
         await this.flush()
-      }),
-    )
+      })
+    })
   }
 
   /** registers a local op the caller already applied (synchronously); `undo` reverts it */
@@ -1007,10 +1024,19 @@ export class CollabSession<Op = unknown> {
       })
       // (whatever adds or settles a local op is queued)
       .then(() => {
+        this.taskDone()
         this.persist()
         this.tell()
         this.takeNext()
       })
+  }
+
+  private taskDone() {
+    try {
+      this.adapter.taskDone?.()
+    } catch (e) {
+      console.error('[office-engine collab]', e)
+    }
   }
 
   private tell() {
@@ -1043,6 +1069,9 @@ export class CollabSession<Op = unknown> {
         this.emit('peers', [...this.peers.values()])
         for (const b of m.log) {
           await this.onBatch(b)
+          // (each is a rebase of its own. Told once at the end, a view would take a slide that came meanwhile under the
+          // part name of a deleted one for that one, and a long catch-up would show nothing until it is through)
+          this.taskDone()
           // a batch that cannot be merged stopped the session: it does not go live again with the rest unread (the
           // document stayed editable, and what was typed forked from the room's)
           if (this.statusNow() === 'error') return
@@ -1265,7 +1294,25 @@ export class CollabSession<Op = unknown> {
    */
   private async prepare(ops: Op[]) {
     try {
-      await this.adapter.prepare?.(ops)
+      const work = this.adapter.prepare?.(ops)
+      if (!work) return
+      let over = false
+      const done = work.finally(() => {
+        over = true
+        this.wake?.()
+      })
+      // (it may fail while something asked is still being made: that is told below, not as a rejection nobody handled)
+      done.catch(() => {})
+      // What it waits for may be asked of this session (text being typed, written before slides are renumbered), and
+      // the task for that is queued behind the one waiting here: it would never come. It is made now, in the order asked,
+      // on the document as it still is, and sent after this task as if it had been made just before.
+      while (!over) {
+        const make = this.asked.values().next().value
+        if (make) await make()
+        else await new Promise<void>((r) => (this.wake = r))
+      }
+      this.wake = undefined
+      await done
     } catch (e) {
       console.error('[office-engine collab] prepare failed', e)
     }

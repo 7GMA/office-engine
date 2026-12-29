@@ -218,6 +218,44 @@ function textOf(model: SlideModel, sid: number, cell?: [number, number]): TextBo
   return undefined
 }
 
+/** the paragraphs as they are written */
+const specsOf = (paras: EPara[]): PParaSpec[] =>
+  paras.map((p) => ({
+    k: p.k,
+    algn: p.algnSet ? p.algn : undefined,
+    ...p.pp,
+    runs: p.runs.map((r) =>
+      r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true, set: r.d as PRunSet | undefined } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
+    ),
+    ...(!p.runs.length && p.caret ? { end: { src: p.caret.src as [number, number] | undefined, set: p.caret.d as PRunSet | undefined } } : {}),
+  }))
+
+/** what a text says and how, without what only says where that stands in the file */
+const said = (body: TextBody) => JSON.stringify(body.paras.map(({ k, ver, runs, ...p }) => [p, runs.map(({ src, ...r }) => r)]))
+
+/** the characters of the paragraphs, a field as one, with a line break between two */
+const flat = (paras: EPara[]) => paras.map((p) => p.runs.map((r) => (r.t === 'fld' ? '\uFFFC' : (r.text ?? ''))).join('')).join('\n')
+
+/**
+ * Where the point `at` of the paragraphs `was` is in the paragraphs `now`: before what differs, it stays; after it, it
+ * stays as far from the end; in it, it goes to its end.
+ */
+function movedPoint(at: Sel['a'], was: EPara[], now: EPara[]): Sel['a'] {
+  const a = flat(was)
+  const b = flat(now)
+  const before = was.slice(0, Number(at.pa))
+  const off = before.reduce((n, p) => n + plen(p.runs) + 1, 0) + at.o
+  const most = Math.min(a.length, b.length)
+  let head = 0
+  while (head < most && a[head] === b[head]) head++
+  let tail = 0
+  while (tail < most - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+  let to = off <= head ? off : off >= a.length - tail ? off + b.length - a.length : b.length - tail
+  let pa = 0
+  while (pa < now.length - 1 && to > plen(now[pa].runs)) to -= plen(now[pa++].runs) + 1
+  return { pa: String(pa), o: Math.max(0, Math.min(to, plen(now[pa].runs))) }
+}
+
 /**
  * The runs of an edited paragraph, each told how its characters look in the paragraph read back (`read`): the size a
  * level gives, say. Its own style is left as it is. All as they were when the two do not hold the same number of
@@ -249,6 +287,8 @@ function viewed(runs: RRun[], read: TRun[], lvl: number): RRun[] {
 /** an edit of a text on its way to the presentation */
 interface Write {
   slide: number
+  /** the slide's part: its number can change before this is written */
+  part?: string
   sid: number
   cell?: [number, number]
   paras: EPara[]
@@ -325,13 +365,23 @@ export class PptxEditor implements RichHost<EPara> {
     return this.sid >= 0
   }
 
+  /** the text as the presentation was last known to have it (see `incoming`) */
+  /** the part of the slide of the text: it stays its slide while the number changes */
+  part?: string
+  private known = ''
+  /** the paragraphs as last read, or sent to be written: a write of the same says nothing, and takes out what others wrote */
+  private written = ''
+  /** the slide of the text as last heard of, and whether the box is still to take its text (`incoming`) */
+  private latest?: SlideModel
+  private waiting = false
+
   begin(slide: number, sid: number, body: TextBody, cell?: [number, number], box?: TextSize) {
     this.end()
     this.slide = slide
+    this.part = this.client.info?.pptx?.slides[slide]?.path
     this.sid = sid
     this.cell = cell
-    this.body = body
-    this.paras = (body.paras.length ? body.paras : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
+    this.take(body)
     this.first = { paras: this.paras, size: box && { w: box.w, h: box.h, box: true } }
     this.history = []
     this.future = []
@@ -339,6 +389,58 @@ export class PptxEditor implements RichHost<EPara> {
     this.step = true
     this.clip = Math.random().toString(36).slice(2)
     this.stamp = Promise.resolve(this.client.call('pptx.stamp')).catch(() => 0)
+  }
+
+  private take(body: TextBody) {
+    this.body = body
+    this.known = said(body)
+    this.paras = (body.paras.length ? body.paras : [{ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, runs: [], endSz: 18 } as TPara]).map(toEdit)
+    this.written = JSON.stringify(specsOf(this.paras))
+    this.waiting = false
+  }
+
+  /**
+   * The slide of the text being edited was changed by others, and is now `model`. The box takes the text as it is now,
+   * the caret staying by what it was by: left with what it began with, its next write would take their text out again.
+   * What was typed here before is in the presentation; Undo inside the text goes on there, as after `apart`. Not while
+   * something typed here is still on its way or an input method is composing: the box takes it when that is over. What
+   * is written meanwhile is this box's paragraphs as a whole, over theirs (the last writer wins, nothing is merged).
+   */
+  incoming(model: SlideModel) {
+    if (this.sid < 0) return
+    this.latest = model
+    this.waiting = this.unwritten || this.input.isComposing
+    if (this.waiting) return
+    const body = textOf(model, this.sid, this.cell)
+    if (!body || said(body) === this.known) return
+    const was = this.paras
+    // (one not yet drawn from the last time it was taken: the page still shows the paragraphs before those)
+    const sel = this.pendingSel ?? this.input.sel() ?? this.input.lastSel
+    const ver = Math.max(0, ...was.map((p) => p.ver ?? 0)) + 1
+    this.take(body)
+    this.paras = this.paras.map((p) => ({ ...p, ver }))
+    this.first = undefined
+    this.history = []
+    this.future = []
+    this.step = true
+    this.stamp = Promise.resolve(this.client.call('pptx.stamp')).catch(() => 0)
+    if (sel) {
+      const to = { a: movedPoint(sel.a, was, this.paras), f: movedPoint(sel.f, was, this.paras) }
+      if (this.pend) this.pend = { ...this.pend, at: movedPoint(this.pend.at, was, this.paras) }
+      this.pendingSel = this.input.lastSel = to
+      this.pendingNoRefocus = true
+    }
+    this.onChange?.()
+    this.emitState(this.state())
+  }
+
+  /** an input method is done: what was to be taken after it can be */
+  composed() {
+    this.retake()
+  }
+
+  private retake() {
+    if (this.waiting && this.latest) this.incoming(this.latest)
   }
 
   /** how many steps of the presentation's history are behind the text being edited: none of its own among them */
@@ -573,22 +675,21 @@ export class PptxEditor implements RichHost<EPara> {
     clearTimeout(this.timer)
     if (this.sid >= 0 && this.changedSinceCommit) {
       this.changedSinceCommit = false
-      const specs: PParaSpec[] = this.paras.map((p) => ({
-        k: p.k,
-        algn: p.algnSet ? p.algn : undefined,
-        ...p.pp,
-        runs: p.runs.map((r) =>
-          r.t === 'fld' ? { text: '', src: r.src as [number, number], fld: true, set: r.d as PRunSet | undefined } : { text: r.text ?? '', src: r.src as [number, number] | undefined, set: r.d as PRunSet | undefined },
-        ),
-        ...(!p.runs.length && p.caret ? { end: { src: p.caret.src as [number, number] | undefined, set: p.caret.d as PRunSet | undefined } } : {}),
-      }))
-      this.commits.push({ slide: this.slide, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.textSize(), step: this.step })
-      this.step = false
+      const specs = specsOf(this.paras)
+      const json = JSON.stringify(specs)
+      // (an input method that ended with nothing, typing taken back before it was sent: nothing to say, see `written`)
+      if (json !== this.written) {
+        this.written = json
+        this.commits.push({ slide: this.slide, part: this.part, sid: this.sid, cell: this.cell, paras: this.paras, specs, size: this.textSize(), step: this.step })
+        this.step = false
+      }
     }
     if (!this.committing) {
       this.committing = this.drainCommits().finally(() => {
         this.committing = undefined
-        if (!this.unwritten) this.onWritten?.()
+        if (this.unwritten) return
+        this.retake()
+        this.onWritten?.()
       })
     }
     return this.committing
@@ -644,18 +745,30 @@ export class PptxEditor implements RichHost<EPara> {
         await c.run()
         continue
       }
+      // (where its slide is now; -1: the slide is gone, and what was typed on it with it)
+      const at = () => {
+        const slides = this.client.info?.pptx?.slides
+        return c.part && slides ? slides.findIndex((s) => s.path === c.part) : c.slide
+      }
+      const slide = at()
+      if (slide < 0) {
+        this.commits.shift()
+        continue
+      }
       let model: SlideModel
       try {
-        model = await this.client.call('pptx.setText', c.slide, c.sid, c.specs, c.cell, c.step, c.size)
+        model = await this.client.call('pptx.setText', slide, c.sid, c.specs, c.cell, c.step, c.size)
       } catch (e) {
         // Retain a failed snapshot for retry, including after the active shape changes: but not for ever. An edit the
         // worker refuses every time would fail every save from here on, the edits made after it never written.
         c.failed = (c.failed ?? 0) + 1
         if (c.failed >= MAX_COMMIT_TRIES) this.commits.shift()
+        this.written = ''
         throw e
       }
       this.commits.shift()
-      this.onCommitted?.(c.slide, model)
+      const now = at()
+      if (now >= 0) this.onCommitted?.(now, model)
       this.adopt(c.paras, c.sid, c.cell, model)
     }
   }
@@ -668,6 +781,12 @@ export class PptxEditor implements RichHost<EPara> {
    * is composing in them: its end is an edit, and so read back too.
    */
   private adopt(sent: EPara[], sid: number, cell: [number, number] | undefined, model: SlideModel) {
+    const body = this.sid === sid && this.cell?.[0] === cell?.[0] && this.cell?.[1] === cell?.[1] ? textOf(model, sid, cell) : undefined
+    if (body) {
+      this.known = said(body)
+      // (what was written is in this one too: what others wrote before it was written over)
+      this.latest = model
+    }
     if (this.sid < 0 || this.paras !== sent || this.input.isComposing) return
     const read = textOf(model, sid, cell)?.paras
     if (read?.length !== sent.length) return

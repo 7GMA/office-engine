@@ -338,6 +338,48 @@ describe('collab', () => {
     b.session.close()
   })
 
+  test('an operation that fails to be prepared while another is being made is told once, not as a rejection nobody handled', async () => {
+    /** the resource of `Bob`’s change cannot be had, and this is known while a change asked meanwhile is still being made */
+    class Failing extends TextAdapter {
+      fails = false
+      asked?: () => void
+      prepare() {
+        if (!this.fails) return Promise.resolve()
+        this.fails = false
+        return new Promise<void>((_, no) => {
+          this.asked?.()
+          setTimeout(() => no(new Error('cannot fetch it')), 2)
+        })
+      }
+    }
+    const hub = new CollabHub()
+    const a = new Failing()
+    const b = new TextAdapter()
+    const ann = new CollabSession<TOp>(new MemoryTransport(hub), a, { room: 'f', user: { name: 'Ann' } })
+    const bob = new CollabSession<TOp>(new MemoryTransport(hub), b, { room: 'f', user: { name: 'Bob' } })
+    await settle([ann, bob])
+    const rejected: unknown[] = []
+    const hear = (e: unknown) => rejected.push(e)
+    process.on('unhandledRejection', hear)
+    a.fails = true
+    let mine: Promise<unknown> | undefined
+    a.asked = () => {
+      const apply = a.apply.bind(a)
+      a.apply = ((op: TOp) => new Promise((r) => setTimeout(() => r(apply(op)), 20))) as never
+      mine = ann.submit({ t: 'ins', at: 0, s: 'A' })
+    }
+    await bob.submit({ t: 'ins', at: 0, s: 'B' })
+    await settle([ann, bob])
+    await mine
+    await settle([ann, bob])
+    process.off('unhandledRejection', hear)
+    expect(rejected).toEqual([])
+    expect(a.text).toBe(b.text)
+    expect([...a.text].sort().join('')).toBe('AB')
+    ann.close()
+    bob.close()
+  })
+
   test('presence and peers', async () => {
     const hub = new CollabHub()
     const a = new CollabSession<TOp>(new MemoryTransport(hub), new TextAdapter(), { room: 'p', user: { name: 'Ann' } })

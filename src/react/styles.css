@@ -1187,6 +1187,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-h-n, .de-h-s { cursor: ns-resize; }
 .de-h-e, .de-h-w { cursor: ew-resize; }
 .de-slide-editable [data-top] { cursor: move; }
+/* a shape of which only the outline is drawn takes the pointer there alone */
+.de-slide-editable .de-el:has(> .de-hits) { pointer-events: none; }
+.de-slide-editable .de-hits > path { pointer-events: stroke; }
 .de-slide-editable [data-sid] { cursor: text; }
 .de-present {
   position: fixed;
@@ -1208,6 +1211,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-el[data-unseen] { pointer-events: none; }
 .de-present [data-act] > .de-el[data-unseen] { pointer-events: auto; }
 .de-present[data-awake] [data-act] > .de-el, .de-present[data-awake] span[data-act] { cursor: pointer; }
+.de-slide-frame:not(.de-slide-editable) span[data-act], .de-slide-frame:not(.de-slide-editable) [data-act] > .de-el { cursor: pointer; }
 .de-present .de-slide { box-shadow: none; }
 /* (a hidden slide that was asked for is shown as any other: pale is its mark in the editor) */
 .de-present .de-hidden-slide { opacity: 1; }
