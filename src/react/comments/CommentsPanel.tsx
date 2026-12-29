@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { initialsOf, type CommentUser, type DocComment } from '../../core/comments'
+import { initialsOf, timeText, type CommentUser, type DocComment } from '../../core/comments'
 import { PEER_COLORS } from '../../collab/protocol'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog } from '../common/Dialog'
@@ -245,7 +245,7 @@ function Item({ ctl, c, root, now, onMenu }: { ctl: CommentsCtl; c: DocComment; 
         <Avatar u={c.author} />
         <div className="de-cm-who">
           <span className="de-cm-name">{c.author.name}</span>
-          <time className="de-cm-time" dateTime={c.time} title={c.time ? new Date(c.time).toLocaleString(str.locale) : undefined}>
+          <time className="de-cm-time" dateTime={c.time} title={timeText(c.time, str.locale)}>
             {ago(c.time, now, str)}
           </time>
         </div>

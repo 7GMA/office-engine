@@ -152,7 +152,7 @@ const decided = async (d: Doc, accept: boolean) => {
 }
 
 describe('Enter and joining paragraphs are marked (#770)', () => {
-  const MARK = (tag: string) => new RegExp(`<w:pPr><w:rPr><w:${tag} w:id="\\d+" w:author="Me" w:date="[^"]+"/></w:rPr></w:pPr>`)
+  const MARK = (tag: string) => new RegExp(`<w:pPr><w:rPr><w:${tag} w:id="\\d+" w:author="Me" w:date="[^"]+" w16du:dateUtc="[^"]+"/></w:rPr></w:pPr>`)
 
   test('Enter writes the mark as inserted; the file read again is accepted and rejected', async () => {
     const d = await docx(t('Alpha'))

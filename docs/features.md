@@ -452,6 +452,8 @@ Stored the Office way, so Word, Excel and PowerPoint show them:
 | XLSX   | `threadedComments/*.xml`, `persons/person.xml`, plus the legacy `comments*.xml` + VML Excel keeps next to them        | notes (legacy comments) are read as one-comment threads; a note nobody answered or changed stays a note                                                |
 | PPTX   | modern comments `comments/modernComment_*.xml`, `authors.xml`                                                         | legacy comments are read as one-comment threads and written back as modern comments                                                                    |
 
+**Times** of comments and tracked changes in a DOCX file are written as Word writes them: in `w:date` what the clock of their author said, and beside it the moment in UTC (`w16cex:dateUtc`, `w16du:dateUtc`). A moment is shown in the zone of the reader. Where a file has only `w:date` (Word before it wrote the other), the time is shown as it stands, whatever its `Z` says; so are tracked changes saved by version 0.23 and earlier of this editor, which wrote UTC there. In a room both times come with the change, so every copy writes the same.
+
 Comment text is plain (lines kept); formatting inside comments read from a file is kept while the comment is not edited. Ids are durable: a comment keeps its id after saving and reopening (DOCX durable ids, XLSX / PPTX GUIDs). A comment is kept as its file gives it back (the time to the second, a workbook comment under a GUID and one thread per cell, a slide comment at a place the file can say), so what is listed before a save is what is listed after it.
 
 ## File menu

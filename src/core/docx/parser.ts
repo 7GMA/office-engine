@@ -520,7 +520,7 @@ const CHANGE_NAMES: ReadonlySet<string> = new Set(['ins', 'moveTo', 'del', 'move
 /** the mark of what stands in the change element `c`, inside what has the mark `around` */
 function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   const id = markId(c.a.id)
-  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
+  const tc: TrackMark = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.a.dateUtc ? { utc: c.a.dateUtc } : {}), ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
   // a deletion inside an insertion: both stay (rejecting everything must take the text out)
   if (tc.k === 'del' && around?.k === 'ins') tc.ins = around
   return tc

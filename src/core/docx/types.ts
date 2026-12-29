@@ -133,8 +133,10 @@ export interface TrackMark {
   /** the change's w:id in the file */
   id?: string
   author?: string
-  /** ISO date */
+  /** its w:date: the time its author's clock said, with a `Z` that is not meant (see `momentOf`) */
   date?: string
+  /** that moment in UTC (w16du:dateUtc), when it is known */
+  utc?: string
   /** a deletion of text someone inserted (Word's w:ins around w:del): that insertion, still to be accepted or rejected */
   ins?: TrackMark
   /** the change is a move (w:moveFrom / w:moveTo), written back as one */

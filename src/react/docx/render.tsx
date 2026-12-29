@@ -1,6 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import { memo, useMemo, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
+import { momentOf, timeText } from '../../core/comments'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -43,7 +44,8 @@ export interface RenderCtx {
 const tcTitle = (ctx: RenderCtx, tc: TrackMark, date: boolean) => {
   const t = ctx.t ?? en
   const what = tc.k === 'ins' ? t.docx.inserted : t.docx.deleted
-  return `${tc.author ? t.docx.changeBy(what, tc.author) : what}${date && tc.date ? ` · ${new Date(tc.date).toLocaleString(t.locale)}` : ''}`
+  const at = date && timeText(momentOf(tc.date, tc.utc), t.locale)
+  return `${tc.author ? t.docx.changeBy(what, tc.author) : what}${at ? ` · ${at}` : ''}`
 }
 
 const pt = (v: number | undefined) => (v ? `${+v.toFixed(2)}pt` : undefined)

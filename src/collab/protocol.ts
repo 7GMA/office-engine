@@ -135,8 +135,11 @@
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
  * - 57: a filled series repeats the formats of its source cells in turn, where it gave every new cell that of the last
+ * - 58: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
+ *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
+ *   presentation has its time in UTC
  */
-export const OPS_REV = 57
+export const OPS_REV = 58
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
