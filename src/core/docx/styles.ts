@@ -1,9 +1,9 @@
-import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
+import { applyTint, BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
-import { dict } from '../dict'
+import { dict, own } from '../dict'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -14,6 +14,17 @@ export const HIGHLIGHT: Record<string, string> = dict({
 /** a WordprocessingML color (six hex digits; `auto` and anything else: none) as `#rrggbb` */
 export const hexColor = (v: string | undefined): string | undefined =>
   v && v !== 'auto' && /^[0-9a-fA-F]{6}$/.test(v) ? '#' + v.toLowerCase() : undefined
+
+const THEME_NAMES: Record<string, string> = dict({
+  dark1: 'dk1', text1: 'dk1', light1: 'lt1', background1: 'lt1', dark2: 'dk2', text2: 'dk2', light2: 'lt2', background2: 'lt2', hyperlink: 'hlink', followedHyperlink: 'folHlink',
+})
+/** the color `w:themeColor` names, made lighter or darker by `w:themeTint` or `w:themeShade` (two hex digits: what stays of it) */
+export function themeHex(theme: Theme, a: Record<string, string>): string | undefined {
+  const color = own(theme.colors, THEME_NAMES[a.themeColor] ?? a.themeColor)
+  if (!color) return undefined
+  const part = (v: string | undefined) => (/^[0-9a-f]{2}$/i.test(v ?? '') ? parseInt(v!, 16) / 255 : 1)
+  return applyTint(applyTint(color, part(a.themeShade) - 1), 1 - part(a.themeTint))
+}
 
 /** the share of `w:color` in a shading pattern (0 to 1; `pct12`, `pct37`… have a half more); stripes and crosses: a quarter, as from a DOC file */
 function patternShare(val: string | undefined): number {

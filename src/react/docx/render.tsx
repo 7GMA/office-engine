@@ -93,7 +93,7 @@ function trackCss(tc: TrackMark, run: CSSProperties): CSSProperties {
  * The color of automatic text over a fill, for the element with the fill: white on a dark one, black on a light one.
  * The text inside inherits it, so the nearest fill behind a run counts (the caret is as the text is).
  */
-const inkOver = (fill: string | undefined): CSSProperties => {
+export const inkOver = (fill: string | undefined): CSSProperties => {
   const ink = autoInk(fill)
   return ink ? { color: ink, caretColor: ink } : {}
 }

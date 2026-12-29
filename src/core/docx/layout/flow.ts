@@ -16,7 +16,7 @@ import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type Page
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
-import { blocksKey, breakPara, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Room } from './para'
+import { blocksKey, breakPara, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Room } from './para'
 
 export interface FlowInput {
   blocks: Block[]
@@ -1103,7 +1103,7 @@ class Flow {
     const s = p.began
     const W = s.w * PX
     const H = s.h * PX
-    const items: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, W, H), fill: { t: 'color', color: { r: 255, g: 255, b: 255, a: 1 } } }]
+    const items: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, W, H), fill: { t: 'color', color: color(this.input.meta.back) ?? { r: 255, g: 255, b: 255, a: 1 } } }]
     const sec = this.sections[p.sec]
     // page borders
     const pbr = sec.sx?.borders

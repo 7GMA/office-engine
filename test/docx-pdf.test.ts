@@ -112,6 +112,38 @@ async function broken(p: Paragraph, width: number): Promise<{ text: string[]; li
   return { text, lines: ls }
 }
 
+describe('the color of the pages (#763)', () => {
+  const back = async (el: string, settings = '<w:displayBackgroundShape/>') => {
+    const body = para('Invitation') + table([['cell']], { tcPr: () => '<w:shd w:val="clear" w:fill="FFFFFF"/>' })
+    const parts = { settings, files: { 'word/document.xml': wordPart('document', `${el}<w:body>${body}<w:sectPr>${sect()}</w:sectPr></w:body>`) } }
+    const { input } = await open('', parts)
+    const [page] = await layout('', parts)
+    const hex = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('')
+    const first = page.items[0] as Extract<DrawItem, { t: 'path' }>
+    const ink = (t: string) => texts(page.items).filter((x) => t.includes(x.text)).map((x) => hex(x.fill))[0]
+    return [input.meta.back, hex((first.fill as { color: { r: number; g: number; b: number } }).color), ink('Invitation'), ink('cell')]
+  }
+
+  test('they are painted with it, and automatic text is white on a dark one', async () => {
+    expect(await back('<w:background w:color="1F3864"/>')).toEqual(['#1f3864', '1f3864', 'ffffff', '000000'])
+    expect(await back('<w:background w:color="FFF2CC"/>')).toEqual(['#fff2cc', 'fff2cc', '000000', '000000'])
+  })
+
+  test('a color of the theme, darker or lighter', async () => {
+    expect((await back('<w:background w:themeColor="accent1"/>'))[0]).toBe('#4472c4')
+    expect((await back('<w:background w:color="auto" w:themeColor="text1"/>'))[0]).toBe('#000000')
+    expect((await back('<w:background w:themeColor="background1" w:themeShade="80"/>'))[0]).toBe('#808080')
+    expect((await back('<w:background w:themeColor="text1" w:themeTint="33"/>'))[0]).toBe('#cccccc')
+  })
+
+  test('white when the settings do not have it shown, or it is no color', async () => {
+    const white = [undefined, 'ffffff', '000000', '000000']
+    expect(await back('<w:background w:color="1F3864"/>', '')).toEqual(white)
+    expect(await back('<w:background w:color="1F3864"/>', '<w:displayBackgroundShape w:val="0"/>')).toEqual(white)
+    for (const a of ['w:color="auto"', 'w:color="red;x"', 'w:themeColor="toString"', 'w:themeColor="none"', '']) expect(await back(`<w:background ${a}/>`)).toEqual(white)
+  })
+})
+
 describe('line breaking', () => {
   test('a line ends at the last space that fits; the spaces stay on it', async () => {
     // "aaa bbb ccc" is 3 + 3 + 3 characters and two spaces: 152 px

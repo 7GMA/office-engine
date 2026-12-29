@@ -900,6 +900,8 @@ export interface DocxMeta {
   breakShort?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
+  /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */
+  back?: string
   /** final page setup known (end of document reached) */
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */

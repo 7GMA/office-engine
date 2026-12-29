@@ -289,8 +289,9 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       const blocks: Block[] = []
       let failed: string | undefined
       let lang: string | undefined
+      let back: string | undefined
       listeners.add((event, data) => {
-        if (event === 'docx:meta') lang = (data as Events['docx:meta']).lang
+        if (event === 'docx:meta') ({ lang, back } = data as Events['docx:meta'])
         if (event === 'docx:blocks') blocks.push(...(data as Block[]))
         else if (event === 'docx:done') failed = (data as Events['docx:done']).error
       })
@@ -309,7 +310,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
       } else if (to === 'txt') out = docxToText(blocks)
       else {
         const images = await pictureData(blocks, (t) => call('part', t) as Promise<Blob>)
-        out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: baseName(name), images, lang: info.imported || info.from ? undefined : lang })
+        out = to === 'md' ? docxToMarkdown(blocks, images) : docxToHtml(blocks, { title: baseName(name), images, lang: info.imported || info.from ? undefined : lang, back })
       }
     } else if (info.kind === 'xlsx') {
       if (to === 'xlsx') out = (await call('save')) as Blob
