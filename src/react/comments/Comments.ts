@@ -423,6 +423,11 @@ export class CommentsCtl {
     }
   }
 
+  /** the time of a comment made now; a DOCX file has the time of this clock too, which the copies of a room have to write alike */
+  private now(): Pick<DocComment, 'time' | 'zone'> {
+    return { time: nowIso(), ...(this.host?.kind === 'docx' ? { zone: -new Date().getTimezoneOffset() } : {}) }
+  }
+
   /** posts the thread being written */
   async post(text: string, mentions: CommentUser[]): Promise<boolean> {
     const draft = this.state.draft
@@ -433,7 +438,7 @@ export class CommentsCtl {
       return false
     }
     const id = newCommentId(host.kind)
-    const c: DocComment = { id, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
+    const c: DocComment = { id, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}), ...(draft.at ? { at: draft.at } : {}) }
     if (!(await this.write(id, c))) return false
     // (the document may have changed while the comment was being written)
     if (draft.unplaced || (host.attach && !(await host.attach(id, draft)))) {
@@ -454,7 +459,7 @@ export class CommentsCtl {
     const root = this.list.get(rootId)
     if (!this.canComment || !root || !text.trim()) return false
     const id = newCommentId(this.host?.kind ?? 'docx')
-    const c: DocComment = { id, parent: rootId, author: this.author(), time: nowIso(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
+    const c: DocComment = { id, parent: rootId, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
     // answering a resolved thread opens it again, as in Word
     if (root.done && !(await this.write(rootId, { ...root, done: undefined }))) return false
     if (!(await this.write(id, c))) return false

@@ -150,8 +150,11 @@
  *   changed with the field
  * - 65: in a document, a size, an alternative text or a new picture of a group or a drawing canvas goes to what is the
  *   drawing's own, and its members keep theirs
+ * - 66: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
+ *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
+ *   presentation has its time in UTC
  */
-export const OPS_REV = 65
+export const OPS_REV = 66
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

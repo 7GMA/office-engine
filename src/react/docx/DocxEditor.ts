@@ -2,6 +2,7 @@
  * Main-thread DOCX editing host: owns undo history and paragraph mutations,
  * mirrors every change to the worker (which regenerates the XML).
  */
+import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { mirrored } from '../../core/docx/styles'
@@ -3317,9 +3318,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the name tracked changes made here are signed with */
   author: () => string = () => 'Me'
 
-  /** the mark of a change made now */
+  /** the mark of a change made now: with the time of this clock too, which the copies of a room have to write alike */
   private mark(): TrackMark {
-    return { k: 'ins', author: this.author(), date: new Date().toISOString().replace(/\.\d+Z$/, 'Z') }
+    const now = new Date()
+    return { k: 'ins', author: this.author(), date: wallTime(now.getTime(), -now.getTimezoneOffset()), utc: isoOf(now.getTime()) }
   }
   onTracking?: (on: boolean) => void
 

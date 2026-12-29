@@ -289,11 +289,13 @@ Comments are offered where the open file can hold them. Pictures, PDF files, sou
 | `CommentEvent` | Meaning                                                                                     |
 |----------------|---------------------------------------------------------------------------------------------|
 | `type`         | `'add'`, `'reply'`, `'edit'`, `'delete'`, `'resolve'`, `'reopen'`                           |
-| `comment`      | the comment (`DocComment`: `id`, `parent?`, `author`, `time`, `text`, `mentions?`, `done?`) |
+| `comment`      | the comment (`DocComment`: `id`, `parent?`, `author`, `time`, `text`, `mentions?`, `done?`, `zone?`) |
 | `thread`       | the thread's first comment                                                                  |
 | `mentioned`    | people mentioned by this change: all of a new comment's, those an edit added                |
 | `participants` | the people who wrote the thread's other comments (not the one who made the change)          |
 | `quote`        | what the thread points at: the commented text, `Sheet1!B3`, `Slide 2`                       |
+
+`time` is ISO 8601, in UTC. In a DOCX file from an older version of Word it has no zone (`2026-12-24T09:15:00`): the file says only what the clock of the comment's author said (`new Date(time)` takes it as local time, as Word does). A comment a host writes itself (`comments.set`) may have a time with an offset, or `zone` (minutes ahead of UTC): the file then also has the time of that clock, which older versions of Word show.
 
 A comment's author and mentions carry the `id` the host gave (stored in the file's people / persons / authors list), so a host can tell its users apart after the file was saved and reopened. Ownership (edit / delete) is by `user.id` when there is one, else by name.
 
