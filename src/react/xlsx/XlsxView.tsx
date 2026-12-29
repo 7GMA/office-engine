@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, MAX_JOINED, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
@@ -18,13 +18,14 @@ import { useFileOps, useViewer, useSelectAll } from '../common/Slots'
 import { useViewCommands, type TextFormat } from '../controller'
 import { cellFormat, cellPatch, marksAfter } from '../edit/format'
 import { Status } from '../common/Status'
+import { ZoomControl } from '../common/ZoomControl'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog, Toast } from '../common/Dialog'
 import { FindBar } from '../docx/FindBar'
 import { XlsxToolbar, type MergeMode } from './XlsxToolbar'
 import { FilterCard, FILTER_CARD_W } from './FilterCard'
 import { Btn, Icon } from '../edit/Toolbar'
-import { sheetName } from '../../core/names'
+import { sheetNameFault } from '../../core/names'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
 import { formatValue, type ShownSigns } from '../../core/xlsx/numfmt'
@@ -35,8 +36,12 @@ import { seriesNames } from '../../core/xlsx/series'
 import { dateEditText } from '../../core/xlsx/typed-date'
 import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
+import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
+import { outlineAlong, outlineLevels, outlineSides } from './outline-margin'
+import type { Fold, SheetOutline } from '../../core/xlsx/outline'
+import { chartPrintable, ChartSheetView } from './ChartSheetView'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { photoTurn } from '../edit/picture'
 import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
@@ -44,7 +49,7 @@ import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
-import { filteredRow } from '../../core/xlsx/filtered'
+import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
@@ -68,7 +73,8 @@ import { cmd, isApple, keyOf, shortcut } from '../common/keys'
 import { sheetCommand } from './sheet-keys'
 
 const BLOCK = 128
-const HH = 22
+/** the height of the column headings */
+const HEAD_H = 22
 const MAX_SCROLL_PX = 12_000_000
 /** rows above and below the view fitted to their text with it, at least: they scroll in at their height */
 const FIT_MARGIN = 20
@@ -104,6 +110,15 @@ interface CachedBlock {
 }
 
 class SheetState {
+  /** the zoom the sheet was saved at, and the one the user has set for it since (kept while the document is open) */
+  savedZoom = 1
+  zoom?: number
+  headings = true
+  /** its grouped rows and columns (null: none; undefined: not read yet) */
+  outline?: SheetOutline | null
+  /** how often its rows and columns were laid out anew, and how often when `outline` was read: it is read again after each, the one read before shown until then */
+  layouts = 0
+  outlineAt = -1
   rows = 0
   cols = 0
   done = false
@@ -268,7 +283,7 @@ interface Clip extends CopyOnClipboard {
 }
 
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
-const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'gridlines', 'colWidth', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
+const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'outline', 'gridlines', 'colWidth', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
 
 class XlsxStore {
   /** by the sheet's place in the list now (what the worker's calls take): moved along when the list changes */
@@ -419,6 +434,25 @@ class XlsxStore {
     this.sheets = states
   }
 
+  /** the user's zoom of a sheet: of the view alone, the file keeps its own */
+  /** the tabs whose color was read or is being read, by their parts' paths (where the workbook did not bring them) */
+  colored = new Set<string>()
+  /** what was read of them, by path: put on the list of sheets again when an edit replaces it */
+  tabColors = new Map<string, string>()
+
+  private colorTab(sheet: number, color: string | null) {
+    const meta = this.client.info.xlsx as WorkbookMeta
+    const path = meta.sheets[sheet]?.path
+    if (!path) return
+    this.colored.add(path)
+    if (color) this.tabColors.set(path, color)
+  }
+
+  zoomTo(sheet: number, zoom: number) {
+    this.sheet(sheet).zoom = zoom
+    this.emit()
+  }
+
   sheet(i: number): SheetState {
     let s = this.sheets.get(i)
     if (!s) {
@@ -448,7 +482,10 @@ class XlsxStore {
       s.fits = p.colInfo?.filter((ci) => ci.fit !== undefined && ci.w > 0) ?? []
       s.freeze(p.frozen)
       s.gridLines = p.gridLines ?? true
+      s.savedZoom = p.zoom ?? 1
+      s.headings = p.headings ?? true
     }
+    if (p.tabColor !== undefined) this.colorTab(p.sheet, p.tabColor)
     for (const [r, px] of p.rowSizes) {
       s.rowAxis.set(r, px)
       s.rowBase.set(r, px)
@@ -572,6 +609,11 @@ class XlsxStore {
     }
     if (res.sheets) {
       meta.sheets = res.sheets
+      meta.chartSheets = res.chartSheets
+      // (the path of a part that is gone may be given to a later sheet)
+      const paths = new Set([...res.sheets, ...(res.chartSheets ?? [])].map((x) => x.path))
+      for (const p of this.colored) if (!paths.has(p)) this.colored.delete(p)
+      for (const p of this.tabColors.keys()) if (!paths.has(p)) this.tabColors.delete(p)
       this.relist(res.sheets)
       this.emit()
       return
@@ -586,6 +628,7 @@ class XlsxStore {
     const s = this.sheet(res.sheet)
     if (res.layout) {
       const l = res.layout
+      s.layouts++
       s.rowAxis = new Axis(l.defaultRowH || s.rowAxis.def)
       s.colAxis = new Axis(l.defaultColW || s.colAxis.def)
       for (const ci of l.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
@@ -776,6 +819,25 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
   }
 }
 
+/** how many tabs' colors are read together, where the file comes by ranges */
+const TABS_AT_ONCE = 4
+
+/** the tabs, in the file's order: the sheets that show, the chart sheets among them */
+function tabsOf(meta: WorkbookMeta): (SheetInfo | ChartSheetInfo)[] {
+  const charts = meta.chartSheets?.filter((c) => !c.hidden) ?? []
+  const at = (i: number) => charts.filter((c) => Math.min(c.before, meta.sheets.length) === i)
+  return [...meta.sheets.flatMap((s, i) => [...at(i), ...(s.hidden ? [] : [s])]), ...at(meta.sheets.length)]
+}
+
+/** a tab of the color the file gives it: filled with it, a line of it under the selected one; its name in black or white, whichever reads */
+function tabLook(color: string | undefined): { className: string; style?: CSSProperties } {
+  if (!color) return { className: 'de-tab' }
+  const [r, g, b] = hexToRgb(color).map((v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4))
+  // (WCAG's relative luminance: under this, white has the higher contrast)
+  const ink = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179 ? WHITE_INK : BLACK_INK
+  return { className: 'de-tab de-tab-colored', style: { '--de-tab-color': color, '--de-tab-color-ink': ink } as CSSProperties }
+}
+
 export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const meta = client.info.xlsx as WorkbookMeta
   const visible = meta.sheets.filter((s) => !s.hidden)
@@ -795,8 +857,22 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const curId = store.idOf(cur)
   if (curId !== active) setActive(curId)
   store.shown = curId
+  /** the chart sheet shown in place of the sheet, by the path of its part */
+  const [chartPath, setChartPath] = useState(() => (initialSheet === undefined ? meta.activeChart : undefined))
+  const chartSheet = meta.chartSheets?.find((c) => c.path === chartPath && !c.hidden)
+  // (a chart sheet has no cells: the text of the sheet selected before is not offered in its place)
+  const onChart = !!chartSheet
+  const { setNoText } = useViewer()
+  useEffect(() => {
+    if (!onChart) return
+    setNoText(true)
+    return () => setNoText(false)
+  }, [onChart, setNoText])
   /** opens the sheet at place `i` */
-  const show = (i: number) => setActive((store.shown = store.idOf(i)))
+  const show = (i: number) => {
+    setChartPath(undefined)
+    setActive((store.shown = store.idOf(i)))
+  }
   const [, bump] = useForceUpdate()
   useEffect(() => store.subscribe(bump), [store, bump])
   const state = store.sheet(cur)
@@ -821,14 +897,14 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
-    paper: (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
-    printable: (web) => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs, web),
+    paper: chartSheet ? undefined : (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
+    printable: (web) => (chartSheet ? chartPrintable(client, chartSheet, str) : sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs, web)),
     text: (format) => client.call('xlsx.text', cur, format, undefined, store.signs),
     stats: () => {
       const s = store.sheet(cur)
       return [
         [str.xlsx.sheets, `${n(meta.sheets.length)}${meta.sheets.some((x) => x.hidden) ? str.xlsx.hiddenSheets(meta.sheets.filter((x) => x.hidden).length, str.locale) : ''}`],
-        [str.xlsx.currentSheet, meta.sheets[cur]?.name ?? ''],
+        [str.xlsx.currentSheet, chartSheet?.name ?? meta.sheets[cur]?.name ?? ''],
         [str.xlsx.usedRange, `${str.xlsx.usedRangeValue(s.rows, s.cols, str.locale)}${s.done ? '' : str.xlsx.usedRangeLoading}`],
       ]
     },
@@ -857,7 +933,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       }
     },
   })
-  // a sheet added, deleted, moved or renamed clears the worker's undo history
+  // a sheet added, copied, deleted, moved or renamed clears the worker's undo history (hidden or shown, it does not)
   const historyCleared = () => {
     store.history = { undo: 0, redo: 0 }
     viewer.ctl?.update({ canUndo: false, canRedo: false })
@@ -892,7 +968,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       // (a sheet deleted here takes what was being typed in it: that is no news to the one who deleted it)
       if (gone && res) setEdit((e) => (e?.sheet === gone ? null : e))
       store.applied(res, meta)
-      historyCleared()
+      if (op.op !== 'hide') historyCleared()
       viewer.setDirty(true)
       // (only to the one who duplicated: the others of a room did not ask for the copy)
       if (res?.notCopied) setNote(str.xlsx.notCopied(res.notCopied.map((w) => str.xlsx.lacked[w]).join(str.xlsx.lackedSeparator)))
@@ -914,14 +990,13 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     const index = store.indexOf(id)
     const old = meta.sheets[index]
     if (!old || raw === old.name) return
-    const name = sheetName(raw)
-    if (!name) return setNote(str.xlsx.sheetNameEmpty)
-    if (meta.sheets.some((x) => x.index !== index && x.name.toLowerCase() === name.toLowerCase())) return setNote(str.xlsx.sheetNameTaken(name))
-    const said: string[] = []
-    if (raw.trim().length > 31) said.push(str.xlsx.sheetNameShortened(name))
-    if (/[\\/?*[\]:]/.test(raw)) said.push(str.xlsx.sheetNameInvalidChars)
-    if (name !== old.name) void bookOp({ op: 'rename', index, name: raw })
-    if (said.length) setNote(said.join(' '))
+    // (a name a sheet cannot have is refused, not changed: a formula typed with it would name no sheet)
+    const fault = sheetNameFault(raw)
+    const faults = { empty: str.xlsx.sheetNameEmpty, long: str.xlsx.sheetNameTooLong, chars: str.xlsx.sheetNameInvalidChars, quote: str.xlsx.sheetNameQuote, reserved: str.xlsx.sheetNameReserved }
+    if (fault) return setNote(faults[fault])
+    const name = raw.trim()
+    if ([...meta.sheets.filter((x) => x.index !== index), ...(meta.chartSheets ?? [])].some((x) => x.name.toLowerCase() === name.toLowerCase())) return setNote(str.xlsx.sheetNameTaken(name))
+    if (name !== old.name) void bookOp({ op: 'rename', index, name })
   }
   /** the sheet added right after sheet `id` (a new one, or its copy) */
   const after = (id: string) => () => store.idOf(store.indexOf(id) + 1)
@@ -939,6 +1014,13 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     const next = store.idOf(rest[shownNear(rest, index - 1)]?.index ?? 0)
     void bookOp({ op: 'delete', index }, () => next)
   }
+  const hideSheet = (id: string) => {
+    const index = store.indexOf(id)
+    const rest = meta.sheets.filter((_, i) => i !== index)
+    const next = store.idOf(rest[shownNear(rest, index - 1)]?.index ?? 0)
+    void bookOp({ op: 'hide', index, hidden: true }, () => next)
+  }
+  const unhideSheet = (id: string) => void bookOp({ op: 'hide', index: store.indexOf(id), hidden: false }, () => id)
   const curRef = useRef(cur)
   curRef.current = cur
 
@@ -1050,6 +1132,13 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
 
   const [edit, setEdit] = useState<EditState | null>(null)
   typingIn.current = !!edit
+  // The shown sheet was hidden (by someone else in a room): on to one with a tab, as after hiding it here, once nothing
+  // is being typed. A hidden sheet the view was opened on stays.
+  const wasShown = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!meta.sheets[cur]?.hidden) wasShown.current = curId
+    else if (wasShown.current === curId && !edit) show(shownNear(meta.sheets, cur))
+  })
   // The sheet of the cell being typed in was deleted by someone else: its text goes into no other sheet, and is said,
   // not lost without a word.
   useLayoutEffect(() => {
@@ -1081,11 +1170,59 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
 
   // ---- controller: the sheets as the outline, sheet switching, undo ----
   const { ctl, headless } = viewer
-  const sheetItems = meta.sheets.filter((s) => !s.hidden).map((s) => ({ id: String(s.index), title: s.name, level: 0, current: s.index === cur }))
+  const sheetItems = meta.sheets.filter((s) => !s.hidden).map((s) => ({ id: String(s.index), title: s.name, level: 0, current: s.index === cur && !chartSheet }))
   useEffect(() => {
     const h = store.history
-    ctl?.update({ outline: { kind: 'sheets', items: sheetItems }, canUndo: viewer.editable && h.undo > 0, canRedo: viewer.editable && h.redo > 0, pointing: keepEditing })
+    ctl?.update({ outline: { kind: 'sheets', items: sheetItems }, canUndo: viewer.editable && h.undo > 0 && !chartSheet, canRedo: viewer.editable && h.redo > 0 && !chartSheet, pointing: keepEditing })
   })
+  const tabStrip = useRef<HTMLDivElement>(null)
+  // where the file comes by ranges the tabs' colors are read once it is open: those of the tabs in view first, a few at a time
+  const uncolored = !!meta.tabColorsLater && !headless ? tabsOf(meta).filter((t) => !store.colored.has(t.path)).length : 0
+  useEffect(() => {
+    if (!uncolored) return
+    let live = true
+    void (async () => {
+      while (live) {
+        const tabs = tabsOf(meta)
+        const strip = tabStrip.current?.getBoundingClientRect()
+        const at = [...(tabStrip.current?.querySelectorAll('[role="tab"], .de-tab-input') ?? [])].map((e) => e.getBoundingClientRect())
+        const unread = tabs.flatMap((t, i) => (store.colored.has(t.path) ? [] : [{ path: t.path, away: strip && at[i] && at[i].right > strip.left && at[i].left < strip.right ? 0 : 1 }]))
+        const batch = unread.sort((a, b) => a.away - b.away).slice(0, TABS_AT_ONCE).map((t) => t.path)
+        if (!batch.length) return
+        batch.forEach((p) => store.colored.add(p))
+        const colors = await client.call('xlsx.tabColors', batch).catch(() => undefined)
+        if (!colors) return
+        batch.forEach((p, i) => colors[i] && store.tabColors.set(p, colors[i]!))
+        store.emit()
+      }
+    })()
+    return () => void (live = false)
+  }, [!!uncolored, client]) // eslint-disable-line react-hooks/exhaustive-deps
+  // the selected tab is brought into the strip's view (by the strip's own scroll: a host's page does not move)
+  const shownTab = chartSheet?.path ?? curId
+  const tabCount = tabsOf(meta).length
+  useLayoutEffect(() => {
+    const strip = tabStrip.current
+    if (!strip) return
+    const reveal = () => {
+      const tab = strip.querySelector<HTMLElement>('[aria-selected="true"]')
+      if (!tab) return
+      const box = strip.getBoundingClientRect()
+      const at = tab.getBoundingClientRect()
+      if (at.left < box.left) strip.scrollLeft += at.left - box.left
+      else if (at.right > box.right) strip.scrollLeft += at.right - box.right
+    }
+    // (and when the strip's width changes: the figures beside it come after it is first laid out)
+    const sized = new ResizeObserver(reveal)
+    sized.observe(strip)
+    return () => sized.disconnect()
+  }, [shownTab, tabCount, headless])
+  /** a formula being typed stays open when another tab is taken, for references to cells of other sheets */
+  const keepTyping = (e: { preventDefault(): void }, away: boolean) => {
+    if (!keepEditing) return
+    e.preventDefault()
+    if (away) hold.current = true
+  }
   const gotoSheet = (id: string) => {
     const i = Number(id)
     if (!meta.sheets[i] || meta.sheets[i].hidden) return
@@ -1097,6 +1234,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   return (
     <div className="de-xlsx" style={{ imageOrientation: photoTurn(client.info) }}>
       <Status text={status} onStatus={onStatus} />
+      {chartSheet ? (
+        <ChartSheetView key={chartSheet.path} client={client} sheet={chartSheet} edits={store.edits} goto={gotoSheet} />
+      ) : (
       <SheetGrid
         key={curId}
         store={store}
@@ -1113,14 +1253,22 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         onSelection={onSelection}
         said={said}
       />
+      )}
       <div className="de-tab-bar" hidden={headless}>
-        <div className="de-tabs" role="tablist">
+        <div className="de-tabs" role="tablist" ref={tabStrip}>
           {viewer.editable && (
           <button type="button" className="de-tab de-tab-add" lang={langOf(str)} title={str.xlsx.addSheet} onClick={addSheet}>
             <Icon name="sheetAdd" size={16} />
           </button>
         )}
-        {meta.sheets.filter((s) => !s.hidden).map((s) => {
+        {tabsOf(meta).map((tab) => {
+          if (!('index' in tab))
+            return (
+              <button key={tab.path} type="button" role="tab" {...tabLook(tab.tabColor ?? store.tabColors.get(tab.path))} aria-selected={tab === chartSheet} onMouseDown={(e) => keepTyping(e, tab !== chartSheet)} onClick={() => setChartPath(tab.path)}>
+                {tab.name}
+              </button>
+            )
+          const s = tab
           const id = store.idOf(s.index)
           return renaming === id && viewer.editable ? (
             <input
@@ -1145,15 +1293,13 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
               key={id}
               type="button"
               role="tab"
-              className="de-tab"
-              aria-selected={s.index === cur}
-              onMouseDown={(e) => {
-                // formula being typed: clicking another sheet keeps editing (cross-sheet references)
-                if (!keepEditing) return
-                e.preventDefault()
-                if (s.index !== cur) hold.current = true
+              {...tabLook(s.tabColor ?? store.tabColors.get(s.path))}
+              aria-selected={s.index === cur && !chartSheet}
+              onMouseDown={(e) => keepTyping(e, s.index !== cur)}
+              onClick={() => {
+                setChartPath(undefined)
+                setActive(id)
               }}
-              onClick={() => setActive(id)}
               onDoubleClick={() => viewer.editable && setRenaming(id)}
               onContextMenu={(e) => {
                 if (!viewer.editable) return
@@ -1166,7 +1312,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           )
         })}
         </div>
-        <div className="de-tab-stats" lang={langOf(str)} aria-live="polite">
+        <div className="de-tab-stats" lang={langOf(str)} aria-live="polite" hidden={!!chartSheet}>
           {stats?.partial && <span>{str.xlsx.selectionPartial}</span>}
           {/* (with an error among the cells there is no sum, as a formula over them would give none: how many there are) */}
           {!stats?.errors && <span>{str.xlsx.selectionSum}: {stats ? (stats.sumText ?? figure(stats.sum)) : '…'}</span>}
@@ -1174,6 +1320,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           {!stats?.errors && <span>{str.xlsx.selectionAverage}: {stats ? (stats.numericCount ? (stats.averageText ?? figure(stats.sum / stats.numericCount)) : '—') : '…'}</span>}
           {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
+        {!chartSheet && <ZoomControl zoom={state.zoom ?? state.savedZoom} effective={state.zoom ?? state.savedZoom} onChange={(z) => store.zoomTo(cur, z === 'fit' ? 1 : z)} />}
       </div>
       {viewer.editable && tabMenu && store.indexOf(tabMenu.id) >= 0 && (
         <ContextMenu
@@ -1187,6 +1334,12 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
             { label: str.xlsx.moveLeft, disabled: tabBeside(store.indexOf(tabMenu.id), -1) < 0, run: () => moveSheet(tabMenu.id, -1) },
             { label: str.xlsx.moveRight, disabled: tabBeside(store.indexOf(tabMenu.id), 1) < 0, run: () => moveSheet(tabMenu.id, 1) },
             { label: str.xlsx.deleteSheet, disabled: meta.sheets.length <= 1, run: () => setDeleting(tabMenu.id) },
+            { label: str.xlsx.hideSheet, sep: true, disabled: meta.sheets.filter((s) => !s.hidden).length <= 1, run: () => hideSheet(tabMenu.id) },
+            {
+              label: str.xlsx.unhideSheet,
+              disabled: !meta.sheets.some((s) => s.hidden && !s.veryHidden),
+              items: meta.sheets.filter((s) => s.hidden && !s.veryHidden).map((s) => ({ label: s.name, run: () => unhideSheet(store.idOf(s.index)) })),
+            },
           ]}
         />
       )}
@@ -1527,6 +1680,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const sid = store.idOf(sheet)
   const place = () => store.indexOf(sid)
   const [scrollRef, size] = useSize<HTMLDivElement>()
+  // Zoomed, the grid is laid out in the sheet's own pixels and drawn scaled: only what the pointer says is converted
+  // (`cellAt`, a drag of an edge), and what is over the grid keeps its size (`unzoomed`).
+  const zoom = s.zoom ?? s.savedZoom
+  const unzoomed = (style: CSSProperties): CSSProperties => (zoom === 1 ? style : { ...style, transform: `scale(${1 / zoom})`, transformOrigin: style.bottom === undefined ? 'left top' : 'left bottom' })
   const scroll = useLongScroll(scrollRef)
   const [picked, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
   const sel = toSheetEnd(picked, s.rows, s.cols)
@@ -1557,7 +1714,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     linkCell.current = k
     setLinkOff(false)
   }, [act.r, act.c])
-  const dragging = useRef(false)
+  const dragging = useRef<'cell' | 'col' | 'row' | null>(null)
   const editRef = useRef<HTMLTextAreaElement>(null)
   const hlRef = useRef<HTMLDivElement>(null)
   const rulerRef = useRef<HTMLDivElement>(null)
@@ -1693,7 +1850,28 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const boxes = useNoteBoxes(client, sheet, meta.sheets[sheet]?.path, cmState.rev)
   const notes = useMemo(() => (boxes.length ? shownNotes(boxes, cm?.threads() ?? []) : []), [boxes, cm, cmState])
   const drawn = drawingExtent([...drawings, ...notes], colAxis, rowAxis)
-  const HW = Math.max(40, 12 + 7 * String(Math.max(s.rows, 1000)).length)
+  // (a sheet may be saved without headings: nothing of them takes room then)
+  const headW = s.headings ? Math.max(40, 12 + 7 * String(Math.max(s.rows, 1000)).length) : 0
+  const headH = s.headings ? HEAD_H : 0
+  // the margin of the outline, beside the row headers and above the column headers (with room for its level buttons)
+  const outline = useMemo(() => outlineSides(s.outline), [s.outline])
+  const MW = Math.max(outline.rows.size, outline.cols.size && !headW ? 16 : 0)
+  const MH = Math.max(outline.cols.size, outline.rows.size && !headH ? 16 : 0)
+  const HW = MW + headW
+  const HH = MH + headH
+  useEffect(() => {
+    const at = s.layouts
+    if (!s.done || s.outlineAt === at) return
+    client.call('xlsx.outline', place()).then(
+      (o) => {
+        if (s.layouts !== at || s.outlineAt === at) return
+        s.outline = o
+        s.outlineAt = at
+        store.emit()
+      },
+      (e: Error) => console.warn('[office-engine] outline not read:', e.message),
+    )
+  }, [s, s.done, s.layouts]) // eslint-disable-line react-hooks/exhaustive-deps
   const viewW = Math.max(0, size.w - HW)
   const viewH = Math.max(0, size.h - HH)
   // the rows / columns frozen, as far as they are shown: see `frozenShown`
@@ -1916,7 +2094,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       for (let r = a; r <= b; r++) {
         const block = s.blocks.get(Math.floor(r / BLOCK))
         if (!block || block.stale || (!block.complete && !block.rows.has(r))) continue
-        if (block.fixed.has(r) || (resizing?.axis === 'row' && resizing.i === r)) continue
+        // (a hidden row is not fitted: it would show again)
+        if (rowAxis.hidden(r) || block.fixed.has(r) || (resizing?.axis === 'row' && resizing.i === r)) continue
         const base = rowAxis.def
         if (base) fit.push({ r, base, cells: block.rows.get(r) ?? NO_CELLS, setRows: block.setRows })
       }
@@ -2567,12 +2746,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const cw = colAxis.size(c)
       if (!cw) continue
       out.push(
-        <div key={c} data-col={c} role="columnheader" aria-colindex={c + 2} className={c >= rect.c0 && c <= rect.c1 ? 'de-head-c de-head-on' : 'de-head-c'} style={{ left: colAxis.pos(c) - ox, top: 0, width: cw, height: HH }}>
+        <div key={c} data-col={c} role="columnheader" aria-colindex={c + 2} className={c >= rect.c0 && c <= rect.c1 ? 'de-head-c de-head-on' : 'de-head-c'} style={{ left: colAxis.pos(c) - ox, top: MH, width: cw, height: headH }}>
           {colName(c)}
         </div>,
       )
-      if (editable) out.push(<div key={'g' + c} data-grip-col={c} className="de-grip-c" style={{ left: colAxis.pos(c + 1) - ox - 3, height: HH }} />)
+      if (editable) out.push(<div key={'g' + c} data-grip-col={c} className="de-grip-c" style={{ left: colAxis.pos(c + 1) - ox - 3, top: MH, height: headH }} />)
     }
+    out.unshift(...outlineAlong(outline.cols, 'cols', colAxis, cc0, cc1, ox, (f) => fold('cols', f), str))
     return (
       <div key={key} role="presentation" className="de-region" style={{ left, top: 0, width: w, height: HH }}>
         {out}
@@ -2589,18 +2769,42 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const owned = ownedBy(r)
       out.push(
         <div key={r} role="row" aria-rowindex={r + 2} aria-owns={owned}>
-          <div data-row={r} role="rowheader" aria-colindex={1} className={r >= rect.r0 && r <= rect.r1 ? 'de-head-r de-head-on' : 'de-head-r'} style={{ left: 0, top: rowAxis.pos(r) - oy, width: HW, height: rh }}>
+          <div data-row={r} role="rowheader" aria-colindex={1} className={r >= rect.r0 && r <= rect.r1 ? 'de-head-r de-head-on' : 'de-head-r'} style={{ left: MW, top: rowAxis.pos(r) - oy, width: headW, height: rh }}>
             {r + 1}
           </div>
         </div>,
       )
-      if (editable) out.push(<div key={'g' + r} data-grip-row={r} className="de-grip-r" style={{ top: rowAxis.pos(r + 1) - oy - 3, width: HW }} />)
+      if (editable) out.push(<div key={'g' + r} data-grip-row={r} className="de-grip-r" style={{ left: MW, top: rowAxis.pos(r + 1) - oy - 3, width: headW }} />)
     }
+    out.unshift(...outlineAlong(outline.rows, 'rows', rowAxis, rr0, rr1, oy, (f) => fold('rows', f), str))
     return (
       <div key={key} role="rowgroup" className="de-region" style={{ left: 0, top, width: HW, height: h }}>
         {out}
       </div>
     )
+  }
+
+  /** folds groups: an edit of the file where it can be edited, else only what is shown here changes */
+  const fold = (axis: 'rows' | 'cols', f: Fold) => {
+    // (the lines of before the sheet was last laid out may not be where they were)
+    if (s.outlineAt !== s.layouts) return
+    if (editable) return void sheetOp({ op: 'outline', axis, ...f })
+    const o = s.outline
+    if (!o) return
+    const marks = new Map(f.marks)
+    const lines = o[axis].map((l) => {
+      const hidden = inRuns(f.hide, l.i) ? true : inRuns(f.show, l.i) && !l.filtered ? false : l.hidden
+      if (hidden !== l.hidden) {
+        const px = hidden ? 0 : l.px
+        if (axis === 'rows') {
+          s.rowAxis.set(l.i, px)
+          s.rowBase.set(l.i, px)
+        } else s.colAxis.setRange(l.i, l.i, px)
+      }
+      return { ...l, hidden, collapsed: marks.get(l.i) ?? l.collapsed }
+    })
+    s.outline = { ...o, [axis]: lines }
+    store.emit()
   }
 
   const fr = frozen.rows
@@ -2693,8 +2897,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   const cellAt = (clientX: number, clientY: number, el: HTMLElement) => {
     const b = el.getBoundingClientRect()
-    const x = clientX - b.left - HW
-    const y = clientY - b.top - HH
+    // the grid may be drawn scaled: the rectangle is on screen, the grid's own pixels are not
+    const kx = b.width && el.offsetWidth ? b.width / el.offsetWidth : 1
+    const ky = b.height && el.offsetHeight ? b.height / el.offsetHeight : 1
+    const x = (clientX - b.left) / kx - HW
+    const y = (clientY - b.top) / ky - HH
     const lx = x < frozenW ? x : x + scrollX
     const ly = y < frozenH ? y : y + scrollY
     return { r: y < 0 ? -1 : rowAxis.index(Math.max(0, ly)), c: x < 0 ? -1 : colAxis.index(Math.max(0, lx)) }
@@ -2704,11 +2911,30 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   const focusGrid = () => ((editable ? editRef.current : null) ?? scrollRef.current)?.focus({ preventScroll: true })
   const selectSheet = () => setSel({ ar: 0, ac: 0, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' })
+  /**
+   * Ctrl/⌘+A, as in Excel: the block of filled cells the active one is in, the whole sheet when that is selected
+   * already, when the active cell is in none, or while the sheet is still read (its blocks are not known to their end).
+   * The whole sheet is selected at once, and narrowed to the block when that is told: what is pressed next (a copy)
+   * never acts on less than was asked for.
+   */
+  const selectAll = async () => {
+    if (sel.whole || !s.done) return selectSheet()
+    const had = rect
+    const all: Selection = { ar: act.r, ac: act.c, from: { r: 0, c: 0 }, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' }
+    setSel(all)
+    const found = await client.call('xlsx.region', place(), had).then((x) => withMerges(x.range, s.merges), () => undefined)
+    // (the selection has moved on meanwhile: left as it is)
+    if (s.sel !== all) return
+    const holds = (a: Range, b: Range) => a.r0 <= b.r0 && a.c0 <= b.c0 && a.r1 >= b.r1 && a.c1 >= b.c1
+    if (!found || isOneCell(found, s.merges) || !holds(found, { r0: act.r, c0: act.c, r1: act.r, c1: act.c }) || holds(had, found)) return selectSheet()
+    // (the active cell stays: the block is from one corner to the other beside it)
+    setSel({ ar: act.r, ac: act.c, from: { r: found.r0, c: found.c0 }, fr: found.r1, fc: found.c1 })
+  }
   // Ctrl/⌘+A from the viewer chrome / the page; a cell being edited keeps its own select-all
   useSelectAll(() => {
     if (edit) return
     focusGrid()
-    selectSheet()
+    void selectAll()
   })
   const styleOf = (r: number, c: number) => store.row(sheet, r)?.find((x) => x[0] === c)?.[2] ?? store.placeStyle(sheet, r, c)
 
@@ -3464,7 +3690,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** Home / End / Ctrl+Home / Ctrl+End */
   const homeEnd = async (end: boolean, mod: boolean, extend: boolean) => {
     const row = extend ? sel.fr : sel.ar
-    if (mod) return gotoCell(end ? Math.max(0, s.rows - 1) : rowAxis.skip, end ? Math.max(0, s.cols - 1) : colAxis.skip, extend)
+    // (Ctrl+Home with frozen panes: the first cell that scrolls)
+    if (mod) return gotoCell(end ? Math.max(0, s.rows - 1) : Math.max(rowAxis.skip, frozen.rows), end ? Math.max(0, s.cols - 1) : Math.max(colAxis.skip, frozen.cols), extend)
     if (!end) return gotoCell(row, colAxis.skip, extend)
     // End: the last filled cell of the row (the last column of the sheet when the row is empty)
     const cells = (await rowsOf(row, row)).get(row) ?? []
@@ -3721,6 +3948,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   const publishFormat = useViewCommands(viewer.ctl, {
     goto: gotoSheet,
+    // (a sheet has no width to fit: `fit` is 100%)
+    setZoom: (z) => store.zoomTo(sheet, z === 'fit' ? 1 : z),
     undo: () => {
       pendingFmt.current = null
       if (editable) undo()
@@ -3746,7 +3975,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   useEffect(() => {
     publishFormat(editable ? cellFmt : null)
     const h = store.history
-    viewer.ctl?.update({ canUndo: editable && h.undo > 0, canRedo: editable && h.redo > 0 })
+    viewer.ctl?.update({ canUndo: editable && h.undo > 0, canRedo: editable && h.redo > 0, zoom: { value: zoom, effective: zoom } })
   })
 
   /** the selection as clipboard text, when all its rows are at hand (else null: the worker has them) */
@@ -3893,7 +4122,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     if (mod && k === 'a' && !e.altKey && !e.shiftKey) {
       e.preventDefault()
-      selectSheet()
+      void selectAll()
       return
     }
     if (editable && mod && !e.altKey) {
@@ -4014,6 +4243,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const t = e.key === 'Tab' && !e.shiftKey ? tabInTable(sel.ar, sel.ac) : undefined
       if (t) lastRun.current = addRowFor(awaitRow(t))
       else goOn({ down: e.key === 'Enter', back: e.shiftKey })
+      return
+    }
+    // Alt+Shift+O: into the outline's margin (Tab and the arrows walk the cells)
+    if (e.altKey && e.shiftKey && !ctrl && e.code === 'KeyO') {
+      const stop = scrollRef.current?.querySelector<HTMLElement>('.de-ol-btn[tabindex="0"]')
+      if (stop) {
+        e.preventDefault()
+        stop.focus({ preventScroll: true })
+      }
       return
     }
     if (!editable) return
@@ -4227,8 +4465,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setSel({ ar: 0, ac: 0, fr: Math.max(0, s.rows - 1), fc: Math.max(0, s.cols - 1), whole: 'all' })
       return
     }
-    if (r < 0) setSel({ ar: 0, ac: c, fr: Math.max(0, s.rows - 1), fc: c, whole: 'col' })
-    else if (c < 0) setSel({ ar: r, ac: 0, fr: r, fc: Math.max(0, s.cols - 1), whole: 'row' })
+    // (with Shift, the whole columns / rows from the one the selection began at)
+    const from = sel.from ?? { r: sel.ar, c: sel.ac }
+    if (r < 0) setSel(columns(e.shiftKey ? from.c : c, c))
+    else if (c < 0) setSel(rowsPicked(e.shiftKey ? from.r : r, r))
     else if (e.shiftKey) extendTo(r, c)
     else {
       setSel({ ar: r, ac: c, fr: r, fc: c })
@@ -4238,8 +4478,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (id) cm?.select(id, false)
       else if (cmState.active) cm?.select(null)
     }
-    if (r >= 0 && c >= 0) dragging.current = true
+    dragging.current = r < 0 ? 'col' : c < 0 ? 'row' : 'cell'
   }
+
+  /** the columns `a` to `b` whole, as their headings pick them; `rowsPicked`: the rows */
+  const columns = (a: number, b: number): Selection => ({ ar: 0, ac: a, fr: Math.max(0, s.rows - 1), fc: b, whole: 'col' })
+  const rowsPicked = (a: number, b: number): Selection => ({ ar: a, ac: 0, fr: b, fc: Math.max(0, s.cols - 1), whole: 'row' })
 
   /** pointed block from the drag anchor to (r, c); header drags select whole columns / rows */
   const pointRange = (ar: number, ac: number, r: number, c: number, axis: 'cell' | 'col' | 'row') => {
@@ -4258,7 +4502,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   useEffect(() => {
     const up = () => {
-      dragging.current = false
+      dragging.current = null
       pointDrag.current = null
       const fn = afterDrag.current
       afterDrag.current = null
@@ -4272,7 +4516,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!resizing) return
     const axis = resizing.axis === 'col' ? colAxis : rowAxis
     const move = (e: MouseEvent) => {
-      const d = (resizing.axis === 'col' ? e.clientX : e.clientY) - resizing.start
+      const d = ((resizing.axis === 'col' ? e.clientX : e.clientY) - resizing.start) / zoom
       if (!d && !resizing.dragged) return
       resizing.dragged = true
       axis.set(resizing.i, Math.max(resizing.axis === 'col' ? 8 : 6, Math.round(resizing.size + d)))
@@ -4821,7 +5065,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return
     }
     const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
-    if (r >= 0 && c >= 0 && (r !== sel.fr || c !== sel.fc)) extendTo(r, c)
+    // (a drag begun on a heading goes on over the headings, wherever the pointer is beside them)
+    if (dragging.current === 'col') {
+      if (c >= 0 && c !== sel.fc) setSelState(columns(sel.ac, c))
+    } else if (dragging.current === 'row') {
+      if (r >= 0 && r !== sel.fr) setSelState(rowsPicked(sel.ar, r))
+    } else if (r >= 0 && c >= 0 && (r !== sel.fr || c !== sel.fc)) extendTo(r, c)
   }
 
   const box = edit && own ? cellBox(edit.r, edit.c) : null
@@ -5020,14 +5269,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const shown = b.x + b.w > HW + (act.c >= fc ? fw : 0) && b.x < size.w && b.y + b.h > HH + (act.r >= fr ? fh : 0) && b.y < size.h
     if (shown) {
       // (no wider than the view: a phone's is narrower than the card)
-      const w = Math.max(160, Math.min(LINK_CARD_W, size.w - HW - 8))
-      const left = Math.max(HW, Math.min(b.x, size.w - w - 8))
-      const tall = 12 + cellLinks.length * 44
+      const w = Math.max(160, Math.min(LINK_CARD_W, (size.w - HW - 8) * zoom))
+      const left = Math.max(HW, Math.min(b.x, size.w - w / zoom - 8))
+      const tall = (12 + cellLinks.length * 44) / zoom
       const pos: CSSProperties = b.y + b.h + 4 + tall > size.h && b.y - HH > tall ? { left, bottom: size.h - b.y + 4 } : { left, top: b.y + b.h + 4 }
       linkCard = (
         <LinkCard
           links={cellLinks}
-          style={{ ...pos, width: w }}
+          style={unzoomed({ ...pos, width: w })}
           sheets={meta.sheets}
           onGoto={gotoPlace}
           onCopy={(text) => {
@@ -5086,9 +5335,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const sz = Math.max(14, Math.min(20, b.h))
       // right of the cell, as Excel has it; inside its right edge where the view ends there
       const bx = b.x + b.w + 3 + sz <= size.w ? b.x + b.w + 3 : b.x + b.w - sz - 1
-      const w = Math.max(120, Math.min(320, b.w + sz + 3, size.w - HW - 8))
-      const left = Math.max(HW, Math.min(b.x, size.w - w - 8))
-      const tall = Math.min(LIST_CARD_H, 10 + Math.max(1, list?.data?.values.length ?? 1) * 26)
+      const w = Math.max(120, Math.min(320, (b.w + sz + 3) * zoom, (size.w - HW - 8) * zoom))
+      const left = Math.max(HW, Math.min(b.x, size.w - w / zoom - 8))
+      const tall = Math.min(LIST_CARD_H, 10 + Math.max(1, list?.data?.values.length ?? 1) * 26) / zoom
       const pos: CSSProperties = b.y + b.h + 2 + tall > size.h && b.y - HH > tall ? { left, bottom: size.h - b.y + 2 } : { left, top: b.y + b.h + 2 }
       listUi = (
         <>
@@ -5115,7 +5364,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               <Icon name="chevron" size={Math.min(14, sz - 2)} />
             </button>
           )}
-          {list && <ListCard style={{ ...pos, width: w, maxHeight: LIST_CARD_H }} data={list.data} index={list.idx} onPick={pickList} />}
+          {list && <ListCard style={unzoomed({ ...pos, width: w, maxHeight: LIST_CARD_H })} data={list.data} index={list.idx} onPick={pickList} />}
         </>
       )
     }
@@ -5144,13 +5393,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }, [filterAt, fcol])
   if (editable && fcol !== undefined && s.filter) {
     const b = cellBox(s.filter.range.r0, fcol)
-    const w = Math.max(160, Math.min(FILTER_CARD_W, size.w - HW - 8))
-    const left = Math.max(HW, Math.min(b.x, size.w - w - 8))
-    const top = Math.max(HH, Math.min(b.y + b.h + 2, size.h - 120))
+    const w = Math.max(160, Math.min(FILTER_CARD_W, (size.w - HW - 8) * zoom))
+    const left = Math.max(HW, Math.min(b.x, size.w - w / zoom - 8))
+    const top = Math.max(HH, Math.min(b.y + b.h + 2, size.h - 120 / zoom))
     filterCard = (
       <FilterCard
         key={fcol}
-        style={{ left, top, width: w, maxHeight: Math.max(160, size.h - top - 8) }}
+        style={unzoomed({ left, top, width: w, maxHeight: Math.max(160, (size.h - top - 8) * zoom) })}
         data={filterAt!.data}
         onClose={() => closeFilter(!keyboardElsewhere())}
         onApply={(shown) => {
@@ -5232,9 +5481,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         {offer}
         {edit && !inCell && assist && <div className="de-fassist-at" style={{ left: 88, top: 30 }}>{assist}</div>}
       </div>
+      <div className="de-grid-zoom">
       <div
         ref={scrollRef}
         className="de-grid"
+        style={zoom === 1 ? undefined : { width: `${100 / zoom}%`, height: `${100 / zoom}%`, transform: `scale(${zoom})` }}
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
@@ -5321,7 +5572,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             </div>
             {fr > 0 && <div className="de-freeze-h" style={{ left: 0, top: HH + fh - 1, width: size.w, height: 2 }} />}
             {fc > 0 && <div className="de-freeze-v" style={{ left: HW + fw - 1, top: 0, width: 2, height: size.h }} />}
-            <div className="de-corner" style={{ width: HW, height: HH }} />
+            {(s.headings || MW > 0 || MH > 0) && <div className="de-corner" style={{ width: HW, height: HH }} />}
+            {outlineLevels(outline.rows, 'rows', MH + Math.max(0, (headH - 13) / 2), (f) => fold('rows', f), str, true)}
+            {outlineLevels(outline.cols, 'cols', MW + Math.max(0, (headW - 13) / 2), (f) => fold('cols', f), str, !outline.rows.size)}
             {editing && <div ref={rulerRef} className="de-cell-edit de-cell-ruler" style={meta.baseFont as CSSProperties} aria-hidden />}
             {editing && hlParts.length > 0 && (
               <div ref={hlRef} className="de-cell-edit de-cell-hl" style={edStyle} aria-hidden>
@@ -5372,7 +5625,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             )}
             {listUi}
             {editing && assist && assistPos && (
-              <div className="de-fassist-at" style={assistPos}>
+              <div className="de-fassist-at" style={unzoomed(assistPos)}>
                 {assist}
               </div>
             )}
@@ -5382,6 +5635,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             {filterCard}
           </div>
         </div>
+      </div>
       </div>
       {editable && (
         <XlsxToolbar

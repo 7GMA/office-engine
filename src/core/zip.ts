@@ -250,6 +250,56 @@ export class ZipArchive {
     return off
   }
 
+  /**
+   * The beginning of an entry, unpacked: what its first `packed` bytes hold, read until `enough` says so. Only those
+   * bytes are asked of the source. For what stands at the start of a part that is not otherwise needed.
+   */
+  async head(path: string, enough: (bytes: Uint8Array) => boolean, packed = 4096): Promise<Uint8Array> {
+    const e = this.get(path)
+    if (!e) throw new Error(`Missing part: ${path}`)
+    const read = (offset: number, length: number) => {
+      const n = Math.min(length, this.src.size - offset)
+      return this.src.peek ? this.src.peek(offset, n) : this.src.read(offset, n)
+    }
+    const want = Math.min(packed, e.compSize)
+    let piece: Uint8Array
+    if (e.dataOffset !== undefined) piece = await read(e.dataOffset, want)
+    else {
+      // the local header and what follows it in one request: its names are short, a longer one costs a second
+      const all = await read(e.localOffset, 30 + 256 + want)
+      const dv = new DataView(all.buffer, all.byteOffset, all.byteLength)
+      if (all.length < 30 || dv.getUint32(0, true) !== SIG_LOC) throw new Error(`The file is damaged: the part “${e.name}” cannot be found where the file says it is`)
+      const at = 30 + dv.getUint16(26, true) + dv.getUint16(28, true)
+      piece = at + want <= all.length ? all.subarray(at, at + want) : await read(e.localOffset + at, want)
+    }
+    if (e.flags & 1 || (e.method !== 0 && e.method !== 8)) return new Uint8Array(0)
+    if (e.method === 0) return piece
+    const unpack = new DecompressionStream('deflate-raw')
+    const writer = unpack.writable.getWriter()
+    // (the piece is cut off where it ends: what it held is read before the end of the stream complains of that)
+    void writer
+      .write(piece as Uint8Array<ArrayBuffer>)
+      .then(() => writer.close())
+      .catch(() => {})
+    const reader = unpack.readable.getReader()
+    let out = new Uint8Array(0)
+    try {
+      while (!enough(out)) {
+        const { done, value } = await reader.read()
+        if (done) break
+        const next = new Uint8Array(out.length + value.length)
+        next.set(out)
+        next.set(value, out.length)
+        out = next
+      }
+    } catch {
+      // (the end of a cut off piece)
+    } finally {
+      void reader.cancel().catch(() => {})
+    }
+    return out
+  }
+
   /** Compressed bytes of an entry, as stored (zero-copy Blob slice when the source allows). */
   async rawData(e: ZipEntry): Promise<Blob | Uint8Array> {
     const off = await this.dataOffset(e)

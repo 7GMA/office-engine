@@ -63,7 +63,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `language`         | `string`                                                     | –         | Source code in this language (`'typescript'`, `'ts'`, `'python'`, `'c++'`…): the code view, whatever the name says                                           |
 | `toolbar`          | `boolean`                                                    | `true`    | Top bar (name, status, progress)                                                                                                                             |
 | `toolbarExtra`     | `ReactNode`                                                  | –         | Extra buttons on the right of the toolbar                                                                                                                    |
-| `zoom`             | `number \| 'fit'`                                            | `'fit'`   | Initial zoom (docx/pptx/pdf)                                                                                                                                 |
+| `zoom`             | `number \| 'fit'`                                            | `'fit'`   | Initial zoom (docx/pptx/pdf; a sheet opens at the zoom it was saved with)                                                                                                                                 |
 | `thumbnails`       | `boolean`                                                    | `true`    | Thumbnail column for pptx                                                                                                                                    |
 | `headers`          | `Record<string,string>`                                      | –         | Headers for URL requests                                                                                                                                     |
 | `credentials`      | `RequestCredentials`                                         | –         | Cross-origin cookies                                                                                                                                         |
@@ -152,7 +152,7 @@ function Viewer({ file }: { file: File }) {
 | `editing`, `canEdit` | in edit mode; whether editing is possible (allowed, not view only)                                                                                                                                                |
 | `dirty`, `saving`    | unsaved changes; a save running                                                                                                                                                                                   |
 | `canUndo`, `canRedo` | whether undo / redo can run (spreadsheets and presentations count the edits made here; in a text of a slide both are offered while it is edited)                                                                  |
-| `zoom`               | `{ value: 'fit' \| number, effective }`, `null` for spreadsheets                                                                                                                                                  |
+| `zoom`               | `{ value: 'fit' \| number, effective }`; in a spreadsheet that of the shown sheet (`setZoom('fit')` sets 100 %)                                                                                                                                                  |
 | `page`               | `{ current, count }` from 1: the page (documents; `count` 0 while laid out) or slide in view, at the end of a document its last page; `null` for spreadsheets                                                     |
 | `outline`            | `{ kind, items: [{ id, title, level, current }] }`: a document's headings, a workbook's visible sheets, a presentation's slides (titled by their title placeholder, else "Slide n"), a PDF file's bookmarks       |
 | `status`             | the status line ("Page 2 of 7 · 1,204 words", "Slide 3 of 12", "200 rows × 8 cols")                                                                                                                               |
@@ -249,7 +249,7 @@ const root = useThemeRoot(theme, undefined, { host: true })
 
 | Control | Shows |
 |---|---|
-| `ZoomBar` | zoom out, the zoom (a click switches between fitting the width and 100 %), zoom in; nothing for spreadsheets |
+| `ZoomBar` | zoom out, the zoom (a click switches between fitting the width and 100 %; in a spreadsheet it sets 100 %), zoom in |
 | `StatusText` | the status line |
 | `OutlineList` | headings (indented), sheets or slides; a click shows it, the one in view is marked |
 | `SheetTabs` | a workbook's sheets as tabs; nothing for other documents |

@@ -13,6 +13,7 @@ import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { checkSheetName } from '../core/names'
 
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
 const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
@@ -28,6 +29,9 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.totals': 'read',
   'xlsx.noteBoxes': 'read',
   'xlsx.drawings': 'read',
+  'xlsx.outline': 'read',
+  'xlsx.tabColors': 'read',
+  'xlsx.chartSheet': 'read',
   'xlsx.find': 'read',
   'xlsx.findPart': 'read',
   'xlsx.text': 'read',
@@ -162,6 +166,7 @@ export class XlsxCollab implements Adapter<XOp> {
   private born = new Map<string, string>()
   /** the sheets as the last operation that changed them left them (`meta` is kept by whoever shows the workbook, if anybody does) */
   private sheets?: WorkbookMeta['sheets']
+  private chartSheets?: WorkbookMeta['chartSheets']
   /** what an import puts in its sheet, with the operation that added it */
   private onto = new WeakMap<XOp, string>()
   /** the operations that grow tables, made of an edit here, until they are applied */
@@ -264,6 +269,11 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.replace':
         return this.local({ t: 'replace', id: this.id(), sheet: this.path(a[0]), query: a[1], by: a[2], opts: a[3], at: a[4] })
       case 'xlsx.bookOp':
+        try {
+          checkSheetName(a[0])
+        } catch (e) {
+          return Promise.reject(e)
+        }
         return this.local({ t: 'book', id: this.id(), op: this.pbook(a[0]) })
       case 'xlsx.undo':
         return this.history(this.undoStack, this.redoStack, 'prev')
@@ -342,7 +352,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // The list of sheets as it is by now: others may have changed it since. The new one may be gone from it, and its path
     // be that of a sheet somebody made after that, which is not to be written to.
     const there = () => this.born.get(sheet) === made
-    const answer = (): XlsxEditResult => ({ ...res, sheets: this.sheets, added: there() ? sheet : undefined })
+    const answer = (): XlsxEditResult => ({ ...res, sheets: this.sheets, chartSheets: this.chartSheets, added: there() ? sheet : undefined })
     show(answer())
     // (asked again as each of them is about to be made: what the others did may be on its way here)
     const put = (op: XOp) => {
@@ -384,6 +394,8 @@ export class XlsxCollab implements Adapter<XOp> {
         return { op: 'move', path: this.path(b.from), to: b.to }
       case 'duplicate':
         return { op: 'duplicate', path: this.path(b.index) }
+      case 'hide':
+        return { op: 'hide', path: this.path(b.index), hidden: b.hidden }
     }
   }
 
@@ -653,7 +665,10 @@ export class XlsxCollab implements Adapter<XOp> {
     if (op.t === 'book') {
       if (op.op.op === 'delete') this.born.delete(op.op.path)
       if (res?.added) this.born.set(res.added, op.id)
-      if (res?.sheets) this.sheets = res.sheets
+      if (res?.sheets) {
+        this.sheets = res.sheets
+        this.chartSheets = res.chartSheets
+      }
     }
     // (checked where the paste was made, in that one call: nobody else is asked about it)
     if (op.t === 'set') delete op.around
@@ -666,6 +681,8 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && op.t === 'fmt' && carried?.block && !op.patch.block?.styles) op.patch = { ...op.patch, block: carried.block }
     // a filter with the range it was put on here (cut to the cells this sheet has: the others' may reach further now)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact && carried && 'filter' in carried) op.op = { op: 'filter', range: carried.filter ?? null, exact: true }
+    // a group opened, with the rows that came back here (a copy that joined since holds no record of what folds hid)
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'outline' && !op.op.exact && res?.unfolded) op.op = { ...op.op, show: res.unfolded, exact: true }
     // the cells of a typed edit with what each was read as here: a number or a date as this machine's data reads it, a
     // formula with the format of the cells it reads (they may have other formats elsewhere by then)
     if (kind === 'local' && op.t === 'set' && carried?.cells) op.cells = carried.cells

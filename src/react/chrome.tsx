@@ -14,7 +14,7 @@ interface Props {
   style?: CSSProperties
 }
 
-/** Zoom out, the zoom (a click switches between fitting the width and 100 %), zoom in; nothing for spreadsheets. */
+/** Zoom out, the zoom (a click switches between fitting the width and 100 %), zoom in; nothing for a view without zoom. */
 export function ZoomBar({ controller: ctl, className, style }: Props) {
   const { zoom } = useViewerState(ctl)
   const t = useStrings()

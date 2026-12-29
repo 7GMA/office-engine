@@ -50,6 +50,8 @@ export interface FileActionsOptions {
   canSave: boolean
   canDownload: boolean
   ops: { current: FileOps | null }
+  /** what is shown has no text to download */
+  noText?: boolean
   create: (kind: DocKind) => void
   open: (file: File) => void
   save: () => Promise<void>
@@ -132,7 +134,7 @@ export function useFileActions(o: FileActionsOptions): FileActions {
         ? [{ value: 'picture', label: o.picture.label, icon: 'image', hint: o.picture.ext } as const]
         : [
             ...(kind === 'pdf' ? [] : [{ value: 'html', label: kind === 'xlsx' ? t.file.htmlSheet : t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
-            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
+            ...(o.noText ? [] : TEXT_FORMATS[kind]).map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
           ]),
     ])
   }

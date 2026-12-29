@@ -62,6 +62,8 @@ export interface ViewerApi {
   typography: boolean
   /** report that something is being typed which is not yet in the document, and would be lost with it */
   setTyping: (typing: boolean) => void
+  /** set by a view while what it shows has no text to download (a chart sheet) */
+  setNoText: (on: boolean) => void
   /** set by a view that takes dropped pictures (see useDropPictures) */
   pictures: { current: DropPictures | null }
   /** the view is of the document built again from its edited source: it takes over from the one before it */
@@ -97,6 +99,7 @@ export const ViewerContext = createContext<ViewerApi>({
   autoLinks: true,
   typography: false,
   setTyping: () => {},
+  setNoText: () => {},
   pictures: { current: null },
   rebuilt: false,
   kept: { current: {} },

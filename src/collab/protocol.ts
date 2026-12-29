@@ -195,8 +195,10 @@
  *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
  * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
  * - 90: a column break of a document cuts its paragraph in two parts, as a page break does (it was a character of it)
+ * - 91: a sheet is hidden or shown (`book` operation `hide`)
+ * - 92: groups of rows and columns are folded (`sheet` operation `outline`)
  */
-export const OPS_REV = 90
+export const OPS_REV = 92
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

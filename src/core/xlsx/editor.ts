@@ -31,7 +31,7 @@ import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValid
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
-import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
@@ -1060,7 +1060,7 @@ export class XlsxEditor {
     }
     const attrs = d.rowAttrs.get(r)
     if (attrs?.hidden) {
-      const { hidden: _h, kept: _k, ...rest } = attrs
+      const { hidden: _h, kept: _k, fold: _f, ...rest } = attrs
       if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
       else d.rowAttrs.delete(r)
       d.dirtyRows.add(r)
@@ -1180,6 +1180,8 @@ export class XlsxEditor {
       case 'rowHeight':
       case 'rowHeights':
         return this.denySheet(d, 'formatRows', 'changing rows')
+      case 'outline':
+        return op.axis === 'rows' ? this.denySheet(d, 'formatRows', 'changing rows') : this.denySheet(d, 'formatColumns', 'changing columns')
       case 'clear': {
         // (whole columns / rows: the cells there are are the ones cleared, those past them are not asked about)
         const range = wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range
@@ -3085,7 +3087,10 @@ export class XlsxEditor {
     // (the links changed after the rest of the change: taken back first)
     const parts = [...(ch.parts ?? []), ...(ch.relinked?.parts ?? [])]
     if (which === 'prev') parts.reverse()
-    for (const p of parts) this.wb.pkg.setPart(p.path, (which === 'prev' ? p.prev : p.next) || null)
+    for (const p of parts) {
+      const text = which === 'prev' ? p.prev : p.next
+      this.wb.pkg.setPart(p.path, (p.path === this.wb.mainPath && text ? this.asShown(text) : text) || null)
+    }
     if (parts.length) this.bookChanged = true
     for (const ref of [ch.ref, ch.sections, ch.relinked?.ref]) {
       if (!ref) continue
@@ -3905,7 +3910,7 @@ export class XlsxEditor {
             const cur = d.rowAttrs.get(r)
             if (op.hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
             else if (cur) {
-              const { hidden: _h, kept: _k, ...rest } = cur
+              const { hidden: _h, kept: _k, fold: _f, ...rest } = cur
               if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
               else d.rowAttrs.delete(r)
             }
@@ -3914,6 +3919,48 @@ export class XlsxEditor {
         })
       case 'hideCols':
         return lay(() => hideCols(d, op.a, op.b, op.hidden))
+      case 'outline': {
+        const rows = op.axis === 'rows'
+        const size = rows ? d.rowLimit : MAX_COL
+        // (from a host or a peer: checked before a row is walked)
+        if (!isRuns(op.hide, size) || !isRuns(op.show, size) || !Array.isArray(op.marks) || !op.marks.every((m) => Array.isArray(m) && Number.isInteger(m[0]) && m[0] >= 0 && m[0] < size)) throw new Error('Not rows or columns to fold')
+        // (as a room is told them, the rows that come back are said: a copy that joined since remembers no fold)
+        const stays = rows && !op.exact && op.show.length ? await this.wb.staysHidden(sheet, d) : () => false
+        // (of before this fold marks its groups collapsed)
+        const shut = rows && op.hide.length ? this.wb.shutRows(d) : []
+        const back: number[] = []
+        const res = await lay(() => {
+          for (const [a, b] of op.hide) {
+            if (rows) for (let r = a; r <= b; r++) foldRow(d, r, shut)
+            else hideCols(d, a, b, true)
+          }
+          for (const [a, b] of op.show) {
+            if (rows) {
+              for (let r = a; r <= b; r++) {
+                if (!d.rowAttrs.get(r)?.hidden || stays(r)) continue
+                hideRow(d, r, false)
+                back.push(r)
+              }
+            } else hideCols(d, a, b, false)
+          }
+          for (const [i, on] of op.marks) {
+            if (!rows) {
+              setColCollapsed(d, i, !!on)
+              continue
+            }
+            const cur = d.rowAttrs.get(i)
+            const { collapsed: was, ...rest } = cur?.x ?? {}
+            if (!!was === !!on) continue
+            const x = on ? { ...rest, collapsed: '1' } : rest
+            const { x: _x, ...bare } = cur ?? {}
+            const next = Object.keys(x).length ? { ...bare, x } : bare
+            if (Object.keys(next).length) d.rowAttrs.set(i, next)
+            else d.rowAttrs.delete(i)
+            d.dirtyRows.add(i)
+          }
+        })
+        return res && rows && op.show.length ? { ...res, unfolded: runsOf(back) } : res
+      }
       case 'gridlines':
         return lay(() => {
           d.gridLines = op.show
@@ -3981,22 +4028,6 @@ export class XlsxEditor {
   }
 
   /**
-   * Which rows under the filter's header every criterion of values lets through (1) or not (0), by row from the
-   * first one under the header. A row passes a column when what its cell shows is one of the column's values
-   * (letter case apart, as in Excel; '' is a cell that shows nothing). `but`: a column left out.
-   */
-  private async filterPass(d: SheetData, f: Merge, cols: Map<number, FilterCol>, but = -1): Promise<Uint8Array> {
-    const pass = new Uint8Array(Math.max(0, f.r1 - f.r0)).fill(1)
-    for (const [c, crit] of cols) {
-      if (c === but || !('shown' in crit)) continue
-      const want = new Set(crit.shown.map((v) => v.toLowerCase()))
-      const { text } = await this.wb.shownCol(d, c, f.r0 + 1, f.r1)
-      for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
-    }
-    return pass
-  }
-
-  /**
    * Which rows under the filter's header its criteria that are not set here hide (1), once its columns have the ones of
    * `cols`; undefined when it has none. The file says it of the rows the values let through: those that are hidden.
    * Of the others a change of the filter remembers it (`RowAttrs.kept`), and before the first one it is worked out,
@@ -4005,7 +4036,7 @@ export class XlsxEditor {
   private async keptOut(d: SheetData, f: Merge, cols: Map<number, FilterCol>): Promise<Uint8Array | undefined> {
     const kept = [...cols].flatMap(([c, x]) => ('kept' in x && !x.bare ? [{ c, test: x.test }] : []))
     if (!kept.length) return undefined
-    const pass = await this.filterPass(d, f, d.filterCols)
+    const pass = await this.wb.filterPass(d, f, d.filterCols)
     // hidden by one that is not there any more (its column was given values): only by those left, as far as they tell
     const gone = [...d.filterCols].some(([c, x]) => 'kept' in x && !x.bare && !(cols.get(c) && 'kept' in cols.get(c)!))
     const said = !gone || kept.some((k) => !k.test)
@@ -4059,7 +4090,7 @@ export class XlsxEditor {
     const given = op.op === 'filterBy' ? runsIn(op.hidden, n) : undefined
     if (given) for (const [a, b] of given) hide.fill(1, a - 1, b)
     else if (n && next && cols.size) {
-      const pass = await this.filterPass(d, next, cols)
+      const pass = await this.wb.filterPass(d, next, cols)
       hide = pass.map((p) => 1 - p)
     }
     // the rows hidden by criteria that are not set here (a custom filter, a top 10…) stay so
@@ -4071,7 +4102,8 @@ export class XlsxEditor {
         const r = was!.r0 + 1 + i
         hideRow(d, r, !!hide[i])
         const a = d.rowAttrs.get(r)
-        if (a && !!a.kept !== !!(hide[i] && out?.[i])) d.rowAttrs.set(r, { ...a, kept: !a.kept || undefined })
+        // (and what a fold found of a row it hides no longer holds: this decides it now)
+        if (a && (a.fold || !!a.kept !== !!(hide[i] && out?.[i]))) d.rowAttrs.set(r, { ...a, fold: undefined, kept: !!(hide[i] && out?.[i]) || undefined })
       }
     // the filter taken off, or put elsewhere: the rows it hid show again (a filter put on hides none yet, and shows none)
     else if (was) for (let r = was.r0 + 1; r <= was.r1; r++) hideRow(d, r, false)
@@ -4100,7 +4132,7 @@ export class XlsxEditor {
     const f = d.filter
     if (!f || col < f.c0 || col > f.c1) return { values: [], shown: null }
     const crit = d.filterCols.get(col)
-    const others = await this.filterPass(d, f, d.filterCols, col)
+    const others = await this.wb.filterPass(d, f, d.filterCols, col)
     // (nor are the values listed of rows a criterion that is not set here hides)
     const out = await this.keptOut(d, f, d.filterCols)
     const { text, num } = await this.wb.shownCol(d, col, f.r0 + 1, f.r1)
@@ -5117,9 +5149,31 @@ export class XlsxEditor {
     if (this.wb.loaders.has(this.wb.sheets[index].path) || needsWrite(d)) this.wb.denyPartial(index)
   }
 
+  /**
+   * The workbook part as a step kept it, its sheets shown and hidden as they are now: hiding one is no step, so that
+   * what a step taken back or made again puts here may be of before it.
+   */
+  private asShown(xml: string): string {
+    const nodes = parseRaw(xml)
+    const root = rootEl(nodes)!
+    const listed = kidsOf(kidOf(root, 'sheets'), 'sheet')
+    let changed = false
+    for (const s of this.wb.sheets) {
+      const e = listed.find((x) => getAttr(x, 'name') === s.name)
+      const state = s.hidden ? (s.veryHidden ? 'veryHidden' : 'hidden') : undefined
+      if (!e || (getAttr(e, 'state') === 'visible' ? undefined : getAttr(e, 'state')) === state) continue
+      setAttr(e, 'state', state)
+      changed = true
+    }
+    if (!changed) return xml
+    // (the tab it opens on is one that shows)
+    relist(root, listed)
+    return serialize(nodes)
+  }
+
   /** `rows`: what gives the rows of a sheet added, which come in after it (see `importText`) */
   async bookOp(op: BookOp, rows?: SheetLoader): Promise<XlsxEditResult> {
-    if (this.wb.lockStructure) throw new Error('The structure of this workbook is locked (protected): sheets cannot be added, renamed, deleted or moved. Unprotect the workbook (in Excel) to change it.')
+    if (this.wb.lockStructure) throw new Error('The structure of this workbook is locked (protected): sheets cannot be added, renamed, hidden, deleted or moved. Unprotect the workbook (in Excel) to change it.')
     await this.ready()
     const pkg = this.wb.pkg
     const nodes = parseRaw(await pkg.text(this.wb.mainPath))
@@ -5147,6 +5201,11 @@ export class XlsxEditor {
       })
       const next = order.map((old, i) => ({ ...sheets[old], index: i }))
       sheets.splice(0, sheets.length, ...next)
+      // (the sheet the workbook was saved on goes with its place, and with it is gone)
+      if (this.wb.active !== undefined) {
+        const at = order.indexOf(this.wb.active)
+        this.wb.active = at < 0 ? undefined : at
+      }
     }
     const names = kidsOf(kidOf(root, 'definedNames'), 'definedName')
     /** rewrites the formulas of every sheet and of the defined names */
@@ -5247,7 +5306,7 @@ export class XlsxEditor {
         sheetsEl.c.splice(at, 0, node)
         sheetsEl.self = false
         const order = sheets.map((_, i) => i)
-        sheets.push({ name, index: sheets.length, path, hidden: false })
+        sheets.push({ name, index: sheets.length, path, hidden: false, ...(src.tabColor ? { tabColor: src.tabColor } : {}) })
         order.splice(op.index + 1, 0, sheets.length - 1)
         remap(order)
         copied = { original, node, formula: made.formula }
@@ -5272,6 +5331,21 @@ export class XlsxEditor {
         }
         this.follow({ kind: 'rename', path: old.path, from: old.name, to: name })
         old.name = name
+        break
+      }
+      case 'hide': {
+        const s = sheets[op.index]
+        if (!s) throw new Error(`No sheet #${op.index}`)
+        if (op.hidden && !sheets.some((x, i) => i !== op.index && !x.hidden)) throw new Error('A workbook needs at least one sheet that is not hidden')
+        setAttr(entry(op.index), 'state', op.hidden ? 'hidden' : undefined)
+        s.hidden = op.hidden
+        delete s.veryHidden
+        if (op.hidden) {
+          // (Excel has no hidden sheet among the selected tabs, and an export of "the active sheet" is of one that shows)
+          const d = this.wb.sheetsData.get(op.index)
+          if (d?.tabSelected) d.dirtyView = true
+          if (this.wb.active === op.index) this.wb.active = undefined
+        }
         break
       }
       case 'delete': {
@@ -5334,11 +5408,22 @@ export class XlsxEditor {
       }
     }
     relist(root, listed)
+    if (this.wb.chartSheets.length) {
+      // the chart sheets stay where the list has them: before another sheet of cells, maybe
+      const cells = new Set(sheets.map((s) => s.path))
+      // (read again: a sheet just added has a relationship of its own)
+      const now = await pkg.rels(this.wb.mainPath)
+      const paths = kidsOf(sheetsEl, 'sheet').map((e) => now.get(getAttr(e, 'id', true) ?? '')?.target ?? '')
+      this.wb.chartSheets = this.wb.chartSheets.map((c) => ({ ...c, before: paths.slice(0, paths.indexOf(c.path)).filter((p) => cells.has(p)).length }))
+    }
     if (copied) copyLocalNames(root, copied.original, copied.node, copied.formula)
     pkg.setPart(this.wb.mainPath, serialize(nodes))
     this.bookChanged = true
-    this.undoStack = []
-    this.redoStack = []
+    // (hidden or shown, every sheet keeps its place, name and cells: the steps made before are still theirs)
+    if (op.op !== 'hide') {
+      this.undoStack = []
+      this.redoStack = []
+    }
     // sheets are known to the formulas by their place in the list and by their name: both changed
     this.wb.calc.invalidate()
     // (so are the names local to a sheet, and the tables: each is of a sheet)
@@ -5362,7 +5447,7 @@ export class XlsxEditor {
       if (op.op === 'rename') this.wb.calc.invalidate()
       recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]
     }
-    return this.recompute({ sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(added ? { added } : {}), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}), ...(lacks.length ? { notCopied: lacks } : {}) })
+    return this.recompute({ sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(this.wb.chartSheets.length ? { chartSheets: this.wb.chartSheets } : {}), ...(added ? { added } : {}), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}), ...(lacks.length ? { notCopied: lacks } : {}) })
   }
 
   /**
@@ -5887,18 +5972,27 @@ function relist(root: RNode, listed: RNode[]) {
     const st = now[i] && getAttr(now[i], 'state')
     return !!now[i] && (!st || st === 'visible')
   }
+  // (a workbook that says no view opens on its first tab: said, once that one is hidden)
+  if (now.length && !shown(0) && !kidOf(root, 'bookViews')) {
+    const P = prefixOf(root.q)
+    root.c.splice(root.c.indexOf(kidOf(root, 'sheets')!), 0, el(P + 'bookViews', {}, [el(P + 'workbookView', {})]))
+  }
   for (const v of kidsOf(kidOf(root, 'bookViews'), 'workbookView')) {
     for (const a of ['activeTab', 'firstSheet']) {
-      const old = getAttr(v, a)
+      const said = getAttr(v, a)
+      // (a view that says no tab opens on the first: that one may be hidden now)
+      const old = said ?? (a === 'activeTab' ? '0' : undefined)
       if (old === undefined) continue
       let i = to(Number(old))
-      if (i < 0) {
-        i = Math.max(0, Math.min(Number(old) || 0, now.length - 1))
+      // (the tab a workbook opens on is one that shows)
+      if (i < 0 || (a === 'activeTab' && !shown(i))) {
+        if (i < 0) i = Math.max(0, Math.min(Number(old) || 0, now.length - 1))
+        const from = i
         // a sheet that shows, the nearest: first the ones after
-        const near = [...now.keys()].filter(shown).sort((x, y) => Math.abs(x - i) - Math.abs(y - i) || y - x)[0]
+        const near = [...now.keys()].filter(shown).sort((x, y) => Math.abs(x - from) - Math.abs(y - from) || y - x)[0]
         if (near !== undefined) i = near
       }
-      setAttr(v, a, String(i))
+      if (said !== undefined || String(i) !== old) setAttr(v, a, String(i))
     }
   }
 }
@@ -6269,10 +6363,21 @@ function hideRow(d: SheetData, r: number, hidden: boolean) {
   if (!!cur?.hidden === hidden) return
   if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
   else {
-    const { hidden: _h, kept: _k, ...rest } = cur!
+    const { hidden: _h, kept: _k, fold: _f, ...rest } = cur!
     if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
     else d.rowAttrs.delete(r)
   }
+  d.dirtyRows.add(r)
+}
+
+/**
+ * Row `r` of a group that folds: hidden, and what it was found to be remembered (`RowAttrs.fold`). One already hidden
+ * in a group that is shut has nothing to remember: no fold saw it shown or hidden apart from its group.
+ */
+function foldRow(d: SheetData, r: number, shut: RowRuns) {
+  const cur = d.rowAttrs.get(r)
+  if (cur?.hidden && (cur.fold || inRuns(shut, r))) return
+  d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true, fold: cur?.hidden ? 'was' : 'hid' })
   d.dirtyRows.add(r)
 }
 
@@ -6507,6 +6612,7 @@ class RowPatcher {
             if (pane) setAttr(view, 'topLeftCell', top || left ? `${colName(left)}${top + 1}` : undefined)
           }
           setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
+          if (this.wb.sheets.find((s) => s.name === this.sheetName)?.hidden) setAttr(view, 'tabSelected', undefined)
           view.self = view.c.length === 0
           // views that say nothing any more (the pane that was frozen here is not, the grid lines show) are not
           // written, as they are not for a sheet that never had any: the sheet is what it shows, whichever file it
@@ -6743,6 +6849,7 @@ class RowPatcher {
       setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
       setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
       setAttr(row, 'hidden', a?.hidden ? '1' : undefined)
+      setAttr(row, 'collapsed', a?.x?.collapsed)
       // (the format of the row itself, when it has one)
       if (a?.x?.s !== undefined) {
         setAttr(row, 's', a.x.s)
