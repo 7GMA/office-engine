@@ -42,6 +42,8 @@ const REF_FUNCTIONS = new Set(['OFFSET', 'INDEX', 'INDIRECT', 'ANCHORARRAY', INT
  */
 const MAX_NEST = 256
 const MAX_OPS = 4096
+/** what is said of a formula with more than `MAX_NEST` */
+export const TOO_DEEP = 'nested too deep'
 
 /** an operator a file writes as a function (`@x`: SINGLE(x), `x#`: ANCHORARRAY(x)), and what it applies to: [from, to) of the text */
 export interface WrittenOut {
@@ -92,7 +94,7 @@ class Parser {
   }
 
   expr(): Ast {
-    if (++this.nest > MAX_NEST) this.fail('nested too deep')
+    if (++this.nest > MAX_NEST) this.fail(TOO_DEEP)
     let l = this.concat()
     for (let op = this.cmpOp(); op; op = this.cmpOp()) {
       this.i++

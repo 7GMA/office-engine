@@ -4,7 +4,7 @@
  * cells, borders, shading). The page flow (`flow.ts`) places them and cuts them between lines and rows.
  */
 import { rectPath } from '../../draw/path'
-import type { DrawItem, Rgba, Seg, TagNode } from '../../draw/types'
+import type { DrawItem, Rgba, TagNode } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, Table, TableCell } from '../types'
 import { spaceOf } from '../spacing'
 import { headerRows, headingLevel } from '../structure'
@@ -14,7 +14,7 @@ import { columnWidths } from '../table-fit'
 import { shownCell, tableFrame, tableSide, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell } from './env'
-import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
+import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -162,23 +162,6 @@ export function drawPara(pb: PBox, from: number, to: number, x: number, y: numbe
   line(ps.bLeft, boxL, boxT, boxL, boxB)
   line(ps.bRight, boxR, boxT, boxR, boxB)
   return h + (last ? pb.after : 0)
-}
-
-/** a border's line from (x1, y1) to (x2, y2): solid, double, dotted, dashed */
-export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: number): DrawItem[] {
-  const c = color(b.color) ?? { r: 0, g: 0, b: 0, a: 1 }
-  const w = b.w * PX
-  const paint = { t: 'color' as const, color: c }
-  const d: Seg[] = [{ k: 'M', x: x1, y: y1 }, { k: 'L', x: x2, y: y2 }]
-  if (b.style === 'double') {
-    const t = Math.max(w / 3, 0.5)
-    const vertical = x1 === x2
-    const off = (w - t) / 2
-    const at = (o: number): Seg[] => (vertical ? [{ k: 'M', x: x1 + o, y: y1 }, { k: 'L', x: x2 + o, y: y2 }] : [{ k: 'M', x: x1, y: y1 + o }, { k: 'L', x: x2, y: y2 + o }])
-    return [{ t: 'path', d: at(-off), stroke: { paint, width: t } }, { t: 'path', d: at(off), stroke: { paint, width: t } }]
-  }
-  const dash = b.style === 'dotted' ? [w, w * 1.5] : b.style === 'dashed' ? [w * 4, w * 2] : undefined
-  return [{ t: 'path', d, stroke: { paint, width: w, ...(dash ? { dash } : {}) } }]
 }
 
 // ---- blocks stacked in a box ------------------------------------------------

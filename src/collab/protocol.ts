@@ -219,6 +219,9 @@
  *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  * - 104: "Clear formatting" of a document takes off all that is set on the text (`RunSet.clear`), and a numbered item
  *   begins a new list at 1 (`ParaDirty.restart`)
+ * - 105: rows or columns deleted with the formula of a spilled array in them take along what it filled
+ * - 106: rows or columns deleted over the first cell of a conditional format or a validation: its formula is that of a
+ *   cell further in where the first one left loses what it reads (`A2<>A1`)
  * - 120: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
  *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`)
  */

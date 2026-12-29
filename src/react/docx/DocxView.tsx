@@ -1344,7 +1344,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const moreMatches = found.length > MAX_SHOWN_MATCHES
   const matches = useMemo(() => (moreMatches ? found.slice(0, MAX_SHOWN_MATCHES) : found), [found, moreMatches])
 
-  /** `keys`: the keyboard stays where it is, on the Replace button: selecting in the text would take it, and the next Enter with it */
+  /** `keys`: the keyboard goes back to where it is, on the Replace button: selecting in the text takes it, and the next Enter with it */
   const gotoMatch = (idx: number, keys = false) => {
     const m = matches[idx]
     const sc = scrollRef.current
@@ -1372,7 +1372,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const box = sc.getBoundingClientRect()
       scrollByY(rect.top - box.top - box.height / 3)
       if (!jumpLands(from, stampOf(editor.para(m.pa)))) return
-      editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, false)
+      const sel = { a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }
+      // while editing, the Find bar keeps the keyboard: in the text, the next Enter would replace the match
+      if (isEditing && !keys) return editor.input.target(sel)
+      editor.input.restore(sel, false)
       if (keys) (from.active as HTMLElement | null)?.focus({ preventScroll: true })
     })
   }

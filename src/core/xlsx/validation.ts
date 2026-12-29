@@ -5,8 +5,8 @@
  * The other kinds (whole numbers, dates, text lengths, custom formulas) are not enforced.
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
-import { anchoredAt, joined, lost, outside, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
-import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
+import { anchoredAt, joined, lost, outside, shiftRuleFormula, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
+import { stripFunctionPrefixes, translateFormula } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
 import { colName, decodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -146,8 +146,9 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
     const ranges = sqref ? parseSqref(sqref, s.rows) : []
     if (!ranges.length) continue
     // (its first cell deleted, its formulas are those of the first one left)
-    const from = gone ? (withoutRange([v], gone)[0] ?? v) : v
-    out.push({ ...mapValidations([from], (f) => shiftFormula(f, { sheet: sheetName, formulaSheet: sheetName, ...s }))[0], ranges })
+    const rest = gone ? v.ranges.flatMap((g) => outside(g, gone)) : []
+    const left = rest.length ? rest : v.ranges
+    out.push({ ...mapValidations([v], (f) => shiftRuleFormula(f, v.ranges[0], left[0], left, s, sheetName, sheetName))[0], ranges })
   }
   return out
 }

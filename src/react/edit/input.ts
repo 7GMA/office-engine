@@ -1694,6 +1694,25 @@ export class RichInput {
     return this.restore(want, false)
   }
 
+  /**
+   * Makes `sel` the selection while a field of the host keeps the keyboard (the Find bar): commands go by it and the
+   * host is told, but it is not selected in the page, which would take the focus there. A held select-all ends.
+   */
+  target(sel: Sel) {
+    if (!this.activeHost()) {
+      this.restore(sel, false)
+      return
+    }
+    // (Firefox keeps the caret of the text while a field has the keyboard: it would be the selection still)
+    const dom = getSel(this.root!)
+    if (dom?.anchorNode && this.root!.contains(dom.anchorNode)) dom.removeAllRanges()
+    this.override = null
+    this.back = null
+    this.lastSel = sel
+    this.formatTarget = sel
+    this.host.onSelection?.(sel)
+  }
+
   /** Applies a model selection to the DOM; false when its paragraph isn't rendered. */
   restore(sel: Sel | null, focus: boolean | 'preserve' = this.formatting ? 'preserve' : true): boolean {
     const root = this.root

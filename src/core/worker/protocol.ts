@@ -1,5 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
-import type { CoreProps } from '../coreprops'
+import type { CoreProps, SaveMark } from '../coreprops'
 import type { SheetOutline } from '../xlsx/outline'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
@@ -225,9 +225,12 @@ export interface Methods {
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
   'comments.set'(id: string, c: DocComment | null): DocComment | null
-  /** builds the edited file */
-  /** the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document it is edited as */
-  save(as?: 'docx'): Blob
+  /**
+   * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
+   * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by
+   * whom (see `markSaved`); without it the save writes no date and no name
+   */
+  save(as?: 'docx', mark?: SaveMark): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
@@ -273,7 +276,8 @@ export interface Methods {
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
    * what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point
-   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input (what a person types)
+   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input or a
+   * formula is over one of Excel's limits (what a person types)
    */
   'xlsx.set'(sheet: number, cells: CellInput[], opts?: SetOptions): XlsxEditResult
   /**
@@ -282,8 +286,9 @@ export interface Methods {
    */
   'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
-   * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
-   * not a value of its cell's list, where the list stops the others; null when none is refused
+   * what is refused of what would be typed (`xlsx.set` with `validate` asks by itself): the first formula over one of
+   * Excel's limits, else the first input that is not a value of its cell's list, where the list stops the others; null
+   * when none is refused
    */
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
