@@ -41,7 +41,7 @@ While the room has not acknowledged a change, a copy of it is in the browser's I
 
 What arrived is not listed: a batch the page had sent is found in the room by its id. Where the room's history no longer reaches that far back (after a deploy or a [snapshot](#storage-snapshots-and-version-history)), the list says that some of it may be in the document already.
 
-**Large changes.** A batch is cut at about 4 MB, well under the 16 MB a message may have on `scripts/collab-server.ts` (Bun's WebSocket limit; the server does not tell its clients, and a proxy before it may allow less). One change that is larger still, a picture of 12 MB, cannot be cut. The session stops with "A change is too large to reach the server" and what was pending is listed to copy on the next page, when either:
+**Large changes.** A batch is cut at about 4 MB, well under the 16 MB a message may have on `scripts/collab-server.ts` (Bun's WebSocket limit; the server does not tell its clients, and a proxy before it may allow less). One change that is larger still, a picture of 12 MB, cannot be cut. A paste of shapes on a slide that brings more than 11 MB is refused before it is sent, and the view says so. The session stops with "A change is too large to reach the server" and what was pending is listed to copy on the next page, when either:
 
 - the server closes the connection and says the message was too large (WebSocket code 1009, as `collab-server.ts` does), with `keepUnsent: false` too;
 - it does not say why, and an open connection has closed five times on a batch above 1 MB with no acknowledgement. This is a guess, which a poor link may give as well: it is made only while changes are kept (tries to reach a server that is down do not count).

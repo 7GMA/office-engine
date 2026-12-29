@@ -60,6 +60,21 @@ function findShape(nodes: RChild[], sid: number): RNode | undefined {
   return found
 }
 
+/** `findShape` of every id at once: of two shapes with one id the first */
+function shapesById(nodes: RChild[]): Map<number, RNode> {
+  const out = new Map<number, RNode>()
+  for (const n of nodes) {
+    if (!isNode(n)) continue
+    walkOoxml(n, (c) => {
+      if (local(c.q) !== 'sp') return
+      const id = getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')
+      if (id !== undefined && !out.has(Number(id))) out.set(Number(id), c)
+      return true
+    })
+  }
+  return out
+}
+
 /** the `a:tc` at [row, col] of the table in graphic frame `sid` */
 export function findCell(nodes: RChild[], sid: number, cell: [number, number]): RNode | undefined {
   let frame: RNode | undefined
@@ -124,7 +139,7 @@ function inParagraph(c: RNode): boolean {
 const NOT_LOOKS = new Set(['lang', 'altLang', 'noProof', 'dirty', 'err', 'smtClean', 'smtId', 'bmk'])
 const NOT_LOOK_KIDS = new Set(['hlinkClick', 'hlinkMouseOver', 'sym', 'rtl'])
 
-function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
+export function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
   if (set.clear) {
     for (const [, name] of [...rPr.a.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)]) if (!NOT_LOOKS.has(name) && !name.startsWith('xmlns')) setAttr(rPr, name, undefined)
     const symbol = kidOf(rPr, 'latin')
@@ -165,7 +180,7 @@ const LEVEL_STEP = 457200
 const MAX_MARL = 51206400
 
 /** paragraph-level changes made in the editor */
-function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
+export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   if (spec.algn) setAttr(ppr, 'algn', ALGN_OUT[spec.algn])
   const was = Number(getAttr(ppr, 'lvl') ?? 0)
   if (spec.lvl !== undefined && spec.lvl !== was) {
@@ -606,6 +621,24 @@ export class PptxPresentation {
     return new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
   }
 
+  /** of the groups `groups` of slide `path`, those written inside `mc:AlternateContent`, which are not taken apart */
+  private async wrappedIn(path: string, groups: Record<number, Box>): Promise<{ wrapped?: number[] }> {
+    const xml = await this.pkg.text(path)
+    if (!xml.includes('AlternateContent')) return {}
+    const nodes = parseRaw(xml)
+    const tree = kidOf(kidOf(rootEl(nodes), 'cSld'), 'spTree')
+    const out: number[] = []
+    for (const c of tree?.c ?? []) {
+      if (!isNode(c) || local(c.q) !== 'AlternateContent') continue
+      walkOoxml(c, (n) => {
+        const id = local(n.q) === 'cNvPr' ? Number(getAttr(n, 'id')) : NaN
+        if (groups[id] && !out.includes(id)) out.push(id)
+        return false
+      })
+    }
+    return out.length ? { wrapped: out } : {}
+  }
+
   /** a slide as it is shown at `now` (what its automatic dates say) */
   async slide(index: number, now = new Date()): Promise<SlideModel> {
     const info = this.meta.slides[index]
@@ -649,7 +682,7 @@ export class PptxPresentation {
       h: this.meta.h,
       bg,
       els,
-      ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
+      ...(Object.keys(r.groups).length ? { groups: r.groups, ...(await this.wrappedIn(info.path, r.groups)) } : {}),
       ...(r.frames.length ? { frames: r.frames } : {}),
       hidden: slide.root.a.show === '0' || slide.root.a.show === 'false',
       // (a hidden title is not drawn, and still names its slide: authors hide one for the outline's sake)
@@ -847,9 +880,22 @@ export class PptxPresentation {
   private template(p: string, sid: number, cell?: [number, number]): RNode | undefined {
     const late = this.lateShapes.get(tkey(p, sid, cell))
     if (late) return parseRaw(late)[0] as RNode
-    const nodes = parseRaw(this.originals.get(p)!)
+    // (a copy: what is taken for a template may be written to)
+    const held = this.syncing?.path === p ? this.syncing : undefined
+    const nodes = held ? held.nodes : parseRaw(this.originals.get(p)!)
+    let found: RNode | undefined
+    if (held) {
+      // (each asked for once among many: looked up, not searched for)
+      const key = tkey(p, sid, cell)
+      if (!held.found.has(key)) held.found.set(key, cell ? findCell(nodes, sid, cell) : (held.shapes ??= shapesById(nodes)).get(sid))
+      found = held.found.get(key)
+      return found && clone(found)
+    }
     return cell ? findCell(nodes, sid, cell) : findShape(nodes, sid)
   }
+
+  /** the slide as it was opened, read once while the texts of many of its shapes are gone through */
+  private syncing?: { path: string; nodes: RChild[]; found: Map<string, RNode | undefined>; shapes?: Map<number, RNode> }
 
   /**
    * The paragraphs `paras` say, built from the template `orig` of text `key`: the properties of a paragraph are those
@@ -1182,6 +1228,8 @@ export class PptxPresentation {
   async syncText(path: string, tops?: ReadonlySet<number>) {
     await this.keepOriginal(path)
     const nodes = parseRaw(await this.pkg.text(path))
+    const original = this.originals.get(path)
+    this.syncing = original === undefined ? undefined : { path, nodes: parseRaw(original), found: new Map() }
     // (of two shapes with one id the first is the one a text edit finds: its text is the text of that id)
     const seen = new Set<string>()
     const sync = (sid: number, cell: [number, number] | undefined, shape: RNode) => {
@@ -1237,6 +1285,7 @@ export class PptxPresentation {
         return true
       })
     }
+    this.syncing = undefined
   }
 
   async save(): Promise<Blob> {
@@ -1298,6 +1347,22 @@ function turnedWith(b: Box, g: Box): Box {
   if (flipH) out.flipH = true
   if (flipV) out.flipV = true
   return out
+}
+
+/**
+ * Where a group puts a box of one of its children. `frame` is the group's own place; `ch`: where its children's space
+ * starts, and how much larger the group shows it. Of any one unit.
+ */
+export function throughGroup(b: Box, frame: Box, ch: { x: number; y: number; sx: number; sy: number }): Box {
+  // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
+  // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
+  const th = ((b.rot ?? 0) * Math.PI) / 180
+  const kw = b.rot ? Math.hypot(ch.sx * Math.cos(th), ch.sy * Math.sin(th)) : ch.sx
+  const kh = b.rot ? Math.hypot(ch.sx * Math.sin(th), ch.sy * Math.cos(th)) : ch.sy
+  const mcx = frame.x + (b.x + b.w / 2 - ch.x) * ch.sx
+  const mcy = frame.y + (b.y + b.h / 2 - ch.y) * ch.sy
+  const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
+  return frame.rot || frame.flipH || frame.flipV ? turnedWith(placed, frame) : placed
 }
 
 function readXfrm(x: XEl | undefined): Box | undefined {
@@ -2230,25 +2295,11 @@ class SlideRenderer {
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
     if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction, grp)
-    const ox = emuToPx(num(off.a.x, 0))
-    const oy = emuToPx(num(off.a.y, 0))
-    const cx = emuToPx(num(chOff?.a.x, 0))
-    const cy = emuToPx(num(chOff?.a.y, 0))
     const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
     const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
-    const turns = !!(frame.rot || frame.flipH || frame.flipV)
-    const local: Xform = (b) => {
-      // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
-      // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
-      const th = ((b.rot ?? 0) * Math.PI) / 180
-      const kw = b.rot ? Math.hypot(sx * Math.cos(th), sy * Math.sin(th)) : sx
-      const kh = b.rot ? Math.hypot(sx * Math.sin(th), sy * Math.cos(th)) : sy
-      const mcx = ox + (b.x + b.w / 2 - cx) * sx
-      const mcy = oy + (b.y + b.h / 2 - cy) * sy
-      const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
-      return xf(turns ? turnedWith(placed, frame) : placed)
-    }
+    const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
+    const local: Xform = (b) => xf(throughGroup(b, frame, ch))
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
