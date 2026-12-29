@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { BusyError, convert, ConvertError, Converter, createHandler, findFonts, pageRanges, TimeoutError, withGenerics } from '../packages/convert/src/index'
 import { encryptAgile, encryptStandard } from './encrypt'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, para, wordPart } from './docx-builder'
 import { testFont } from './font-builder'
 import { book, rows } from './xlsx-builder'
 import { printBook, row } from './xlsx-print-builder'
@@ -59,6 +59,17 @@ describe('convert', () => {
     const doc = new Uint8Array(await (await bareDocx(para('Xin chào'), { rPrDefault: '<w:lang w:val="vi-VN"/>' })).arrayBuffer())
     expect(text((await convert(doc, { name: 'a.docx', to: 'html' })).data)).toStartWith('<!doctype html>\n<html lang="vi-VN">')
     expect(text((await convert(S('sample.md'), { name: 'notes.md', to: 'html' })).data)).toStartWith('<!doctype html>\n<html><head>')
+  })
+
+  test('a web page has the color of a document\'s pages, with text that can be read on it (#763)', async () => {
+    const at = async (color: string) => {
+      const files = { 'word/document.xml': wordPart('document', `<w:background w:color="${color}"/><w:body>${para('Invitation')}</w:body>`) }
+      const doc = new Uint8Array(await (await bareDocx('', { settings: '<w:displayBackgroundShape/>', files })).arrayBuffer())
+      return text((await convert(doc, { name: 'a.docx', to: 'html' })).data)
+    }
+    expect(await at('1F3864')).toContain('html{background:#1f3864}body{color:#ffffff}a{color:inherit}code,pre,span[style*="background:"]{color:#222}')
+    expect(await at('FFF2CC')).toContain('html{background:#fff2cc}</style>')
+    expect(await at('auto')).not.toContain('html{')
   })
 
   test('a workbook as CSV: formulas the file has no value for are computed', async () => {

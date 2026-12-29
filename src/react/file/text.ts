@@ -1,7 +1,7 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
-import { cssColor } from '../../core/color'
+import { autoInk, cssColor, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
@@ -865,12 +865,15 @@ const HTML_CSS =
 /**
  * A web page of the document: headings (outline levels), paragraphs, nested lists, bold / italic / underline / strike,
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
- * tracked changes accepted. `lang`: the language the document says its text is in.
+ * tracked changes accepted. `lang`: the language the document says its text is in. `back`: the color of its pages.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string } = {}): string {
+  const back = cssColor(opts.back)
+  // (the text of no color of its own can be read on it, and links; code keeps its light box, marked text its marker)
+  const page = back ? `html{background:${back}}${autoInk(back) === WHITE_INK ? `body{color:${WHITE_INK}}a{color:inherit}code,pre,span[style*="background:"]{color:#222}` : ''}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
   )
 }
 

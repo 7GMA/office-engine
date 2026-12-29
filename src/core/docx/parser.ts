@@ -22,7 +22,7 @@ import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
-  border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
+  border, borderCss, hexColor, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, themeHex, type NumPr,
   mirrored,
 } from './styles'
 import type {
@@ -1907,6 +1907,7 @@ export class DocxDocument {
       if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
         const fmt = kid(pr, 'numFmt')?.a.val
@@ -1946,6 +1947,8 @@ export class DocxDocument {
   ulTrail = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file has the color of its pages shown (w:displayBackgroundShape) */
+  private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
@@ -2236,7 +2239,18 @@ export class DocxDocument {
       if (!firstSect) for (const b of made) if (b.t === 'sect') firstSect = b.page
     }
     let capture: Capture | undefined
-    const tb = new TreeBuilder({ understood: DOCX_UNDERSTOOD, emitDepth: 2, onElement: (el) => capture!.element(el) })
+    /** the color of the pages, which stands before the body */
+    let back: { back?: string } = {}
+    const tb = new TreeBuilder({
+      understood: DOCX_UNDERSTOOD,
+      emitDepth: 2,
+      onElement: (el) => capture!.element(el),
+      onShallowOpen: (name, a, depth) => {
+        if (depth !== 1 || name !== 'background' || !this.showsBack) return
+        const color = hexColor(a.color) ?? themeHex(this.theme, a)
+        back = color ? { back: color } : {}
+      },
+    })
     capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
@@ -2253,7 +2267,7 @@ export class DocxDocument {
         if (held) {
           if (now - started < hold) return
           held = false
-          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta })
+          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta, ...back })
           flush()
           return
         }
@@ -2277,7 +2291,7 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,

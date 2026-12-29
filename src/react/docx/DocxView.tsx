@@ -3,6 +3,7 @@ import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
+import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { claimFocus, lowerIndex, useForceUpdate, useIsoLayoutEffect, useLatest, useSize } from '../common/hooks'
@@ -33,7 +34,7 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, contextual, type RenderCtx } from './render'
+import { BlockView, contextual, inkOver, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
@@ -1049,6 +1050,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     '--docx-tab': meta?.tab ? `${meta.tab}pt` : undefined,
     '--docx-decimal': meta?.decimal ? `"${meta.decimal}"` : undefined,
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
+    ...inkOver(meta?.back),
   } as CSSProperties
 
   // a document built here from a plain file or a message has no language of its own: the one written into it is ours
@@ -1120,7 +1122,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         return text
       }
       if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
-      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang })
+      return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang, back: meta?.back })
     },
     stats: () => {
       let chars = 0
@@ -1943,7 +1945,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const gap = nCols > 1 ? (page.colGap ?? 36) : 0
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
   return (
-    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
+    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}

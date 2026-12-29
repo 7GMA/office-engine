@@ -864,6 +864,8 @@ export interface DocxMeta {
   ulTrail?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
+  /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */
+  back?: string
   /** final page setup known (end of document reached) */
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */
