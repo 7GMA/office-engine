@@ -166,7 +166,7 @@ function msoTabs(el: HElement, css: string): number {
 }
 
 /** `named`: a name of CSS is a color too (`yellow`: a paste) */
-function hex(color: string | null | undefined, named = false): string | undefined {
+export function hex(color: string | null | undefined, named = false): string | undefined {
   if (!color) return undefined
   const c = color.trim().toLowerCase()
   if (/^#[0-9a-f]{6}$/.test(c)) return c

@@ -513,6 +513,7 @@ export const en = {
     pasteLate: 'Not pasted: the sheet was edited while the copied cells were still being read. Paste again.',
     clipboardCopyBlocked: 'The browser blocked clipboard access: select fewer rows to copy them',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} of the ${total.toLocaleString(locale)} cells were pasted`,
+    mergeLimit: (max: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} merged cells of the table were merged again`,
     /** an edit made a circular reference; `cells` as `B2, B3` */
     circular: (cells: string) => `Circular reference (${cells}): a formula reads its own result. The cells of the circle show 0 until it is broken.`,
     circularShared: (cells: string) => `Not computed in a shared workbook (${cells}): a circular reference that reads the time or a random number.`,
