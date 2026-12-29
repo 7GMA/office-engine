@@ -17,7 +17,7 @@ import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
 import type { TextSize } from '../pptx/fit'
-import type { PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
+import type { ShapeClip, LayoutInfo, PParaSpec, PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../pptx/types'
 import type { FontSource } from '../fonts'
 import type { TextMeasure, TextSpec } from '../font/book'
 
@@ -282,6 +282,10 @@ export interface Methods {
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
   'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
+  /** the layouts a slide can have (those of its master), and the one it has */
+  'pptx.layouts'(index: number): { layouts: LayoutInfo[]; current?: string }
+  /** the shapes `tops` of a slide as they go on the clipboard (null: too much for one) */
+  'pptx.copy'(index: number, tops: number[]): ShapeClip | null
   'pptx.slides'(op: SlideOp): PresentationMeta
   'pptx.image'(index: number, bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): string
   /** undo (or redo) the last edit; `meta` when it changed the slide list */

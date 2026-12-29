@@ -782,6 +782,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-thumb .de-slide { outline: 1px solid var(--de-border); }
 .de-thumb[aria-current='true'] .de-slide { outline: 2px solid var(--de-accent); }
+.de-thumbs:focus-visible { outline: 2px solid var(--de-accent); outline-offset: -2px; }
+/* where a slide dragged goes */
+.de-thumb-drop { position: absolute; left: 24px; right: 12px; height: 3px; border-radius: 2px; background: var(--de-accent); pointer-events: none; }
 .de-slide {
   position: relative;
   overflow: hidden;
@@ -1225,11 +1228,17 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-prompt input:focus { border-color: var(--de-accent); }
 .de-prompt .de-btn { border: 1px solid var(--de-border); background: var(--de-pop); }
 .de-shape-sel { position: absolute; border: 1.5px solid var(--de-accent); pointer-events: none; z-index: 5; transform-origin: 50% 50%; }
-.de-handle { position: absolute; background: var(--de-page); border: 1px solid var(--de-accent); border-radius: 2px; pointer-events: auto; }
-.de-h-nw, .de-h-se { cursor: nwse-resize; }
-.de-h-ne, .de-h-sw { cursor: nesw-resize; }
-.de-h-n, .de-h-s { cursor: ns-resize; }
-.de-h-e, .de-h-w { cursor: ew-resize; }
+.de-shape-type { position: absolute; width: 1px; height: 1.6em; padding: 0; margin: 0; border: 0; resize: none; opacity: 0; pointer-events: none; overflow: hidden; }
+/* what an input method composes is seen under its shape */
+.de-shape-type.on { opacity: 1; z-index: 6; padding: 0 4px; font: 14px/1.4 var(--de-font); background: var(--de-pop); color: var(--de-text); outline: 1px solid var(--de-accent); }
+.de-band { position: absolute; border: 1px dashed var(--de-accent); background: color-mix(in srgb, var(--de-accent) 12%, transparent); pointer-events: none; z-index: 5; }
+.de-handle { position: absolute; background: var(--de-page); border: 1px solid var(--de-accent); border-radius: 2px; pointer-events: auto; touch-action: none; }
+.de-stem { position: absolute; border-left: 1px solid var(--de-accent); }
+.de-h-rot { border-radius: 50%; cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' fill='none'%3E%3Cpath d='M15.5 10a5.5 5.5 0 1 1-2-4.3M14 2.5v3.5h-3.5' stroke='white' stroke-width='3.5'/%3E%3Cpath d='M15.5 10a5.5 5.5 0 1 1-2-4.3M14 2.5v3.5h-3.5' stroke='black' stroke-width='1.5'/%3E%3C/svg%3E") 10 10, grab; }
+/* a finger needs more than the handle drawn */
+@media (pointer: coarse) {
+  .de-handle::after { content: ''; position: absolute; inset: -100%; }
+}
 .de-slide-editable [data-top] { cursor: move; }
 /* a shape of which only the outline is drawn takes the pointer there alone */
 .de-slide-editable .de-el:has(> .de-hits) { pointer-events: none; }

@@ -170,8 +170,11 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 78: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
+ *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
+ *   gets another layout (`layout`), and a new slide takes the layout of the one before it
  */
-export const OPS_REV = 76
+export const OPS_REV = 78
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
