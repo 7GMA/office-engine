@@ -28,6 +28,7 @@ import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import { quoteSheet } from './formula/refs'
+import { runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -113,7 +114,7 @@ export type Transform =
  * - `rule`: a property each cell has, whose formulas read relative to the first of them (conditional formats,
  *   validations): the cells that move take it along, those that stay keep it
  * - `cell`: a property each cell has, without such formulas (ignored errors, watches, sparklines)
- * - `link`: as `cell`, and a sort takes it with its row too (hyperlinks)
+ * - `link`: as `cell`, and a sort takes it with its row too (hyperlinks), as it does a `rule`
  * - `block`: said of a block as a whole (filters, sort states, protected ranges, tables…): it follows rows and columns
  *   inserted and deleted, and is left where it is by a move or a sort
  */
@@ -256,6 +257,46 @@ const topFirst = (areas: Range[], from?: Range) => {
   return [...areas].sort((a, b) => before(a) - before(b) || byTop(a, b))
 }
 
+/** the ranges with those of the same columns that touch or overlap made one, top to bottom */
+export function joined(ranges: Range[]): Range[] {
+  const out: Range[] = []
+  for (const g of ranges.sort((a, b) => a.c0 - b.c0 || a.c1 - b.c1 || a.r0 - b.r0)) {
+    const last = out[out.length - 1]
+    if (last && last.c0 === g.c0 && last.c1 === g.c1 && g.r0 <= last.r1 + 1) last.r1 = Math.max(last.r1, g.r1)
+    else out.push({ ...g })
+  }
+  return out.sort((a, b) => a.r0 - b.r0 || a.c0 - b.c0)
+}
+
+/** the ranges a sort may leave of a rule, at most: a file with a rule on more of them is slow to open, here and in Excel */
+const SORTED_MAX = 1000
+
+/**
+ * A rule after the rows of `range` were sorted (row `i` of it went to row `to[i]`): each cell takes it along, as it
+ * takes its format. Undefined where it is on the same cells as before, as a rule on whole columns of the range is, and
+ * where it would be scattered over more than `SORTED_MAX` ranges: that one stays on the cells it is on.
+ */
+function sortedRule(sheet: string, areas: string, range: Range, to: number[], byCorner?: boolean): Piece | undefined {
+  const list = areasOf(areas)
+  if (!list) return undefined
+  let moved = false
+  const inside: Range[] = []
+  for (const g of list) {
+    if (!meets(g, range)) continue
+    const [r0, r1] = [Math.max(g.r0, range.r0), Math.min(g.r1, range.r1)]
+    const rows: number[] = []
+    for (let r = r0; r <= r1; r++) rows.push(range.r0 + to[r - range.r0])
+    const runs = runsOf(rows)
+    if (runs.length !== 1 || runs[0][0] !== r0 || runs[0][1] !== r1) moved = true
+    for (const [a, b] of runs) inside.push({ r0: a, c0: Math.max(g.c0, range.c0), r1: b, c1: Math.min(g.c1, range.c1) })
+  }
+  if (!moved) return undefined
+  const next = topFirst(joined([...list.flatMap((g) => outside(g, range)), ...inside]))
+  if (next.length > Math.max(SORTED_MAX, list.length)) return undefined
+  const origin = byCorner ? originOf(list) : list[0]
+  return { sheet, areas: next.map(areaText).join(' '), formula: (f) => writtenFor(f, origin, next[0]), first: next[0] }
+}
+
 /** whether `next` reads nowhere where `was` read somewhere */
 export const lost = (was: string, next: string) => next.split('#REF!').length > was.split('#REF!').length
 
@@ -375,7 +416,8 @@ export function rewriteFor(t: Transform): Rewrite {
     }
     case 'sort': {
       const { sheet, range, to } = t
-      same.place = (areas, home, kind) => {
+      same.place = (areas, home, kind, _leaves, safe, byCorner) => {
+        if (kind === 'rule' && sameName(home, sheet)) return [(!safe && sortedRule(home, areas, range, to, byCorner)) || as(home, areas, (f) => f)]
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
         const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
         // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,

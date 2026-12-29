@@ -4678,7 +4678,7 @@ export class XlsxEditor {
    * Sorts the rows of `range` by column `col`, in Excel's order: numbers, then text (as it compares in formulas: by
    * letters, not by character codes; "item10" before "item2"), then FALSE and TRUE, then errors; cells without
    * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
-   * with them, comments, links and validations with their cells. Hidden rows (by the filter, or by hand) stay where they are.
+   * with them, comments, links, validations and conditional formats with their cells. Hidden rows (by the filter, or by hand) stay where they are.
    */
   private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
     expandShared(d)
@@ -4750,7 +4750,7 @@ export class XlsxEditor {
       }
     }
     const cm = this.sortComments(this.wb.sheets[sheet].path, range, at)
-    // (the links of the rows go with them)
+    // (the links and the conditional formats of the rows go with them)
     const info = this.wb.sheets[sheet]
     const edits = await followChange([this.tailEntry(info, await this.tailOf(info.path))], { kind: 'sort', sheet: info.name, range, to: at }, async () => undefined)
     this.moveRows(sheet, d, range, order, before, after)

@@ -5,7 +5,7 @@
  * The other kinds (whole numbers, dates, text lengths, custom formulas) are not enforced.
  */
 import { el, escAttr, escText, getAttr, kidOf, kidsOf, prefixOf, serialize, setAttr, textContent, type RChild, type RNode } from '../raw'
-import { anchoredAt, lost, outside, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
+import { anchoredAt, joined, lost, outside, shiftSqref, type Rewrite, type Shift, deletedBy } from './follow'
 import { shiftFormula, stripFunctionPrefixes, translateFormula } from './formula'
 import { runsOf } from './filtered'
 import type { CellValidation, Range } from './types'
@@ -142,17 +142,6 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
     out.push({ ...mapValidations([from], (f) => shiftFormula(f, { sheet: sheetName, formulaSheet: sheetName, ...s }))[0], ranges })
   }
   return out
-}
-
-/** the ranges with those of the same columns that touch or overlap made one, top to bottom */
-function joined(ranges: Range[]): Range[] {
-  const out: Range[] = []
-  for (const g of ranges.sort((a, b) => a.c0 - b.c0 || a.c1 - b.c1 || a.r0 - b.r0)) {
-    const last = out[out.length - 1]
-    if (last && last.c0 === g.c0 && last.c1 === g.c1 && g.r0 <= last.r1 + 1) last.r1 = Math.max(last.r1, g.r1)
-    else out.push({ ...g })
-  }
-  return out.sort((a, b) => a.r0 - b.r0 || a.c0 - b.c0)
 }
 
 /**
