@@ -7,9 +7,11 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
+import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
+import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
 import { placeFloat } from './place'
-import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
+import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
@@ -111,6 +113,8 @@ interface Known {
   sectionPages: number[]
   /** each bookmark's page: [section, number shown] */
   bookmarks: Map<string, [number, number]>
+  /** where the paragraphs a STYLEREF can show begin */
+  styled: StyledPages
 }
 
 const LIMIT_PAGES = 100_000
@@ -144,29 +148,59 @@ export function held(items: DrawItem[]): number {
 }
 
 /** Flows a document into pages of drawing commands. */
-export async function flow(env: Env, input: FlowInput, opts: FlowOptions = {}): Promise<Page[]> {
-  const sections = flowSections(input)
+export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): Promise<Page[]> {
+  const { input, marks } = await styledInput(given)
   // the fields of the body that need what a whole pass finds: a second pass shows them (a third when pages moved)
   const late = input.blocks.some(function has(b: Block): boolean {
     if (b.t === 'p') return b.runs.some((x) => (x.t === 'field' && x.kind === 'NUMPAGES') || ((x.t === 'text' || x.t === 'ref') && !!x.fld && /^\s*PAGEREF/i.test(x.fld)) || (x.t === 'box' && x.blocks.some(has)))
     if (b.t === 'tbl') return b.rows.some((r) => r.cells.some((c) => c.blocks.some(has)))
     return false
   })
+  // the notes' numbers as sections set them; those of a page restart are known after a pass
+  const numbering = (page?: (key: string) => number | undefined) => noteNumbers(input.blocks, sectionsOf(input.blocks, input.meta), input.meta.notePr, page)
+  let numbers = numbering()
   let known: Known | undefined
   let pages: Page[] = []
-  for (let pass = 0; pass < 3; pass++) {
+  // (three passes; where the notes of a page restart then still go back and forth, three more with `room`)
+  let room = false
+  for (let pass = 0; pass < (room ? 6 : 3); pass++) {
     // (the pages of the pass before are not held while the next is laid out)
     pages = []
-    const f = new Flow(env, input, sections, known, opts)
+    const shown = numbers ? numberedInput(input, numbers, room) : input
+    const f = new Flow(env, shown, flowSections(shown), known, opts, marks)
     const res = await f.run()
     pages = res.pages
     const before = known
     known = res.known
-    // (another pass when the body shows what a pass finds, or a header / footer of the pages known is of another height)
-    if (!late && !res.hfMoved) break
-    if (before && before.pages === known.pages && sameBookmarks(before.bookmarks, known.bookmarks) && !res.hfMoved) break
+    const next = numbers && numbering((key) => f.notePages.get(key))
+    const renumbered = !!next && [...next.labels].some(([key, label]) => numbers!.labels.get(key) !== label)
+    numbers = next
+    // (another pass when the body shows what a pass finds, a header / footer of the pages known is of another height, or
+    // the notes of a page restart count otherwise on the pages made)
+    if (!renumbered && !res.hfMoved && (!late || (before && before.pages === known.pages && sameBookmarks(before.bookmarks, known.bookmarks)))) break
+    // (a mark as wide as its number can send its note to and fro between two pages: with the room of the widest, where
+    // a note lands does not depend on its number, so the pass after shows each page its own)
+    if (renumbered && pass === 2) room = true
   }
   return pages
+}
+
+/** the input with its notes, and what refers to them, showing these numbers */
+function numberedInput(input: FlowInput, n: NoteNumbers, room: boolean): FlowInput {
+  const notes = { foot: numberedNotes(input.notes.foot, 'foot', n, room), end: numberedNotes(input.notes.end, 'end', n, room) }
+  return { ...input, blocks: numbered(input.blocks, n, { room }), notes }
+}
+
+/** the input with the anchors that find the pages of the paragraphs its headers and footers show (`STYLEREF`) */
+async function styledInput(given: FlowInput): Promise<{ input: FlowInput; marks: { id: string; s: Styled }[] }> {
+  const ids = new Set(sectionsOf(given.blocks, given.meta).flatMap((s) => Object.values(s.hf)))
+  const parts: Block[][] = []
+  for (const id of ids) {
+    const part = id ? await given.hf(id) : undefined
+    if (part) parts.push(part)
+  }
+  const { blocks, marks } = markStyled(given.blocks, stylesShown(parts))
+  return { input: blocks === given.blocks ? given : { ...given, blocks }, marks }
 }
 
 function sameBookmarks(a: Map<string, [number, number]>, b: Map<string, [number, number]>) {
@@ -192,6 +226,8 @@ class Flow {
   page!: PageState
   /** the bookmarks met, by name: [section, page number] */
   bookmarks = new Map<string, [number, number]>()
+  /** the page each footnote was first called on, by `noteKey` */
+  notePages = new Map<string, number>()
   private noteStacks = new Map<string, Stack>()
   private hfCache = new Map<string, Block[] | undefined>()
   /** the headers and footers laid out for the pages placed and not finished, by key (see `hfBox`), and by how many pages */
@@ -206,6 +242,7 @@ class Flow {
     private sections: Section[],
     private known: Known | undefined,
     opts: FlowOptions,
+    private marks: { id: string; s: Styled }[] = [],
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
@@ -229,7 +266,15 @@ class Flow {
           return pageNumber(at[1], numFormat(instr, this.sections[at[0]]?.sx?.pgFmt))
         }
         if (/^\s*(DATE|TIME)\b/i.test(instr)) return formatDate(this.now, instr) ?? cached
-        return undefined
+        const styled = page && this.known?.styled
+        return pageValue(instr, {
+          page: page?.number ?? 1,
+          fmt: sx?.pgFmt,
+          pages: this.known?.pages ?? Math.max(1, this.pages.length),
+          sectionPages: page ? (this.known?.sectionPages[sec] ?? page.inSection + 1) : 1,
+          section: sec + 1,
+          ...(styled ? { styled: (id: string, last: boolean) => styledOn(styled, page!.index, id, last) } : {}),
+        })
       },
     }
   }
@@ -265,7 +310,7 @@ class Flow {
     const sectionPages: number[] = this.sections.map(() => 0)
     // (a page is one of each section whose text is on it)
     for (const p of this.pages) for (const s of p.secs) sectionPages[s]++
-    const known: Known = { pages: this.pages.length, sectionPages, bookmarks: this.bookmarks }
+    const known: Known = { pages: this.pages.length, sectionPages, bookmarks: this.bookmarks, styled: styledPages(this.pages, this.marks) }
     // (the header and footer are drawn once the pages are known: NUMPAGES)
     const saved = this.known
     this.known = known
@@ -305,8 +350,9 @@ class Flow {
     if (!blocks?.length) return { key: '' }
     const width = Math.max(1, (setup.w - setup.ml - setup.mr) * PX)
     const f = this.fields(page)
-    const key = `${id}\0${width}\0${blocksKey(blocks, f)}`
-    const box = this.hfBoxes.get(key)?.box ?? this.hfLast.get(key) ?? (await stack(this.env, blocks, width, f))
+    const past = setup.mr * PX
+    const key = `${id}\0${width}\0${past}\0${blocksKey(blocks, f)}`
+    const box = this.hfBoxes.get(key)?.box ?? this.hfLast.get(key) ?? (await stack(this.env, blocks, width, f, 0, past))
     return { key, box }
   }
 
@@ -508,6 +554,11 @@ class Flow {
     }
   }
 
+  /** the room right of the text: the page's margin (none beside a text column) */
+  private get past(): number {
+    return this.page.frames.length > 1 ? 0 : this.page.setup.mr * PX
+  }
+
   private get frame(): Frame {
     return this.page.frames[this.page.col]
   }
@@ -597,7 +648,7 @@ class Flow {
       const r = this.roomAt(page, frame, top + t, h)
       return { ...r, top: r.top - top }
     } : undefined
-    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room)
+    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room, this.past)
   }
 
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
@@ -658,7 +709,7 @@ class Flow {
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {
           const old: PBox = pb
-          const rest = breakPara(m, frame.w, undefined, old.lines[k].from)
+          const rest = breakPara(m, frame.w, undefined, old.lines[k].from, old.past)
           const base: number = old.lines[k].top
           pb = { ...old, m, lines: [...old.lines.slice(0, k), ...rest.map((l) => ({ ...l, top: l.top + base }))] }
         }
@@ -810,7 +861,7 @@ class Flow {
     const key = r.join(':')
     if (this.noteStacks.has(key)) return this.noteStacks.get(key)
     const blocks = this.input.notes[r[0]].get(r[1])
-    const st = blocks?.length ? await stack(this.env, blocks, this.page.frames[0].w, this.fields(this.page)) : undefined
+    const st = blocks?.length ? await stack(this.env, blocks, this.page.frames[0].w, this.fields(this.page), 0, this.past) : undefined
     if (st) this.noteStacks.set(key, st)
     return st
   }
@@ -913,6 +964,7 @@ class Flow {
   /** a note called by a line placed: at the foot of the page, under `end`, where the text reaches */
   private async addNote(r: NoteRef, end = this.page.y) {
     if (r[0] !== 'foot') return
+    if (!this.notePages.has(noteKey(r))) this.notePages.set(noteKey(r), this.page.index)
     const st = await this.noteStack(r)
     if (!st) return
     if (this.carry.length) this.carry.push({ st })
