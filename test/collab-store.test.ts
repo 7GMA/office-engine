@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { CollabHub } from '../src/collab/hub'
+import type { HubMsg } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import type { Batch } from '../src/collab/protocol'
 
@@ -175,5 +177,58 @@ describe('RoomStore', () => {
       expect(k.split('/')).not.toContain('..')
     }
     expect(new TextDecoder().decode((await store.file('a/b', 0))!)).toBe('y')
+  })
+
+  test('a room loaded again takes a join from an earlier snapshot, as before it was unloaded (#1133)', async () => {
+    let gets: string[] = []
+    const blobs = new (class extends MemoryBlobStore {
+      override async get(key: string) {
+        gets.push(key)
+        return super.get(key)
+      }
+    })()
+    const store = new RoomStore(blobs, { flushMs: 0, retain: 10 })
+    let head = await store.create('x', bytes('v0'), INFO)
+    for (let s = 1; s <= 9; s++) {
+      store.append('x', batch(s))
+      await store.flush()
+      if (s % 2 === 0) head = (await store.save('x', head, { seq: s, ctx: [batch(s)], ...(s === 4 ? { init: [{ n: 0 }], origin: 'd0' } : {}) }, bytes(`v${s}`)))!
+    }
+    const join = async (hub: CollabHub, base: number) => {
+      const got: HubMsg[] = []
+      const conn = hub.connect((m) => got.push(m))
+      conn.receive({ t: 'hello', room: 'x', user: { name: 'Ann' }, base, init: true, rev: 1 })
+      // (sent while the room and the snapshot are read: handled after the join)
+      conn.receive({ t: 'ops', id: `from${base}`, base: 9, ops: [] })
+      for (let i = 0; i < 100 && got.length < 2; i++) await sleep(2)
+      conn.close()
+      return got
+    }
+    const hub = new CollabHub({ loadLog: (room) => store.load(room) })
+    await hub.room('x')
+    gets = []
+    // the snapshots are at 2, 4, 6 and 8: the three latest are offered, as by a room that stayed in memory
+    const got = await join(hub, 6)
+    expect(got[0]).toMatchObject({ t: 'welcome', reset: false, from: 6 })
+    expect((got[0] as { log: Batch[] }).log.map((b) => b.seq)).toEqual([7, 8, 9])
+    expect(got[1]).toMatchObject({ t: 'batch' })
+    expect((await join(hub, 4))[0]).toMatchObject({ reset: false, init: [{ n: 0 }], origin: 'd0' })
+    expect((await join(hub, 2))[0]).toMatchObject({ reset: true })
+    // no snapshot was ever taken there
+    expect((await join(hub, 5))[0]).toMatchObject({ reset: true })
+    // only what was asked for is read, and once
+    gets = []
+    await join(hub, 6)
+    expect(gets).toEqual([])
+    // one whose files are gone
+    for (const k of keys(blobs)) if (k.endsWith('000000000006.json')) await blobs.delete(k)
+    expect((await join(new CollabHub({ loadLog: (room) => store.load(room) }), 6))[0]).toMatchObject({ reset: true })
+    // further back than the batches loaded
+    const short = new RoomStore(blobs, { retain: 1 })
+    expect((await join(new CollabHub({ loadLog: (room) => short.load(room) }), 4))[0]).toMatchObject({ reset: true })
+    // the room got a new file: the snapshots of the old one are not offered
+    const loaded = (await store.load('x'))!
+    await store.create('x', bytes('other'), INFO)
+    expect(await loaded.snapshotAt!(4, 3)).toBeUndefined()
   })
 })
