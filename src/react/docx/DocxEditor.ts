@@ -2,6 +2,7 @@
  * Main-thread DOCX editing host: owns undo history and paragraph mutations,
  * mirrors every change to the worker (which regenerates the XML).
  */
+import { flushSync } from 'react-dom'
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
@@ -2877,9 +2878,13 @@ export class DocxEditor implements RichHost<Paragraph> {
       runs = [...left, ...mid.map((r) => linked(r, l.href, lk)), ...right]
     })
     if (runs === now.runs) return
-    const focused = this.input.focused
-    this.replace([to.pa], [this.withRuns(now, runs)], caret, { label: 'format', want: true })
-    if (!focused) this.pendingNoRefocus = true
+    // (drawn at once: no key asked for it, and a word whose composition began before the page was drawn anew would go with
+    // the old paragraph)
+    flushSync(() => {
+      const focused = this.input.focused
+      this.replace([to.pa], [this.withRuns(now, runs)], caret, { label: 'format', want: true })
+      if (!focused) this.pendingNoRefocus = true
+    })
   }
 
   /** `at`: the selection the link is for (the dialog takes the focus, and the page's selection may not be known by then) */

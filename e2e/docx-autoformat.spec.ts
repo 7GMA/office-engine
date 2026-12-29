@@ -63,6 +63,22 @@ test('with an input method: the word it commits, the next one composed at once',
   expect(v.errors).toEqual([])
 })
 
+test('no word is lost whose composition begins while the address before it becomes a link', async () => {
+  const v = await open()
+  const cdp = await v.ctx.newCDPSession(v.page)
+  const want: string[] = []
+  for (let i = 0; i < 8; i++) {
+    await cdp.send('Input.insertText', { text: `www.example${i}.org` })
+    await v.page.keyboard.press('Space')
+    for (const text of ['l', 'la']) await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+    await cdp.send('Input.insertText', { text: 'là' })
+    await v.page.keyboard.press('Space')
+    want.push(`[www.example${i}.org] là `)
+  }
+  await until(v, [want.join(''), 'last'])
+  expect(v.errors).toEqual([])
+})
+
 test('quotes, dashes and signs change with the option only, in the language of the document', async () => {
   const typed = `"it's" one -- two (c) a...b 1/2 x`
   const off = await open()
