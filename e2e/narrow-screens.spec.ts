@@ -33,6 +33,8 @@ describe('a narrow viewer (#449)', () => {
       expect(bar.x + bar.width).toBeLessThanOrEqual(width)
       const tab = (await v.page.getByRole('tab', { name: 'Notes' }).boundingBox())!
       expect(tab.x + tab.width).toBeLessThan(width)
+      // (no higher than before beside them)
+      if (width >= 640) expect((await v.page.locator('.de-tab-bar').boundingBox())!.height).toBe(34)
       // (under the tabs where there is no room beside them)
       expect(bar.y >= tab.y + tab.height - 1).toBe(width < 640)
       await v.page.touchscreen.tap(tab.x + tab.width / 2, tab.y + tab.height / 2)
@@ -48,6 +50,21 @@ describe('a narrow viewer (#449)', () => {
     await v.page.waitForFunction(() => /Count: 3(?!\d)/.test(document.querySelector('.de-tab-stats')?.textContent ?? ''))
     const tabs = (await v.page.locator('.de-tabs').boundingBox())!
     expect(tabs.width).toBeGreaterThan(270)
+  })
+
+  test('document: the Find field is not under the outline button', async () => {
+    const v = await viewer({ src: 'samples/sample.docx' }, { viewport: { width: 320, height: 600 }, touch: true })
+    await v.page.locator('.de-outline-toggle').waitFor()
+    await v.page.keyboard.press('ControlOrMeta+f')
+    const field = v.page.locator('.de-find input').first()
+    await field.waitFor()
+    const hit = await field.evaluate((el) => { const b = el.getBoundingClientRect(); return [4, b.width / 2, b.width - 4].map((x) => document.elementFromPoint(b.left + x, b.top + b.height / 2) === el) })
+    expect(hit).toEqual([true, true, true])
+    // closed, the button is there again
+    await v.page.keyboard.press('Escape')
+    await field.waitFor({ state: 'detached' })
+    await v.page.locator('.de-outline-toggle').tap()
+    await v.page.locator('.de-outline').waitFor()
   })
 
   test('PDF at Fit: a wider page later in the file is in view as a whole, and does not push the others out', async () => {
