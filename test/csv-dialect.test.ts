@@ -38,14 +38,41 @@ describe('a CSV that was opened, downloaded as CSV', () => {
     for (const value of ['a;b', 'a\tb', 'a|b']) {
       const file = '"' + value + '"\nc'
       const saved = await (await open(file)).text()
-      expect(saved).toBe(file)
       expect(parseCsv(saved)).toEqual([[value], ['c']])
     }
     const o = await open('name,note\nAna,x;y\n')
     await o.set(0, 1, 'a;b;c')
     const saved = await o.text()
-    expect(saved).toBe('name,"a;b;c"\nAna,x;y\n')
     expect(parseCsv(saved)).toEqual([['name', 'a;b;c'], ['Ana', 'x;y']])
+  })
+
+  test('no extra quotes when the same separator would be detected (#1155)', async () => {
+    for (const file of ['Name;Price, EUR\nPen;1,5\n', 'Name,Size|Color\nPen,3|red\n', 'a|b\nc']) {
+      expect(await (await open(file)).text()).toBe(file)
+    }
+    expect(await (await open('a;b\nc', 'a.tsv')).text('tsv')).toBe('a;b\nc')
+  })
+
+  test('text below titles stays in one column even when it looks like a table (#1155)', async () => {
+    const file = '2026-01-02\nPrice\na b\n"a|b"\n"n|1"'
+    const saved = await (await open(file)).text()
+    expect(parseCsv(saved)).toEqual([['2026-01-02'], ['Price'], ['a b'], ['a|b'], ['n|1']])
+    expect(await (await open(saved)).text()).toBe(saved)
+  })
+
+  test('only the sampled rows need protection, even across pages', async () => {
+    const file = Array.from({ length: 500 }, (_, i) => 'row' + i).join('\n')
+    const o = await open(file, 'a.csv', { residentCells: 200, pageRows: 10 })
+    await o.set(0, 0, 'a;b')
+    await o.set(39, 0, 'x;y')
+    await o.set(40, 0, 'x;y')
+    const lines = (await o.text()).split('\n')
+    expect([lines[0], lines[39], lines[40]]).toEqual(['"a;b"', '"x;y"', 'x;y'])
+  })
+
+  test('the sample ends at 64 KiB even in the middle of a line of multibyte text', async () => {
+    const file = 'name\n"a|b"\n"1|2"\n' + '漢'.repeat(23000)
+    expect(await (await open(file)).text() === file).toBe(true)
   })
 
   test('the separator is guessed after leading blank lines, even on another page', async () => {

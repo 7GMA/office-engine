@@ -2,7 +2,8 @@
  * The form a delimited text file (CSV, TSV) is written in: its separator, decimal mark, quotes, line breaks and
  * encoding. `FormReader` notes it while a file is read; a download of that sheet is written in it again.
  */
-import { inQuotes, needsQuotes, sepDirective } from '../convert'
+import { detectSeparator, inQuotes, needsQuotes, SEPARATOR_ROWS, sepDirective, SIGNS_SAMPLE } from '../convert'
+import { encoderOf } from '../textfile'
 import type { CellXtra } from './cellxtra'
 import type { ShownSigns } from './numfmt'
 import { T_NUM } from './workbook'
@@ -129,10 +130,31 @@ export function topLines(lines: string[], form: TextDialect): void {
   else if (sepDirective(lines[0] ?? '')) lines[0] = inQuotes(lines[0])
 }
 
+/**
+ * Would the reader choose this separator? Give it the first rows, across pages if necessary.
+ * As in parseStream, the limit counts bytes after the BOM. Undefined while more rows are needed.
+ */
+export function separatorCheck(form: TextDialect) {
+  const encode = encoderOf(form.encoding)!
+  const sample = new Uint8Array(SIGNS_SAMPLE)
+  let used = 0
+  let rows = 0
+  return (line: string, last: boolean): boolean | undefined => {
+    const room = sample.length - used
+    const bytes = encode(line.slice(0, room + 1) + (last && form.open ? '' : form.eol))
+    if (!bytes) return true // the file will be written and checked again in UTF-8
+    sample.set(bytes.subarray(0, room), used)
+    used += bytes.length
+    if (line) rows++
+    if (!last && rows < SEPARATOR_ROWS && used < sample.length) return
+    const text = new TextDecoder(form.encoding).decode(sample.subarray(0, used))
+    return detectSeparator(text, !last || used > sample.length) === form.sep
+  }
+}
+
 /** a field as it is written; `text`: it is no number and no boolean */
-export function writeField(v: string, text: boolean, form: TextDialect, head = false): string {
-  // Without a sep= line, a separator in the first row can make the reader choose it for the whole file.
-  const other = head && text && /[\t;,|]/.test(v)
+export function writeField(v: string, text: boolean, form: TextDialect, protect = false): string {
+  const other = protect && text && /[\t;,|]/.test(v)
   const quoted = v === '' ? !!form.quotedBlanks : form.quotes === 'all' || (form.quotes === 'texts' && text) || other || needsQuotes(v, form.sep)
   return quoted ? inQuotes(v) : v
 }
