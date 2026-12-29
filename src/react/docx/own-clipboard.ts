@@ -62,9 +62,12 @@ export function eachRun(blocks: Block[], fn: (r: Inline) => void) {
   }
 }
 
-/** what names a thing a document can have only once; undefined: it can have it any number of times */
-export function onceKey(r: Inline): string | undefined {
-  if (r.t === 'ref' && r.note) return noteKey(r.note)
+/**
+ * What names a thing a document can have only once; undefined: it can have it any number of times. `marks`: a footnote
+ * may have several marks (a Markdown document)
+ */
+export function onceKey(r: Inline, marks = false): string | undefined {
+  if (r.t === 'ref' && r.note) return marks ? undefined : noteKey(r.note)
   // (a chart, a diagram, an embedded object: parts of their own. A shape with no size and no name is a piece of a run
   // that is written back as it is, a field's instruction for one, which every copy of the field needs)
   if (r.t === 'shape' && r.src && !r.fc && !r.rule && (r.chart || r.diagram || r.label)) return `obj:${r.src.join('.')}`

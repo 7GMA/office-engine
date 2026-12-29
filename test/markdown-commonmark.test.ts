@@ -63,9 +63,8 @@ const GFM_ON_PURPOSE: Record<string, number[]> = {
   'HTML is shown as text': [12, 22],
   // `xmpp:` is no scheme a link may have
   'address with another scheme': [19],
-}
-const GFM_NOT_READ: Record<string, number[]> = {
-  'footnotes are not read': [23, 24, 25],
+  // (GitHub drops one: here nothing of the text goes without a word)
+  'a footnote without a mark is shown as text': [23],
 }
 /** an example whose result its source leaves open */
 const GFM_ANY = '<IGNORE>\n'
@@ -83,7 +82,7 @@ describe('the examples of CommonMark 0.31.2 and of GitHub’s extensions', () =>
 
   test('every extension example gives its HTML, but those listed', () => {
     expect(extensions.length).toBe(30)
-    expect(failing(extensions, (e, out) => e.html === GFM_ANY || comparableGfm(out) === comparableGfm(e.html))).toEqual(listed(GFM_ON_PURPOSE, GFM_NOT_READ))
+    expect(failing(extensions, (e, out) => e.html === GFM_ANY || comparableGfm(out) === comparableGfm(e.html))).toEqual(listed(GFM_ON_PURPOSE))
   })
 })
 

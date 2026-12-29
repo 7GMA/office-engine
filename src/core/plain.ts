@@ -298,7 +298,7 @@ function diagramParas(lang: DiagramLang, src: string, undrawn?: (why: string) =>
 }
 
 /** the runs of a unit of a Markdown file as the document's */
-function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean): ImportRun[] {
+function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean, notes: ImportPara[][]): ImportRun[] {
   return runs.map((r): ImportRun => {
     const set = {
       ...(r.m & BOLD || head ? { b: true } : {}),
@@ -309,6 +309,7 @@ function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean
     }
     const link = { ...(r.href ? { href: r.href } : {}), ...(r.mk ? { mk: r.mk } : {}) }
     if (r.href) Object.assign(set, { u: 'single', color: '#0563c1' })
+    if (r.note && notes[r.note - 1]) return { text: '', set, note: { id: r.note, paras: notes[r.note - 1] } }
     if (r.math) return { text: '', math: r.math, ...link }
     if (r.pic !== undefined) {
       const found = pictures?.find((p) => p.pic === r.pic)
@@ -328,11 +329,16 @@ function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean
 }
 
 /** the paragraphs of the document a Markdown file opens as, one for each unit of it */
-function markdownDocument({ units }: SourceUnits): ImportPara[] {
+function markdownDocument({ units, notes }: SourceUnits): ImportPara[] {
+  return unitParas(units, notes.map((n) => unitParas(n.units, [])))
+}
+
+/** `notes`: the text of each footnote, by its number */
+function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   const begun = new Set<object>()
   return units.map((u): ImportPara => {
     if (u.k === 'table') {
-      const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y), ...(u.align[x] ? { align: u.align[x] as 'left' } : {}) }] })))
+      const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y, notes), ...(u.align[x] ? { align: u.align[x] as 'left' } : {}) }] })))
       return { runs: [], table: { borders: true, rows } }
     }
     const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth && !(u.k === 'text' && u.list) ? { indent: u.depth } : {}) }
@@ -342,7 +348,7 @@ function markdownDocument({ units }: SourceUnits): ImportPara[] {
     const first = u.listId && !begun.has(u.listId)
     if (u.listId) begun.add(u.listId)
     return {
-      runs: importRuns(u.runs, u.pictures, false),
+      runs: importRuns(u.runs, u.pictures, false, notes),
       ...(u.h ? { heading: u.h } : {}),
       ...(u.list ? { list: u.list === 2 ? ('number' as const) : ('bullet' as const), level: u.depth - 1, listId: u.listId } : {}),
       ...(first && u.list === 2 && u.start !== 1 ? { start: u.start } : {}),
