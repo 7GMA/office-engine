@@ -170,8 +170,10 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 86: a workbook converted from XLS has its charts of every kind but surfaces, its chart sheets and its charts in
+ *   groups, so it has other drawings than before (each copy converts the upload itself)
  */
-export const OPS_REV = 76
+export const OPS_REV = 86
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
