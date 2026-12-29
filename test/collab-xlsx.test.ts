@@ -1732,6 +1732,42 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     for (const x of [a, b]) x.collab.close()
   })
 
+  test('with a hub that takes no parts, cells whose halves are too large for one message go in two', async () => {
+    const { a, b, hub } = await pair(0)
+    const sizes: number[] = []
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => (m.t === 'ops' && sizes.push(encode(m).length), send(m))
+    const [n, text] = [200, 'long text '.repeat(3000)]
+    for (let i = 0; i < 4; i++) await a.client.call('xlsx.set', 0, Array.from({ length: n / 4 }, (_, j) => ({ r: (i * n) / 4 + j, c: 0, input: `${j} ${text}` })))
+    await same(a, b)
+    const range = { r0: 0, c0: 0, r1: n - 1, c1: 0 }
+    const clip = await a.client.call('xlsx.copy', 0, range)
+    const has = async (x: Copy) => [!!(await at(x, 150, 0)), !!(await at(x, 150, 2))]
+    const seen: unknown[] = []
+    for (const step of [() => a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { ...range, c0: 2, c1: 2 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true }), () => a.client.call('xlsx.undo'), () => a.client.call('xlsx.redo')]) {
+      sizes.length = 0
+      const { seq } = hub.rooms.get('x')!
+      expect(await said(step())).toBe('made')
+      await same(a, b)
+      seen.push([await has(b), hub.rooms.get('x')!.seq - seq, Math.max(...sizes) < 8 * 1024 * 1024])
+    }
+    // (the clear and the paste fit in one; the undo and the redo say the text in each half)
+    expect(seen).toEqual([[[false, true], 1, true], [[true, false], 2, true], [[false, true], 2, true]])
+    for (const x of [a, b]) x.collab.close()
+  }, 60_000)
+
+  test('an edit that is refused leaves all of the two hundred steps before it', async () => {
+    const { a, b } = await pair(60_000)
+    for (let i = 0; i < 202; i++) await a.client.call('xlsx.set', 0, [{ r: i, c: 7, input: `${i}` }])
+    expect(getLocalHistory(a.client)).toEqual({ undo: 200, redo: 0 })
+    expect(await said(fill(a, 0, 400))).toBe(TOO_LARGE)
+    expect(getLocalHistory(a.client)).toEqual({ undo: 200, redo: 0 })
+    await a.client.call('xlsx.undo')
+    await same(a, b)
+    expect([await at(b, 200, 7), await at(b, 201, 7)]).toEqual(['200', undefined])
+    for (const x of [a, b]) x.collab.close()
+  }, 60_000)
+
   test('the formats of a block, larger with what they say than as asked, are refused and taken back', async () => {
     const { a, b } = await pair(6000)
     for (let r = 0; r < 60; r++) await a.client.call('xlsx.format', 0, { r0: r, c0: 0, r1: r, c1: 0 }, { color: `#0000${(r + 16).toString(16)}` })

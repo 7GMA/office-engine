@@ -42,10 +42,13 @@ async function held(cs: Copy[]) {
 
 /**
  * Makes `act`, takes it back, makes it again, under limits around every size a batch of it is measured at. `ready`
- * brings the document to where it starts, without a limit.
+ * brings the document to where it starts, without a limit. `takes`: how many steps of undo it is (a table that takes in
+ * what is beside it is one of its own). `moves`: made, it can be taken back.
  */
-async function sweep(file: () => Promise<Blob>, ready: (c: Copy) => Promise<unknown>, act: (c: Copy) => Promise<unknown>, undo: 'xlsx' | 'pptx') {
-  const steps = [act, (c: Copy) => (undo === 'xlsx' ? c.client.call('xlsx.undo') : c.client.call('pptx.undo')), (c: Copy) => (undo === 'xlsx' ? c.client.call('xlsx.redo') : c.client.call('pptx.undo', true))]
+async function sweep(file: () => Promise<Blob>, ready: (c: Copy) => Promise<unknown>, act: (c: Copy) => Promise<unknown>, undo: 'xlsx' | 'pptx', takes = 1, moves = false) {
+  const back = (c: Copy) => (undo === 'xlsx' ? c.client.call('xlsx.undo') : c.client.call('pptx.undo'))
+  const again = (c: Copy) => (undo === 'xlsx' ? c.client.call('xlsx.redo') : c.client.call('pptx.undo', true))
+  const steps = [act, ...Array.from({ length: takes }, () => back), ...Array.from({ length: takes }, () => again)]
   const count = async (c: Copy) => (undo === 'xlsx' ? getLocalHistory(c.client)! : await c.client.call('pptx.history'))
   const run = async (limit: number | undefined) => {
     const hub = new CollabHub()
@@ -72,7 +75,7 @@ async function sweep(file: () => Promise<Blob>, ready: (c: Copy) => Promise<unkn
       expect([states[i + 1], a.collab.session.rev]).toEqual([states[i], rev])
       const now = await count(a)
       // (an undo or a redo that is too large stays so: passed by. An edit leaves the steps as they were)
-      expect(now).toEqual(i === 0 ? was : i === 1 ? { undo: was.undo - 1, redo: was.redo } : { undo: was.undo, redo: was.redo - 1 })
+      expect(now).toEqual(i === 0 ? was : i <= takes ? { undo: was.undo - 1, redo: was.redo } : { undo: was.undo, redo: was.redo - 1 })
       break
     }
     // the document goes on
@@ -87,9 +90,9 @@ async function sweep(file: () => Promise<Blob>, ready: (c: Copy) => Promise<unkn
     return { sizes: [...sizes], states, results }
   }
   const whole = await run(undefined)
-  expect(whole.results).toEqual(['made', 'made', 'made'])
+  expect(whole.results).toEqual(steps.map(() => 'made'))
   expect(whole.states[1]).not.toBe(whole.states[0])
-  expect([whole.states[2], whole.states[3]]).toEqual([whole.states[0], whole.states[1]])
+  expect([whole.states[takes + 1], whole.states.at(-1)]).toEqual([whole.states[0], whole.states[1]])
   const around = whole.sizes.flatMap((n) => [n - 1, n, n + 1])
   const [low, high] = [Math.min(...whole.sizes), Math.max(...whole.sizes)]
   const between = Array.from({ length: 12 }, (_, i) => Math.round(low / 2 + ((high * 1.1 - low / 2) * i) / 11))
@@ -99,21 +102,29 @@ async function sweep(file: () => Promise<Blob>, ready: (c: Copy) => Promise<unkn
     // (new shapes have ids by chance: what they came to is another state each time)
     const all = undo === 'xlsx' ? whole.states : [states[0], states[1], states[0], states[1]]
     results.forEach((res, i) => expect([limit, i, states[i + 1]]).toEqual([limit, i, res === 'made' ? all[i + 1] : states[i]]))
+    if (moves) expect([limit, results.slice(1)]).toEqual([limit, results[0] === 'made' ? ['made', 'made'] : []])
     seen.add(results.join())
   }
   // (from nothing made to all of it)
   expect(seen.size).toBeGreaterThan(1)
 }
 
+/** a workbook with a table `T` (Name, Sum) in A1:B3, and another sheet */
+const table = () =>
+  book({
+    sheets: [
+      { name: 'Data', rows: rows([['Name', 'Sum'], ['x', 1], ['y', 2]]), tail: '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>' },
+      { name: 'Other', rows: rows([['o']]) },
+    ],
+    types: '<Override PartName="/xl/tables/table1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"/>',
+    parts: {
+      'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/table" Target="../tables/table1.xml"/></Relationships>`,
+      'xl/tables/table1.xml': '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" id="1" name="T" displayName="T" ref="A1:B3"><autoFilter ref="A1:B3"/><tableColumns count="2"><tableColumn id="1" name="Name"/><tableColumn id="2" name="Sum"/></tableColumns></table>',
+    },
+  })
+
 describe('an edit of a workbook is there whole or not at all', () => {
   const N = 24
-  const file = () =>
-    book({
-      sheets: [
-        { name: 'Data', rows: rows([['Name', 'Sum'], ['x', 1], ['y', 2]]), tables: [{ name: 'T', ref: 'A1:B3', cols: ['Name', 'Sum'] }] },
-        { name: 'Other', rows: rows([['o']]) },
-      ],
-    } as never) as Promise<Blob>
   const col = (c: number, r0 = 10) => ({ r0, c0: c, r1: r0 + N - 1, c1: c })
   /** a column of texts that JSON escapes, each with a format of its own */
   const ready = async ({ client }: Copy) => {
@@ -150,7 +161,24 @@ describe('an edit of a workbook is there whole or not at all', () => {
     'the widths of columns': op({ op: 'colWidth', c0: 1, c1: 9, px: 200 }),
     'the heights of rows': op({ op: 'rowHeights', rows: Array.from({ length: 60 }, (_, i) => [i * 2, i * 2, 30 + i]) }),
   }
-  for (const [name, act] of Object.entries(acts)) test(name, () => sweep(file, ready, act, 'xlsx'), 120_000)
+  for (const [name, act] of Object.entries(acts)) test(name, () => sweep(table, ready, act, 'xlsx', name.includes('table, which takes') ? 2 : 1, name.includes('cut and pasted')), 120_000)
+})
+
+test('a formula cut with the header of a table says the name the column has once that is gone', async () => {
+  const hub = new CollabHub()
+  const file = await table()
+  const [a, b] = [await join(hub, file, 'Ann'), await join(hub, file, 'Bob')]
+  await settle([a, b])
+  await a.client.call('xlsx.set', 0, [{ r: 0, c: 2, input: '=SUM(T[Sum])' }])
+  const clip = await a.client.call('xlsx.copy', 0, { r0: 0, c0: 1, r1: 0, c1: 2 })
+  await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 9, c0: 5, r1: 9, c1: 6 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 1 }, moved: true, clears: true })
+  await held([a, b])
+  for (const c of [a, b]) {
+    const cell = (await c.client.call('xlsx.cell', 0, 9, 6))!
+    expect([cell.formula, cell.value]).toEqual(['=SUM(T[Column1])', '3'])
+    c.collab.close()
+    c.client.destroy()
+  }
 })
 
 describe('an edit of a presentation is there whole or not at all', () => {

@@ -6,6 +6,7 @@ import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
 import type { XOp } from '../../collab/xlsx-ops'
+import type { XRec } from '../xlsx/editor'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
@@ -313,6 +314,8 @@ export interface Methods {
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
+  /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
+  'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void

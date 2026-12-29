@@ -214,10 +214,13 @@ export class PptxCollab implements Adapter<POp> {
   private local(op: POp): Promise<unknown> {
     this.done++
     this.undoStack.push(op.id)
-    if (this.undoStack.length > 200) this.undoStack.shift()
     const redo = this.redoStack
     const cleared: string[] = (this.redoStack = [])
-    return this.submit!(op).catch((e: Error) => {
+    return this.submit!(op).then((r) => {
+      // (only now: one that is refused takes the place of none)
+      if (this.undoStack.length > 200) this.undoStack.shift()
+      return r
+    }, (e: Error) => {
       // (not made: nothing to undo, and what could be redone still can)
       if (e.message === TOO_LARGE) {
         this.undoStack = this.undoStack.filter((id) => id !== op.id)

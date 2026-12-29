@@ -1,7 +1,7 @@
 import { describe, expect, jest, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
-import { MemoryTransport, type Transport } from '../src/collab/transport'
+import { MemoryTransport, WebSocketTransport, type Transport } from '../src/collab/transport'
 import { MALFORMED, MAX_PARTS, OPS_REV, PART, PART_WAIT, PARTS_LOST, PEER_COLORS, type Batch, type ClientMsg, type HubMsg } from '../src/collab/protocol'
 import { decode, encode } from '../src/collab/codec'
 
@@ -681,6 +681,69 @@ describe('a session or a room that stops', () => {
     expect(seen).toEqual(['offline', ['stuck', true], ['stuck', false], 'live'])
     expect(hub.rooms.get('r')!.log.length).toBe(2)
     s.close()
+  })
+
+  test('a welcome gone through after the connection closed again does not say live', async () => {
+    const { t, s, seen } = await start()
+    t.onMessage!({ t: 'welcome', site: 1, seq: 1, from: 0, log: [batch(1).b], peers: [] })
+    t.onStatus!('closed')
+    await s.idle()
+    expect([s.rev, s.status, seen.includes('live')]).toEqual([1, 'offline', false])
+    s.close()
+  })
+
+  test('a large batch made while the welcome is on its way is sent once, by that', async () => {
+    const { t, s } = await start()
+    const welcome = (seq: number): HubMsg => ({ t: 'welcome', site: 1, seq, from: seq, log: [], peers: [], parts: MAX_PARTS })
+    t.onMessage!(welcome(0))
+    await s.idle()
+    t.onStatus!('closed')
+    t.onStatus!('open')
+    await s.submit({ t: 'ins', at: 0, s: 'y'.repeat(PART + 5) })
+    await s.idle()
+    const parts = () => t.sent.flatMap((m) => (m.t === 'ops' ? [Array.isArray(m.ops) ? -1 : m.ops.at] : []))
+    expect(parts()).toEqual([])
+    t.onMessage!(welcome(0))
+    await s.idle()
+    expect(parts()).toEqual([0, 1])
+    s.close()
+  })
+
+  test('the wait before a new connection grows while each closes on what is sent, to a minute, and starts again once that is through', async () => {
+    const real = { WebSocket: globalThis.WebSocket, setTimeout: globalThis.setTimeout, random: Math.random }
+    const waits: number[] = []
+    let last!: { onopen(): void; onclose(e: unknown): void }
+    let again = () => {}
+    try {
+      globalThis.WebSocket = class {
+        constructor() {
+          last = this as never
+        }
+        close() {}
+      } as never
+      Math.random = () => 0.5
+      globalThis.setTimeout = ((fn: () => void, ms: number) => ((again = fn), waits.push(ms))) as never
+      const t = new WebSocketTransport('ws://nowhere')
+      t.connect()
+      const close = (tries?: number) => {
+        if (tries !== undefined) {
+          last.onopen()
+          t.tries(tries)
+        }
+        last.onclose({})
+        again()
+      }
+      for (let n = 1; n <= 11; n++) close(n)
+      expect(waits.splice(0)).toEqual([300, 600, 1200, 2400, 4800, 9600, 10_000, 10_000, 10_000, 60_000, 60_000])
+      close(0)
+      // (a server that is down)
+      for (let n = 0; n < 7; n++) close()
+      expect(waits).toEqual([300, 600, 1200, 2400, 4800, 9600, 10_000, 10_000])
+    } finally {
+      globalThis.WebSocket = real.WebSocket
+      globalThis.setTimeout = real.setTimeout
+      Math.random = real.random
+    }
   })
 
   test("a server's own check of operations holds for those in parts", async () => {

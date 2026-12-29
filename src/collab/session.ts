@@ -64,6 +64,11 @@ export interface Adapter<Op> {
   prepare?(ops: Op[]): Promise<void> | void
   /** applies `op` to the local document */
   apply(op: Op, kind: ApplyKind): Promise<ApplyResult> | ApplyResult
+  /**
+   * What would take back `ops`, one action just applied, as it would be sent (undefined: that is not asked of these). An
+   * action whose undo the hub would not take is not made: it could not be taken back.
+   */
+  undoOf?(ops: Op[]): Promise<Op[]> | undefined
   /** exactly undoes a pending local op (given its `undo` token) */
   revert(undo: unknown): Promise<void> | void
   /**
@@ -134,7 +139,7 @@ export interface Item<Op> {
    * that id by this page or the next, the hub takes it once.
    */
   batch?: string
-  /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody */
+  /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
   tied?: true
 }
 
@@ -505,7 +510,7 @@ export class CollabSession<Op = unknown> {
    * The same of the ops of one action, made one after the other: they go to the room in one batch, or none of them is
    * made. What is sent is measured as it is sent: all of them applied, since applying one writes on it what the others
    * need (formats as content, what an undo took back), and before any of them leaves this copy. (One that waits for the
-   * hub is alone.)
+   * hub is alone. With a hub that takes no parts they may go in more than one batch: see `together`.)
    */
   submitAll(ops: Op[]): Promise<unknown[]> {
     return new Promise((resolve, reject) => this.ask(ops, resolve, reject))
@@ -560,7 +565,9 @@ export class CollabSession<Op = unknown> {
           await takeBack()
           return reject(e as Error)
         }
-        if (!this.fits(made.map((it) => it.op as Op))) {
+        // (made later, its ids are some characters longer)
+        const undo = this.most ? await this.adapter.undoOf?.(ops) : undefined
+        if (!this.fits(made.map((it) => it.op as Op)) || (undo && !this.fits(undo, 100))) {
           await takeBack()
           return refuse()
         }
@@ -629,10 +636,13 @@ export class CollabSession<Op = unknown> {
     })
   }
 
-  /** whether the hub takes a batch of `ops` as they are now, in parts if need be (one that takes none does not say what it takes) */
-  fits(ops: Op[]): boolean {
+  /**
+   * Whether the hub takes a batch of `ops` as they are now, with `spare` characters left, in parts if need be (one that
+   * takes none does not say what it takes)
+   */
+  fits(ops: Op[], spare = 0): boolean {
     // (`wireSize` is off by the characters JSON escapes, up to six for one)
-    return !this.most || ops.reduce((a, op) => a + sizeNow(op), 0) <= this.most / 8 || encode(ops).length <= this.most
+    return !this.most || ops.reduce((a, op) => a + sizeNow(op), spare) <= this.most / 8 || encode(ops).length <= this.most - spare
   }
 
   /** changes made here do not get through: the connection closed on them again and again. They are still tried, seldom */
@@ -793,7 +803,7 @@ export class CollabSession<Op = unknown> {
     if (this.inflight) add(this.inflight.id, this.inflight.items)
     for (let from = 0, i = 1, bytes = 0; i <= this.buffer.length; i++) {
       bytes += wireSize(this.buffer[i - 1].op)
-      if (i < this.buffer.length && (this.buffer[i - 1].tied || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
+      if (i < this.buffer.length && (this.together(this.buffer[i - 1]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
       add((this.buffer[from].batch ??= this.batchId()), this.buffer.slice(from, i))
       from = i
       bytes = 0
@@ -1524,9 +1534,19 @@ export class CollabSession<Op = unknown> {
       const next = this.buffer[i + 1]
       bytes += wireSize(it.op)
       // (nor does it go past where the record on the device says another batch starts)
-      return !it.tied && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
+      return !this.together(it) && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
     })
     return at >= 0 ? at + 1 : this.buffer.length
+  }
+
+  /**
+   * Whether the op after `it` must be in its batch. A hub that takes no parts gets a batch as one message, and what is
+   * between may take 16 MB in one: two halves that are too large together and not each go one by one there, cut where any
+   * batch is. Should the second be refused then, the others have the first alone (cells cut, and pasted nowhere): the
+   * session stops and says so, and this copy holds both.
+   */
+  private together(it: Item<Op>): boolean {
+    return !!it.tied && this.most > 0
   }
 
   /** a batch of several edits is no larger than `bytes`, nor than what the hub takes for sure (see `fits`) */

@@ -1143,6 +1143,12 @@ async function pictures(c: Copy, sizes: number[]) {
 }
 const pics = async (c: Copy) => count(await xml(c, /word\/document\.xml$/), '<pic:pic')
 
+/** what it sends of its changes is lost on the way, and the connection stays */
+const hold = (a: Copy) => {
+  const send = a.transport.send.bind(a.transport)
+  a.transport.send = (m) => (m.t === 'ops' ? undefined : send(m))
+}
+
 describe('what is larger than a server takes', () => {
   test('many changes made offline go in several batches, kept or not', async () => {
     for (const keep of [true, false]) {
@@ -1284,6 +1290,62 @@ describe('what is larger than a server takes', () => {
     await same(hub, [next])
     next.collab.close()
   }, 60_000)
+
+  test('cells cut and pasted are one batch in the record too, and from there', async () => {
+    const hub = new CollabHub()
+    const disk = new Disk()
+    const a = await open('xlsx', hub, 'Ann', { disk })
+    // (more than an eighth of what the hub takes: two edits of that size would go in two batches)
+    takes(a.transport, 60_000)
+    await live(a)
+    await a.client.call('xlsx.set', 0, Array.from({ length: 50 }, (_, i) => ({ r: i, c: 20, input: `cut ${i} ${'x'.repeat(300)}` })))
+    await settle([a])
+    a.transport.drop()
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 25, input: 'before' }])
+    const clip = await a.client.call('xlsx.copy', 0, { r0: 0, c0: 20, r1: 49, c1: 20 })
+    await a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 0, c0: 22, r1: 49, c1: 22 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 20 }, moved: true, clears: true })
+    await a.client.call('xlsx.undo')
+    await a.client.call('xlsx.redo')
+    await until(() => a.collab.kept, 'kept')
+    const { batches } = disk.list()[0]
+    // (the undo and the redo say all the cells twice)
+    expect(batches.map((b) => b.n).slice(-2)).toEqual([2, 2])
+    expect(batches.reduce((n, b) => n + b.n, 0)).toBe(7)
+    a.page!.die()
+    a.collab.close()
+    const next = await open('xlsx', hub, 'Ann', { disk })
+    takes(next.transport, 60_000)
+    await live(next)
+    await settle([next])
+    const log = hub.rooms.get('r')!.log.slice(-batches.length)
+    expect(log.map((b) => [b.id, b.ops.length])).toEqual(batches.map((b) => [b.id, b.n]))
+    await same(hub, [next])
+    next.collab.close()
+  }, 60_000)
+
+  test('connected again under another site, with changes that do not get through: what is made then is of the new one', async () => {
+    const hub = new CollabHub()
+    const a = await open('docx', hub, 'Ann')
+    await live(a)
+    const site = () => (a.collab.session as unknown as { adapter: { site: number } }).adapter.site
+    const was = site()
+    const send = a.transport.send.bind(a.transport)
+    let shut = true
+    a.transport.send = (m) => (m.t === 'ops' && shut ? queueMicrotask(() => a.transport.drop()) : send(m))
+    await type(a, 'FIRST')
+    for (let i = 0; i < 3; i++) {
+      await until(() => a.collab.status === 'offline', 'closed')
+      await a.collab.session.idle()
+      if (i === 2) shut = false
+      // (the server was started again, and gave the number to somebody else)
+      hub.rooms.get('r')!.keys.clear()
+      if (i === 2) hold(a)
+      a.transport.connect()
+      await sleep(20)
+    }
+    expect([a.collab.status, a.collab.session.site > was, site()]).toEqual(['offline', true, a.collab.session.site])
+    a.collab.close()
+  })
 
   test('pptx: an undo larger than the room takes is refused and passed by', async () => {
     const hub = new CollabHub()
