@@ -124,6 +124,23 @@ function sizePt(v: string): number | undefined {
   return m[2] === 'px' ? n * 0.75 : m[2] === 'em' || m[2] === 'rem' ? n * 11 : n
 }
 
+/** names of CSS that are no font: what the system shows its own text in, and "some font of this kind" */
+const SYSTEM_FONT = /^(?:-apple-system|blinkmacsystemfont|system-ui|ui-[a-z-]+)$/i
+const FONT_KIND = /^(?:serif|sans-serif|monospace|cursive|fantasy|math|emoji|fangsong)$/i
+
+/**
+ * The font of a pasted `font-family`: its first name that is a font. A list with none gives one of the kind it asks for
+ * (the text would be in another kind of letters else); undefined when the list is no list (`inherit`, `var(…)`).
+ */
+function pastedFont(list: string): string | undefined {
+  if (/^\s*(?:inherit|initial|unset|revert|revert-layer)\s*$|\bvar\(/i.test(list)) return undefined
+  const names = (list.match(/"[^"]*"|'[^']*'|[^,]+/g) ?? []).map((n) => n.replace(/['"]/g, '').trim()).filter(Boolean)
+  const font = names.find((n) => !SYSTEM_FONT.test(n) && !FONT_KIND.test(n))
+  if (font || !names.length) return font
+  const kinds = names.join(' ')
+  return /monospace/i.test(kinds) ? 'Courier New' : /(?:^|[ -])serif/i.test(kinds.replace(/sans-serif/gi, '')) ? 'Times New Roman' : 'Arial'
+}
+
 export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
@@ -166,7 +183,8 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
       const c = hex(el.getAttribute('color'))
       if (c) s.color = c
       const f = el.getAttribute('face')
-      if (f) s.fontName = f.split(',')[0].replace(/['"]/g, '').trim()
+      if (f && base.paste) s.fontName = pastedFont(f) ?? s.fontName
+      else if (f) s.fontName = f.split(',')[0].replace(/['"]/g, '').trim()
       break
     }
     case 'CODE':
@@ -189,7 +207,8 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
     const pt = sizePt(st.fontSize)
     if (pt && pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
   }
-  if (st.fontFamily) s.fontName = st.fontFamily.split(',')[0].replace(/['"]/g, '').trim()
+  if (st.fontFamily && base.paste) s.fontName = pastedFont(st.fontFamily) ?? s.fontName
+  else if (st.fontFamily) s.fontName = st.fontFamily.split(',')[0].replace(/['"]/g, '').trim()
   if (st.verticalAlign === 'super') s.va = 'sup'
   else if (st.verticalAlign === 'sub') s.va = 'sub'
   if (!s.hidden && hides(el)) s.hidden = true
@@ -367,6 +386,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   let item: PastedPara | null = null
   /** `item` while it has nothing in it but the white space of the source */
   const emptyItem = () => (item && item.runs.every((r) => r.t === 'text' && r.text === ' ') ? item : null)
+  const cell = /^T[DH]$/.test((root as HElement).tagName ?? '')
+  /** the last `<br>` of a paste, not of a cell in it. `alone`: no paragraph was open. `mark`: the browser's, for "copied up to the end of the paragraph" */
+  let lastBr: { br: Inline; alone: boolean; mark: boolean } | null = null
   /** a run of the current paragraph, read from `node` */
   const add = (run: Inline, node: HNode) => {
     ;(cur ?? para()).runs.push(run)
@@ -404,7 +426,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         continue
       }
       if (el.tagName === 'BR') {
-        add(toRun('\n', c), el)
+        const alone = !cur
+        const br = toRun('\n', c)
+        add(br, el)
+        if (c.paste && !cell) lastBr = { br, alone, mark: /\bApple-interchange-newline\b/.test(el.getAttribute('class') ?? '') }
         continue
       }
       // MathML that says its TeX (a Markdown formula, ours copied, KaTeX / Wikipedia): the formula; other MathML: its text
@@ -525,6 +550,21 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   }
   const markers = new Map<PastedPara, string>()
   walk(root, base, undefined, 0, false)
+  // A `<br>` that ends a paste is no line of it when it is the browser's mark, or stands after a block (as the mark does
+  // in what other programs write).
+  const { br, alone, mark } = (lastBr as { br: Inline; alone: boolean; mark: boolean } | null) ?? {}
+  if (br) {
+    const text = (p: PastedPara) => p.table || p.runs.some((r) => r.t !== 'text' || /[^ ]/.test(r.text))
+    let at = out.length - 1
+    while (at > 0 && !text(out[at])) at--
+    const { runs } = out[at]
+    const i = runs.indexOf(br)
+    // (`<br><br>`: the first one is alone, the last one follows a line)
+    if (i >= 0 && runs.slice(i + 1).every((r) => r.t === 'text' && r.text === ' ') && (i ? mark && runs.slice(0, i).some((r) => text({ runs: [r] })) : alone && out.slice(0, at).some(text))) {
+      if (i) runs.splice(i)
+      else out.splice(at)
+    }
+  }
   // trim whitespace-only edges
   const trimEnd = (p: PastedPara) => {
     p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
