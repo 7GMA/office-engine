@@ -1294,6 +1294,35 @@ describe('headers, footers and fields', () => {
     expect(pages.map((p) => lines(p)[0].text)).toEqual(['HDR', 'HDR'])
   })
 
+  test('a page\'s header, footer, borders and notes keep the margins they began with when a continuous section starts on it (#860)', async () => {
+    // section 1 between 72 pt margins, section 2 from 144 pt to 216 pt before the right edge
+    const other = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2000" w:right="4320" w:bottom="1440" w:left="2880" w:header="100" w:footer="100"/>'
+    const hf = (text: string) => para('') + `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr><w:r><w:t>${text}</w:t></w:r><w:r><w:tab/><w:t>END</w:t></w:r></w:p>`
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/><w:footerReference w:type="default" r:id="rF1"/>'
+    const line = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>`
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', hf('HEAD')), 'word/footer1.xml': HDR('footer', hf('FOOT')), 'word/footnotes.xml': wordPart('footnotes', [1, 2].map((n) => `<w:footnote w:id="${n}">${para(`N${n}`)}</w:footnote>`).join('')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/><Relationship Id="rF1" Type="${R}/footer" Target="footer1.xml"/><Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+      sectPr: `<w:type w:val="continuous"/>${other}`,
+    }
+    const first = `<w:p><w:pPr><w:sectPr>${refs}${sect()}<w:pgBorders w:offsetFrom="text">${line('left')}${line('right')}</w:pgBorders></w:sectPr></w:pPr><w:r><w:t>First</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`
+    const pages = await layout(first + `<w:p><w:r><w:t>Second</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` + many(60), parts)
+    expect(pages.length).toBe(2)
+    const at = (p: Page, text: string) => {
+      const t = texts(p.items).find((x) => x.text === text)
+      return t && Math.round(t.x)
+    }
+    // (the tab to the right margin ends there, the text on one line)
+    expect(['HEAD', 'FOOT', 'First', 'N1'].map((t) => at(pages[0], t))).toEqual([96, 96, 96, 96])
+    expect(texts(pages[0].items).filter((t) => t.text === 'END').map((t) => Math.round(t.x + 48))).toEqual([720, 720])
+    expect(['Second', 'N2'].map((t) => at(pages[0], t))).toEqual([192, 192])
+    // the page's borders are the first section's, at its margins
+    const bars = pages[0].items.flatMap((i) => (i.t === 'path' && i.stroke && i.d[0].k === 'M' && i.d[1].k === 'L' && i.d[0].x === i.d[1].x ? [Math.round(i.d[0].x)] : []))
+    expect(bars).toEqual([96, 720])
+    // the next page begins in the second section: all of it has that one's
+    expect(['HEAD', 'FOOT'].map((t) => at(pages[1], t))).toEqual([192, 192])
+  })
+
   test('a header taller than the top margin pushes the text down', async () => {
     const parts: DocxParts = {
       files: { 'word/header1.xml': HDR('header', para('1\n2\n3\n4\n5')) },
