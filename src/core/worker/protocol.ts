@@ -122,6 +122,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
+  undrawn?: string
   /** a source file (`imported` 'code'): its language ("typescript", "python"…; a hint's own word when the language is not known) */
   language?: string
   /**

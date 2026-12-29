@@ -11,6 +11,11 @@ export interface DocumentState {
   error: Error | null
   loading: boolean
   progress: Events['progress'] | null
+  /**
+   * With `keep`: why the next document is not the one shown. It did not open (`error`), or has no picture (see
+   * `OpenResult.undrawn`) where the one shown has: the one shown stays.
+   */
+  held?: { why: string; error?: Error; of: DocSource } | null
 }
 
 /**
@@ -48,11 +53,12 @@ export const openedFrom = new WeakMap<DocumentClient, DocSource>()
  * `reread`: an open text file would now be opened otherwise (another `language`, or a `name` that now says another
  * extension): true reads it again.
  * `keep`: on a source change, the document shown stays (and usable) until the next one is open — the live preview
- * of an edited source.
+ * of an edited source. A next one that cannot be opened, or has lost its picture, is then not shown (see `held`);
+ * `keep` as 'all' shows one without its picture too.
  * `ask`: asked for the password of a protected file (the document is `loading` meanwhile). Without it the state's `error`
  * is a `PasswordError`; set `options.password` to open the file again with one.
  */
-export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
+export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep: boolean | 'all' = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
   const [state, setState] = useState<DocumentState>({ client: null, error: null, loading: !!src, progress: null })
   const { name, worker, credentials, language, password, nativeOdf } = options
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
@@ -124,14 +130,22 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       (c) => {
         if (!live) return c.destroy()
         made.done = true
+        // (the last picture that could be drawn stays)
+        const good = keepRef.current === true && shown.current && !shown.current.info.undrawn
+        if (good && c.info.undrawn) {
+          c.destroy()
+          return setState((s) => ({ ...s, loading: false, held: { why: c.info.undrawn!, of: src } }))
+        }
         openedFrom.set(c, src)
         show(c)
         c.on('progress', (p) => live && shown.current === c && setState((s) => ({ ...s, progress: p })))
-        setState((s) => ({ ...s, client: c, loading: false }))
+        setState((s) => ({ ...s, client: c, loading: false, held: null }))
       },
       (e: Error) => {
         if (!live) return
         made.done = made.failed = true
+        // (what is being typed into the source is not to be lost behind an error page)
+        if (keepRef.current && shown.current) return setState((s) => ({ ...s, loading: false, held: { why: e.message, error: e, of: src } }))
         show(null)
         setState({ client: null, error: e, loading: false, progress: null })
       },
