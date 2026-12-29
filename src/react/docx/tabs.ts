@@ -37,6 +37,9 @@ export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[],
 /** where a tab goes without a stop set, in a document that does not say: the next half inch */
 const DEFAULT_STOP = 36 * PX
 
+/** px of a line given to what stands after a tab while it is measured: more than any page is wide */
+const ROOM = 3000
+
 /** the default tab stop of the document: the tab size of its paragraphs (a length) */
 const defaultStop = (size: string | undefined) => (/px$/.test(size ?? '') && parseFloat(size!) >= 1 ? parseFloat(size!) : DEFAULT_STOP)
 
@@ -169,12 +172,15 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const tabs = tabsOf(pel)
   if (!tabs.length) return
   const stops = stopsOf(pel.dataset.tabs ?? '')
-  const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
+  // (nothing of the page is read before the first write: that would lay it out once more)
   const doc = pel.classList.contains('de-p')
-  const rtl = cs.direction === 'rtl'
+  const rtl = !!pel.closest('[dir="rtl"]')
   // (a slide's tabs count from the paragraph's margin and the line they make is then aligned, as in its PDF: measured
   // with the line at the margin; so do those of a centred or right-aligned paragraph of a document)
   const align = !doc || (!rtl && /^(center|right)$/.test(pel.style.textAlign)) ? pel.style.textAlign : undefined
+  // (a contents line whose text ends before its number: read with the room for that from the start, see below)
+  const plain = doc && !rtl && pel.style.textAlignLast !== 'justify'
+  const early = plain && parseFloat(pel.style.paddingRight) > 0 && (stops.length ? stops[stops.length - 1].a : tabs[0].dataset.ptab) === 'right'
   yield () => {
     if (align !== undefined) pel.style.textAlign = 'left'
     for (const t of tabs) {
@@ -182,7 +188,9 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       t.style.setProperty('--docx-gap', '0px')
       if (t.style.marginLeft) t.style.marginLeft = ''
     }
+    if (early) tabs[0].style.marginLeft = `${-ROOM}px`
   }
+  const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
   const edge = px(cs.borderLeftWidth)
   // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
@@ -193,7 +201,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const symbol = symbolOf(cs)
   /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
   const right = width - indR
-  const most = !doc || rtl || pel.style.textAlignLast === 'justify' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
+  const most = !plain || cs.direction === 'rtl' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
   /** how far to the right of where the line has it the text stands since the last tab */
   let shift = 0
   /** what the tab's gap is so far */
@@ -230,20 +238,30 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
       const seg = upTo < 0 ? all : widthBetween(pel, t, next, upTo) / (scale || 1)
       return [stop.pos - x - (stop.a === 'center' ? seg / 2 : seg), all]
     }
-    let at = place(shift)
-    let [w, all] = gapTo(at)
+    let at!: ReturnType<typeof place>
+    let w = 0
     /** the tab's margin: it takes back how far the text before it was moved, unless the text after it is as well */
     let margin = 0
     let held: HTMLElement[] | undefined
-    if (all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most && (held = heldBy(pel, t, next))) {
-      // (measured with room for all of it on the line)
-      yield () => (t.style.marginLeft = `${-most}px`)
-      const there = place(shift + most)
+    /** the text goes to a stop past the edge, and ends where it may (read with room for all of it on the line) */
+    const holds = () => {
+      const there = place(shift + ROOM)
       const [gap, text] = gapTo(there)
-      const line = there.x - shift
-      if (gap > 0 && there.x + gap + text > right && there.x + gap + text <= most + 0.5) {
-        ;[at, w, margin] = [there, gap, Math.min(shift, right - 0.5 - line - gap - text)]
-      } else held = undefined
+      const end = there.x + gap + text
+      if (!text || gap <= 0 || end <= right || end > most + 0.5 || !(held = heldBy(pel, t, next))) return false
+      ;[at, w, margin] = [there, gap, Math.min(shift, right - 0.5 - (there.x - shift) - gap - text)]
+      return true
+    }
+    const tried = early && !i
+    if (!tried || !holds()) {
+      if (tried) yield () => (t.style.marginLeft = '')
+      at = place(shift)
+      const [gap, all] = gapTo(at)
+      w = gap
+      if (!tried && all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most) {
+        yield () => (t.style.marginLeft = `${-ROOM}px`)
+        holds()
+      }
     }
     // (after text past the edge there is no room but at a stop further out: the tab ends the line)
     if (!held && shift) w = 0
