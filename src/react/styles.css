@@ -776,8 +776,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* a tab of the file's color; selected, it is as any selected tab, with a line of the color */
 .de-tab-colored,
 .de-tab-colored:hover {
-  background: var(--de-tab-color);
-  color: var(--de-tab-color-ink);
+  background: var(--xlsx-tab);
+  color: var(--xlsx-tab-ink);
 }
 .de-tab-colored:hover { filter: brightness(0.93); }
 .de-tab[aria-selected='true'] {
@@ -789,7 +789,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tab-colored[aria-selected='true'] {
   background: var(--de-tab-on);
   color: var(--de-tab-ink);
-  box-shadow: inset 0 -4px 0 var(--de-tab-color);
+  box-shadow: inset 0 -4px 0 var(--xlsx-tab);
   filter: none;
 }
 /* the selected range's sum / count / average, beside (not inside) the scrolling tabs */
