@@ -31,6 +31,8 @@
   --de-input-bg: #ffffff;
   --de-input-border: #747775;
   --de-swatch-border: rgba(0, 0, 0, 0.15);
+  --de-checker-a: transparent;
+  --de-checker-b: transparent;
   --de-disabled: #b0b4ba;
   --de-danger: #b42318;
   --de-danger-border: #f3c2bd;
@@ -194,6 +196,8 @@
   --de-input-bg: #1f2124;
   --de-input-border: #8e918f;
   --de-swatch-border: rgba(255, 255, 255, 0.18);
+  --de-checker-a: #b4b9bf;
+  --de-checker-b: #9aa0a6;
   --de-disabled: #6f7378;
   --de-danger: #f2b8b5;
   --de-danger-border: #6e2b27;
@@ -1796,6 +1800,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* an SVG file: the picture alone, scaled down to fit */
 .de-picture { display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; }
 .de-picture img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+/* what a picture leaves transparent: on a dark ground a checkerboard, as most icons and logos are black, or white, on nothing.
+   (the picture is a file: a dark variant of its own is for a page that is dark behind it) */
+.de-picture img { color-scheme: light; background: repeating-conic-gradient(var(--de-checker-a) 0 25%, var(--de-checker-b) 0 50%) 0 0 / 16px 16px; }
 .de-body-stacked { flex-direction: column; }
 .de-src-pane { position: relative; flex: none; min-width: 0; min-height: 0; display: flex; background: var(--de-chrome); }
 .de-body-stacked .de-src-pane { width: auto !important; }

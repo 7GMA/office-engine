@@ -663,6 +663,8 @@ export const zhCn: Strings = {
     notShown: '图片未显示',
     size: '图片大小',
     notDrawn: 'SVG 图片未绘制。',
+    notXml: (line?: number, column?: number) => `文件不是有效的 XML${line ? `（第 ${line} 行，第 ${column} 列）` : ''}。`,
+    notRead: '浏览器无法显示此图片。',
   },
 
   /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */

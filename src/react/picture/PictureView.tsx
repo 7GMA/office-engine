@@ -4,6 +4,18 @@ import type { DocumentClient } from '../../core/worker/client'
 import { useFileOps } from '../common/Slots'
 import { formatNumber, useStrings } from '../strings'
 
+/** what a browser says of a text that is not valid XML, and where; null when it is */
+function xmlError(xml: string): { why: string; at?: [line: number, column: number] } | null {
+  const error = new DOMParser().parseFromString(xml.replace(/^\uFEFF/, ''), 'image/svg+xml').getElementsByTagName('parsererror')[0]
+  if (!error) return null
+  // (Chrome and Safari put it between two headings of a page of theirs; the names of elements come with their namespace)
+  const said = ((error.querySelector('div') ?? error).textContent ?? '').replace(/\{[^{}\s]*\}/g, '')
+  // (Chrome and Safari; Firefox)
+  const m = /line (\d+) at column (\d+):\s*([^\n]*)/i.exec(said) ?? /line number (\d+), column (\d+)/i.exec(said)
+  const why = (m?.[3] ?? /^XML Parsing Error:\s*([^\n]*)/.exec(said)?.[1] ?? '').trim()
+  return { why, ...(m ? { at: [Number(m[1]), Number(m[2])] } : {}) }
+}
+
 type Pic = { url: string; w: number; h: number; alt: string } | { error: string }
 
 /**
@@ -22,7 +34,11 @@ export function PictureView({ client }: { client: DocumentClient }) {
       async (text) => {
         if (!live) return
         try {
-          const img = svgImage((text as string | null) ?? '')
+          const source = (text as string | null) ?? ''
+          const img = svgImage(source)
+          // (an <img> says nothing of what is wrong. Where, by the file's own text: its root may have been given a namespace)
+          const bad = xmlError(img.svg) && (xmlError(source) ?? xmlError(img.svg))
+          if (bad) throw new Error(t.picture.notXml(bad.at?.[0], bad.at?.[1]) + (bad.why ? ` ${bad.why}` : ''))
           url = await pictureUrl(new Blob([img.svg], { type: 'image/svg+xml' }))
           if (live) setPic({ url, w: img.w, h: img.h, alt: img.alt ?? '' })
         } catch (e) {
@@ -62,7 +78,7 @@ export function PictureView({ client }: { client: DocumentClient }) {
     )
   return (
     <div className="de-scroll de-picture" data-testid="de-picture">
-      <img src={pic.url} alt={pic.alt} draggable={false} style={{ width: `${pic.w}px`, height: `${pic.h}px` }} />
+      <img src={pic.url} alt={pic.alt} draggable={false} onError={() => setPic({ error: t.picture.notRead })} style={{ width: `${pic.w}px`, height: `${pic.h}px` }} />
     </div>
   )
 }

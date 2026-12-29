@@ -670,6 +670,9 @@ export const en = {
     notShown: 'The picture is not shown',
     size: 'Picture size',
     notDrawn: 'SVG picture not drawn.',
+    /** the text of an SVG file has a mistake, at this line and column where the browser says so */
+    notXml: (line?: number, column?: number) => `The file is not valid XML${line ? ` (line ${line}, column ${column})` : ''}.`,
+    notRead: 'The browser cannot show this picture.',
   },
 
   /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */

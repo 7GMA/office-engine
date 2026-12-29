@@ -648,6 +648,8 @@ export const de: Strings = {
     notShown: 'Das Bild wird nicht angezeigt',
     size: 'Bildgröße',
     notDrawn: 'Das SVG-Bild konnte nicht dargestellt werden.',
+    notXml: (line?: number, column?: number) => `Die Datei ist kein gültiges XML${line ? ` (Zeile ${line}, Spalte ${column})` : ''}.`,
+    notRead: 'Der Browser kann dieses Bild nicht anzeigen.',
   },
 
   /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */

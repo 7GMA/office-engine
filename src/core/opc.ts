@@ -788,6 +788,7 @@ export class OpcPackage {
     if (!path) path = candidates.find(([p]) => this.zip.has(p))?.[0]
     if (!path || !this.has(path)) throw new Error('The file is a ZIP archive but not an Office document: it has no Word, Excel or PowerPoint main part (a damaged file, or another kind of archive)')
     const ct = (await this.contentType(path)) ?? ''
+    if (/ms-excel\.sheet\.binary/i.test(ct) || /(?:^|\/)xl\/workbook\.bin$/i.test(path)) throw new Error('This is an Excel binary workbook (.xlsb), which cannot be opened here: open it in Excel and save it as .xlsx')
     let kind: DocKind | undefined
     if (ct.includes('wordprocessingml')) kind = 'docx'
     else if (ct.includes('spreadsheetml')) kind = 'xlsx'

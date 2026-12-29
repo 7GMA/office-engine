@@ -16,7 +16,7 @@ import { dict } from './dict'
 import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
 import { utf8Stats } from './encoding'
-import { describeBinary, isZip, unreadText } from './filetype'
+import { describeBinary, isZip, pageInstead, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
@@ -265,6 +265,9 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (code && inner) return 'code'
     throw new Error(`${name ? `“${name}”` : 'The file'} is a gzip file: only gzip-compressed CSV / text / Markdown / HTML / SVG and diagram files open (.svgz, .csv.gz…)`)
   }
+  // (an SVG picture under the name of another one is shown, as a browser shows it)
+  const page = language || isSvg(new TextDecoder().decode(head)) ? null : pageInstead(ext, head)
+  if (page) throw new Error(page)
   const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
   if (!isText(head, !!byExt || code || !!mime)) {
     if (byExt) {
