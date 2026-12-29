@@ -279,6 +279,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   useEffect(() => {
     editor.onRefused = (why) => setToast(why === 'untracked' ? strNow.current.docx.notTracked : strNow.current.docx.pictureHeld[why])
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
+    editor.onMoveLost = () => setToast(str.docx.moveFirst)
+    editor.onMoveWaits = () => setToast(str.docx.moveWaits)
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
     editor.onPage = (pg, sects) => {
@@ -297,6 +299,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   useEffect(() => (done && !done.error ? registerHost(client, 'docx', { editor, st }) : undefined), [client, editor, st, done])
 
   useEffect(() => {
+    let moves: Pick<DocxMeta, 'moves' | 'moveTexts'> | undefined
     const offs = [
       client.on('docx:blocks', (b) => {
         // (a break says how the blocks before it are to be set: what is read stays where it is)
@@ -311,8 +314,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         if (editor.sectsNow) next = { ...next, sects: editor.sectsNow }
         setMeta(next)
         if (m.styles) editor.styles = m.styles
+        if (m.final) moves = m
       }),
-      client.on('docx:done', setDone),
+      // (not before the last of the blocks is here: a move is reviewed with both its halves)
+      client.on('docx:done', (d) => {
+        if (!d.error && moves) editor.movesRead(moves)
+        setDone(d)
+      }),
     ]
     if (!started.has(client)) {
       started.add(client)

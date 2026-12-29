@@ -90,7 +90,15 @@ export const shown = (blocks: Block[], plain = false): unknown[] =>
   blocks.map((b) => {
     if (b.t === 'tbl') return b.rows.map((r) => r.cells.map((c) => [`${c.colSpan}×${c.rowSpan}`, ...shown(c.blocks, plain)]))
     if (b.t !== 'p') return b.t
-    const text = b.runs.reduce<string[]>((out, r) => ((r.t === 'text' && !r.text) || out.push(run(r)), out), [])
+    // (one text in several runs of one look: where a bookmark was beside it, they are kept apart until the file is read again)
+    const alike = (x: Inline | undefined, y: Inline) => x?.t === 'text' && y.t === 'text' && run({ ...x, text: '' }) === run({ ...y, text: '' }) && JSON.stringify(x.s) === JSON.stringify(y.s)
+    const runs = b.runs.filter((r) => r.t !== 'text' || r.text).reduce<Inline[]>((out, r) => {
+      const last = out[out.length - 1]
+      if (alike(last, r)) out[out.length - 1] = { ...last, text: (last as { text: string }).text + (r as { text: string }).text } as Inline
+      else out.push(r)
+      return out
+    }, [])
+    const text = runs.map(run)
     return [text.join(plain ? '' : '|'), b.marker?.text, ...(plain ? [] : [b.end?.k, b.bm?.join(), !!b.pb])]
   })
 

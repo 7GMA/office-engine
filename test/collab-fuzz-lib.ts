@@ -242,6 +242,9 @@ export interface GenState {
   /** a slide was deleted (it may have held a sentinel shape): the sentinels of shapes are not checkable */
   slideStructure: boolean
   seed: number
+  /** the file the run started from (`FuzzOptions.base`), and whether an action deleted text */
+  variant?: string
+  deleted?: number[]
   /** sentinel shapes generated per replica (PPTX) */
   sentMade: number[]
   /** sentinels generated (XLSX: their number places them) */
@@ -264,7 +267,7 @@ export interface Sentinel {
 }
 
 /** what `loss` sees of the generator */
-export type GenLog = Pick<GenState, 'sentinels' | 'slideStructure'>
+export type GenLog = Pick<GenState, 'sentinels' | 'slideStructure' | 'variant' | 'deleted'>
 
 // ------------------------------------------------------------------------------------------------ XLSX driver
 
@@ -1291,13 +1294,14 @@ async function check(ctx: Ctx, d: Driver, base: Blob, g: GenLog, quiet: boolean)
 
 const ROOM = 'room'
 
-function mkState(known: ReadonlySet<KnownBug>, n: number, seed: number): GenState {
-  return { known, who: 0, n: Array(n).fill(0), uid: 0, sentinels: [], slideStructure: false, seed, sentMade: Array(n).fill(0), sentN: 0 }
+function mkState(known: ReadonlySet<KnownBug>, n: number, seed: number, variant?: string): GenState {
+  return { known, variant, who: 0, n: Array(n).fill(0), uid: 0, sentinels: [], slideStructure: false, seed, sentMade: Array(n).fill(0), sentN: 0 }
 }
 
 /** keeps the generator state in step with an action that was generated */
 function track(g: GenState, who: number, a: Action) {
   g.n[who]++
+  if (a.fam === 'del') (g.deleted ??= []).push(who)
   // (sentinels that may be gone by right: a slide deleted with one on it; changes rejected, a DOCX sentinel typed as one)
   if (a.fam === 'slideDelete' || (a.fam === 'review' && !a.accept)) g.slideStructure = true
   if (a.fam === 'sentShape') g.sentMade[who]++
@@ -1319,8 +1323,8 @@ async function setup(format: Format, nClients: number, known: ReadonlySet<KnownB
   if (!d) throw new Error(`no fuzz driver for ${format} (import its module)`)
   const hub = new CollabHub()
   const base = await d.base(variant)
-  const g = mkState(known, nClients, seed)
-  const ctx: Ctx = { format, hub, base, reps: [], notes: [], errors: [], data: { sent: g.sentinels } }
+  const g = mkState(known, nClients, seed, variant)
+  const ctx: Ctx = { format, hub, base, reps: [], notes: [], errors: [], data: { sent: g.sentinels, plain: variant === 'plain' } }
   for (let i = 0; i < nClients; i++) ctx.reps.push(await openReplica(d, i, base, hub, ROOM))
   await bringLive(ctx, ctx.reps)
   await pump(ctx)

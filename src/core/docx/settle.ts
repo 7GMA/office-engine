@@ -7,6 +7,7 @@ import { clone, isNode, kidOf, local, parseRaw, rootEl, serialize, walkOoxml, ty
 import { DOCX_UNDERSTOOD, parseXml } from '../xml'
 import { ChangeSettler, countChanges, holdsMark, MAY_CHANGE, POINTS, RUNS } from './changes'
 import { commentText } from './comments'
+import { hasMoves, moveGroups } from './moves'
 import { pageSetup, type DocxDocument } from './parser'
 import type { DocComment } from '../comments'
 import type { Block, ChangesLeft, DocxSettled, Table } from './types'
@@ -82,6 +83,9 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     if (x) step.comments.set(id, [o.xml, x.now])
   }
 
+  const moves = doc.items.some(hasMoves) ? moveGroups(doc.items.join(''))?.moves : undefined
+  /** the moves with a half in the items worked on, before and after */
+  const [had, has] = [new Set<string>(), new Set<string>()]
   const nodes = new Map<number, { list: RChild[]; n: number }>()
   const pidOf = new Map<RNode, number>()
   const held = new Set<RNode>()
@@ -104,7 +108,7 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
         return [pid]
       })
       // (what the editor took out of the document is no change anyone sees)
-      x = { list, n: !pids.length || pids.some((pid) => present.has(pid)) ? countChanges(holder(list)) : NaN }
+      x = { list, n: !pids.length || pids.some((pid) => present.has(pid)) ? countChanges(holder(list), moves, had) : NaN }
       nodes.set(i, x)
     }
     return x.list
@@ -132,8 +136,9 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     const now = serialize(list)
     if (now === doc.items[i]) continue
     step.items.set(i, [doc.items[i], now])
-    step.count += (n || 0) - (n ? countChanges(holder(list)) : 0)
+    step.count += (n || 0) - (n ? countChanges(holder(list), moves, has) : 0)
   }
+  step.count += [...had].filter((name) => !has.has(name)).length
   for (const [node, pid] of pidOf) if (serialize(node) !== was.get(pid)) step.pids.push(pid)
   if (step.items.size) {
     const again = new Set(step.pids)
@@ -268,10 +273,12 @@ export async function changesLeft(doc: DocxDocument, accept: boolean): Promise<C
   if (!doc.ready) throw new Error('Document is still loading')
   const { body } = await savedParts(doc)
   let all = 0
-  const count = (xml: string) => {
-    if (MAY_CHANGE.test(xml)) all += countChanges(holder(parseRaw(xml)))
+  const seen = new Set<string>()
+  const count = (xml: string, moves?: Record<string, string>) => {
+    if (MAY_CHANGE.test(xml)) all += countChanges(holder(parseRaw(xml)), moves, seen)
   }
-  count(body ?? doc.items.join(''))
+  const xml = body ?? doc.items.join('')
+  count(xml, hasMoves(xml) ? moveGroups(xml)?.moves : undefined)
   for (const part of partsOf(doc)) count(await doc.pkg.text(part))
-  return { all, rest: !isEmpty(await planned(doc, accept)) }
+  return { all: all + seen.size, rest: !isEmpty(await planned(doc, accept)), ...(seen.size ? { moves: [...seen] } : {}) }
 }

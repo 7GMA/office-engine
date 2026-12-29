@@ -1,4 +1,5 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { hasMoves, moveGroups } from './moves'
 import { drawsNothing } from './hidden'
 import { linkedFrame } from '../pptx/linked'
 import { plainStream } from '../xmlform'
@@ -137,6 +138,10 @@ const hidden = (x: Inline): boolean => x.t === 'shape' && !x.w && !x.h
 
 const sameSrc = (a: SrcRef | undefined, b: SrcRef | undefined) => a?.[0] === b?.[0] && a?.[1] === b?.[1] && a?.[2] === b?.[2]
 
+/** the elements that are a point between two runs, which the writer places by the source runs it stood between */
+const POINTS = new Set(['commentRangeStart', 'commentRangeEnd', 'bookmarkStart', 'bookmarkEnd', 'permStart', 'permEnd', 'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd'])
+const hasPoint = (el: XEl): boolean => el.c.some((c) => POINTS.has(c.n) || hasPoint(c))
+
 interface Sink {
   push(x: Inline): void
   pageBreak(br: PageBreak): void
@@ -185,6 +190,8 @@ export interface ConvHooks {
   markdown?: boolean
   /** registers an editable paragraph; returns its id */
   para?(el: XEl, rec: ParaRecord, inner: boolean): number | undefined
+  /** whether the paragraph of the file `pid` has a point between its runs (see `POINTS`) */
+  pointed?(pid: number): boolean
   forced?: {
     pid: number
     root: XEl
@@ -941,7 +948,7 @@ export class Converter {
         if (x.t === 'text' && !x.cm) delete x.cm
         if (
           x.t === 'text' && last?.t === 'text' && last.href === x.href && last.lk === x.lk && last.rp === x.rp && last.mk === x.mk && last.fld === x.fld && last.fn === x.fn &&
-          sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameSrc(last.in, x.in) && last.fi?.[0] === x.fi?.[0] && sameRecord(last.tc, x.tc)
+          sameRecord(last.s, x.s) && sameRecord(last.d, x.d) && sameMarks(last.cm, x.cm) && sameSrc(last.in, x.in) && (!(this.hooks.forced || (last.src && this.hooks.pointed?.(last.src[0]))) || sameSrc(last.src, x.src)) && last.fi?.[0] === x.fi?.[0] && sameRecord(last.tc, x.tc)
         )
           last.text += x.text
         else runs.push(x)
@@ -1275,7 +1282,7 @@ export class Converter {
       sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
-    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') + (src && this.hooks.decided?.has(`${src[0]}:${src[1]}`) ? `|c${src[0]}.${src[1]}` : '') || undefined
+    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') + (src && this.hooks.decided?.has(`${src[0]}:${src[1]}`) ? `|c${src[0]}.${src[1]}` : '') + (src && this.hooks.pointed?.(src[0]) ? '|p' : '') || undefined
     const mk = this.hooks.markdown ? kid(rPr, 'mdMark')?.a.v : undefined
     // the words of a picture a Markdown file names by an address: one picture, not text (see `away` of `Inline`)
     const away = this.hooks.markdown && !this.fields.length ? kid(rPr, 'mdPic')?.a : undefined
@@ -2012,6 +2019,8 @@ export class DocxDocument {
   restarted = new Map<string, string>()
   /** the XML of the paragraphs written otherwise than as read (new ones, those whose content changed), see `paraXml` */
   genXml = new Map<number, string>()
+  /** the paragraphs of the file with a point between their runs */
+  readonly pointed = new Set<number>()
   /** the paragraphs written as read but for the section break they end with → the paragraph of the file that has it there (undefined: none) */
   sectFrom = new Map<number, number | undefined>()
   /** the comment threads of each paragraph of the file, as read (those that have to do with none are left out) */
@@ -2452,8 +2461,10 @@ export class DocxDocument {
         let list = this.itemParas.get(item)
         if (!list) this.itemParas.set(item, (list = []))
         list[ord] = pid
+        if (hasPoint(el)) this.pointed.add(pid)
         return pid
       },
+      pointed: (pid) => this.pointed.has(pid),
       comment: (num) => this.comments.rootOfNum(num),
       seen: (id) => {
         if (!this.cmSeen.has(id)) this.cmSeen.set(id, this.nextPid)
@@ -2576,6 +2587,8 @@ export class DocxDocument {
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
+    const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
+    if (moves) Object.assign(meta, moves)
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
@@ -2607,7 +2620,7 @@ export class DocxDocument {
   reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = [], typed?: string): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker, ...(typed ? { typed: parseXml(typed, undefined, DOCX_UNDERSTOOD) } : {}) }
-    const hooks: ConvHooks = { markdown: this.markdown, forced, decided: this.decided, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
+    const hooks: ConvHooks = { markdown: this.markdown, forced, pointed: (of) => this.pointed.has(of), decided: this.decided, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])
       // (the first is the paragraph itself; a box in a box is read twice: an id is given once)

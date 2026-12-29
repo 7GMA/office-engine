@@ -561,7 +561,18 @@ export class CollabSession<Op = unknown> {
 
   /** applies a local op (through the adapter) and shares it; resolves with the adapter's result */
   submit(op: Op): Promise<unknown> {
-    return new Promise((resolve, reject) => this.ask([op], ([r]) => resolve(r), reject))
+    return new Promise((resolve, reject) => {
+      // one that waits for the hub, with nothing to ask first, is in the buffer at once: it goes out in the batch of
+      // what the same command changed just before
+      if (!this.adapter.vet && this.adapter.pessimistic?.(op) && !this.asked.size && !this.closed && this.status !== 'error' && this.fits([op])) {
+        this.buffer.push({ op, applied: false, done: resolve, fail: reject })
+        this.keeping?.keeper.touch()
+        this.tell()
+        this.enqueue(async () => this.flush())
+        return
+      }
+      this.ask([op], ([r]) => resolve(r), reject)
+    })
   }
 
   /**
@@ -1605,7 +1616,7 @@ export class CollabSession<Op = unknown> {
     pending.forEach((it, i) => (it.op = next[i] ?? (it.op && (this.adapter.nothing?.(it.op) ?? null))))
     if (!rebase) return
     // (once more, past what they turned out to do)
-    if (this.adapter.amends) this.over(made, ops, true).forEach((op, i) => (pending[i].op = op))
+    if (this.adapter.amends) this.over(made, ops, true).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
     for (const it of pending) {
       if (!it.op || (this.adapter.pessimistic?.(it.op) && !it.applied && it.done)) continue
       await this.replay(it, 'replay')
@@ -1640,9 +1651,16 @@ export class CollabSession<Op = unknown> {
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
       const tail = [...items.slice(hole), ...this.buffer, ...this.later()]
       await this.revertAll(tail)
+      let moved = false
       for (const it of tail) {
         const unsent = !items.includes(it)
-        if (unsent) for (const w of waited) if (it.op) it.op = this.adapter.transform(it.op, w)
+        // (all at once, when the waiting ops are applied: what `transform` reads off them is there then, and it goes on
+        // from each op to the next, which was made after it)
+        if (unsent && !moved) {
+          moved = true
+          const rest = tail.slice(tail.indexOf(it))
+          this.over(rest.map((x) => x.op), waited, true).forEach((op, i) => (rest[i].op = op))
+        }
         const waiting = unsent && it.op && this.adapter.pessimistic?.(it.op) && it.done
         // (one taken up has no caller to show what it did: applied as a replay, which the view is told of)
         if (!waiting) await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)

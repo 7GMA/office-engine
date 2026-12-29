@@ -275,10 +275,13 @@ export function DocxToolbar(props: {
             return
           }
           const accept = v.startsWith('accept')
-          const told = (n: number, left = 0) =>
-            props.onNotice?.([...(n ? [accept ? t.docx.accepted(n) : t.docx.rejected(n)] : left ? [] : [t.docx.noChanges]), ...(left ? [t.docx.changesLeft(left)] : [])].join(' · '))
-          if (v.endsWith('All')) void editor.reviewAll(accept).then(({ done, left }) => told(done, left))
-          else told(editor.review(accept))
+          const told = (n: number, left = 0, held = false, ...notes: string[]) =>
+            props.onNotice?.([...(n ? [accept ? t.docx.accepted(n) : t.docx.rejected(n)] : left || held || notes.length ? [] : [t.docx.noChanges]), ...(left ? [t.docx.changesLeft(left)] : []), ...(held ? [t.docx.moveHeld] : []), ...notes].join(' · '))
+          if (v.endsWith('All'))
+            void editor
+              .reviewAll(accept, (done) => told(done, 0, false, t.docx.moveWaits))
+              .then(({ done, left, lost }) => told(done, left, false, ...(lost ? [t.docx.moveFirst] : [])))
+          else told(editor.review(accept), 0, editor.moveHeld)
         }}
       />
       <Btn icon="headerFooter" title={t.docx.headerFooter} disabled={!props.onHeaderFooter} onClick={() => props.onHeaderFooter?.()} />

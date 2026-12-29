@@ -7,6 +7,7 @@
  */
 import { clone, el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, removeKids, setAttr, setOrdered, walkOoxml, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD } from '../xml'
+import { moveKey } from './moves'
 
 /** whether there can be a change in a part, or a body item, at all */
 export const MAY_CHANGE = /<(?:[\w.-]+:)?(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|numberingChange|(?:r|p|sect|tbl|tblPrEx|tr|tc)Pr(?:Ex)?Change|tblGridChange|(?:moveFrom|moveTo|customXml\w+)Range(?:Start|End))[\s/>]/
@@ -133,9 +134,10 @@ const sayer = (c: RNode) => `${local(c.q)}\n${getAttr(c, 'author', true) ?? ''}`
 
 /**
  * How many tracked changes `n` holds, as they are told to the user: what one author did to neighbouring text is one, so
- * is a format given to runs side by side.
+ * is a format given to runs side by side. A tracked move is one change however many places it has: `moves` names the
+ * halves (see `moveGroups`), which are not counted here; the names met are put in `seen`.
  */
-export function countChanges(n: RNode): number {
+export function countChanges(n: RNode, moves?: Record<string, string>, seen?: Set<string>): number {
   let count = 0
   const rec = (x: RNode) => {
     const l = local(x.q)
@@ -156,7 +158,9 @@ export function countChanges(n: RNode): number {
       if (looks && said !== format) count++
       format = said
       const change = RUNS.has(k) || k === 'cellIns' || k === 'cellDel' || k === 'cellMerge'
-      if (change && (props || sayer(c) !== last)) count++
+      const half = moves && (k === 'moveFrom' || k === 'moveTo') ? moves[moveKey(k === 'moveTo' ? 'ins' : 'del', getAttr(c, 'id', true))] : undefined
+      if (half !== undefined) seen?.add(half)
+      else if (change && (props || sayer(c) !== last)) count++
       last = change ? sayer(c) : ''
       rec(c)
     }
@@ -304,7 +308,8 @@ export class ChangeSettler {
         continue
       }
       const k = local(c.q)
-      if (MOVE_RANGE.test(k)) {
+      // (those of a move stay where the editor decides its halves: a save takes out what is left empty, see `fixMoves`)
+      if (MOVE_RANGE.test(k) && (deep || !/^move(From|To)Range/.test(k))) {
         moved = this.changed = true
         continue
       }
