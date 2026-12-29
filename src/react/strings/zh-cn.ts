@@ -591,6 +591,8 @@ export const zhCn: Strings = {
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `工作表未完全加载（已收到 ${n.toLocaleString(locale)} 行）：请重新打开文件，以便打印或导出全部内容`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
+    sortPaged: '此工作表过大，无法整体排序：请选择要排序的行（例如 A10:D200）',
+    filterPaged: '此工作表过大，无法整体筛选：请选择要筛选的行（例如 A10:D200）',
     cellGone: '正在编辑的单元格已被其他人删除',
     notUndone: '撤销未执行',
     notEntered: (text: string) => `未录入：${text}`,

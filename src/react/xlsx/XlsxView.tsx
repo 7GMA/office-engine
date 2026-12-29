@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
-import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
@@ -11,7 +11,9 @@ import { argSlot, commonFunctions, functionInfo } from '../../core/xlsx/formula/
 import { MAX_COL, MAX_ROW } from '../../core/xlsx/formula/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { getPeers, publishLocal, subscribePeers, getLocalHistory, subscribeLocalHistory } from '../../collab/hosts'
-import { claimFocus, useForceUpdate, useScroll, useSize } from '../common/hooks'
+import { claimFocus, useForceUpdate, useSize } from '../common/hooks'
+import { Finder, type FindState } from './finder'
+import { useLongScroll } from '../docx/longscroll'
 import { useFileOps, useViewer, useSelectAll } from '../common/Slots'
 import { useViewCommands, type TextFormat } from '../controller'
 import { cellFormat, cellPatch, marksAfter } from '../edit/format'
@@ -101,6 +103,8 @@ class SheetState {
   rows = 0
   cols = 0
   done = false
+  /** its rows are read from the file by pages (see `extentOf`) */
+  paged = false
   error?: string
   header = false
   rowAxis = new Axis(20)
@@ -112,6 +116,9 @@ class SheetState {
   needs = new WeakMap<CellOut[], number>()
   needsFor: unknown[] = []
   colAxis = new Axis(64)
+  /** the columns whose width is a guess for a text (`ColInfo.fit`), and the widths they were given for it */
+  fits: ColInfo[] = []
+  widened = new Map<number, number>()
   merges: Merge[] = []
   /** the sheet's filter: its cells, the columns with a criterion */
   filter: SheetFilter | null = null
@@ -430,6 +437,7 @@ class XlsxStore {
       s.colAxis.def = p.defaultColW || 64
       for (const ci of p.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
       s.colStyles = colStylesOf(p.colInfo)
+      s.fits = p.colInfo?.filter((ci) => ci.fit !== undefined && ci.w > 0) ?? []
       s.freeze(p.frozen)
       s.gridLines = p.gridLines ?? true
     }
@@ -439,6 +447,7 @@ class XlsxStore {
     }
     // values computed after the sheet was read: its rows are fetched again, and the charts read their cells again
     if (p.recalc) {
+      s.edits++
       s.blocks.clear()
       this.edits++
     }
@@ -450,6 +459,7 @@ class XlsxStore {
     if (p.tableFilters) s.tableFilters = p.tableFilters
     if (p.tableEnds) s.tableEnds = p.tableEnds
     if (p.error) s.error = p.error
+    if (p.paged) s.paged = true
     s.done = p.done
     this.emit()
   }
@@ -502,7 +512,8 @@ class XlsxStore {
     const s = this.sheet(sheet)
     s.edits++
     for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(r1 / BLOCK); b++) outdate(s.blocks.get(b))
-    s.rows = Math.max(s.rows, r1 + 1)
+    // (a range of whole columns reaches the last row of the sheet, not of what there is)
+    if (r0 > 0 || r1 !== MAX_ROW) s.rows = Math.max(s.rows, r1 + 1)
     // the rows the view asked for are read again now, not after it has drawn once more with the old ones
     const asked = s.asked
     s.asked = undefined
@@ -568,6 +579,7 @@ class XlsxStore {
       s.colAxis = new Axis(l.defaultColW || s.colAxis.def)
       for (const ci of l.colInfo ?? []) s.colAxis.setRange(ci.min, ci.max, ci.w)
       s.colStyles = colStylesOf(l.colInfo)
+      s.fits = l.colInfo?.filter((ci) => ci.fit !== undefined && ci.w > 0) ?? []
       for (const [r, px] of l.rowSizes) s.rowAxis.set(r, px)
       s.rowBase = new Map(l.rowSizes)
       s.merges = l.merges ?? []
@@ -578,6 +590,7 @@ class XlsxStore {
       if (l.gridLines !== undefined) s.gridLines = l.gridLines
       s.rows = l.rows
       s.cols = l.cols
+      s.edits++
       s.blocks.clear()
       this.emit()
       return
@@ -916,13 +929,20 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
 
   // ---- the selected range's figures, shown at the right of the sheet tabs ----
   const [selRect, setSelRect] = useState<Range>({ r0: 0, c0: 0, r1: 0, c1: 0 })
-  const onSelection = useCallback((r: Range) => setSelRect(r), [])
+  /** the selection is of whole columns: it runs to the last row, whichever that turns out to be */
+  const [toLastRow, setToLastRow] = useState(false)
+  const onSelection = useCallback((r: Range, open: boolean) => {
+    setSelRect(r)
+    setToLastRow(open)
+  }, [])
   const [stats, setStats] = useState<RangeStats | null>(null)
   useEffect(() => {
     // (nothing shows the figures: no work for them)
     if (viewer.headless) return
     let live = true
     setStats(null)
+    // (whole columns are not all there while the sheet is read: their figures would be those of a part)
+    if (!state.done && toLastRow) return
     // a drag changes the selection many times a second: only the settled one is counted
     const timer = setTimeout(() => {
       client.call('xlsx.stats', cur, selRect).then((res) => live && setStats(res), () => {})
@@ -931,7 +951,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       live = false
       clearTimeout(timer)
     }
-  }, [client, cur, selRect.r0, selRect.c0, selRect.r1, selRect.c1, state.done, store.edits, viewer.headless])
+  }, [client, cur, selRect.r0, selRect.c0, selRect.r1, selRect.c1, state.done, toLastRow, store.edits, viewer.headless])
 
   // ---- comments: a thread points at a cell ----
   const cm = useCommentsCtl()
@@ -1172,7 +1192,7 @@ interface GridProps {
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
   /** the shown selection (merged cells included), for the status figures beside the tabs */
-  onSelection: (r: Range) => void
+  onSelection: (r: Range, toLastRow: boolean) => void
   said: string | null
 }
 
@@ -1380,6 +1400,7 @@ interface EditState {
 }
 
 const NO_NAMES: BookName[] = []
+const NO_MATCHES: FindMatch[] = []
 
 /** pointing a reference is possible at the caret */
 function canPoint(e: EditState, fc: FormulaContext | null): boolean {
@@ -1400,6 +1421,22 @@ export const rectOf = (s: Selection): Range => {
   const { r, c } = s.from ?? { r: s.ar, c: s.ac }
   return { r0: Math.min(r, s.fr), c0: Math.min(c, s.fc), r1: Math.max(r, s.fr), c1: Math.max(c, s.fc) }
 }
+/**
+ * Whole columns, rows or the sheet run to the sheet's last row and column as they are now, not as they were at the
+ * click: rows still come in while a sheet is read, and a whole column is all of it.
+ */
+const toSheetEnd = (s: Selection, rows: number, cols: number): Selection => {
+  if (!s.whole) return s
+  const fr = s.whole === 'row' ? s.fr : Math.max(s.fr, rows - 1)
+  const fc = s.whole === 'col' ? s.fc : Math.max(s.fc, cols - 1)
+  return fr === s.fr && fc === s.fc ? s : { ...s, fr, fc }
+}
+/**
+ * The cells a command on `s` is meant for: whole columns, rows or the sheet as far as a sheet goes, not as far as this one
+ * has rows so far. `rect`: the cells of it that there are.
+ */
+const meantRange = (s: Selection, rect: Range): Range =>
+  s.whole === 'all' ? { r0: 0, c0: 0, r1: MAX_ROW, c1: MAX_COL } : s.whole === 'col' ? { ...rect, r0: 0, r1: MAX_ROW } : s.whole === 'row' ? { ...rect, c0: 0, c1: MAX_COL } : rect
 /** Enter (`down`) or Tab, `back` with Shift */
 interface Go {
   down: boolean
@@ -1417,7 +1454,7 @@ const isOneCell = (g: Range, merges: Merge[]) => (g.r0 === g.r1 && g.c0 === g.c1
 function walked(s: SheetState, sel: Selection, { down, back }: Go): Selection | null {
   const rect = selectedCells(sel, s.merges)
   if (!sel.whole && isOneCell(rect, s.merges)) return null
-  const end = { r: sel.whole === 'col' || sel.whole === 'all' ? MAX_ROW : rect.r1, c: sel.whole === 'row' || sel.whole === 'all' ? MAX_COL : rect.c1 }
+  const end = { r: sel.whole === 'col' || sel.whole === 'all' ? Math.max(MAX_ROW, rect.r1) : rect.r1, c: sel.whole === 'row' || sel.whole === 'all' ? MAX_COL : rect.c1 }
   const hidden = (axis: 'row' | 'col', i: number) => (axis === 'row' ? s.rowAxis : s.colAxis).size(i) === 0
   const { r, c } = nextCell({ rect, end, merges: s.merges, hidden }, { r: sel.ar, c: sel.ac }, down, back)
   return { ...sel, ar: r, ac: c, from: sel.from ?? { r: sel.ar, c: sel.ac }, fr: Math.max(sel.fr, r > rect.r1 ? r : 0), fc: Math.max(sel.fc, c > rect.c1 ? c : 0) }
@@ -1454,8 +1491,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const sid = store.idOf(sheet)
   const place = () => store.indexOf(sid)
   const [scrollRef, size] = useSize<HTMLDivElement>()
-  const scroll = useScroll(scrollRef)
-  const [sel, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  const scroll = useLongScroll(scrollRef)
+  const [picked, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  const sel = toSheetEnd(picked, s.rows, s.cols)
   // (the sheet starts further down or to the right: the cell selected as it opens is the first one in view)
   const { skip: top } = s.rowAxis
   const { skip: left } = s.colAxis
@@ -1533,7 +1571,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const asking = useRef<EditState['held'] | null>(null)
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
   const [findOpts, setFindOpts] = useState<FindOptions>({})
-  const [matches, setMatches] = useState<FindMatch[]>([])
+  /** what Find found */
+  const [found, setFound] = useState<FindState | null>(null)
+  const finder = useRef<Finder | null>(null)
+  const matches = found?.matches ?? NO_MATCHES
   // (kept by the workbook, shown by whichever grid is there)
   const setToast = (text: string | null) => store.say(text)
   /** the filter column whose list is open, and its values once they are read */
@@ -1625,10 +1666,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const spacerH = Math.min(HH + totalH, MAX_SCROLL_PX)
   const maxLogicalY = Math.max(0, HH + totalH - size.h)
   const maxScrollY = Math.max(0, spacerH - size.h)
-  // (moved by a fit of rows: drawn where it is now, not a frame later when the scroll is read)
-  const [moved, setMoved] = useState<{ from: number; to: number } | null>(null)
-  const scrollTop = moved && scroll.y === moved.from ? moved.to : scroll.y
-  const scrollY = maxScrollY > 0 ? Math.min(maxLogicalY, (scrollTop / maxScrollY) * maxLogicalY) : 0
+  // Past the spacer's cap the wheel and the keys still move by the pixels they say, and the scroll bar spans the sheet
+  // (`ScrollMap`): the place in the sheet is the box's scroll position and a difference
+  scroll.map.fit(maxLogicalY, maxScrollY, size.h, 1)
+  const scrollY = Math.max(0, Math.min(maxLogicalY, scroll.map.capped ? scroll.y + scroll.off : scroll.y))
+  /** the place in the sheet shown now, which `scrollY` follows a frame later */
+  const placeNow = () => Math.min(maxLogicalY, scroll.now())
   const scrollX = scroll.x
 
   const mainOx = frozenW + scrollX
@@ -1684,6 +1727,32 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   const mergeAt = (r: number, c: number) => s.merges.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1)
 
+  // A width of an imported text file is made wide enough for its longest text in the font drawn with (a fallback for
+  // Calibri is wider, and cut the last digit of a code). The view's alone: nothing is written, the file is not edited.
+  const measured = useRef(new Map<string, number>())
+  useLayoutEffect(() => {
+    let changed = false
+    for (const f of s.fits) {
+      const key = `${fontsKey} ${f.fit}`
+      let text = measured.current.get(key)
+      if (text === undefined) measured.current.set(key, (text = Math.ceil(textWidth(f.fit!, {}, meta.baseFont as Record<string, string>, basePx))))
+      // (6 px are the cell's padding: a text the guess holds leaves the width as it is)
+      const px = text + 6 > f.w ? text + 12 : f.w
+      for (let c = f.min; c <= f.max; c++) {
+        const now = s.colAxis.own(c)
+        // (only a width that is still the file's guess, or what was given here before: not one a drag is setting)
+        if (now === px || (now !== f.w && now !== s.widened.get(c))) continue
+        s.colAxis.set(c, px)
+        s.widened.set(c, px)
+        // (a column of the default width stays one that grows for the numbers typed in it)
+        if (f.w === s.colAxis.def) s.autoW.set(c, px)
+        changed = true
+      }
+    }
+    if (changed) store.emit()
+    // (again when the columns to measure, a font or the widths changed: not at every draw, scrolling ones too)
+  }, [s.fits, fontsKey, colAxis, colAxis.version, meta.baseFont, basePx]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // what a row needs is found once: until its cells are read again, a column's width or a merge changes, a font arrives
   const needsFor = [colAxis, colAxis.version, s.merges, fontsKey]
   if (needsFor.some((x, i) => x !== s.needsFor[i])) {
@@ -1733,23 +1802,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // again. The hold ends when they are read, and at once when the reader scrolls (the grid is no longer where the view
   // put it: `top`) or selects another cell (`at`); nothing else is waited for.
   const pin = useRef<{ r: number; off: number; top: number | null; at: string | null } | null>(null)
-  /** a scroll that is not the view's own ends both what it moved (`moved`) and what it holds (`pin`) */
-  const onScrolled = (el: HTMLElement) => {
-    if (moved && Math.abs(el.scrollTop - moved.to) > 2) setMoved(null)
+  /** a scroll that is not the view's own ends what it holds (`pin`) */
+  const onScrolled = () => {
     const top = pin.current?.top
-    if (top != null && Math.abs(el.scrollTop - top) > 2) pin.current = null
+    if (top != null && Math.abs(placeNow() - top) > 2) pin.current = null
   }
   const selected = `${sel.ar} ${sel.ac} ${sel.fr} ${sel.fc}`
   useLayoutEffect(() => {
-    if (moved && scroll.y !== moved.from) setMoved(null)
     const to = scrollTo.current
     const el = scrollRef.current
     // (taken or dropped at once: a sheet too small to scroll now must not be scrolled when it grows again)
     scrollTo.current = null
     if (to === null || !el) return
-    if (maxLogicalY > 0) el.scrollTop = (Math.max(0, Math.min(to, maxLogicalY)) / maxLogicalY) * maxScrollY
-    if (pin.current) pin.current.top = el.scrollTop
-    setMoved(el.scrollTop === scroll.y ? null : { from: scroll.y, to: el.scrollTop })
+    // (moved by a fit of rows: drawn where it is now, not a frame later when the scroll is read)
+    if (maxLogicalY > 0) scroll.to(Math.max(0, Math.min(to, maxLogicalY)), true)
+    if (pin.current) pin.current.top = placeNow()
   })
   useLayoutEffect(() => {
     const el = scrollRef.current
@@ -1757,7 +1824,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const hold = pin.current
     if (hold) {
       hold.at ??= selected
-      if (hold.at !== selected || (hold.top !== null && Math.abs(el.scrollTop - hold.top) > 2)) pin.current = null
+      if (hold.at !== selected || (hold.top !== null && Math.abs(placeNow() - hold.top) > 2)) pin.current = null
     }
     const was = anchor.current
     // the rows were sized anew (an edit of the layout): those fitted above the view are not yet, the same row stays on top
@@ -1776,7 +1843,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const off = held?.off ?? rowAxis.pos(at) - mainOy
     anchor.current = { axis: rowAxis, r: at, off }
     // (a scroll not read yet: what is drawn is not what shows; fitted when it is)
-    if (Math.abs(el.scrollTop - scrollTop) > 2) return
+    if (Math.abs(placeNow() - scrollY) > 2) return
     // the selected cell, shown whole, stays so (the keys just went to it, and rows above it grow now that they are read)
     const seen = act.r >= at && rowAxis.pos(act.r + 1) <= mainOy + mainH
     let grew = false
@@ -1815,10 +1882,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     store.emit()
   })
   const rect = selectedCells(sel, s.merges)
-  useEffect(() => onSelection(rect), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => onSelection(rect, sel.whole === 'col' || sel.whole === 'all'), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1, sel.whole]) // eslint-disable-line react-hooks/exhaustive-deps
   const oneCell = isOneCell(rect, s.merges)
+  // What a command is used on later (after a wait, at the end of a drag) is kept as what was meant, the selection or its
+  // whole range: a rectangle taken now stops at the rows there are now.
   const selRef = useRef(rect)
-  selRef.current = rect
+  selRef.current = meantRange(sel, rect)
   // collaboration: share the selection, show the collaborators' ones
   useEffect(() => publishLocal(client, { sheet, range: rect, ar: sel.ar, ac: sel.ac }), [client, sheet, rect.r0, rect.c0, rect.r1, rect.c1, sel.ar, sel.ac]) // eslint-disable-line react-hooks/exhaustive-deps
   const peers = useSyncExternalStore(
@@ -1836,7 +1905,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const el = scrollRef.current
     if (el && s.scrollPos) {
       el.scrollLeft = s.scrollPos.x
-      el.scrollTop = s.scrollPos.y
+      scroll.to(s.scrollPos.y, true)
     }
     // the grid's keyboard input is a hidden text field (see `de-cell-sink`): a view that cannot edit has none
     const target = (editable ? editRef.current : null) ?? el ?? null
@@ -1845,7 +1914,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       target?.focus({ preventScroll: true })
     } else claimFocus(target) // keyboard first: a focused host page control keeps the focus
     return () => {
-      if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: el.scrollTop }
+      if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: scroll.now() }
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1857,8 +1926,29 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     setFillMenu(null)
     setSelState(next)
   }
-  /** the selection from the active cell to this one */
-  const extendTo = (r: number, c: number) => setSelState((p) => ({ ...p, fr: r, fc: c, from: undefined, whole: undefined }))
+  /**
+   * the selection from the active cell to this one, of cells: a selection made by cells is one of cells. `keys`: how
+   * many rows and columns the keyboard moved its end by; whole columns taken further to the side stay whole columns,
+   * rows alike.
+   */
+  const extendTo = (r: number, c: number, keys?: { dr: number; dc: number }) =>
+    setSelState((p) => {
+      const at = toSheetEnd(p, s.rows, s.cols)
+      const whole = (at.whole === 'col' && keys?.dr === 0) || (at.whole === 'row' && keys?.dc === 0) ? at.whole : undefined
+      return { ...p, fr: whole === 'col' ? at.fr : r, fc: whole === 'row' ? at.fc : c, from: undefined, whole }
+    })
+  /**
+   * While a sheet is read, the last row of a selection of whole columns is not known, nor the last column of whole
+   * rows (both of the whole sheet). What has to name such an end waits for it, and says so: `names`, the end the
+   * command names (`any`: either). True: not now.
+   */
+  const unended = (names: 'rows' | 'cols' | 'any' = 'any', meant: Selection = sel) => {
+    const rows = meant.whole === 'col' || meant.whole === 'all'
+    const cols = meant.whole === 'row' || meant.whole === 'all'
+    if (s.done || !(names === 'rows' ? rows : names === 'cols' ? cols : rows || cols)) return false
+    store.say(str.xlsx.sheetLoading)
+    return true
+  }
 
   // ---------------------------------------------------------------- rendering helpers
 
@@ -2325,7 +2415,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       out.push(
         <div
           key={'fm' + i}
-          className={i === find.idx ? 'de-findcell on' : 'de-findcell'}
+          className={i + (found?.from ?? 0) === find.idx ? 'de-findcell on' : 'de-findcell'}
           style={{ left: colAxis.pos(m.c) - ox, top: rowAxis.pos(m.r) - oy, width: colAxis.size(m.c), height: rowAxis.size(m.r) }}
         />,
       )
@@ -2414,7 +2504,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** where the grid is scrolled to now, as `scrollX` and `scrollY` (which follow a frame later, and start at 0) */
-  const scrolledTo = (el: HTMLElement) => ({ sx: el.scrollLeft, sy: maxScrollY > 0 ? Math.min(maxLogicalY, (el.scrollTop / maxScrollY) * maxLogicalY) : 0 })
+  const scrolledTo = (el: HTMLElement) => ({ sx: el.scrollLeft, sy: placeNow() })
 
   /** whether some of these cells are shown now */
   const inView = (r0: number, c0: number, r1: number, c1: number) => {
@@ -2435,7 +2525,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const { sx, sy } = scrolledTo(el)
     // a cell of a frozen pane is always in view: going there brings the sheet back to its top / left, as Excel does
     if (c < fc && sx > 0) el.scrollLeft = 0
-    if (r < fr && sy > 0) el.scrollTop = 0
+    if (r < fr && sy > 0) scroll.to(0)
     if (c >= fc) {
       if (x - frozenW < sx) el.scrollLeft = x - frozenW
       else if (x + colAxis.size(c) > frozenW + sx + mainW) el.scrollLeft = x + colAxis.size(c) - frozenW - mainW
@@ -2444,7 +2534,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       let ty = sy
       if (y - frozenH < sy) ty = y - frozenH
       else if (y + rowAxis.size(r) > frozenH + sy + mainH) ty = y + rowAxis.size(r) - frozenH - mainH
-      if (ty !== sy) el.scrollTop = (ty / maxLogicalY) * maxScrollY
+      if (ty !== sy) scroll.to(ty)
     }
   }
 
@@ -2881,6 +2971,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!e || closed.current === e || store.indexOf(e.sheet) < 0) return
     const R = e.sheet === sid ? rect : { r0: e.r, c0: e.c, r1: e.r, c1: e.c }
     if ((R.r1 - R.r0 + 1) * (R.c1 - R.c0 + 1) > 100_000) return setToast(str.xlsx.fillLimit(100_000, str.locale))
+    // (the entry stays open)
+    if (e.sheet === sid && unended()) return
     closed.current = e
     setEdit(null)
     const value = closeFormula(e.value)
@@ -3140,7 +3232,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     while (rowAxis.size(r) === 0 && r < rowAxis.count - 1) r++
     while (c > 0 && colAxis.size(c) === 0 && dc < 0) c--
     while (colAxis.size(c) === 0 && c < colAxis.count - 1) c++
-    if (extend) extendTo(r, c)
+    if (extend) extendTo(r, c, { dr, dc })
     else setSel({ ar: r, ac: c, fr: r, fc: c })
     scrollIntoView(r, c)
     return { r, c }
@@ -3178,9 +3270,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const gotoCell = (r: number, c: number, extend: boolean) => {
+    const keys = { dr: r - sel.fr, dc: c - sel.fc }
     r = shownOn(rowAxis, r, extend ? sel.fr : sel.ar)
     c = shownOn(colAxis, c, extend ? sel.fc : sel.ac)
-    if (extend) extendTo(r, c)
+    if (extend) extendTo(r, c, keys)
     else setSel({ ar: r, ac: c, fr: r, fc: c })
     scrollIntoView(r, c)
   }
@@ -3367,14 +3460,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
-  // in the worker: every cell of the range, also those of rows not shown yet (a whole column, the whole sheet)
-  const clearRange = () => void sheetOp({ op: 'clear', range: rect })
-
   const activeCss = (styles[styleOf(act.r, act.c)] ?? {}) as Record<string, string | number>
-  // whole columns / rows / the sheet: the format goes to them, down to the last row, not only to the cells there are
-  const fmtRange = (): Range =>
-    sel.whole === 'all' ? { r0: 0, c0: 0, r1: MAX_ROW, c1: MAX_COL } : sel.whole === 'col' ? { ...rect, r0: 0, r1: MAX_ROW } : sel.whole === 'row' ? { ...rect, c0: 0, c1: MAX_COL } : rect
+  // whole columns / rows / the sheet go to the worker as such, not as the rows at hand: what clears, copies or formats
+  // them reaches every row, those still being read and those another copy of a room has added
+  const fmtRange = () => meantRange(sel, rect)
   const fmt = (patch: FmtPatch) => fmtAt(fmtRange(), patch)
+  const clearRange = () => void sheetOp({ op: 'clear', range: fmtRange() })
   /** `focus`: the grid takes the focus back (the built-in toolbar); a host's control keeps it */
   const fmtAt = (range: Range, patch: FmtPatch, focus = true) => {
     let step: XlsxEditResult['step']
@@ -3469,6 +3560,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** the selection as clipboard text, when all its rows are at hand (else null: the worker has them) */
   const tsv = (cut: boolean): string | null => {
+    // (whole columns or rows of a sheet still being read: what is here is not all of them)
+    if (sel.whole && !s.done) return null
     const r1 = Math.min(rect.r1, s.rows - 1)
     const c1 = Math.min(rect.c1, s.cols - 1)
     if (r1 - rect.r0 > 2000 || !store.loaded(sheet, rect.r0, Math.max(rect.r0, r1))) return null
@@ -3849,6 +3942,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** double click on the handle: fill down to the end of the data beside the selection (as Excel does) */
   const autoFill = async () => {
+    if (unended()) return
     const to = await client.call('xlsx.fillTarget', place(), rect)
     if (to !== null) await doFill(rect, { r: to, c: rect.c1 }, 'auto')
   }
@@ -3877,6 +3971,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     setFillMenu(null)
     if ((e.target as HTMLElement).closest('[data-fill]') && !edit) {
       e.preventDefault()
+      // (what is filled on from is taken now: not from a column or row whose end is still to come)
+      if (unended()) return
       fillRef.current = { src: { ...rect } }
       afterDrag.current = () => {
         const f = fillRef.current
@@ -4024,6 +4120,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return { op: 'fill', range: { ...rect, r0: from }, dir, src: { ...rect, r0: from, r1: from }, ...(from < rect.r0 - 1 ? { skip: [[from + 1, rect.r0 - 1]] } : {}) }
   }
   const fillFrom = (dir: 'down' | 'right') => {
+    if (unended()) return
     const op = fillOp(dir)
     if (op) void sheetOp(op)
   }
@@ -4063,6 +4160,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const toggleMerge = () => merge(merged ? 'unmerge' : 'all')
   const merge = async (mode: MergeMode) => {
     if (mode === 'unmerge') return void sheetOp({ op: 'unmerge', range: rect })
+    if (unended()) return
     // like Excel, only the upper-left value of each merged block survives: say what goes (Undo brings it back)
     let dropped = 0
     const range = { ...rect }
@@ -4082,6 +4180,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     void sheetOp({ op: 'freeze', rows: kind === 'row' ? 1 : kind === 'sel' ? sel.ar : 0, cols: kind === 'col' ? 1 : kind === 'sel' ? sel.ac : 0 })
   /** AutoSum-style: the function over the numbers above (or left of) the active cell */
   const autoFn = async (fn = 'SUM') => {
+    if (unended()) return
     // (what is typed until the worker has answered comes after the function, as what is typed after F2)
     const wait = (opening.current = { typed: '', sheet: sid, r: act.r, c: act.c })
     // (the worker has every row; the view only those that were scrolled to)
@@ -4110,7 +4209,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     goOn('')
   }
   /** `head`: the answer to whether the first row is a header, where the worker could not tell */
+  /**
+   * Whether what takes a table's rows together cannot here, which is said: the rows are not all there while the sheet
+   * is read, and those of a sheet read by pages are never at hand to find the table in, or to take a whole column of.
+   */
+  const notWhole = (paged: string, whileLoading: boolean) => {
+    const extent = extentOf(s.done, s.paged)
+    const all = rect.r0 === rect.r1 || sel.whole === 'col' || sel.whole === 'all'
+    const why = extent === 'loading' && (all || whileLoading) ? str.xlsx.sheetLoading : extent === 'paged' && all ? paged : undefined
+    if (why) setToast(why)
+    return !!why
+  }
   const sortBy = async (desc: boolean, head?: 'keep' | 'sort') => {
+    if (notWhole(str.xlsx.sortPaged, true)) return
     // The rows of the table around the selection, whole (the selected cells alone would be parted from their rows):
     // all of them when the selection is in one row, else the selected ones. Its header stays on top, like frozen rows.
     const picked = { ...rect }
@@ -4138,6 +4249,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const toggleFilter = async () => {
     closeFilter()
     if (s.filter) return void sheetOp({ op: 'filter', range: null })
+    // (rows picked by their headers: the columns of the list are still coming)
+    if (unended('cols')) return
+    if (notWhole(str.xlsx.filterPaged, false)) return
     let range: Range = { ...rect }
     if (range.r0 === range.r1) {
       try {
@@ -4195,6 +4309,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     for (const op of ops) if (!(await sheetOp(op))) return
   }
   const rowsOp = (k: string) => {
+    // (a command on columns names no row, one on rows no column)
+    if (unended(k.startsWith('col') || k.endsWith('Cols') || k === 'delCol' ? 'cols' : 'rows')) return
     if (k === 'delRow' && lists.length) return void deleteShown()
     const nr = rect.r1 - rect.r0 + 1
     const nc = rect.c1 - rect.c0 + 1
@@ -4260,10 +4376,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     void made.finally(() => store.pasting === made && (store.pasting = null))
   }
   /**
-   * pastes a clipboard: `html` undefined where only its text could be read. `clip`: the copy it holds, if it holds one.
+   * pastes a clipboard where `meant` is, as the sheet is when the paste is made (it may wait, and rows come in meanwhile): `html` undefined where only its text could be read. `clip`: the copy it holds, if it holds one.
    * `tries`: how often it has waited for the cells copied to be brought up to date
    */
-  const pasteText = (raw: string, html?: string, clip = store.clip && holdsCopy(store.clip, raw, html) ? store.clip : null, tries = 0) => {
+  const pasteText = (raw: string, html?: string, clip = store.clip && holdsCopy(store.clip, raw, html) ? store.clip : null, tries = 0, meant: Selection = sel) => {
+    const rect = selectedCells(toSheetEnd(meant, s.rows, s.cols), s.merges)
+    const oneCell = isOneCell(rect, s.merges)
     const at = { r: rect.r0, c: rect.c0 }
     // (the mark of a copy still being read, or that of another viewer: nothing to paste yet)
     if (!clip && !raw && html && copyIdOf(html)) return
@@ -4271,24 +4389,25 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (clip) {
       // (where it is to go, as far as is known before the cells are: the selection, and no less than what was copied)
       const [path, g] = [meta.sheets[place()]?.path, clip.range]
-      const to = { r0: rect.r0, c0: rect.c0, r1: rect.r0 + Math.max(rect.r1 - rect.r0, g.r1 - g.r0), c1: rect.c0 + Math.max(rect.c1 - rect.c0, g.c1 - g.c0) }
+      const into = meantRange(meant, rect)
+      const to = { r0: into.r0, c0: into.c0, r1: into.r0 + Math.max(into.r1 - into.r0, g.r1 - g.r0), c1: into.c0 + Math.max(into.c1 - into.c0, g.c1 - g.c0) }
       // (cells written there, or moved by rows or columns put in; not a width or a row's height)
       const theirs = (res: XlsxEditResult) => !res.sheets && (!res.sheetwide || !!res.relocated) && meta.sheets[res.sheet]?.path === path && res.range.r0 <= to.r1 && res.range.r1 >= to.r0 && res.range.c0 <= to.c1 && res.range.c1 >= to.c0
       // (its cells are still being read: once they are)
-      if (!clip.data) return defer(clip.ready, () => pasteText(raw, html, clip.data ? clip : null), theirs)
+      if (!clip.data) return defer(clip.ready, () => pasteText(raw, html, clip.data ? clip : null, 0, meant), theirs)
       // (an edit on its way that may take the cells elsewhere, rows put in above them say: once it is done. Not for
       // cells cut that an edit sent since has let go of)
-      if (store.carrying.size && !(clip.cut && (!clip.from.pending || clip.from.sent))) return defer(Promise.all([...store.carrying].map((p) => p.catch(() => null))), () => pasteText(raw, html, clip))
+      if (store.carrying.size && !(clip.cut && (!clip.from.pending || clip.from.sent))) return defer(Promise.all([...store.carrying].map((p) => p.catch(() => null))), () => pasteText(raw, html, clip, tries, meant))
       // (cells cut that are about to move are written from `pending`; copied ones as they are by now)
       const moving = clip.cut && !clip.from.sent ? clip.from.pending : null
       if (!moving?.at && !clip.from.later.lost) {
         const more = bringUp(clip.from)
         // (still being changed by others after a few goes: said, as of any paste overtaken by edits)
-        if (more) return tries > 2 ? setToast(str.xlsx.pasteLate) : defer(more, () => pasteText(raw, html, clip, tries + 1), theirs)
+        if (more) return tries > 2 ? setToast(str.xlsx.pasteLate) : defer(more, () => pasteText(raw, html, clip, tries + 1, meant), theirs)
       }
       if (!moving?.at && clip.from.later.lost) {
         setToast(str.xlsx.pasteAsText)
-        return pasteText(raw, html, null)
+        return pasteText(raw, html, null, 0, meant)
       }
       const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '' } : pasteCopy(clip.from.now!.cells)
       const { range } = clip.data
@@ -4312,6 +4431,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         clip.from.pending = null
         return store.emit()
       }
+      // Into whole columns or rows the block is repeated as far as they go: how often is not known while the sheet is
+      // read, unless they are too many cells to repeat into already.
+      if (!moved && h > 0 && selH * selW <= 100_000 && ((!open.r && unended('rows', meant)) || (!open.c && unended('cols', meant)))) return
       const many = { r: open.r ? 1 : selH / H, c: open.c ? 1 : selW / W }
       const tiles = !moved && !oneCell && h > 0 && Number.isInteger(many.r) && Number.isInteger(many.c) && many.r * (open.r ? h : H) * many.c * (open.c ? w : W) <= 100_000 ? many : { r: 1, c: 1 }
       const cells: ClipCell[][] = []
@@ -4356,6 +4478,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // one value into a selection of several cells: all of them get it
     if (rows.length === 1 && rows[0].length === 1 && !oneCell) {
       const cells: CellInput[] = []
+      if ((rect.r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1) <= 100_000 && unended('any', meant)) return
       if ((rect.r1 - rect.r0 + 1) * (rect.c1 - rect.c0 + 1) > 100_000) return setToast(str.xlsx.fillLimit(100_000, str.locale))
       for (let r = rect.r0; r <= rect.r1; r++) {
         if (filtered(r)) continue
@@ -4440,26 +4563,39 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   // ---------------------------------------------------------------- find & replace
+  const findAt = useRef(find.idx)
+  findAt.current = find.idx
   useEffect(() => {
     if (!find.open || !find.q) {
-      setMatches([])
+      setFound(null)
       return
     }
-    let live = true
-    const id = setTimeout(() => {
-      client.call('xlsx.find', place(), find.q, { ...findOpts, shown: store.signs }).then((m) => live && setMatches(m), () => {})
-    }, 150)
+    const [query, opts] = [find.q, { ...findOpts, shown: store.signs }]
+    const mine = new Finder({
+      search: (part) => client.call('xlsx.findPart', place(), query, opts, part),
+      stamp: () => store.sheet(sheet).edits,
+      extent: () => `${store.sheet(sheet).rows} ${store.sheet(sheet).done}`,
+      at: () => findAt.current,
+      show: setFound,
+      pause: () => new Promise((r) => setTimeout(r, 150)),
+    })
+    finder.current = mine
+    const id = setTimeout(() => void mine.run().catch(() => {}), 150)
     return () => {
-      live = false
       clearTimeout(id)
+      mine.stop()
     }
-  }, [client, sheet, find.open, find.q, find.tick, findOpts, detailTick, store.signs])
+  }, [client, sheet, find.open, find.q, find.tick, findOpts, store.signs])
+  // the sheet changed, by this user or another, or rows came in: it is counted on, or again
+  useEffect(() => finder.current?.wake(), [s.rows, s.done, s.edits])
   const gotoMatch = (i: number) => {
-    const m = matches[i]
-    if (!m) return
+    if (!found || i >= found.total) return
     setFind((f) => ({ ...f, idx: i }))
-    setSel({ ar: m.r, ac: m.c, fr: m.r, fc: m.c })
-    scrollIntoView(m.r, m.c)
+    void finder.current?.matchAt(i).then((m) => {
+      if (!m) return
+      setSel({ ar: m.r, ac: m.c, fr: m.r, fc: m.c })
+      scrollIntoView(m.r, m.c)
+    }, () => {})
   }
   const findBoxes = find.open ? matches : []
 
@@ -4843,7 +4979,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
-        onScroll={(e) => onScrolled(e.currentTarget)}
+        onScroll={onScrolled}
         tabIndex={0}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
@@ -5030,26 +5166,29 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         <FindBar
           query={find.q}
           index={find.idx}
-          count={matches.length}
+          count={found?.total ?? 0}
+          more={!!found && !found.done}
           editable={editable}
           replace={find.replace}
           placeholder={str.xlsx.findPlaceholder}
           tick={find.tick}
           onQuery={(q) => setFind((f) => ({ ...f, q, idx: 0 }))}
-          onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
+          onNav={(d) => found?.total && gotoMatch((Math.min(find.idx, found.total - 1) + d + found.total) % found.total)}
           onClose={() => {
             setFind((f) => ({ ...f, open: false }))
             focusGrid()
           }}
           onUndo={(again) => void step(again ? 'redo' : 'undo')}
-          onReplace={(text, all) => {
-            const m = matches[Math.min(find.idx, matches.length - 1)]
-            if (!m) return
-            void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, all ? undefined : { r: m.r, c: m.c })).then((done) => {
+          onReplace={async (text, all) => {
+            const at = Math.min(find.idx, (found?.total ?? 0) - 1)
+            // (all of them needs none held; one of them is asked for where it is not)
+            const m = all ? undefined : await finder.current?.matchAt(at).catch(() => undefined)
+            if (!all && !m) return
+            void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, m && { r: m.r, c: m.c })).then((done) => {
               // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
-              if (done && !all && !lastEdit.current) gotoMatch((matches.indexOf(m) + 1) % matches.length)
+              if (done && !all && !lastEdit.current) gotoMatch((at + 1) % found!.total)
               if (done && all) {
-                const { cells, left } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : matches.length }
+                const { cells, left } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total }
                 setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left)].filter(Boolean).join(' '))
               }
             })

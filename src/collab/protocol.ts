@@ -138,8 +138,9 @@
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
  * - 59: the sheet of a text file (CSV, TSV) can be duplicated, where that made nothing
+ * - 60: a whole column stays one when rows are inserted or deleted in it meanwhile
  */
-export const OPS_REV = 59
+export const OPS_REV = 60
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

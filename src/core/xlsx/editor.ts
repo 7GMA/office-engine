@@ -32,7 +32,7 @@ import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit 
 import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
-import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, type LayoutDelta, type LayoutState } from './layout'
+import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
 import { compare } from './formula/values'
@@ -47,7 +47,7 @@ import { declared, dropTableParts, outside, followChange, followParts, renameTab
 import {
   followColumns,
   parseRange,
-  colAt, colName, DEFAULT_STYLES_PART, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
+  colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
@@ -1110,8 +1110,11 @@ export class XlsxEditor {
       case 'hideRows':
       case 'rowHeight':
         return this.denySheet(d, 'formatRows', 'changing rows')
-      case 'clear':
-        return rowsLeft(op.range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
+      case 'clear': {
+        // (whole columns / rows: the cells there are are the ones cleared, those past them are not asked about)
+        const range = wholeColumns(op.range) || (op.range.c0 === 0 && op.range.c1 >= MAX_COL - 1) ? this.used(d, op.range) : op.range
+        return rowsLeft(range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
+      }
       case 'fill': {
         const range = fillWritten(fillRange(d, op.range), op.dir, op.mode, op.src)
         return range && rowsLeft(range, op.skip ?? []).forEach((g) => this.denyLocked(d, g))
@@ -4132,7 +4135,7 @@ export class XlsxEditor {
     const asText = new Set<number>()
     /** cells that say what they are to say already */
     const same = new Set<number>()
-    const found = at ? [] : await this.wb.find(sheet, query, opts, 1e9)
+    const found = at ? [] : (await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches
     // (a number is replaced in as the reader types it, with their decimal sign, and what comes out is read the same)
     const signs = signsOf(opts.shown)
     // (matched as `find` matches: the same spaces count as one)
@@ -4178,7 +4181,7 @@ export class XlsxEditor {
     if (at) return res
     // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
     // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
-    const now = new Map((await this.wb.find(sheet, query, opts, 1e9)).map(({ r, c, text }) => [r * MAX_COL + c, text]))
+    const now = new Map((await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches.map(({ r, c, text }) => [r * MAX_COL + c, text]))
     const stayed = new Set(found.filter(({ r, c, text }) => now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
     const changed = typed.filter(({ r, c }) => !stayed.has(r * MAX_COL + c)).length
     for (const key of same) stayed.delete(key)
@@ -5647,8 +5650,6 @@ function seriesSource(range: Range, dir: 'down' | 'right', src: Range): Range {
 }
 
 /** the range of a fill, no further than the sheet's last row and column (an op of a peer or a host may name any) */
-/** the last row of a range: a whole column runs on to the end of a sheet read from a text file longer than Excel's */
-const lastRowOf = (g: { r0: number; r1: number }): number => (wholeColumns(g) ? Infinity : g.r1)
 
 /** the rows a sheet has room for: Excel's, or as many as a large text file has */
 const rowsOf = (d: SheetData) => Math.max(MAX_ROWS, d.maxRow + 1)
@@ -5864,11 +5865,13 @@ class RowPatcher {
     // applied again, write the same bytes).
     const runs: { min: number; max: number; body: string }[] = []
     for (const c of cols) {
+      if (saysNothing(c)) continue
       const body = ` width="${width(c)}" customWidth="1"${c.w ? '' : ' hidden="1"'}${attrsXml(c.x)}`
       const last = runs[runs.length - 1]
       if (last && last.max + 1 === c.min && last.body === body) last.max = c.max
       else runs.push({ min: c.min, max: c.max, body })
     }
+    if (!runs.length) return ''
     return `<${P}cols>${runs.map((c) => `<${P}col min="${c.min + 1}" max="${c.max + 1}"${c.body}/>`).join('')}</${P}cols>`
   }
 

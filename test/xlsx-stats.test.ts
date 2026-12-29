@@ -89,3 +89,21 @@ test('a range of a paged sheet too long to read at once says its figures are par
   // a range inside the limit is whole
   expect(await wb.stats(0, { r0: 10, c0: 0, r1: 19, c1: 0 }, 2000)).toEqual({ count: 10, numericCount: 10, sum: 10 })
 })
+
+test('a whole column of a text longer than a workbook, held in memory, counts every row, and a fill goes on there (#738)', async () => {
+  const wb = await paged(5000)
+  const d = new SheetData()
+  const n = MAX_ROWS + 500
+  for (let r = 0; r < n; r++) d.rows[r] = [0, 0, 1, 0]
+  for (let r = n - 3; r < n; r++) d.rows[r] = [0, 0, 1, 0, 1, 0, 1, 0]
+  d.maxRow = n - 1
+  d.maxCol = 1
+  d.done = true
+  wb.sheetsData.set(0, d)
+  const whole = { count: n, numericCount: n, sum: n }
+  // (as the view names it, down to the last row, and as a whole column of a host's call, down to Excel's)
+  expect(await wb.stats(0, { r0: 0, c0: 0, r1: n - 1, c1: 0 })).toEqual(whole)
+  expect(await wb.stats(0, { r0: 0, c0: 0, r1: MAX_ROWS - 1, c1: 0 })).toEqual(whole)
+  // a double click on the fill handle goes to the end of the column beside
+  expect(await wb.fillTarget(0, { r0: n - 3, c0: 1, r1: n - 3, c1: 1 })).toBe(n - 1)
+})

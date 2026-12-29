@@ -15,7 +15,7 @@ import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { signsOf } from '../xlsx/numfmt'
-import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
+import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
 import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
@@ -450,7 +450,9 @@ export class Engine {
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':
-        return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions)
+        return (await this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, { first: true })).matches
+      case 'xlsx.findPart':
+        return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, args[3] as FindPart)
       case 'xlsx.text':
         return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined)
       case 'pptx.setText':

@@ -20,7 +20,7 @@ import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow } from './filtered'
-import { stripFunctionPrefixes, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
@@ -30,7 +30,7 @@ import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { watchDataTables } from './datatable'
 import { joinCols } from './layout'
-import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { DEFAULT_COL_W, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
@@ -38,10 +38,13 @@ import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import { dateGroup, limits, type Criterion } from './criteria'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
+
+/** the last row of a range: a whole column runs on to the end of a sheet read from a text file longer than Excel's */
+export const lastRowOf = (g: { r0: number; r1: number }): number => (wholeColumns(g) ? Infinity : g.r1)
 
 export const T_NUM = 0
 export const T_SST = 1
@@ -336,7 +339,7 @@ export class SheetData implements MarkHolder {
     this.marks.set(F.dirtyValidations, v)
   }
   colInfo: ColInfo[] = []
-  defaultColW = 64
+  defaultColW = DEFAULT_COL_W
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
@@ -1558,7 +1561,7 @@ export class XlsxWorkbook {
   }
 
   private snapshot(sheet: number, d: SheetData, rowSizes: [number, number][], header: boolean): SheetProgress {
-    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done }
+    const p: SheetProgress = { sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: d.done, ...(d.pages ? { paged: true } : {}) }
     if (header) {
       p.colInfo = d.colInfo
       p.defaultColW = d.defaultColW
@@ -1741,8 +1744,8 @@ export class XlsxWorkbook {
     if (!d) return out
     await this.settled()
     const r0 = Math.max(0, range.r0)
-    // (a sheet read by pages can hold more rows than a workbook: its range is not cut at MAX_ROWS)
-    let r1 = Math.min(d.pages ? d.maxRow : MAX_ROWS - 1, range.r1)
+    // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
+    let r1 = Math.min(lastRowOf(range), Math.max(d.maxRow, d.rows.length - 1))
     const c0 = Math.max(0, range.c0)
     const c1 = Math.min(MAX_COL - 1, range.c1)
     if (r1 < r0 || c1 < c0) return out
@@ -1808,7 +1811,7 @@ export class XlsxWorkbook {
     if (!d) return null
     await this.settled()
     const start = range.r1 + 1
-    const limit = Math.min(MAX_ROWS - 1, Math.max(d.maxRow, d.rows.length - 1))
+    const limit = Math.max(d.maxRow, d.rows.length - 1)
     if (start < 0 || start > limit) return null
     /** the columns of `c0..c1` that hold something in row `r` */
     const held = (r: number, c0: number, c1: number): Set<number> => {
@@ -1925,18 +1928,29 @@ export class XlsxWorkbook {
     return new Blob(blobs, { type: sep === '\t' ? 'text/tab-separated-values' : 'text/csv' })
   }
 
-  /** cells whose shown value (or formula) contains `query`, in row order */
-  async find(sheet: number, query: string, opts: FindOptions = {}, limit = 20_000): Promise<FindMatch[]> {
+  /**
+   * The cells whose shown value (or formula) contains `query`, in row order: all of them counted, `limit` of them
+   * returned, from the one `part.from` says. While the sheet is read, the rows that are whole are searched.
+   */
+  async find(sheet: number, query: string, opts: FindOptions = {}, part: FindPart = {}): Promise<FindResult> {
+    const limit = part.limit ?? 20_000
     const d = this.sheetsData.get(sheet)
     const out: FindMatch[] = []
-    if (!d || !query) return out
+    const from = Math.max(0, part.from ?? 0)
+    let total = 0
+    if (!d || !query) return { matches: out, from, total, rows: 0, done: !!d?.done }
+    const done = d.done
+    // (the last row of a sheet being read may have more cells coming; of a sheet read by pages, the rows its scan passed are there to be read)
+    const known = d.pages && !d.pages.complete ? Math.min(d.maxRow + 1, d.pages.scanned) : Math.max(d.maxRow + 1, d.rows.length)
+    const end = done ? known : Math.max(0, known - 1)
+    const r0 = Math.max(0, part.r0 ?? 0)
     const signs = signsOf(opts.shown)
     const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
     const q = norm(query)
     const xfs = this.styles.xfs
     if (opts.formulas) expandShared(d)
     const scan = (r: number, row: unknown[]) => {
-      for (let k = 0; k < row.length && out.length < limit; k += 4) {
+      for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         const t = row[k + 1] as number
         const v = row[k + 2]
@@ -1950,27 +1964,28 @@ export class XlsxWorkbook {
         else text = String(v)
         if (!text) continue
         const h = norm(text)
-        if (opts.whole ? h === q : h.includes(q)) out.push({ r, c, text })
+        if (!(opts.whole ? h === q : h.includes(q))) continue
+        if (total++ >= from && out.length < limit) out.push({ r, c, text })
       }
     }
-    const last = Math.max(d.maxRow, d.rows.length - 1)
-    if (!d.pages) {
-      for (let r = 0; r <= last && out.length < limit; r++) {
-        const row = d.rows[r]
-        if (row) scan(r, row)
+    // block by block (a page, of a sheet read by pages), each read for the look only: a look for some time stops after one
+    const size = d.pages?.size ?? 1024
+    const until = part.ms === undefined ? Infinity : performance.now() + part.ms
+    let next = r0
+    while (next < end && !(part.first && out.length >= limit)) {
+      const p = Math.floor(next / size)
+      const rows = d.pages ? await d.pages.peek(p) : d.rows
+      const base = d.pages ? p * size : 0
+      const stop = Math.min(end, (p + 1) * size)
+      for (; next < stop; next++) {
+        const row = rows[next - base]
+        if (row) scan(next, row)
       }
-    } else {
-      // page by page, each read for the look only
-      const size = d.pages.size
-      for (let p = 0; p * size <= last && out.length < limit; p++) {
-        const rows = await d.pages.peek(p)
-        for (let k = 0; k < rows.length && out.length < limit; k++) {
-          const row = rows[k]
-          if (row) scan(p * size + k, row)
-        }
-      }
+      if (performance.now() >= until) break
     }
-    return out
+    // (there are fewer than were asked from, an edit took some: the last ones)
+    if (part.ms === undefined && !r0 && from && total <= from && total) return this.find(sheet, query, opts, { ...part, from: Math.max(0, total - limit) })
+    return { matches: out, from, total, rows: next, done: done && next >= end }
   }
 
   /** what cell (r, c) holds, and where it links to (`withLinks`) */

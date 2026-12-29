@@ -36,6 +36,11 @@ export interface ColInfo {
   w: number
   /** width before hiding (px) */
   prevW?: number
+  /**
+   * `w` is a guess for this text, the longest of the column of an imported text file: a view makes the column wide
+   * enough for it in the font it draws with. Not written to a file; gone once a width is set.
+   */
+  fit?: string
   /** attributes of the <col> the model does not edit (style, outlineLevel, collapsed, bestFit, phonetic), kept as read */
   x?: Record<string, string>
 }
@@ -117,11 +122,17 @@ export interface SheetProgress {
   /** only when done: where Tab adds a row to a table of the sheet */
   tableEnds?: TableEnd[]
   error?: string
+  /** the sheet's rows are read from its file by pages as they are shown (a text file too large to be held in memory) */
+  paged?: boolean
   /** formula values were (re)computed: cached rows are stale */
   recalc?: boolean
   /** the sheet has conditional formats, read now that it is all in: cached rows are read again */
   restyled?: boolean
 }
+
+/** whether a sheet can be taken as a whole: still being read, read from its file by pages as it is shown, or all there */
+export type SheetExtent = 'loading' | 'paged' | 'whole'
+export const extentOf = (done: boolean, paged: unknown): SheetExtent => (!done ? 'loading' : paged ? 'paged' : 'whole')
 
 /** the filter of a sheet: its cells (the first row is the header row) and the columns that have a criterion */
 export interface SheetFilter {
@@ -664,6 +675,35 @@ export interface FindMatch {
   c: number
   /** text the match was found in (value or formula) */
   text: string
+}
+
+/** which of the matches of a search are asked for */
+export interface FindPart {
+  /** rows before this one are not searched: they were, while the sheet was still being read */
+  r0?: number
+  /** the first match returned, counted from 0 among those found */
+  from?: number
+  /** the most matches returned */
+  limit?: number
+  /**
+   * search for about this long (ms), at least a block of rows, and say how far (`FindResult.rows`): the rest is asked
+   * for from there. A search that is no longer wanted is simply not asked on, and edits and scrolling get between.
+   */
+  ms?: number
+  /** stop when the matches asked for are found: `total` is not of all of them then */
+  first?: boolean
+}
+
+export interface FindResult {
+  /** the matches from `from` on, as many as are returned at once */
+  matches: FindMatch[]
+  from: number
+  /** how many there are in the rows searched */
+  total: number
+  /** the rows searched: all those before this one */
+  rows: number
+  /** false while rows are left: not searched yet (`FindPart.ms`), or still being read */
+  done: boolean
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */

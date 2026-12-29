@@ -598,6 +598,8 @@ export const en = {
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `The sheet did not load completely (${n.toLocaleString(locale)} rows arrived): open the file again to print or export all of it`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     sheetLoading: 'The sheet is still loading — try again in a moment',
+    sortPaged: 'This sheet is too large to be sorted whole: select the rows to sort (A10:D200, for example)',
+    filterPaged: 'This sheet is too large to be filtered whole: select the rows to filter (A10:D200, for example)',
     cellGone: 'The cell you were typing in was deleted by someone else',
     notUndone: 'Undo was not done',
     notEntered: (text: string) => `Not entered: ${text}`,
