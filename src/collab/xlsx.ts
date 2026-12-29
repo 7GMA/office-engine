@@ -5,7 +5,7 @@
  * touch the local user's own operations (shared as `revert` operations).
  */
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { CallsOf, Methods } from '../core/worker/protocol'
 import { INSERT_KEPT, type BookOp, type CellInput, type Range, type SetOptions, type SheetOp, type WorkbookMeta, type XlsxEditResult } from '../core/xlsx/types'
 import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
 import { inputLocale } from '../core/number-input'
@@ -14,7 +14,40 @@ import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
-const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
+/** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
+const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
+  'xlsx.load': 'read',
+  'xlsx.block': 'read',
+  'xlsx.cell': 'read',
+  'xlsx.stats': 'read',
+  'xlsx.figures': 'read',
+  'xlsx.names': 'read',
+  'xlsx.fillTarget': 'read',
+  'xlsx.totals': 'read',
+  'xlsx.drawings': 'read',
+  'xlsx.find': 'read',
+  'xlsx.findPart': 'read',
+  'xlsx.text': 'read',
+  'xlsx.replace': 'op',
+  'xlsx.set': 'op',
+  'xlsx.listValues': 'read',
+  'xlsx.refused': 'read',
+  'xlsx.vet': 'read',
+  'xlsx.tableRow': 'read',
+  'xlsx.addRow': 'op',
+  'xlsx.region': 'read',
+  'xlsx.copy': 'read',
+  'xlsx.format': 'op',
+  'xlsx.formats': 'read',
+  'xlsx.sheetOp': 'op',
+  'xlsx.filterValues': 'read',
+  'xlsx.bookOp': 'op',
+  'xlsx.import': 'op',
+  'xlsx.undo': 'op',
+  'xlsx.redo': 'op',
+  'xlsx.svg': 'read',
+}
+const CAPTURED = new Set<keyof Methods>(['comments.set', ...(Object.keys(CALLS) as CallsOf<'xlsx'>[]).filter((m) => CALLS[m] === 'op')])
 
 /**
  * An undo step of rows / columns inserted: deleting them (`undo`), inserting them again (`redo`). It names rows by

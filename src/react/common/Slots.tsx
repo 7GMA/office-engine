@@ -4,6 +4,8 @@ import { ToolbarRow } from '../edit/Toolbar'
 import type { DocumentClient } from '../../core/worker/client'
 import type { Printable } from '../file/print'
 import type { ViewController } from '../controller'
+import type { Zoom } from './ZoomControl'
+import type { Place } from '../docx/place'
 
 /** inserts pictures dropped at a point of the window */
 export type DropPictures = (files: File[], at: { x: number; y: number }) => Promise<void>
@@ -54,6 +56,22 @@ export interface ViewerApi {
   setTyping: (typing: boolean) => void
   /** set by a view that takes dropped pictures (see useDropPictures) */
   pictures: { current: DropPictures | null }
+  /** the view is of the document built again from its edited source: it takes over from the one before it */
+  rebuilt: boolean
+  /** what that one left for it (see `KeptView`) */
+  kept: { current: KeptView }
+}
+
+/**
+ * What a view leaves, as it goes, for the view of the same document built again from its source: to the person it is
+ * the same document. A new view takes it in a layout effect (the old one has left it by then, not yet as it renders).
+ */
+export interface KeptView {
+  /** the keyboard was in the view; `typing`: in the field of its Find bar, with the caret there */
+  focused?: boolean
+  typing?: [number, number]
+  /** of a document: where it was read, how large, and what was open beside it */
+  docx?: { zoom: Zoom; outline: boolean; find: { open: boolean; q: string; idx: number }; place?: Place }
 }
 
 export const ViewerContext = createContext<ViewerApi>({
@@ -70,6 +88,8 @@ export const ViewerContext = createContext<ViewerApi>({
   headless: false,
   setTyping: () => {},
   pictures: { current: null },
+  rebuilt: false,
+  kept: { current: {} },
 })
 
 export const useViewer = () => useContext(ViewerContext)
