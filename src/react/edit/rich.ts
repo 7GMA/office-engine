@@ -319,6 +319,19 @@ export function markRange<R extends RRun>(runs: R[], a: number, b: number, id: s
   return normalize([...l, ...marked, ...r])
 }
 
+/**
+ * The properties of a format that `run` does not take; undefined: it takes none (a picture, a box). A page number, the
+ * result of a field, a note's mark, a symbol and an equation are formatted as text is, but: a symbol keeps its font,
+ * which its character depends on; an equation its math font, its letters italic or not by its own rules, and its places;
+ * a note's mark stays raised.
+ */
+export function untaken(run: RRun): readonly string[] | undefined {
+  if (run.t === 'text' || run.t === 'field') return []
+  if (run.t !== 'ref') return undefined
+  const { sym, note, eq, math } = run as RRun & { sym?: object; note?: unknown; eq?: boolean; math?: object }
+  return eq || math ? ['font', 'i', 'va'] : sym ? ['font'] : note ? ['va'] : []
+}
+
 /** the runs of [a, b) become what `fn` makes of each */
 export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r: R) => R): R[] {
   const [l, rest] = splitRuns(runs, a)
@@ -329,8 +342,14 @@ export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r
 /** `run` with a format on it: `s` how it looks, `d` what is written */
 export const formatted = <R extends RRun>(run: R, s: object, d: object): R => ({ ...run, s: { ...(run.s ?? {}), ...s }, d: { ...(run.d ?? {}), ...d } })
 
-export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object): R[] {
-  return mapRange(runs, a, b, (x) => (x.t === 'text' ? formatted(x, s, d) : x))
+/** `fit`: what is written on a run in place of `d`, where that depends on the run */
+export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object): R[] {
+  return mapRange(runs, a, b, (x) => {
+    const not = untaken(x)
+    if (!not) return x
+    const taken = (o: object) => Object.fromEntries(Object.entries(o).filter(([k]) => !not.includes(k)))
+    return formatted(x, taken(s), taken(fit ? fit(x, d) : d))
+  })
 }
 
 /** Previous grapheme boundary (surrogate pairs + combining marks). */

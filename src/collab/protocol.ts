@@ -122,8 +122,11 @@
  *   does not have are errors IFERROR catches, in every formula; the fits and add-in functions take arrays in a
  *   formula without the mark; a table column with brackets in its name is read; rows hidden or shown by hand compute
  *   SUBTOTAL and AGGREGATE again
+ * - 52: in a document, a format goes on symbols, note marks, equations and fields too; Automatic color, No highlight
+ *   and superscript or subscript turned off are written as such; a right-to-left paragraph saves left and right as the other of start and end; an indent or space
+ *   that is set takes the place of one given in characters, lines or as automatic
  */
-export const OPS_REV = 51
+export const OPS_REV = 52
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -4,6 +4,7 @@
  */
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
+import { mirrored } from '../../core/docx/styles'
 import { columnWidths } from '../../core/docx/table-fit'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
@@ -21,7 +22,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trac
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked } from '../edit/rich'
+import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -154,6 +155,8 @@ export interface FormatState {
 
 type Marks = Pick<FormatState, 'b' | 'i' | 'u' | 'strike' | 'va'>
 const marksOf = (s: RunStyle): Marks => ({ b: !!s.b, i: !!s.i, u: !!s.u && s.u !== 'none', strike: !!s.strike, va: s.va })
+/** whether a run shows a glyph: a column break or an alignment tab kept whole does not */
+const showsText = (x: RRun) => x.t === 'field' || /[^\s\u00ad\u200b-\u200f\u2060\ufeff]/.test(x.text ?? '') || (x.t === 'text' && !!x.text)
 
 const path = (pa: string) => pa.split('.').map(Number)
 
@@ -182,7 +185,8 @@ const runLook = (s: RunStyle | undefined) => ({
 })
 
 const paraLook = (ps: ParaStyle) => ({
-  align: ps.align ?? 'left',
+  // as a style says it: start or end of the line, not a side of the page
+  align: mirrored(ps.align, ps.bidi) ?? 'left',
   // a multiple of the line height only: fixed heights are not part of the look taken over
   line: !ps.lineRule || ps.lineRule === 'auto' ? (ps.line ?? 1) : undefined,
   before: ps.before ?? 0,
@@ -1717,7 +1721,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
   }
 
-  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean } = {}) {
+  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
@@ -1732,7 +1736,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
-      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d))
+      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
   }
@@ -1744,6 +1748,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     else this.format({ [key]: on }, { [key]: on })
   }
 
+  /** superscript or subscript on; off, also where the text has it from its style */
+  toggleScript(kind: 'sup' | 'sub') {
+    const on = this.state()?.va !== kind
+    this.format({ va: on ? kind : undefined }, { va: on ? kind : 'baseline' })
+  }
+
   setFont(name: string) {
     this.format({ font: cssFont(name) }, { font: name })
   }
@@ -1752,12 +1762,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.format({ sz }, { sz })
   }
 
+  /** null: the automatic color, also on text whose style has one */
   setColor(c: string | null) {
-    this.format({ color: c ?? undefined }, { color: c })
+    this.format({ color: c ?? undefined }, { color: c ?? 'auto' })
   }
 
+  /** null: no highlight, also on text whose style has one */
   setHighlight(c: string | null) {
-    this.format({ hl: c ?? undefined, shd: undefined }, { hl: c })
+    this.format({ hl: c ?? undefined, shd: undefined }, { hl: c ?? 'none' })
   }
 
   clearFormat() {
@@ -3345,9 +3357,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       i: st.i,
       u: st.u ? 'single' : 'none',
       strike: st.strike,
-      color: st.color ?? null,
-      hl: st.hl ?? null,
-      va: st.va ?? null,
+      // what the text has none of is painted as none: the target's style does not bring it back
+      color: st.color ?? 'auto',
+      hl: st.hl ?? 'none',
+      va: st.va ?? 'baseline',
       sz: st.sz,
       font: st.font ? (/^\s*"?([^",]+)/.exec(st.font)?.[1] ?? st.font) : undefined,
     } as RunSet
@@ -3365,9 +3378,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     for (const [k, v] of Object.entries(set)) {
       if (k === 'font') (s as Record<string, unknown>).font = v ? cssFont(v as string) : undefined
       else if (k === 'u') (s as Record<string, unknown>).u = v
-      else (s as Record<string, unknown>)[k] = v === null ? undefined : v
+      else (s as Record<string, unknown>)[k] = v === null || v === 'auto' || v === 'none' || v === 'baseline' ? undefined : v
+      if (k === 'hl' && v === 'none') s.shd = undefined
     }
-    this.format(s, set)
+    // a link keeps its own look: what the text copied has none of is not written as none on it, only its own setting goes
+    const onLink = (run: RRun, d: object) =>
+      linkOf(run) ? Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v === 'auto' || v === 'none' && k === 'hl' || v === 'baseline' ? null : v])) : d
+    this.format(s, set, { fit: onLink })
     return true
   }
 
@@ -3382,7 +3399,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s, e] = ordered(this, sel)
     const [a, b] = [this.container(s.pa), this.container(e.pa)]
     if (!a || a.list !== b?.list) return null
-    let all: Marks | null = null
+    // (a mark no run has voted on is not there; va: its value may be undefined)
+    const all: Partial<Marks> = {}
+    let text = false
+    const marks = (): Marks | null => (text ? { b: false, i: false, u: false, strike: false, va: undefined, ...all } : null)
     // (read for each selection, a long one too: no list of its paragraphs is made, and it ends where nothing is shared)
     for (let i = a.at; i <= b.at; i++) {
       const p = a.list[i]
@@ -3392,14 +3412,18 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const x of p.runs) {
         const at = o
         o += rlen(x as RRun)
-        // (an object takes no format, see `formatRange`)
-        if (x.t !== 'text' || o <= from || at >= to) continue
-        const m = marksOf(x.s)
-        all = all ? { b: all.b && m.b, i: all.i && m.i, u: all.u && m.u, strike: all.strike && m.strike, va: all.va === m.va ? m.va : undefined } : m
-        if (!all.b && !all.i && !all.u && !all.strike && !all.va) return all
+        // (a picture takes no format, see `untaken`; a run does not vote on what it does not take, nor when it shows no glyph)
+        const not = untaken(x as RRun)
+        if (!not || o <= from || at >= to) continue
+        text = true
+        if (!showsText(x as RRun)) continue
+        const m = marksOf((x as { s: RunStyle }).s)
+        for (const k of ['b', 'i', 'u', 'strike'] as const) if (!not.includes(k)) all[k] = (all[k] ?? true) && m[k]
+        if (!not.includes('va')) all.va = !('va' in all) || all.va === m.va ? m.va : undefined
+        if (all.b === false && all.i === false && all.u === false && all.strike === false && 'va' in all && !all.va) return marks()
       }
     }
-    return all
+    return marks()
   }
 
   state(sel = this.input.sel(), { pendingList = false } = {}): FormatState | null {

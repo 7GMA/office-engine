@@ -33,7 +33,9 @@ export function partOf(blocks: Block[] | undefined, locale?: string): Part {
   const lines = paras.map((p) => (p.t === 'p' ? p.runs.map((r) => (r.t === 'text' ? r.text.replace(/\n/g, ' ') : r.t === 'field' ? `{${r.kind}}` : '')).join('') : ''))
   const p0 = paras.find((p) => p.t === 'p' && p.runs.length) ?? paras[0]
   const runs = p0?.t === 'p' ? p0.runs.filter((r) => r.t === 'text' || r.t === 'field') : []
-  const align = p0?.t === 'p' && (p0.ps.align === 'center' || p0.ps.align === 'right') ? p0.ps.align : 'left'
+  // (a right-to-left paragraph of no alignment of its own begins at the right)
+  const side = p0?.t === 'p' ? (p0.ps.align ?? (p0.ps.bidi ? 'right' : 'left')) : 'left'
+  const align = side === 'center' || side === 'right' ? side : 'left'
   const first = runs[0] as { s?: { b?: boolean; sz?: number } } | undefined
   // trailing empty lines carry nothing
   while (lines.length && !lines[lines.length - 1].trim()) lines.pop()

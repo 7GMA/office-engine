@@ -169,11 +169,11 @@ function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: nu
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
  * along as an annotation. A formula that cannot be drawn shows its source, its reason as the tooltip.
  */
-function MathView({ math, sz, attrs }: { math: TexMath; sz?: number; attrs: { title?: string } }) {
+function MathView({ math, sz, attrs, style }: { math: TexMath; sz?: number; attrs: { title?: string }; style: CSSProperties }) {
   const display = math.delim === '$$'
   const { node, error } = useMemo(() => texToMathml(math.tex, display), [math.tex, display])
   return (
-    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={sz ? { fontSize: `${sz}pt` } : undefined}>
+    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
       {mathEl(node)}
     </span>
   )
@@ -317,7 +317,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
       )
     }
     case 'ref':
-      if (x.math) return <MathView attrs={obj} math={x.math} sz={x.s.sz} />
+      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} />
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s)}>

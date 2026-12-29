@@ -300,8 +300,8 @@ export function DocxToolbar(props: {
       <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab'))} disabled={dis} onClick={() => editor.indent(-1)} />
       <Btn icon="indent" title={kb(t.edit.indentMore, 'Tab')} disabled={dis} onClick={() => editor.indent(1)} />
       <Sep />
-      <Btn icon="sup" title={t.edit.sup} active={st?.va === 'sup'} disabled={dis} onClick={() => editor.format({ va: st?.va === 'sup' ? undefined : 'sup' }, { va: st?.va === 'sup' ? null : 'sup' })} />
-      <Btn icon="sub" title={t.edit.sub} active={st?.va === 'sub'} disabled={dis} onClick={() => editor.format({ va: st?.va === 'sub' ? undefined : 'sub' }, { va: st?.va === 'sub' ? null : 'sub' })} />
+      <Btn icon="sup" title={t.edit.sup} active={st?.va === 'sup'} disabled={dis} onClick={() => editor.toggleScript('sup')} />
+      <Btn icon="sub" title={t.edit.sub} active={st?.va === 'sub'} disabled={dis} onClick={() => editor.toggleScript('sub')} />
       <Btn icon="pagebreak" title={kb(t.docx.pageBreak, shortcut('mod+enter'))} disabled={dis || st?.inTable} onClick={() => editor.insertPageBreak()} />
       <Btn icon="clear" title={kb(t.edit.clearFormat, shortcut('mod+\\'))} disabled={dis} onClick={() => editor.clearFormat()} />
       <Sep />

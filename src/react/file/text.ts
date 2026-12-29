@@ -747,7 +747,8 @@ const dirOf = (p: Paragraph, ctx: HtmlCtx) => (p.ps.bidi && ctx.as !== 'file' ? 
 
 // scattered text has no CSS keyword: justified, with its last line stretched
 const alignCss = (p: Paragraph, ctx: HtmlCtx) =>
-  p.ps.align === 'center' || p.ps.align === 'right' || (p.ps.align === 'justify' && ctx.as !== 'file')
+  // (left is said only where the direction written would put the text on the right)
+  p.ps.align === 'center' || p.ps.align === 'right' || (p.ps.align === 'justify' && ctx.as !== 'file') || (p.ps.align === 'left' && !!dirOf(p, ctx))
     ? `text-align:${p.ps.align}`
     : p.ps.align === 'distribute'
       ? 'text-align:justify;text-align-last:justify'
