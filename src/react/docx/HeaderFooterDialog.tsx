@@ -74,8 +74,8 @@ const linesOf = (p: Part, was: Part, locale?: string): HFLine[] => {
   const n = parseNumber(p.sz, locale)
   const sz = p.sz === was.sz ? undefined : !p.sz.trim() ? 0 : n !== null && n >= 4 ? n : undefined
   const look = { ...(p.align && (p.aligned || p.align !== was.align) ? { align: p.align } : {}), ...(p.b !== was.b ? { b: !!p.b } : {}), ...(sz !== undefined ? { sz } : {}) }
-  // (all of the text deleted is a line of none, not `[]`: that would take what the dialog does not show too)
-  return p.text.split('\n').map((text) => ({ text, ...look }))
+  // (all of the text deleted empties the part, what the dialog does not show too: there is no other way to take that out)
+  return p.text.trim() || !was.text.trim() ? p.text.split('\n').map((text) => ({ text, ...look })) : []
 }
 
 /**

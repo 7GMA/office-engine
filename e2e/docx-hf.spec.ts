@@ -210,7 +210,7 @@ describe('docx header of several looks (#184)', () => {
     const b64 = Buffer.from(await (await doc(body)).arrayBuffer()).toString('base64')
     await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'looks.docx' }), b64)
     await v.ready('docx')
-    await v.page.locator('.de-page[data-page="1"] .de-hf').first().waitFor()
+    await v.page.locator('.de-page[data-page="1"] .de-hf').first().waitFor({ state: 'attached' })
     const dlg = v.page.locator('form[aria-label="Header and footer"]')
     const part = async () => new OpcPackage(await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart])))).text('word/h1.xml')
     return { v, dlg, part }
@@ -279,16 +279,38 @@ describe('docx header of several looks (#184)', () => {
     expect(numbered).toContain('PAGE')
     expect(numbered).not.toContain('Internal')
     expect(numbered).toMatch(/<w:jc w:val="right"\/>(?:(?!<\/w:p>).)*PAGE/)
-    // the text deleted, one typed, that one deleted: the shape is there all along
-    for (const text of ['', 'typed', '']) {
-      const xml = await apply(async () => {
-        expect(await dlg.locator('.de-dialog-note').innerText()).toContain('They stay when the text is changed or deleted.')
+    expect(numbered).toContain('<v:rect')
+    // all of the text deleted takes the shape along
+    const typeText = (text: string) =>
+      apply(async () => {
+        expect(await dlg.locator('.de-dialog-note').innerText()).toContain('To remove them, delete all of the text and apply.')
         await area.fill(text)
       })
-      expect(xml).toContain('<v:rect')
-      expect(xml.includes('typed')).toBe(!!text)
-      expect(xml).not.toContain('PAGE')
+    expect(await typeText('')).not.toMatch(/PAGE|<v:rect/)
+    await v.btn('Undo').click()
+    await v.page.waitForTimeout(300)
+    expect(await part()).toBe(numbered)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a header of a shape alone keeps it when Apply is pressed; a word typed, applied and deleted takes it out', async () => {
+    const shape = '<w:p><w:r><w:pict><v:rect xmlns:v="urn:schemas-microsoft-com:vml" id="r1" style="width:40pt;height:20pt" fillcolor="red"/></w:pict></w:r></w:p>'
+    const { v, dlg, part } = await openDoc(shape)
+    const apply = async (change: () => Promise<unknown>) => {
+      await v.btn('Header & footer').click()
+      await change()
+      await dlg.getByRole('button', { name: 'Apply' }).click()
+      await v.page.waitForTimeout(300)
+      return part()
     }
+    const area = dlg.locator('textarea')
+    expect(await apply(async () => {})).toContain(shape)
+    // (centered, without a text)
+    expect(await apply(() => dlg.getByText('Center', { exact: true }).click())).toContain('<v:rect')
+    const typed = await apply(() => area.fill('typed'))
+    expect(typed).toContain('typed')
+    expect(typed).toContain('<v:rect')
+    expect(await apply(() => area.fill(''))).not.toMatch(/typed|<v:rect/)
     expect(v.errors).toEqual([])
   })
 })

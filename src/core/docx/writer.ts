@@ -3851,6 +3851,38 @@ function renewed(n: RNode, id: () => number): RNode {
 /** whether nothing stands in `n` any more: an element of properties alone */
 const hollow = (n: RNode): boolean => kidsOf(n).every((c) => /Pr$/.test(local(c.q)))
 
+/** takes `n` out, and what then holds nothing more, up to `top` */
+function takeOut(n: RNode, up: Map<RNode, RNode>, top: RNode): void {
+  const at = up.get(n)!
+  at.c.splice(at.c.indexOf(n), 1)
+  if (at !== top && hollow(at)) takeOut(at, up, top)
+}
+
+/**
+ * Takes the links of `line` off its text, and what makes it look like one, for `text`, which is not the one that was linked.
+ * A link of a picture alone stays, and one that is a field whose token `text` has
+ */
+function unlink(line: RawLine, text: string): void {
+  const runs = (n: RNode): RNode[] => (local(n.q) === 'r' ? [n] : kidsOf(n).flatMap(runs))
+  const bare = (list: RNode[]) => {
+    for (const r of list) for (const rPr of kidsOf(r, 'rPr')) removeKids(rPr, (l) => l === 'rStyle' || l === 'u' || l === 'color')
+  }
+  const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
+  const rec = (n: RNode) => {
+    for (const c of kidsOf(n)) if (!/(Pr|^r)$/.test(local(c.q))) rec(c)
+    n.c = n.c.flatMap((c) => {
+      if (!isNode(c) || local(c.q) !== 'hyperlink' || !runs(c).some((r) => r.c.some((x) => shown.has(x)))) return [c]
+      bare(runs(c))
+      return c.c
+    })
+  }
+  rec(line.p as RNode)
+  for (const s of line.spots) {
+    const token = line.text.slice(s.at, s.at + s.len)
+    if (s.field && /^\{HYPERLINK\b/.test(token) && !text.includes(token)) bare(s.nodes.flatMap((x) => runs(x.run as RNode)))
+  }
+}
+
 /**
  * A line made from `line`, to be typed over: the look of its paragraph and of the runs that show, without what is there
  * once (ranges, pictures, controls). `id`: that of a tracked change in it
@@ -3866,7 +3898,7 @@ function hfCopy(line: RawLine, id: () => number): RawLine {
     all ||= shown.has(n)
     if (RUN_LIKE.has(l) && !all && l !== 'r' && l !== 'fldSimple') return []
     const own: RNode = { ...n, c: n.c.flatMap((c) => (!isNode(c) ? [c] : l !== 'r' || all || shown.has(c) || local(c.q) === 'rPr' ? rec(c, all) : [])) }
-    if (l === 'r' && hollow(own)) return []
+    if (/^(r|ins|moveTo|hyperlink)$/.test(l) && hollow(own)) return []
     now.set(n, own)
     return [own]
   }
@@ -3910,11 +3942,6 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
     t.c = [escText(now)]
     t.self = false
     if (now.trim() !== now) setAttr(t, 'xml:space', 'preserve')
-  }
-  const remove = (n: RNode) => {
-    const at = up.get(n)!
-    at.c.splice(at.c.indexOf(n), 1)
-    if (at !== p && hollow(at)) remove(at)
   }
   const linkOf = (s: Spot | undefined): RNode | undefined => {
     for (let n = s && up.get(s.nodes[0].run); n; n = up.get(n)) if (local(n.q) === 'hyperlink') return n
@@ -3990,7 +4017,7 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
       place.list.c.splice(place.i, 0, ...(CHANGES.has(local(place.list.q)) ? runs.flatMap((r) => (isNode(r) && local(r.q) === 'fldSimple' ? complexField(r) : [r])) : runs))
       place.list.self = false
     }
-    for (const s of gone) if (!isText(s) || !s.now) for (const x of s.nodes) remove(x.node)
+    for (const s of gone) if (!isText(s) || !s.now) for (const x of s.nodes) takeOut(x.node, up, p)
   }
 }
 
@@ -4026,6 +4053,9 @@ function setLineLook(doc: DocxDocument, p: RNode, { align, b, sz }: HFLine): voi
   each(p)
 }
 
+/** how much of a line that is not at its place is the same: from here on it is that line, moved (links and pictures go with it) */
+const MOVED = 0.75
+
 /**
  * The part `was` with the lines of the dialog: a line that is the same is the paragraph it was, a changed one is typed
  * over, a new one has the look of the line beside it that is most like it (the one it was split from). What the dialog
@@ -4052,13 +4082,13 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   while (n > 1 && !all[n - 1].text.trim()) n--
   const old = all.slice(0, n)
   const from = pairLines(old.map((l) => l.text), lines.map((l) => l.text))
-  // a line that is another one's more than the one's at its place was moved there, as it was or typed over
+  // a line that is nearly another one, and more than the one at its place, was moved there, as it was or typed over
   const like = (i: number, j: number) => likeness(old[i].text, lines[j].text)
-  const sure = from.map((i, j) => i >= 0 && like(i, j) >= 0.5)
+  const sure = from.map((i, j) => i >= 0 && like(i, j) >= MOVED)
   const taken = new Set(from.filter((_, j) => sure[j]))
   const moved = lines.flatMap((_, j) => (sure[j] ? [] : old.flatMap((_, i) => (taken.has(i) ? [] : [{ i, j, like: like(i, j) }]))))
   const inPlace = new Set(from.filter((i) => i >= 0))
-  for (const { i, j } of moved.filter((m) => m.like >= 0.5).sort((a, b) => b.like - a.like)) {
+  for (const { i, j } of moved.filter((m) => m.like >= MOVED).sort((a, b) => b.like - a.like)) {
     if (sure[j] || taken.has(i)) continue
     inPlace.delete(from[j])
     const other = from.indexOf(i)
@@ -4068,20 +4098,10 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     sure[j] = true
     taken.add(i)
   }
-  if (!inPlace.size) inPlace.add(from.find((i) => i >= 0)!)
   const left = new Set(old.keys())
   for (const i of from) left.delete(i)
-  const now = from.map((i, j): RawLine => {
-    if (i >= 0) return old[i]
-    const near = [from.slice(0, j).reverse(), from.slice(j)].flatMap((side) => side.find((x) => x >= 0) ?? [])
-    const like = near.map((x) => likeness(old[x].text, lines[j].text))
-    return hfCopy(old[near[like[1] > like[0] ? 1 : 0]], id)
-  })
-  const drop = (p: RNode) => {
-    const at = up.get(p)!
-    at.c.splice(at.c.indexOf(p), 1)
-    if (at !== root && hollow(at)) drop(at)
-  }
+  const kept = from.map((i) => old[i] as RawLine | undefined)
+  const drop = (p: RNode) => takeOut(p, up, root)
   // lines put one behind the other: one paragraph, of the runs of all
   const into = new Map(from.flatMap((i, j) => (i < 0 ? [] : [[i, j]])))
   const join = (i: number): boolean =>
@@ -4090,20 +4110,39 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
       let other = i + by
       while (left.has(other) && !old[other].text.trim()) other += by
       const j = into.get(other)
-      if (j === undefined) return false
-      const [a, b] = by < 0 ? [now[j], old[i]] : [old[i], now[j]]
-      if (likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(now[j].text, lines[j].text)) return false
-      const [to, gone] = [node(now[j]), node(old[i])]
+      const one = j === undefined ? undefined : kept[j]
+      if (j === undefined || !one) return false
+      const [a, b] = by < 0 ? [one, old[i]] : [old[i], one]
+      if (likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(one.text, lines[j].text)) return false
+      const [to, gone] = [node(one), node(old[i])]
       const more = gone.c.filter((c) => !isNode(c) || local(c.q) !== 'pPr')
       const pPr = kidOf(to, 'pPr')
       to.c.splice(by < 0 ? to.c.length : pPr ? to.c.indexOf(pPr) + 1 : 0, 0, ...more)
-      now[j] = { p: to, text: a.text + b.text, spots: [...a.spots, ...b.spots.map((s) => ({ ...s, at: s.at + a.text.length }))], holds: a.holds || b.holds }
+      kept[j] = { p: to, text: a.text + b.text, spots: [...a.spots, ...b.spots.map((s) => ({ ...s, at: s.at + a.text.length }))], holds: a.holds || b.holds }
       drop(gone)
       into.set(i, j)
       return left.delete(i)
     })
   // (one that has a joined one beside it only now, too)
   while ([...left].filter(join).length);
+  // of the rest a new line is the old one at its place, else the one most like it, else the next: it has its look, not its links
+  const rest = lines.flatMap((l, j) => (from[j] >= 0 || !l.text.trim() ? [] : [...left].flatMap((i) => (old[i].text.trim() ? [{ i, j, like: like(i, j) + (i === j ? 0.5 : 0) }] : []))))
+  for (const { i, j } of rest.sort((a, b) => b.like - a.like)) {
+    if (from[j] >= 0 || !left.delete(i)) continue
+    from[j] = i
+    unlink(old[i], lines[j].text)
+    kept[j] = old[i]
+  }
+  if (!inPlace.size) inPlace.add(from.find((i) => i >= 0)!)
+  const now = kept.map((l, j): RawLine => {
+    if (l) return l
+    const near = [from.slice(0, j).reverse(), from.slice(j)].flatMap((side) => side.find((x) => x >= 0) ?? [])
+    const of = near.length > 1 && like(near[1], j) > like(near[0], j) ? near[1] : near[0]
+    const copy = hfCopy(old[of], id)
+    // (split from a link it is of the link, another text is not)
+    if (!old[of].text.includes(lines[j].text.trim())) unlink(copy, lines[j].text)
+    return copy
+  })
   now.forEach((l, j) => typeLine(l, lines[j].text, field, id))
   // the lines taken out; the ends of ranges that go on elsewhere, and comments, go to the line next to them
   const stay = [...from.keys()].filter((j) => inPlace.has(from[j]))

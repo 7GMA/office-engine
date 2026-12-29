@@ -177,12 +177,32 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect((await (await header(ACME + at)).apply(['99 Main Street, our site', 'ACME draft'])).xml).toBe(at.replace('12', '99') + ACME)
     expect((await (await header(ACME + at)).apply(['99 Main Street, our site', 'ACME last draft'])).xml).toBe(at.replace('12', '99') + ACME.replace('draft', 'last draft'))
     // all of the lines, in another order
-    const three = [1, 2, 3].map((n) => styled(`<w:ind w:left="${n}"/>`, run(`${'abc'[n - 1].repeat(4)} ${n}${n} same`)))
-    expect((await (await header(three.join(''))).apply(['cccc 33 other', 'bbbb 22 other', 'aaaa 11 other'])).xml).toBe([...three].reverse().join('').replace(/same/g, 'other'))
+    const three = [1, 2, 3].map((n) => styled(`<w:ind w:left="${n}"/>`, run(`${'abc'[n - 1].repeat(4)} ${n}${n} the same`)))
+    expect((await (await header(three.join(''))).apply(['cccc 33 the other', 'bbbb 22 the other', 'aaaa 11 the other'])).xml).toBe([...three].reverse().join('').replace(/same/g, 'other'))
     // (also where each has as much of the line at its place as makes the two of them more than one that stays)
     const same = 'k l m n o'
     const two = [styled('<w:ind w:left="1"/>', run(`${same} a b c d e f`)), styled('<w:ind w:left="2"/>', run(`${same} p q r s t u`))]
     expect((await (await header(two.join(''))).apply([`${same} p q r s t`, `${same} a b c d e`])).xml).toBe(two[1].replace(' u<', '<') + two[0].replace(' f<', '<'))
+  })
+
+  test('a line that is not nearly another one is not that line moved: the look of its place, no link', async () => {
+    const link = (t: string) => `<w:hyperlink w:anchor="sales">${run(t, '<w:rStyle w:val="Hyperlink"/><w:b/>')}</w:hyperlink>`
+    const contact = p(run('Contact us'))
+    const now = async (body: string, ...lines: string[]) => (await (await header(body)).apply(lines)).xml
+    // the line deleted, another typed at the end; the same with a link by a field, and one of a picture beside
+    expect(await now(p(link('Sales office')) + contact, 'Contact us', 'Paris office')).toBe(contact + p(run('Paris office', '<w:b/>')))
+    expect(await now(p(field('HYPERLINK \\l "sales"', run('Sales office', '<w:u w:val="single"/>'))) + contact, 'Contact us', 'Paris office')).toBe(contact + p(run('Paris office')))
+    const logo = '<w:hyperlink w:anchor="home"><w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r></w:hyperlink>'
+    expect(await now(p(logo, link('Sales office')) + contact, 'Contact us', 'Paris office')).toBe(contact + p(logo, run('Paris office', '<w:b/>')))
+    // a new line beside a link; one split from it is of the link
+    expect(await now(p(link('Sales office')), 'Sales office', 'Paris office')).toBe(p(link('Sales office')) + p(run('Paris office', '<w:b/>')))
+    expect(await now(p(link('Sales office')), 'Sales', 'office')).toBe(p(link('Sales')) + p(link('office')))
+    // the first and the last swapped, the middle one typed over
+    const [a, b, c] = [p(run('ACME', '<w:b/>')), p(run('Confidential', RED)), p(run('Page 1', '<w:u w:val="single"/>'))]
+    expect(await now(a + b + c, 'Page 2', 'Vertraulich', 'ACME')).toBe(c.replace('1', '2') + b.replace('Confidential', 'Vertraulich') + a)
+    // the picture of a line goes along, and leaves no line of its own
+    const pict = '<w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r>'
+    expect(await now(p(run('Tel 1'), pict) + p(run('Tel 2')) + p(run('Tel 3')), 'Tel 2', 'Tel 3', 'Tel 4')).toBe(p(run('Tel 2')) + p(run('Tel 3')) + p(run('Tel 4'), pict))
   })
 
   test('three lines put in one have each its look, and what stood on them', async () => {
@@ -242,7 +262,7 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect(await now({ b: false })).toContain('<w:b w:val="0"/>')
   })
 
-  test('all of the text deleted: what the dialog does not show stays', async () => {
+  test('a line of no text: what the dialog does not show stays', async () => {
     const pict = '<w:r><w:pict><v:shape id="s1" style="width:10pt;height:10pt"/></w:pict></w:r>'
     const symbol = '<w:r><w:sym w:font="Wingdings" w:char="F04A"/></w:r>'
     const h = await header(p(pict) + ACME + p(symbol, run('x')))
