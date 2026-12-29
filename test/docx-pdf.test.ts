@@ -124,6 +124,99 @@ describe('line breaking', () => {
     expect(text).toEqual(['xx abcd ', 'well-', 'known'])
   })
 
+  describe('soft hyphens (#871)', () => {
+    /** the lines, a hyphen a line ends with as `-` */
+    const cut = async (runs: Paragraph['runs'], width: number, ps: Paragraph['ps'] = {}) => {
+      const { text, lines } = await broken(p0(runs, ps), width)
+      for (const l of lines) expect(l.inked).toBeLessThanOrEqual(Math.max(l.w, 16) + 0.01)
+      return text.map((t, i) => t + (lines[i].hyphen ? '-' : ''))
+    }
+
+    test('a line ends at one, with a hyphen; those inside a line are not seen', async () => {
+      const word = [run('Donau\u00addampf\u00adschiff\u00adfahrt')]
+      expect(await cut(word, 16 * 11)).toEqual(['Donaudampf-', 'schifffahrt'])
+      // (no room for the hyphen after "dampf": the line ends at the one before)
+      expect(await cut(word, 16 * 10.5)).toEqual(['Donau-', 'dampf-', 'schiff-', 'fahrt'])
+      expect(await cut(word, 16 * 30)).toEqual(['Donaudampfschifffahrt'])
+      // a part longer than the line is cut as before
+      expect(await cut(word, 16 * 5)).toEqual(['Donau', 'dampf', 'schif', 'f-', 'fahrt'])
+      // after a word: the part that fits stays on its line
+      expect(await cut([run('ab cdef\u00adghij kl')], 16 * 8)).toEqual(['ab cdef-', 'ghij kl'])
+    })
+
+    test('in runs of their own, at the start or end of a run, twice, at the ends of the text', async () => {
+      const soft = run('\u00ad')
+      const bold = (t: string) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, b: true } })
+      expect(await cut([run('abc'), soft, run('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc'), soft, soft, bold('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc\u00ad'), bold('def')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('abc'), bold('\u00addef')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([run('\u00adabc\u00ad'), run(' def\u00ad')], 16 * 5)).toEqual(['abc ', 'def'])
+      // a hard hyphen before one is not doubled
+      expect(await cut([run('abc-\u00addef')], 16 * 5)).toEqual(['abc-', 'def'])
+      expect(await cut([soft], 16 * 5)).toEqual([''])
+      // (many of them, in text of changing directions: one pass)
+      const many = await cut([run('ab\u00adאב\u00ad'.repeat(20000))], 16 * 7)
+      expect(many.slice(0, 2)).toEqual(['abאבab-', 'אבabאב-'])
+    })
+
+    test('in capitals (ß is two), small capitals, and right-to-left text', async () => {
+      const with_ = (t: string, s: object) => ({ ...run(t), s: { font: '"Test Em"', sz: 12, ...s } })
+      expect(await cut([with_('aß\u00adcd', { caps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([with_('Aß\u00adcd', { smallCaps: true })], 16 * 4)).toEqual(['ASS-', 'CD'])
+      expect(await cut([run('אבג\u00adדהו')], 200, { bidi: true })).toEqual(['אבגדהו'])
+    })
+
+    /** the pieces of the line at each baseline, from the left: [text, x, end] */
+    const drawnLines = async (body: string, parts: DocxParts = {}) => lines((await layout(body, parts))[0])
+
+    test('drawn: the hyphen has the look of the letter before it, stands at the end of the text, and is part of a link', async () => {
+      const cell = (body: string, w = 16 * 5.5 * 15) => `<w:tbl><w:tblPr><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="${w}"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/></w:tcPr>${body}</w:tc></w:tr></w:tbl>`
+      const word = (rPr: string, pPr = '') => cell(`<w:p>${pPr}<w:r><w:rPr>${rPr}</w:rPr><w:t>abc</w:t></w:r><w:r><w:rPr>${rPr}</w:rPr><w:softHyphen/><w:t>def</w:t></w:r></w:p>`)
+      const [page] = await layout(word('<w:color w:val="FF0000"/><w:u w:val="single"/>'))
+      const all = texts(page.items)
+      expect(all.map((t) => t.text)).toEqual(['abc', '\u00ad', 'def'])
+      expect(all[1]).toMatchObject({ y: all[0].y, fill: all[0].fill, size: all[0].size })
+      expect(all[1].x).toBeCloseTo(all[0].x + 48, 5)
+      expect(all[1].advances).toEqual([16])
+      const link = word('').replace(/(<w:p>)(.*)(<\/w:p>)/, '$1<w:hyperlink r:id="rL">$2</w:hyperlink>$3')
+      const [linked] = await layout(link, { rels: `<Relationship Id="rL" Type="${R}/hyperlink" Target="https://example.com/" TargetMode="External"/>` })
+      const areas = linked.items.filter((i) => i.t === 'link') as Extract<DrawItem, { t: 'link' }>[]
+      expect(areas.map((l) => l.w)).toEqual([48, 16, 48])
+      expect(new Set(areas.map((l) => l.url)).size).toBe(1)
+      // right-aligned and centred with its hyphen
+      const at = async (jc: string) => (await drawnLines(word('', `<w:pPr><w:jc w:val="${jc}"/></w:pPr>`))).map((l) => [l.x, l.end])
+      const [left] = await at('left')
+      expect((await at('right'))[0][1]).toBeCloseTo(left[0] + 88, 3)
+      expect((await at('center'))[0][0]).toBeCloseTo(left[0] + 12, 3)
+    })
+
+    test('a justified line is stretched to its hyphen', async () => {
+      // "aa bbbb cc" and a hyphen: 8 spaces' worth short of 624 px
+      const body = para(`${'aaaa '.repeat(8)}bb\u00adbbbbbbbbbb end`, '<w:jc w:val="both"/>')
+      const [first] = await drawnLines(body)
+      expect(first.text.endsWith('bb\u00ad')).toBe(true)
+      expect(first.end).toBeCloseTo(720, 3)
+    })
+
+    test('a search and a copy of the PDF find the word: the hyphen is read as a soft one', async () => {
+      const pages = await layout(para(`${'aaaa '.repeat(7)}Donau\u00addampfschiff a-b`))
+      const text = lines(pages[0]).map((l) => l.text)
+      expect(text).toEqual([`${'aaaa '.repeat(7)}Donau\u00ad`, 'dampfschiff a-b'])
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      const pdf = await writePdf(pages)
+      // the hyphen at the end of the line is said to be a soft one: a reader joins the word again
+      const ops = await inflated(pdf)
+      expect(ops.match(/ActualText ?<FEFF00AD>/gi)?.length).toBe(1)
+      const doc = await pdfjs.getDocument({ data: pdf, useSystemFonts: false, isEvalSupported: false }).promise
+      const tc = await (await doc.getPage(1)).getTextContent()
+      await doc.destroy()
+      const read = tc.items.map((x) => ('str' in x ? x.str + (x.hasEOL ? '\n' : '') : '')).join('')
+      // (for a reader that does not know ActualText it is a hyphen; that of "a-b" is the same glyph, and read as one)
+      expect(read).toBe(`${'aaaa '.repeat(7)}Donau-\ndampfschiff a-b`)
+    })
+  })
+
   test('a hyphen at the start of a direction run still lets the line break after it', async () => {
     // (in a right-to-left paragraph "abc-אבגדה" is "abc" and "-אבגדה": the letter before the hyphen is in the run before it)
     const w = 100
