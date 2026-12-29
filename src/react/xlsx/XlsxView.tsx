@@ -6125,7 +6125,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const address = (r: number, c: number) => `${colName(c)}${r + 1}`
   const rangeAddress = (g: Range) => (g.r0 === g.r1 && g.c0 === g.c1 ? address(g.r0, g.c0) : `${address(g.r0, g.c0)}:${address(g.r1, g.c1)}`)
   const selectionLabel = () => {
-    if (many) return str.xlsx.rangesSelected(rects.length, rects.slice(0, 5).map(rangeAddress), address(act.r, act.c))
+    if (many) return str.xlsx.rangesSelected(rects.length, rects.slice(0, 5).map(rangeAddress).join(', '), rects.length > 5, address(act.r, act.c))
     if (sel.whole === 'row') return rowLabel()
     if (sel.whole === 'col') return colLabel()
     if (!oneCell) return str.xlsx.cellRange(address(rect.r0, rect.c0), address(rect.r1, rect.c1))

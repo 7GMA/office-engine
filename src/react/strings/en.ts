@@ -528,7 +528,6 @@ export const en = {
     staleTables: (cells: string) => `Data table not computed here (${cells}): it shows the results from before the change. Excel computes it when it opens the file.`,
     fillLimit: (max: number, locale: string | undefined = undefined) => `The selection has more than ${max.toLocaleString(locale)} cells: select fewer to fill them`,
     mergedPaste: 'Cannot paste here: the cells would fill merged cells. Unmerge them, or paste into one cell.',
-    /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     oneRange: 'This takes one range: select a single range',
     noRowsNamed: 'The selection has whole columns: it names no rows',
     noColumnsNamed: 'The selection has whole rows: it names no columns',
@@ -537,7 +536,9 @@ export const en = {
     addingRange: 'Add to selection: go to a cell with the arrows, Shift extends. Esc ends.',
     selectedRows: 'the selected rows',
     selectedCols: 'the selected columns',
-    rangesSelected: (n: number, list: string[], active: string) => `${n} ranges selected: ${list.join(', ')}${n > list.length ? ' and more' : ''}; active cell ${active}`,
+    /** what a screen reader says of several selected ranges: `list` the first of them, `more` when that is not all */
+    rangesSelected: (n: number, list: string, more: boolean, active: string) => `${n} ranges selected: ${list}${more ? ' and more' : ''}; active cell ${active}`,
+    /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
     mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
     replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date or time that would be none, part of a number format, a number that reads the same, or in a row the filter hides.`,
