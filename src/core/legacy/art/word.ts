@@ -148,6 +148,8 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
   }
   const attrs = anchorAttrs(s.props, art)
   const name = art ? 'WordArt' : body ? 'Text Box' : 'Shape'
+  // "fit shape to text", as the file says; where it says nothing the box grows rather than cut text that was shown whole
+  const fit = body && !art && s.props.flag(P.textBooleans, 1, true) ? '<a:spAutoFit/>' : '<a:noAutofit/>'
   return {
     name,
     uri: 'wordprocessingShape',
@@ -156,7 +158,7 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
       `<wps:spPr>${xfrmXml(frame)}${geom}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}</wps:spPr>` +
       // (a shape without text still gets an empty text box: views show its box)
       (body || !content.bare ? `<wps:txbx><w:txbxContent>${body || '<w:p/>'}</w:txbxContent></wps:txbx>` : '') +
-      `<wps:bodyPr rot="0"${attrs.includes(' vert=') ? '' : ' vert="horz"'}${attrs}><a:noAutofit/></wps:bodyPr></wps:wsp>`,
+      `<wps:bodyPr rot="0"${attrs.includes(' vert=') ? '' : ' vert="horz"'}${attrs}>${fit}</wps:bodyPr></wps:wsp>`,
   }
 }
 

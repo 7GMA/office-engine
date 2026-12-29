@@ -1585,6 +1585,40 @@ export class Calc {
 
   private cur = 0
 
+  /**
+   * The sheets `a` reads at a cell, that of the cell included: all of them when it calls a function that may work out
+   * where it reads (INDIRECT, OFFSET; any that is computed at every change).
+   */
+  sheetsRead(sheet: number, key: number, a: Ast): number[] {
+    const { refs, volatile } = this.refs(a, sheet, key)
+    if (volatile) return this.wb.sheets.map((s) => s.index)
+    return [...new Set([sheet, ...refs.flatMap((r) => this.sheetsOf(r.sheet, sheet))])]
+  }
+
+  /**
+   * What `a`, a part of the formula of a cell, gives there over the values the cells hold now (undefined: it calls a
+   * function there is not here). `rows`: rows it reads that are not in memory.
+   */
+  partOf(sheet: number, key: number, a: Ast): { value?: Value; rows?: { sheet: number; r0: number; r1: number } } {
+    const d = this.wb.sheetsData.get(sheet)
+    if (!d) return {}
+    const prev = this.cur
+    this.cur = sheet
+    // (what is read is kept as for the source of a list, see `cellsOf`: a page of the PDF asks for one cell after another)
+    this.passing = true
+    try {
+      const dynamic = d.dynamic.has(key)
+      const array = !dynamic && !!this.arrayAt(sheet, key)
+      const ctx: EvalContext = { provider: this.provider(new Set(), new Map()), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, legacy: !dynamic && !array }
+      return { value: dynamic ? evaluateDynamic(a, ctx)[0][0] : array ? evaluateArray(a, ctx, 1, 1)[0][0] : evaluate(a, ctx) }
+    } catch (e) {
+      return e instanceof NotHeld ? { rows: { sheet: e.sheet, r0: e.r0, r1: e.r1 } } : {}
+    } finally {
+      this.cur = prev
+      this.passing = false
+    }
+  }
+
   /** the sheet of a linked workbook (`[1]Sheet1`), as far as the file keeps its values */
   private external(name: string | undefined) {
     return name?.startsWith('[') ? this.wb.externals.get(name.toLowerCase()) : undefined

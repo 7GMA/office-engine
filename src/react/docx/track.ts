@@ -326,9 +326,9 @@ export function resolveBreaks(paras: Paragraph[], accept: boolean, chosen: (p: P
  * [start, end) of the places in `runs` that read `q` without the text marked as deleted, at most `max` of them. One may
  * go across such text, which is then inside its range.
  */
-export function findLive(runs: Inline[], q: string, max: number): [number, number][] {
+export function findLive(runs: Inline[], q: string, max: number, search: (text: string, q: string, max: number) => [number, number][] = findAll): [number, number][] {
   const live = runs.filter((r) => r.tc?.k !== 'del')
-  const found = findAll(runsText(live as RRun[]), q, max)
+  const found = search(runsText(live as RRun[]), q, max)
   if (live.length === runs.length || !found.length) return found
   /** where the pieces of that text start in it, and in the paragraph */
   const pieces: [number, number][] = []

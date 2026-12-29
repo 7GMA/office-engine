@@ -12,7 +12,8 @@ import { registerHost } from '../src/collab/hosts'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 
-if (!('Image' in globalThis)) {
+// (by value: a test that stood one in may have put back none)
+if (!(globalThis as { Image?: unknown }).Image) {
   ;(globalThis as Record<string, unknown>).Image = class {
     naturalWidth = 1
     naturalHeight = 1
@@ -119,7 +120,10 @@ describe('VML pictures', () => {
     for (const e of wild.zip.list()) files.set(e.name, await wild.zip.bytes(e.name))
     files.set('word/document.xml', new TextEncoder().encode(wild.document.replaceAll('cropleft="0.25" croptop="-8192f"', 'cropleft="1e999" croptop="-50" cropright="junk" cropbottom="9999999f"')))
     const { writeZip } = await import('../src/core/zipwrite')
-    expect(pictures((await load(await writeZip(files))).st.blocks)[0].crop).toEqual([0, -1, 0, 1])
+    // (one that would leave nothing of the picture is no cut: it is shown whole)
+    expect(pictures((await load(await writeZip(files))).st.blocks)[0].crop).toBeUndefined()
+    files.set('word/document.xml', new TextEncoder().encode(wild.document.replaceAll('cropleft="0.25" croptop="-8192f"', 'cropleft="1e999" croptop="-50" cropright="junk" cropbottom="0.5"')))
+    expect(pictures((await load(await writeZip(files))).st.blocks)[0].crop).toEqual([0, -1, 0, 0.5])
   })
 
   test('an edit changes the picture shown, not the others of the same drawing', async () => {

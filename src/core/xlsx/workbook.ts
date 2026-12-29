@@ -1502,15 +1502,16 @@ export class XlsxWorkbook {
     return !this.fullCalc && !d.uncached.length && !(d.clock && !d.calculated)
   }
 
-  private restyling = new Set<SheetData>()
+  private restyling = { restyled: new Set<SheetData>(), recalc: new Set<SheetData>() }
 
   /**
    * A look of the sheet `d` waits for the sheets `need` and for values being computed: once they are in, `onValues`
-   * says the sheet is to be read again.
+   * says the sheet is to be read again (`what`: its look, or what its cells hold too).
    */
-  restyleLater(d: SheetData, need: number[]) {
-    if (this.restyling.has(d)) return
-    this.restyling.add(d)
+  restyleLater(d: SheetData, need: number[], what: 'restyled' | 'recalc' = 'restyled') {
+    const waiting = this.restyling[what]
+    if (waiting.has(d)) return
+    waiting.add(d)
     void (async () => {
       try {
         await Promise.all(need.map((i) => this.loadSheet(i, () => {})))
@@ -1518,11 +1519,11 @@ export class XlsxWorkbook {
         // (after the reply to the block that asked)
         await new Promise((r) => setTimeout(r, 0))
       } finally {
-        this.restyling.delete(d)
+        waiting.delete(d)
       }
       const now = [...this.sheetsData].find(([, x]) => x === d)?.[0]
-      if (now !== undefined) this.onValues?.({ ...this.snapshot(now, d, [], false), restyled: true })
-    })().catch((e: Error) => console.warn('[office-engine] conditional formats not shown:', e.message))
+      if (now !== undefined) this.onValues?.({ ...this.snapshot(now, d, [], false), [what]: true })
+    })().catch((e: Error) => console.warn(`[office-engine] ${what === 'recalc' ? 'a link' : 'conditional formats'} not shown:`, e.message))
   }
 
   /**

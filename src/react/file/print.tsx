@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StringsProvider, type Strings } from '../strings'
 import { stylesText } from '../injectStyles'
@@ -9,6 +9,8 @@ import { layoutTabs } from '../docx/tabs'
 export interface Printable {
   /** the pages (`.de-print-page` elements) or flowing content */
   node: ReactNode
+  /** what a web page has after it and paper does not (a document's footnotes and endnotes) */
+  after?: ReactNode
   /** CSS `@page` size: '612pt 792pt', 'landscape', 'auto' */
   size: string
   /** named `@page` sizes, for pages that set `page: <name>` (paper of several sizes) */
@@ -43,6 +45,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
 .de-print-table.de-print-grid td { border: 1px solid #e2e4e7; }
 .de-print-grid + .de-print-grid { margin-top: -1px; }
+.de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
+.de-print-note { display: flex; gap: 8px; margin-top: 8px; }
+.de-print-note > div { flex: 1; min-width: 0; }
 @media screen {
   body { background: #e9ebee; }
   .de-print { padding: 24px 16px; }
@@ -278,10 +283,24 @@ function toDataUrl(blob: Blob): Promise<string> {
   })
 }
 
+/** each reference to a note listed leads there, and the note back to the first of them */
+function linkNotes(host: HTMLElement) {
+  for (const ref of host.querySelectorAll<HTMLElement>('[data-note]')) {
+    const key = ref.dataset.note!
+    if (!host.querySelector(`[id="${CSS.escape(`note-${key}`)}"]`)) continue
+    const link = host.ownerDocument.createElement('a')
+    link.href = `#note-${key}`
+    if (!host.querySelector(`[id="${CSS.escape(`noteref-${key}`)}"]`)) link.id = `noteref-${key}`
+    link.append(...ref.childNodes)
+    ref.append(link)
+  }
+}
+
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
-  const m = await mount(p, title, strings)
+  const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings)
   try {
+    linkNotes(m.host)
     let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-fit="#?"/g, '')
     const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
