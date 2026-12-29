@@ -180,11 +180,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         const b = border(kid(c, 'bottom'))
         const l = border(kid(c, 'left') ?? kid(c, 'start'))
         const r = border(kid(c, 'right') ?? kid(c, 'end'))
+        const m = border(kid(c, 'between'))
         // (null: the side is said to have none)
         if (t !== undefined) ps.bTop = t ?? undefined
         if (b !== undefined) ps.bBottom = b ?? undefined
         if (l !== undefined) ps.bLeft = l ?? undefined
         if (r !== undefined) ps.bRight = r ?? undefined
+        if (m !== undefined) ps.bBetween = m ?? undefined
         break
       }
       case 'keepNext': ps.keepNext = onOff(c); break

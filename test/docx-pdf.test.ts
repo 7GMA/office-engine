@@ -2567,6 +2567,27 @@ test('the paragraphs of one box have one straight edge, where the first line of 
   expect(await edges(shd + plain, other + hung, shd + plain)).toMatchObject({ left: [l, l - 24, l] })
 })
 
+test('paragraphs with the same borders are one box: a line between them only when the file asks for one (#324)', async () => {
+  const side = (s: string) => `<w:${s} w:val="single" w:sz="16" w:space="6" w:color="0000FF"/>`
+  const box = (more = '') => `<w:pBdr>${['top', 'left', 'bottom', 'right'].map(side).join('')}${more}</w:pBdr><w:spacing w:before="0" w:after="240"/>`
+  /** where the lines across are, and the texts' baselines, px from the first line */
+  const read = async (pPr: string) => {
+    const [page] = await layout([para('one', pPr), para('two', pPr), para('behind')].join(''))
+    const ys = page.items.flatMap((x) => (x.t === 'path' && x.stroke && x.d.length === 2 && x.d[0].k === 'M' && x.d[1].k === 'L' && x.d[0].y === x.d[1].y ? [x.d[0].y] : []))
+    return { ys: ys.map((y) => Math.round(y - ys[0])), text: texts(page.items).map((t) => t.y - ys[0]) }
+  }
+  const [plain, between] = [await read(box()), await read(box(side('between')))]
+  expect(plain.ys).toHaveLength(2)
+  expect(between.ys).toHaveLength(3)
+  // (its distance of 6 pt above it, 2 pt of line and 6 pt below it)
+  expect(between.text[1] - between.text[0] - (plain.text[1] - plain.text[0])).toBeCloseTo((14 * 96) / 72, 3)
+  // the 12 pt after the first are above the line between, those after the last behind the box
+  const down = (a: { ys: number[]; text: number[] }) => a.text[2] - a.text[1]
+  expect(down(between)).toBeCloseTo(down(plain), 3)
+  expect(Math.abs(between.ys[2] - between.text[1] - (plain.ys[1] - plain.text[1]))).toBeLessThanOrEqual(1)
+  expect(between.ys[1] - between.text[0]).toBeGreaterThan(between.ys[2] - between.text[1] + 14)
+})
+
 test('a run that says its color is automatic does not take that of its style (#319)', async () => {
   const styles = '<w:style w:type="paragraph" w:styleId="Dark"><w:name w:val="Dark"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="000000"/></w:pPr><w:rPr><w:color w:val="000000"/></w:rPr></w:style>'
   const pages = await layout('<w:p><w:pPr><w:pStyle w:val="Dark"/></w:pPr><w:r><w:rPr><w:color w:val="auto"/></w:rPr><w:t>auto</w:t></w:r><w:r><w:t>styled</w:t></w:r></w:p>', { styles })

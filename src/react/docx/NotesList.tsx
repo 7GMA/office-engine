@@ -2,7 +2,7 @@
 import type { CSSProperties } from 'react'
 import { cssColor } from '../../core/color'
 import type { Block } from '../../core/docx/types'
-import { BlockView, spaceAround, type RenderCtx } from './render'
+import { BlockView, frameOf, spaceAround, type RenderCtx } from './render'
 import { eachParagraph, type Notes } from './walk'
 
 /** each note referred to in `blocks`, in the order of the references, with the mark its reference shows */
@@ -31,7 +31,7 @@ export function notesList(blocks: Block[], notes: Notes, ctx: RenderCtx, docStyl
           <a href={`#noteref-${key}`}>{note.label} ↩</a>
           <div>
             {note.blocks.map((b, i) => (
-              <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} />
+              <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} frame={frameOf(note.blocks, i)} />
             ))}
           </div>
         </div>
