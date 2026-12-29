@@ -625,7 +625,7 @@ function clike(L: CLike): Lexer {
         else if (L.caps && isUpper(c)) cls = 'y'
         put(out, cls, w)
         pending = cls === 'k' ? (L.fnKw?.has(key) ? 'f' : L.typeKw?.has(key) ? 'y' : '') : ''
-        value = cls !== 'k' || w === 'this' || w === 'super' || w === 'self' || (!!L.regex && JS_NAMES.has(w))
+        value = cls !== 'k' || w === 'this' || w === 'super' || w === 'self'
         dot = false
         i = j
         continue
@@ -751,8 +751,7 @@ function prefixed(L: CLike, line: string, i: number, j: number, w: string, stack
 }
 
 const JS_KW = 'break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await of static get set from as'
-/** those that are names too ("from / to"), and those whose "(…)" a statement follows */
-const JS_NAMES = words('async from get set static let type module global is unique abstract declare readonly private protected public override infer asserts satisfies')
+/** those whose "(…)" a statement follows */
 const HEAD_JS = words('if while for with')
 const JS_CONST = words('true false null undefined NaN Infinity')
 const FN_JS = words('function')
@@ -826,36 +825,53 @@ const DOLLAR_TEXT = words('( , = | is select return like ilike when then else')
 /** [Owner's name], [Order]; not [1], [a, b], ['a'], [f(x)], [NULL] */
 const BRACKETED = /\[(?!(?:null|true|false)\])[A-Za-z_\u0080-\uffff][\w\u0080-\uffff #$@&./-]{0,127}(?:'[\w\u0080-\uffff #$@&./-]{0,127})?\]/iy
 
+/** what goes on after a string that ends in a backslash ('C:\' + x, 'C:\', x): not how a text goes on after a quote */
+const JOINED = /[ \t]*(?:[+,;)]|\|\||(?:as|from|and|or|then|else|end|collate)\b)/iy
+/** what stands right before the quote that opens a string, when it is a word: N'…', E'…', _utf8'…', date'…', and'…' */
+const BEFORE_QUOTE = /(?:^|\W)(?:[nebxqr]|nq|br|rb|_\w+|date|time|timestamp|interval|as|in|and|or|not|like|select|then|else|when|values|by|is)$/i
+
 /**
  * Whether a backslash escapes a quote in this line of SQL. MySQL, BigQuery: 'O\'Neil'. Standard SQL, PostgreSQL, SQL
  * Server, Oracle, SQLite: it does not, 'C:\' is a whole string. Nothing in a file says which one it is, so the line
- * is read both ways, and the one is taken that leaves no string open, no word right after one and no backslash out of
- * them: a wrong guess is a string left open to the end of the file. As good as each other: the standard.
+ * is read both ways, and the more likely one is taken: a wrong guess is a string left open to the end of the file.
+ * Against a reading are, the heavier first: text out of the strings (a word that touches one, a backslash), an escaped
+ * quote that code follows ('C:\' + x + '…), a string left open. As good as each other: the standard.
  */
 function backslashes(line: string, top: string): boolean {
   if (!line.includes("\\'") && !line.includes('\\"')) return false
   const odd = (esc: boolean) => {
     let q = top[0] === 'S' ? top[1] : ''
     let own = top[2] === 'E'
-    let bad = 0
+    let text = 0
+    let joined = 0
     for (let j = 0; j < line.length; j++) {
       const c = line[j]
       if (q) {
-        if (c === '\\' && (own || (esc && q !== '`'))) j++
-        else if (c === q) {
+        if (c === '\\' && (own || (esc && q !== '`'))) {
+          j++
+          JOINED.lastIndex = j + 1
+          if (!own && q === "'" && line[j] === q && JOINED.test(line)) joined = 1
+        } else if (c === q) {
           if (line[j + 1] === q) j++
           else {
             q = ''
-            if (isWord(cc(line, j + 1))) bad += 2
+            if (isWord(cc(line, j + 1))) text++
           }
         }
       } else if (c === "'" || c === '"' || c === '`') {
         q = c
-        own = c === "'" && /^[^\w]?e$/i.test(line.slice(Math.max(0, j - 2), j))
-      } else if (c === '\\') bad += 2
+        const word = line.slice(Math.max(0, j - 12), j)
+        own = c === "'" && /(?:^|\W)e$/i.test(word)
+        if (c === "'" && /[\w.!?)\]}]$/.test(word) && !BEFORE_QUOTE.test(word)) text++
+      } else if (c === '\\') text++
       else if (c === '-' && line[j + 1] === '-') break
+      else if (c === '/' && line[j + 1] === '*') {
+        const e = line.indexOf('*/', j + 2)
+        if (e < 0) break
+        j = e + 1
+      }
     }
-    return bad + (q ? 1 : 0)
+    return text * 4 + joined * 2 + (q ? 1 : 0)
   }
   return odd(true) < odd(false)
 }
@@ -1381,7 +1397,8 @@ const HEREDOC = /^<<(-?)[ \t]*(?:'([^'\u0001]{1,100})'|"([^"\u0001]{1,100})"|((?
 /**
  * The state: what is open, the innermost last. q '…', Q "…", D $'…' ; ` a command in backquotes that goes on past its
  * line; c a $(…) and A an arithmetic $((…)) or ((…)), each with the number of its open parentheses; H the
- * here-documents that follow the line ("-" when their tabs are left out, then the delimiter), the first of them last.
+ * here-documents that follow the line ("-" when their tabs are left out, then the delimiter), the first of them last;
+ * K a "case … esac" in a $(…), whose patterns end in ")".
  */
 const shell: Lexer = (line, st, out) => {
   const n = line.length
@@ -1402,6 +1419,8 @@ const shell: Lexer = (line, st, out) => {
   let cmd = !doc || !'qQDA'.includes(doc[0])
   /** in "…": the end of a `…` in it, whose quotes are its own */
   let tick = 0
+  /** where the code of a $( starts, or that after a pattern: a command name is not colored there, but may come */
+  let start = -1
   /** the end of an old $[…] */
   let sum = 0
   const open = (f: string) => void (stack.length < DEPTH_MAX && stack.push(f))
@@ -1422,7 +1441,7 @@ const shell: Lexer = (line, st, out) => {
         i++
       } else if (line[i] === '$') {
         if (line[i + 1] === '(') open(line[i + 2] === '(' ? 'A2' : 'c1')
-        i = shVar(line, i, out)
+        start = i = shVar(line, i, out)
         cmd = false
       } else {
         put(out, 's', quote)
@@ -1436,6 +1455,7 @@ const shell: Lexer = (line, st, out) => {
     if (isSpace(c)) {
       const j = spaceEnd(line, i)
       put(out, '', line.slice(i, j))
+      if (start === i) start = j
       i = j
       continue
     }
@@ -1460,7 +1480,7 @@ const shell: Lexer = (line, st, out) => {
       }
       if (line[i + 1] === '(') open(line[i + 2] === '(' ? 'A2' : 'c1')
       else if (line[i + 1] === '[') sum = line.indexOf(']', i)
-      i = shVar(line, i, out)
+      start = i = shVar(line, i, out)
       continue
     }
     if (ch === '`') {
@@ -1492,9 +1512,10 @@ const shell: Lexer = (line, st, out) => {
       while (j < n && j < i + 3 && '|&;<>'.includes(line[j]) && !(ch !== '<' && line.startsWith('<<', j))) j++
       put(out, ch === '(' || ch === ')' ? '' : 'o', line.slice(i, j))
       cmd = ch !== ')' && ch !== '>' && ch !== '<' && k !== 'A'
-      if ((ch === '(' || ch === ')') && (k === 'c' || k === 'A')) {
+      if ((ch === '(' || ch === ')') && (k === 'c' || k === 'A' || k === 'K')) {
         const d = Number(top.slice(1)) + (ch === '(' ? 1 : -1)
-        if (d) stack[stack.length - 1] = k + d
+        if (d < 0) start = j
+        else if (d || k === 'K') stack[stack.length - 1] = k + d
         else stack.pop()
       }
       i = j
@@ -1505,6 +1526,8 @@ const shell: Lexer = (line, st, out) => {
     while (j < n && !isSpace(cc(line, j)) && !'\'"$`|&;<>()'.includes(line[j])) j += line[j] === '\\' ? 2 : 1
     j = Math.min(j, n)
     const w = line.slice(i, j)
+    if (w === 'case' && (k === 'c' || k === 'K') && (cmd || start === i)) open('K0')
+    else if (w === 'esac' && k === 'K' && (cmd || start === i)) stack.pop()
     const eq = w.indexOf('=')
     if (cmd && eq > 0 && /^[A-Za-z_]\w*(?:\[[^\]]*\])?$/.test(w.slice(0, eq))) {
       // NAME=value

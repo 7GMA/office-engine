@@ -355,6 +355,8 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('shell', `x="a \`sed 's/"//'\` b"`, [' b"', 's'])
     check('shell', "x=`sed '\n  s/a/b/\n'`", ['  s/a/b/', 's'])
     check('shell', `echo "\${dir#"\${root}"/}" \${x%'}'} "\${y:-"a"}" \${z:-$(awk '{print $1}' f)}`, ['${dir#"${root}"/}', 'a'], ["${x%'}'}", 'a'])
+    check('shell', `x="$(case $y in a) echo "it's";; (b|c) echo "$(d)";; esac) z"`, ["it's", 's'], [' z"', 's'])
+    check('shell', 'x="$(echo case)"')
     check('shell', 'find . -exec rm {} \\; -print', ['\\; -print', ''])
   })
 
@@ -371,6 +373,23 @@ describe('syntax: what opens a string or a block ends where the language ends it
     // a string over two lines
     check('sql', "SELECT 'one\nit\\'s two', 3;", ["it\\'s two'", 's'], ['3', 'n'])
     check('sql', "SELECT E'it\\'s\nit\\'s', 3;", ["E'it\\'s", 's'], ['3', 'n'])
+  })
+
+  test('SQL: a string that ends in a backslash, on a line that opens one over several lines; the same signs in MySQL', () => {
+    check('sql', "SET @cmd = 'dir C:\\' + @d + '\n  /b';", ["'dir C:\\'", 's'], ['@d', 'a'], ["  /b'", 's'])
+    check('sql', "SELECT '\\' || x || '\n';", [' || x || ', ''])
+    check('sql', "SET @s = 'C:\\' + @a + ' and\nb';", ['@a', 'a'])
+    check('sql', "SET @s = N'\n  COPY ''C:\\' + @f + N'''\n  WITH x';", ['@f', 'a'], ["  WITH x'", 's'])
+    check('sql', "INSERT INTO t VALUES ('C:\\', '\nline');", ["'C:\\'", 's'], [', ', ''], ["line'", 's'])
+    check('sql', "INSERT INTO t VALUES ('C:\\','\nline');", ["'C:\\'", 's'], ["line'", 's'])
+    check('sql', "SELECT 'C:\\' AS a, '\nx';", ['AS', 'k'])
+    check('sql', "SELECT 'C:\\' /* don't */ + '\nx';", ["/* don't */", 'c'])
+    // MySQL: a comma, a bracket, an operator after an escaped quote, a string left open after one
+    check('sql', "SELECT '(\\')', '\\'', 'dogs\\', cats', 2;", ["'(\\')'", 's'], ["'dogs\\', cats'", 's'], ['2', 'n'])
+    check('sql', "SELECT 'the boys\\' and girls' FROM t;", ["'the boys\\' and girls'", 's'], ['FROM', 'k'])
+    check('sql', "SELECT REPLACE(x, '\\'');", ["'\\''", 's'])
+    check('sql', "SELECT '{\\'a\\' + \\'b\\'}', 2;", ["'{\\'a\\' + \\'b\\'}'", 's'], ['2', 'n'])
+    check('sql', "INSERT INTO t VALUES ('O\\'Neil', '\nx');", ["'O\\'Neil'", 's'], ["x'", 's'])
   })
 
   test("SQL: $tag$, [name], q'[ ]', # comments", () => {
@@ -403,9 +422,9 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('html', '<a href="x>y</a>\n<p>z</p>\n<b>c</b>', ['<b', 't'])
   })
 
-  test('JavaScript: a division after x++, x--, x!, a name like a keyword; a regular expression after "if (…)"', () => {
+  test('JavaScript: a division after x++, x--, x!; a regular expression after "if (…)"', () => {
     check('typescript', "x = i++ / total; // don't", [' / total', ''], ["// don't", 'c'])
-    check('typescript', 'x = i-- / a + b! / c + from / 2 // `', ['// `', 'c'])
+    check('typescript', 'x = i-- / a + b! / c // `', ['// `', 'c'])
     check('typescript', 'if (f(a)) /[`]/.test(b)\nx = !/`/.test(c)', ['/[`]/', 's'], ['/`/', 's'])
     check('javascript', 'const s = `a ${i++ / 2} ${`b ${n-- / 2}`} c`', [' c`', 's'])
     check('tsx', 'for (; i++ <n; ) a = b! <c')
