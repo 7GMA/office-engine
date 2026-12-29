@@ -3,6 +3,8 @@
  * what they write (the file's sizes, nothing where the file inherits), and what Undo takes back.
  */
 import { describe, expect, test } from 'bun:test'
+import { htmlToParas } from '../src/core/html'
+import { docxBodyHtml } from '../src/react/file/text'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { startCollab } from '../src/collab'
@@ -702,6 +704,27 @@ describe('in a room, only what a person typed and undid again, with nobody else 
   /** `settle`, failing and not waiting for ever when a session does not go on */
   const goesOn = (r: Room) => Promise.race([r.settle(), new Promise((_, no) => setTimeout(() => no(new Error('a session hangs')), 3000))])
 
+  test('a link pasted in one copy is the same link in every copy, and Undo takes it from all (#379)', async () => {
+    const r = await room()
+    const box = await editorOn(r.a.client)
+    box.select(0, 5)
+    const clip = { getData: (k: string) => (k === 'text/html' ? ' <a href="https://example.com/x">site</a>' : '') } as unknown as DataTransfer
+    expect(box.editor.pasteRich(box.editor.input.lastSel!, clip)).toBe(true)
+    box.after()
+    await box.editor.flush()
+    await r.settle()
+    const link = async (x: typeof r.a) => /hlinkClick[^>]*r:id="([^"]+)"/.exec(await r.xml(x))?.[1]
+    expect(await link(r.a)).toBeDefined()
+    expect(await link(r.b)).toBe(await link(r.a))
+    expect(await r.xml(r.b)).toBe(await r.xml(r.a))
+    expect(JSON.stringify(await read(r.b))).toContain('https://example.com/x')
+    box.editor.undo()
+    await box.editor.flush()
+    await r.settle()
+    expect(await link(r.b)).toBeUndefined()
+    r.close()
+  })
+
   test('another adds a slide while something typed is not yet written: it is written, and both go on', async () => {
     const r = await room()
     const s = await editorOn(r.a.client)
@@ -957,4 +980,274 @@ describe('in a room, only what a person typed and undid again, with nobody else 
       await play(r, seed)
       r.close()
     }, 60_000)
+})
+
+describe('copy, cut and paste of text (#379)', () => {
+  /** the clipboard of a copy or a paste */
+  const clipboard = (set: Record<string, string> = {}) => {
+    const data = new Map(Object.entries(set))
+    return { data, at: { setData: (k: string, v: string) => void data.set(k, v), getData: (k: string) => data.get(k) ?? '' } as unknown as DataTransfer }
+  }
+  const PRIVATE = 'application/x-office-engine-slide-text'
+  const item = (text: string, rPr = '', lvl = 0) => para(run(text, rPr), `<a:pPr marL="${342900 + lvl * 457200}" lvl="${lvl}" indent="-342900"><a:buChar char="•"/></a:pPr>`)
+  type Box = Awaited<ReturnType<typeof session>>
+  const paste = (s: Box, clip: ReturnType<typeof clipboard>) => {
+    expect(s.editor.pasteRich(s.editor.input.lastSel!, clip.at)).toBe(true)
+    s.after()
+  }
+  const copy = (s: Box, cut = false) => {
+    const clip = clipboard()
+    expect(s.editor.copy(s.editor.input.lastSel!, clip.at, cut)).toBe(true)
+    s.after()
+    return clip
+  }
+  const texts = (xml: string) => xml.match(/<a:t>[^<]*/g)?.map((t) => t.slice(5)) ?? []
+  const paras = (xml: string) => xml.split('</a:p>').slice(0, -1)
+
+  test('cut and pasted back: the same paragraphs, no bullet in the text, and one Undo for each', async () => {
+    const s = await session(item('alpha', ' b="1"') + item('beta', '', 1))
+    const was = await s.saved()
+    s.all()
+    const clip = copy(s, true)
+    expect(clip.data.get('text/plain')).toBe('alpha\nbeta')
+    expect(clip.data.get('text/html')).not.toContain('•')
+    expect(clip.data.get('text/html')).toMatch(/<ul>\s*<li><strong>alpha<\/strong>\s*<ul>\s*<li>beta/)
+    paste(s, clip)
+    expect(await s.saved()).toBe(was)
+    s.editor.undo()
+    s.editor.undo()
+    expect(await s.saved()).toBe(was)
+  })
+
+  test('pasted into another box: the list items with their level and what the text has of its own', async () => {
+    const from = await session(item('alpha', ' b="1"') + para(run('beta', ' sz="2800"', fill('FF0000') + '<a:latin typeface="Courier New"/>'), '<a:pPr marL="800100" lvl="1" indent="-342900"><a:buChar char="•"/></a:pPr>'))
+    from.all()
+    const clip = copy(from)
+    clip.data.delete(PRIVATE)
+    const to = await session(para('', '<a:pPr><a:buChar char="•"/></a:pPr>'))
+    paste(to, clip)
+    const xml = await to.saved()
+    const [a, b] = paras(xml)
+    expect(texts(a)).toEqual(['alpha'])
+    expect(a).toContain('b="1"')
+    expect(a).not.toContain('sz=')
+    expect(b).toContain('lvl="1"')
+    expect(b).toContain('sz="2800"')
+    expect(b).toContain('FF0000')
+    expect(b).toContain('typeface="Courier New"')
+  })
+
+  test('from another program: bold, colour, a nested item and a link, several into the middle of a paragraph', async () => {
+    const s = await session(item('leftright'))
+    s.select(0, 4)
+    const html = '<ul><li>one <b>bold</b><ul><li><i style="color:#ff0000">nested</i></li></ul></li><li><a href="https://example.com/a?x=1&amp;y=2">link</a></li></ul>'
+    paste(s, clipboard({ 'text/html': html, 'text/plain': 'x' }))
+    const xml = await s.saved()
+    const [a, b, c] = paras(xml)
+    expect(texts(a)).toEqual(['leftone ', 'bold'])
+    expect(a).toContain('b="1"')
+    expect(a).not.toContain('lvl="1"')
+    expect(texts(b)).toEqual(['nested'])
+    expect(b).toContain('lvl="1"')
+    expect(b).toContain('i="1"')
+    expect(b).toContain('FF0000')
+    expect(texts(c)).toEqual(['link', 'right'])
+    expect(c).toContain('hlinkClick')
+    expect(c).not.toContain('oeLink')
+    // the link has its relationship, and reads as one
+    const model = (await s.client.call('pptx.slide', 0)) as SlideModel
+    const box = model.els.find((e) => e.t === 'shape' && e.sid === 900)
+    expect(box?.t === 'shape' && box.text!.paras[2].runs[0].href).toBe('https://example.com/a?x=1&y=2')
+    // text typed after it is not in the link
+    s.type('!')
+    expect((await s.saved()).match(/hlinkClick/g)).toHaveLength(1)
+    s.editor.undo()
+    s.editor.undo()
+    expect(texts(await s.saved())).toEqual(['leftright'])
+  })
+
+  /** the attributes of the run that has `text` */
+  const lookOf = (xml: string, text: string) => [...xml.matchAll(/<a:rPr([^>]*?)\/?>(?:<\/a:rPr>)?<a:t>([^<]*)/g)].find((m) => m[2].includes(text))![1]
+
+  test('text that says nothing of its look takes the look where it lands', async () => {
+    for (const html of ['<span>web</span>', '<p>web</p>']) {
+      const s = await session(para(run('big', ' sz="4000" b="1"')))
+      s.select(0, 2)
+      paste(s, clipboard({ 'text/html': html }))
+      const of = lookOf(await s.saved(), 'web')
+      expect([of.includes('sz="4000"'), of.includes('b="1"')]).toEqual([true, true])
+    }
+    // (over a selection: as typed there; what the text says of itself is over it)
+    for (const [from, to] of [[6, 10], [0, 10]]) {
+      const deck = para(run('plain ') + run('bold', ' b="1" sz="4000"'))
+      const typed = await session(deck)
+      typed.select(0, from, 0, to)
+      typed.type('new')
+      const s = await session(deck)
+      s.select(0, from, 0, to)
+      paste(s, clipboard({ 'text/html': '<i>new</i>' }))
+      const of = lookOf(await s.saved(), 'new')
+      expect(of).toContain(' i="1"')
+      expect(of.replace(' i="1"', '')).toBe(lookOf(await typed.saved(), 'new'))
+    }
+  })
+
+  test('tabs and spaces arrive in another box, the ones at the ends of a paragraph too', async () => {
+    const from = await session(para(run('a\tb')) + para(run('c  d   e')) + para(run(' lead  mid ')) + para(run('word ')))
+    from.all()
+    const clip = copy(from)
+    clip.data.delete(PRIVATE)
+    // (a sheet takes the plain text: each tab is the next cell; a document reads the HTML as another box does)
+    expect(clip.data.get('text/plain')).toBe('a\tb\nc  d   e\n lead  mid \nword ')
+    const inDocument = htmlToParas(clip.data.get('text/html')!, true, { tables: true, paste: true }).map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : '')).join(''))
+    expect(inDocument).toEqual(['a\tb', 'c  d   e', ' lead  mid ', 'word '])
+    const to = await session(para(''))
+    paste(to, clip)
+    expect(texts(await to.saved())).toEqual(['a\tb', 'c  d   e', ' lead  mid ', 'word '])
+    // and from a document, whose writer is the same
+    const run_ = (text: string) => ({ t: 'p' as const, ps: {}, runs: [{ t: 'text' as const, text, s: {} }] })
+    const other = await session(para(''))
+    paste(other, clipboard({ 'text/html': docxBodyHtml([run_(' lead  mid '), run_('word ')], undefined, 'clipboard') }))
+    expect(texts(await other.saved())).toEqual([' lead  mid ', 'word '])
+  })
+
+  test('the numbers of copied items are those they have', async () => {
+    const n = (text: string) => para(run(text), '<a:pPr marL="342900" indent="-342900"><a:buAutoNum type="arabicPeriod"/></a:pPr>')
+    const s = await session(n('one') + n('two') + n('three'))
+    s.select(1, 0, 2, 5)
+    expect(copy(s).data.get('text/html')).toContain('<ol start="2">')
+  })
+
+  test('an address that would run something is pasted as its text', async () => {
+    const s = await session(para(run('a')))
+    s.select(0, 1)
+    paste(s, clipboard({ 'text/html': '<a href="javascript:alert(1)">b</a>' }))
+    const xml = await s.saved()
+    expect(texts(xml).join('')).toBe('ab')
+    expect(xml).not.toContain('hlinkClick')
+  })
+
+  test('a line copied with its break is a line again where it is pasted', async () => {
+    const s = await session(item('alpha', ' b="1"') + item('beta') + item('gamma'))
+    s.select(0, 0, 1, 0)
+    const clip = copy(s, true)
+    expect(texts(await s.saved())).toEqual(['beta', 'gamma'])
+    s.select(1, 0)
+    paste(s, clip)
+    const xml = await s.saved()
+    expect(paras(xml).map((p) => texts(p).join(''))).toEqual(['beta', 'alpha', 'gamma'])
+    expect(paras(xml)[1]).toContain('b="1"')
+  })
+
+  test('words of one line are words: no list item, and the paragraph pasted into stays as it is', async () => {
+    const s = await session(item('alpha beta'))
+    s.select(0, 6, 0, 10)
+    const clip = copy(s)
+    expect(clip.data.get('text/html')).not.toContain('<li')
+    const to = await session(para(run('x')))
+    clip.data.delete(PRIVATE)
+    to.select(0, 1)
+    paste(to, clip)
+    const xml = await to.saved()
+    expect(texts(xml).join('')).toBe('xbeta')
+    expect(xml).not.toContain('buChar')
+  })
+
+  test('2,000 paragraphs', async () => {
+    const s = await session(item('a'))
+    s.select(0, 1)
+    const t = performance.now()
+    paste(s, clipboard({ 'text/html': '<ul>' + Array.from({ length: 2000 }, (_, i) => `<li>line ${i}</li>`).join('') + '</ul>' }))
+    const xml = await s.saved()
+    expect(paras(xml)).toHaveLength(2000)
+    expect(performance.now() - t).toBeLessThan(20_000)
+  })
+
+  /** `pre link post`, `link` a link */
+  const linked = async () => {
+    const s = await session(para(run('pre  post')))
+    s.select(0, 4)
+    paste(s, clipboard({ 'text/html': '<a href="https://example.com/">link</a>' }))
+    expect((await s.saved()).match(/hlinkClick/g)).toHaveLength(1)
+    return s
+  }
+  /** the texts of the runs that are a link */
+  const inLink = (xml: string) => [...xml.matchAll(/<a:r>(?:(?!<\/a:r>).)*?<\/a:r>/gs)].filter((m) => m[0].includes('hlinkClick')).map((m) => texts(m[0])[0])
+
+  test('pasted over linked text, or after it, text is a link exactly where typed text would be', async () => {
+    for (const [from, to] of [[4, 8], [4, 13], [2, 6], [6, 10], [5, 7], [8, 8], [4, 4]]) {
+      const typed = await linked()
+      typed.select(0, from, 0, to)
+      typed.type('new')
+      const s = await linked()
+      s.select(0, from, 0, to)
+      paste(s, clipboard({ 'text/html': '<span>new</span>' }))
+      expect([from, to, inLink(await s.saved()).join('')]).toEqual([from, to, inLink(await typed.saved()).join('')])
+    }
+    // (all of the link selected: none is left)
+    const whole = await linked()
+    whole.select(0, 4, 0, 8)
+    paste(whole, clipboard({ 'text/html': '<span>new</span>' }))
+    expect(await whole.saved()).not.toContain('hlinkClick')
+    // (two paragraphs, over the link and what follows it)
+    const s = await linked()
+    s.select(0, 4, 0, 13)
+    paste(s, clipboard({ 'text/html': '<p>one</p><p>two</p>' }))
+    expect(await s.saved()).not.toContain('hlinkClick')
+  })
+
+  test('a copy that ends with a line break breaks the line in another box too', async () => {
+    for (const each of [para, (r: string) => para(r, '<a:pPr><a:buChar char="•"/></a:pPr>')]) {
+      const from = await session(each(run('one')) + each(run('two')))
+      from.select(0, 0, 1, 0)
+      const clip = copy(from)
+      clip.data.delete(PRIVATE)
+      const to = await session(para(run('XY')))
+      to.select(0, 1)
+      paste(to, clip)
+      expect(paras(await to.saved()).map((p) => texts(p).join(''))).toEqual(['Xone', 'Y'])
+      // (and begins with one)
+      from.select(0, 3, 1, 3)
+      const led = copy(from)
+      led.data.delete(PRIVATE)
+      const other = await session(para(run('XY')))
+      other.select(0, 1)
+      paste(other, led)
+      expect(paras(await other.saved()).map((p) => texts(p).join(''))).toEqual(['X', 'twoY'])
+    }
+  })
+
+  test('no-break and ideographic spaces arrive in another box, at the ends of a paragraph and within it', async () => {
+    const said = ['\u00a0\u00a0x\u00a0', '\u3000y\u3000', 'a\u3000\u00a0\u00a0b', '\u2003', 'z\u2003']
+    const from = await session(said.map((t) => para(run(t))).join(''))
+    from.all()
+    const clip = copy(from)
+    clip.data.delete(PRIVATE)
+    const to = await session(para(''))
+    paste(to, clip)
+    expect(paras(await to.saved()).map((p) => texts(p).join(''))).toEqual(said)
+  })
+})
+
+describe('Tab in a list item (#380)', () => {
+  const item = (text: string) => para(run(text), '<a:pPr marL="342900" indent="-342900"><a:buChar char="•"/></a:pPr>')
+  const box = () => session(item('one') + item('two'))
+
+  test('at the start, with a whole line or with several selected: the level', async () => {
+    for (const sel of [[0, 0, 0, 0], [0, 0, 0, 3], [0, 0, 1, 0], [0, 1, 1, 2]] as const) {
+      const s = await box()
+      s.select(sel[0], sel[1], sel[2], sel[3])
+      expect(s.editor.tab(s.editor.input.lastSel!, false)).toBe(true)
+      expect(s.editor.paras[0].pp?.lvl).toBe(1)
+    }
+  })
+
+  test('within a line: left to be typed', async () => {
+    for (const sel of [[0, 3, 0, 3], [0, 1, 0, 1], [0, 0, 0, 2], [0, 1, 0, 3]] as const) {
+      const s = await box()
+      s.select(sel[0], sel[1], sel[2], sel[3])
+      expect(s.editor.tab(s.editor.input.lastSel!, false)).toBe(false)
+      expect(s.editor.paras[0].pp?.lvl).toBeUndefined()
+    }
+  })
 })

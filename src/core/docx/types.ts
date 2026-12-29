@@ -75,7 +75,7 @@ export interface ParaStyle {
   pageBreakBefore?: boolean
   outline?: number
   contextual?: boolean
-  /** a right-to-left paragraph (w:bidi): read for the PDF layout */
+  /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
 
@@ -194,6 +194,10 @@ type InlineRun =
       fld?: string
       /** which field it is the result of (its number in the document) */
       fn?: number
+      /** a note's own mark, in the note's text: shows the number its reference shows */
+      nm?: true
+      /** the PDF layout gives the run the width of the widest of these (see `numbered` of `note-numbers.ts`) */
+      hold?: readonly string[]
       /** a document read from Markdown: which constructs of the file show as this text (see `Run.mk` of markdown/held) */
       mk?: string
     }
@@ -269,7 +273,7 @@ type InlineRun =
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; lk?: string; cm?: string[] }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -361,6 +365,13 @@ export interface WordArt {
   rot?: number
 }
 
+/** how footnotes or endnotes are numbered (`w:footnotePr`, `w:endnotePr`) */
+export interface NotePr {
+  fmt?: string
+  start?: number
+  restart?: 'continuous' | 'eachSect' | 'eachPage'
+}
+
 /** a section's properties the view does not use and the PDF layout does (Word's sectPr) */
 export interface SectExtra {
   /** the header / footer parts by relationship id; a kind not set is the section before's */
@@ -374,6 +385,9 @@ export interface SectExtra {
   borders?: PageBorders
   /** the text's place between the margins (w:vAlign) */
   vAlign?: 'top' | 'center' | 'bottom' | 'both'
+  /** how its notes are numbered, where it says so itself */
+  footnotePr?: NotePr
+  endnotePr?: NotePr
 }
 
 export interface PageBorders {
@@ -776,6 +790,11 @@ export interface Table {
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'
   indL?: number
+  /**
+   * a right-to-left table (w:bidiVisual): its columns from the right, and all it says about left and right the other way
+   * round, `align` and `indL` too (see `shownCell`, `tableSide`)
+   */
+  bidi?: boolean
   w?: number
 }
 
@@ -870,6 +889,8 @@ export interface DocxMeta {
   ulTrail?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
+  /** how the settings have notes numbered (a section's own `sx` wins) */
+  notePr?: { foot?: NotePr; end?: NotePr }
   /** final page setup known (end of document reached) */
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */

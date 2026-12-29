@@ -6,6 +6,7 @@
  * after it that are set to Fill too. The gridlines a text runs over are not drawn. Each of the views measures the text
  * its own way.
  */
+import { RTL } from '../bidi'
 import { MAX_COL } from './limits'
 import type { CellCss, CellOut, Merge } from './types'
 
@@ -59,6 +60,21 @@ export function textRoom(c: number, stops: number[], merged: Span[]): { left: nu
   if (merged[next]) right = Math.min(right, merged[next].c0 - 1)
   return { left, right }
 }
+
+/**
+ * Whether a cell reads right to left: as its format says (`readingOrder`), else, for a text, when its first character
+ * that is not white space is a right-to-left one (ECMA-376 Part 1, §18.8.1). The grid and the PDF both go by it.
+ */
+export function readsRtl(css: CellCss | undefined, kind: number, text: string): boolean {
+  if (css?.direction) return css.direction === 'rtl'
+  if (kind !== 0) return false
+  const first = text.search(/\S/)
+  return first >= 0 && RTL.test(String.fromCodePoint(text.codePointAt(first)!))
+}
+
+/** the side a cell's text is at: its format's, else numbers right, logical values and errors centred, a text where it begins */
+export const cellAlign = (css: CellCss | undefined, kind: number, text: string): string =>
+  (css?.textAlign as string | undefined) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : readsRtl(css, kind, text) ? 'right' : 'left')
 
 /**
  * Where a line of text `text` px wide starts, from the left of a box `w` px wide: a text stays anchored to the side of
