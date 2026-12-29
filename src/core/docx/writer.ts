@@ -20,8 +20,9 @@ import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
+import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
-import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark } from './parser'
+import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import type {
   SectSetups,
@@ -2004,7 +2005,7 @@ export async function convertParas(doc: DocxDocument, specs: ParaSpec[], bare = 
   for (const spec of specs) {
     const { xml, map, file, typed } = await paraXml(doc, spec)
     const inBoxes = boxParas(doc, spec, file)
-    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : doc.info.get(spec.from)?.layer, undefined, file, inBoxes.map((b) => b.id), typed)
+    const { blocks, rec } = doc.reconvert(spec.pid, xml, map, bare ? undefined : (doc.info.get(spec.pid) ?? doc.info.get(spec.from))?.layer, undefined, file, inBoxes.map((b) => b.id), typed)
     markBoxes(doc, blocks, inBoxes)
     const paras = blocks.filter((b): b is Paragraph => b.t === 'p')
     for (const p of paras) {
@@ -3034,7 +3035,7 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
  * save. `paras` receives them, in document order, and `all` their ids with those of the other paragraphs in the table and
  * its text boxes, as they stand.
  */
-async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<string> {
+async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode }> {
   let orig: RNode | undefined
   if (spec.item !== undefined) {
     const { item, nth } = placeOfTable(spec.item)
@@ -3175,6 +3176,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** whether a cell of the file stands at another column than it did: columns were put in or taken out */
   let shifted = cols.length !== oldCols.length
 
+  /** the row being written */
+  let atRow = 0
   /**
    * The properties of a cell at column `g`, `span` wide: copied from `from`, a cell of the file, which is it (`same`) or
    * what it is made like. Only what differs is written over them.
@@ -3190,6 +3193,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const old = kidOf(pr, 'vMerge')
     const said = old && (getAttr(old, val, true) === 'restart' ? 'restart' : 'continue')
     removeKids(pr, 'hMerge')
+    // (w:cnfStyle notes which parts of the table the cell was in: gone once it may be in others. Some readers go by it)
+    if (!same || !at || at.row !== atRow || at.g !== g || rows.length !== spec.rows.length || cols.length !== oldCols.length) removeKids(pr, 'cnfStyle')
     if (!same || !at || at.span !== span || (said !== vm && !(said === 'restart' && !vm && at.rows === 1))) {
       removeKids(pr, (l) => l === 'gridSpan' || l === 'vMerge')
       if (span > 1) setOrdered(pr, el(W + 'gridSpan', { [val]: String(span) }), 'gridSpan', TCPR_ORDER)
@@ -3308,6 +3313,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   // the merged cells by the column they start at, `end` the row after their last one
   const cont = new Map<number, { end: number; span: number; cell: CellSpec; tc?: RNode }>()
   for (const [ri, row] of spec.rows.entries()) {
+    atRow = ri
     const like = row.src !== undefined ? rows[row.src] : undefined
     const kept = like && !row.made && !usedRows.has(like) ? like : undefined
     let tr: RNode
@@ -3321,6 +3327,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     } else tr = { q: W + 'tr', a: '', c: [], self: false }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     const trPr = kidOf(tr, 'trPr')
+    if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
@@ -3465,7 +3472,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shifted) at.add(spec.item)
     else at.delete(spec.item)
   }
-  return `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`
+  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr }
 }
 
 /**
@@ -3478,7 +3485,21 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   doc.markEdited()
   const paras: CellPara[] = []
   const pids: number[] = []
-  const xml = op.spec ? await genTable(doc, op.spec, paras, pids) : ''
+  const written = op.spec ? await genTable(doc, op.spec, paras, pids) : undefined
+  const xml = written?.xml ?? ''
+  const look = written && doc.styles.tableLook(parseXml(serialize(written.tblPr), undefined, DOCX_UNDERSTOOD))
+  // what the table style gives the text of each cell, where it stands now
+  const layers = new Map<number, PInfo['layer']>()
+  if (written && look) {
+    const styled = kidOf(written.tblPr, 'tblStyle')
+    const styleId = styled && getAttr(styled, (prefixOf(written.tblPr.q) || 'w:') + 'val', true)
+    const { rows } = op.spec!
+    const cols = columnsOf(op.spec!.cols.length, rows)
+    placeCells(rows, (cell, ri, _ci, g) => {
+      const layer = doc.styles.tableLayer(styleId, partsAt(look, ri, g, cell.colSpan, rows.length, cols).map((p) => p[0]))
+      for (const p of cell.paras) layers.set(p.pid, layer)
+    })
+  }
   // (nothing is left from before: what a copy saves does not depend on what was done on it)
   if (!op.spec && op.item !== undefined) colsShifted.get(doc)?.delete(op.item)
   const boxes = new Map(paras.map((p) => [p.spec.pid, p.inBoxes]))
@@ -3522,9 +3543,12 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
     const prev = doc.info.get(spec.pid)
     const tpl = doc.info.get(spec.from) ?? prev
     const inBoxes = boxes.get(spec.pid)!
+    const layer = layers.has(spec.pid) ? layers.get(spec.pid) : tpl?.layer
+    // (moved to another part of the table it can look another way, though it is written the same)
+    if (prev && layers.has(spec.pid) && prev.layer !== layer) want.add(spec.pid)
     if (convertsBoxes(doc, spec.pid, inBoxes, want.has(spec.pid))) want.add(spec.pid)
     if (!tpl || (prev?.xml === xml && !want.has(spec.pid))) continue
-    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, tpl.layer, prev?.marker, file, inBoxes.map((b) => b.id), typed)
+    const { blocks: bl, rec } = doc.reconvert(spec.pid, xml, map, layer, prev?.marker, file, inBoxes.map((b) => b.id), typed)
     // (never an edit's anchor: the place kept is only there to have one)
     const { item, ord } = prev ?? tpl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst, xml })
@@ -3533,7 +3557,7 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   // (a table brought in, from the history or a collaborator, may show the paragraphs it is not asked about by id with the
   // numbers they had then)
   // (a table never changes its place without being taken out)
-  return { ...editResult(doc, blocks, listy || pids.some((pid) => doc.info.get(pid)?.num), want.size ? within : []), ...recounted(doc, noted, pids, true) }
+  return { ...(look && op.item === undefined ? { look } : {}), ...editResult(doc, blocks, listy || pids.some((pid) => doc.info.get(pid)?.num), want.size ? within : []), ...recounted(doc, noted, pids, true) }
 }
 
 // ---------------------------------------------------------------- page setup

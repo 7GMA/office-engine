@@ -642,6 +642,19 @@ async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: Sym
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
+/** what `obj` draws, its first `width` px of it */
+function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number): typeof obj {
+  return {
+    w: width,
+    h: obj.h,
+    draw(x, y, out) {
+      const items: DrawItem[] = []
+      obj.draw(x, y, items)
+      out.push({ t: 'group', clip: rectPath(x, y, width, obj.h), items })
+    },
+  }
+}
+
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
 export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
   const env = over(on, p.ps.shd)
@@ -794,8 +807,11 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
           break
         }
-        const obj = await env.object(x, f, x.fl ? undefined : env.behind)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind)
         if (!obj) break
+        // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
+        const room = env.cell === undefined || x.t !== 'img' || x.fl ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
+        if (room !== undefined && obj.w > room) obj = cut(obj, room)
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
