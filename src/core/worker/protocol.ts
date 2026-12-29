@@ -235,16 +235,16 @@ export interface Methods {
   'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
   /** the addresses the cells of rows [r0, r1) link to, as [row, column, address] (see `hrefsIn`) */
   'xlsx.hrefs'(sheet: number, r0: number, r1: number): [number, number, string][]
-  /** count and sum of the cells in a range, for the sheet's status bar */
-  'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
+  /** count and sum of the cells in a range, or in several (a cell in two of them once), for the sheet's status bar */
+  'xlsx.stats'(sheet: number, range: Range | Range[], at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
   /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
   'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
   /** the name of exactly these cells: a defined name, or the table whose data they are */
   'xlsx.nameOf'(sheet: number, range: Range): string | undefined
-  /** the cells a text names, read at `at`: an address (`B7`, `'Sheet 2'!A1:C9`, `A:A`), a defined name (of several areas: the first), a table */
-  'xlsx.placeOf'(sheet: number, text: string, at: { r: number; c: number }): (Range & { sheet: number }) | undefined
+  /** the cells a text names, read at `at`: an address (`B7`, `'Sheet 2'!A1:C9`, `A:A`), a defined name, a table; `more`: the further areas of a list of addresses or of a name of several */
+  'xlsx.placeOf'(sheet: number, text: string, at: { r: number; c: number }): (Range & { sheet: number; more?: Range[] }) | undefined
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
   /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
@@ -301,16 +301,19 @@ export interface Methods {
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
   /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them) */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
-  'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
+  /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
+  'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * operations made one after the other as one step of undo, 100 at most (`earlier` of the result: what those before the
    * last did); one that is refused refuses them all. In a room each is an operation of its own, checked against the
-   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made
+   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made.
+   * `joined`: operations on cells (none that moves rows or columns) that a room takes all or none, in one batch and as
+   * one step of undo: one command on several ranges
    */
-  'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
+  'xlsx.sheetOps'(sheet: number, ops: SheetOp[], joined?: boolean): XlsxEditResult | null
   /** the operations `xlsx.pasteTable` makes, without making them (a shared session sends them) */
   'xlsx.tableOps'(sheet: number, at: { r: number; c: number }, table: (PastedSheetCell | null)[][], opts?: SetOptions): SheetOp[]
   /** a table of another program pasted with its values, formats, merged cells and links, as one step of Undo (`rows`: the row each of its rows goes to) */

@@ -48,12 +48,21 @@ export function nameOf(wb: XlsxWorkbook, sheet: number, at: Range): string | und
 }
 
 /**
- * The cells a text typed in the Name box names, read at the active cell; undefined: none. Of a name for several areas,
- * the first of them.
+ * The cells a text typed in the Name box names, read at the active cell; undefined: none. Of a list of addresses
+ * (`A1:B2,D4`) and of a name for several areas, the first is the result and the others are `more`; areas on other
+ * sheets than the first one's cannot be selected with it and are left out.
  */
-export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: number, c: number): (Range & { sheet: number }) | undefined {
+export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: number, c: number): (Range & { sheet: number; more?: Range[] }) | undefined {
   const t = text.trim().replace(/^=/, '')
   if (!t) return undefined
+  const all = (text: string, depth: number): ReturnType<typeof placeOfText> => {
+    const parts = areasIn(text)
+    if (parts.length < 2) return undefined
+    const [head, ...others] = parts.map((p) => first(p, depth + 1))
+    if (!head || others.includes(undefined)) return undefined
+    const more = others.flatMap((o) => (o && o.sheet === head.sheet ? [{ r0: o.r0, c0: o.c0, r1: o.r1, c1: o.c1 }, ...(o.more ?? [])] : []))
+    return { ...head, more: [...(head.more ?? []), ...more] }
+  }
   const first = (t: string, depth: number): ReturnType<typeof placeOfText> => {
     let ast: Ast
     try {
@@ -64,21 +73,21 @@ export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: nu
     if (ast.type === 'name' && depth < 8) {
       const defs = wb.names.get(ast.name.toLowerCase())
       const def = defs?.find((n) => n.local === sheet) ?? defs?.find((n) => n.local === undefined)
-      if (def && /,/.test(def.text)) return wb.calc.cellsOf(sheet, t, r, c) ?? firstArea(def.text, depth)
+      if (def && /,/.test(def.text)) return all(def.text, depth) ?? wb.calc.cellsOf(sheet, t, r, c)
     }
     return wb.calc.cellsOf(sheet, t, r, c)
   }
-  const firstArea = (text: string, depth: number) => {
-    let ast: Ast
-    try {
-      ast = parseFormula(`(${text})`)
-    } catch {
-      return undefined
-    }
-    if (ast.type !== 'union') return undefined
-    // (its text up to the comma that is not in the name of a sheet)
-    const m = /^\(?((?:'(?:[^']|'')*'|[^',])+)/.exec(text)
-    return m ? first(m[1], depth + 1) : undefined
+  return all(t, 0) ?? first(t, 0)
+}
+
+/** the parts of a list of areas, at the commas that are not in the name of a sheet or inside parentheses */
+function areasIn(text: string): string[] {
+  let ast: Ast
+  try {
+    ast = parseFormula(`(${text})`)
+  } catch {
+    return []
   }
-  return first(t, 0) ?? firstArea(t, 0)
+  if (ast.type !== 'union') return []
+  return text.match(/(?:'(?:[^']|'')*'|\([^()]*\)|[^',()])+/g) ?? []
 }

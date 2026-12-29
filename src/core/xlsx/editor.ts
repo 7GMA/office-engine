@@ -3168,6 +3168,12 @@ export class XlsxEditor {
     return this.holding(() => this.formatted(sheet, range, given))
   }
 
+  /** `format` of one range, or of several as one step of undo, each with an outline of its own */
+  async formatAll(sheet: number, ranges: Range | Range[], patch: FmtPatchX): Promise<XlsxEditResult> {
+    if (!Array.isArray(ranges)) return this.format(sheet, ranges, patch)
+    return (await this.sheetOps(ranges, (range) => this.format(sheet, range, patch)))!
+  }
+
   private async formatted(sheet: number, range: Range, given: FmtPatchX): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
@@ -4047,19 +4053,19 @@ export class XlsxEditor {
    * all: those before it are taken back, and what could be redone still can. An `optional` one that is refused is left
    * out instead.
    */
-  async sheetOps(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>, optional?: (op: SheetOp) => boolean): Promise<XlsxEditResult | null> {
+  async sheetOps<T extends SheetOp | Range>(ops: T[], make: (op: T) => Promise<XlsxEditResult>, optional?: (op: T) => boolean): Promise<XlsxEditResult | null> {
     if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
     return this.keepSteps(() => this.makeAll(ops, make, optional))
   }
 
-  private async makeAll(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>, optional?: (op: SheetOp) => boolean): Promise<XlsxEditResult | null> {
+  private async makeAll<T extends SheetOp | Range>(ops: T[], make: (op: T) => Promise<XlsxEditResult>, optional?: (op: T) => boolean): Promise<XlsxEditResult | null> {
     await this.ready()
     const [before, redo] = [this.steps, this.redoStack]
     const made = (x: Change | undefined) => x?.step !== undefined && x.step > before
     const results: XlsxEditResult[] = []
     try {
       // (what these write is not made of what cells show, as a paste or a fill may be)
-      const rows = ops.every((op) => op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols')
+      const rows = ops.every((op) => 'op' in op && (op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols'))
       for (const [i, op] of ops.entries()) {
         if (rows) this.later = { more: i < ops.length - 1, owed: false }
         try {
