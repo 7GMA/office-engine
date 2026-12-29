@@ -379,6 +379,8 @@ const SECOND_FORMS = {
   before: ['beforeLines', 'beforeAutospacing'],
   after: ['afterLines', 'afterAutospacing'],
   left: ['leftChars', 'startChars'],
+  right: ['rightChars', 'endChars'],
+  first: ['firstLineChars', 'hangingChars'],
 } as const
 
 /**
@@ -762,17 +764,33 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
   // (the side of the page that was asked for)
   if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, mirrored(pd.align, rightToLeft(doc, pPr))) : undefined)
-  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara)
+  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara, pd.lineRule === 'exact' || pd.lineRule === 'atLeast' ? pd.lineRule : 'auto')
   if (pd.pageBreak !== undefined) {
     // (turned off in so many words only where the style would turn it on)
     const off = pd.pageBreak === false && doc.styles.para(readStyle(pPr)).ps.pageBreakBefore
     put('pageBreakBefore', pd.pageBreak ? el(W + 'pageBreakBefore') : off ? el(W + 'pageBreakBefore', { [val]: '0' }) : undefined)
   }
-  if (pd.indL !== undefined) {
+  if (pd.indL !== undefined || pd.indR !== undefined || pd.indFirst !== undefined) {
     const ind = clone(kidOf(pPr, 'ind') ?? el(W + 'ind'))
-    setAttr(ind, W + 'start', undefined)
-    oneForm(doc, ind, 'left', true, readStyle(pPr) ?? doc.styles.defaultPara, W)
-    setAttr(ind, W + 'left', String(Math.max(0, Math.round(pd.indL * 20))))
+    const style = readStyle(pPr) ?? doc.styles.defaultPara
+    const twips = (pt: number) => String(Math.max(0, Math.round(pt * 20)))
+    if (pd.indL !== undefined) {
+      setAttr(ind, W + 'start', undefined)
+      oneForm(doc, ind, 'left', true, style, W)
+      setAttr(ind, W + 'left', twips(pd.indL))
+    }
+    if (pd.indR !== undefined) {
+      setAttr(ind, W + 'end', undefined)
+      oneForm(doc, ind, 'right', true, style, W)
+      setAttr(ind, W + 'right', twips(pd.indR))
+    }
+    if (pd.indFirst !== undefined) {
+      // (one of the two only: a hanging indent beside it would count; none is a first line of 0, over that of a style)
+      const hangs = pd.indFirst < 0
+      setAttr(ind, W + (hangs ? 'firstLine' : 'hanging'), undefined)
+      oneForm(doc, ind, 'first', true, style, W)
+      setAttr(ind, W + (hangs ? 'hanging' : 'firstLine'), twips(Math.abs(pd.indFirst)))
+    }
     put('ind', ind)
   }
   const styleNum = doc.styles.para(readStyle(pPr)).numPr
