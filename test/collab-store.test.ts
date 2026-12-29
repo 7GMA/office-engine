@@ -231,4 +231,26 @@ describe('RoomStore', () => {
     await store.create('x', bytes('other'), INFO)
     expect(await loaded.snapshotAt!(4, 3)).toBeUndefined()
   })
+
+  test('a host whose own log reads earlier snapshots by a method: it is called on that log, and may throw (#1133)', async () => {
+    class Log {
+      log = [batch(1), batch(2), batch(3)]
+      snapshot = { seq: 3, ctx: [batch(3)] }
+      constructor(private stored: { seq: number; ctx: Batch[] } | undefined) {}
+      snapshotAt(seq: number) {
+        if (!this.stored) throw new Error('the disk is gone')
+        return Promise.resolve(seq === this.stored.seq ? this.stored : undefined)
+      }
+    }
+    const join = async (log: Log) => {
+      const got: HubMsg[] = []
+      const conn = new CollabHub({ loadLog: () => log }).connect((m) => got.push(m))
+      conn.receive({ t: 'hello', room: 'x', user: { name: 'Ann' }, base: 2, init: true, rev: 1 })
+      for (let i = 0; i < 100 && !got.length; i++) await sleep(2)
+      conn.close()
+      return got[0]
+    }
+    expect(await join(new Log({ seq: 2, ctx: [batch(2)] }))).toMatchObject({ t: 'welcome', reset: false, from: 2 })
+    expect(await join(new Log(undefined))).toEqual({ t: 'error', message: 'Room failed to load: the disk is gone' })
+  })
 })

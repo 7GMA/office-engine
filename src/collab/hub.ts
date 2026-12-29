@@ -536,7 +536,8 @@ function createRoom(id: string, loaded: Loaded): RoomState {
     peers: new Map(),
     keys: new Map(),
     snaps: new Map(snap ? [[snap.seq, snap]] : []),
-    snapshotAt: rl.snapshotAt,
+    // (a host's own may be a method, and may throw before it gives a promise)
+    snapshotAt: rl.snapshotAt && (async (at, keep) => rl.snapshotAt!(at, keep)),
     floor: snap ? mergeFloor(snap) : 0,
     digests: new Map(),
   }
