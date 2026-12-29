@@ -147,12 +147,18 @@ describe('#444 keys of Word and Excel', () => {
 
     const r = await viewer({ src: 'samples/sample.docx' })
     await r.page.locator('.de-page .de-p').last().click()
-    const taken = await r.page.evaluate(() => {
+    const taken = (x: Viewer) => x.page.evaluate(() => {
       const e = new KeyboardEvent('keydown', { key: 'r', code: 'KeyR', ctrlKey: true, bubbles: true, cancelable: true })
       document.activeElement!.dispatchEvent(e)
       return e.defaultPrevented
     })
-    expect(taken).toBe(false)
-    expect([...v.errors, ...r.errors]).toEqual([])
+    expect(await taken(r)).toBe(false)
+
+    // a file that cannot be edited, in a viewer that edits those that can
+    const f = await viewer({ src: 'samples/sample.eml', editable: true })
+    await f.page.locator('.de-page').first().click()
+    expect(await f.page.evaluate(() => !!document.activeElement!.closest('.de-root'))).toBe(true)
+    expect(await taken(f)).toBe(false)
+    expect([...v.errors, ...r.errors, ...f.errors]).toEqual([])
   })
 })

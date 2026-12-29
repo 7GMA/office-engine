@@ -1156,8 +1156,9 @@ function Viewer(props: DocViewerProps) {
       return
     }
     // Ctrl/⌘+R that no editor took (a cell being typed in, a selected shape, a button of the bar has the keyboard): the page
-    // is not loaded again over what is being edited, by a key that Word, Excel and PowerPoint give another meaning
-    if (k === 'r' && editing) {
+    // is not loaded again over what is being edited, by a key that Word, Excel and PowerPoint give another meaning. A file
+    // that is only shown (a PDF, a mail, a room still connecting) leaves the key to the browser
+    if (k === 'r' && editing && canEdit && allowEdit) {
       e.preventDefault()
       return
     }
