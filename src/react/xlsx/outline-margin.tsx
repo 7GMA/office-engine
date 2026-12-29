@@ -35,6 +35,9 @@ function sideOf(lines: OutlineLine[], after: boolean): OutlineSide {
 
 export const outlineSides = (o: SheetOutline | null | undefined) => ({ rows: sideOf(o?.rows ?? [], o?.below ?? true), cols: sideOf(o?.cols ?? [], o?.right ?? true) })
 
+/** what a button of the margin asks for, of the outline as it is when it is done; undefined: its group is not there any more */
+export type FoldAsked = (side: OutlineSide) => Fold | undefined
+
 const quiet = (e: MouseEvent) => {
   // (the margin is not the headers: a click in it selects nothing, and the grid keeps the keyboard)
   e.stopPropagation()
@@ -86,8 +89,14 @@ function Button({ label, open, style, stop, onClick, children }: { label: string
   )
 }
 
+/** the group `g` of an outline read before, in the one there is now */
+function foldAgain(o: OutlineSide, g: OutlineGroup, shut: boolean): Fold | undefined {
+  const same = o.groups.find((x) => x.level === g.level && x.a === g.a && x.b === g.b && x.at === g.at)
+  return same && foldGroup(o.lines, o.groups, same, shut)
+}
+
 /** what of the margin lies beside the rows (above the columns) `from`..`to`, `origin`: the axis position at the region's edge */
-export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis, from: number, to: number, origin: number, onFold: (f: Fold) => void, str: Strings): ReactNode[] {
+export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis, from: number, to: number, origin: number, onFold: (f: FoldAsked) => void, str: Strings): ReactNode[] {
   if (!side.size) return []
   const rows = dir === 'rows'
   /** a box `across` into the margin and `along` the axis */
@@ -102,7 +111,7 @@ export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis
       // (open: something of it shows)
       const open = axis.pos(g.b + 1) > axis.pos(g.a)
       out.push(
-        <Button key={`olb${g.level}-${i}`} open={open} label={open ? str.xlsx.outlineHide : str.xlsx.outlineShow} style={box((g.level - 1) * LANE + 1, start + Math.max(0, (size - BUTTON) / 2), BUTTON, BUTTON)} onClick={() => onFold(foldGroup(side.lines, side.groups, g, !open))}>
+        <Button key={`olb${g.level}-${i}`} open={open} label={open ? str.xlsx.outlineHide : str.xlsx.outlineShow} style={box((g.level - 1) * LANE + 1, start + Math.max(0, (size - BUTTON) / 2), BUTTON, BUTTON)} onClick={() => onFold((o) => foldAgain(o, g, !open))}>
           {open ? '−' : '+'}
         </Button>,
       )
@@ -112,7 +121,7 @@ export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis
 }
 
 /** the buttons of the levels, over the margin of their side: `1` shuts every group, the last one opens them all */
-export function outlineLevels(side: OutlineSide, dir: 'rows' | 'cols', beside: number, onFold: (f: Fold) => void, str: Strings, first: boolean): ReactNode[] {
+export function outlineLevels(side: OutlineSide, dir: 'rows' | 'cols', beside: number, onFold: (f: FoldAsked) => void, str: Strings, first: boolean): ReactNode[] {
   if (!side.size) return []
   return Array.from({ length: side.levels + 1 }, (_, n) => (
     <Button
@@ -120,7 +129,7 @@ export function outlineLevels(side: OutlineSide, dir: 'rows' | 'cols', beside: n
       stop={first && !n}
       label={str.xlsx.outlineLevel(n + 1)}
       style={dir === 'rows' ? { left: n * LANE + 1, top: beside, width: BUTTON, height: BUTTON } : { top: n * LANE + 1, left: beside, width: BUTTON, height: BUTTON }}
-      onClick={() => onFold(foldLevel(side.lines, side.groups, n + 1))}
+      onClick={() => onFold((o) => foldLevel(o.lines, o.groups, n + 1))}
     >
       {n + 1}
     </Button>

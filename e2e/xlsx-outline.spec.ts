@@ -78,6 +78,25 @@ test('the margin stays while the outline is read again: the grid does not move a
   expect(v.errors).toEqual([])
 })
 
+test('a button of the margin pressed right after another one, while the outline is read again, is not lost', async () => {
+  const v = await open(true)
+  await rowsAre(v, ['1', '2', '3', '4', '5', '6'])
+  await v.page.evaluate(() => {
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[data-row]')].filter((e) => e.offsetHeight > 0).map((e) => e.textContent).slice(0, 4).join()
+    const button = (name: string) => document.querySelector<HTMLElement>(`.de-ol-btn[aria-label="${name}"]`)
+    // in the moment the rows are gone
+    const seen = new MutationObserver(() => {
+      if (rows() !== '1,6,7,8' || !button('Show group')) return
+      seen.disconnect()
+      button('Show group')!.click()
+    })
+    seen.observe(document.querySelector('.de-grid')!, { subtree: true, childList: true, attributes: true, characterData: true })
+    button('Outline level 1')!.click()
+  })
+  await rowsAre(v, ['1', '2', '5', '6'])
+  expect(v.errors).toEqual([])
+})
+
 for (const editable of [false, true])
   test(`the margin from the keyboard, ${editable ? 'editing' : 'viewing'}: in with Alt+Shift+O, along with the arrows, out with Escape`, async () => {
     const v = await open(editable)

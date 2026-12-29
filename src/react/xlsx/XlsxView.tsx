@@ -39,8 +39,8 @@ import { ListCard, ValidationDialog } from './Validation'
 import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
-import { outlineAlong, outlineLevels, outlineSides } from './outline-margin'
-import type { Fold, SheetOutline } from '../../core/xlsx/outline'
+import { outlineAlong, outlineLevels, outlineSides, type FoldAsked } from './outline-margin'
+import type { SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
 import { CELL_TOO_LONG } from '../../core/xlsx/limits'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
@@ -1937,6 +1937,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const headH = s.headings ? HEAD_H : 0
   // the margin of the outline, beside the row headers and above the column headers (with room for its level buttons)
   const outline = useMemo(() => outlineSides(s.outline), [s.outline])
+  /** a button of the margin pressed while the outline is read again */
+  const foldLater = useRef<{ s: SheetState; axis: 'rows' | 'cols'; asked: FoldAsked } | null>(null)
   const MW = Math.max(outline.rows.size, outline.cols.size && !headW ? 16 : 0)
   const MH = Math.max(outline.cols.size, outline.rows.size && !headH ? 16 : 0)
   const HW = MW + headW
@@ -1951,7 +1953,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         s.outlineAt = at
         store.emit()
       },
-      (e: Error) => console.warn('[office-engine] outline not read:', e.message),
+      (e: Error) => {
+        foldLater.current = null
+        console.warn('[office-engine] outline not read:', e.message)
+      },
     )
   }, [s, s.done, s.layouts]) // eslint-disable-line react-hooks/exhaustive-deps
   const viewW = Math.max(0, size.w - HW)
@@ -2875,9 +2880,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** folds groups: an edit of the file where it can be edited, else only what is shown here changes */
-  const fold = (axis: 'rows' | 'cols', f: Fold) => {
-    // (the lines of before the sheet was last laid out may not be where they were)
-    if (s.outlineAt !== s.layouts) return
+  const fold = (axis: 'rows' | 'cols', asked: FoldAsked) => {
+    // the lines of before the sheet was last laid out may not be where they were: done once the outline is read again
+    if (s.outlineAt !== s.layouts) return void (foldLater.current = { s, axis, asked })
+    const f = asked(outline[axis])
+    if (!f) return
     if (editable) return void sheetOp({ op: 'outline', axis, ...f })
     const o = s.outline
     if (!o) return
@@ -2896,6 +2903,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     s.outline = { ...o, [axis]: lines }
     store.emit()
   }
+  useEffect(() => {
+    const later = foldLater.current
+    if (!later || (later.s === s && s.outlineAt !== s.layouts)) return
+    foldLater.current = null
+    if (later.s === s) fold(later.axis, later.asked)
+  }, [s, s.outlineAt, s.layouts]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const fr = frozen.rows
   const fc = frozen.cols
