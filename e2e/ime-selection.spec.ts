@@ -213,7 +213,7 @@ describe('composing over a selection (#446)', () => {
   // the mouse gives elsewhere: the model holding the range, or only a caret (#186) while the DOM holds the range.
   interface Margin {
     v: Viewer
-    /** the middle of "Third part", and the left margin beside the line above it */
+    /** in "Third part", before "part", and the left margin beside the line above it */
     text: { x: number; y: number }
     margin: { x: number; y: number }
   }
@@ -277,16 +277,21 @@ describe('composing over a selection (#446)', () => {
       const run = async (input: (v: Viewer) => Promise<unknown>) => {
         const v = await open(THREE)
         const page = (await v.page.locator('.de-page').first().boundingBox())!
-        const third = (await v.page.locator('.de-pages [data-pa="2"] [data-o]').boundingBox())!
+        // (between two letters: in the middle of one, what is nearer is a matter of a fraction of a pixel)
+        const third = await v.page.locator('.de-pages [data-pa="2"] [data-o]').evaluate((el) => {
+          const r = document.createRange()
+          r.setStart(document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!, 5)
+          return { x: r.getBoundingClientRect().x, y: el.getBoundingClientRect().y, height: el.getBoundingClientRect().height }
+        })
         const second = (await v.page.locator('.de-pages [data-pa="1"] [data-o]').boundingBox())!
-        await make({ v, text: { x: third.x + third.width / 2, y: third.y + third.height / 2 }, margin: { x: page.x + 20, y: second.y + second.height / 2 } })
+        await make({ v, text: { x: third.x, y: third.y + third.height / 2 }, margin: { x: page.x + 20, y: second.y + second.height / 2 } })
         await v.page.waitForTimeout(150)
-        // the case is what it says
+        // the case is what it says: what a program selects may end outside; what the mouse does ends in the text (#186)
         const outside = await v.page.evaluate(() => {
           const s = getSelection()!
           return !s.isCollapsed && [s.anchorNode!, s.focusNode!].some((n) => !(n instanceof Element ? n : n.parentElement!).closest('[data-pa]'))
         })
-        expect(outside).toBe(true)
+        expect(outside).toBe(name.startsWith('a range'))
         await input(v)
         return { v, saved: await saved(v), shown: await shown(v) }
       }

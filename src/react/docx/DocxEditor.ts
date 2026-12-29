@@ -2519,6 +2519,34 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.pendingNoRefocus = false
   }
 
+  beyond(pa: string, dir: 1 | -1): string | undefined {
+    const { blocks } = this.st
+    let [bi, ri, ci, pi] = path(pa)
+    const t = blocks[bi]
+    if (ri !== undefined && t?.t === 'tbl') {
+      for (pi += dir; t.rows[ri]; ri += dir, ci = dir > 0 ? 0 : t.rows[ri]?.cells.length - 1, pi = NaN) {
+        if (this.inHidden(`${bi}.${ri}`)) continue
+        for (; t.rows[ri].cells[ci]; ci += dir, pi = NaN) {
+          const list = t.rows[ri].cells[ci].blocks
+          for (pi = Number.isNaN(pi) ? (dir > 0 ? 0 : list.length - 1) : pi; list[pi]; pi += dir) if (this.takesCaret(`${bi}.${ri}.${ci}.${pi}`)) return `${bi}.${ri}.${ci}.${pi}`
+        }
+      }
+    }
+    for (let i = bi + dir; blocks[i]; i += dir) {
+      const next = this.takesCaret(String(i)) ? String(i) : this.cellPa(i, dir)
+      if (next) return next
+    }
+    return undefined
+  }
+
+  goTo(sel: Sel) {
+    this.input.restore(sel)
+    // (the view shows it once it is drawn)
+    this.pendingSel = sel
+    this.pendingNoRefocus = false
+    this.changed()
+  }
+
   /** Moves the caret (or selection); when that place is not drawn, the view goes there. */
   private moveTo(sel: Sel) {
     if (this.input.restore(sel)) return this.moved(sel)
