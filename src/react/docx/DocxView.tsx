@@ -44,7 +44,7 @@ import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } fro
 import { BlockView, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
-import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
+import { changedRows, joinRows, lineStarts, paraLines, PROBE_CSS, scaleIn, tableLines, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, useStrings } from '../strings'
@@ -424,7 +424,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   /** the place of the document at the top of the box, as drawn */
   const scrollY = Math.max(0, Math.min(maxLogicalY, scroll.y + scrollOffset))
   const scrollToY = scroll.to
-  const scrollByY = scroll.by
+  /** by `px` on screen, which are more or fewer of the box where the host shows the viewer scaled */
+  const scrollByY = (px: number) => {
+    const sc = scrollRef.current
+    if (sc) scroll.by((px * sc.offsetHeight) / (sc.getBoundingClientRect().height || sc.offsetHeight))
+  }
   const renderedScroll = useRef(scroll.y)
   useIsoLayoutEffect(() => { renderedScroll.current = scroll.y })
   // A native scroll changes the viewport before useScroll's frame-batched
@@ -716,29 +720,45 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   useIsoLayoutEffect(() => {
     const el = measureRef.current
     if (!el || !queue.length || !meta || !fontsReady) return
+    // The host may show the viewer scaled: what is read on screen is brought back to the px of the page. Hidden, nothing
+    // can be read: the blocks wait. A box that has a size again is told of (`useSize`), one scaled up from nothing (a
+    // dialog that opens) is looked at until it is there
+    const probe = el.lastElementChild
+    // (a CSS `zoom` of the host lays out with other roundings, and makes no line of a table thinner than a pixel: taken back)
+    const zoomed = (scrollRef.current as { currentCSSZoom?: number } | null)?.currentCSSZoom ?? 1
+    if (zoomed !== 1 || el.style.zoom) el.style.zoom = String(1 / zoomed)
+    const k = scaleIn(probe)
+    if (!k) {
+      if (!scrollRef.current?.clientWidth) return
+      let raf = requestAnimationFrame(function look() {
+        if (scaleIn(probe)) bump()
+        else raf = requestAnimationFrame(look)
+      })
+      return () => cancelAnimationFrame(raf)
+    }
     // (tab stops change where the lines break: laid out before the lines are read)
     layoutTabs(el)
     const spaces = queue.map((q) => spaceIn(q.i))
-    const res = queue.map((q, k) => {
-      const c = el.children[k]?.firstElementChild as HTMLElement | undefined
+    const res = queue.map((q, n) => {
+      const c = el.children[n]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
-      const part = parts[k]
+      const part = parts[n]
       if (part) {
         const [a, b] = part.rows
         if (a === b) return { h: part.height, l: part.lines }
-        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1))
-        if (rows) return joinRows(part.lines, part.height, { lines: rows, height: c!.getBoundingClientRect().height }, a, b)
+        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1), k)
+        if (rows) return joinRows(part.lines, part.height, { lines: rows, height: unscaled(c!.getBoundingClientRect().height, k) }, a, b)
       }
-      if (c && q.b.t === 'tbl') l = tableLines(c, q.b)
+      if (c && q.b.t === 'tbl') l = tableLines(c, q.b, 0, q.b.rows.length, k)
       else if (c && q.b.t === 'p') {
-        l = paraLines(c)
+        l = paraLines(c, k)
         if (q.starts && l.ys.length > 2) {
-          const at = lineStarts(c, l.ys)
+          const at = lineStarts(c, l.ys, k)
           // lines that cannot be told apart: the paragraph is not cut
           l = at ? { ys: l.ys, at } : { ys: [l.ys[0], l.ys[l.ys.length - 1]] }
         }
       }
-      return { h: c?.getBoundingClientRect().height ?? 0, l }
+      return { h: c ? unscaled(c.getBoundingClientRect().height, k) : 0, l }
     })
     const dt = performance.now() - renderStart
     const save = () => {
@@ -1759,6 +1779,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 </div>
               )
             })}
+            <div style={PROBE_CSS} />
           </div>
         )}
         <div
