@@ -65,7 +65,7 @@ export interface PastedCell {
 const DATA_IMG = /^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml)[;,]/i
 const MAX_IMG = 25_000_000
 
-type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationLine' | 'color' | 'backgroundColor' | 'fontSize' | 'fontFamily' | 'verticalAlign' | 'width' | 'height'
+type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationLine' | 'color' | 'backgroundColor' | 'fontSize' | 'fontFamily' | 'verticalAlign' | 'width' | 'height' | 'whiteSpace' | 'whiteSpaceCollapse'
 type HStyle = Partial<Record<StyleKey, string>>
 
 /** What the conversion reads of a node: a DOM node, or one of the light parser's */
@@ -80,8 +80,8 @@ export interface HElement extends HNode {
   getAttribute(name: string): string | null
 }
 
-/** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it */
-export type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean }
+/** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it. `pre`: of a paste, its white space counts (`<pre>`, `white-space`) */
+export type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean; pre?: boolean }
 
 export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR'])
 /** the block elements that are a paragraph even when they hold nothing; any other is one only for the text it holds */
@@ -103,6 +103,26 @@ const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCR
 const ITEM_TEXT = /^(?:P|DIV)$/
 /** of a file: any other box that is not a paragraph of its own does too */
 const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
+
+/**
+ * Whether the white space in an element of a paste counts. (A table starts anew: so it is in a page of no doctype, as
+ * what the clipboard holds is. `pre-line` keeps the line breaks alone, and is read as before: as `normal`.)
+ */
+function keepsSpace(el: HElement, base: boolean | undefined): boolean | undefined {
+  const said = el.style.whiteSpaceCollapse || el.style.whiteSpace || ''
+  if (/^(?:pre|pre-wrap|break-spaces|preserve)(?:\s|$)/i.test(said)) return true
+  if (/^(?:normal|nowrap|pre-line|initial|collapse|preserve-breaks|preserve-spaces)(?:\s|$)/i.test(said)) return false
+  return el.tagName === 'PRE' ? true : el.tagName === 'TABLE' ? false : base
+}
+
+/** what stands in the text for a tab in what Word copies: spaces, or the line it is filled with (a table of contents) */
+const TAB_FILL = /^[\s\u00a0._\u00b7-]*$/
+
+/** how many tabs an element of Word's stands for (`mso-tab-count:1 dotted`) */
+function msoTabs(el: HElement, css: string): number {
+  const m = /(?:^|;)\s*mso-tab-count:\s*(\d{1,2})(?!\d)/i.exec(css)
+  return m && TAB_FILL.test(textOf(el)) ? Number(m[1]) : 0
+}
 
 function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
@@ -193,6 +213,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   if (st.verticalAlign === 'super') s.va = 'sup'
   else if (st.verticalAlign === 'sub') s.va = 'sub'
   if (!s.hidden && hides(el)) s.hidden = true
+  if (base.paste) s.pre = keepsSpace(el, base.pre)
   return s
 }
 
@@ -226,7 +247,7 @@ function light(color: string | undefined): boolean {
 function toRun(text: string, c0: Ctx): Inline {
   // (light text on a box's dark background keeps that background, or it would not be seen)
   const c: Ctx = c0.box && !c0.hl && light(c0.color) && !light(c0.box) ? { ...c0, hl: c0.box } : c0
-  const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, ...rest } = c
+  const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, pre: _pre, ...rest } = c
   const s: RunStyle = { ...rest }
   if (fontName) s.font = cssFont(fontName)
   const d: RunSet = {}
@@ -367,15 +388,28 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   let item: PastedPara | null = null
   /** `item` while it has nothing in it but the white space of the source */
   const emptyItem = () => (item && item.runs.every((r) => r.t === 'text' && r.text === ' ') ? item : null)
+  /** the runs of a paste whose spaces count, at the edges of a paragraph too */
+  const kept = new Set<Inline>()
+  const block = (n: HNode | undefined) => n?.nodeType === 1 && PASTED_BLOCK.has((n as HElement).tagName)
   /** a run of the current paragraph, read from `node` */
   const add = (run: Inline, node: HNode) => {
     ;(cur ?? para()).runs.push(run)
     read.from?.set(run, node as LNode)
   }
   const walk = (node: HNode, c: Ctx, list: 'bullet' | 'number' | undefined, depth: number, pre: boolean, listId?: object) => {
-    for (const child of Array.from(node.childNodes)) {
+    const nodes = Array.from(node.childNodes)
+    for (const [i, child] of nodes.entries()) {
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
+        // (white space beside a block is how the source is laid out, also where white space counts)
+        const keep = c.pre && !(/^[ \t\r\n\f]*$/.test(text) && (block(nodes[i - 1]) || block(nodes[i + 1])))
+        if (keep) {
+          if (!text) continue
+          const run = toRun(text.replace(/\r\n?/g, '\n'), c)
+          kept.add(run)
+          add(run, child)
+          continue
+        }
         // (white space between two elements is no paragraph of its own; a no-break space is not white space)
         if (!pre && !cur && (read.from || read.special ? /^[ \t\r\n\f]*$/.test(text) : !text.trim())) continue
         // a file is shown as a browser shows it, its no-break spaces kept; into a document they come as spaces
@@ -401,6 +435,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       // Word writes the list marker as text of its own, in an element it marks to be ignored: the paragraph is the item
       if (/mso-list:\s*ignore/i.test(css)) {
         if (cur) markers.set(cur, textOf(el).replace(/\s+/g, ''))
+        continue
+      }
+      const tabs = c.paste ? msoTabs(el, css) : 0
+      if (tabs) {
+        add(toRun('\t'.repeat(tabs), styleOf(el, c)), el)
         continue
       }
       if (el.tagName === 'BR') {
@@ -501,7 +540,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           // (every one: two lists one after the other are two lists, the second counting from 1 again)
           olStart = { depth: nextDepth, n: Number.isInteger(n) && n >= 0 && n <= 32767 ? n : 1 }
         }
-        walk(el, st, nextList, nextDepth, pre || el.tagName === 'PRE', isList ? {} : listId)
+        walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), isList ? {} : listId)
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoLevel(css) : null
         if (made && mso) {
@@ -529,14 +568,14 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const trimEnd = (p: PastedPara) => {
     p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
     // (white space can be several runs: before `</body>` and after it)
-    for (let last = p.runs[p.runs.length - 1]; last?.t === 'text' && !(last.text = last.text.replace(/ +$/, '')); last = p.runs[p.runs.length - 1]) {
+    for (let last = p.runs[p.runs.length - 1]; last?.t === 'text' && !(last.text = last.text.replace(kept.has(last) ? /(\n) +$/ : /() +$/, '$1')); last = p.runs[p.runs.length - 1]) {
       p.runs.pop()
       if (!file) break
     }
   }
   for (const p of out) {
     const first = p.runs[0]
-    if (first?.t === 'text') first.text = first.text.replace(/^ +/, '')
+    if (first?.t === 'text' && !kept.has(first)) first.text = first.text.replace(/^ +/, '')
     trimEnd(p)
     // A line break that ends a block ends its last line, and no line comes after it (in a document one does): `a<br>` is
     // one line, `<p><br></p>` an empty one.
