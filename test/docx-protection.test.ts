@@ -140,6 +140,27 @@ const only = async () => {
   return { ...d, said }
 }
 
+test('a bookmark stays after Enter at the start of its paragraph and typing over the start of it (#296)', async () => {
+  const body = para('above') + '<w:p><w:bookmarkStart w:id="7" w:name="here"/><w:r><w:t>named</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>' + para('below')
+  for (const only of [false, true])
+    for (const accept of [false, true]) {
+      const d = await load(await bareDocx(body))
+      d.ed.tracking = true
+      d.ed.tracksOnly = only
+      opEnter(d.ed, caret('1'))
+      await d.settle()
+      opInsert(d.ed, { a: { pa: '0', o: 2 }, f: { pa: '2', o: 2 } }, 'x')
+      await d.settle()
+      const judge = await d.reopen()
+      judge.ed.review(accept, true)
+      const saved = await judge.reopen()
+      expect(saved.blocks.map((b) => (b.t === 'p' ? [b.runs.map((r) => (r.t === 'text' ? r.text : '')).join(''), b.bm] : b.t))).toEqual(
+        accept ? [['abxmed', ['here']], ['below', undefined]] : [['above', undefined], ['named', ['here']], ['below', undefined]],
+      )
+      for (const x of [saved, judge, d]) x.close()
+    }
+})
+
 describe('a document that takes tracked changes only (#296)', () => {
   const cells = span('2.0.0.0', 0, '2.0.1.0', 1)
   /** what of `from` was copied or cut, put in at `to` */

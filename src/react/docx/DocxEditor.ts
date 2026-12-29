@@ -2862,7 +2862,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     next[0] = { ...was[0], runs: next[0].runs, edited: true }
     // (all of what the cell held is replaced, whatever the two have in common)
     const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
-    return trackEdit(was, next, '0', all, all, mark, [0, 0], !this.client.info?.imported, this.tracksOnly || this.cutting).next
+    const out = trackEdit(was, next, '0', all, all, mark, [0, 0], !this.client.info?.imported, this.tracksOnly || this.cutting).next
+    // (under ids of their own, as in a cell that is filled without marks: a paragraph the table had before is left as
+    // it is now by who undoes this, and by the others in a room, who then lack those that came in beside it)
+    const ids = new Map(was.map((p) => [p.pid, this.nextPid++]))
+    return out.map((p) => (ids.has(p.pid) ? { ...p, pid: ids.get(p.pid), from: p.from ?? p.pid, orig: this.origOf(p), edited: true } : p))
   }
 
   /** a selection dragged out of the editor takes what a copy of it would */

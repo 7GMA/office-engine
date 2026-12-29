@@ -298,6 +298,17 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     const orig = [...(theirOwn.get(q.pid) ?? []), ...origOf(q).filter((id) => !taken.has(id))]
     if (orig.join() !== origOf(q).join()) out[k] = { ...q, orig, edited: true }
   })
+  // (one that went without a trace, the author's Enter at the start of a paragraph, gives it to the next that stays)
+  const held = new Set(out.flatMap(origOf))
+  let homeless: number[] = []
+  for (const b of before) {
+    const k = out.findIndex((q) => q.pid === b.pid)
+    if (k < 0) homeless.push(...origOf(b).filter((id) => !held.has(id)))
+    else if (homeless.length) {
+      out[k] = { ...out[k], orig: [...new Set([...homeless, ...origOf(out[k])])], edited: true }
+      homeless = []
+    }
+  }
 
   // the caret: after the kept text when it was past the removal (typing over a selection, Delete), else where it was
   // (a note's reference and its mark are one place: Delete before the two, or in the mark, is at the start as well)
