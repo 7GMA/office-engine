@@ -170,21 +170,27 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 77: Mermaid, PlantUML and Graphviz texts are drawn as other pictures (lines that are now read, a note of those that
+ *   are not), and some that could not be drawn are: a Markdown, HTML or diagram file with one opens as another document
+ *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
  */
-export const OPS_REV = 76
+export const OPS_REV = 77
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 76
+export const MARKDOWN_REV = 77
+
+/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 49
+export const HTML_REV = 77
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

@@ -5,7 +5,7 @@
  * Everything a document may hold besides (colors, sizes, alignment, merged cells…) is left out here, on purpose.
  */
 import { cleanAddress, cleanAlt } from '../docx/away'
-import { DIAGRAM_NAME, FENCE_LANG, renderDiagrams, type DiagramImage, type DiagramLang } from '../diagram'
+import { diagramAlt, FENCE_LANG, renderDiagrams, type DiagramImage, type DiagramLang } from '../diagram'
 import type { Block as DocBlock, Inline as DocInline, Paragraph, Table } from '../docx/types'
 import { hash128, hexOf } from '../hash'
 import { dataPicture } from '../htmlimport'
@@ -386,7 +386,7 @@ export function unitsOfSource(md: string): SourceUnits {
         const images = lang ? diagrams(lang, text) : null
         if (images)
           for (const image of images) {
-            const run: Run = { t: '', m: 0, pic: another(), alt: `${DIAGRAM_NAME[lang!]} diagram` }
+            const run: Run = { t: '', m: 0, pic: another(), alt: diagramAlt(lang!, image) }
             add({ k: 'text', q, depth, h: 0, list: 0, num: 0, runs: [run] }, from, to, { image })
           }
         else add({ k: 'code', q, depth, lang: b.lang, text }, from, to)
