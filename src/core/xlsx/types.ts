@@ -686,6 +686,15 @@ export const MAX_JOINED = 100
 /** how many cells `link` gives a link at once: each has an entry of its own in the file, and Excel reads 65,530 of a sheet */
 export const MAX_LINKED = 10_000
 
+/** the longest address, or place in the workbook, a link of a file for Excel may have */
+export const MAX_LINK = 2079
+
+/** why a link is refused that is longer than that */
+export const LINK_LONG = 'This link is too long: Excel takes 2,079 characters at most'
+
+/** why links are refused that a sheet has no room for (see `MAX_SPLIT`) */
+export const LINKS_FULL = 'Too many links: a sheet takes 65,530 at most'
+
 export type SheetOp =
   | { op: 'insertRows' | 'deleteRows' | 'insertCols' | 'deleteCols'; at: number; n: number }
   | { op: 'merge' | 'unmerge'; range: Range; mode?: 'all' | 'across' | 'down' }

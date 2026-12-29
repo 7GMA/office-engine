@@ -509,7 +509,7 @@ export async function pptxDigest(pres: PptxPresentation): Promise<string> {
   for (const s of pres.meta.slides) {
     const rels = await pkg.rels(s.path)
     const what = new Map<string, string>()
-    const idle = idleLinks(rels, await pkg.text(s.path))
+    const idle = await idleLinks(pkg, s.path)
     for (const r of rels.values()) {
       if (isCommentRel(r.type) || idle.has(r.id)) continue
       let to = r.target

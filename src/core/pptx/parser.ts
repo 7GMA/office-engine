@@ -1306,7 +1306,10 @@ export class PptxPresentation {
     const pkg = this.pkg.fork()
     if (this.keepDeleted) writeDeleted(pkg, this.deleted)
     else {
-      for (const s of this.meta.slides) if (this.pkg.has(s.path)) await pkg.removeRels(s.path, idleLinks(await pkg.rels(s.path), await pkg.text(s.path)))
+      for (const { path } of this.meta.slides) {
+        const idle = this.pkg.has(path) ? await idleLinks(this.pkg, path) : undefined
+        if (idle?.size) await pkg.removeRels(path, idle)
+      }
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)
     }

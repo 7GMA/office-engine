@@ -60,6 +60,27 @@ test('a sheet: Ctrl+K puts a link in, edits it and takes it off; the keys are th
   expect(v.errors).toEqual([])
 })
 
+test('a sheet: a link that is too long, and one more than a sheet takes, are refused with the reason; typed, both stay text', async () => {
+  // (too large for an address of its own)
+  const body = Buffer.from(await (await sheet(`<hyperlinks>${Array.from({ length: 65_530 }, (_, i) => `<hyperlink ref="F${i + 1}" location="B2"/>`).join('')}</hyperlinks>`)).arrayBuffer())
+  const v = await viewer({ src: 'gen/full.xlsx', name: 'full.xlsx', editable: true, onSave: true }, { viewport: { width: 1500, height: 600 }, setup: (v) => v.ctx.route('**/gen/*', (r) => r.fulfill({ body })) })
+  const long = 'https://site.test/'.padEnd(3000, 'a')
+  await v.clickCell('A1')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, long)
+  expect(await v.toast()).toBe('This link is too long: Excel takes 2,079 characters at most')
+  await v.page.keyboard.press('Control+k')
+  await answer(v, 'site.test')
+  await v.page.waitForFunction(() => document.querySelector('.de-toast')?.textContent?.includes('Too many links: a sheet takes 65,530 at most'))
+  await v.clickCell('A4')
+  await v.page.keyboard.type('www.site.test')
+  await v.page.keyboard.press('Enter')
+  await v.waitShown('A4', 'www.site.test')
+  expect((await savedLinks(v, SHEET)).filter((x) => !x.startsWith('F'))).toEqual([])
+  // (each refusal is a line of the console, too)
+  expect(v.errors.filter((x) => !/too long|Too many links/.test(x))).toEqual([])
+})
+
 test('a sheet: the menu and the toolbar; an empty cell gets the address as its text; one that cannot be used is refused', async () => {
   const v = await openSheet()
   await v.clickCell('B3')

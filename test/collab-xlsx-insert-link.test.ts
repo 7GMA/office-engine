@@ -9,8 +9,8 @@ import { book, rows, unzip } from './xlsx-builder'
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const file = () => book({ sheets: [{ name: 'Data', rows: rows([['c', 3], ['a', 1], ['b', 2]]) }, { name: 'Other', rows: rows([['x']]) }] })
 
-async function open(hub: CollabHub, name: string) {
-  const client = await DocumentClient.open(await file(), { worker: false, name: 'a.xlsx' })
+async function open(hub: CollabHub, name: string, of: () => Promise<Blob> = file) {
+  const client = await DocumentClient.open(await of(), { worker: false, name: 'a.xlsx' })
   const transport = new MemoryTransport(hub, () => 1)
   const collab = startCollab(client, { transport, room: 'x', user: { name } })
   return { client, transport, collab }
@@ -93,3 +93,78 @@ for (const [name, [one, two, want]] of Object.entries(pairs))
       expect(await state(b.client)).toEqual(await state(a.client))
       if (want && !name.includes('typed over') && !name.includes('sort')) expect(await state(a.client)).toEqual(before)
     }, 30_000)
+
+/** a sheet with room for `room` links more */
+const nearly = (room: number) => async () => {
+  const many = Array.from({ length: 65_530 - room }, (_, i) => `<hyperlink ref="F${i + 1}" location="B2"/>`).join('')
+  return book({ sheets: [{ name: 'Data', rows: rows([['c', 3], ['a', 1], ['b', 2]]), tail: `<hyperlinks>${many}</hyperlinks>` }] })
+}
+const block = (c: number, n: number) => ({ r0: 0, c0: c, r1: n - 1, c1: c })
+const fill = (x: C, c: number, n: number, link: unknown = { to: 'https://site.test' }) => x.call('xlsx.sheetOp', 0, { op: 'link', range: block(c, n), link } as any)
+
+/** two edits of which the sheet has room for one: [each, the links then with the first one first, with the second one first] */
+const last: Record<string, [(a: C) => Promise<unknown>, (b: C) => Promise<unknown>, number, number]> = {
+  'four links and four others': [(a) => fill(a, 7, 4), (b) => fill(b, 8, 4), 4, 4],
+  'four links and two addresses typed': [(a) => fill(a, 7, 4), (b) => b.call('xlsx.set', 0, [3, 4].map((r) => ({ r, c: 0, input: 'www.one.test', link: true }))), 4, 2],
+  'four links and a cell cleared that had one': [(a) => fill(a, 7, 4), (b) => b.call('xlsx.sheetOp', 0, { op: 'clear', range: block(5, 1) } as any), 3, 3],
+  // (F1 filled to the right over G1:J1: four more)
+  'four links and one filled into four cells': [(a) => fill(a, 11, 4), (b) => b.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 5, r1: 0, c1: 9 }, dir: 'right' } as any), 8, 4],
+  // (a fill and a paste are not refused, as they were not before: the links after it are)
+  'four links and three pasted': [(a) => fill(a, 7, 4), (b) => b.call('xlsx.sheetOp', 0, { op: 'paste', range: block(9, 3), from: block(5, 3), cells: Array.from({ length: 3 }, () => [[1, 'x', 0, null, false, { link: { at: 'B2' } }]]) } as any), 7, 3],
+}
+for (const [name, [one, two, firstOne, firstTwo]] of Object.entries(last))
+  for (const first of [0, 1])
+    test(`a sheet nearly full of links: ${name}, ${first ? 'the second' : 'the first'} heard of first: one answer in every copy`, async () => {
+      const hub = new CollabHub()
+      const a = await open(hub, 'Ann', nearly(5))
+      const b = await open(hub, 'Bo', nearly(5))
+      await settle([a.collab, b.collab])
+      const errors: string[] = []
+      for (const x of [a, b]) x.collab.session.on('error', (e: Error) => errors.push(e.message))
+      await Promise.all((first ? [b, a] : [a, b]).map((x) => (x === a ? one(a.client) : two(b.client))))
+      await settle([a.collab, b.collab])
+      const xml = async (c: C) => (await unzip((await c.call('save')) as Blob)).text('xl/worksheets/sheet1.xml')
+      const [xa, xb] = [await xml(a.client), await xml(b.client)]
+      expect(xa).toBe(xb)
+      const n = xa.match(/<hyperlink /g)!.length - 65_525
+      expect([firstOne, firstTwo]).toContain(n)
+      expect(n).toBe(first ? firstTwo : firstOne)
+      expect(errors).toEqual([])
+      expect(await state(b.client)).toEqual(await state(a.client))
+    }, 60_000)
+
+test('links taken off come back by Undo while the sheet has room: not once others put links in meanwhile', async () => {
+  const hub = new CollabHub()
+  const a = await open(hub, 'Ann', nearly(5))
+  const b = await open(hub, 'Bo', nearly(5))
+  await settle([a.collab, b.collab])
+  const xml = async (c: C) => (await unzip((await c.call('save')) as Blob)).text('xl/worksheets/sheet1.xml')
+  const count = async () => {
+    await settle([a.collab, b.collab])
+    const [xa, xb] = [await xml(a.client), await xml(b.client)]
+    expect(xa).toBe(xb)
+    return xa.match(/<hyperlink /g)!.length
+  }
+  await fill(a.client, 5, 10, null)
+  expect(await count()).toBe(65_515)
+  await a.client.call('xlsx.undo')
+  expect(await count()).toBe(65_525)
+  await a.client.call('xlsx.redo')
+  await settle([a.collab, b.collab])
+  await fill(b.client, 7, 15)
+  expect(await count()).toBe(65_530)
+  await a.client.call('xlsx.undo')
+  expect(await count()).toBe(65_530)
+  // (a row put in above: what the step says goes along)
+  await b.client.call('xlsx.undo')
+  await settle([a.collab, b.collab])
+  await fill(a.client, 5, 20, null)
+  await settle([a.collab, b.collab])
+  await b.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 0, n: 1 } as any)
+  await settle([a.collab, b.collab])
+  const left = await count()
+  await fill(b.client, 8, 65_530 - left)
+  expect(await count()).toBe(65_530)
+  await a.client.call('xlsx.undo')
+  expect(await count()).toBe(65_530)
+}, 60_000)

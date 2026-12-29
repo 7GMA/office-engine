@@ -50,14 +50,15 @@ export function namedIn(xml: string): Set<string> {
 }
 
 /**
- * The relationships of links put in here that slide `xml` does not name: of a link taken off or undone, or put in by an
+ * The relationships of links put in here that `slide` does not name: of a link taken off or undone, or put in by an
  * edit that was rolled back and is nothing now (its shape was deleted by someone else). Which of them a copy of a room
  * has hangs on what it went through, so they are no part of the slide: not saved, and not compared.
  */
-export function idleLinks(rels: Rels, xml: string): Set<string> {
-  const made = [...rels.values()].filter((r) => r.external && r.type.endsWith('/hyperlink') && madeId(r.id))
+export async function idleLinks(pkg: OpcPackage, slide: string): Promise<Set<string>> {
+  // (few slides have one: the slide, which may be large, is read only then)
+  const made = [...(await pkg.rels(slide)).values()].filter((r) => r.external && r.type.endsWith('/hyperlink') && madeId(r.id))
   if (!made.length) return new Set()
-  const named = namedIn(xml)
+  const named = namedIn(await pkg.text(slide))
   return new Set(made.filter((r) => !named.has(r.id)).map((r) => r.id))
 }
 

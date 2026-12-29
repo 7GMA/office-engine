@@ -623,6 +623,8 @@ export const de: Strings = {
     inFormulas: 'In Formeln',
     validation: 'Datenüberprüfung…',
     linkNote: 'Eine Stelle in der Arbeitsmappe beginnt mit #, zum Beispiel #Tabelle2!A1',
+    linkLong: 'Dieser Link ist zu lang: Excel nimmt höchstens 2.079 Zeichen',
+    linksFull: 'Zu viele Links: Ein Blatt nimmt höchstens 65.530',
     validationTitle: 'Datenüberprüfung',
     validationCells: (ref: string) => `Werteliste für ${ref}`,
     validationValues: 'Hier eingegebene Werte',

@@ -636,6 +636,8 @@ export const zhCn: Strings = {
     /** data validation: the list of values cells take, its dialog, the dropdown of a cell */
     validation: '数据验证…',
     linkNote: '工作簿中的位置以 # 开头，例如 #Sheet2!A1',
+    linkLong: '链接太长：Excel 最多接受 2,079 个字符',
+    linksFull: '链接过多：一个工作表最多 65,530 个',
     validationTitle: '数据验证',
     validationCells: (ref: string) => `${ref} 的值列表`,
     validationValues: '在此输入的值',

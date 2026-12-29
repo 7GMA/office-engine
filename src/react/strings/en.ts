@@ -647,6 +647,8 @@ export const en = {
     validation: 'Data validation…',
     /** under the address of a link */
     linkNote: 'A place in the workbook starts with #, as in #Sheet2!A1',
+    linkLong: 'This link is too long: Excel takes 2,079 characters at most',
+    linksFull: 'Too many links: a sheet takes 65,530 at most',
     validationTitle: 'Data validation',
     validationCells: (ref: string) => `List of values for ${ref}`,
     validationValues: 'Values typed here',

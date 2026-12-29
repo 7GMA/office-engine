@@ -172,3 +172,78 @@ describe('an address typed into a cell', () => {
     expect(link(lets, 'A1', { to: 'https://site.test' })).rejects.toThrow('protected')
   })
 })
+
+describe('what a file for Excel may have', () => {
+  /** `n` links in column F, one a row */
+  const many = (n: number, more = '') => `<hyperlinks>${Array.from({ length: n }, (_, i) => `<hyperlink ref="F${i + 1}" location="B2"/>`).join('')}${more}</hyperlinks>`
+  const MOST = 65_530
+  const count = async (o: Opened) => (await saved(o)).links.length
+  const over = (n: number) => ({ r0: 0, c0: 7, r1: n - 1, c1: 7 })
+  const add = (o: Opened, n: number, to: LinkHeld | null = { to: 'https://site.test' }, g = over(n)) => o.engine.call('xlsx.sheetOp', [0, { op: 'link', range: g, link: to }])
+
+  test('an address, or a place in the workbook, of 2,079 characters; a longer one is refused, or, typed, stays text', async () => {
+    const o = await openBook(await book({ sheets: sheets() }))
+    const long = (n: number) => 'https://site.test/'.padEnd(n, 'a')
+    await link(o, 'A1', { to: long(2079) })
+    await link(o, 'B1', { at: `Data!${'A1,'.repeat(691)}A` })
+    await type(o, 'A3', long(2079))
+    const had = (await saved(o)).links
+    expect(had).toHaveLength(3)
+    for (const x of [{ to: long(2080) }, { to: long(9000) }, { at: 'A'.repeat(2080) }]) expect(link(o, 'A1', x)).rejects.toThrow('too long: Excel takes 2,079 characters')
+    await type(o, 'B3', long(2080))
+    // (what is counted is the address the file gets, not the text typed)
+    await type(o, 'C3', `www.${'b'.repeat(2068)}.test`)
+    expect([(await o.shown(0, 2, 1)).length, await look(o, 'B3'), await links(o, 'B3'), await links(o, 'C3')]).toEqual([2080, PLAIN, [], []])
+    expect((await saved(o)).links).toEqual(had)
+    // over a linked cell: a text that names one address does not lead to another
+    await type(o, 'A3', long(2100))
+    expect(await links(o, 'A3')).toEqual([])
+    await o.engine.call('xlsx.undo', [])
+    expect((await saved(o)).links).toEqual(had)
+  })
+
+  test('65,530 links on a sheet: the last ones go in, one more is refused or stays text; one changed is none more', async () => {
+    const o = await openBook(await book({ sheets: sheets({ tail: many(MOST - 3) }) }))
+    expect(add(o, 4)).rejects.toThrow('Too many links: a sheet takes 65,530')
+    expect([await count(o), await o.shown(0, 0, 7)]).toEqual([MOST - 3, ''])
+    await add(o, 2)
+    await type(o, 'A3', 'www.site.test')
+    await type(o, 'B3', 'www.site.test')
+    expect([await count(o), await o.shown(0, 2, 1), await look(o, 'A3'), await look(o, 'B3')]).toEqual([MOST, 'www.site.test', LINK, PLAIN])
+    // changed: another address for ten cells that have one, typed and put in
+    await add(o, 10, { to: 'https://other.test' }, { r0: 0, c0: 5, r1: 9, c1: 5 })
+    await type(o, 'F11', 'www.other.test')
+    expect(await count(o)).toBe(MOST)
+    // of ten cells five have none
+    expect(add(o, 10, undefined, { r0: 0, c0: 7, r1: 6, c1: 7 })).rejects.toThrow('Too many links')
+    // room again once one is taken off; the other sheet has its own
+    await link(o, 'F20', null)
+    await type(o, 'B4', 'www.site.test')
+    expect([await count(o), (await links(o, 'B4')).length]).toEqual([MOST, 1])
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'link', range: over(5), link: { to: 'https://site.test' } }])
+    expect((await o.engine.call('xlsx.cell', [1, 4, 7]) as any).links).toHaveLength(1)
+  }, 60_000)
+
+  test('a link over a range counts as one until part of it is changed: then as one for each cell', async () => {
+    const o = await openBook(await book({ sheets: sheets({ tail: many(MOST - 10, '<hyperlink ref="H1:H13" location="B2"/>') }) }))
+    // (one cell of 13 changed or freed: twelve entries at least)
+    expect(add(o, 1, null)).rejects.toThrow('Too many links')
+    expect(add(o, 3)).rejects.toThrow('Too many links')
+    expect(await count(o)).toBe(MOST - 9)
+    await add(o, 13, null)
+    expect(await count(o)).toBe(MOST - 10)
+    await add(o, 10)
+    expect(await count(o)).toBe(MOST)
+  }, 60_000)
+
+  test('a file that came with more keeps them, and may change them; it gets no further ones', async () => {
+    const o = await openBook(await book({ sheets: sheets({ tail: many(MOST + 5) }) }))
+    await link(o, 'F1', { to: 'https://site.test' })
+    expect(link(o, 'A1', { to: 'https://site.test' })).rejects.toThrow('Too many links')
+    await link(o, 'F2', null)
+    expect(await count(o)).toBe(MOST + 4)
+    // and back, by Undo
+    await o.engine.call('xlsx.undo', [])
+    expect(await count(o)).toBe(MOST + 5)
+  }, 60_000)
+})

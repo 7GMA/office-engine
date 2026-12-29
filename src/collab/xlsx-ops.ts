@@ -6,6 +6,7 @@ import { isRuns, rowsFrom } from '../core/xlsx/filtered'
 import { blockSize, carryCut, cutFrom, lineRow, mappedClip, pasteCut, pendingCut } from '../core/xlsx/clip'
 import type { EnterOptions, FmtPatchX, HeaderRename, XRec } from '../core/xlsx/editor'
 import { numberSyntax } from '../core/number-input'
+import { findLinks } from '../core/url'
 import type { CommentOp } from './comments'
 import { cuts, followRecord, readableRecord, shiftIdx, shiftRange, shiftSpan, type SheetChange } from './xlsx-record'
 
@@ -574,6 +575,9 @@ const ALL: Range = { r0: 0, c0: 0, r1: Number.MAX_SAFE_INTEGER, c1: Number.MAX_S
 /** a cell edit that enters text with line breaks: the cell is set to wrap (derived style) and its row grows */
 const multiline = (op: XOp) => op.t === 'set' && op.cells.some((c) => c.input.includes('\n'))
 
+/** whether a cell typed may become a link of its own (`CellInput.link`) */
+const address = (c: CellInput) => c.link === true && typeof c.input === 'string' && findLinks(c.input, 1).length > 0
+
 /** a cell edit that may give its cell a number format (derived style): a date or a percentage typed into a cell without one */
 const formats = (op: XOp) => {
   if (op.t !== 'set') return false
@@ -583,7 +587,7 @@ const formats = (op: XOp) => {
   const pattern = (input: string) => /^\s*[=+@-]|[$€£¥₫₩₹₽₱฿%]|^\s*\d{1,3}(,\d{3})+|^\s*\d{1,4}[-/]\d{1,2}[-/]\d{1,4}/.test(input) || local(input)
   // what a cell says it was read as tells: a number given a format, the mark of an apostrophe put on or taken off, a
   // formula given the format of what it reads. (The patterns stay beside it, for the cells that say nothing.)
-  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true || c.link === true
+  const says = (c: CellInput) => (c.read?.[0] === 'n' && !!c.read[2]) || c.read?.[0] === "'" || (c.read?.[0] === 'f' && !!c.fmt) || c.unquote === true || address(c)
   return op.cells.some((c) => says(c) || pattern(c.input))
 }
 
@@ -722,6 +726,12 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   const styles = (o: XOp) =>
     (o.t === 'fmt' && !o.patch.clear && (o.patch.xf === undefined || o.patch.style !== undefined)) || (o.t === 'sheet' && (o.op.op === 'link' || (o.op.op === 'paste' && !!o.op.styles))) || multiline(o) || formats(o)
   if (pending.some(styles) && remote.some(styles)) return true
+  // Links put in are none where the sheet has no room for them by then: what brings or takes links on the other side
+  // goes before or after them, the same for all. (Not asked of the sheet: a cut and paste is of two.)
+  const links = (o: XOp) => (o.t === 'sheet' && o.op.op === 'link') || (o.t === 'set' && o.cells.some(address))
+  const counts = (o: XOp) =>
+    o.t === 'replace' || (o.t === 'set' && o.cells.some((c) => c.input === '' || address({ ...c, link: true }))) || (o.t === 'sheet' && ['link', 'clear', 'fill', 'paste', 'merge', 'sort'].includes(o.op.op))
+  if ((pending.some(links) && remote.some(counts)) || (remote.some(links) && pending.some(counts))) return true
   // The rules of a sheet (data validations) are one list, in order (a cell takes the first rule that has it), and a
   // rule some of whose cells a change takes is cut in pieces: two changes of the rules of one sheet give the same list
   // only in one order, even on cells apart (a rule put on B1 and one on B3, the rule A1:C3 had there cut in other
