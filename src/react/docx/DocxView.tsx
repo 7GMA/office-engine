@@ -1881,6 +1881,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             setFind((f) => ({ ...f, open: true, q, idx: 0, page: undefined }))
           }}
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
+          onFirst={() => gotoMatch(0)}
           onClose={closeFind}
           tick={find.tick}
           onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}

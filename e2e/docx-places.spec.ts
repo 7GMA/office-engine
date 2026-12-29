@@ -130,7 +130,7 @@ test('with tracked changes, Find reads across deleted text in a header and in a 
   await v.page.waitForFunction(() => document.querySelector('.de-find-count')?.textContent === '1 / 3')
   for (let i = 0; i < 3; i++) {
     await v.page.locator('.de-find input').first().press('Enter')
-    await v.page.waitForFunction((n) => document.querySelector('.de-find-count')?.textContent === `${n} / 3`, ((i + 1) % 3) + 1)
+    await v.page.waitForFunction((n) => document.querySelector('.de-find-count')?.textContent === `${n} / 3`, (i % 3) + 1)
     await v.page.waitForFunction(() => [...(CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get('de-find-cur') ?? []].map(String).join('') === 'oneXXXtwo')
   }
   expect(v.errors).toEqual([])
