@@ -7,7 +7,7 @@ import { MAY_CHANGE } from '../src/core/docx/changes'
 import type { Paragraph, Table } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
-import { opInsert } from '../src/react/edit/input'
+import { opDelete, opInsert } from '../src/react/edit/input'
 import { bareDocx, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
 import { caret, load, tableAt, textOf } from './docx-table-harness'
 import { problems } from './docx-valid'
@@ -415,3 +415,14 @@ for (const accept of [true, false])
       expect(await d.xml()).toBe(was)
       d.close()
     })
+
+test('a letter typed where bold text was deleted before its format was rejected is not shown bold', async () => {
+  const d = await load(await bareDocx(p(`<w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr><w:t>Look</w:t></w:r>` + run(' tail'))))
+  opDelete(d.ed, { a: { pa: '0', o: 2 }, f: { pa: '0', o: 4 } })
+  await d.settle()
+  await d.ed.reviewAll(false)
+  await d.settle()
+  opInsert(d.ed, caret('0', 2), 'x')
+  expect((d.blocks[0] as Paragraph).runs.map((r) => r.t === 'text' && !!r.s.b)).not.toContain(true)
+  d.close()
+})

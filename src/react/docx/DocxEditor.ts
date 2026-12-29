@@ -3690,6 +3690,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     this.applyResult({ blocks: {}, markers: res.markers, ...(res.notes ? { notes: res.notes } : {}) }, this.writes, false)
     this.batched(() => this.askAgain(res.pids))
+    // (what was deleted before had the look of a change that is decided now)
+    this.input.forgetLook()
     if (res.count) this.onDirty?.()
     this.changed()
   }
