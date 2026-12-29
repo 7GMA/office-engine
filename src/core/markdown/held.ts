@@ -135,8 +135,13 @@ export function settle(runs: Run[], drop = 0): Run[] {
     kept.push(c)
   }
   while (kept.length && (space(kept[kept.length - 1].t) || kept[kept.length - 1].t === '\n')) kept.pop()
+  // (a formula and a footnote's mark say no link: a space beside them is of the link of the text beyond them)
+  const within = (r: Run | undefined) => !!r && (!!r.math || !!r.note || space(r.t))
+  let before: Run | undefined
+  let next = 0
   for (let i = 0; i < kept.length; ) {
     if (!space(kept[i].t)) {
+      if (!within(kept[i])) before = kept[i]
       i++
       continue
     }
@@ -144,18 +149,14 @@ export function settle(runs: Run[], drop = 0): Run[] {
     while (j < kept.length && space(kept[j].t)) j++
     const a = kept[i - 1]
     const b = kept[j]
-    // (a formula and a footnote's mark say no link: that is of the text beyond them)
-    let x = i - 1
-    while (x > 0 && bareOf(kept[x], kept[i].href)) x--
-    let y = j
-    while (y < kept.length - 1 && bareOf(kept[y], kept[i].href)) y++
-    const [left, right] = [kept[x], kept[y]]
+    for (next = Math.max(next, j); within(kept[next]); ) next++
+    const [left, right] = kept[i].href ? [before, kept[next]] : [a, b]
     for (let k = i; k < j; k++) {
       // (in a code span a space is a space of code)
       // (a space is of a link only when it was: two links to one address stay two)
       const own = kept[k].href
-      const mk = shared(kept[k].mk, left.mk, right.mk)
-      kept[k] = { t: kept[k].t, m: a.m & b.m, ...(own && left.href === own && right.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
+      const mk = shared(kept[k].mk, left?.mk, right?.mk)
+      kept[k] = { t: kept[k].t, m: a.m & b.m, ...(own && left?.href === own && right?.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
     }
     i = j
   }
@@ -167,9 +168,6 @@ export function settle(runs: Run[], drop = 0): Run[] {
   }
   return out
 }
-
-/** whether a run in a link to `href` has no link of its own: a formula, a footnote's mark, a space between two of them */
-const bareOf = (r: Run, href: string | undefined) => !!href && (!!r.math || !!r.note || space(r.t))
 
 /** the marks in all of the three */
 function shared(own?: string, a?: string, b?: string): string | undefined {

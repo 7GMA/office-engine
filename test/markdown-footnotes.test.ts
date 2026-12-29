@@ -5,6 +5,7 @@ import { DocxDocument } from '../src/core/docx/parser'
 import type { Block, Paragraph, Table } from '../src/core/docx/types'
 import type { DrawItem } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
+import { unitsOfSource } from '../src/core/markdown/held'
 import { saveMarkdown } from '../src/core/markdown/save'
 import { OpcPackage } from '../src/core/opc'
 import { plainToOffice } from '../src/core/plain'
@@ -184,6 +185,8 @@ test('a hostile file takes no time: thousands of marks, definitions and open bra
   const at = performance.now()
   expect(render(many).match(/<li id="fn-/g)).toHaveLength(n)
   for (const md of ['[^'.repeat(50_000), '[^1]'.repeat(50_000) + '\n\n[^1]: a\n', '[^1]:'.repeat(20_000), '[^1]: x\n'.repeat(20_000), '> '.repeat(500) + '[^1]: a[^1]']) render(md)
+  // (the spaces between them are looked at once each)
+  for (const mark of ['[^1]', '$x$']) unitsOfSource(`a [x${` ${mark}`.repeat(20_000)} y](https://e.org)\n\n[^1]: a\n`)
   expect(performance.now() - at).toBeLessThan(5000)
 })
 
