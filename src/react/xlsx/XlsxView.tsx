@@ -82,6 +82,7 @@ import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/fo
 import { useRoving } from '../common/roving'
 import { Repeat } from '../edit/repeat'
 import { sheetCommand } from './sheet-keys'
+import { docOf, sizeObserver, winOf } from '../common/dom'
 
 const BLOCK = 128
 /** the height of the column headings */
@@ -938,7 +939,7 @@ function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) 
         const need = own.reduce((sum, w) => sum + w, 0) + (own.length - 1) * (parseFloat(css.columnGap) || 0) + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight)
         ref.current?.style.setProperty('--xlsx-tabs-need', `${Math.ceil(need)}px`)
       }
-      watch.current = { ro: new ResizeObserver(measure), tabs: new Set(), measure }
+      watch.current = { ro: sizeObserver(row, measure), tabs: new Set(), measure }
     }
     const { ro, tabs, measure } = watch.current
     const now = new Set(row.children)
@@ -1343,7 +1344,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
       else if (at.right > box.right) strip.scrollLeft += at.right - box.right
     }
     // (and when the strip's width changes: the figures beside it come after it is first laid out)
-    const sized = new ResizeObserver(reveal)
+    const sized = sizeObserver(strip, reveal)
     sized.observe(strip)
     return () => sized.disconnect()
   }, [shownTab, tabCount, headless])
@@ -2489,7 +2490,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (to === 'name') nameRef.current?.focus({ preventScroll: true })
       // (the field that was clicked went with the grid before, a font size: the keyboard is not left nowhere. Asked after
       // the click: while the cell is left, nothing has the keyboard yet)
-      else setTimeout(() => (!document.activeElement || document.activeElement === document.body) && target?.isConnected && target.focus({ preventScroll: true }))
+      else setTimeout(() => (!docOf(target).activeElement || docOf(target).activeElement === docOf(target).body) && target?.isConnected && target.focus({ preventScroll: true }))
     } else takeFocus(target)
     return () => {
       if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: scroll.now() }
@@ -3567,10 +3568,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     const no = await client.call('xlsx.refused', store.indexOf(e.sheet), cells, typed).catch(() => null)
     // (typing in another cell by now, or gone to another sheet: not called back)
-    const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement
+    const page = docOf(scrollRef.current)
+    const at = (scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? page.activeElement
     if (!no || !editableNow.current || e.refused === e.value || editNow.current || sid !== e.sheet || !scrollRef.current) return
     // (a dialog or a field of the page has the keyboard by now: the cell is open again, the keyboard is not taken from there)
-    unasked.current = !!at && at !== document.body && (!!at.closest('[role="dialog"]') || !scrollRef.current.closest('.de-root')?.contains(at))
+    unasked.current = !!at && at !== page.body && (!!at.closest('[role="dialog"]') || !scrollRef.current.closest('.de-root')?.contains(at))
     // (the block it was typed in is selected again, that cell the active one)
     if (cells.length === 1) setSel(sel)
     setEdit({ ...e, refused: e.value, caret: e.value.length, caretEnd: e.value.length, sync: e.sync + 1 })
@@ -3585,9 +3587,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const pressing = useRef(false)
   useEffect(() => {
     const on = (e: MouseEvent) => void (pressing.current = e.type === 'mousedown')
-    for (const t of ['mousedown', 'mouseup'] as const) addEventListener(t, on, true)
+    const win = winOf(scrollRef.current)
+    for (const t of ['mousedown', 'mouseup'] as const) win.addEventListener(t, on, true)
     return () => {
-      for (const t of ['mousedown', 'mouseup'] as const) removeEventListener(t, on, true)
+      for (const t of ['mousedown', 'mouseup'] as const) win.removeEventListener(t, on, true)
     }
   }, [])
   /** `to`: what takes the keyboard from the field that is left */
@@ -3603,8 +3606,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       lastRun.current = write(e, [{ r: e.r, c: e.c, input: value, link: true }], { r0: e.r, c0: e.c, r1: e.r, c1: e.c }, row)
     } else if (row) lastRun.current = addRowFor(row)
     // (a save enters it while a field of the page is typed in: `to` is not told, so where the keyboard is counts)
-    const now = to === undefined ? ((scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? document.activeElement) : to
-    const left = now !== document.body && leaves(now)
+    const now = to === undefined ? ((scrollRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? docOf(scrollRef.current).activeElement) : to
+    const left = now !== docOf(scrollRef.current).body && leaves(now)
     // (the grid of the other sheet has a Name box and a toolbar of its own)
     if (e.sheet !== sid) return backTo(e, move, left && (to === nameRef.current ? 'name' : !scrollRef.current?.closest('.de-xlsx')?.contains(to as Element) && 'left'))
     if (Array.isArray(move)) moveBy(move[0], move[1], false)
@@ -4016,8 +4019,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!edit.refused || !pressing.current) return
     const { caret, caretEnd } = edit
     const up = () => setTimeout(() => el.isConnected && root.activeElement === el && el.setSelectionRange(caret, caretEnd))
-    addEventListener('mouseup', up, { once: true, capture: true })
-    return () => removeEventListener('mouseup', up, true)
+    const win = winOf(el)
+    win.addEventListener('mouseup', up, { once: true, capture: true })
+    return () => win.removeEventListener('mouseup', up, true)
   }, [edit?.sync, inCell, edit !== null]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const readCaret = (el: HTMLTextAreaElement) => {
@@ -4569,7 +4573,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!res.sheetwide && !kept) t.goto = { r: r0, c: c0, to: { r: r1, c: c1 } }
     if (res.sheet === store.indexOf(store.shown)) return store.emit()
     // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
-    store.focusGrid = !!grid?.contains(document.activeElement)
+    store.focusGrid = !!grid?.contains(docOf(grid).activeElement)
     onSheet(res.sheet)
   }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
@@ -5285,9 +5289,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       afterDrag.current = null
       if (fn) setTimeout(fn, 0)
     }
-    window.addEventListener('mouseup', up)
+    const win = winOf(scrollRef.current)
+    win.addEventListener('mouseup', up)
     return () => {
-      window.removeEventListener('mouseup', up)
+      win.removeEventListener('mouseup', up)
       stopOut.current?.()
     }
   }, [])
@@ -5318,11 +5323,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const ops = runs.map(([a, b]): SheetOp => (along === 'col' ? { op: 'colWidth', c0: a, c1: b, px } : { op: 'rowHeight', r0: a, r1: b, px }))
       store.lastCommand.command((g) => g.sizePicked(along, px), () => void (ops.length > 1 ? onEach(ops) : sheetOp(ops[0])))
     }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up, { once: true })
+    const win = winOf(scrollRef.current)
+    win.addEventListener('mousemove', move)
+    win.addEventListener('mouseup', up, { once: true })
     return () => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
+      win.removeEventListener('mousemove', move)
+      win.removeEventListener('mouseup', up)
     }
   })
 
@@ -5570,8 +5576,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
   /** a press outside the filter card put the keyboard somewhere that is neither the card nor the grid: a box of the bar */
   const keyboardElsewhere = () => {
-    const a = document.activeElement
-    return !!a && a !== document.body && !a.closest('.de-filtercard') && !scrollRef.current?.contains(a) && a !== editRef.current
+    const page = docOf(scrollRef.current)
+    const a = page.activeElement
+    return !!a && a !== page.body && !a.closest('.de-filtercard') && !scrollRef.current?.contains(a) && a !== editRef.current
   }
   /** opens the list of a filter column: the values are read from the worker (the rows not shown yet included) */
   const openFilter = (col: number) => {
@@ -5860,8 +5867,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       ...comment,
       { label: onLink ? str.edit.editLinkMenu : str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: () => void askLink(linkHeld.current.menu) },
       onLink && { label: str.edit.removeLink, icon: 'unlink', run: () => setLink(linkHeld.current.menu ?? linkedCells(), null) },
-      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), sep: true, run: () => document.execCommand('cut') },
-      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), run: () => document.execCommand('copy') },
+      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), sep: true, run: () => docOf(scrollRef.current).execCommand('cut') },
+      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), run: () => docOf(scrollRef.current).execCommand('copy') },
       {
         label: str.edit.paste,
         icon: 'paste',
@@ -6038,12 +6045,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       window.clearTimeout(timer)
       timer = 0
     }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('blur', rest)
+    const win = winOf(scrollRef.current)
+    win.addEventListener('mousemove', move)
+    win.addEventListener('blur', rest)
     stopOut.current = () => {
       rest()
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('blur', rest)
+      win.removeEventListener('mousemove', move)
+      win.removeEventListener('blur', rest)
       stopOut.current = null
     }
   }

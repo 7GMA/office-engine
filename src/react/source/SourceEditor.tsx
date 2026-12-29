@@ -5,6 +5,7 @@ import { WayOut } from '../common/focus'
 import { isApple } from '../common/keys'
 import { Icon } from '../edit/Toolbar'
 import { langOf, useStrings } from '../strings'
+import { sizeObserver } from '../common/dom'
 
 export interface SourceEditorProps {
   text: string
@@ -102,7 +103,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   }
   useLayoutEffect(() => {
     // (a pane resized or shown, or a text of another size: a font arrived, the page zoomed)
-    const seen = new ResizeObserver(look)
+    const seen = sizeObserver(scroll.current!, look)
     seen.observe(scroll.current!)
     seen.observe(code.current!)
     return () => seen.disconnect()

@@ -8,6 +8,7 @@ import { flushSync } from 'react-dom'
 import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { WayOut } from '../common/focus'
 import { cmd, isApple, keyOf, repeatKey } from '../common/keys'
+import { docOf, isShadow, getSel } from '../common/dom'
 
 export interface RichPara {
   runs: RRun[]
@@ -998,7 +999,7 @@ const elementAt = (root: HTMLElement, x: number, y: number) => (root.getRootNode
 function pointIn(root: HTMLElement, x: number, y: number): [Node, number] | null {
   const scope = root.getRootNode()
   const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
-  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
+  const at = doc.caretPositionFromPoint?.(x, y, isShadow(scope) ? { shadowRoots: [scope] } : undefined)
   if (at) return [at.offsetNode, at.offset]
   const range = doc.caretRangeFromPoint?.(x, y)
   return range ? [range.startContainer, range.startOffset] : null
@@ -1151,12 +1152,7 @@ function domIn(pel: HTMLElement, at: number): [Node, number] {
   return last ? [last, last.textContent?.length ?? 0] : [pick, 0]
 }
 
-/** Selection object that can see into the shadow root containing `node` (web component embeds). */
-export function getSel(node: Node): Selection | null {
-  const rn = node.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | Document
-  if (typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot && typeof rn.getSelection === 'function') return rn.getSelection()
-  return (node.ownerDocument ?? document).getSelection()
-}
+export { getSel }
 
 interface SelPoints {
   anchorNode: Node | null
@@ -1176,15 +1172,8 @@ export function selIn(root: HTMLElement): Sel | null {
 
 /** both ends of the selection, as nodes inside the shadow root containing `root` when there is one */
 export function selPoints(root: HTMLElement): SelPoints | null {
-  const rn = root.getRootNode()
   const s = getSel(root)
   if (!s) return null
-  if (typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot && s.anchorNode && !root.contains(s.anchorNode)) {
-    // standard path for shadow trees (Safari / Firefox / new Chrome)
-    const gc = (s as Selection & { getComposedRanges?: (o: { shadowRoots: ShadowRoot[] }) => StaticRange[] }).getComposedRanges
-    const r = gc?.call(s, { shadowRoots: [rn] })[0]
-    if (r) return { anchorNode: r.startContainer, anchorOffset: r.startOffset, focusNode: r.endContainer, focusOffset: r.endOffset }
-  }
   // Firefox selects the cells of a table dragged over as cells: a range around each one, counted in its row. Read as
   // the selection from the start of the first cell to the end of the last one.
   const row = (n: Node | null) => n?.nodeType === 1 && (n as Element).tagName === 'TR'
@@ -1271,6 +1260,8 @@ export class RichInput {
   /** A live formatting target remains valid while a focused host control owns DOM focus. */
   private formatTarget: Sel | null = null
   private attachedRoot: HTMLElement | null = null
+  /** the document listened on: the one the root was in when it was attached */
+  private doc: Document | null = null
   private commandSelection: Sel | null = null
   formatting = false
   /** select all: the model selection covers every paragraph, the DOM one only what is rendered (`acts`: when it was made) */
@@ -1333,6 +1324,7 @@ export class RichInput {
     root.addEventListener('beforeinput', this.onBeforeInput)
     root.addEventListener('compositionstart', this.onCompStart)
     root.addEventListener('compositionupdate', this.onCompUpdate)
+    root.addEventListener('compositionend', this.onTold, true)
     root.addEventListener('compositionend', this.onCompEnd)
     root.addEventListener('keydown', this.onKeyDown)
     root.addEventListener('mousedown', this.onMouseDown)
@@ -1346,6 +1338,7 @@ export class RichInput {
     root.addEventListener('dragstart', this.onDragStart)
     root.addEventListener('drop', this.onDrop)
     // (on the document: the element dragged may be drawn anew before its drag ends)
+    const document = (this.doc = docOf(root))
     document.addEventListener('dragend', this.onDragEnd, true)
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
@@ -1366,6 +1359,7 @@ export class RichInput {
     r.removeEventListener('beforeinput', this.onBeforeInput)
     r.removeEventListener('compositionstart', this.onCompStart)
     r.removeEventListener('compositionupdate', this.onCompUpdate)
+    r.removeEventListener('compositionend', this.onTold, true)
     r.removeEventListener('compositionend', this.onCompEnd)
     r.removeEventListener('keydown', this.onKeyDown)
     r.removeEventListener('mousedown', this.onMouseDown)
@@ -1378,6 +1372,7 @@ export class RichInput {
     r.removeEventListener('paste', this.onPaste)
     r.removeEventListener('dragstart', this.onDragStart)
     r.removeEventListener('drop', this.onDrop)
+    const document = this.doc!
     document.removeEventListener('dragend', this.onDragEnd, true)
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
@@ -1705,7 +1700,7 @@ export class RichInput {
     for (;;) {
       if (active.contains(scope)) return null
       const tree = scope.getRootNode()
-      if (!(tree instanceof ShadowRoot)) return active
+      if (!isShadow(tree)) return active
       scope = tree.host
     }
   }
@@ -1897,7 +1892,34 @@ export class RichInput {
     this.host.onTyped?.(ordered(this.host, sel)[0], text)
   }
 
-  private onBeforeInput = (e: InputEvent) => {
+  /**
+   * The reader's edits come by these events, and the page is drawn before each handler returns: what comes next, a key in
+   * the same millisecond, finds the caret where the edit left it. React does so by itself for an event it sees in
+   * `window.event`, which is not set for one in a shadow root: in `<office-viewer>` the page was drawn after the keys
+   * that followed, and they acted where the caret had been.
+   */
+  private onBeforeInput = (e: InputEvent) => flushSync(() => this.beforeInput(e))
+  private onKeyDown = (e: KeyboardEvent) => flushSync(() => this.keyPressed(e))
+  private onCopy = (e: ClipboardEvent) => flushSync(() => this.copy(e))
+  private onDrop = (e: DragEvent) => flushSync(() => this.drop(e))
+
+  /**
+   * The end of a composition is also told of from inside a script: as React takes the focused text away or makes it
+   * read-only while it commits, where nothing can be drawn at once, and by a `blur()` or `focus()` of our own or of the
+   * host's. Only an event the browser tells of by itself has the microtask of one listener run before the next one.
+   */
+  private bare = false
+  private onTold = () => {
+    this.bare = false
+    queueMicrotask(() => (this.bare = true))
+  }
+  private onCompEnd = (e: CompositionEvent) => {
+    const end = () => this.endComposition(e.data ?? '')
+    if (this.bare) flushSync(end)
+    else end()
+  }
+
+  private beforeInput(e: InputEvent) {
     const t = e.inputType
     // (the browser tells of a selection a moment after it made it)
     this.keepIn()
@@ -2089,8 +2111,6 @@ export class RichInput {
     root.focus({ preventScroll: true })
   }
 
-  private onCompEnd = (e: CompositionEvent) => this.endComposition(e.data ?? '')
-
   private endComposition(text: string) {
     const sel = this.composing
     this.composing = null
@@ -2112,7 +2132,7 @@ export class RichInput {
     this.host.composed?.()
   }
 
-  private onKeyDown = (e: KeyboardEvent) => {
+  private keyPressed(e: KeyboardEvent) {
     this.keepIn()
     if (!MODIFIER_KEYS.has(e.key)) this.press = null
     this.keyDown(e)
@@ -2526,7 +2546,7 @@ export class RichInput {
    * insertion, the second at a place read after the first redrew the text, and sometimes only the first: not taken.
    * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point).
    */
-  private onDrop = (e: DragEvent) => {
+  private drop(e: DragEvent) {
     const src = this.dragged
     this.dragged = null
     // (a file dropped is not put in here either, but is left to whoever opens files: see `beforeinput`)
@@ -2587,7 +2607,7 @@ export class RichInput {
     if (this.gone()) e.preventDefault()
   }
 
-  private onCopy = (e: ClipboardEvent) => {
+  private copy(e: ClipboardEvent) {
     if (this.gone() && e.type === 'cut') return e.preventDefault()
     if (e.type === 'cut') this.settle()
     const sel = this.live()

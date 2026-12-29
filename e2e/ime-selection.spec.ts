@@ -849,3 +849,24 @@ describe('a command while an input method composes (#1161)', () => {
       expect(v.errors).toEqual([])
     })
 })
+
+// A composition also ends from inside a script: React takes the focused text away, or makes it read-only, as it commits
+// (nothing can be drawn at once there, and React says so in the console), or the host's script moves the focus (#1160)
+describe('a composition ended by the page itself', () => {
+  const ends: [string, (v: Viewer) => Promise<unknown>][] = [
+    ['the host makes the document read-only', (v) => v.page.evaluate(() => window.__setProps({ editable: false }))],
+    ['the host gives another document', async (v) => v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'other.docx' }), Buffer.from(await (await bareDocx(para('Other'))).arrayBuffer()).toString('base64'))],
+    ['a script takes the focus', (v) => v.page.evaluate(() => (document.activeElement as HTMLElement).blur())],
+  ]
+  for (const [what, end] of ends)
+    test(`${what}: no error`, async () => {
+      const v = await open(para('Alpha '))
+      await select(v, ['0', 6], ['0', 6])
+      const cdp = await v.ctx.newCDPSession(v.page)
+      await cdp.send('Input.imeSetComposition', { text: 'ka', selectionStart: 2, selectionEnd: 2 })
+      await v.page.waitForTimeout(100)
+      await end(v)
+      await v.page.waitForTimeout(500)
+      expect(v.errors).toEqual([])
+    })
+})
