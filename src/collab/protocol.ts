@@ -234,8 +234,10 @@
  *   columns others insert or delete meanwhile; `rowHeight` without `px` takes the heights of rows away
  * - 111: a footnote of a Markdown file is a mark in the text and a note of its own (it was text, and a paragraph for the
  *   definition), so older operations do not apply to the document: see `MARKDOWN_REV`
+ * - 112: a paragraph made of a heading or another by Enter, while someone's table on its way splits that one, keeps the
+ *   style and alignment given to it since (`blocksOverStarts`)
  */
-export const OPS_REV = 111
+export const OPS_REV = 112
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

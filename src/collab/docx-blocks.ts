@@ -366,6 +366,25 @@ function blocksOverStarts(op: BlocksOp, prior: ParasOp): BlocksOp | undefined {
     })
   }
   const before = [...op.before.slice(0, j.first), ...e.next.map((p) => ({ p: p.pid! })), ...op.before.slice(j.first + e.before.length)]
+  // (a paragraph of `prior` this one has nothing to do with is kept in place, not written: a style given to it since stays; its
+  // place is still told, for what is typed there and for an Enter in it)
+  const wrote = toldBy(op).set
+  /** the paragraphs of a list by id (null: more than one has it) */
+  const byId = (list: Block[]) => {
+    const all = new Map<number, Paragraph | null>()
+    for (const b of list) if (isPara(b) && b.pid !== undefined) all.set(b.pid, all.has(b.pid) ? null : b)
+    return all
+  }
+  const [made, is] = [byId(e.next), byId(next)]
+  const touched = new Set<number>()
+  for (const [from, a, b, to, at] of moved) {
+    const p = made.get(from)
+    if (from !== to || a || at || (p && b !== textOf(p).length)) touched.add(from).add(to)
+  }
+  for (const [pid, p] of made) {
+    const q = is.get(pid)
+    if (p && q && !wrote.has(pid) && !touched.has(pid) && textOf(q) === textOf(p)) set.delete(pid)
+  }
   return { ...out, before, next, set: [...set], moved }
 }
 

@@ -948,7 +948,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (next.length > 1) next.push(i > b[0] ? { ...this.emptied(i - 1, first), orig: [] } : this.emptied(i - 1, first))
       if (i < b[0]) next.push(x)
     }
-    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s })
+    // (the text joined to the first paragraph looks as that one's style says, as when no table was between)
+    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s }, true, true)
     return s
   }
 
