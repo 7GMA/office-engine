@@ -539,6 +539,9 @@ export class PptxEditor implements RichHost<EPara> {
   cmp(a: string, b: string) {
     return Number(a) - Number(b)
   }
+  allSelected() {
+    return this.input.selectingAll
+  }
   withRuns(p: EPara, runs: RRun[]): EPara {
     return runs.length ? { ...p, runs } : { ...p, runs, caret: markOf(p.runs) ?? p.caret }
   }

@@ -15,7 +15,7 @@ import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
-import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { pictureKey } from './own-pictures'
@@ -482,6 +482,10 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   selectAll() {
     this.input.selectAll()
+  }
+
+  allSelected() {
+    return this.input.selectingAll
   }
 
   /**
@@ -2705,7 +2709,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // a table needs the paragraph split where it goes: the selection is deleted first
     if (items.some((p) => p.table) && !collapsed(sel)) {
       const [s] = ordered(this, sel)
-      opDelete(this, sel)
+      // (text after the table goes into what is left there: not into a paragraph of which nothing was selected)
+      opDelete(this, items[items.length - 1].table ? sel : typedOver(this, sel).sel)
       sel = { a: s, f: s }
     }
     let at = sel
