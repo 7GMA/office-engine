@@ -155,6 +155,36 @@ describe('a style sheet', () => {
   })
 })
 
+describe('while changes are tracked', () => {
+  const three = '<p style="text-align:center">x</p><p style="text-align:right">y</p><h3 style="text-align:center">z</h3>'
+  const [sheet, plain] = [para('ab', '<w:jc w:val="both"/>'), 'justify|']
+  const tracked = async (o: number, accept: boolean, body = sheet, f = o) => {
+    const d = await load(await bareDocx(body))
+    docs.push(d)
+    d.ed.styles = (d as unknown as { meta?: { styles: [] } }).meta?.styles ?? []
+    d.ed.input.sel = () => d.ed.input.lastSel
+    d.ed.input.readSel = () => null
+    d.ed.setTracking(true)
+    d.ed.pasteRich({ a: { pa: '0', o }, f: { pa: '0', o: f } }, { files: [], getData: (t: string) => (t === 'text/html' ? three : '') } as unknown as DataTransfer)
+    await Bun.sleep(5)
+    await d.settle()
+    const again = await d.reopen()
+    docs.push(again)
+    again.ed.review(accept, true)
+    await again.settle()
+    return look(again)
+  }
+  test('rejected, the paragraph pasted into is as it was, wherever the caret stood', async () => {
+    for (const [o, f] of [[0, 0], [1, 1], [2, 2], [0, 2], [0, 1], [1, 2]]) expect([o, f, await tracked(o, false, sheet, f)]).toEqual([o, f, [`${plain}ab`]])
+    expect(await tracked(0, false, para('', '<w:jc w:val="both"/>'))).toEqual([plain])
+  })
+  test('accepted, what is a paragraph of its own has its alignment', async () => {
+    expect(await tracked(0, true)).toEqual(['center|x', 'right|y', `${plain}zab`])
+    expect(await tracked(1, true)).toEqual([`${plain}ax`, 'right|y', 'center|zb'])
+    expect(await tracked(0, true, para(''))).toEqual(['|x', 'right|y', 'center|z'])
+  })
+})
+
 test('mails and files are read as before: without names, sheets and alignment of a paste', () => {
   const html = '<style>p{color:red}</style><p align=center style="color:red;background:yellow">A&nbsp;&nbsp;B</p>'
   expect(htmlToParas(html, false, { tables: true })).toEqual([{ runs: [{ t: 'text', text: 'A B', s: {}, d: undefined, href: undefined }], heading: undefined, list: undefined, level: undefined }] as never)

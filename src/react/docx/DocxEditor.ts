@@ -3127,7 +3127,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [from, to] = ordered(this, sel)
     const whole = !from.o && (to.o === plen((this.para(to.pa)?.runs ?? []) as RRun[]) || (!to.o && to.pa !== from.pa))
     if (items.length > 1 || (whole && this.takesKind(sel, items[0]))) {
-      for (const n of new Set(items.map((p) => p.heading))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
+      const same = this.keepsLook(sel, items.length)
+      for (const n of new Set(items.map((p, i) => (same(i) ? undefined : p.heading)))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
     }
     // a table needs the paragraph split where it goes: the selection is deleted first
     if (items.some((p) => p.table) && !collapsed(sel)) {
@@ -3176,12 +3177,25 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
   }
 
+  /**
+   * Which of `n` pasted paragraphs become part of one that is there, and leave its look alone: none, but while changes
+   * are tracked. Formatting is not tracked, so a paste that is rejected would leave the look of the paragraph that stays
+   * (see `resolveMarks`): the one pasted into at its start, else the first one.
+   */
+  private keepsLook(sel: Sel, n: number): (i: number) => boolean {
+    if (!this.tracking) return () => false
+    const [s] = ordered(this, sel)
+    const last = !s.o && !!this.para(s.pa)?.runs.some((r) => r.tc?.k !== 'ins')
+    return (i) => (i === 0 && !(last && collapsed(sel))) || (i === n - 1 && (last || !collapsed(sel)))
+  }
+
   private pasteParas(sel: Sel, paras: PastedPara[]) {
     const lines = paras.map((p) => p.runs as RRun[])
     const headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
     const at = this.para(ordered(this, sel)[0].pa)
     const into = at?.sid
     const alone = paras.length === 1 && this.takesKind(sel, paras[0])
+    const same = this.keepsLook(sel, paras.length)
     const props = paras.map((p, i) => {
       if (paras.length === 1 && !alone) return undefined
       // a paragraph after a list item is split from it and would stay an item
@@ -3195,14 +3209,15 @@ export class DocxEditor implements RichHost<Paragraph> {
       // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
       const back = under === undefined && !!paras[i - 1]?.under
       // (nor is one after a centered one centered: it stands as the paragraph pasted into)
-      const straight = !!paras[i - 1]?.align && p.align !== paras[i - 1].align
-      if (!h && !p.list && !leaves && !over && !back && under === undefined && !p.align && !straight) return undefined
+      const align = same(i) ? undefined : p.align
+      const straight = !!paras[i - 1]?.align && align !== paras[i - 1].align
+      if (!h && !p.list && !leaves && !over && !back && under === undefined && !align && !straight) return undefined
       return (q: Paragraph) => {
         if (straight) {
           const { align: _of, ...pd } = q.pd ?? {}
           q = { ...q, pd: at?.pd?.align === undefined ? pd : { ...pd, align: at.pd.align }, ps: { ...q.ps, align: at?.ps.align } }
         }
-        q = this.aligned(q, p.align)
+        q = this.aligned(q, align)
         const plain = over !== undefined && q.sid === over
         const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
         // (a heading after a heading is not the second half of it: its style says whether it starts a page)
