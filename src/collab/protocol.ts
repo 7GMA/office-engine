@@ -128,8 +128,9 @@
  * - 53: a slide's shape that grows to its text is sized by its text rectangle (`size` is what the text takes without
  *   the rectangle's margins), and one flipped vertically keeps the side
  *   its text begins at, which is the other one
+ * - 54: a picture inserted as SVG comes with its raster, and both are written (`svg` of an image operation)
  */
-export const OPS_REV = 53
+export const OPS_REV = 54
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

@@ -95,6 +95,9 @@ const MIME: Record<string, PlainFormat> = dict({
   'text/x-plantuml': 'plantuml',
 })
 
+/** plain formats saved back as themselves: Markdown and HTML built again from the document when it was edited, SVG and source files from their text */
+export const SAVES_SOURCE = new Set<PlainFormat>(['markdown', 'html', 'svg', 'code'])
+
 /** formats whose text is kept to be shown: next to the document (and edited there), or (code) as the view itself */
 export const HAS_SOURCE = new Set<PlainFormat>(['markdown', 'html', 'svg', 'mermaid', 'plantuml', 'graphviz', 'code'])
 

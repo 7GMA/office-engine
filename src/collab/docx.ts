@@ -69,7 +69,7 @@ export type DocxOp =
    * others are only told of it, see `arrived`
    */
   | { t: 'none'; pids: number[] }
-  | { t: 'image'; key: string; bytes: Uint8Array; ext: string }
+  | { t: 'image'; key: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
   | { t: 'link'; key: string; url: string }
   | { t: 'call'; method: string; args: unknown[] }
   | CommentOp
@@ -177,7 +177,7 @@ function checkOp(op: DocxOp): void {
   if (op.t === 'call') {
     if (!isSharedCall(op.method, op.args)) throw bad()
   } else if (op.t === 'image') {
-    if (!text(op.key, 200) || !(op.bytes instanceof Uint8Array) || typeof op.ext !== 'string' || !IMAGE_EXT.test(op.ext)) throw bad()
+    if (!text(op.key, 200) || !(op.bytes instanceof Uint8Array) || typeof op.ext !== 'string' || !IMAGE_EXT.test(op.ext) || (op.svg !== undefined && !(op.svg instanceof Uint8Array))) throw bad()
   } else if (op.t === 'link') {
     if (!text(op.key, 200) || !text(op.url, 8192)) throw bad()
   } else if ((op.t === 'paras' || op.t === 'blocks') && !hasIds(op.next)) throw bad()
@@ -553,7 +553,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         return this.submit({ t: 'comment', cid: args[0] as string, c: args[1] as CommentOp['c'] })
       case 'docx.image': {
         const bytes = new Uint8Array((args[0] as ArrayBuffer).slice(0))
-        return this.submit({ t: 'image', key: this.key(), bytes, ext: args[1] as string })
+        const svg = args[2] ? new Uint8Array((args[2] as ArrayBuffer).slice(0)) : undefined
+        return this.submit({ t: 'image', key: this.key(), bytes, ext: args[1] as string, ...(svg ? { svg } : {}) })
       }
       case 'docx.link':
         return this.submit({ t: 'link', key: this.key(), url: args[0] as string })
@@ -717,7 +718,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   private async fetchRes(op: DocxOp) {
     checkOp(op)
     if (op.t === 'image' && !this.res.has(op.key)) {
-      const r = await this.client.direct('docx.image', op.bytes.slice().buffer as ArrayBuffer, op.ext)
+      const r = await this.client.direct('docx.image', op.bytes.slice().buffer as ArrayBuffer, op.ext, op.svg?.slice().buffer as ArrayBuffer | undefined)
       this.res.set(op.key, r)
       this.resKey.set(r.rid, op.key)
     } else if (op.t === 'link' && !this.res.has(op.key)) {

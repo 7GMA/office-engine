@@ -711,6 +711,8 @@ export class PptxPresentation {
   // ---------------------------------------------------------------- editing
 
   private genMaps = new Map<string, GenPara[]>()
+  /** of the pictures put in that have an SVG version: the raster's media part → the SVG's (see `addImagePart`) */
+  svgOf = new Map<string, string>()
   /** what was deleted from the slides: what a save drops with the shapes (see `prune.ts`) */
   deleted: Deleted = new Map()
   /** the saves are files a collaboration joins from (see `compact`): they keep what was deleted */

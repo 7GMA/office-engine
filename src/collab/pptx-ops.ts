@@ -41,7 +41,7 @@ export type POp =
   | { t: 'text'; id: string; slide: string; sid: number; cell?: [number, number]; paras?: PParaSpec[]; xml?: string[]; size?: TextSize }
   /** shape edits; an inserted picture refers to its image by `key`, and by the part that holds it (`media`) */
   | { t: 'shapes'; id: string; slide: string; ops: (ShapeOp & { key?: string; media?: string })[] }
-  | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string }
+  | { t: 'image'; id: string; key: string; slide: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
   | { t: 'slides'; id: string; op: PSlideOp }
   /**
    * Puts the slide touched by op `target` back to its state before (`prev`) / after (`next`) it. `rec`: what `target`

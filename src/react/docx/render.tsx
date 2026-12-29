@@ -4,6 +4,7 @@ import { autoInk, cssColor, runFill } from '../../core/color'
 import type { Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
+import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -151,7 +152,7 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
   return css
 }
 
-function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string }) {
+function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string; own?: string }) {
   const url = useMediaUrl(ctx.client, target, !ctx.measuring)
   const size = { width: `${w}pt`, height: `${h}pt` }
   if (ctx.measuring || !url) return <span className="de-img-missing" style={{ ...size, borderStyle: 'none' }} />
@@ -162,7 +163,7 @@ function Img({ ctx, target, w, h, alt }: { ctx: RenderCtx; target: string; w: nu
       </span>
     )
   }
-  return <img src={url} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  return <img src={url} data-oe-own={own} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
 }
 
 /**
@@ -332,7 +333,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
             {awayLabel({ alt: x.alt, away: x.away })}
           </span>
         ) : (
-          <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} />
+          <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={pictureKey(ctx.client, x)} />
         )
       return (
         <span {...obj} data-cm={x.cm?.join(' ')}>

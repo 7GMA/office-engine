@@ -1561,6 +1561,8 @@ export class DocxDocument {
   markdown = false
 
   // ---- edit state ----
+  /** of the pictures put in that have an SVG version: the relationship of the raster → that of the SVG (see `addImage`) */
+  svgOf = new Map<string, string>()
   /** raw XML of each body child (exact source) */
   items: string[] = []
   prefix = ''

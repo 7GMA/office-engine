@@ -294,7 +294,7 @@ export class Engine {
       case 'docx.table':
         return applyTable(this.need(this.docx), args[0] as TableOp)
       case 'docx.image':
-        return addImage(this.need(this.docx), new Uint8Array(args[0] as ArrayBuffer), args[1] as string)
+        return addImage(this.need(this.docx), new Uint8Array(args[0] as ArrayBuffer), args[1] as string, args[2] ? new Uint8Array(args[2] as ArrayBuffer) : undefined)
       case 'docx.link':
         return addLink(this.need(this.docx), args[0] as string)
       case 'docx.style':
@@ -460,7 +460,7 @@ export class Engine {
       case 'pptx.slides':
         return slideOp(this.need(this.pptx), args[0] as SlideOp)
       case 'pptx.image':
-        return addSlideImage(this.need(this.pptx), args[0] as number, new Uint8Array(args[1] as ArrayBuffer), args[2] as string)
+        return addSlideImage(this.need(this.pptx), args[0] as number, new Uint8Array(args[1] as ArrayBuffer), args[2] as string, args[3] ? new Uint8Array(args[3] as ArrayBuffer) : undefined)
       case 'pptx.slide':
         return this.need(this.pptx).slide(args[0] as number).catch((e: unknown) => {
           throw readable(e)
@@ -696,8 +696,9 @@ export class Engine {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
     if (this.docx && this.odt) {
+      // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
+      if (as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
       const docx = await saveDocx(this.docx)
-      if (as !== 'docx') return docxToOdt(this.odt, docx, (text) => this.warn(text))
       const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(docx)))
       pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
       return pkg.save(docx.type)

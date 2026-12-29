@@ -113,7 +113,8 @@ export class PptxCollab implements Adapter<POp> {
         const key = `${this.id()}`
         const bytes = new Uint8Array((a[1] as ArrayBuffer).slice(0))
         const slide = this.path(a[0])
-        return this.submit({ t: 'image', id: key, key, slide, bytes, ext: a[2] }).then((r) => {
+        const svg = a[3] ? new Uint8Array((a[3] as ArrayBuffer).slice(0)) : undefined
+        return this.submit({ t: 'image', id: key, key, slide, bytes, ext: a[2], ...(svg ? { svg } : {}) }).then((r) => {
           const { rid, media } = r as PptxCollabResult
           if (rid) this.ridKey.set(`${slide}\n${rid}`, { key, media })
           return rid

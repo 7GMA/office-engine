@@ -403,3 +403,10 @@ export function pmlPresentationXml(opts: { masterIds: string; sldIds: string; cx
     `${opts.sldIds ? `<p:sldIdLst>${opts.sldIds}</p:sldIdLst>` : ''}<p:sldSz cx="${opts.cx}" cy="${opts.cy}"/><p:notesSz cx="${opts.notesCx ?? 6858000}" cy="${opts.notesCy ?? 9144000}"/></p:presentation>`
   )
 }
+
+/**
+ * What an `a:blip` holds beside its picture when it has an SVG version: `r:embed` names the raster every program draws,
+ * this extension the SVG the newer ones draw instead (MS-ODRAWXML). `rid`: the relationship to the SVG.
+ */
+export const svgBlipExt = (rid: string): string =>
+  `<a:extLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${rid}"/></a:ext></a:extLst>`

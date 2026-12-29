@@ -2,7 +2,9 @@
  * PPTX structural editing: shape geometry/fill/order, inserts, and slide list operations.
  * Works on the raw slide XML so everything not touched is preserved.
  */
+import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
+import { svgBlipExt } from '../ooxml'
 import { dirOf, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
   clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
@@ -194,12 +196,12 @@ function fillXml(A: string, color: string | null) {
   return hex ? el(A + 'solidFill', {}, [el(A + 'srgbClr', { val: hex })]) : el(A + 'noFill')
 }
 
-function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text?: string, rid?: string): string {
+function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text?: string, rid?: string, svg?: string): string {
   const off = `<${A}off x="${emu(box.x)}" y="${emu(box.y)}"/><${A}ext cx="${emu(box.w)}" cy="${emu(box.h)}"/>`
   if (kind === 'image') {
     return (
       `<${P}pic><${P}nvPicPr><${P}cNvPr id="${id}" name="Picture ${id}"/><${P}cNvPicPr><${A}picLocks noChangeAspect="1"/></${P}cNvPicPr><${P}nvPr/></${P}nvPicPr>` +
-      `<${P}blipFill><${A}blip r:embed="${escAttr(rid ?? '')}"/><${A}stretch><${A}fillRect/></${A}stretch></${P}blipFill>` +
+      `<${P}blipFill><${A}blip r:embed="${escAttr(rid ?? '')}"${svg ? `>${svgBlipExt(svg)}</${A}blip>` : '/>'}<${A}stretch><${A}fillRect/></${A}stretch></${P}blipFill>` +
       `<${P}spPr><${A}xfrm>${off}</${A}xfrm><${A}prstGeom prst="rect"><${A}avLst/></${A}prstGeom></${P}spPr></${P}pic>`
     )
   }
@@ -281,17 +283,23 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
   return { index, model: await pres.slide(index) }
 }
 
-export async function addSlideImage(pres: PptxPresentation, index: number, bytes: Uint8Array, ext: string): Promise<string> {
-  return slideImageRel(pres, pres.meta.slides[index].path, await addImagePart(pres, bytes, ext))
+export async function addSlideImage(pres: PptxPresentation, index: number, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<string> {
+  return slideImageRel(pres, pres.meta.slides[index].path, await addImagePart(pres, bytes, ext, svg))
 }
 
-/** stores an image as a media part of its own; returns its path */
-export async function addImagePart(pres: PptxPresentation, bytes: Uint8Array, ext: string): Promise<string> {
+/**
+ * Stores an image as a media part of its own; returns its path. `svg`: the picture is an SVG and `bytes` its raster;
+ * a shape inserted with the raster gets the SVG beside it (see `svgBlipExt`).
+ */
+export async function addImagePart(pres: PptxPresentation, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<string> {
+  const beside = svg && (await addImagePart(pres, svg, 'svg'))
   ext = ext.toLowerCase().replace('jpeg', 'jpg')
   if (!IMG_TYPES[ext]) throw new Error(`Unsupported image type .${ext}`)
-  const path = pres.pkg.contentName('ppt/media', 'image', bytes, ext)
+  // (the raster of an SVG is named for that SVG too, see `addImage` of docx/writer)
+  const path = pres.pkg.contentName('ppt/media', svg ? `image-${hexOf(hash128Bytes(svg), 16)}` : 'image', bytes, ext)
   pres.pkg.setPart(path, bytes)
   await pres.pkg.ensureDefaultType(ext, IMG_TYPES[ext])
+  if (beside) pres.svgOf.set(path, beside)
   return path
 }
 
@@ -301,7 +309,10 @@ export async function addImagePart(pres: PptxPresentation, bytes: Uint8Array, ex
  */
 export async function slideImageRel(pres: PptxPresentation, slide: string, media: string): Promise<string> {
   for (const r of (await pres.pkg.rels(slide)).values()) if (!r.external && r.type === IMAGE_REL && r.target === media) return r.id
-  return pres.pkg.addRel(slide, IMAGE_REL, media)
+  const id = await pres.pkg.addRel(slide, IMAGE_REL, media)
+  // noted as a deleted shape's: a save drops it when nothing on the slide names it (the insert was undone)
+  pres.note(slide, `@${id} ${media}`)
+  return id
 }
 
 /**
@@ -367,7 +378,9 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
     for (const op of ops) {
       if (op.op === 'insert') {
         const [id] = allocIds(nodes, op.id, 1, taken())
-        const xml = shapeXml(op.kind, id, op.box, A, P, op.text, op.rid)
+        const media = op.rid ? (await pres.pkg.rels(path)).get(op.rid)?.target : undefined
+        const svg = media ? pres.svgOf.get(media) : undefined
+        const xml = shapeXml(op.kind, id, op.box, A, P, op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
         tree.c.push(parseRaw(xml)[0])
         continue
       }
@@ -642,7 +655,6 @@ async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], sl
   const xml = await pres.pkg.text(part)
   // (the prefix of the relationships' namespace is whatever the file declares: `r` in most)
   const prefixes = relPrefixes(xml)
-  if (!prefixes.size) return []
   const gone = new Set(ids)
   const nodes = parseRaw(xml)
   let changed = false

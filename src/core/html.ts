@@ -428,9 +428,12 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       if (el.tagName === 'IMG' && rich) {
         const src = (el.getAttribute('src') ?? '').trim()
         const words = c.paste || file ? '' : altWords(el, c)
-        if (DATA_IMG.test(src) && src.length <= MAX_IMG) {
+        // a picture of the document it is pasted into, by the key its page gave it (see react/docx/own-pictures.ts)
+        const own = c.paste ? el.getAttribute('data-oe-own') : null
+        const data = DATA_IMG.test(src) && src.length <= MAX_IMG
+        if (data || own) {
           const st = el.style
-          const img = { t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
+          const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}), ...(own ? { own } : {}) } as Extract<Inline, { t: 'img' }>
           // (a file's: only one the document can hold, so what the reading says and what the view shows are one)
           if (!file || dataPicture(src, img.w, img.h)) add(img, el)
         } else if (words) add(toRun(words, c), el)

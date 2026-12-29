@@ -15,7 +15,7 @@ import { importFile, type Imported } from './file/importFile'
 import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
-import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, unpackedName, type PlainFormat } from '../core/plain'
+import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
 import { writeText } from '../core/textfile'
 import type { TextFile } from '../core/worker/protocol'
 import { injectStyles } from './injectStyles'
@@ -195,8 +195,6 @@ export interface DocViewerProps {
 
 const EXT: Record<string, string> = { docx: '.docx', xlsx: '.xlsx', pptx: '.pptx', pdf: '.pdf' }
 const IMPORTED_BADGE: Record<PlainFormat, string> = { csv: 'csv', tsv: 'tsv', text: 'txt', markdown: 'md', html: 'html', svg: 'svg', mermaid: 'mmd', plantuml: 'puml', graphviz: 'dot', code: 'code' }
-/** plain formats saved back as themselves: Markdown and HTML built again from the document when it was edited, SVG and source files from their text */
-const SAVES_SOURCE = new Set<PlainFormat>(['markdown', 'html', 'svg', 'code'])
 /** the language of each plain format shown in the source pane, and what the pane calls it */
 const SOURCE_LANG: Partial<Record<PlainFormat, [string, string]>> = {
   markdown: ['markdown', 'Markdown'],
