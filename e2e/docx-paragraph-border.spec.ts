@@ -119,3 +119,18 @@ test('the box of a right-to-left paragraph has its first indent at the right, wi
   near(one.box![1], 468 - 72 + 18 + 8)
   expect(v.errors).toEqual([])
 })
+
+test('pages of bordered paragraphs are cut where their boxes end: measured with their lines (#324)', async () => {
+  const v = await serve(Array.from({ length: 80 }, (_, i) => p(`${i + 1}`, box(6, i % 2 ? side('between', 6) : '') + '<w:spacing w:before="0" w:after="0"/>')).join(''))
+  const pages = await v.page.evaluate(() =>
+    [...document.querySelectorAll('.de-page')].slice(0, 2).map((e) => {
+      const page = e.getBoundingClientRect()
+      return Math.max(...[...e.querySelectorAll('.de-page-body .de-p')].map((x) => x.getBoundingClientRect().bottom - page.top)) / page.height
+    }),
+  )
+  expect(pages.length).toBe(2)
+  // (the text ends an inch above the end of a page of eleven)
+  for (const at of pages) expect(at).toBeLessThanOrEqual(10 / 11 + 0.012)
+  expect(pages[0]).toBeGreaterThan(0.8)
+  expect(v.errors).toEqual([])
+})
