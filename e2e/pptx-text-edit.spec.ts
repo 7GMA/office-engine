@@ -416,14 +416,17 @@ describe('the arrows leave a table cell at the ends of its text (#387)', () => {
   test('turned text: an arrow leaves the cell only from an end of the text', async () => {
     const v = await open(table(row(cell('ab', ' vert="vert270"'), cell('cd', ' vert="vert"'))))
     await click(v, '0,1')
+    // (← goes back a character in turned text on a Mac, and to the next line elsewhere: neither leaves from the middle)
+    await v.page.evaluate(() => {
+      const text = document.createTreeWalker(document.querySelector('.de-txt-edit [data-pa]')!, NodeFilter.SHOW_TEXT).nextNode()!
+      getSelection()!.collapse(text, 1)
+    })
     await key(v, 'ArrowLeft')
-    await key(v, 'ArrowLeft')
-    await key(v, 'ArrowLeft')
-    await v.page.waitForFunction(() => document.querySelector('.de-txt-edit')?.closest('td')?.getAttribute('data-cell') === '0,0')
     await followed(v)
-    expect(await at(v)).toBe('0,0@2')
+    expect(await at(v)).toStartWith('0,1@')
+    await key(v, lineStart)
+    await goes(v, 'ArrowLeft', '0,0@2')
     await goes(v, 'ArrowRight', '0,1@0')
-    await goes(v, 'ArrowRight', '0,1@1')
     expect(v.errors).toEqual([])
   })
 })
