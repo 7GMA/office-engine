@@ -4,6 +4,7 @@
  * the list of comments and the downloads ask here, so that none of them has a list of its own that leaves one out.
  */
 import type { Block, DocxMeta, Inline, Paragraph } from '../../core/docx/types'
+import { isHidden } from '../../core/docx/table-look'
 import { viewSections } from './paginate'
 
 /** a text of the document besides its body: a header or footer part, a footnote or an endnote */
@@ -24,6 +25,8 @@ export interface Spot {
   pa?: string
   /** it is in a text box, anchored at this offset of the paragraph at `at` */
   box?: number
+  /** it is in a hidden row of a table: on no page */
+  hidden?: boolean
 }
 
 /**
@@ -35,14 +38,14 @@ export function eachParagraph(blocks: Block[], see: (p: Paragraph, spot: Spot) =
     see(p, spot)
     let o = 0
     for (const r of p.runs) {
-      if (r.t === 'box' && !skip?.(r)) for (const b of r.blocks) inner(b, { bi: spot.bi, at: spot.at, box: spot.box ?? o })
+      if (r.t === 'box' && !skip?.(r)) for (const b of r.blocks) inner(b, { ...spot, pa: undefined, box: spot.box ?? o })
       o += r.t === 'text' ? r.text.length : 1
     }
   }
   /** a block inside a text box or a cell of a cell: it has no address of its own */
   const inner = (b: Block, spot: Spot) => {
     if (b.t === 'p') paragraph(b, spot)
-    else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) for (const x of c.blocks) inner(x, spot)
+    else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) for (const x of c.blocks) inner(x, isHidden(r) ? { ...spot, hidden: true } : spot)
   }
   blocks.forEach((b, bi) => {
     if (b.t === 'p') paragraph(b, { bi, at: String(bi), pa: String(bi) })
@@ -51,8 +54,9 @@ export function eachParagraph(blocks: Block[], see: (p: Paragraph, spot: Spot) =
         r.cells.forEach((c, ci) =>
           c.blocks.forEach((x, pi) => {
             const at = `${bi}.${ri}`
-            if (x.t === 'p') paragraph(x, { bi, at, pa: `${at}.${ci}.${pi}` })
-            else inner(x, { bi, at })
+            const row = isHidden(r) ? { bi, at, hidden: true } : { bi, at }
+            if (x.t === 'p') paragraph(x, { ...row, pa: `${at}.${ci}.${pi}` })
+            else inner(x, row)
           }),
         ),
       )

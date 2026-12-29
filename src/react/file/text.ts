@@ -7,6 +7,7 @@ import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
@@ -209,7 +210,8 @@ function filled(t: Table): Table {
  * not: a row whose deletion was rejected keeps the mark). A cell over several rows loses those that are gone.
  */
 function liveRows(t: Table): TableCell[][] {
-  t = filled(t)
+  // (nor the hidden ones)
+  t = filled(withoutHidden(t))
   const gone = t.rows.map((r) => !!r.del && !r.cells.some((c) => hasLive(c.blocks)))
   if (!gone.includes(true)) return t.rows.map((r) => r.cells)
   const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])

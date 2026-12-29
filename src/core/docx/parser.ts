@@ -33,6 +33,7 @@ import type {
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
 import { dressTable, partsAt } from './table-look'
+import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
@@ -1662,6 +1663,7 @@ export class Converter {
       if (onOff(kid(trPr, 'tblHeader'))) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
+      if (onOff(kid(trPr, 'hidden'))) row.hidden = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
       if (col) {
         row.before = col
@@ -1693,6 +1695,9 @@ export class Converter {
         const borders: CellBorders = {}
         for (const [side, name] of [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const) if (tcB[name] !== undefined) borders[side] = borderCss(tcB[name])
         if (Object.keys(borders).length) own.borders = borders
+        const down = tcB.tl2br && borderCss(tcB.tl2br)
+        const up = tcB.tr2bl && borderCss(tcB.tr2bl)
+        const turn = TURNS[kid(tcPr, 'textDirection')?.a.val ?? '']
         const mar = kid(tcPr, 'tcMar')
         if (mar) own.mar = readMargins(mar)
         cells.push({
@@ -1702,6 +1707,8 @@ export class Converter {
           rowSpan: 1,
           w: tcW && (tcW.a.type ?? 'dxa') === 'dxa' ? Number(tcW.a.w) / 20 : undefined,
           ...(Object.keys(own).length ? { own } : {}),
+          ...(turn ? { turn } : {}),
+          ...(down || up ? { cross: { ...(down ? { down } : {}), ...(up ? { up } : {}) } } : {}),
           borders: {},
           pad: [0, 5.4, 0, 5.4],
           gs: col,
@@ -1750,6 +1757,9 @@ export class Converter {
     })
   }
 }
+
+/** the directions of a cell's text that turn it, by the names of both editions of the format (the others are read as text is) */
+const TURNS: Record<string, TableCell['turn']> = dict({ tbRl: 'rl', rl: 'rl', tbRlV: 'rl', rlV: 'rl', tbLrV: 'rl', lrV: 'rl', btLr: 'lr', lr: 'lr' })
 
 function flatten(el: XEl, name: string): XEl[] {
   const out: XEl[] = []

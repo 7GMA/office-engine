@@ -24,7 +24,7 @@ import { officePicture, PictureError } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
-import { dressTable } from '../../core/docx/table-look'
+import { dressTable, isHidden } from '../../core/docx/table-look'
 import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
@@ -2329,7 +2329,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       // move between table cells (Tab on the last cell adds a row)
       const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
       const t = this.st.blocks[bi] as Table
-      const cells = t.rows.flatMap((r, i) => r.cells.map((_, j) => [i, j] as [number, number]))
+      const cells = t.rows.flatMap((r, i) => (isHidden(r) && i !== ri ? [] : r.cells.map((_, j) => [i, j] as [number, number])))
       // the first paragraph of a cell that takes text (a cell may start with a table, or hold nothing to type in)
       const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.para(pa))
       const step = shift ? -1 : 1

@@ -8,7 +8,7 @@ import { scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
-import { shownCell, tableSide } from '../../core/docx/table-look'
+import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -803,6 +803,23 @@ const gapsCached = (t: Table) => {
   return g
 }
 
+/** the width of a line of a cell, pt */
+const lineW = (css: string | undefined) => (css && css !== 'none' ? parseFloat(css) || 0 : 0)
+
+/** the lines across a cell, over its fill: each a thin band of a gradient from corner to corner */
+function crossed(c: TableCell): string | undefined {
+  const band = (line: string | undefined, to: string) => {
+    const m = /^([\d.]+)pt\s+\w+\s+(\S+)/.exec(line ?? '')
+    if (!m) return []
+    // (at least a pixel wide with soft edges: thinner, it is drawn as a row of dashes)
+    const half = `max(${Number(m[1]) / 2}pt, 0.5px)`
+    return [`linear-gradient(to ${to}, transparent calc(50% - ${half} - 0.5px), ${m[2]} calc(50% - ${half} + 0.5px), ${m[2]} calc(50% + ${half} - 0.5px), transparent calc(50% + ${half} + 0.5px)) no-repeat`]
+  }
+  // (a gradient's lines of one color lie across its direction)
+  const bands = [...band(c.cross?.down, 'top right'), ...band(c.cross?.up, 'bottom right')]
+  return bands.length ? bands.join(', ') : undefined
+}
+
 /**
  * A table, or the rows [from, to) of one split across pages. A part after the first starts with copies of the header
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
@@ -814,7 +831,13 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   /** a width of the columns in CSS: those of `fit` are shares of the table's */
   const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
   const shown = fit?.cols ?? t.cols
-  const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
+  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
+  const gap = t.look?.gap ?? 0
+  const colW = (w: number, i: number) => (fit || !gap ? css(w) : css(Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))))
+  const frame = tableFrame(t)
+  const style: CSSProperties = {
+    ...(gap ? { borderCollapse: 'separate', borderSpacing: `${gap}pt`, borderTop: frame?.t, borderRight: frame?.r, borderBottom: frame?.b, borderLeft: frame?.l } : {}),
+     width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
   const side = tableSide(t)
   if (side === 'center') style.margin = '0 auto'
   // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
@@ -825,6 +848,25 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const cut = from > 0 || end < t.rows.length
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
   const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
+    const under = t.rows.slice(ri, ri + rowSpan)
+    // (a hidden row is not one the cell goes over)
+    if (rowSpan > 1) rowSpan = Math.max(1, shownRows(t, ri, ri + rowSpan))
+    /** the height a row of exact height leaves the content: what is over it is cut */
+    const exact = under.length && under.every((r) => r.exact && r.h) ? under.reduce((a, r) => a + r.h!, 0) + gap * (under.length - 1) - c.pad[0] - c.pad[2] - (lineW(c.borders.t) + lineW(c.borders.b)) / (gap ? 1 : 2) : undefined
+    const inside =
+      !rest &&
+      c.blocks.map((b, i) => (
+        <BlockView
+          key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
+          block={b}
+          ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
+          pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
+          {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
+          frame={frameOf(c.blocks, i)}
+          nested
+        />
+      ))
+    const lines = crossed(c)
     const look = shownCell(t, c)
     return (
     <td
@@ -839,37 +881,34 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         borderRight: look.borders.r,
         borderBottom: look.borders.b,
         borderLeft: look.borders.l,
-        background: cssColor(c.shd),
+        background: lines ? [lines, cssColor(c.shd)].filter(Boolean).join(' ') : cssColor(c.shd),
         ...inkOver(c.shd),
         verticalAlign: c.vAlign,
+        // (what the height of turned text, all of the cell's, is a share of)
+        height: c.turn && exact === undefined ? 1 : undefined,
         padding: `${look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
-      {!rest &&
-        c.blocks.map((b, i) => (
-          <BlockView
-            key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
-            block={b}
-            ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
-            pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-            {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
-            frame={frameOf(c.blocks, i)}
-            nested
-          />
-        ))}
+      {inside && (c.turn || exact !== undefined) ? (
+        <div className={c.turn ? `de-turn de-turn-${c.turn}` : 'de-cut'} data-va={c.turn && c.vAlign} style={exact === undefined ? undefined : { [c.turn ? 'height' : 'maxHeight']: `${Math.max(0, exact)}pt` }}>
+          {inside}
+        </div>
+      ) : (
+        inside
+      )}
     </td>
     )
   }
   const gaps = gapsCached(t)
   /** the columns a row leaves out before its first cell: a place without borders */
-  const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
+  const gapView = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
   /** row `ri`, its merged cells cut at row `limit` */
   const rowView = (ri: number, limit: number, copy: boolean) => {
     const row = t.rows[ri]
     let cells: ReactNode[]
     if (!cut) {
       cells = row.cells.map((c, ci) => cellView(c, ri, ci, c.rowSpan, false))
-      cells.unshift(...gaps[ri].map(gap))
+      cells.unshift(...gaps[ri].map(gapView))
     }
     else {
       const at: { g: number; node: ReactNode }[] = []
@@ -877,11 +916,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       // merged cells from the page before go on here, empty
       if (!copy && ri === from)
         for (const gc of gridCached(t).cells) if (gc.ri < from && gc.ri + gc.cell.rowSpan > from) at.push({ g: gc.g, node: cellView(gc.cell, ri, gc.ci, Math.min(gc.ri + gc.cell.rowSpan, limit) - ri, false, true, gc.g) })
-      for (const x of gaps[ri]) at.push({ g: x[0], node: gap(x) })
+      for (const x of gaps[ri]) at.push({ g: x[0], node: gapView(x) })
       cells = at.sort((a, b) => a.g - b.g).map((x) => x.node)
     }
     return (
-      <tr key={copy ? `h${ri}` : ri} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
+      <tr key={copy ? `h${ri}` : ri} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
         {cells}
       </tr>
     )
@@ -912,7 +951,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     }
     const move = (ev: PointerEvent) => {
       const cols = widths(ev.clientX - x0)
-      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = `${cols[k]}pt`))
+      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && !fit ? colW(cols[k], k) : `${cols[k]}pt`))
       tbl.style.width = `${cols.reduce((a, b) => a + b, 0)}pt`
     }
     const up = (ev: PointerEvent) => {
@@ -936,7 +975,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (
-            <col key={i} style={{ width: css(w) }} />
+            <col key={i} style={{ width: colW(w, i) }} />
           ))}
         </colgroup>
       )}

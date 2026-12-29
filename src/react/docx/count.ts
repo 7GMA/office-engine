@@ -1,4 +1,5 @@
 import type { Block } from '../../core/docx/types'
+import { isHidden } from '../../core/docx/table-look'
 import { shownText } from './anchors'
 
 /** Word counts CJK ideographs and kana as one word each; the rest is split on whitespace. */
@@ -35,7 +36,7 @@ export function countBlocks(blocks: Block[], known: WeakMap<Block, number>): num
     if (w === undefined) {
       w = 0
       if (b.t === 'p') w = countWords(shownText(b))
-      else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) w += countBlocks(c.blocks, known)
+      else if (b.t === 'tbl') for (const r of b.rows) if (!isHidden(r)) for (const c of r.cells) w += countBlocks(c.blocks, known)
       known.set(b, w)
     }
     n += w

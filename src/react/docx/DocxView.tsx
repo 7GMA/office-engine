@@ -4,6 +4,7 @@ import { DEFAULT_PAGE } from '../../core/docx/types'
 import { borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
 import { borderCss } from '../../core/docx/styles'
+import { isHidden } from '../../core/docx/table-look'
 import { registerHost } from '../../collab/hosts'
 import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
@@ -1057,13 +1058,15 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     // (a text box no page shows holds nothing to find)
     const skip = (box: Inline) => box.t === 'box' && (!!box.hidden || (isEditing && box.tc?.k === 'del'))
     eachParagraph(st.blocks, (p, s) => {
+      if (s.hidden) return
       const pa = s.box === undefined && editable(p) ? s.pa : undefined
       for (const [a, b] of scan(p)) if (out.length < max) out.push(pa !== undefined ? { pa, a, b, bi: s.bi } : { pa: '', a, b, bi: s.bi, out: { key: drawnKey(p), at: s.at, o: s.box ?? a } })
     }, skip)
     if (hfShown.size)
       for (const { blocks: part } of headerFooters(st.blocks, meta)) {
         if (!hfShown.has(part)) continue
-        eachParagraph(part, (p) => {
+        eachParagraph(part, (p, s) => {
+          if (s.hidden) return
           // (a field each page shows its own result of is one object, as on the page)
           for (const [a, b] of scan(pageObjects(p, () => undefined))) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
         }, skip)
@@ -1253,7 +1256,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           const t = runsText(b.runs as RRun[])
           chars += t.length
           if (t.trim()) paras++
-        } else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) c.blocks.forEach(count)
+        } else if (b.t === 'tbl') for (const r of b.rows) if (!isHidden(r)) for (const c of r.cells) c.blocks.forEach(count)
       }
       st.blocks.forEach(count)
       const more = complete ? '' : '+'
