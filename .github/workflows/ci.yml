@@ -66,7 +66,7 @@ jobs:
   e2e:
     name: Browser tests (${{ matrix.shard }}/10)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -79,8 +79,33 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
 
       - run: bun install --frozen-lockfile
+      # The browser and the system packages it wants (fonts, mostly) are kept for this image and this version of
+      # Playwright: Ubuntu's mirror at times gives them at 40 kB/s, which is nine minutes for 22 MB.
+      - id: chromium
+        run: echo "key=chromium-$ImageOS-$ImageVersion-$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+      - id: kept
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/chromium-packages
+          key: ${{ steps.chromium.outputs.key }}
       # same version as the playwright-core devDependency
-      - run: bunx playwright@$(node -p "require('playwright-core/package.json').version") install --with-deps chromium
+      - name: Install Chromium
+        env:
+          KEPT: ${{ steps.kept.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          playwright="playwright@$(node -p "require('playwright-core/package.json').version")"
+          mkdir -p ~/chromium-packages
+          if [ "$KEPT" = true ]; then
+            sudo dpkg -i ~/chromium-packages/*.deb || bunx "$playwright" install-deps chromium
+          else
+            echo 'APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99-keep-packages
+            bunx "$playwright" install --with-deps chromium
+            find /var/cache/apt/archives -maxdepth 1 -name '*.deb' -exec cp {} ~/chromium-packages/ \;
+            ls -l ~/chromium-packages
+          fi
 
       - uses: actions/setup-python@v7
         with:

@@ -5,23 +5,26 @@ import { DefaultDialog } from '../ui'
 
 const CORE = ['title', 'subject', 'creator', 'keywords', 'description', 'lastModifiedBy', 'created', 'modified'] as const
 
+/** label and value; `true`: the value is text of the document's own, not of the viewer */
+export type Detail = [string, string, boolean?]
+
 /** Core properties (docProps/core.xml) that are set. */
-async function coreProps(client: DocumentClient, t: Strings): Promise<[string, string][]> {
+async function coreProps(client: DocumentClient, t: Strings): Promise<Detail[]> {
   const xml = await (await client.call('part', 'docProps/core.xml')).text()
   const doc = new DOMParser().parseFromString(xml, 'application/xml')
-  const out: [string, string][] = []
+  const out: Detail[] = []
   for (const tag of CORE) {
     const v = doc.getElementsByTagNameNS('*', tag)[0]?.textContent?.trim()
     if (!v) continue
     const date = tag === 'created' || tag === 'modified' ? new Date(v) : null
-    out.push([t.details.core[tag], date && !isNaN(date.getTime()) ? date.toLocaleString(t.locale) : v])
+    out.push(date && !isNaN(date.getTime()) ? [t.details.core[tag], date.toLocaleString(t.locale)] : [t.details.core[tag], v, true])
   }
   return out
 }
 
-export function DetailsDialog(props: { client: DocumentClient; file: [string, string][]; stats: [string, string][]; onClose: () => void }) {
+export function DetailsDialog(props: { client: DocumentClient; file: Detail[]; stats: Detail[]; onClose: () => void }) {
   const t = useStrings()
-  const [core, setCore] = useState<[string, string][]>([])
+  const [core, setCore] = useState<Detail[]>([])
   useEffect(() => {
     let live = true
     coreProps(props.client, t).then(
@@ -39,10 +42,10 @@ export function DetailsDialog(props: { client: DocumentClient; file: [string, st
         {groups.map((g, k) => (
           <Fragment key={k}>
             {k > 0 && <div className="de-details-sep" />}
-            {g.map(([label, value]) => (
+            {g.map(([label, value, own]) => (
               <Fragment key={label}>
                 <dt>{label}</dt>
-                <dd>{value}</dd>
+                <dd lang={own ? '' : undefined}>{value}</dd>
               </Fragment>
             ))}
           </Fragment>

@@ -21,11 +21,16 @@ async function shown(engine: Engine, sheet = 0, rows = 50): Promise<string[][]> 
   return block.rows.map((row: any) => row.cells.map((c: any) => c[1]))
 }
 
+/** reads the sheet to its end */
+async function loaded(engine: Engine, sheet = 0) {
+  await engine.call('xlsx.load', [sheet])
+  for (let i = 0; i < 500 && !(engine as any).xlsx.sheetsData.get(sheet)?.done; i++) await sleep(10)
+}
+
 /** the values of a sheet as the model holds them: [type, value] by cell */
 async function values(engine: Engine, sheet = 0): Promise<string[]> {
-  await engine.call('xlsx.load', [sheet])
+  await loaded(engine, sheet)
   const wb = (engine as any).xlsx
-  for (let i = 0; i < 100 && !wb.sheetsData.get(sheet)?.done; i++) await sleep(10)
   const out: string[] = []
   wb.sheetsData.get(sheet).rows.forEach((row: unknown[] | undefined, r: number) => {
     for (let k = 0; row && k < row.length; k += 4) out.push(`${r}:${row[k]}:${row[k + 1]}:${JSON.stringify(row[k + 2])}`)
@@ -62,8 +67,7 @@ describe('a number with many digits (#655)', () => {
 
   test('SUM of such a column counts every cell', async () => {
     const { engine } = await open(enc('name,rate\na,43.46666666666667\nb,12.5\nc,0.333333333333333\n'), 'rates.csv')
-    await engine.call('xlsx.load', [0])
-    await sleep(30)
+    await loaded(engine)
     await engine.call('xlsx.set', [0, [{ r: 0, c: 3, input: '=SUM(B2:B4)' }]])
     expect(Number((await shown(engine))[0].at(-1))).toBeCloseTo(56.3, 8)
   })
@@ -75,16 +79,14 @@ const lcg = (seed: number) => () => ((seed = (seed * 1664525 + 1013904223) % 429
 describe('the export reads back (#658)', () => {
   test('a number in a Text cell, and very small or large ones, keep their digits', async () => {
     const { engine } = await open(enc('name,account\nA,179099012345\nB,1234567.891234\nC,123456789012345\nD,1.23456789012e-10\nE,6.02214076e23\n'), 'accounts.csv')
-    await engine.call('xlsx.load', [0])
-    await sleep(30)
+    await loaded(engine)
     await engine.call('xlsx.format', [0, { r0: 1, c0: 1, r1: 3, c1: 1 }, { numFmt: '@' }])
     expect((await exported(engine)).split('\r\n').slice(1, 6)).toEqual(['A,179099012345', 'B,1234567.891234', 'C,123456789012345', 'D,1.23456789012E-10', 'E,6.02214076E+23'])
   })
 
   test('a computed number has 15 digits; one a text file wrote with 16 or 17 keeps them', async () => {
     const { engine } = await open(enc('43.46666666666667,0.33333333333333331,9007199254740993.5,1234567890123456\n'), 'a.csv')
-    await engine.call('xlsx.load', [0])
-    await sleep(30)
+    await loaded(engine)
     await engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '=0.1+0.2' }, { r: 1, c: 1, input: '=1/3' }]])
     expect(await exported(engine)).toBe('43.46666666666667,0.3333333333333333,9007199254740993.5,1234567890123456\r\n0.3,0.333333333333333,,\r\n')
   })
@@ -93,8 +95,7 @@ describe('the export reads back (#658)', () => {
     const random = lcg(3)
     const lines = Array.from({ length: 5000 }, (_, i) => `${random() + i},${random() * 1000}`)
     const { engine } = await open(enc(lines.join('\n') + '\n'), 'a.csv')
-    await engine.call('xlsx.load', [0])
-    await sleep(30)
+    await loaded(engine)
     expect((await exported(engine)).split('\r\n').slice(0, -1)).toEqual(lines)
     await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 1 }])
     await engine.call('xlsx.sheetOp', [0, { op: 'sort', range: { r0: 1, c0: 0, r1: 5000, c1: 1 }, col: 1, asc: true } as never])

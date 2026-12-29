@@ -12,6 +12,8 @@
  * |   the cell (`xtra`: `is`, `c`)         |                  |               |         |                          |       |
  * | formula flags (`xtra`: `f`)            | with the formula | moved         | removed | stay with a formula      | moved |
  * | data table (`xtra`: `dt`)              | its value only   | its value     | removed | replaced                 | stays |
+ * | decimal mark of its own (`xtra`:       | taken            | moved         | removed | replaced                 | moved |
+ * |   `mark`), of a text file              |                  |               |         |                          |       |
  * | one-cell array mark (`arrays`)         | with the formula | moved         | removed | stays with a formula     | moved |
  * | link (`<hyperlink>`, see `follow.ts`)  | taken            | moved         | removed | kept; an address typed   | moved |
  * |                                        |                  |               |         | becomes the link         |       |
@@ -27,7 +29,7 @@ import { findLinks } from '../url'
 import { xtraOf, type CellXtra } from './cellxtra'
 import { cellsOf, MAX_SPLIT, outside, tailNow, type SectionEdit, type TailOf } from './follow'
 import type { ClipHeld, LinkHeld, Range } from './types'
-import { colName, MAX_COL, parseRange, T_EMPTY, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
+import { colName, MAX_COL, parseRange, T_EMPTY, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 // ---------------------------------------------------------------- the content of a cell besides value, format, formula
 
@@ -45,6 +47,7 @@ export function takeCell(wb: XlsxWorkbook, d: SheetData, key: number, e: [number
     const x = d.xtra.size ? xtraOf(d.xtra, key, e?.[0] ?? T_EMPTY, e?.[1] ?? '') : undefined
     if (x?.c) out.c = x.c
     if (x?.is) out.is = x.is
+    if (x?.mark) out.mark = x.mark
   } else {
     const flags = d.xtra.get(key)?.f
     if (flags) out.f = flags
@@ -71,12 +74,13 @@ export function putCell(wb: XlsxWorkbook, d: SheetData, ch: HeldChange, held: Cl
   const f = ch.nextF
   if (held?.sst !== undefined && f === undefined && ch.next?.[0] === T_STR && wb.sst[held.sst] === ch.next[1]) ch.next = [T_SST, held.sst, ch.next[2]]
   let next: CellXtra | undefined
-  if (ch.next && (f !== undefined ? held?.f : held?.c || held?.is)) {
+  if (ch.next && (f !== undefined ? held?.f : held?.c || held?.is || held?.mark)) {
     next = { t: ch.next[0], v: ch.next[1] }
     if (f !== undefined) next.f = held!.f
     else {
       if (held!.c) next.c = held!.c
       if (held!.is && ch.next[0] === T_STR) next.is = held!.is
+      if (held!.mark && ch.next[0] === T_NUM) next.mark = held!.mark
     }
   }
   const prev = d.xtra.get(ch.key)
@@ -179,6 +183,7 @@ export function readHeld(v: unknown): ClipHeld | undefined {
   if (typeof x.c === 'string' && XTRA_C.test(x.c)) out.c = x.c
   if (typeof x.f === 'string' && XTRA_F.test(x.f)) out.f = x.f
   if (typeof x.is === 'string' && isRuns(x.is)) out.is = x.is
+  if (x.mark === '.' || x.mark === ',') out.mark = x.mark
   if (x.array === true) out.array = true
   const link = readLink(x.link)
   if (link) out.link = link
@@ -191,7 +196,7 @@ export function readXtra(v: unknown): CellXtra | undefined {
   const x = v as CellXtra
   const held = readHeld(x)
   const dt = x.dt && typeof x.dt === 'object' && Object.entries(x.dt).every(([k, s]) => /^(?:dt2D|dtr|r1|r2|ref|ca|aca|bx|del1|del2|t)$/.test(k) && text(s) !== undefined) ? { ...x.dt } : undefined
-  return { t: Number(x.t), v: x.v, ...(held?.c ? { c: held.c } : {}), ...(held?.f ? { f: held.f } : {}), ...(held?.is ? { is: held.is } : {}), ...(dt ? { dt } : {}) }
+  return { t: Number(x.t), v: x.v, ...(held?.c ? { c: held.c } : {}), ...(held?.f ? { f: held.f } : {}), ...(held?.is ? { is: held.is } : {}), ...(held?.mark ? { mark: held.mark } : {}), ...(dt ? { dt } : {}) }
 }
 
 // ---------------------------------------------------------------- links

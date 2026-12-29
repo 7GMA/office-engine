@@ -6,6 +6,9 @@ export interface Theme {
   colors: Record<string, string>
   major: string
   minor: string
+  /** its fonts for East Asian text and for complex scripts, when it names any */
+  ea?: { major?: string; minor?: string }
+  cs?: { major?: string; minor?: string }
   fillStyles: XEl[]
   bgFillStyles: XEl[]
   lineStyles: XEl[]
@@ -38,7 +41,18 @@ export function overrideTheme(base: Theme, root: XEl | undefined): Theme {
   }
 }
 
-export function parseTheme(root: XEl | undefined): Theme {
+/** the script tag (ISO 15924) a theme lists the fonts of a language by */
+const SCRIPT_OF: Record<string, string> = dict({
+  ja: 'Jpan', ko: 'Hang', ar: 'Arab', fa: 'Arab', ur: 'Arab', he: 'Hebr', yi: 'Hebr', th: 'Thai', hi: 'Deva', mr: 'Deva', ne: 'Deva', bn: 'Beng', gu: 'Gujr',
+  pa: 'Guru', ta: 'Taml', te: 'Telu', kn: 'Knda', ml: 'Mlym', si: 'Sinh', km: 'Khmr', lo: 'Laoo', bo: 'Tibt', syr: 'Syrc', dv: 'Thaa', ug: 'Uigh',
+})
+const scriptOf = (lang: string | undefined) => {
+  const l = lang?.toLowerCase() ?? ''
+  return l.startsWith('zh') ? (/^zh(-(cn|sg|hans.*))?$/.test(l) ? 'Hans' : 'Hant') : SCRIPT_OF[l.split('-')[0]]
+}
+
+/** `langs`: the languages of the document, which pick the font of the theme's list where it names none for all of them */
+export function parseTheme(root: XEl | undefined, langs?: { ea?: string; cs?: string }): Theme {
   if (!root) return DEFAULT_THEME
   const te = kid(root, 'themeElements')
   // keyed by the scheme's element names, read by names a file gives (schemeClr, clrMap): no inherited keys
@@ -52,10 +66,17 @@ export function parseTheme(root: XEl | undefined): Theme {
   }
   const fs = kid(te, 'fontScheme')
   const fmt = kid(te, 'fmtScheme')
+  const other = (kind: 'ea' | 'cs', which: 'majorFont' | 'minorFont') => {
+    const fonts = kid(fs, which)
+    const script = scriptOf(langs?.[kind])
+    return kid(fonts, kind)?.a.typeface || (script && kids(fonts, 'font').find((f) => f.a.script === script)?.a.typeface) || undefined
+  }
   return {
     colors,
     major: path(fs, 'majorFont', 'latin')?.a.typeface || DEFAULT_THEME.major,
     minor: path(fs, 'minorFont', 'latin')?.a.typeface || DEFAULT_THEME.minor,
+    ea: { major: other('ea', 'majorFont'), minor: other('ea', 'minorFont') },
+    cs: { major: other('cs', 'majorFont'), minor: other('cs', 'minorFont') },
     fillStyles: kid(fmt, 'fillStyleLst')?.c ?? [],
     bgFillStyles: kid(fmt, 'bgFillStyleLst')?.c ?? [],
     lineStyles: kids(kid(fmt, 'lnStyleLst'), 'ln'),

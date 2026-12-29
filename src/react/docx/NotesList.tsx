@@ -3,9 +3,10 @@
  * Markdown document (the pages have their references only)
  */
 import { memo, type CSSProperties, type Ref } from 'react'
+import { cssColor } from '../../core/color'
 import type { Block } from '../../core/docx/types'
-import { useStrings } from '../strings'
-import { BlockView, spaceAround, type RenderCtx } from './render'
+import { langOf, useStrings } from '../strings'
+import { BlockView, frameOf, spaceAround, type RenderCtx } from './render'
 import { eachParagraph, type Notes } from './walk'
 
 /** each note referred to in `blocks`, in the order of the references, with the mark its reference shows */
@@ -22,18 +23,19 @@ function citedIn(blocks: Block[], notes: Notes) {
   return out
 }
 
-export function notesList(blocks: Block[], notes: Notes, ctx: RenderCtx, docStyle: CSSProperties) {
+/** `back`: the color of the pages, which their text was chosen for */
+export function notesList(blocks: Block[], notes: Notes, ctx: RenderCtx, docStyle: CSSProperties, back?: string) {
   const cited = citedIn(blocks, notes)
   if (!cited.size) return undefined
   return (
-    <div className="de-print-notes de-doc" style={docStyle}>
+    <div className="de-print-notes de-doc" style={{ ...docStyle, background: cssColor(back) }}>
       <hr />
       {[...cited].map(([key, note]) => (
         <div key={key} id={`note-${key}`} className="de-print-note">
           <a href={`#noteref-${key}`}>{note.label} ↩</a>
           <div>
             {note.blocks.map((b, i) => (
-              <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} />
+              <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} frame={frameOf(note.blocks, i)} />
             ))}
           </div>
         </div>
@@ -82,18 +84,18 @@ interface NotesBelowProps {
 export const NotesBelow = memo(function NotesBelow({ root, cited, notes, ctx, top, left, width, sides, zoom, docStyle, onBack }: NotesBelowProps) {
   const str = useStrings()
   return (
-    <div ref={root} className="de-notes" role="region" aria-label={str.docx.footnotes} style={{ top, left, width }}>
+    <div ref={root} className="de-footnotes" role="region" aria-label={str.docx.footnotes} style={{ top, left, width }}>
       <div className="de-doc" style={{ ...docStyle, zoom, padding: `24px ${sides[1]}pt 24px ${sides[0]}pt` } as CSSProperties}>
         {(JSON.parse(cited) as [string, string][]).map(([id, mark]) => {
           const blocks = notes.foot.get(id) ?? []
           return (
-            <div key={id} className="de-note" data-footnote={id}>
-              <button type="button" title={str.docx.backToMark(mark)} aria-label={str.docx.backToMark(mark)} onClick={() => onBack(id)}>
+            <div key={id} className="de-footnote" data-footnote={id}>
+              <button type="button" lang={langOf(str)} title={str.docx.backToMark(mark)} aria-label={str.docx.backToMark(mark)} onClick={() => onBack(id)}>
                 {mark}
               </button>
               <div>
                 {blocks.map((b, i) => (
-                  <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, blocks[i - 1], blocks[i + 1], ctx.addSpace)} />
+                  <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, blocks[i - 1], blocks[i + 1], ctx.addSpace)} frame={frameOf(blocks, i)} />
                 ))}
               </div>
             </div>

@@ -600,3 +600,112 @@ test('the labels inside the slices of a pie share one color', async () => {
   // no one color can be read on both black and white: each its own
   expect(await colors(['000000', 'FFFFFF', 'FFFFFF'])).toEqual(['#ffffff', '#595959', '#595959'])
 })
+
+describe('pie of pie and bar of pie', () => {
+  const five = str(['a', 'b', 'c', 'd', 'e'])
+  const LABELS = '<c:dLbls><c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>'
+  const ofPie = (type: string, extra = '', before = LABELS) =>
+    chart(`<c:ofPieChart><c:ofPieType val="${type}"/><c:varyColors val="1"/>${ser(0, 'Alpha', [50, 30, 10, 6, 4], { cats: five, before })}<c:gapWidth val="100"/>${extra}</c:ofPieChart>`)
+  const slices = (svg: string) => [...svg.matchAll(/<path d="M([-\d.]+) ([-\d.]+) L[-\d.]+ [-\d.]+ A([-\d.]+) [^"]*" fill="([^"]+)"/g)].map((m) => ({ cx: Number(m[1]), r: Number(m[3]), fill: m[4] }))
+  const inSecond = async (split: string) => {
+    const s = slices(await draw(ofPie('pie', split)))
+    const main = Math.max(...s.map((x) => x.r))
+    return s.filter((x) => x.r < main).length
+  }
+
+  test('the last third of the points are in a second pie, and stand in the first as "Other"', async () => {
+    const svg = await draw(ofPie('pie'))
+    const s = slices(svg)
+    // a, b, c and "Other" in the pie; d and e beside it, at three quarters of its size
+    expect(s.length).toBe(6)
+    const [big, small] = [s.slice(0, 4), s.slice(4)]
+    expect(new Set(big.map((x) => x.r)).size).toBe(1)
+    expect(small[0].r / big[0].r).toBeCloseTo(0.75, 2)
+    expect(small[0].cx).toBeGreaterThan(big[0].cx + big[0].r)
+    // each percentage is of the whole
+    for (const t of ['Other', '10%', 'd', '6%', 'e', '4%']) expect(svg).toContain(`>${t}<`)
+    // no lines between them unless the file has them
+    expect(svg).not.toContain('<line')
+    expect((await draw(ofPie('pie', '<c:serLines/>'))).match(/<line /g)?.length).toBe(2)
+    expect(await draw(ofPie('pie', '<c:serLines><c:spPr><a:ln><a:noFill/></a:ln></c:spPr></c:serLines>'))).not.toContain('<line')
+  })
+
+  test('which points go there, by the split the file says', async () => {
+    const by = (type: string, pos?: number) => `<c:splitType val="${type}"/>${pos === undefined ? '' : `<c:splitPos val="${pos}"/>`}`
+    expect(await inSecond(by('pos', 3))).toBe(3)
+    // values below 31, and shares below 10 %
+    expect(await inSecond(by('val', 31))).toBe(4)
+    expect(await inSecond(by('percent', 10))).toBe(2)
+    const named = `${by('cust')}<c:custSplit><c:secondPiePt val="0"/><c:secondPiePt val="4"/></c:custSplit>`
+    const svg = await draw(ofPie('pie', named))
+    // (a and e: 54 % of the whole)
+    expect(svg).toContain('>54%<')
+    expect(await inSecond('<c:secondPieSize val="50"/>')).toBe(2)
+  })
+
+  test('a bar of pie stacks them in a column, as high as their shares of each other', async () => {
+    const svg = await draw(ofPie('bar', '<c:serLines/>'))
+    expect(slices(svg).length).toBe(4)
+    const column = [...svg.matchAll(/<rect [^>]*\/>/g)].map((m) => m[0]).filter((t) => t.includes('stroke="#ffffff"'))
+    const [d, e] = column.map((t) => ({ x: attr(t, 'x'), y: attr(t, 'y'), h: attr(t, 'height') }))
+    expect(column.length).toBe(2)
+    expect(d.h / e.h).toBeCloseTo(1.5, 2)
+    expect(e.y).toBeCloseTo(d.y + d.h, 1)
+    expect(d.x).toBeGreaterThan(Math.max(...slices(svg).map((x) => x.cx + x.r)))
+  })
+
+  test('the "Other" slice has the look and label of the point after the last', async () => {
+    const own = '<c:dPt><c:idx val="5"/><c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr></c:dPt>'
+    expect((await draw(ofPie('pie', '', own + LABELS))).toLowerCase()).toContain('#123456')
+    const text = '<c:dLbls><c:dLbl><c:idx val="5"/><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Rest</a:t></a:r></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl><c:showCatName val="1"/></c:dLbls>'
+    const svg = await draw(ofPie('pie', '', text))
+    expect(svg).toContain('>Rest<')
+    expect(svg).not.toContain('>Other<')
+  })
+
+  test('nothing to take out leaves a plain pie; everything taken out leaves "Other" alone', async () => {
+    const split = (pos: number) => `<c:splitType val="pos"/><c:splitPos val="${pos}"/>`
+    const none = await draw(ofPie('pie', split(0)))
+    expect(slices(none).length).toBe(5)
+    expect(none).not.toContain('>Other<')
+    const all = await draw(ofPie('bar', split(99)))
+    expect(all).toContain('>Other<')
+    expect(all.match(/<circle /g)?.length).toBe(1)
+  })
+})
+
+describe('the steps of a date axis left to Excel', () => {
+  const labels = async (dates: number[], extra = '') => {
+    const s = ser(0, 'Alpha', dates.map((_, k) => k + 1), { cats: nums(dates, 'd-mmm-yy') })
+    const svg = await draw(chart(line(s) + axis('dateAx', 1, 2, 'b', `<c:numFmt formatCode="d-mmm-yy" sourceLinked="0"/>${extra}`) + axis('valAx', 2, 1, 'l')))
+    return texts(svg).map((t) => t.text).filter((t) => t.includes('-'))
+  }
+
+  test('days apart over a month are labeled every few days', async () => {
+    const l = await labels([45292, 45293, 45322])
+    expect(l[0]).toBe('1-Jan-24')
+    for (const t of l) expect(t).toMatch(/-Jan-24$/)
+    expect(l.length).toBeGreaterThan(5)
+  })
+
+  test('over years, by whole months or years', async () => {
+    // 1 January 2020 to 1 January 2024
+    const l = await labels([43831, 44200, 45292])
+    expect(l[0]).toBe('1-Jan-20')
+    expect(l.length).toBeGreaterThan(3)
+    for (const t of l) expect(t).toMatch(/^1-(Jan|Jul)-/)
+    // twenty years: years
+    for (const t of await labels([36526, 40000, 43831])) expect(t).toMatch(/^1-Jan-/)
+  })
+
+  test('a step that fits one month is one month', async () => {
+    // 1 January to 29 February 2024 on a chart so narrow that a label takes 29 to 31 days
+    const at = ser(0, 'Alpha', [1, 2, 3], { cats: nums([45292, 45323, 45351], 'd-mmm-yy') })
+    const svg = await draw(chart(line(at) + axis('dateAx', 1, 2, 'b', '<c:numFmt formatCode="d-mmm-yy" sourceLinked="0"/>') + axis('valAx', 2, 1, 'l')), 130, 200)
+    expect(texts(svg).map((t) => t.text).filter((t) => t.includes('-'))).toEqual(['1-Jan-24', '1-Feb-24'])
+  })
+
+  test('the file that gives a major unit keeps it', async () => {
+    expect((await labels([45292, 45293, 45322], '<c:majorUnit val="7"/>')).slice(0, 3)).toEqual(['1-Jan-24', '8-Jan-24', '15-Jan-24'])
+  })
+})

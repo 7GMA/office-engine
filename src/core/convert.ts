@@ -2,19 +2,26 @@
  * Builds new Office files from plain formats (File → Open of CSV / text / Markdown / HTML).
  * DOM-free: HTML is turned into paragraphs on the React side (react/docx/html.ts).
  */
+import type { Fresh } from './blank'
 import { officeHex } from './color'
 import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
+import { addDocProps, type DocProps } from './legacy/props'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
 import { sheetName } from './names'
 import { OoxmlPack, Part, PKG_REL_NS as PKG_REL, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, REL_NS as REL, SML_CT, SML_NS, SML_NS_R, THEME_CT, WML_CT, XML_HEAD as XML, wmlNotesXml } from './ooxml'
 import { escAttr, escText } from './raw'
 import { safeHref } from './url'
 
-/** rows as delimited text: a field is quoted when it holds the separator, a quote, a line break or outer spaces */
+/** whether a field of delimited text has to be in quotes: it holds the separator, a quote, a line break or outer spaces */
+export const needsQuotes = (v: string, sep: string): boolean => v.includes(sep) || /["\r\n]/.test(v) || /^\s|\s$/.test(v)
+
+export const inQuotes = (v: string): string => `"${v.replace(/"/g, '""')}"`
+
+/** rows as delimited text: a field is quoted when it has to be */
 export function toCsv(rows: string[][], sep = ','): string {
-  const q = (v: string) => (v.includes(sep) || /["\r\n]/.test(v) || /^\s|\s$/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+  const q = (v: string) => (needsQuotes(v, sep) ? inQuotes(v) : v)
   return rows.map((r) => r.map(q).join(sep)).join('\r\n') + '\r\n'
 }
 
@@ -162,7 +169,7 @@ function uniqueSheetName(raw: string, used: Set<string>, fallback: string): stri
  * Builds a workbook of one or more sheets from rows of text and optional merged ranges.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
  */
-export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promise<Blob> {
+export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?: DocProps): Promise<Blob> {
   const list = sheets.length ? sheets : [{ name: 'Sheet1', rows: [] }]
   const pack = new OoxmlPack('xl/workbook.xml', XLSX_MIME)
   const wb = new Part('xl/workbook.xml')
@@ -209,6 +216,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false): Promi
       '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
     `${SML_CT}.styles+xml`,
   )
+  addDocProps(pack, props)
   return pack.pack()
 }
 
@@ -311,6 +319,10 @@ export interface ImportPara {
 export interface DocxOptions {
   /** Letter landscape instead of portrait */
   landscape?: boolean
+  /** a new document, not one made of a file: its paper, its language, its settings and properties (see blank.ts) */
+  fresh?: Fresh
+  /** the room its tables and pictures are made for, px (else that of a Letter page): text to stand in another document */
+  area?: { w: number; h: number }
 }
 
 /** One paragraph per line. */
@@ -703,7 +715,8 @@ export function parasXml(paras: ImportPara[], opts: DocxOptions = {}): string {
 export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promise<Blob> {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   // the text area in px: 6.5" × 9" (portrait), 9" × 6.5" (landscape)
-  const out = new BodyWriter(opts.landscape ? 864 : 624, opts.landscape ? 600 : 840)
+  const area = opts.area ?? (opts.landscape ? { w: 864, h: 600 } : { w: 624, h: 840 })
+  const out = new BodyWriter(area.w, area.h)
   const body = out.blocks(paras) || '<w:p/>'
   // (their pictures, links and lists are counted with the body's; a footnote's text has no marks of footnotes)
   const look = '<w:pStyle w:val="FootnoteText"/>'
@@ -721,10 +734,11 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const { links, media, nums, codeIds } = out
   // equations (TeX math): Office Math, with the TeX in attributes Word is told it may ignore
   // (wherever one is: a table cell too)
-  const spaces = (xml: string) => (/<oe:|<m:/.test(xml) ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : '')
-  const sect = `<w:sectPr>${opts.landscape ? '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>' : '<w:pgSz w:w="12240" w:h="15840"/>'}<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
+  const spaces = (xml: string) => (/<(?:oe|m):/.test(xml) ? ` xmlns:m="${M_NS}" xmlns:mc="${MC_NS}" xmlns:oe="${OE_NS}" mc:Ignorable="oe"` : '')
+  const { fresh } = opts
+  const sect = `<w:sectPr>${fresh ? `<w:pgSz w:w="${fresh.page[0]}" w:h="${fresh.page[1]}"/>` : opts.landscape ? '<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>' : '<w:pgSz w:w="12240" w:h="15840"/>'}<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
   const styles =
-    `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US"/></w:rPr></w:rPrDefault>` +
+    `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang ${fresh?.lang ?? 'w:val="en-US"'}/></w:rPr></w:rPrDefault>` +
     '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
     '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
     headingStyles() +
@@ -748,7 +762,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   }
   const rels = relsXml(
     body,
-    `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/>` + (notes ? `<Relationship Id="rId3" Type="${REL}/footnotes" Target="footnotes.xml"/>` : ''),
+    `<Relationship Id="rId1" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL}/numbering" Target="numbering.xml"/>` + (fresh ? `<Relationship Id="rId3" Type="${REL}/settings" Target="settings.xml"/>` : '') + (notes ? `<Relationship Id="rId4" Type="${REL}/footnotes" Target="footnotes.xml"/>` : ''),
   )
   const pack = new OoxmlPack('word/document.xml', DOCX_MIME)
   pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${spaces(body)}><w:body>${body}${sect}</w:body></w:document>`)
@@ -758,6 +772,16 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   if (notes) {
     pack.add('word/footnotes.xml', wmlNotesXml('footnote', notes, `xmlns:w="${W}" xmlns:r="${REL}"${spaces(notes)}`), `${WML_CT}.footnotes+xml`)
     pack.add('word/_rels/footnotes.xml.rels', relsXml(notes, ''))
+  }
+  if (fresh) {
+    // (what Word 2013 and later write in theirs: without it a document opens in compatibility mode)
+    const compat = [['compatibilityMode', 15], ['overrideTableStyleFontSizeAndJustification', 1], ['enableOpenTypeFeatures', 1], ['doNotFlipMirrorIndents', 1], ['differentiateMultirowTableHeaders', 1]]
+    pack.add(
+      'word/settings.xml',
+      `${XML}<w:settings xmlns:w="${W}"><w:characterSpacingControl w:val="doNotCompress"/><w:compat>${compat.map(([k, v]) => `<w:compatSetting w:name="${k}" w:uri="http://schemas.microsoft.com/office/word" w:val="${v}"/>`).join('')}</w:compat></w:settings>`,
+      `${WML_CT}.settings+xml`,
+    )
+    addDocProps(pack, fresh.props)
   }
   for (const m of media) pack.addMedia(`word/media/${m.name}`, m.data)
   return pack.pack()
@@ -797,8 +821,9 @@ const lvl = (n: number, sz: number, bullet: boolean) =>
   (bullet ? '<a:buFont typeface="Arial"/><a:buChar char="•"/>' : '<a:buNone/>') +
   `<a:defRPr sz="${sz}" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl${n}pPr>`
 
-/** One empty title slide, 16:9, Office theme; layouts: title, title and content, blank. */
-export function blankPptx(): Promise<Blob> {
+/** One empty title slide, 16:9, Office theme; layouts: title, title and content, blank. `fresh`: a new one (see blank.ts), its texts in the language `lang` */
+export function blankPptx(fresh?: { lang: string; props: DocProps }): Promise<Blob> {
+  const own = (xml: string) => (fresh ? xml.replaceAll('lang="en-US"', `lang="${escAttr(fresh.lang)}"`) : xml)
   const W = 12192000
   const H = 6858000
   const pack = new OoxmlPack('ppt/presentation.xml', `${PML_CT}.presentation`)
@@ -807,7 +832,7 @@ export function blankPptx(): Promise<Blob> {
   master.rel('theme', '../theme/theme1.xml')
   pack.addPart(
     master,
-    pmlMasterXml({
+    own(pmlMasterXml({
       bg: '<p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg>',
       shapes:
         ph(2, 'Title Placeholder 1', 'title', null, [838200, 365125, 10515600, 1325563], '<a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p>') +
@@ -817,7 +842,7 @@ export function blankPptx(): Promise<Blob> {
         '<p:txStyles><p:titleStyle><a:lvl1pPr algn="l"><a:buNone/><a:defRPr sz="4400" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>' +
         `<p:bodyStyle>${lvl(1, 2800, true)}${lvl(2, 2400, true)}${lvl(3, 2000, true)}${lvl(4, 1800, true)}${lvl(5, 1800, true)}</p:bodyStyle>` +
         `<p:otherStyle>${lvl(1, 1800, false)}</p:otherStyle></p:txStyles>`,
-    }),
+    })),
     `${PML_CT}.slideMaster+xml`,
     true,
   )
@@ -830,16 +855,17 @@ export function blankPptx(): Promise<Blob> {
   layouts.forEach(([type, name, shapes], i) => {
     const lp = new Part(`ppt/slideLayouts/slideLayout${i + 1}.xml`)
     lp.rel('slideMaster', '../slideMasters/slideMaster1.xml')
-    pack.addPart(lp, pmlLayoutXml(shapes, { type, name }), `${PML_CT}.slideLayout+xml`, true)
+    pack.addPart(lp, own(pmlLayoutXml(shapes, { type, name })), `${PML_CT}.slideLayout+xml`, true)
   })
   const slide = new Part('ppt/slides/slide1.xml')
   slide.rel('slideLayout', '../slideLayouts/slideLayout1.xml')
-  pack.addPart(slide, pmlSlideXml(ph(2, 'Title 1', 'ctrTitle', null) + ph(3, 'Subtitle 2', 'subTitle', 1)), `${PML_CT}.slide+xml`, true)
+  pack.addPart(slide, own(pmlSlideXml(ph(2, 'Title 1', 'ctrTitle', null) + ph(3, 'Subtitle 2', 'subTitle', 1))), `${PML_CT}.slide+xml`, true)
   pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
   const pres = new Part('ppt/presentation.xml')
   const mRid = pres.rel('slideMaster', 'slideMasters/slideMaster1.xml')
   const sRid = pres.rel('slide', 'slides/slide1.xml')
   pres.rel('theme', 'theme/theme1.xml')
   pack.addMain(pres, pmlPresentationXml({ masterIds: `<p:sldMasterId id="2147483648" r:id="${mRid}"/>`, sldIds: `<p:sldId id="256" r:id="${sRid}"/>`, cx: W, cy: H }))
+  addDocProps(pack, fresh?.props)
   return pack.pack()
 }

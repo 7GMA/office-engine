@@ -30,7 +30,7 @@ const fileTexts = { file: { menu: 'Files' } }
 | Rename…                   | ✓                          | ✓                              | ✓                          |
 | Download as (native)      | `.docx`                    | `.xlsx`                        | `.pptx`                    |
 | PDF                       | pages as shown             | current sheet, by page set-up                          | one slide per page         |
-| Web page                  | `.html`, images inlined    | `.html`                        | `.html`, images inlined    |
+| Web page                  | `.html`, images inlined    | `.html` (current sheet)        | `.html`, images inlined    |
 | Text                      | `.txt`, `.md`              | `.csv`, `.tsv` (current sheet) | `.txt` (incl. notes)       |
 | Document details          | pages, words, characters   | sheets, used range             | slides, slide size         |
 | Print (`Ctrl+P`)          | ✓                          | ✓                              | ✓                          |
@@ -80,6 +80,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `allowDownload`    | `boolean`                                                    | `true`    | Allow downloads to device (save without `onSave`, images)                                                                                                    |
 | `fileMenu`         | `boolean`                                                    | `true`    | File menu: open, download as PDF / HTML / text, print                                                                                                        |
 | `allowOpen`        | `boolean`                                                    | `true`    | File → New / Open (off during collaboration)                                                                                                                 |
+| `newFile`          | `{ paper?, language?, author? }`                             | –         | What File → New makes: `'a4'` or `'letter'`, the BCP 47 tag of the text (both: from `locale`, else the browser's language), who made it (else the user of `comments` or `collab`) |
 | `nativeOdf`        | `boolean`                                                    | `false`   | Save an `.odt` as `.odt` (off: as `.docx`); read when a file opens, no effect with `collab`. See [OpenDocument](features.md#opendocument-text-saved-as-odt)  |
 | `captureSelectAll` | `boolean`                                                    | `true`    | Ctrl/⌘+A from anywhere on the page selects the document; `false`: from the viewer only                                                                       |
 | `fileMenuItems`    | `FileMenuItem[]`                                             | –         | Extra File menu entries (`label`, `onClick`, `icon`, `hint`)                                                                                                 |
@@ -448,6 +449,8 @@ export const fr: Strings = { ...en, locale: 'fr-FR', common: { ...en.common, can
 // <DocViewer src={file} strings={fr} />
 ```
 
+The parts of the viewer that hold its own texts (bars, menus, dialogs, labels) say their language (`lang`), for screen readers: the table's `locale`, or its `lang` where the texts are in another language than the numbers and dates. It is English for `locale` alone or for a table of a few texts, and none for a whole table with neither. The document, its comments, headings and sheet names have the language of your page, which your own `<html lang>` says, also when you change it. Components of your own (`components`) set `lang` themselves. The names of keys in tooltips and menus are texts too (`keys`: `Strg`, `Umschalt`, `Eingabe` in German); Apple platforms show their symbols.
+
 A host can keep its own language tables in its app and pass them through `strings`; no engine registration is needed. A new optional package locale follows the German and Chinese entries: add its typed table, a `src/locales/<code>.ts` entry and the corresponding build/package export. Locale parity tests check complete keys and nonempty texts.
 
 For vanilla embeds, pass the same optional table to `mount(el, { src, strings: de })` or assign it to the web component:
@@ -478,7 +481,7 @@ Document content stays in its original language. Default new sheet names, the au
 - What is saved is the number (`<v>1.5</v>`), the same in every locale; changing `locale` changes no value of a workbook. A number edited again shows the locale's decimal separator (`1,5` in the formula bar and the cell), which reads back as the same number.
 - Cells show numbers with the same separators, and the built-in formats 14 and 22 the locale's short date ([Features](features.md#numbers-typed-in-a-locale)). The worker is told per call: `xlsx.block`, `xlsx.copy`, `xlsx.listValues` and `xlsx.filterValues` (`labels`) take a last argument, and `xlsx.find` / `xlsx.replace` the option `shown`, of the shape `{ decimal: ',', group: '.', date: 'dd.mm.yyyy' }`; left out, cells read as the file has them.
 - `CellInput.value` is a number written as it is, in place of reading `input` (which a Text cell takes).
-- Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale. Neither are the dates written as text in them ([Features](features.md#numbers-typed-in-a-locale)).
+- Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale. The dates written as text in them are read in one order by everyone; the `locale` of the `xlsx.set` that types the first one that could be either (`"05/12/2026"`) says which, without one the day first ([Features](features.md#numbers-typed-in-a-locale)). `year: 0` leaves it as it is.
 - With `locale`, the Page setup and Header & footer fields are text fields read by the same rules; without it they stay the browser's number fields.
 - Collaboration: a number is read where it is typed and the shared `set` operation carries it, so every participant, and a server replaying the log with `compact`, holds the same whatever their number data.
 
@@ -660,6 +663,8 @@ await doc.call('xlsx.sheetOp', 0, { op: 'fill', range: { r0: 0, c0: 0, r1: 9, c1
 // `xlsx.figures` (sheet, { r, c }, those figures) writes `sumText` and `averageText` again for another active cell, without counting
 const sum = await doc.call('xlsx.stats', 0, { r0: 0, c0: 0, r1: 1048575, c1: 0 }) // { count, numericCount, sum, errors?, sumText?, averageText?, partial? } of a range, as the status bar shows it (a third argument `{ r, c }`: the active cell, in whose number format `sumText` and `averageText` are written, else in that of the first number; a fourth: the reader's signs, as for `xlsx.block`; `errors`: cells with an error value, which `sum` leaves out): rows hidden by a filter (the sheet's or a table's) are left out; `partial: true` when the range is cut short: more than 4 million rows of a CSV read from the file by pages (only the first 4 million are counted)
 await doc.call('xlsx.names', 0) // [{ name: 'Rate', of: 'Sheet1!$B$1' }]: the names a formula of the sheet can use, by the alphabet (defined names, its own over the workbook's, and tables), with what each stands for; hidden ones are left out
+await doc.call('xlsx.unlocked', 0) // a protected sheet: its unlocked cells, `[{ r0, r1, cols: [[first, last], …] }, …]` by runs of rows; undefined when it is not protected
+await doc.call('xlsx.noteBoxes', 0) // the notes set to stay visible: `[{ id, r, c, from: { r, c, dx, dy }, to, text, named, fill }, …]`, the cells as the file has them
 await doc.call('xlsx.fillTarget', 0, { r0: 0, c0: 1, r1: 0, c1: 1 }) // the last row a double click on the fill handle fills to: the end of the data beside the selection (left column first, then right); null when there is none
 const look = await doc.call('xlsx.formats', 0, { r0: 0, c0: 0, r1: 2, c1: 0 }) // the formats of A1:A3 as a block (`{ xfs: [[1], [2], [3]] }`: style indexes, row by row)
 await doc.call('xlsx.format', 0, { r0: 0, c0: 4, r1: 5, c1: 4 }, { block: look })   // paint format: the block repeated over E1:E6, one undo step
@@ -680,6 +685,7 @@ const list = await doc.call('xlsx.filterValues', 0, 1) // { values, shown, cappe
 // the filter of a sheet comes with `xlsx:progress` once it is read, and with `layout` of every edit result: `filter: { range, cols } | null`
 await doc.call('xlsx.import', 0, csvFile, { name: 'cities' }) // a new sheet after sheet 0 with the rows of a CSV / TSV, streamed in when loaded. `name`: the sheet's, as given; without one, the file's without its extension. The result's `added` is the path of the sheet. In a shared session the others are sent its cells, and the call answers once they are all in the room
 await doc.call('xlsx.text', 0, ',') // the sheet as CSV (a Blob; '\t' for TSV), the values as shown
+await doc.call('xlsx.text', 0, 'csv') // the same in the form of the CSV it was opened from (or 'tsv'): separator, decimal mark, quotes, line breaks, encoding (the Blob's type names one that is not UTF-8). A fourth argument `{ decimal: ',', group: '.' }`: the reader's signs, for a sheet that was no CSV
 // open(src, { residentCells: 12_000_000 }): cells of a CSV / TSV kept in memory; the other rows are read from the file as they are shown
 // open(src, { encoding: 'windows-1258' }): the encoding of a text file (CSV, TSV, text, Markdown, HTML…), a TextDecoder label; without it the
 // byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error

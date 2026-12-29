@@ -7,6 +7,7 @@
  * Added to CommonMark: GitHub's tables, task lists and footnotes, and `$$` formulas over several lines.
  */
 import { displayEnd } from '../math/scan'
+import type { MathMode } from './inline'
 import { destination, labelEnd, linkTitle, normalizeLabel, parseInline, unescapeText, type References } from './inline'
 import type { Align, Block, Construct, Inline, ListItem, NoteText } from './tree'
 
@@ -205,7 +206,7 @@ class Parser {
 
   constructor(
     private lines: string[],
-    private math: boolean,
+    private math: MathMode,
     budget: number,
   ) {
     this.refs.left = budget
@@ -489,15 +490,17 @@ class Parser {
       this.add(p)
     }
     // a $$ formula over several lines: they are the paragraph's, whatever they start with
-    if (this.math && indent < 4 && this.ln > p.mathTo && s.startsWith('$$') && s.indexOf('$$', 2) < 0) {
+    const brackets = this.math === 'brackets'
+    const opens = s.startsWith('$$') ? s.indexOf('$$', 2) < 0 : brackets && s.startsWith('\\[') && !s.includes('\\]')
+    if (this.math && indent < 4 && this.ln > p.mathTo && opens) {
       const ahead = [s]
       for (let j = this.ln + 1; j < this.lines.length && j < this.ln + 1000; j++) {
         const next = new Cursor(this.lines[j])
         this.match(next)
         ahead.push(next.rest())
-        if (!ahead[ahead.length - 1].trim() || ahead[ahead.length - 1].includes('$$')) break
+        if (!ahead[ahead.length - 1].trim() || ahead[ahead.length - 1].includes(s[0] === '$' ? '$$' : '\\]')) break
       }
-      const to = displayEnd(ahead, 0)
+      const to = displayEnd(ahead, 0, brackets)
       if (to > 0) p.mathTo = this.ln + to
     }
   }
@@ -740,7 +743,7 @@ function readNotes(md: string, make: () => Parser): { parser: Parser; blocks: Bl
 }
 
 /** the blocks of a Markdown text; `notes`: footnotes are read too, and put in it by their numbers */
-export function parseMarkdown(md: string, math: boolean, notes?: NoteText[]): Block[] {
+export function parseMarkdown(md: string, math: MathMode, notes?: NoteText[]): Block[] {
   const make = () => new Parser(linesOf(md), math, budget(md))
   if (!notes) return make().parse()
   const { parser, blocks } = readNotes(md, make)

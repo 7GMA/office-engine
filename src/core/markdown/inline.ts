@@ -234,9 +234,12 @@ const HOST = /[\p{L}\p{N}_.-]*/uy
 const MAIL_NAME = /[a-zA-Z0-9._+-]/
 const MAIL_DOMAIN = /[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+/y
 
-function find(s: string, math: boolean): Found[] {
+/** whether TeX math is read, and also between `\(…\)` and `\[…\]` */
+export type MathMode = boolean | 'brackets'
+
+function find(s: string, math: MathMode): Found[] {
   const out: Found[] = []
-  if (math) for (const m of findMath(s)) out.push({ start: m.start, kind: 'math', end: m.end, tex: m.tex, display: m.delim === '$$' })
+  if (math) for (const m of findMath(s, math === 'brackets')) out.push({ start: m.start, kind: 'math', end: m.end, tex: m.tex, display: m.delim === '$$' })
   // (the run of host characters is read once, however many addresses start in it)
   let hostTo = -1
   let hostOk = false
@@ -441,7 +444,7 @@ const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
 /** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
-export function parseInline(s: string, refs: References, math: boolean, tags = false, made?: Construct[]): Inline[] {
+export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[]): Inline[] {
   const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
     if (!made) return undefined
     const c: Construct = { kind, lit: s.slice(from, to), shown, target }

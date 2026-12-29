@@ -102,3 +102,28 @@ test('in a line of an exact height it stands on screen as a picture of its turne
   expect(Math.abs(turned.img.y - flat.img.y)).toBeLessThan(2)
   expect(Math.abs(turned.img.height - flat.img.height)).toBeLessThan(2)
 })
+
+test('a copy of it for another document is the picture as seen: on its side, its size with it', async () => {
+  const image = await png(40, 20, new Uint8Array(40 * 20 * 4).fill(200))
+  const blob = await bareDocx(picture + para('after'), { files: { 'word/media/p.png': image }, rels: '<Relationship Id="rIdP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/p.png"/>', types: '<Default Extension="png" ContentType="image/png"/>' })
+  const v = await viewer({ src: `data:${DOCX};base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'case.docx', editable: true })
+  await v.ready('docx')
+  await v.edit()
+  await v.page.locator('.de-page-inner .de-pic img').click()
+  await v.page.evaluate(() => {
+    document.addEventListener('copy', (e) => ((window as unknown as { copied: string }).copied = (e as ClipboardEvent).clipboardData!.getData('text/html')))
+  })
+  await v.page.keyboard.press('ControlOrMeta+c')
+  const html = await v.page.waitForFunction(() => (window as unknown as { copied?: string }).copied)
+  const img = /<img [^>]*>/.exec((await html.jsonValue())!)![0]
+  // (points on paper to px: 100 by 200)
+  expect(Number(/ width="(\d+)"/.exec(img)![1]) / Number(/ height="(\d+)"/.exec(img)![1])).toBeCloseTo(0.5, 1)
+  const size = await v.page.evaluate(async (src) => {
+    const i = new Image()
+    i.src = src
+    await i.decode()
+    return [i.naturalWidth, i.naturalHeight]
+  }, /src="(data:image\/png;base64,[^"]+)"/.exec(img)![1])
+  expect(size).toEqual([20, 40])
+  expect(v.errors).toEqual([])
+})

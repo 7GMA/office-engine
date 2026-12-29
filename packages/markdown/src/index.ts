@@ -12,6 +12,8 @@ export interface MarkdownOptions {
   headingIds?: boolean
   /** `$…$` and `$$…$$` TeX math as MathML (the browser draws it; the TeX is kept in an annotation). Default true. */
   math?: boolean
+  /** `\\(…\\)` and `\\[…\\]` too are math, inline and display (in plain Markdown they are escaped brackets). Default false. */
+  bracketMath?: boolean
   /**
    * `[^1]` with a definition `[^1]: text` as a footnote, as GitHub has it: a raised number that links to the text, which
    * stands in a list at the end (`<section class="footnotes">`). Default true.

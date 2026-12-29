@@ -23,6 +23,8 @@ export interface MarkdownOptions {
   math?: boolean
   /** `[^1]` with a line `[^1]: text` as a footnote: a raised number, and the text in a list at the end. Default true. */
   footnotes?: boolean
+  /** `\(…\)` and `\[…\]` too are math, inline and display (in plain Markdown they are escaped brackets). Default false. */
+  bracketMath?: boolean
   /** Color code blocks in a known language: `<span class="hl-keyword">` and the like around their tokens. Default false. */
   highlight?: boolean
 }
@@ -238,7 +240,7 @@ function notesHtml(notes: NoteText[], ctx: Ctx): string {
 /** Markdown text → HTML. */
 export function markdownToHtml(md: string, opts: MarkdownOptions = {}): string {
   const notes: NoteText[] | undefined = opts.footnotes === false ? undefined : []
-  const blocks = parseMarkdown(md, opts.math !== false, notes)
+  const blocks = parseMarkdown(md, opts.math === false ? false : opts.bracketMath ? 'brackets' : true, notes)
   const ctx: Ctx = { diagrams: opts.diagrams !== false, ids: opts.headingIds !== false, slugs: new Map(), highlight: !!opts.highlight, written: { links: new Map(), images: new Map(), marks: new Map() } }
   // (no heading takes their names)
   for (const n of notes ?? []) for (const name of ['fn-', 'fnref-']) ctx.slugs.set(name + noteId(n), 0)

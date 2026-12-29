@@ -6,7 +6,7 @@ import type { DocumentClient } from '../core/worker/client'
 import { getPeers, subscribePeers, type PeerView } from './hosts'
 import { startCollab, type Collab, type CollabOptions } from './index'
 import type { CollabStatus } from './session'
-import { useStrings } from '../react/strings'
+import { langOf, useStrings } from '../react/strings'
 import { DefaultDialog, useHostUI } from '../react/ui'
 import type { Unsent } from './session'
 
@@ -103,14 +103,14 @@ export function CollabBar({ client, state }: { client: DocumentClient; state: Co
   const label = state.status === 'offline' && kept ? t.collab.offlineKept : LABEL[state.status]
   const title = state.status === 'error' ? state.error ?? t.collab.stopped : state.status === 'live' && pending ? t.collab.saving(pending) : label
   return (
-    <span className="de-collab">
+    <span className="de-collab" lang={langOf(t)}>
       <span className={`de-collab-status de-collab-${state.status}`} title={title}>
         <span className="de-collab-dot" />
         <span className="de-collab-label">{state.status === 'live' && peers.length ? t.collab.editing(peers.length + 1) : label}</span>
       </span>
       {state.collab && <UnsentChanges collab={state.collab} />}
       {peers.length > 0 && (
-        <span className="de-peers">
+        <span className="de-peers" lang="">
           {peers.slice(0, 5).map((p) => (
             <span key={p.site} className="de-peer" style={{ background: cssColor(p.color) }} title={p.name}>
               {initials(p.name)}
@@ -159,7 +159,7 @@ function UnsentChanges({ collab }: { collab: Collab }) {
             <div key={u.id} className="de-collab-unsent-entry">
               <div className="de-dialog-label">{t.collab.unsentFrom(u.changes, new Date(u.time).toLocaleString(t.locale))}</div>
               {u.maybe && <div className="de-dialog-note">{t.collab.unsentMaybe}</div>}
-              <textarea readOnly rows={4} value={u.text} />
+              <textarea readOnly rows={4} lang="" value={u.text} />
               <div className="de-dialog-btns">
                 <button type="button" className="de-btn" disabled={!u.text} onClick={() => void navigator.clipboard?.writeText(u.text).catch(() => {})}>
                   {t.collab.unsentCopy}
