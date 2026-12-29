@@ -3124,16 +3124,23 @@ export class DocxEditor implements RichHost<Paragraph> {
   private async pasteItems(sel: Sel, items: PastedPara[]) {
     await this.resolvePasted(sel, items)
     // a table needs the paragraph split where it goes: the selection is deleted first
+    let tail: number | undefined
     if (items.some((p) => p.table) && !collapsed(sel)) {
-      const [s] = ordered(this, sel)
-      // (text after the table goes into what is left there: not into a paragraph of which nothing was selected)
-      opDelete(this, items[items.length - 1].table ? sel : typedOver(this, sel).sel)
+      const [s, e] = ordered(this, sel)
+      const ends = !!items[items.length - 1].table
+      // (from the middle of a paragraph too: text would join the two, a table stands between them)
+      const over = typedOver(this, ends ? { a: { pa: s.pa, o: 0 }, f: e } : sel)
+      // (nothing of the last paragraph was selected: it stays as it is, behind the table or the text after it. While
+      // suggesting the paragraphs stay anyway: their ends are marked as deleted too)
+      const apart = over.next !== undefined && !(ends && this.tracking)
+      if (apart && ends) tail = this.para(over.next!)?.pid
+      opDelete(this, apart ? { a: s, f: over.sel.f } : sel)
       sel = { a: s, f: s }
     }
     let at = sel
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
-        const caret = this.pasteTable(at, items[i].table!)
+        const caret = this.pasteTable(at, items[i].table!, i === items.length - 1 ? tail : undefined)
         if (caret) at = caret
         i++
         continue
@@ -3202,13 +3209,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     opInsertRuns(this, sel, lines, { label: 'paste', want: true }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
   }
 
-  /** a table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted */
-  private pasteTable(sel: Sel, rows: PastedCell[][]): Sel | null {
+  /**
+   * A table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted.
+   * `tail`: the paragraph that comes after the table, where it is the next one: none is split off for that.
+   */
+  private pasteTable(sel: Sel, rows: PastedCell[][], tail?: number): Sel | null {
     const [s] = ordered(this, sel)
     const bi = Number(s.pa)
     const p = this.para(s.pa)
     if (!rows.length || s.pa.includes('.') || !p || p.pid === undefined) return null
-    const mk = () => this.emptyPara(p)
+    const behind = this.st.blocks[bi + 1]
+    const onto = tail !== undefined && behind?.t === 'p' && behind.pid === tail ? behind : undefined
+    const mk = () => this.emptyPara(onto ?? p)
     const cellBlocks = (paras: PastedPara[]): Block[] =>
       paras
         .filter((q) => !q.table)
@@ -3217,6 +3229,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
+    if (onto && !plen(r)) {
+      // (the paragraph emptied for it goes; between two tables it stays, or they would be one)
+      const gone = this.isEmptyPara(bi) && this.st.blocks[bi - 1]?.t !== 'tbl'
+      const pa = String(gone ? bi + 1 : bi + 2)
+      const to = { a: { pa, o: 0 }, f: { pa, o: 0 } }
+      this.replaceBlocks(gone ? bi : bi + 1, gone ? 1 : 0, [t], to)
+      return to
+    }
     let next: Block[]
     let caret: string
     if (!plen(l) && this.prevParaPid(bi) !== undefined && !(this.st.blocks[bi - 1] && sameBlock(this.st.blocks[bi - 1], p))) {
