@@ -39,6 +39,7 @@ import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } fro
 import { notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
+import { ParagraphDialog } from './ParagraphDialog'
 import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
@@ -154,6 +155,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
   const [pageDlg, setPageDlg] = useState(false)
+  /** the paragraphs the Paragraph dialog is open for */
+  const [paraDlg, setParaDlg] = useState<ReturnType<DocxEditor['paraShape']>>(null)
   /** header / footer dialog, opened on that part */
   const [hfDlg, setHfDlg] = useState<HFKind | null>(null)
   // an OpenDocument file saved as one: its page styles, headers and footers are kept as they are, changes are not tracked
@@ -1483,6 +1486,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
       )
     } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
+    items.push({ label: str.docx.paragraphMenu, icon: 'lineSpacing', run: () => setParaDlg(editor.paraShape()), disabled: !s })
     if (s?.inTable) {
       const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
       items.push(
@@ -1973,6 +1977,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           painter={painter}
           onLink={askLink}
           image={imageActions}
+          onParagraph={() => setParaDlg(editor.paraShape())}
           onPageSetup={done && !nativeOdt ? () => setPageDlg(true) : undefined}
           onHeaderFooter={done && !nativeOdt ? () => setHfDlg('header') : undefined}
           noTracking={nativeOdt}
@@ -1985,6 +1990,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         </button>
       )}
       {isEditing && pageDlg && <PageSetupDialog page={page} onClose={() => setPageDlg(false)} onOk={(set) => void editor.setPage(set).catch((e) => console.error('[office-engine] page setup failed', e))} />}
+      {isEditing && paraDlg && <ParagraphDialog shape={paraDlg.shape} onClose={() => setParaDlg(null)} onOk={(set) => editor.setShape(paraDlg.paras, set)} />}
       {hfDlg && meta && (
         <HeaderFooterDialog done={!isEditing} meta={meta} focus={hfDlg} onClose={() => setHfDlg(null)} onOk={(set) => void editor.setHeaderFooter(set).catch((e) => console.error('[office-engine] header / footer change failed', e))} />
       )}

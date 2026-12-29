@@ -158,6 +158,9 @@ export interface FormatState {
   style?: string
   lst?: 'bullet' | 'number'
   line?: number
+  /** space before and after the paragraph, in pt */
+  before?: number
+  after?: number
   va?: 'sup' | 'sub'
   link?: string
   /** caret inside a table cell */
@@ -238,6 +241,53 @@ const paraLook = (ps: ParaStyle) => ({
   before: saidSpace(ps).before ?? 0,
   after: saidSpace(ps).after ?? 0,
 })
+
+/**
+ * The indents and spacing of a paragraph as the Paragraph dialog has them, in pt. `left` and `right` are sides of the
+ * page. As in Word, the indent at the start is that of the line furthest out: a hanging indent (`first` below zero)
+ * puts the other lines further in from there.
+ */
+export interface ParaShape {
+  before: number
+  after: number
+  left: number
+  right: number
+  first: number
+  line: number
+  rule: 'auto' | 'exact' | 'atLeast'
+}
+
+const shapeOf = ({ ps }: Paragraph): ParaShape => {
+  const first = ps.indFirst ?? 0
+  const start = (ps.indL ?? 0) + Math.min(0, first)
+  const end = ps.indR ?? 0
+  const rule = ps.lineRule === 'exact' || ps.lineRule === 'atLeast' ? ps.lineRule : 'auto'
+  return { before: ps.before ?? 0, after: ps.after ?? 0, left: ps.bidi ? end : start, right: ps.bidi ? start : end, first, line: ps.line ?? (rule === 'auto' ? 1 : 12), rule }
+}
+
+/** what `set` changes in `p`: nothing of what it has already (to the twentieth of a point a file counts in) */
+function shaped(p: Paragraph, set: Partial<ParaShape>): ParaDirty {
+  const was = shapeOf(p)
+  const now = { ...was, ...set }
+  const pd: ParaDirty = {}
+  const other = (a: number, b: number, unit = 20) => Math.round(a * unit) !== Math.round(b * unit)
+  if (other(now.before, was.before)) pd.before = now.before
+  if (other(now.after, was.after)) pd.after = now.after
+  if (now.rule !== was.rule || other(now.line, was.line, now.rule === 'auto' ? 240 : 20)) {
+    pd.line = now.line
+    pd.lineRule = now.rule === 'auto' ? undefined : now.rule
+  }
+  if (other(now.first, was.first)) pd.indFirst = now.first
+  const [start, end] = p.ps.bidi ? [now.right, now.left] : [now.left, now.right]
+  const indL = Math.max(0, start - Math.min(0, now.first))
+  // (an indent of the file below zero stays, where nothing that goes into it was changed)
+  if ((set.first !== undefined || set[p.ps.bidi ? 'right' : 'left'] !== undefined) && other(indL, p.ps.indL ?? 0)) pd.indL = indL
+  if (other(end, p.ps.indR ?? 0)) pd.indR = Math.max(0, end)
+  return pd
+}
+
+/** the space "Add space before" and "Add space after" give, in pt */
+const ADDED_SPACE = 12
 
 /** the look of each character of a paragraph (an object counts as one) */
 const charLooks = (p: Paragraph) => p.runs.flatMap((r) => (r.t === 'text' ? Array<string>(r.text.length).fill(JSON.stringify(runLook(r.s))) : ['']))
@@ -2167,9 +2217,56 @@ export class DocxEditor implements RichHost<Paragraph> {
     const next = pas.map((pa) => {
       const p = this.para(pa)!
       const pd = { ...(patch.style !== undefined ? restyled(p, patch.style) : p.pd), ...patch }
+      // (a multiple of the line height: a height in points given before is gone)
+      if (patch.line !== undefined && !patch.lineRule) delete pd.lineRule
       return { ...p, pd, ps: { ...p.ps, ...optimistic }, edited: true, sid: patch.style ?? p.sid }
     })
     this.replace(pas, next, sel, { label: 'para', want: true })
+  }
+
+  /**
+   * The paragraphs a command on `sel` is for, and their indents and spacing: what they do not share is not there.
+   * For a dialog, which gives them back to `setShape`.
+   */
+  paraShape(sel = this.input.sel()): { paras: { pa: string; pid?: number }[]; shape: Partial<ParaShape> } | null {
+    const pas = sel && this.commandParas(sel)
+    if (!pas?.length) return null
+    const [first, ...rest] = pas.map((pa) => shapeOf(this.para(pa)!))
+    const shape: Partial<ParaShape> = { ...first }
+    for (const x of rest) for (const k of Object.keys(first) as (keyof ParaShape)[]) if (typeof x[k] === 'number' ? Math.abs(x[k] - Number(first[k])) > 0.02 : x[k] !== first[k]) delete shape[k]
+    return { paras: pas.map((pa) => ({ pa, pid: this.para(pa)!.pid })), shape }
+  }
+
+  /**
+   * Gives paragraphs the indents and spacing of `set`, what it does not say staying as each has it. They are found
+   * where they are now (a dialog was open meanwhile, and another person may have typed above them).
+   */
+  setShape(paras: { pa: string; pid?: number }[], set: Partial<ParaShape> | ((p: Paragraph) => Partial<ParaShape>)) {
+    const places = this.places()
+    const pas: string[] = []
+    const next: Paragraph[] = []
+    for (const { pa: was, pid } of paras) {
+      const at = this.para(was)?.pid === pid ? was : pid === undefined ? undefined : places.get(pid)?.find((l) => !pas.includes(l.pa))?.pa
+      const p = at === undefined ? undefined : this.para(at)
+      if (at === undefined || !p) continue
+      const pd = shaped(p, typeof set === 'function' ? set(p) : set)
+      if (!Object.keys(pd).length) continue
+      const { line, lineRule, ...rest } = pd
+      const ps: ParaStyle = { ...p.ps, ...(rest as Partial<ParaStyle>), ...(line ? { line, lineRule: lineRule ?? 'auto' } : {}) }
+      pas.push(at)
+      next.push({ ...p, pd: { ...p.pd, ...pd }, ps, edited: true })
+    }
+    const sel = this.input.sel()
+    if (pas.length) this.replace(pas, next, sel ?? { a: { pa: pas[0], o: 0 }, f: { pa: pas[0], o: 0 } }, { label: 'para', want: true })
+  }
+
+  /** "Add space before" (or after) the paragraphs selected, and "Remove…" where the first of them has some */
+  toggleSpace(side: 'before' | 'after') {
+    const at = this.paraShape()
+    if (!at) return
+    const off = shapeOf(this.para(at.paras[0].pa)!)[side] > 0
+    // (one that has space already keeps its own)
+    this.setShape(at.paras, (p) => (off ? { [side]: 0 } : shapeOf(p)[side] > 0 ? {} : { [side]: ADDED_SPACE }))
   }
 
   /** Host API setter; the built-in toolbar retains toggleList. */
@@ -4622,7 +4719,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (x?.t === 'img' && x.away === undefined && !x.hidden) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o, ...(x.held ? { held: x.held } : {}), ...(x.look?.rot && !x.group ? { rot: x.look.rot } : {}) }
     }
     return {
-      line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
+      before: p.ps.before ?? 0,
+      after: p.ps.after ?? 0,
+      line: (p.pd?.lineRule ? undefined : p.pd?.line) ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
       link: (run as { href?: string } | undefined)?.href,
       inTable: s.pa.includes('.'),
       cells: this.cellState(sel),

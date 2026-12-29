@@ -191,8 +191,10 @@
  * - 87: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
  *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
  *   gets another layout (`layout`), and a new slide takes the layout of the one before it
+ * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
+ *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
  */
-export const OPS_REV = 87
+export const OPS_REV = 88
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

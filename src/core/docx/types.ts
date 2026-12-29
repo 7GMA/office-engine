@@ -516,8 +516,14 @@ export interface ParaDirty {
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
   indL?: number
-  /** line spacing multiple (1, 1.15, 1.5, 2…) */
+  /** the indent at the end of the lines, in pt */
+  indR?: number
+  /** the indent of the first line, in pt; below zero: the other lines are that much further in (a hanging indent) */
+  indFirst?: number
+  /** line spacing multiple (1, 1.15, 1.5, 2…), or a height in pt with a `lineRule` */
   line?: number | null
+  /** `line` is the height of every line, or the least one; not said: a multiple */
+  lineRule?: 'exact' | 'atLeast'
   /** spacing before / after in pt */
   before?: number | null
   after?: number | null
