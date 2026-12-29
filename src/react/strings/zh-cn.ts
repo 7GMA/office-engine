@@ -398,6 +398,9 @@ export const zhCn: Strings = {
   },
 
   xlsx: {
+    copyLate: '未复制：在粘贴仍在等待时单元格已更改。请重新复制。',
+    pasteAsText: '复制之后改动过多：已按文本粘贴。',
+    pasteLate: '未粘贴：复制的单元格仍在读取时工作表已被编辑。请重新粘贴。',
     clipboardCopyBlocked: '浏览器阻止了剪贴板访问：请减少选取范围进行复制',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `仅粘贴了前 ${max.toLocaleString(locale)} 个单元格，共 ${total.toLocaleString(locale)} 个`,
     circular: (cells: string) => `循环引用（${cells}）：公式引用了自身的结果。在解除循环之前，循环中的单元格显示 0。`,

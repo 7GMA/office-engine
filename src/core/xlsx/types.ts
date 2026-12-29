@@ -407,8 +407,8 @@ export interface RangeStats {
 
 /** a change of where cells are (sheets by their part path) */
 export type Relocation =
-  /** rows or columns inserted (`n` > 0) or deleted (`n` < 0) at `at` */
-  | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number }
+  /** rows or columns inserted (`n` > 0) or deleted (`n` < 0) at `at`; `rows`: the sheet's `rowLimit`, where it is not Excel's */
+  | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   /** the rows of `range` in another order */
   | { kind: 'sort'; sheet: string; range: Range }
   /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to` */
