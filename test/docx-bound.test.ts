@@ -190,3 +190,11 @@ describe('what is typed in a bound control is saved in its place (#602)', () => 
     expect(performance.now() - from).toBeLessThan(8000)
   })
 })
+
+test('thousands of controls without a content are gone through once, not once each', async () => {
+  const f = await file(`<w:p>${'<w:sdt><w:sdtPr/></w:sdt>'.repeat(40_000)}${control(CLIENT, run('x'))}</w:p>`)
+  const t = performance.now()
+  const x = await openBlob(f)
+  expect(performance.now() - t).toBeLessThan(5000)
+  expect(docxToText(x.st.blocks)).toContain('North Ltd')
+}, 60_000)

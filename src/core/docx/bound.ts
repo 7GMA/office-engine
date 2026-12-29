@@ -118,9 +118,11 @@ function controls(xml: string): { from: number; to: number; node: RNode }[] {
   let done = 0
   for (const { from, to } of spans) {
     if (!to || from < done) continue
-    const pr = xml.slice(from, xml.indexOf('sdtContent', from))
+    const own = xml.slice(from, to)
+    // (looked for in the control itself: one without a content would have all the rest gone through)
+    const pr = own.slice(0, Math.max(0, own.indexOf('sdtContent')))
     if (!pr.includes('dataBinding') || !/<(?:[\w.-]+:)?text(?=[\s/>])/.test(pr)) continue
-    const node = rootEl(parseRaw(xml.slice(from, to)))
+    const node = rootEl(parseRaw(own))
     const props = kidOf(node, 'sdtPr')
     if (!node || !kidOf(props, 'dataBinding') || !kidOf(props, 'text')) continue
     out.push({ from, to, node })
