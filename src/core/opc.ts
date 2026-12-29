@@ -289,6 +289,14 @@ export class OpcPackage {
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
   }
 
+  /** Takes a change of a part back: it is what the archive has, byte for byte (or no part, where that has none). */
+  restore(path: string): void {
+    this.changes.delete(normalize(path.replace(/^\/+/, '')))
+    this.xmlCache.delete(path)
+    this.relsCache.clear()
+    if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
+  }
+
   /**
    * Refuses a main part that is not XML: a tool that wrote something else there leaves a blank document, and the
    * garbage would be saved back as the document. Refuses one announced larger than `limit` too, before anything is shown.

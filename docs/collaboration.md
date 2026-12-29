@@ -174,6 +174,8 @@ DOCX operations name paragraphs and runs as the uploaded file has them: paragrap
 - what the history did to the document as a whole (styles, page, headers and footers), its pictures, links and comments, in the log's order;
 - the top-level blocks that are not as the upload has them, region by region, each replaced by what the document holds there. A table of the upload in which only the text of cells changed is not replaced: the paragraphs that changed are (in the file it stays the upload's own table).
 
+What a save writes does not say how the document came to be: a list that was made for a paragraph, and that no paragraph is in any more (switched off, undone, deleted), is left out of the file, and so are the levels a list of the file was given for it. A copy that made such a list and one that only got the result have the same fingerprint.
+
 A client that joins from such a snapshot opens the upload (`file?base=S`). The hub's `welcome` sends it `init`, which it applies before the batches after `S`. Every copy then has the same paragraph ids, whether it joined before the snapshot or after it. `origin`, the fingerprint of the upload as a copy holds it once opened, guards the join. A host that opened another file (the document at `S`, `file?seq=S`) would have the history applied a second time. Its session stops instead, with a message that names the base file. A client from before this version does not say that it can apply `init`. The hub refuses it such a snapshot (`This shared document needs a newer version of the editor`); it can still join from the upload while the room's log goes back to it.
 
 The snapshot's own file, `{seq}.bin`, is the document at `seq`: it is what `file?seq=S` serves (version history, downloads).
