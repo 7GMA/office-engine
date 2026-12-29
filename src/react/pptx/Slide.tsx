@@ -549,6 +549,10 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const h = Math.max(box.h, 1)
   const boxed = !isLine && !el.effects ? boxShadow(el) : undefined
   const lined = parts.filter((p) => p.stroke !== false)
+  // A line, and an outlined shape with neither fill nor text, takes the pointer on what is drawn of it only: a click
+  // inside is for what lies under it (see `.de-hits`). A placeholder, and a shape that draws no outline, keep their box:
+  // nothing else of them could be clicked.
+  const hollow = !!s && lined.length > 0 && (isLine || !fill || fill.t === 'none') && (!el.text || (!!el.text.empty && !el.text.ph)) && !(editing && !editing.cell && editing.sid === el.sid)
   // (worked out only for a line that has ends: it reads the paths)
   const ends = el.stroke?.head || el.stroke?.tail ? lineEnds(parts, el) : {}
   // (of the box as it is now: also while its text is typed, and as another person sizes it)
@@ -605,6 +609,12 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
         ),
       )}
       {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} upended={box.flipV} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
+      {/* (the outline again, unseen: a thin one is 12px on the screen for the pointer, at any zoom) */}
+      {hollow && (
+        <svg className="de-hits" width={w} height={h} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
+          {lined.map((p, i) => <path key={i} d={p.d} transform={flip} fill="none" stroke="transparent" style={{ strokeWidth: `max(${s.w}px, calc(12px / var(--de-scale, 1)))` }} />)}
+        </svg>
+      )}
     </div>
   )
 }
@@ -832,7 +842,7 @@ export const SlideView = memo(function SlideView({ model, client, scale, live = 
   const tabs = useTabStops(model, editing?.text)
   return (
     <div ref={tabs} data-de-painting={painting} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
-      <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
+      <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, ['--de-scale' as string]: scale, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
         <Els els={model.els} client={client} live={live} editing={editing} />
         {overlay}
       </div>

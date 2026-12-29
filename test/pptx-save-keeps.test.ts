@@ -557,14 +557,14 @@ describe('#272: a line weight or dash writes no colour', () => {
     }
   })
 
-  test('a shape with no line from anywhere is given one that shows; "no line" stays none', async () => {
+  test('a shape with no line from anywhere is given one that shows; "no line" gets its style\'s back (#825)', async () => {
     const d = await open(deck([[2, shape(2, para(END))]]))
     await d.ops(WEIGHT)
     expect(lnOf((await d.texts())[SLIDE])).toContain('<a:schemeClr val="tx1"/>')
     const n = await open(deck([[2, styled(XFRM + '<a:ln><a:noFill/></a:ln>')]]))
     const m = await n.ops(WEIGHT)
-    expect(lnOf((await n.texts())[SLIDE])).toBe('<a:ln w="38100"><a:noFill/></a:ln>')
-    expect((m.els.find((e) => e.top === 2) as { stroke?: unknown } | undefined)?.stroke).toBeUndefined()
+    expect(lnOf((await n.texts())[SLIDE])).toBe('<a:ln w="38100"/>')
+    expect((m.els.find((e) => e.top === 2) as { stroke?: unknown } | undefined)?.stroke).toMatchObject({ w: 4 })
   })
 
   test('a picture placeholder with a line of its layout: the colour stays the layout\'s', async () => {

@@ -57,7 +57,7 @@ function findShape(nodes: RChild[], sid: number): RNode | undefined {
 }
 
 /** the `a:tc` at [row, col] of the table in graphic frame `sid` */
-function findCell(nodes: RChild[], sid: number, cell: [number, number]): RNode | undefined {
+export function findCell(nodes: RChild[], sid: number, cell: [number, number]): RNode | undefined {
   let frame: RNode | undefined
   for (const n of nodes) {
     if (!isNode(n)) continue
@@ -777,6 +777,12 @@ export class PptxPresentation {
    * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
    * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
    */
+  /** see `SlideRenderer.placeOf` */
+  async placeOf(index: number, id: number): Promise<Box | undefined> {
+    const info = this.meta.slides[index]
+    return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
+  }
+
   async dropFallback(path: string, nodes: RChild[], shape: RNode): Promise<void> {
     const gone = takeFallbacks(rootEl(nodes)!, shape)
     if (!gone.length) return
@@ -1576,8 +1582,7 @@ class SlideRenderer {
   }
 
   lineColored(top: number): boolean {
-    const find = (tree: XEl | undefined): XEl | undefined => tree?.c.find((c) => Number(kid(c.c[0], 'cNvPr')?.a.id) === top)
-    const el = find(this.slide.spTree)
+    const el = this.shapeOf(top)
     if (!el) return false
     const { chain } = this.inheritChain(el, this.slide)
     const ln = lineOf(chain)
@@ -1585,6 +1590,25 @@ class SlideRenderer {
     if (!ln || kid(ln, 'noFill') || !this.boxOf(chain, ['spPr', 'xfrm'], identity)) return false
     const cc = this.cc(colorOf(path(el, 'style', 'lnRef'), this.cc()))
     return !!(colorOf(kid(ln, 'solidFill'), cc) ?? colorOf(path(ln, 'gradFill', 'gsLst', 'gs'), cc))
+  }
+
+  /** where the element `id` of the slide stands, what it takes from its layout and master included */
+  placeOf(id: number): Box | undefined {
+    const el = this.shapeOf(id)
+    return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
+  }
+
+  /** the shape of the slide with the id `id`, one of a group too */
+  private shapeOf(id: number): XEl | undefined {
+    const find = (tree: XEl | undefined): XEl | undefined => {
+      for (const c of tree?.c ?? []) {
+        if (Number(kid(c.c[0], 'cNvPr')?.a.id) === id) return c
+        const held = c.n === 'grpSp' ? find(c) : undefined
+        if (held) return held
+      }
+      return undefined
+    }
+    return find(this.slide.spTree)
   }
 
   background(): Fill | undefined {
@@ -1941,6 +1965,7 @@ class SlideRenderer {
           case 'graphicFrame':
             if (part === this.slide && top === undefined && myTop !== undefined) this.frames.push(myTop)
             this.frame(c, part, xf, out)
+            if (myTop !== undefined && top !== undefined) for (const e of out.slice(start)) e.framed = true
             break
         }
       } catch {

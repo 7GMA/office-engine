@@ -11,7 +11,7 @@ import {
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import { EMU_PER_PX } from '../units'
-import { slideHidden, type PartPatch, type PptxPresentation } from './parser'
+import { findCell, slideHidden, type PartPatch, type PptxPresentation } from './parser'
 import { isCommentRel, unlinkedSlide } from './comments'
 import { keepDrawnSize } from './diagram'
 import { deletedIds, dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
@@ -191,6 +191,49 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
   host.self = false
 }
 
+/** gives each of `items` its part of `total`, in proportion to what its `attr` says now: they add up to it exactly */
+function share(items: RNode[], attr: string, total: number) {
+  const was = items.map((n) => Math.max(0, Number(getAttr(n, attr)) || 0))
+  const sum = was.reduce((a, b) => a + b, 0)
+  let seen = 0
+  let at = 0
+  items.forEach((n, i) => {
+    seen += sum ? was[i] : 1
+    const to = Math.round((seen * total) / (sum || items.length))
+    setAttr(n, attr, String(to - at))
+    at = to
+  })
+}
+
+/**
+ * The columns and rows of the table in `frame`, which is given the size of `box`, are scaled with it: a program lays a
+ * table out from them, not from the frame. No row gets lower than its text (`floors`, px); returns the frame the table
+ * then has. A move (the size it has) changes nothing.
+ */
+function sizeTable(frame: RNode, box: Box, floors: unknown): Box {
+  const tbl = findEl(frame, 'tbl')
+  const ext = kidOf(kidOf(frame, 'xfrm'), 'ext')
+  if (!tbl || !ext) return box
+  const cx = Number(emu(Math.max(1, box.w)))
+  const cy = Number(emu(Math.max(1, box.h)))
+  const wide = cx !== Number(getAttr(ext, 'cx'))
+  const high = cy !== Number(getAttr(ext, 'cy'))
+  if (!wide && !high) return box
+  if (wide) share(kidsOf(kidOf(tbl, 'tblGrid'), 'gridCol'), 'w', cx)
+  const rows = kidsOf(tbl, 'tr')
+  if (!rows.length) return box
+  if (high) share(rows, 'h', cy)
+  let total = 0
+  rows.forEach((row, i) => {
+    let h = Number(getAttr(row, 'h')) || 0
+    // (a number from the room is taken only as one)
+    const floor = Array.isArray(floors) ? floors[i] : undefined
+    if (typeof floor === 'number' && floor > 0 && floor < 1e6 && Number(emu(floor)) > h) setAttr(row, 'h', String((h = Number(emu(floor)))))
+    total += h
+  })
+  return { ...box, h: total / EMU_PER_PX }
+}
+
 function fillXml(A: string, color: string | null) {
   const hex = officeHex(color)
   return hex ? el(A + 'solidFill', {}, [el(A + 'srgbClr', { val: hex })]) : el(A + 'noFill')
@@ -364,6 +407,68 @@ async function lined(pres: PptxPresentation, index: number, node: RNode, top: nu
   return pres.lineColored(index, top)
 }
 
+/**
+ * The shapes a fill or an outline of `node` is given to: itself, or every shape a group holds. A graphic frame (a table,
+ * a chart, a diagram) has none. Of a wrapped shape the choice (see `targets.ts`, which says the same of the model).
+ */
+function lookShapes(node: RNode): RNode[] {
+  const shape = branches(node)[0]
+  const l = shape && local(shape.q)
+  if (l === 'sp' || l === 'cxnSp' || l === 'pic') return [shape]
+  return l === 'grpSp' ? kidsOf(shape).flatMap(lookShapes) : []
+}
+
+/** gives `shape` the fill or the outline of `op` */
+async function setLook(pres: PptxPresentation, index: number, nodes: RChild[], shape: RNode, op: ShapeOp & { op: 'fill' | 'line' }, A: string, P: string) {
+  const was = serialize([shape])
+  let pr = kidOf(shape, 'spPr')
+  if (!pr) {
+    pr = el(P + 'spPr')
+    shape.c.splice(1, 0, pr)
+  }
+  if (op.op === 'fill') {
+    removeKids(pr, (k) => FILLS.has(k))
+    setOrdered(pr, fillXml(A, op.color), op.color ? 'solidFill' : 'noFill', SPPR_ORDER)
+  } else {
+    const ln = clone(kidOf(pr, 'ln') ?? el(A + 'ln'))
+    if ('color' in op) {
+      removeKids(ln, (k) => FILLS.has(k))
+      ln.c.unshift(fillXml(A, op.color ?? null))
+    } else {
+      // a weight or a dash is for a line that is seen: "no line" goes, and a shape that has no outline from anywhere
+      // (itself, its style, what it inherits) gets one in the text color
+      removeKids(ln, (k) => k === 'noFill')
+      if (!ln.c.some((c) => isNode(c) && FILLS.has(local(c.q))) && !(await lined(pres, index, shape, idOf(shape) ?? op.top))) {
+        ln.c.unshift(el(A + 'solidFill', {}, [el(A + 'schemeClr', { val: 'tx1' })]))
+      }
+    }
+    if (op.dash !== undefined) {
+      removeKids(ln, (k) => k === 'prstDash' || k === 'custDash')
+      const at = ln.c.findIndex((c) => isNode(c) && !FILLS.has(local(c.q)))
+      ln.c.splice(at < 0 ? ln.c.length : at, 0, el(A + 'prstDash', { val: op.dash }))
+    }
+    ln.self = !ln.c.length
+    if (op.w !== undefined) setAttr(ln, 'w', String(Math.round(op.w * 12700)))
+    setOrdered(pr, ln, 'ln', SPPR_ORDER)
+  }
+  pr.self = false
+  if (serialize([shape]) !== was) await pres.dropFallback(pres.meta.slides[index].path, nodes, shape)
+}
+
+/** sets the vertical alignment of table cell `tc`, which is in its properties (after its text, before any extension) */
+function anchorCell(tc: RNode, anchor: 't' | 'ctr' | 'b', A: string) {
+  let pr = kidOf(tc, 'tcPr')
+  // (nothing said is the top)
+  if ((getAttr(pr ?? tc, 'anchor') ?? 't') === anchor) return
+  if (!pr) {
+    pr = el(A + 'tcPr')
+    const ext = tc.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
+    tc.c.splice(ext < 0 ? tc.c.length : ext, 0, pr)
+    tc.self = false
+  }
+  setAttr(pr, 'anchor', anchor)
+}
+
 /** `made`: gets the ids of the relationships the operations made */
 export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[], made?: string[]): Promise<SlideModel> {
   return editSlide(pres, index, async (nodes, tree, A, P) => {
@@ -388,6 +493,11 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
         setBackground(nodes, A, P, op.color)
         continue
       }
+      if (op.op === 'anchor' && op.cell) {
+        const tc = findCell(nodes, op.sid, op.cell)
+        if (tc) anchorCell(tc, op.anchor, A)
+        continue
+      }
       if (op.op === 'anchor') {
         let body: RNode | undefined
         walkOoxml(tree, (c) => {
@@ -408,8 +518,12 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
           // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
           for (const b of branches(node)) {
             if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame)$/.test(local(b.q))) continue
-            if (local(b.q) === 'graphicFrame') await keepDrawnSize(pres.pkg, path, b, emu(Math.max(1, op.box.w)), emu(Math.max(1, op.box.h)))
-            setXfrm(b, op.box, A, P)
+            let box = op.box
+            if (local(b.q) === 'graphicFrame') {
+              box = sizeTable(b, box, op.rows)
+              await keepDrawnSize(pres.pkg, path, b, emu(Math.max(1, box.w)), emu(Math.max(1, box.h)))
+            }
+            setXfrm(b, box, A, P)
           }
           break
         case 'delete': {
@@ -452,57 +566,32 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
           extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
           for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
           own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
+          const dx = op.dx ?? 16
+          const dy = op.dy ?? 16
           for (const b of branches(copy)) {
             let off: RNode | undefined
             walkOoxml(b, (c) => {
               if (!off && local(c.q) === 'off') off = c
               return !!off
             })
-            if (!off) continue
-            setAttr(off, 'x', String(Number(getAttr(off, 'x') ?? 0) + Math.round((op.dx ?? 16) * EMU_PER_PX)))
-            setAttr(off, 'y', String(Number(getAttr(off, 'y') ?? 0) + Math.round((op.dy ?? 16) * EMU_PER_PX)))
+            if (!off) {
+              // a placeholder that takes its place from the layout: the copy says its own, beside that one
+              const box = /^(sp|pic)$/.test(local(b.q)) ? await pres.placeOf(index, op.top) : undefined
+              if (box) setXfrm(b, { ...box, x: box.x + dx, y: box.y + dy }, A, P)
+              continue
+            }
+            setAttr(off, 'x', String(Number(getAttr(off, 'x') ?? 0) + Math.round(dx * EMU_PER_PX)))
+            setAttr(off, 'y', String(Number(getAttr(off, 'y') ?? 0) + Math.round(dy * EMU_PER_PX)))
           }
           await ownParts(pres, path, nodes, copy, made)
           tree.c.splice(i + 1, 0, copy)
           break
         }
         case 'fill':
-        case 'line': {
-          // of a wrapped shape the choice is written, and the fallback goes
-          const shape = branches(node)[0]
-          const l = shape && local(shape.q)
-          if (l !== 'sp' && l !== 'cxnSp' && l !== 'pic') break
-          const was = serialize([shape])
-          let pr = kidOf(shape, 'spPr')
-          if (!pr) {
-            pr = el(P + 'spPr')
-            shape.c.splice(1, 0, pr)
-          }
-          if (op.op === 'fill') {
-            removeKids(pr, (k) => FILLS.has(k))
-            setOrdered(pr, fillXml(A, op.color), op.color ? 'solidFill' : 'noFill', SPPR_ORDER)
-          } else {
-            const ln = clone(kidOf(pr, 'ln') ?? el(A + 'ln'))
-            if ('color' in op) {
-              removeKids(ln, (k) => FILLS.has(k))
-              ln.c.unshift(fillXml(A, op.color ?? null))
-            } else if (!ln.c.some((c) => isNode(c) && FILLS.has(local(c.q))) && !(await lined(pres, index, shape, op.top))) {
-              // weight / dash on a shape that has no outline from anywhere: make it visible
-              ln.c.unshift(el(A + 'solidFill', {}, [el(A + 'schemeClr', { val: 'tx1' })]))
-            }
-            if (op.dash !== undefined) {
-              removeKids(ln, (k) => k === 'prstDash' || k === 'custDash')
-              const at = ln.c.findIndex((c) => isNode(c) && !FILLS.has(local(c.q)))
-              ln.c.splice(at < 0 ? ln.c.length : at, 0, el(A + 'prstDash', { val: op.dash }))
-            }
-            ln.self = !ln.c.length
-            if (op.w !== undefined) setAttr(ln, 'w', String(Math.round(op.w * 12700)))
-            setOrdered(pr, ln, 'ln', SPPR_ORDER)
-          }
-          pr.self = false
-          if (serialize([shape]) !== was) await pres.dropFallback(path, nodes, shape)
+        case 'line':
+          // (a wrapped group or shape: the choice is written, and the fallback goes)
+          for (const shape of lookShapes(node)) await setLook(pres, index, nodes, shape, op, A, P)
           break
-        }
       }
     }
   })
