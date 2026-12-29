@@ -101,6 +101,14 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `controller`       | `ViewerController`                                           | its own   | The viewer's state and commands for the host, see [headless mode](#headless-mode)                                                                            |
 | `headless`         | `boolean`                                                    | `false`   | The document alone: no top bar, zoom control, outline panel, sheet tabs or slide list                                                                        |
 
+### What a saved file says of itself
+
+A DOCX, XLSX or PPTX file (also one converted to them) that the viewer saves with a change says so in `docProps/core.xml`: `modified` is the time of the save and `revision`, where the file has one, is one more than in the file opened. `lastModifiedBy` is `comments.user.name`, else `collab.user.name`, else `user` of `<office-viewer>`. When you give none, it is **taken out**: the name in the file is of whoever changed it before, not of this change. The author (`creator`) stays. A save with no edit since the last one gives the same time again. The counts of pages, words or slides in `docProps/app.xml` are taken out, as they are those of before the change (Office writes them again). A file without `core.xml` gets one.
+
+A save that changes nothing writes no date and no name: it has the same parts as the file opened, with the same content, and, with a mark, the same dates of its entries. The archive itself is written anew, so its bytes may differ from those of a file another program wrote. The change is seen in the file, not in the history: after Undo back to the file there is none. A CSV or TSV file saved as a workbook has its rows written by the save, so it says it was changed then.
+
+Without a viewer nothing is written unless you ask: `doc.call('save', undefined, { time: new Date(), by: 'Ann' })`. The library reads no clock and no user name of its own, so `save` without it gives the same parts whenever it is called (snapshots of rooms do). An `.odt` saved as `.odt`, a Markdown, HTML or source file get no date.
+
 ### Unsaved work
 
 The viewer does not let work that is stored nowhere else go without the user or your code saying so: edits not yet saved (also a cell still being typed), and in a shared document the operations the room has not acknowledged (what the room has is stored, whether or not it was saved as a file).
@@ -283,6 +291,8 @@ beyond it, above the viewer.
 | `onEvent`        | `(e: CommentEvent) => void`                               | –                            |
 | `open`           | `boolean`                                                 | `false`                      |
 | `focus`          | `string` (a comment id)                                   | –                            |
+
+The name of `user` (else of `collab.user`) is also written into every Office file saved with a change, as [who changed it last](#what-a-saved-file-says-of-itself); it stays out only when you give no name (comments are then by "Me", and `<office-viewer>` without `user` writes none), and a room's `collab.user` always has one.
 
 Comments are offered where the open file can hold them. Pictures, PDF files, source files, Markdown and HTML files have none.
 
@@ -724,6 +734,7 @@ const comments = await doc.call('comments.list')  // DocComment[]: threads are r
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
 const blob = await doc.call('save')        // edited file
+await doc.call('save', undefined, { time: new Date(), by: 'Ann' }) // …that says when it was changed, and by whom
 const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as
 await doc.call('plain.source')             // text of a Markdown / HTML / diagram / source file (null for other files)
 await doc.call('plain.original')           // a source file's bytes as opened (null for other files)

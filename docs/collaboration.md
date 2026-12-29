@@ -177,6 +177,7 @@ async function takeSnapshot(room: string) {
   - A limit on the size of a message (`maxPayloadLength`, a proxy's) does not limit the size of a change that comes in parts: that is 64 M characters, always. With `parts: false` the limit on a message is the limit on a change.
 - What a connection can make the hub hold is one unfinished change of up to 64 M characters. It is let go when the connection closes, or when no further part came for five minutes (the client is told, and sends it again); a connection that may not edit is refused at its first part. There is no total for the hub, since whoever used it up would lock the others out: limit the connections one user may have in your server.
 - Who may edit is the server's to say: `hub.connect(send, { readOnly: true })` relays presence and refuses ops (a viewer that cannot edit is otherwise only kept from editing by its own page).
+- A file built from a snapshot says nothing new of when it was changed. To date it, save with `client.call('save', undefined, { time })` (see [What a saved file says of itself](api.md#what-a-saved-file-says-of-itself)); `downloadCopy` writes no date.
 - `compact` works headless, DOCX included (with an editor that has no view). Run it on a worker (`DocumentClient.open(file, { worker: () => new Worker(…) })`) so large sheets don't block the server.
 
 ### DOCX snapshots

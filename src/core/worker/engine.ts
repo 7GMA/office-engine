@@ -1,5 +1,5 @@
 import { DocxDocument } from '../docx/parser'
-import { coreProps } from '../coreprops'
+import { coreProps, markSaved, type SaveMark } from '../coreprops'
 import { cleanLang } from '../docx/structure'
 import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
@@ -407,7 +407,7 @@ export class Engine {
         return this.comments().put(id, c)
       }
       case 'save':
-        return this.save(args[0] as 'docx' | undefined).catch((e: unknown) => {
+        return this.save(args[0] as 'docx' | undefined, args[1] as SaveMark | undefined).catch((e: unknown) => {
           throw readable(e, 'save')
         })
       case 'dirty':
@@ -915,27 +915,24 @@ export class Engine {
     return res
   }
 
-  private async save(as?: 'docx'): Promise<Blob> {
+  private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
-    if (this.docx && this.odt) {
-      // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
-      if (as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
+    if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
+    const marked = (file: Blob, from = file) => (mark ? markSaved(file, this.need(this.pkg).zip, mark, from) : file)
+    if (this.docx && (this.odt || this.markdown)) {
+      // (what ties the text to the Markdown file, or the .odt, is of the editor alone: a Word file has none of it)
       const docx = await saveDocx(this.docx)
       const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(docx)))
-      pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
-      return pkg.save(docx.type)
-    }
-    if (this.docx && this.markdown) {
-      // (what ties the text to the Markdown file is of the editor alone: a Word file has none of it)
-      const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(this.docx))))
       const main = await pkg.text(this.docx.mainPath)
-      pkg.setPart(this.docx.mainPath, withoutMdMarks(main))
-      return pkg.save(DOCX_MIME)
+      pkg.setPart(this.docx.mainPath, this.odt ? unmarked(main) : withoutMdMarks(main))
+      return marked(await pkg.save(DOCX_MIME), docx)
     }
-    if (this.docx) return saveDocx(this.docx)
-    if (this.xlsx) return this.xed().save()
-    if (this.pptx) return this.pptx.save()
+    if (this.docx) return marked(await saveDocx(this.docx))
+    if (this.xlsx) return marked(await this.xed().save())
+    if (this.pptx) return marked(await this.pptx.save())
     throw new Error('Saving is not supported for this document yet')
   }
 
