@@ -43,7 +43,7 @@ import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tabl
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, typedAddress } from './cellholds'
 import { copySheet } from './sheet-copy'
 import { fontRowHeight } from './rowfit'
-import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, resizeRules, rewriteFor, sheetTail, tailNow, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
+import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, placeRels, resizeRules, rewriteFor, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   followColumns,
   parseRange,
@@ -4836,14 +4836,27 @@ export class XlsxEditor {
     this.wb.comments.parts.delete(path)
   }
 
-  /** what follows the rows of each sheet of the file, read once: the file does not change */
-  private tails = new Map<string, Promise<string>>()
+  /** what follows the rows of each sheet (`made`: the XML of one made here), read once: the file does not change */
+  private tails = new Map<string, { made?: string; raw: Promise<string>; tail: Promise<string> }>()
+
+  /** what follows the rows of the sheet at `path`, its links to a place each saying it (see `placeRels`) */
   private tailOf(path: string): Promise<string> {
+    return this.tailsAt(path).tail
+  }
+
+  private tailsAt(path: string) {
     const made = this.newSheets.get(path)
-    if (made !== undefined) return Promise.resolve(tailOfXml(made))
-    let tail = this.tails.get(path)
-    if (!tail) this.tails.set(path, (tail = sheetTail(this.wb.pkg, path).catch(() => '')))
-    return tail
+    let had = this.tails.get(path)
+    if (!had || had.made !== made) {
+      const raw = made === undefined ? sheetTail(this.wb.pkg, path).catch(() => '') : Promise.resolve(tailOfXml(made))
+      had = { made, raw, tail: raw.then(async (xml) => withPlaces(xml, await this.placesOf(path))) }
+      this.tails.set(path, had)
+    }
+    return had
+  }
+
+  private async placesOf(path: string): Promise<Map<string, string>> {
+    return placeRels(await this.wb.pkg.rels(path).catch(() => undefined))
   }
 
   private tailEntry(s: { path: string; name: string }, tail: string): TailOf {
@@ -5084,11 +5097,13 @@ export class XlsxEditor {
     if (!pkg.has(rp)) return
     const rels = [...(await pkg.rels(sheet.path).catch(() => new Map<string, Rel>())).values()].filter((r) => r.type.endsWith('/hyperlink'))
     if (!rels.length) return
-    const tail = await this.tailOf(sheet.path)
-    const now = tailNow(this.tailEntry(sheet, tail))
+    const tail = await this.tailsAt(sheet.path).raw
+    const entry = this.tailEntry(sheet, await this.tailOf(sheet.path))
+    const now = tailNow(entry)
     if (!now) return
     const named = (xml: string) => new Set([...xml.matchAll(/[\s:]id\s*=\s*["']([^"']*)["']/g)].map((m) => m[1]))
-    const kept = named(serialize(now))
+    // (nothing changed what follows the rows: it is written as the file has it)
+    const kept = named(tailSteps(entry.log, entry.path, entry.name).length ? serialize(now) : tail)
     const unused = rels.filter((r) => !kept.has(r.id))
     if (!unused.length) return
     const before = named(tail)
@@ -5261,7 +5276,7 @@ export class XlsxEditor {
     const enc = new TextEncoder()
     return new ReadableStream<Uint8Array>({
       async start(ctrl) {
-        const rw = new RowPatcher(rows, rowCols, valued, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '')
+        const rw = new RowPatcher(rows, rowCols, valued, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '', await self.placesOf(path))
         const base = self.newSheets.get(path)
         const reader = (base !== undefined ? new Blob([base]).stream() : plainStream(await pkg.zip.stream(path))).getReader()
         const dec = new TextDecoder()
@@ -5765,6 +5780,8 @@ class RowPatcher {
     private fix: Map<number, string>,
     private wb: XlsxWorkbook,
     private sheetName: string,
+    /** the places its links name by a relationship (see `placeRels`) */
+    private places: Map<string, string>,
   ) {}
 
   /** the columns of the cells row `r` has in the model */
@@ -5909,7 +5926,7 @@ class RowPatcher {
     const d = this.d
     // filters, links, validations, conditional formats: with the rows / columns that moved, the sheets that were renamed
     const source = tail
-    tail = followTail(tail, ...this.followed())
+    tail = followTail(tail, ...this.followed(), this.places)
     if (d.dirtyFilter) tail = this.filterFix(tail)
     if (d.dirtyValidations) tail = this.validationsFix(tail, source)
     if (!d.dirtyMerges && !d.structural) return tail
