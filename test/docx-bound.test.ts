@@ -107,6 +107,11 @@ describe('a bound control shows its value (#602)', () => {
     expect(await x(p(control(CLIENT, run('Old'), '')))).toBe('Old')
   })
 
+  test('a header the file names but does not have keeps nothing from opening', async () => {
+    const x = await open(p(control(CLIENT, run('Old'))), { parts: { sectPr: '<w:headerReference w:type="default" r:id="rIdH"/>', rels: `<Relationship Id="rIdH" Type="${R}/header" Target="header1.xml"/>` } })
+    expect(x.shown()).toBe('North Ltd')
+  })
+
   test('a line break is one where the control takes several lines, else a space', async () => {
     const data = '<data><client>North\nLtd</client></data>'
     expect((await open(p(control(CLIENT, run('Old'))), { data })).shown()).toBe('North Ltd')

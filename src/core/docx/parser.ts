@@ -2136,7 +2136,7 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const was = this.bound && (await this.pkg.text(rel.target))
+    const was = this.bound && this.pkg.has(rel.target) ? await this.pkg.text(rel.target) : undefined
     const now = was && this.bound!.fill(was)
     const root = now !== was ? parseXml(now!, SKIP_EXT) : await this.pkg.xml(rel.target)
     if (!root) return undefined
