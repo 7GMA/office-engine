@@ -1408,7 +1408,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               const rows = parts[k]?.rows
               return (
                 // each in the width of its section (of a table, the rows to measure and one on each side of them)
-                <div key={i} style={{ width: `${at.width}pt` }}>
+                <div key={i} style={{ width: `${at.width}pt`, ...pastCss(at) }}>
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
@@ -1612,6 +1612,9 @@ interface PageViewProps {
   lines: WeakMap<Block, Lines>
 }
 
+/** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
+const pastCss = ({ box, cols }: ViewSection) => ({ '--docx-past': `${cols > 1 ? 0 : box.mr}pt` }) as CSSProperties
+
 function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
   const { box: page, avail } = section
@@ -1675,7 +1678,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
-      <div className="de-page-inner de-doc" style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
+      <div className="de-page-inner de-doc" style={{ ...docStyle, '--docx-past': `${page.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
@@ -1687,7 +1690,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         )}
         <div
           className={nCols > 1 ? 'de-page-cols' : undefined}
-          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
+          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...pastCss(section), ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
         >
           {nCols > 1
             ? columns.map((items, c) => (

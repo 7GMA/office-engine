@@ -296,8 +296,9 @@ class Flow {
     if (!blocks?.length) return { key: '' }
     const width = Math.max(1, (setup.w - setup.ml - setup.mr) * PX)
     const f = this.fields(page)
-    const key = `${id}\0${width}\0${blocksKey(blocks, f)}`
-    const box = this.hfBoxes.get(key)?.box ?? this.hfLast.get(key) ?? (await stack(this.env, blocks, width, f))
+    const past = setup.mr * PX
+    const key = `${id}\0${width}\0${past}\0${blocksKey(blocks, f)}`
+    const box = this.hfBoxes.get(key)?.box ?? this.hfLast.get(key) ?? (await stack(this.env, blocks, width, f, 0, past))
     return { key, box }
   }
 
@@ -485,6 +486,11 @@ class Flow {
     }
   }
 
+  /** the room right of the text: the page's margin (none beside a text column) */
+  private get past(): number {
+    return this.page.frames.length > 1 ? 0 : this.page.setup.mr * PX
+  }
+
   private get frame(): Frame {
     return this.page.frames[this.page.col]
   }
@@ -590,7 +596,7 @@ class Flow {
       const r = this.roomAt(page, frame, top + t, h)
       return { ...r, top: r.top - top }
     } : undefined
-    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room)
+    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room, this.past)
   }
 
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
@@ -651,7 +657,7 @@ class Flow {
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {
           const old: PBox = pb
-          const rest = breakPara(m, frame.w, undefined, old.lines[k].from)
+          const rest = breakPara(m, frame.w, undefined, old.lines[k].from, old.past)
           const base: number = old.lines[k].top
           pb = { ...old, m, lines: [...old.lines.slice(0, k), ...rest.map((l) => ({ ...l, top: l.top + base }))] }
         }
@@ -800,7 +806,7 @@ class Flow {
     const key = r.join(':')
     if (this.noteStacks.has(key)) return this.noteStacks.get(key)
     const blocks = this.input.notes[r[0]].get(r[1])
-    const st = blocks?.length ? await stack(this.env, blocks, this.page.frames[0].w, this.fields(this.page)) : undefined
+    const st = blocks?.length ? await stack(this.env, blocks, this.page.frames[0].w, this.fields(this.page), 0, this.past) : undefined
     if (st) this.noteStacks.set(key, st)
     return st
   }

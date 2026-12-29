@@ -5,7 +5,8 @@
  * tab, is indented: the default stops count from the text margin, and a hanging indent is a stop; or a tab has a line
  * under or through it, which a browser does not draw under a tab) each of its tabs is an element of no width of its
  * own, with the gap that brings the text after it to the stop before it: to the left of it, centered on it, ending at
- * it, or with its decimal symbol on it. Done on the elements as they are drawn (and as they are measured), again
+ * it, or with its decimal symbol on it. Text at such a stop past the edge of the paragraph stays on its line, as in Word
+ * (a page number at the margin, in a contents line whose text ends before it). Done on the elements as they are drawn (and as they are measured), again
  * after every change. A slide's paragraphs with tabs are laid out the same way.
  */
 import { createElement, type ReactNode } from 'react'
@@ -19,8 +20,9 @@ type AbsTab = { a: string; indent?: boolean; ld?: string }
 /**
  * Text with each of its tabs an element of its own, given its width by `layoutTabs`. An absolute position tab says
  * where it goes: `ptab` is the first tab's, `tabs` each one's when there are several (null: a tab to the next stop).
+ * `apart`: the text between them is in elements too.
  */
-export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[]): ReactNode {
+export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[], apart = false): ReactNode {
   if (!text.includes('\t')) return text
   const out: ReactNode[] = []
   text.split('\t').forEach((part, i) => {
@@ -28,7 +30,7 @@ export function tabPieces(text: string, ptab?: AbsTab, tabs?: (AbsTab | null)[])
       const abs = tabs ? tabs[i - 1] : i === 1 ? ptab : undefined
       out.push(createElement('span', { key: i, className: 'de-tabchar', 'data-ptab': abs?.a, 'data-rel': abs?.indent ? 'indent' : undefined, 'data-ld': abs?.ld }, '\t'))
     }
-    if (part) out.push(part)
+    if (part) out.push(apart ? createElement('span', { key: `t${i}` }, part) : part)
   })
   return out
 }
@@ -117,6 +119,41 @@ function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | unde
 }
 
 /**
+ * The elements that hold the text between the tab `from` and the tab `to` (the end of the line or paragraph without
+ * one); undefined where text of it is not in elements of its own.
+ */
+function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined): HTMLElement[] | undefined {
+  const out: HTMLElement[] = []
+  /** the siblings from `n` on: 1 when the text ends in them, -1 when it cannot be told apart */
+  const along = (n: ChildNode | null): number => {
+    for (; n; n = n.nextSibling) {
+      if (n === to) return 1
+      if (n.nodeType === 3 && n.nodeValue) return -1
+      if (n.nodeType !== 1) continue
+      if (to && n.contains(to)) return along(n.firstChild)
+      out.push(n as HTMLElement)
+      if ((n as Element).matches('[data-obj]')) continue
+      const br = n.textContent!.indexOf('\n')
+      if (br >= 0) return br === n.textContent!.length - 1 ? 1 : -1
+    }
+    return 0
+  }
+  for (let n: HTMLElement = from; n !== pel; n = n.parentElement!) {
+    const end = along(n.nextSibling)
+    if (end) return end > 0 ? out : undefined
+  }
+  return out
+}
+
+/** moves the elements `by` px to the right of where the line has them */
+function hold(els: HTMLElement[], by: number) {
+  for (const el of els) {
+    el.dataset.held = ''
+    el.style.setProperty('--docx-held', `${by.toFixed(2)}px`)
+  }
+}
+
+/**
  * The layout of one paragraph's tabs, as steps: each reads the page and hands back what to write for it, so that the
  * paragraphs of a text can be read together before any is written (see `layoutParas`).
  */
@@ -132,6 +169,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
     for (const t of tabs) {
       t.dataset.on = ''
       t.style.setProperty('--docx-gap', '0px')
+      if (t.style.marginLeft) t.style.marginLeft = ''
     }
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
@@ -143,32 +181,59 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   const indR = px(cs.paddingRight)
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
+  /** where the lines end, and how far out text at a stop past that may end (0: not a document's paragraph) */
+  const right = width - indR
+  const most = align !== undefined || cs.direction === 'rtl' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
+  /** how far to the right of where the line has it the text stands since the last tab */
+  let shift = 0
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
     const own = t.getBoundingClientRect()
-    const x = (own.left - box.left) / (scale || 1) - edge
-    let stop: Stop
-    let leader: string | undefined
-    const abs = t.dataset.ptab
-    if (abs) {
-      const [a, b] = t.dataset.rel === 'indent' ? [indL, width - indR] : [0, width]
-      stop = { pos: abs === 'center' ? (a + b) / 2 : abs === 'right' ? b : a, a: abs, ld: t.dataset.ld }
-    } else {
+    /** the place of the tab, and of its stop; `out`: how far the line has it to the left of where it is */
+    const place = (out: number) => {
+      const x = (t.getBoundingClientRect().left - box.left) / (scale || 1) - edge + out
+      const abs = t.dataset.ptab
+      if (abs) {
+        const [a, b] = t.dataset.rel === 'indent' ? [indL, width - indR] : [0, width]
+        return { x, stop: { pos: abs === 'center' ? (a + b) / 2 : abs === 'right' ? b : a, a: abs } as Stop, leader: undefined }
+      }
       // the next stop set; past the last one, the next default stop (they count from the text margin)
       const set = stops.find((s) => s.pos > x + 0.5)
       // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
-      if (x < indL - 0.5 && !(set && set.pos <= indL + 0.5)) stop = { pos: indL, a: 'left' }
-      else stop = set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' }
-      leader = stop.ld
+      const stop: Stop = x < indL - 0.5 && !(set && set.pos <= indL + 0.5) ? { pos: indL, a: 'left' } : (set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' })
+      return { x, stop, leader: stop.ld }
     }
-    let w = stop.pos - x
-    if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
+    const next = tabs[i + 1]
+    /** the gap before the text at a stop, and how wide all of the text is */
+    const gapTo = ({ x, stop }: { x: number; stop: Stop }): [w: number, all: number] => {
+      if (stop.a !== 'center' && stop.a !== 'right' && stop.a !== 'decimal') return [stop.pos - x, 0]
+      const all = widthBetween(pel, t, next) / (scale || 1)
       // (a number without a decimal symbol ends at the stop)
-      const upTo = stop.a === 'decimal' ? decimalAt(textBetween(pel, t, tabs[i + 1]), symbol) : -1
-      const seg = widthBetween(pel, t, tabs[i + 1], upTo) / (scale || 1)
-      w -= stop.a === 'center' ? seg / 2 : seg
+      const upTo = stop.a === 'decimal' ? decimalAt(textBetween(pel, t, next), symbol) : -1
+      const seg = upTo < 0 ? all : widthBetween(pel, t, next, upTo) / (scale || 1)
+      return [stop.pos - x - (stop.a === 'center' ? seg / 2 : seg), all]
     }
+    let at = place(shift)
+    let [w, all] = gapTo(at)
+    /** the tab's margin: it takes back how far the text before it was moved, unless the text after it is as well */
+    let margin = shift
+    let held: HTMLElement[] | undefined
+    if (all && at.stop.pos + (at.stop.a === 'right' ? 0 : all) > right && at.stop.pos <= most && (held = heldBy(pel, t, next))) {
+      // (measured with room for all of it on the line)
+      yield () => (t.style.marginLeft = `${-most}px`)
+      const there = place(shift + most)
+      const [gap, text] = gapTo(there)
+      const line = there.x - shift
+      if (gap > 0 && there.x + gap + text > right && there.x + gap + text <= most + 0.5) {
+        ;[at, w, margin] = [there, gap, Math.min(shift, right - 0.5 - line - gap - text)]
+      } else held = undefined
+    }
+    if (!held) margin = shift
+    shift -= margin
+    const by = shift
+    const { leader } = at
+    const abs = t.dataset.ptab
     // the gap is a no-break space (see .de-tabchar): what it lacks to be that wide is added to it
     const gap = `${(Math.max(0, w) - own.width / (scale || 1)).toFixed(2)}px`
     yield () => {
@@ -177,6 +242,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         else delete t.dataset.ld
       }
       t.style.setProperty('--docx-gap', gap)
+      t.style.marginLeft = margin ? `${margin.toFixed(2)}px` : ''
+      if (by > 0.01) hold([t, ...(held ?? [])], by)
     }
   }
   if (align !== undefined) yield () => (pel.style.textAlign = align)
@@ -280,6 +347,11 @@ function layoutMarkers(root: ParentNode) {
 /** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
+  for (const el of root.querySelectorAll<HTMLElement>('[data-held]')) {
+    delete el.dataset.held
+    el.style.removeProperty('--docx-held')
+    if (el.style.marginLeft) el.style.marginLeft = ''
+  }
   layoutMarkers(root)
   for (const pel of root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')) layoutParas([pel])
 }

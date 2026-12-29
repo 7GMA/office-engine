@@ -936,9 +936,10 @@ export function lineFrom(m: MPara, lines: Line[], si: number): number {
 
 /**
  * Breaks a measured paragraph into lines `width` px wide (the text margins of its column or cell). `room(top, h)` says
- * where the line at `top` may go when floats take some of the width (default: all of it, from 0).
+ * where the line at `top` may go when floats take some of the width (default: all of it, from 0). `past`: how far past
+ * the width a tab stop may be that text still stands at (the page's margin; none in a cell, a box, or a text column).
  */
-export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos): Line[] {
+export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos, past = 0): Line[] {
   const lines: Line[] = []
   const segs = m.segs
   const end: Pos = { s: segs.length, i: 0 }
@@ -969,7 +970,8 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left
-    const ln = fill(m, start, pen, avail, first)
+    // (not past a float; the stops of a right-to-left paragraph are not measured from its side)
+    const ln = fill(m, start, pen, avail, first, rtl ? 0 : (r0.x + r0.w < width ? r0.x + r0.w : width + past) - left)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {
@@ -1034,9 +1036,10 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
- * worked out as the pen reaches them.
+ * worked out as the pen reaches them. The text at a right, centre or decimal stop past the line's end, up to the next tab,
+ * stays on the line (the page number of a contents line whose text ends before it), where it ends within `most`.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean): { to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, most: number): { to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean } {
   const segs = m.segs
   let x = 0
   let inked = 0
@@ -1045,10 +1048,12 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
   /** after the last break opportunity */
   let brk: { pos: Pos; inked: number; tabs: number } | null = null
   let any = false
+  /** where the line ends: further out for the text at such a stop */
+  let end = avail
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
-      if (any && x + s.w > avail + 0.01) {
+      if (any && x + s.w > end + 0.01) {
         const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
         return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
       }
@@ -1078,7 +1083,9 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         if (stop.a === 'center' || stop.a === 'right' || stop.a === 'decimal') {
           const seg = following(m, { s: k, i: i + 1 }, stop.a === 'decimal')
           w = Math.max(0, w - (stop.a === 'center' ? seg / 2 : seg))
-        }
+          const to = x + w + (stop.a === 'decimal' ? following(m, { s: k, i: i + 1 }, false) : seg)
+          end = w > 0 && to > avail && to <= most + 0.01 ? to : avail
+        } else end = avail
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         if (stop.a === 'left' && x + w > avail + 0.01 && any) {
           const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
@@ -1104,7 +1111,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
       }
       // a break before an ideograph (not before a character a line does not start with)
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
-      if (x + w > avail + 0.01 && any) {
+      if (x + w > end + 0.01 && any) {
         const at = brk ?? (inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length } : null)
         if (at) return { to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false }
       }
