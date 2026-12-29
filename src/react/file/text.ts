@@ -4,7 +4,7 @@ import { destination } from '../../core/markdown/escape'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
-import type { Block, Inline, Paragraph, RunStyle, Table, TableCell } from '../../core/docx/types'
+import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
@@ -13,12 +13,96 @@ import { safeHref } from '../../core/url'
 import { dict } from '../../core/dict'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
+import { headerFooters, type Notes } from '../docx/walk'
 
 // ---------------------------------------------------------------- DOCX
 
-/** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source */
-const plain = (runs: Inline[]) =>
-  runs.map((r) => (r.t === 'text' || r.t === 'ref' ? (r.s.vanish || r.tc?.k === 'del' ? '' : r.t === 'ref' && r.math ? mathSource(r.math) : r.text) : r.t === 'img' && r.away !== undefined && r.tc?.k !== 'del' ? awayWords({ alt: r.alt, away: r.away }) : '')).join('')
+/**
+ * What a download of the whole document reads besides the body: the headers and footers of `meta` and the notes.
+ * (Not what is copied, nor what a Markdown or HTML file is saved as: those are the body.)
+ */
+export interface Around {
+  meta: DocxMeta | null
+  notes: Notes
+}
+
+/** the notes a download comes to a reference of, in that order, each with the label it is listed by */
+class Cited {
+  readonly list: { label: string; blocks: Block[] }[] = []
+  private labels = new Map<string, string>()
+  constructor(
+    private notes: Notes,
+    /** the label of the `n`th note of its kind cited, referred to as `r` */
+    private name: (kind: NoteRef[0], n: number, r: Inline & { t: 'ref' }) => string,
+  ) {}
+
+  private count = { foot: 0, end: 0 }
+
+  /** the label of the note `r` refers to; undefined: it refers to none that is there */
+  of(r: Inline): string | undefined {
+    if (r.t !== 'ref' || !r.note) return undefined
+    const [kind, id] = r.note
+    let label = this.labels.get(noteKey(r.note))
+    const blocks = this.notes[kind].get(id)
+    if (label === undefined && blocks) {
+      this.labels.set(noteKey(r.note), (label = this.name(kind, ++this.count[kind], r)))
+      this.list.push({ label, blocks })
+    }
+    return label
+  }
+}
+
+/** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source, a field its result */
+const plain = (runs: Inline[], cited?: Cited) =>
+  runs
+    .map((r) => {
+      if (r.t === 'field') return r.s.vanish || r.tc?.k === 'del' ? '' : (r.result ?? '')
+      if (r.t === 'img') return r.away !== undefined && r.tc?.k !== 'del' ? awayWords({ alt: r.alt, away: r.away }) : ''
+      if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish || r.tc?.k === 'del') return ''
+      if (r.t === 'ref' && r.math) return mathSource(r.math)
+      const note = cited?.of(r)
+      // (a note with a mark of its own: the mark is the text after its reference)
+      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? r.text : `[${note}]`
+    })
+    .join('')
+
+/** the runs of a header line without what stands between its tabs beside a page's number: "Report⇥⇥Page 3" is "Report" */
+function unpaged(runs: Inline[]): Inline[] {
+  if (!runs.some((r) => r.t === 'field')) return runs
+  const parts: Inline[][] = [[]]
+  for (const r of runs) {
+    if ((r.t !== 'text' && r.t !== 'ref') || !r.text.includes('\t')) parts[parts.length - 1].push(r)
+    else
+      r.text.split('\t').forEach((text, i) => {
+        if (i) parts.push([])
+        if (text) parts[parts.length - 1].push({ ...r, text })
+      })
+  }
+  const kept = parts.map((part) => (part.some((r) => r.t === 'field') ? part.filter((r) => r.t === 'box') : part)).filter((part) => part.length)
+  return kept.flatMap((part, i) => (i ? [{ t: 'text', text: '\t', s: {} } as Inline, ...part] : part))
+}
+
+/**
+ * A header or footer as it is written once. What stands with a page's number or their count goes, up to the next tab (its
+ * text boxes stay): what the file has for them is true of one page at most.
+ */
+const unnumbered = (blocks: Block[]): Block[] =>
+  blocks.map((b) => {
+    if (b.t === 'tbl') return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: unnumbered(c.blocks) })) })) }
+    if (b.t !== 'p') return b
+    const runs = unpaged(b.runs)
+    return { ...b, ...(runs === b.runs || runs.some((r) => r.t !== 'box') ? {} : { marker: undefined }), runs: runs.map((r) => (r.t === 'box' ? { ...r, blocks: unnumbered(r.blocks) } : r)) }
+  })
+
+/** the headers and the footers as `write` spells them, each text once however many parts have it, empty ones left out */
+function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) => string): { header: string[]; footer: string[] } {
+  const out = { header: new Set<string>(), footer: new Set<string>() }
+  for (const s of headerFooters(blocks, meta, true)) {
+    const text = write(unnumbered(s.blocks))
+    if (text.trim()) out[s.kind as 'header' | 'footer'].add(text)
+  }
+  return { header: [...out.header], footer: [...out.footer] }
+}
 
 /**
  * What a download reads of a document: the plain text, the Markdown and the web page are written from this one walk,
@@ -190,25 +274,47 @@ function tableGrid(rows: Cell[][], text: (cell: Cell) => string): string[][] {
 }
 
 /** a paragraph as a line of plain text, its list marker in front */
-const textLine = (p: Paragraph) => (p.marker?.text ? p.marker.text + (p.marker.tab ? '\t' : ' ') : '') + plain(p.runs)
+const textLine = (p: Paragraph, cited?: Cited) => (p.marker?.text ? p.marker.text + (p.marker.tab ? '\t' : ' ') : '') + plain(p.runs, cited)
 
 /** everything in a cell as one line, the cells of a table inside it in their order */
-const cellLine = (items: Item[]): string =>
+const cellLine = (items: Item[], cited?: Cited): string =>
   items
-    .flatMap((i) => (i.t === 'p' ? [textLine(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => cellLine(c.items))) : []))
+    .flatMap((i) => (i.t === 'p' ? [textLine(i.p, cited)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => cellLine(c.items, cited))) : []))
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim()
 
-/** Plain text: one line per paragraph, list markers kept, table cells separated by tabs. */
-export function docxToText(blocks: Block[]): string {
+function textLines(blocks: Block[], cited?: Cited): string[] {
   const out: string[] = []
   for (const i of walk(blocks)) {
-    if (i.t === 'p') out.push(textLine(i.p))
-    else if (i.t === 'code') out.push(...i.paras.map(textLine))
-    else for (const row of tableGrid(i.rows, (c) => cellLine(c.items))) out.push(row.join('\t'))
+    if (i.t === 'p') out.push(textLine(i.p, cited))
+    else if (i.t === 'code') out.push(...i.paras.map((p) => textLine(p, cited)))
+    else for (const row of tableGrid(i.rows, (c) => cellLine(c.items, cited))) out.push(row.join('\t'))
   }
-  return out.join('\n') + '\n'
+  return out
+}
+
+/** without the empty lines at its ends */
+const filledLines = (blocks: Block[]) => textLines(blocks).join('\n').replace(/^\s*\n|\n\s*$/g, '')
+
+/**
+ * Plain text: one line per paragraph, list markers kept, table cells separated by tabs. `around`: the headers before
+ * and the footers after it, then the notes under a rule, each by the mark its references have in the text.
+ */
+export function docxToText(blocks: Block[], around?: Around): string {
+  if (!around) return textLines(blocks).join('\n') + '\n'
+  /** an endnote whose mark a footnote has is told apart */
+  const used = new Set<string>()
+  const cited = new Cited(around.notes, (kind, _n, r) => {
+    let label = r.own || r.text
+    if (used.has(label)) label = (kind === 'end' ? 'e' : 'f') + label
+    used.add(label)
+    return label
+  })
+  const body = textLines(blocks, cited)
+  const { header, footer } = edges(blocks, around.meta, filledLines)
+  const notes = cited.list.map((n) => `[${n.label}] ${filledLines(n.blocks).trim()}`)
+  return [...(header.length ? [...header, ''] : []), ...body, ...(footer.length ? ['', ...footer] : []), ...(notes.length ? ['', '----------', ...notes] : [])].join('\n') + '\n'
 }
 
 // ---------------------------------------------------------------- DOCX → Markdown
@@ -280,10 +386,12 @@ function codeSpan(text: string): string {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures): Seg[] {
+function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited): Seg[] {
   const out: Seg[] = []
+  /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
+  let mark: string | undefined
   for (const r of groupPictures(runs)) {
     if (r.tc?.k === 'del' || (r.t === 'img' && r.hidden)) continue
     if (r.t === 'img' && r.away !== undefined) {
@@ -295,7 +403,17 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
       if (images?.has(r.target)) out.push({ t: 'raw', md: `![${mdEsc(r.alt ?? '')}](${images.get(r.target)})` })
       continue
     }
-    if ((r.t !== 'text' && r.t !== 'ref') || r.s.vanish) continue
+    if ((r.t !== 'text' && r.t !== 'ref' && r.t !== 'field') || r.s.vanish) continue
+    const note = cited?.of(r)
+    if (note !== undefined) {
+      out.push({ t: 'raw', md: `[^${note}]`, note: true })
+      // (a note with a mark of its own: the mark is the text after its reference, which shows nothing itself)
+      if (r.t === 'ref') mark = r.own
+      continue
+    }
+    const own = mark
+    mark = undefined
+    if (own === '' && r.t === 'ref' && r.sym) continue
     // a TeX formula: as it was written
     if (r.t === 'ref' && r.math) {
       out.push({ t: 'raw', md: `\u0004${maths.push(mathSource(r.math)) - 1}\u0004` })
@@ -303,7 +421,10 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    const seg: Seg = { t: 'text', text: r.text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
+    let text = r.t === 'field' ? (r.result ?? '') : r.text
+    if (own && text.startsWith(own)) text = text.slice(own.length)
+    if (!text) continue
+    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.href === seg.href) last.text += seg.text
@@ -407,7 +528,11 @@ function mdSegs(segs: Seg[], before = ''): string {
   for (let k = 0; k < segs.length; k++) {
     const x = segs[k]
     if (x.t === 'raw') {
+      // (a `!` before a note's mark would read as a picture's; a `(` or `:` after it as a link's or a definition's)
+      if (x.note) out.escapeBang()
       out.add(x.md)
+      const next = segs[k + 1]
+      if (x.note && next?.t === 'text' && !next.href && /^[(:]/.test(next.text)) out.add('\\')
       continue
     }
     if (x.href) {
@@ -433,7 +558,7 @@ function mdSegs(segs: Seg[], before = ''): string {
 }
 
 /** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures) => mdSegs(segments(runs, heading, maths, images))
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited) => mdSegs(segments(runs, heading, maths, images, cited))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -461,24 +586,24 @@ function trimBreaks(s: string): string {
 }
 
 /** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], images?: Pictures): string {
+function mdCell(items: Item[], maths: string[], images?: Pictures, cited?: Cited): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
-    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images))
+    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images, cited))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images))) : []))
+    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images, cited))) : []))
     .filter(Boolean)
     .join(' ')
     .replace(/[\s\u0005]+/g, ' ')
     .trim()
 }
 
-function mdTable(rows: Cell[][], images?: Pictures): string {
+function mdTable(rows: Cell[][], images?: Pictures, cited?: Cited): string {
   const grid = tableGrid(rows, (c) => {
     const maths: string[] = []
-    const text = mdCell(c.items, maths, images)
+    const text = mdCell(c.items, maths, images, cited)
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
     // (a bar with a backslash of its own before it is escaped already)
@@ -506,8 +631,28 @@ const headingOf = (p: Paragraph) => (p.ps.outline !== undefined && p.ps.outline 
  *
  * `saved`: what is written is a chunk of a file, whose lists are numbered every number `1.`, any other marker a
  * bullet. (A `.md` file is saved by `saveMarkdown`, not by this.)
+ *
+ * `around`: the headers before and the footers after it, then the footnotes and endnotes (`[^1]`, `[^e1]`).
+ *
+ * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
  */
-export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false } = {}): string {
+export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+  if (!around) return markdown(blocks, images, saved)
+  const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
+  const body = markdown(blocks, images, saved, cited)
+  const write = (part: Block[]) => markdown(part, images, saved).trim()
+  const { header, footer } = edges(blocks, around.meta, write)
+  const notes = cited.list.map(({ label, blocks }) => {
+    const lines = write(blocks).split('\n')
+    // (what is a block of its own starts on its own line, indented like the lines after the first)
+    const block = /^(?:\s|[-*+] |\d+[.)] |\||```|#)/.test(lines[0])
+    const indented = lines.map((l, k) => (l && (k || block) ? `    ${l}` : l)).join('\n')
+    return `[^${label}]:${block ? '\n\n' : ' '}${indented}`
+  })
+  return [...header, body.trim(), ...footer, ...notes].filter(Boolean).join('\n\n') + '\n'
+}
+
+function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean, cited?: Cited): string {
   const out: string[] = []
   let prevList = false
   /** the lists open at each depth: where their markers stand, and the number and delimiter of the last item */
@@ -520,7 +665,10 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
       if (prevList) out.push('')
       if (i.t === 'code') {
         out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
-      } else out.push(mdTable(i.rows, images), '')
+        // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
+        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (cited?.of(r) ?? [])))
+        if (refs.length) out.push(refs.map((n) => `[^${n}]`).join(' '), '')
+      } else out.push(mdTable(i.rows, images, cited), '')
       prevList = false
       lists = []
       continue
@@ -528,7 +676,7 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, images))
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, images, cited))
     const list = listItem(b)
     // a numbered heading stays a heading, its number in front as text
     if (list && !level) {
@@ -667,6 +815,7 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       out += texMathml(r.math.tex, r.math.delim === '$$')
       continue
     }
+    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file)
     if (r.t !== 'text' && r.t !== 'ref') continue
     if (r.s.vanish) continue
     if (r.t === 'text' && safeHref(r.href)) {

@@ -2062,7 +2062,8 @@ export class DocxDocument {
     const tree = { name: (n: XEl) => n.n, attr: (n: XEl, k: string) => n.a['w:' + k] ?? n.a[k], kids: (n: XEl) => n.c, text: (n: XEl) => n.t }
     const partFields = new Map(partFieldList(root.c, tree).map((f, i) => [f.at, [i, f.token] as [number, string]]))
     const read = (fieldsCut: boolean) => {
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      // (its comment marks are read for the list of comments; its threads are none of the body's)
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { partFields, comment: (num) => this.comments.rootOfNum(num), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       const out: Block[] = []
       for (const c of root.c) conv.blocks(c, out)
       conv.unfield(out)
@@ -2084,9 +2085,10 @@ export class DocxDocument {
 
   /**
    * The footnotes or endnotes of the document by their w:id (in the order of their references), each as blocks whose first paragraph starts with the
-   * note's mark (the number its reference shows). Read for the PDF layout, after `stream` (which numbers the notes).
+   * note's mark (the number its reference shows) unless `marks` is false. Read after `stream` (which numbers the notes):
+   * for the PDF layout, the downloads and the list of comments.
    */
-  async notes(kind: 'foot' | 'end'): Promise<Map<string, Block[]>> {
+  async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
     const root = await this.pkg.xml(rel.target)
@@ -2096,7 +2098,7 @@ export class DocxDocument {
     const read = (fieldsCut: boolean) => {
       const out = new Map<string, Block[]>()
       let mark: string | undefined
-      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => mark, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
+      const conv = new Converter(this.styles, this.numbering, this.theme, rels, { noteMark: () => (marks ? mark : undefined), comment: (num) => this.comments.rootOfNum(num), chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(rel.target), ...(fieldsCut ? { fieldsCut } : {}) })
       for (const n of root.c) {
         if (n.n !== 'footnote' && n.n !== 'endnote') continue
         const id = n.a.id

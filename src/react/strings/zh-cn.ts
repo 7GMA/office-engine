@@ -260,6 +260,7 @@ export const zhCn: Strings = {
   },
 
   docx: {
+    notReplaced: (n: number) => `有 ${n} 处匹配未替换：它们位于页眉、页脚、文本框、域或嵌套表格中。`,
     markdownLost: (what: string) => `Markdown 文件无法原样保留全部内容：${what}。`,
     htmlLost: (what: string) => `HTML 文件无法按显示内容保留全部：${what}。`,
     markdownLoss: { link: '链接的写法', picture: '图片', html: 'HTML', footnote: '脚注', math: '公式', charref: '字符引用', container: '外层的引用或列表', format: '格式', indent: '缩进', break: '换行', cells: '合并单元格', content: '部分内容' },
@@ -850,6 +851,8 @@ export const zhCn: Strings = {
     saveFailed: (message: string) => `无法保存批注：${message}`,
     textGone: '被批注的文本已不存在',
     openDraft: '打开草稿',
+    where: { textbox: '位于文本框中', header: '位于页眉中', footer: '位于页脚中', footnote: '位于脚注中', endnote: '位于尾注中' },
+    fixedPlace: '此处的批注无法在本查看器中回复或删除：可以编辑和解决。',
     unplaced: '请选中此批注应在的位置，然后再次选择“添加批注”。',
     unsent: '未发送的草稿',
   },

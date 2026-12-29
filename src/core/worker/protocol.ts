@@ -143,6 +143,9 @@ export interface OpenResult {
   pptx?: PresentationMeta
 }
 
+/** the calls of one format: what a collaboration session has to know each of (see `DOCX_CALLS`) */
+export type CallsOf<F extends string> = Extract<keyof Methods, `${F}.${string}`>
+
 export interface Methods {
   open(src: Blob | ArrayBuffer | string, params: OpenParams): OpenResult
   part(path: string): Blob
@@ -172,6 +175,8 @@ export interface Methods {
   'docx.hf'(set: HFSet): HFSetResult
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
+  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
+  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */

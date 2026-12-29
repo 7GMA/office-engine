@@ -598,8 +598,13 @@ function atPartEnd(root: HTMLElement, node: Node | null, pos: Pos | null): boole
  * a page does not take in what is between the parts (footer, header).
  */
 export function paraRanges(root: HTMLElement, pa: string, a: number, b: number): Range[] {
+  return rangesIn(root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`), a, b)
+}
+
+/** `paraRanges` over the elements of a paragraph however they are found */
+export function rangesIn(els: Iterable<HTMLElement>, a: number, b: number): Range[] {
   const out: Range[] = []
-  for (const el of root.querySelectorAll<HTMLElement>(`[data-pa="${pa}"]`)) {
+  for (const el of els) {
     const [from, to] = partOf(el)
     const x = Math.max(a, from)
     const y = Math.min(b, to)

@@ -25,6 +25,7 @@ import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gr
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
+import { eachParagraph, type Story } from './walk'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { collapsed, deadFields, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
@@ -71,6 +72,10 @@ export interface CommentPlace {
   o: number
   /** the text it covers (paragraphs joined by spaces), shortened */
   quote: string
+  /** where it is, when not in the body's own text */
+  where?: 'textbox' | Story['kind']
+  /** the header, footer or note that holds it (`pa` is then "") */
+  story?: Story
 }
 
 const QUOTE_MAX = 200
@@ -1203,8 +1208,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
-  /** the first place of each comment thread the document marks, in document order */
-  commentPlaces(): Map<string, CommentPlace> {
+  /**
+   * The first place of each comment thread the document marks: in the body in document order, then in `others`
+   * (headers, footers and notes, which the view has)
+   */
+  commentPlaces(others: Story[] = []): Map<string, CommentPlace> {
     const out = new Map<string, CommentPlace>()
     const quotes = new Map<string, string>()
     const add = (id: string, text: string) => {
@@ -1212,15 +1220,14 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (q !== undefined && q.length >= QUOTE_MAX) return
       quotes.set(id, q === undefined ? text : q + text)
     }
-    const para = (p: Paragraph, pa: string) => {
+    const para = (p: Paragraph, at: Omit<CommentPlace, 'quote'>) => {
       let o = 0
       const seen = new Set<string>()
-      for (const id of p.br?.cm ?? []) if (!out.has(id)) out.set(id, { pa, o, quote: '' })
+      for (const id of p.br?.cm ?? []) if (!out.has(id)) out.set(id, { ...at, o: at.where === 'textbox' ? at.o : o, quote: '' })
       for (const r of p.runs) {
-        if (r.t === 'box') for (const b of r.blocks) if (b.t === 'p') para(b, pa)
         if (r.cm) {
           for (const id of r.cm) {
-            if (!out.has(id)) out.set(id, { pa, o, quote: '' })
+            if (!out.has(id)) out.set(id, { ...at, o: at.where === 'textbox' ? at.o : o, quote: '' })
             // paragraphs are joined by a space
             if (!seen.has(id) && quotes.has(id)) add(id, ' ')
             seen.add(id)
@@ -1230,10 +1237,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         o += r.t === 'text' ? r.text.length : 1
       }
     }
-    this.st.blocks.forEach((b, bi) => {
-      if (b.t === 'p') para(b, String(bi))
-      else if (b.t === 'tbl') b.rows.forEach((r, ri) => r.cells.forEach((c, ci) => c.blocks.forEach((x, pi) => x.t === 'p' && para(x, `${bi}.${ri}.${ci}.${pi}`))))
-    })
+    eachParagraph(this.st.blocks, (p, s) => para(p, { pa: s.pa ?? s.at, o: s.box ?? 0, ...(s.box === undefined ? {} : { where: 'textbox' as const }) }))
+    for (const story of others) eachParagraph(story.blocks, (p) => para(p, { pa: '', o: 0, where: story.kind, story }))
     for (const [id, place] of out) {
       const q = (quotes.get(id) ?? '').replace(/\s+/g, ' ').trim()
       place.quote = q.length > QUOTE_MAX ? q.slice(0, QUOTE_MAX - 1) + '…' : q

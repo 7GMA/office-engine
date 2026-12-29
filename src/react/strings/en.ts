@@ -264,6 +264,7 @@ export const en = {
   },
 
   docx: {
+    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, text boxes, fields or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
     markdownLoss: { link: 'how a link was written', picture: 'a picture', html: 'HTML', footnote: 'a footnote', math: 'a formula', charref: 'a character reference', container: 'a quote or list around it', format: 'formatting', indent: 'an indent', break: 'a line break', cells: 'merged cells', content: 'part of the content' },
@@ -858,6 +859,8 @@ export const en = {
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
     openDraft: 'Open draft',
+    where: { textbox: 'In a text box', header: 'In the header', footer: 'In the footer', footnote: 'In a footnote', endnote: 'In an endnote' },
+    fixedPlace: 'A comment here cannot be answered or deleted in this viewer: it can be edited and resolved.',
     unplaced: 'Select where this comment belongs, then choose Comment again.',
     unsent: 'Unsent draft',
   },

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
+import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
@@ -13,9 +13,9 @@ import { useViewCommands, useControllerObserved } from '../controller'
 import { applyDocx, docxFormat } from '../edit/format'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
-import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, selPoints } from '../edit/input'
+import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, rangesIn, selPoints } from '../edit/input'
 import { download, Icon, pickFiles } from '../edit/Toolbar'
-import { runsText, type RRun, type Sel } from '../edit/rich'
+import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
@@ -25,6 +25,8 @@ import { FindBar, type Match } from './FindBar'
 import { findLive } from './track'
 import { findAll } from '../../core/find'
 import { swapHighlight } from './highlight'
+import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type Spot, type Story } from './walk'
+import { notesList } from './NotesList'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { saveMarkdown } from '../../core/markdown/save'
@@ -52,6 +54,24 @@ const MAX_SCROLL_PX = 12_000_000
 const MAX_SHOWN_MATCHES = 5000
 
 const started = new WeakSet<DocumentClient>()
+
+/**
+ * A match of Find. `out`: it is not in text the editor changes (`pa` is then ""): a text box, a table in a table, a
+ * field over paragraphs, or (`part`) a header or footer
+ */
+type DocMatch = Match & { out?: { key: string; at: string; o: number; part?: Block[] } }
+
+/** the elements drawn for the paragraphs that have no address, by `drawnKey` (header rows shown again left out) */
+function drawnUnaddressed(root: Element): Map<string, HTMLElement[]> {
+  const out = new Map<string, HTMLElement[]>()
+  for (const el of root.querySelectorAll<HTMLElement>('[data-at]')) {
+    if (el.closest('.de-head-copy')) continue
+    const of = out.get(el.dataset.at!)
+    if (of) of.push(el)
+    else out.set(el.dataset.at!, [el])
+  }
+  return out
+}
 
 /** the rendered element of the inline object at (pa, o) — its <img> when it is a picture */
 function findObj(root: HTMLElement, pa: string, o: number): HTMLElement | null {
@@ -158,7 +178,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
-  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number }>({ open: false, q: '', idx: 0, tick: 0 })
+  const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number }>({ open: false, q: '', idx: 0, tick: 0 })
   const openFind = () => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [prompt, setPrompt] = useState<PromptSpec | null>(null)
@@ -895,28 +915,53 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (!found) searched.current.texts.set(text, (found = findAll(text, q, MAX_SHOWN_MATCHES + 1)))
     return found
   }
-  const collectMatches = (q: string, max: number): Match[] => {
-    const out: Match[] = []
-    // (every match, as Replace all asks, is searched anew)
-    const search = max > MAX_SHOWN_MATCHES + 1 ? findAll : searchText
-    const scan = (p: Paragraph, pa: string, bi: number) => {
-      // (edited, text marked as deleted is no longer part of the text: a replacement would be put into it. Where the
-      // document is only read, what the page shows is found)
-      const found = isEditing ? findLive(p.runs, q, max - out.length, search) : search(runsText(p.runs as RRun[]), q, max - out.length)
-      for (const [a, b] of found) if (out.length < max) out.push({ pa, a, b, bi })
-    }
-    st.blocks.forEach((b, bi) => {
-      if (editable(b)) scan(b, String(bi), bi)
-      else if (b.t === 'tbl')
-        b.rows.forEach((r, ri) => r.cells.forEach((c, ci) => c.blocks.forEach((x, pi) => editable(x) && scan(x, `${bi}.${ri}.${ci}.${pi}`, bi))))
+  /** the pages that show each header and footer part, as they are drawn */
+  const pagesShowing = () => {
+    const out = new Map<Block[], number[]>()
+    numbered.forEach((n, i) => {
+      const { header, footer } = pageHF(meta ?? undefined, { hfKind: n.hfKind, refs: sectionAt(i).hf })
+      for (const part of [header, footer]) {
+        if (!part) continue
+        const on = out.get(part)
+        if (on) on.push(i)
+        else out.set(part, [i])
+      }
     })
     return out
   }
+  /** of `on`, the page in view or the nearest to it */
+  const inView = (on: number[]) => on.reduce((a, b) => (Math.abs(b - (cur - 1)) < Math.abs(a - (cur - 1)) ? b : a))
+  const hfShown = find.open && find.q ? pagesShowing() : new Map<Block[], number[]>()
+  const hfKey = [...hfShown.keys()].map(drawnKey).join()
+  /** the body's matches in reading order, then the headers', then the footers' (each once, however many pages show it) */
+  const collectMatches = (q: string, max: number): DocMatch[] => {
+    const out: DocMatch[] = []
+    // one function searches every text, here and behind `findLive`
+    // (every match, as Replace all asks, is searched anew)
+    const search = max > MAX_SHOWN_MATCHES + 1 ? findAll : searchText
+    // (edited, text marked as deleted is no longer part of the text: a replacement would be put into it. Where the
+    // document is only read, what the page shows is found)
+    const scan = (p: Paragraph) => (out.length >= max ? [] : isEditing ? findLive(p.runs, q, max - out.length, search) : search(runsText(p.runs as RRun[]), q, max - out.length))
+    // (a text box no page shows holds nothing to find)
+    const skip = (box: Inline) => box.t === 'box' && (!!box.hidden || (isEditing && box.tc?.k === 'del'))
+    eachParagraph(st.blocks, (p, s) => {
+      const pa = s.box === undefined && editable(p) ? s.pa : undefined
+      for (const [a, b] of scan(p)) if (out.length < max) out.push(pa !== undefined ? { pa, a, b, bi: s.bi } : { pa: '', a, b, bi: s.bi, out: { key: drawnKey(p), at: s.at, o: s.box ?? a } })
+    }, skip)
+    if (hfShown.size)
+      for (const { blocks: part } of headerFooters(st.blocks, meta)) {
+        if (!hfShown.has(part)) continue
+        eachParagraph(part, (p) => {
+          for (const [a, b] of scan(p)) if (out.length < max) out.push({ pa: '', a, b, bi: -1, out: { key: drawnKey(p), at: '', o: 0, part } })
+        }, skip)
+      }
+    return out
+  }
   // the matches shown: one more than the limit tells that the list is cut
-  const found = useMemo<Match[]>(
+  const found = useMemo<DocMatch[]>(
     () => (find.open && find.q ? collectMatches(find.q, MAX_SHOWN_MATCHES + 1) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [find.q, find.open, version, isEditing],
+    [find.q, find.open, version, isEditing, hfKey, meta],
   )
   const moreMatches = found.length > MAX_SHOWN_MATCHES
   const matches = useMemo(() => (moreMatches ? found.slice(0, MAX_SHOWN_MATCHES) : found), [found, moreMatches])
@@ -925,9 +970,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const m = matches[idx]
     const sc = scrollRef.current
     if (!m || !sc) return
-    const pi = pageOfPos(m.pa, m.a)
+    const out = m.out
+    const on = out?.part && hfShown.get(out.part)
+    const pi = on ? inView(on) : out ? pageOfPos(out.at, out.o) : pageOfPos(m.pa, m.a)
     if (pi >= 0) scrollToY(tops[pi] - 16)
-    setFind((f) => ({ ...f, idx }))
+    setFind((f) => ({ ...f, idx, page: on ? pi : undefined }))
+    // a match that is only shown: the match selected before it does not stay selected, out of view, to be typed over
+    const was = out && isEditing ? editor.input.lastSel : null
+    if (was && !collapsed(was)) editor.input.restore({ a: was.a, f: was.a }, false)
+    if (out)
+      return afterScroll(() => {
+        const scope = on ? pagesRef.current?.querySelector(`.de-page[data-page="${pi + 1}"]`) : pagesRef.current
+        const r = scope && rangesIn(drawnUnaddressed(scope).get(out.key) ?? [], m.a, m.b)[0]
+        if (r) scrollByY(r.getBoundingClientRect().top - sc.getBoundingClientRect().top - sc.getBoundingClientRect().height / 3)
+      })
     const from = jumpFrom(stampOf(editor.para(m.pa)))
     afterScroll(() => {
       const root = pagesRef.current
@@ -956,10 +1012,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const root = pagesRef.current
     const all: Range[] = []
     let curR: Range[] = []
+    let unaddressed: Map<string, HTMLElement[]> | undefined
     if (root) matches.forEach((m, i) => {
-      if (m.bi < (pages[first]?.start ?? 0) || m.bi >= (pages[last]?.end ?? 0)) return
+      if (!m.out?.part && (m.bi < (pages[first]?.start ?? 0) || m.bi >= (pages[last]?.end ?? 0))) return
+      let els = m.out && (unaddressed ??= drawnUnaddressed(root)).get(m.out.key)
+      if (m.out && !els) return
+      // a header or footer is drawn on many pages: the current match is the one on the page gone to
+      if (m.out?.part && i === find.idx) {
+        const page = String((find.page ?? Number(els![0].closest<HTMLElement>('.de-page')!.dataset.page) - 1) + 1)
+        const here = els!.filter((el) => el.closest<HTMLElement>('.de-page')!.dataset.page === page)
+        all.push(...rangesIn(els!.filter((el) => !here.includes(el)), m.a, m.b))
+        els = here
+      }
       // a match over the end of a page: one range on each page
-      const rs = paraRanges(root, m.pa, m.a, m.b)
+      const rs = els ? rangesIn(els, m.a, m.b) : paraRanges(root, m.pa, m.a, m.b)
       if (i === find.idx) curR = rs
       else all.push(...rs)
     })
@@ -967,7 +1033,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     showRanges('de-find-cur', curR)
   })
 
-  const replaceMatch = (m: Match, text: string) => editor.replaceText(m.pa, m.a, m.b, text)
+  const replaceMatch = (m: DocMatch, text: string) => editor.replaceText(m.pa, m.a, m.b, text)
   /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
   const fromBar = (apply: () => void) => {
     const sel = editor.input.sel() ?? editor.all()
@@ -999,7 +1065,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       // paper of several sizes: a named @page each, which its pages ask for
       const sizes = boxes.map((b) => `${b.w}pt ${b.h}pt`)
       const names = new Map([...new Set(sizes)].map((s, i) => [s, `de-paper-${i}`]))
+      const notes = (await client.call('docx.notes')) as Notes
       return {
+        after: notesList(st.blocks, notes, { client, page: 0, pages: pages.length, measuring: false, editable: false, t: str }, docStyle),
         size: sizes[0],
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
@@ -1022,8 +1090,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       if (!done) throw new Error(str.common.stillLoading)
       // (the document as it is at the call: the pictures are read before the text is made, typing goes on)
       const blocks = st.blocks.slice()
-      if (format === 'txt') return docxToText(blocks)
-      const images = await pictureData(blocks, (t) => client.call('part', t) as Promise<Blob>)
+      // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
+      const around = base === undefined && !client.info?.imported ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
+      if (format === 'txt') return docxToText(blocks, around)
+      const rest = around ? [...headerFooters(blocks, meta, true), ...noteStories(around.notes)].flatMap((s) => s.blocks) : []
+      const images = await pictureData([...blocks, ...rest], (t) => client.call('part', t) as Promise<Blob>)
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
       // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
       if (format === 'md' && base !== undefined) {
@@ -1048,7 +1119,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         if (lost.length) setToast(str.docx.htmlLost(lost.slice(0, 3).join('; ') + (lost.length > 3 ? '; +' + (lost.length - 3) : '')))
         return text
       }
-      if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined })
+      if (format !== 'html') return docxToMarkdown(blocks, images, { saved: base !== undefined, around })
       return docxToHtml(blocks, { title: (client.name ?? '').replace(/\.[^.]+$/, ''), images, lang })
     },
     stats: () => {
@@ -1319,16 +1390,60 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // tracked changes are signed like comments: the collaboration user, else "Me"
   editor.author = () => cm?.me.name ?? 'Me'
   const cmState = useCommentsState(cm)
+  // the footnotes and endnotes, read once a thread is found nowhere else (a failed reading leaves those unlisted)
+  const notesRef = useRef<{ client: DocumentClient; notes?: Notes } | null>(null)
+  /** headers, footers and notes: where a comment can be besides the body */
+  const storiesRef = useRef<() => Story[]>(() => [])
+  storiesRef.current = () => {
+    const notes = notesRef.current?.client === client ? notesRef.current.notes : undefined
+    return [...headerFooters(st.blocks, meta), ...(notes ? noteStories(notes) : [])]
+  }
+  const askNotes = useRef(() => {})
+  askNotes.current = () => {
+    if (!done || done.error || notesRef.current?.client === client) return
+    const asked: NonNullable<typeof notesRef.current> = (notesRef.current = { client })
+    void client.call('docx.notes').then(
+      (notes) => {
+        asked.notes = notes
+        cmRef.current?.touch()
+      },
+      (e: Error) => console.warn('[office-engine] notes not read:', e.message),
+    )
+  }
   const revealRef = useRef<(id: string) => void>(() => {})
   revealRef.current = (id: string) => {
-    const place = editor.commentPlaces().get(id)
+    const place = editor.commentPlaces(storiesRef.current()).get(id)
     const sc = scrollRef.current
     if (!place || !sc) return
-    const pi = pageOfPos(place.pa, place.o)
+    const story = place.story
+    let pi: number
+    let shown: (root: HTMLElement) => Element | Range | null | undefined = (root) => root.querySelector(`[data-cm~="${CSS.escape(id)}"]`)
+    if (story?.id !== undefined) {
+      // the view shows no note text: to the reference of the note
+      const kind = story.kind === 'footnote' ? 'foot' : 'end'
+      let ref: { p: Paragraph; s: Spot; o: number } | undefined
+      eachParagraph(st.blocks, (p, s) => {
+        let o = 0
+        for (const r of p.runs) {
+          if (!ref && r.t === 'ref' && r.note?.[0] === kind && r.note[1] === story.id) ref = { p, s, o }
+          o += r.t === 'text' ? r.text.length : 1
+        }
+      })
+      if (!ref) return
+      const { p, s, o } = ref
+      const pa = s.box === undefined && editable(p) ? s.pa : undefined
+      pi = pageOfPos(s.at, s.box ?? o)
+      shown = (root) => (pa !== undefined ? paraRanges(root, pa, o, o + 1) : rangesIn(drawnUnaddressed(root).get(drawnKey(p)) ?? [], o, o + 1))[0]
+    } else if (story) {
+      const on = pagesShowing().get(story.blocks)
+      if (!on) return
+      pi = inView(on)
+      shown = (root) => root.querySelector(`.de-page[data-page="${pi + 1}"] .de-hf [data-cm~="${CSS.escape(id)}"]`)
+    } else pi = pageOfPos(place.pa, place.o)
     if (pi < 0) return
     dropJump()
     const show = () => {
-      const el = pagesRef.current?.querySelector(`[data-cm~="${CSS.escape(id)}"]`)
+      const el = pagesRef.current && shown(pagesRef.current)
       if (!el) return false
       const r = el.getBoundingClientRect()
       const box = sc.getBoundingClientRect()
@@ -1358,11 +1473,16 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         return drafts.map((d) => (!d.away || same[away.indexOf(d)] ? d : null))
       },
       placed: (threads) => {
-        const places = editor.commentPlaces()
+        const places = editor.commentPlaces(storiesRef.current())
+        if (threads.some((t) => !places.has(t.root.id))) askNotes.current()
         const order = new Map([...places.keys()].map((id, i) => [id, i]))
         return threads
           .filter((t) => places.has(t.root.id))
-          .map((t): PlacedThread => ({ ...t, quote: places.get(t.root.id)!.quote }))
+          .map((t): PlacedThread => {
+            const { quote, where, story } = places.get(t.root.id)!
+            // (outside the body a reply would have no mark in the file, and a deleted comment would leave its own)
+            return { ...t, quote, ...(where ? { where } : {}), ...(story ? { fixed: true } : {}) }
+          })
           .sort((a, b) => order.get(a.root.id)! - order.get(b.root.id)!)
       },
       reveal: (id) => revealRef.current(id),
@@ -1370,7 +1490,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     cm.setHost(host)
     return () => cm.setHost(null)
   }, [cm, editor])
-  useEffect(() => cm?.touch(), [cm, version])
+  useEffect(() => cm?.touch(), [cm, version, meta, done])
   const cmMarks = cm ? cm.threads().filter((t) => !t.root.done || t.root.id === cmState.active).map((t) => t.root.id) : []
   // the text a thread being written covers stays highlighted while the box has the focus
   useIsoLayoutEffect(() => {
@@ -1674,7 +1794,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           editable={isEditing}
           onQuery={(q) => {
             dropJump()
-            setFind((f) => ({ ...f, open: true, q, idx: 0 }))
+            setFind((f) => ({ ...f, open: true, q, idx: 0, page: undefined }))
           }}
           onNav={(d) => matches.length && gotoMatch((find.idx + d + matches.length) % matches.length)}
           onClose={closeFind}
@@ -1682,9 +1802,18 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onUndo={(redo) => fromBar(() => (redo ? editor.redo() : editor.undo()))}
           onReplace={(text, all) => {
             if (!matches.length) return
-            // (all: over the whole document, not only the matches shown)
-            if (all) fromBar(() => collectMatches(find.q, Infinity).reverse().forEach((m) => replaceMatch(m, text)))
-            else replaceMatch(matches[Math.min(find.idx, matches.length - 1)], text)
+            // (all: over the whole document, not only the matches shown. Those outside the text the editor changes stay,
+            // and the user is told how many)
+            const at = Math.min(find.idx, matches.length - 1)
+            const list = all ? collectMatches(find.q, Infinity) : [matches[at]]
+            const can = list.filter((m) => !m.out)
+            if (all) fromBar(() => can.reverse().forEach((m) => replaceMatch(m, text)))
+            else if (can.length) replaceMatch(can[0], text)
+            if (can.length === list.length) return
+            // one that stays is passed over, while there is one left to replace; with none, Replace stays where it is
+            const left = all ? [] : matches.filter((m) => !m.out)
+            if (left.length) gotoMatch((at + 1) % matches.length)
+            setToast(str.docx.notReplaced(all ? list.length - can.length : left.length ? 1 : matches.length))
           }}
         />
       )}

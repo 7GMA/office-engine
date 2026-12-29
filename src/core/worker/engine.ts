@@ -315,6 +315,10 @@ export class Engine {
         const doc = this.need(this.docx)
         return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
       }
+      case 'docx.notes': {
+        const doc = this.need(this.docx)
+        return { foot: await doc.notes('foot', false), end: await doc.notes('end', false) }
+      }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
       case 'comments.list':
