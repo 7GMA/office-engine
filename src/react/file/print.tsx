@@ -118,12 +118,16 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
   return lo
 }
 
+/** how much wider a text may be in the font of who reads the web page */
+const WIDER = 1.4
+
 /**
  * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###; "runs" a
- * text in spans), and as many px past them as `data-de-over` says (under 0: to the left).
+ * text in spans, which is clipped), and as many px past them as `data-de-over` says (under 0: to the left).
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
  * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped,
- * and every text of a web page (`file`): nothing of it is missing there.
+ * and every text of a web page (`file`): nothing of it is missing there. One that fills most of its room is clipped there
+ * too, as the page may be read with a wider font.
  */
 function fitText(host: HTMLElement, file = false) {
   const view = host.ownerDocument.defaultView!
@@ -155,9 +159,10 @@ function fitText(host: HTMLElement, file = false) {
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
     const node = el.firstChild
     if (!node) continue
-    // (a text in runs, each in a span: every one is cut where the cell ends)
-    const nodes = el.dataset.deFit === 'runs' ? [...el.children].map((x) => x.firstChild) : [node]
-    if (nodes.length !== el.childNodes.length || !nodes.every((x) => x?.nodeType === Node.TEXT_NODE && !x.nextSibling)) continue
+    const number = el.dataset.deFit === '#'
+    /** clipped, whatever is in it; else cut: a text and nothing beside it */
+    const whole = !number && (file || el.dataset.deFit === 'runs')
+    if (!whole && (node.nodeType !== Node.TEXT_NODE || node.nextSibling)) continue
     const s = el.textContent!
     range.selectNodeContents(el)
     const t = range.getBoundingClientRect()
@@ -166,18 +171,19 @@ function fitText(host: HTMLElement, file = false) {
     // the padding box: what overflow: hidden would show
     const left = b.left + el.clientLeft + Math.min(0, over) - 0.5
     const right = b.left + el.clientLeft + el.clientWidth + Math.max(0, over) + 0.5
-    if (t.left >= left && t.right <= right) continue
     const cs = view.getComputedStyle(el)
-    if (el.dataset.deFit === '#') {
+    const wraps = cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap'
+    if (t.left >= left && t.right <= right && !(file && !number && !wraps && t.width * WIDER > right - left)) continue
+    if (number) {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
       cuts.push([node as Text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
-    } else if (file || over < 0 || RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
+    } else if (whole || over < 0 || wraps || RTL.test(s)) {
       // characters out of visual order, or lines wrapped
       clips.push([el, over])
-    } else for (const text of nodes as Text[]) {
+    } else {
+      const text = node as Text
       const lines: string[] = []
       let start = 0
-      const s = text.data
       for (const line of s.split('\n')) {
         const end = start + line.length
         // a line's characters run left to right: keep those inside the cell

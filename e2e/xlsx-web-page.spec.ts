@@ -60,26 +60,6 @@ test('superscript, colors, fills and the end of a long text are those of the gri
   expect(Math.abs(got.long[1] as number)).toBeLessThanOrEqual(1)
   expect(got.free).toEqual([LONG, NaN])
   expect(got.fills).toEqual(['rgb(255, 230, 153)', 'rgb(204, 255, 204)', 'rgb(204, 255, 204)', 'rgba(0, 0, 0, 0)'])
-  // on paper the text is cut, run by run
-  await v.page.evaluate(() => {
-    new MutationObserver((ms) => {
-      for (const n of ms.flatMap((m) => [...m.addedNodes])) {
-        if (!(n instanceof HTMLIFrameElement)) continue
-        const w = n.contentWindow!
-        w.print = () => void ((window as unknown as { __cells?: string[] }).__cells = [...w.document.querySelectorAll('tr td:first-child')].map((x) => x.textContent!))
-        w.document.execCommand = () => false
-      }
-    }).observe(document.body, { childList: true })
-  })
-  await v.menu('Print')
-  await v.page.waitForFunction(() => (window as unknown as { __cells?: string[] }).__cells, null, { timeout: 30_000 })
-  const paper = await v.page.evaluate(() => (window as unknown as { __cells: string[] }).__cells)
-  expect(paper[1]).toStartWith('Status: ')
-  expect(paper[1].length).toBeLessThan('Status: overdue since a very long time'.length)
-  expect(LONG).toStartWith(paper[2])
-  expect(paper[2].length).toBeGreaterThan(paper[1].length)
-  expect(paper[2].length).toBeLessThan(LONG.length)
-  expect(paper[3]).toBe(LONG)
   expect(v.errors).toEqual([])
 })
 
@@ -103,5 +83,35 @@ test('a right-to-left text ends where the filled cell before it begins', async (
   expect(got[0][0]).toBe(RTL)
   expect(Math.abs(got[0][1] as number)).toBeLessThanOrEqual(1)
   expect(got[1]).toEqual([RTL, null])
+  expect(v.errors).toEqual([])
+})
+
+test('a line break of its own among the runs, and a text that only just fits, end where the number begins too', async () => {
+  const run = (t: string, b = false) => `<r><rPr>${b ? '<b/>' : ''}<sz val="11"/><rFont val="Calibri"/></rPr><t xml:space="preserve">${t}</t></r>`
+  const file = await book({
+    styles: STYLES,
+    sheets: [{
+      name: 'S',
+      head: '<cols><col min="1" max="1" width="16" customWidth="1"/></cols>',
+      rows: rows([[null, null, 1250], ['Fits in its cell', 7], ['Short', 7], [null, 7]]).replace('<row r="1">', '<row r="1"><c r="A1" t="s"><v>0</v></c>').replace('<row r="4">', '<row r="4"><c r="A4" t="s"><v>0</v></c>'),
+    }],
+    types: `<Override PartName="/xl/sharedStrings.xml" ContentType="${CT}.sharedStrings+xml"/>`,
+    rels: '<Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>',
+    parts: { 'xl/sharedStrings.xml': `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="1"><si>${run(LONG)}${run('\n', true)}${run('end')}</si></sst>` },
+  })
+  const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'runs.xlsx' })
+  const { text } = await v.downloadAs('Web page')
+  const page = await v.page.context().newPage()
+  await page.setContent(text)
+  const got = await page.evaluate(() =>
+    [...document.querySelectorAll('tr')].map((tr) => {
+      const [a, b] = tr.querySelectorAll('td')
+      const s = getComputedStyle(a)
+      const past = Number(/^inset\(0px -([\d.]+)px 0px 0px\)$/.exec(s.clipPath)?.[1] ?? NaN)
+      return [a.textContent, s.overflow === 'hidden' ? 'its cell' : Number.isNaN(past) ? 'none' : Math.abs(past - b.getBoundingClientRect().width) <= 1 ? 'one more' : past]
+    }),
+  )
+  await page.close()
+  expect(got).toEqual([[`${LONG}end`, 'one more'], ['Fits in its cell', 'its cell'], ['Short', 'none'], [`${LONG}end`, 'its cell']])
   expect(v.errors).toEqual([])
 })
