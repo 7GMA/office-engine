@@ -46,6 +46,7 @@ import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
+import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth } from './measure'
 import { useDocFonts } from '../common/fonts'
 import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, writeCopy, type CopyOnClipboard } from './html'
@@ -59,7 +60,7 @@ import { cssColor, cssPaint } from '../../core/color'
 import { cssFont } from '../../core/fonts'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
-import type { SetOptions, TableEnd } from '../../core/xlsx/types'
+import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
@@ -126,6 +127,10 @@ class SheetState {
   /** the cells of the filters of its tables */
   tableFilters: Merge[] = []
   tableEnds: TableEnd[] = []
+  /** a protected sheet: the cells that can be typed in */
+  unlocked?: UnlockedRows[]
+  /** the count of edits (`edits`) they are of */
+  unlockedAt = 0
   /** the columns that have a format of their own: [first, last, style index] */
   colStyles: [number, number, number][] = []
   frozen: FrozenPanes = { rows: 0, cols: 0 }
@@ -459,6 +464,7 @@ class XlsxStore {
     if (p.filter !== undefined) s.filter = p.filter
     if (p.tableFilters) s.tableFilters = p.tableFilters
     if (p.tableEnds) s.tableEnds = p.tableEnds
+    if (p.unlocked) [s.unlocked, s.unlockedAt] = [p.unlocked, s.edits]
     if (p.error) s.error = p.error
     if (p.paged) s.paged = true
     s.done = p.done
@@ -1479,8 +1485,15 @@ function walked(s: SheetState, sel: Selection, { down, back }: Go): Selection | 
   if (!sel.whole && isOneCell(rect, s.merges)) return null
   const end = { r: sel.whole === 'col' || sel.whole === 'all' ? Math.max(MAX_ROW, rect.r1) : rect.r1, c: sel.whole === 'row' || sel.whole === 'all' ? MAX_COL : rect.c1 }
   const hidden = (axis: 'row' | 'col', i: number) => (axis === 'row' ? s.rowAxis : s.colAxis).size(i) === 0
-  const { r, c } = nextCell({ rect, end, merges: s.merges, hidden }, { r: sel.ar, c: sel.ac }, down, back)
-  return { ...sel, ar: r, ac: c, from: sel.from ?? { r: sel.ar, c: sel.ac }, fr: Math.max(sel.fr, r > rect.r1 ? r : 0), fc: Math.max(sel.fc, c > rect.c1 ? c : 0) }
+  const block = { rect, end, merges: s.merges, hidden }
+  const first = nextCell(block, { r: sel.ar, c: sel.ac }, down, back)
+  let at = first
+  // (in a protected sheet to the next one that can be typed in, where there is one)
+  for (let n = 0; s.unlocked && !isUnlocked(s.unlocked, at.r, at.c); n++) {
+    at = n < 10_000 ? nextCell(block, at, down, back) : first
+    if (at.r === first.r && at.c === first.c) break
+  }
+  return { ...sel, ar: at.r, ac: at.c, from: sel.from ?? { r: sel.ar, c: sel.ac }, fr: Math.max(sel.fr, at.r > rect.r1 ? at.r : 0), fc: Math.max(sel.fc, at.c > rect.c1 ? at.c : 0) }
 }
 
 /** grows a range until it holds every merged cell it touches (like Excel / Sheets selections) */
@@ -1733,6 +1746,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // (and again after an edit of the sheet, a collaborator's too, or values computed again: the bar showed what was there before)
   }, [client, sheet, act.r, act.c, s.done, detailTick, s.edits, store.edits]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // (a format pasted, taken back, or changed by somebody else may lock a cell, or open one)
+  useEffect(() => {
+    const at = s.edits
+    if (!s.unlocked || at === s.unlockedAt) return
+    let live = true
+    // (not at each of the entries of somebody who types: a sheet may have many rows)
+    const wait = setTimeout(() => void client.call('xlsx.unlocked', place()).then((u) => live && u && ([s.unlocked, s.unlockedAt] = [u, at]), () => {}), 200)
+    return () => {
+      live = false
+      clearTimeout(wait)
+    }
+  }, [client, sid, s.edits]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const styles = meta.styles
   const basePx = fontPx(meta.baseFont.fontSize, 14.67)
@@ -2711,7 +2737,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
-    if (!d) return ''
+    if (!d || d.hidden) return ''
     if (d.formula) return d.formula
     if (d.quoted) return `'${d.value}`
     // dates & times: what reads as the value again in the viewer's locale, not the serial number
@@ -2740,10 +2766,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (w && (w.sheet !== at.sheet || w.r !== at.r || w.c !== at.c)) opening.current = null
     return opening.current
   }
+  /** the active cell cannot be typed in: said at the first key, not once a value was typed */
+  const refuseLocked = () => {
+    const no = editable && s.done && !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)
+    if (no) setToast(str.xlsx.cellLocked)
+    return no
+  }
   const startEdit = async (initial?: string, bar = false, held?: EditState['held']) => {
     // (a sheet still being read cannot be typed in yet: said, where the keys would otherwise go nowhere without a word)
     if (editable && !s.done && !edit) setToast(str.xlsx.sheetLoading)
-    if (!editable || !s.done || edit) return
+    if (!editable || !s.done || edit || refuseLocked()) return
     const { r: ar, c: ac } = act
     const begin = (value: string, initialText: string, mode: EditState['mode']) =>
       setEdit({ sheet: sid, r: ar, c: ac, value, initial: initialText, held, bar, mode, caret: value.length, caretEnd: value.length, sync: bar ? 0 : 1 })
@@ -3073,6 +3105,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setToast(str.xlsx.sheetLoading)
     }
     if (!v || !editable || !s.done) return
+    if (!edit && refuseLocked()) {
+      el.value = ''
+      return
+    }
     const wait = pendingEdit()
     // (text being composed is not taken out of the field under the IME: the edit starts with it, as without F2, and
     // the keys kept so far are let go with the edit that was being opened)
@@ -3407,6 +3443,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** Enter, Tab: to the next cell, within the selection when that is several */
   const goOn = (go: Go) => {
     const next = walked(s, sel, go)
+    const field = !next && !go.down ? nextUnlocked(s, { r: sel.ar, c: sel.ac }, go.back) : undefined
+    if (field) {
+      lineMove(go, sel.ac)
+      setSel({ ar: field.r, ac: field.c, fr: field.r, fc: field.c })
+      return scrollIntoView(field.r, field.c)
+    }
     if (!next) return moveBy(...lineMove(go, sel.ac), false)
     tabStart.current = null
     setSel(next)
@@ -3936,7 +3978,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // the active cell alone is emptied, and open to type in: what it held is gone once that is entered
       e.preventDefault()
       // (asked now, before anything typed after it is written; not known: it is written)
-      const held = client.call('xlsx.cell', place(), act.r, act.c).then((d) => shown(d, act.r, act.c) !== '', () => true)
+      const held = client.call('xlsx.cell', place(), act.r, act.c).then((d) => !!d?.hidden || shown(d, act.r, act.c) !== '', () => true)
       void startEdit('', false, held)
     }
     // (a key that types is not handled here: its text lands in the hidden field of the grid, which starts the edit, so that
@@ -3990,7 +4032,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (mode !== 'copy') ok = await sheetOp({ op: 'fill', range: ext, dir, mode, src, names: seriesNames(locale ?? navigator.language) })
     else if (down ? h === 1 : w === 1) ok = await sheetOp({ op: 'fill', range: ext, dir })
     else {
-      const clip = await client.call('xlsx.copy', place(), src, false, store.signs)
+      const clip = await client.call('xlsx.copy', place(), src, false, store.signs, true)
       // (the rows the filter hides are not there: the block is of the source rows shown, repeated over the rows shown)
       const sh = clip.size?.[0] ?? clip.cells.length
       const rows = down ? shownWithin(src.r1 + 1, ext.r1) : sh
@@ -5050,6 +5092,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             rows={1}
             wrap="off"
             spellCheck={false}
+            // (what a locked cell holds can still be selected there, to be copied)
+            readOnly={!edit && !!s.unlocked && !isUnlocked(s.unlocked, act.r, act.c)}
             aria-label={str.xlsx.cellContent}
             onFocus={() => {
               end()

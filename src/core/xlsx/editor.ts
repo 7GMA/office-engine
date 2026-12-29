@@ -4117,7 +4117,7 @@ export class XlsxEditor {
    * whole, the rows not shown yet included. The rows the filter hides are not copied, unless `hidden` says so (cells
    * cut move as the one block they are).
    */
-  async copy(sheet: number, range: Range, hidden = false, signs?: ShownSigns): Promise<XlsxClip> {
+  async copy(sheet: number, range: Range, hidden = false, signs?: ShownSigns, whole = hidden): Promise<XlsxClip> {
     await this.ready()
     const d = this.sheet(sheet)
     if (lastRowOf(range) === Infinity) this.wb.denyPartial(sheet)
@@ -4148,11 +4148,11 @@ export class XlsxEditor {
         for (let c = R.c0; c < R.c0 + w; c++) {
           let e = getEntry(d, r, c)
           const key = r * MAX_COL + c
-          const f = d.formulas.get(key)
+          const f = whole || !this.wb.hides(d, key) ? d.formulas.get(key) : undefined
           // a value a dynamic array formula spilled here, copied with its formula: the formula fills the cell again where it is pasted
           if (e && f === undefined && d.dynamic.size) {
             const owner = this.wb.calc.spillOwner(sheet, key)
-            if (owner !== undefined && owner % MAX_COL >= R.c0 && owner % MAX_COL < R.c0 + w && Math.floor(owner / MAX_COL) >= R.r0 && Math.floor(owner / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(owner / MAX_COL))) e = e[2] ? [T_EMPTY, '', e[2]] : null
+            if (owner !== undefined && (whole || !this.wb.hides(d, owner)) && owner % MAX_COL >= R.c0 && owner % MAX_COL < R.c0 + w && Math.floor(owner / MAX_COL) >= R.r0 && Math.floor(owner / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(owner / MAX_COL))) e = e[2] ? [T_EMPTY, '', e[2]] : null
           }
           let held = e || f !== undefined ? takeCell(this.wb, d, key, e, f) : undefined
           const link = read && read(links.at(key))
@@ -4399,6 +4399,8 @@ export class XlsxEditor {
     for (const { r, c } of at ? [at] : found) {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
+      // (a formula the sheet hides is not searched, nor changed)
+      if (f && this.wb.hides(d, r * MAX_COL + c)) continue
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
       // (a percentage is replaced in as one, 150%, which is how it is found and what is typed for it: 1.5 is held)
       const percent = held?.type === 'number' && isPercentFormat(this.wb.styles.xfs[getEntry(d, r, c)?.[2] ?? 0]?.numFmt ?? '')

@@ -52,6 +52,8 @@ export interface XfInfo {
   wrap: boolean
   /** the cell is locked (the default): what a protected sheet refuses to change */
   locked: boolean
+  /** what the cell holds is not shown but as its value in the grid, once the sheet is protected */
+  hidden?: boolean
   /** its text was typed after an apostrophe (`quotePrefix`) */
   quote?: boolean
   /** its format is the built-in 14 (the short date) or 22 (with the time): that of whoever reads the file */
@@ -190,8 +192,8 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
       if (ind && hAlign === 'distributed') css.paddingRight = css.paddingLeft
       if (rot) css.textRotate = rot === 255 ? 255 : rot > 90 ? 90 - rot : rot
     }
-    const lock = kid(xf, 'protection')?.a.locked
-    return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}), ...((id === 14 || id === 22) && !numFmts.has(id) ? { local: id } : {}) }
+    const { locked: lock, hidden } = kid(xf, 'protection')?.a ?? {}
+    return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(hidden === '1' || hidden === 'true' ? { hidden: true } : {}), ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}), ...((id === 14 || id === 22) && !numFmts.has(id) ? { local: id } : {}) }
   })
   if (!xfs.length) xfs.push({ numFmt: 'General', fontPt: f0.sz ?? 11, css: {}, wrap: false, locked: true })
   return { xfs, baseFont }

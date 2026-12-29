@@ -13,7 +13,7 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
@@ -183,6 +183,8 @@ export interface Methods {
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
   'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
+  /** the cells of a protected sheet that can be typed in, in runs of rows; undefined: it is not protected, or not read yet */
+  'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
   /** count and sum of the cells in a range, for the sheet's status bar */
   'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
   /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
@@ -231,7 +233,8 @@ export interface Methods {
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns): XlsxClip
+  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (the cells cut have them) */
+  'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock

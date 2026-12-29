@@ -1537,6 +1537,10 @@ export class Calc {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
         return d ? formulaAt(d, r * MAX_COL + c) : undefined
       },
+      formulaHidden: (sheetName, r, c) => {
+        const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
+        return !!d && this.wb.hides(d, r * MAX_COL + c)
+      },
       name: (name, sheetName, _local, r, c) => this.defined(name, this.sheetIndex(sheetName, this.cur), r === undefined ? undefined : r * MAX_COL + c!),
       // (the workbook's own name, not one of another sheet, was declared and could not be read)
       elsewhere: (name, on) => {

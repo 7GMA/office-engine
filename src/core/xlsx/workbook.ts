@@ -20,6 +20,7 @@ import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow } from './filtered'
+import { unlockedCells } from './unlocked'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { linksAt, readPlaces } from './links'
@@ -38,7 +39,7 @@ import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import { dateGroup, limits, type Criterion } from './criteria'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, UnlockedRows, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -1312,6 +1313,20 @@ export class XlsxWorkbook {
     return this.tables.filter((t) => t.sheet === on && !t.bound && t.r1 - t.totals >= t.r0 + t.headers).map((t) => ({ table: t.name, r: t.r1 - t.totals, c: t.c1, c0: t.c0, ...(t.totals ? { totals: true } : {}) }))
   }
 
+  /** the cells of a protected sheet that can be typed in; undefined: it is not protected */
+  unlocked(d: SheetData): UnlockedRows[] | undefined {
+    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
+  }
+
+  /** whether the sheet is protected and what cell `key` holds is not to be told: its format says "Hidden" */
+  hides(d: SheetData, key: number): boolean {
+    if (!d.protection) return false
+    const r = Math.floor(key / MAX_COL)
+    const row = d.rows[r]
+    const k = row ? colAt(row, key % MAX_COL) : 0
+    return !!row && row[k] === key % MAX_COL && !!this.styles.xfs[row[k + 3] as number]?.hidden
+  }
+
   /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
   filters(index: number): Merge[] {
     const own = this.sheetsData.get(index)?.filter
@@ -1575,6 +1590,7 @@ export class XlsxWorkbook {
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
       p.tableEnds = this.tableEnds(sheet)
+      p.unlocked = this.unlocked(d)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -2013,7 +2029,7 @@ export class XlsxWorkbook {
         const c = row[k] as number
         const t = row[k + 1] as number
         const v = row[k + 2]
-        const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
+        const f = opts.formulas && !this.hides(d, r * MAX_COL + c) ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
         if (f) text = '=' + stripFunctionPrefixes(f)
         else if (t === T_NUM) text = this.formatted(v as number, xfs[row[k + 3] as number] ?? xfs[0], signs).text
@@ -2066,7 +2082,7 @@ export class XlsxWorkbook {
       const xf = this.styles.xfs[row[k + 3] as number]
       // (not in a cell formatted as Text, which keeps an apostrophe typed as part of the text)
       const quoted = type === 'string' && !formula && xf?.quote && xf.numFmt !== '@'
-      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}) }
+      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}), ...(d!.protection && xf?.hidden ? { hidden: true } : {}) }
       break
     }
     if (!d) return out

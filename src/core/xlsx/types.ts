@@ -99,6 +99,13 @@ export interface TableEnd {
   totals?: boolean
 }
 
+/** the cells of the rows `r0` to `r1` of a protected sheet that can be typed in: the first and last columns of each stretch */
+export interface UnlockedRows {
+  r0: number
+  r1: number
+  cols: [number, number][]
+}
+
 export interface SheetProgress {
   sheet: number
   /** number of rows known so far (max row index + 1) */
@@ -121,6 +128,8 @@ export interface SheetProgress {
   tableFilters?: Merge[]
   /** only when done: where Tab adds a row to a table of the sheet */
   tableEnds?: TableEnd[]
+  /** only when done, and of a protected sheet: its unlocked cells, in runs of rows (see `unlocked.ts`) */
+  unlocked?: UnlockedRows[]
   error?: string
   /** the sheet's rows are read from its file by pages as they are shown (a text file too large to be held in memory) */
   paged?: boolean
@@ -236,6 +245,8 @@ export interface CellDetail {
   type: string
   /** text entered after an apostrophe, which the editor of the cell shows before it */
   quoted?: boolean
+  /** the sheet is protected and the format of the cell says "Hidden": what it holds is not told here (Excel's formula bar is empty) */
+  hidden?: boolean
   /** where the cell links to, when it does (see `CellLink`) */
   links?: CellLink[]
   /** the rule the file gives the cell for what may be typed in it, when it has one */

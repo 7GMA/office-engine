@@ -584,6 +584,7 @@ export const de: Strings = {
     showGridlines: 'Gitternetzlinien einblenden',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `Das Blatt wurde nicht vollständig geladen (${n.toLocaleString(locale)} Zeilen sind angekommen): Öffnen Sie die Datei erneut, um alles zu drucken oder zu exportieren`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
+    cellLocked: 'Diese Zelle ist gesperrt und das Blatt ist geschützt. Heben Sie den Blattschutz auf (in Excel), um sie zu ändern.',
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     sortPaged: 'Dieses Blatt ist zu groß, um als Ganzes sortiert zu werden: Markieren Sie die Zeilen, die sortiert werden sollen (zum Beispiel A10:D200)',
     filterPaged: 'Dieses Blatt ist zu groß, um als Ganzes gefiltert zu werden: Markieren Sie die Zeilen, die gefiltert werden sollen (zum Beispiel A10:D200)',
