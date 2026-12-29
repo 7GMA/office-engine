@@ -6,7 +6,7 @@ import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { htmlToParas } from '../src/core/html'
 import type { Paragraph, StyleInfo, Table } from '../src/core/docx/types'
-import { shareWidth } from '../src/react/docx/tables'
+import { columnsIn, shareWidth, tableFromRows } from '../src/react/docx/tables'
 import { bareDocx, para, table } from './docx-builder'
 import { caret, load, tableAt, textOf } from './docx-table-harness'
 
@@ -137,4 +137,17 @@ test('in a room both have the table, and the same file', async () => {
   expect(tableAt(b.blocks).cols).toEqual(tableAt(a.blocks).cols)
   expect(await a.xml()).toBe(await b.xml())
   all.forEach((x) => (x.collab.close(), x.close()))
+})
+
+test('a row beside a cell from above reaches as far as its cells: a column for each, with a width', async () => {
+  const c = (rowSpan = 1, colSpan = 1) => ({ blocks: [], rowSpan, colSpan })
+  expect(columnsIn([[c(2), c()], [c(), c()]])).toBe(3)
+  expect(columnsIn([[c(2), c()], [c(1, 2)]])).toBe(2)
+  expect(columnsIn([])).toBe(1)
+  expect(tableFromRows([[c(2), c()], [c(), c()]], 300, () => ({ t: 'p' }) as Paragraph).cols).toEqual([100, 100, 100])
+  const d = await pasted('<table><tr><td rowspan="2">a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>')
+  const xml = await d.xml()
+  expect(xml.match(/<w:gridCol /g)!.length).toBe(3)
+  expect(d.st.blocks.flatMap((b: any) => (b.t === 'tbl' ? b.rows.map((r: any) => r.cells.map((x: any) => x.blocks.map(textOf).join())) : []))).toEqual([['a', 'b', ''], ['c', 'd']])
+  d.close()
 })

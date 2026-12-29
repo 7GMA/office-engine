@@ -256,6 +256,39 @@ describe('a change of level keeps the indents, bullets off takes the hanging one
   })
 })
 
+describe('Tab over selected paragraphs is the level, no character in their place (#636)', () => {
+  const lvls = (s: Awaited<ReturnType<typeof session>>) => s.editor.paras.map((p) => p.pp?.lvl ?? p.base.lvl ?? 0)
+  const tab = (s: Awaited<ReturnType<typeof session>>, shift = false) => s.editor.tab(s.editor.input.lastSel!, shift)
+  const three = para(run('one')) + para(run('two')) + para(run('three'))
+
+  test('several, all the text of one; not a part of a line, nor the caret', async () => {
+    const s = await session(three)
+    s.select(0, 1, 1, 2)
+    expect([tab(s), lvls(s)]).toEqual([true, [1, 1, 0]])
+    s.select(2, 0, 2, 5)
+    expect([tab(s), lvls(s)]).toEqual([true, [1, 1, 1]])
+    s.select(0, 0, 1, 0)
+    expect([tab(s, true), lvls(s)]).toEqual([true, [0, 1, 1]])
+    s.select(0, 0, 0, 2)
+    expect([tab(s), lvls(s)]).toEqual([false, [0, 1, 1]])
+    s.select(0, 3)
+    expect([tab(s), tab(s, true), lvls(s)]).toEqual([false, true, [0, 1, 1]])
+    expect(await s.saved()).toContain('two')
+  })
+
+  test('nothing to take back: no step, and Redo stays', async () => {
+    const s = await session(three)
+    s.all()
+    tab(s)
+    s.editor.undo()
+    s.all()
+    const was = s.editor.paras
+    expect([tab(s, true), s.editor.paras === was]).toEqual([true, true])
+    s.editor.redo()
+    expect(lvls(s)).toEqual([1, 1, 1])
+  })
+})
+
 describe('Clear formatting takes what the run says of its look away (#823)', () => {
   test('nothing is written where nothing was, and a symbol font stays however it is named', async () => {
     const symbol = '<a:latin typeface="Wingdings"/>'

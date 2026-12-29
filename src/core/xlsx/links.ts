@@ -7,6 +7,7 @@ import { parseFormula, type Ast } from './formula'
 import type { Rel } from '../opc'
 import { linksAfter, placeRels, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
+import { MAX_COL } from './limits'
 import { parseRange, type SheetData, type XlsxWorkbook } from './workbook'
 
 /** a link of the file as it is now: its element's attributes, on the cells it is on */
@@ -105,19 +106,89 @@ export async function fileLinks(wb: XlsxWorkbook, sheet: number, d: SheetData): 
   return out
 }
 
-/** the link a formula makes calling HYPERLINK with a text: `=HYPERLINK("https://…", "name")`, `=HYPERLINK("#Sheet2!A1")` */
-function formulaLink(wb: XlsxWorkbook, sheet: number, formula: string): CellLink | undefined {
+const NO_LINK: Ast = { type: 'str', value: '' }
+const call = (name: string, args: Ast[]): Ast => ({ type: 'call', name, args })
+
+/**
+ * What a formula gives as the address of its link, as a formula: the first argument of the HYPERLINK its value comes
+ * from, through the functions that choose one of their arguments. Undefined: its value is not that of a HYPERLINK.
+ */
+function addressOf(a: Ast): Ast | undefined {
+  if (a.type !== 'call') return undefined
+  const { args } = a
+  const name = a.name.toUpperCase().replace(/^_XLFN\.(?:_XLWS\.)?/, '')
+  /** the call with the addresses of the arguments it chooses from (`chosen`) in their place */
+  const choose = (chosen: (i: number) => boolean) => {
+    const to = args.map((x, i) => (chosen(i) ? addressOf(x) : undefined))
+    return to.some(Boolean) ? call(a.name, args.map((x, i) => (chosen(i) ? (to[i] ?? NO_LINK) : x))) : undefined
+  }
+  switch (name) {
+    case 'HYPERLINK':
+      return args[0]
+    case 'IF':
+    case 'CHOOSE':
+      return choose((i) => i > 0)
+    case 'IFS':
+      return choose((i) => i % 2 === 1)
+    case 'SWITCH':
+      return choose((i) => i > 0 && (i % 2 === 0 || i === args.length - 1))
+    case 'LET':
+      return choose((i) => i === args.length - 1)
+    case 'IFERROR':
+    case 'IFNA': {
+      const [first, other] = [args[0] && addressOf(args[0]), args[1] && addressOf(args[1])]
+      return first || other ? call('IF', [call(name === 'IFNA' ? 'ISNA' : 'ISERROR', [args[0]]), other ?? NO_LINK, first ?? NO_LINK]) : undefined
+    }
+  }
+  return undefined
+}
+
+/** how often the rows an address is computed from are brought into memory for it (a sheet read by pages) */
+const FETCHES = 4
+
+/**
+ * The link the formula of cell (r, c) makes calling HYPERLINK: `=HYPERLINK("https://…", "name")`, `=HYPERLINK("#Sheet2!A1")`,
+ * its address also computed (`"https://…/"&B1`), in a branch of an IF. It is computed when asked for: nothing of it is
+ * kept, so it is the one of the values the cells hold now. A sheet it reads that is not there yet is waited for
+ * (`wait`), or read while the cell shows no link: the sheet is said to have changed then.
+ */
+async function formulaLink(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number, c: number, formula: string, wait: boolean): Promise<CellLink | undefined> {
   if (!/HYPERLINK\s*\(/i.test(formula)) return undefined
-  let ast: Ast
+  const key = r * MAX_COL + c
+  let ast: Ast | undefined
   try {
-    ast = parseFormula(formula.replace(/^=/, ''))
+    ast = addressOf(parseFormula(formula.replace(/^=/, '')))
   } catch {
     return undefined
   }
-  if (ast.type !== 'call' || ast.name.toUpperCase().replace(/^_XLFN\./, '') !== 'HYPERLINK') return undefined
-  const to = ast.args[0]
-  if (to?.type !== 'str' || !to.value.trim()) return undefined
-  const target = to.value.trim()
+  if (!ast) return undefined
+  let value: unknown = ast.type === 'str' ? ast.value : undefined
+  if (ast.type !== 'str') {
+    const need = wb.calc.sheetsRead(sheet, key, ast).filter((i) => {
+      const x = wb.sheetsData.get(i)
+      return !x?.done && !x?.error
+    })
+    if (need.length) {
+      // (the sheet of the cell itself being read: it is asked again once it is)
+      if (!wait) return void (need.includes(sheet) || wb.restyleLater(d, need, 'recalc'))
+      await Promise.all(need.map((i) => wb.loadSheet(i, () => {}).catch(() => {})))
+      await wb.settled()
+    }
+    for (let i = 0; i < FETCHES; i++) {
+      const got = wb.calc.partOf(sheet, key, ast)
+      value = got.value
+      const of = got.rows && wb.sheetsData.get(got.rows.sheet)
+      if (!of) break
+      try {
+        await wb.ensure(of, got.rows!.r0, Math.min(got.rows!.r1, of.maxRow))
+      } catch {
+        // (more than fits: no link)
+        break
+      }
+    }
+  }
+  const target = typeof value === 'string' ? value.trim() : ''
+  if (!target) return undefined
   if (target.startsWith('#')) {
     const location = target.slice(1)
     return { from: 'formula', location, goto: placeOf(wb, location, sheet) }
@@ -127,12 +198,12 @@ function formulaLink(wb: XlsxWorkbook, sheet: number, formula: string): CellLink
 
 /**
  * The links of cell (r, c): the file's, else its formula's HYPERLINK, else the addresses its text holds (`text`: its
- * value, when it is a text). None: an empty list.
+ * value, when it is a text). None: an empty list. `wait`: see `formulaLink`.
  */
-export async function linksAt(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number, c: number, formula: string | undefined, text: string | undefined): Promise<CellLink[]> {
+export async function linksAt(wb: XlsxWorkbook, sheet: number, d: SheetData, r: number, c: number, formula: string | undefined, text: string | undefined, wait = false): Promise<CellLink[]> {
   const own = await fileLink(wb, sheet, d, r, c)
   if (own) return [own]
-  const f = formula ? formulaLink(wb, sheet, formula) : undefined
+  const f = formula ? await formulaLink(wb, sheet, d, r, c, formula, wait) : undefined
   if (f) return [f]
   return text ? findLinks(text, 5).map((l) => ({ from: 'text' as const, href: l.href })) : []
 }

@@ -91,6 +91,33 @@ export interface HttpSourceOptions {
 }
 
 /**
+ * Why a part of a watched file (see `HttpRangeSource.watch`) did not come: no answer (`network`), an error of the
+ * server's (`server`), access refused (`denied`: 401, 403), the file not there (`gone`: 404, 410), or another file in
+ * its place (`changed`: another length, 416, or another ETag together with another `Last-Modified`).
+ */
+export type SourceFault = 'network' | 'server' | 'denied' | 'gone' | 'changed'
+
+const FAULTS: Record<SourceFault, true> = { network: true, server: true, denied: true, gone: true, changed: true }
+
+export class SourceError extends Error {
+  /** what crosses from the worker with the message */
+  readonly code: string
+  constructor(readonly fault: SourceFault, message: string) {
+    super(message)
+    this.name = 'SourceError'
+    this.code = `source-${fault}`
+  }
+}
+
+export const sourceError = (code: unknown, message: string): SourceError | undefined => {
+  const fault = typeof code === 'string' && code.startsWith('source-') ? code.slice('source-'.length) : ''
+  return Object.hasOwn(FAULTS, fault) ? new SourceError(fault as SourceFault, message) : undefined
+}
+
+/** a request of a watched file is given up once nothing of the file, by it or by any other, has come for this long (ms) */
+const SILENT_MS = 30_000
+
+/**
  * HTTP source using Range requests. Falls back to a full download when the
  * server does not honour ranges (or CORS hides the needed headers).
  */
@@ -99,6 +126,11 @@ export class HttpRangeSource implements ByteSource {
   private inflight = new Map<number, Promise<void>>()
   private blockSize: number
   private maxBlocks: number
+  private watched = false
+  private etag: string | null = null
+  private modified: string | null = null
+  /** when something of a watched file came last: a request the browser holds back behind others is not a silent one */
+  private heardAt = 0
 
   private constructor(
     readonly url: string,
@@ -134,7 +166,12 @@ export class HttpRangeSource implements ByteSource {
           const len = head.headers.get('Content-Length')
           if (head.ok && len) size = Number(len)
         }
-        if (size > 0) return new HttpRangeSource(url, size, opts, name, res.headers.get('Content-Type') || undefined)
+        if (size > 0) {
+          const source = new HttpRangeSource(url, size, opts, name, res.headers.get('Content-Type') || undefined)
+          source.etag = res.headers.get('ETag')
+          source.modified = res.headers.get('Last-Modified')
+          return source
+        }
       } else if (res.ok) {
         // Server ignored the Range header and is sending the whole file: just use it.
         return new BlobSource(await readWithProgress(res, opts.onProgress), name)
@@ -159,7 +196,10 @@ export class HttpRangeSource implements ByteSource {
     out.set(first)
     for (let at = start + first.length; at < endExcl; ) {
       const got = await this.fetchOnce(at, endExcl)
-      if (!got.length) throw new Error(`The answer ended early (range ${at}-${endExcl - 1})`)
+      if (!got.length) {
+        const early = `The answer ended early (range ${at}-${endExcl - 1})`
+        throw this.watched ? new SourceError('network', early) : new Error(early)
+      }
       const n = Math.min(got.length, endExcl - at)
       out.set(got.subarray(0, n), at - start)
       at += n
@@ -167,7 +207,87 @@ export class HttpRangeSource implements ByteSource {
     return out
   }
 
+  /**
+   * For a file whose parts are read for as long as it is shown (a PDF): from here on a range that does not come fails
+   * with a `SourceError` that says why, an answer of another file than the one opened fails too, and a request that goes
+   * silent is given up.
+   */
+  watch() {
+    this.watched = true
+  }
+
+  /** `fetchOnce` of a watched file */
+  private async fetchWatched(start: number, endExcl: number): Promise<Uint8Array> {
+    const range = `range ${start}-${endExcl - 1}`
+    const quit = new AbortController()
+    const giveUp = () => quit.abort()
+    this.opts.signal?.addEventListener('abort', giveUp)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const since = Date.now()
+    const wait = (ms: number) => {
+      timer = setTimeout(() => {
+        const quiet = Date.now() - Math.max(since, this.heardAt)
+        if (quiet >= SILENT_MS) giveUp()
+        else wait(SILENT_MS - quiet)
+      }, ms)
+    }
+    const heard = () => (this.heardAt = Date.now())
+    try {
+      wait(SILENT_MS)
+      const res = await fetch(this.url, {
+        headers: { ...this.opts.headers, Range: `bytes=${start}-${endExcl - 1}` },
+        credentials: this.opts.credentials,
+        signal: quit.signal,
+      })
+      const fail = (fault: SourceFault) => {
+        quit.abort()
+        return new SourceError(fault, `HTTP ${res.status} (${range})`)
+      }
+      if (res.status !== 206 && !res.ok) {
+        const s = res.status
+        throw fail(s === 401 || s === 403 ? 'denied' : s === 404 || s === 410 ? 'gone' : s === 416 ? 'changed' : 'server')
+      }
+      heard()
+      // a page in place of the file's bytes is a sign-in page, or a portal's
+      const html = (t: string | null | undefined) => /^\s*text\/html\b/i.test(t ?? '')
+      if (res.status !== 206 && html(res.headers.get('Content-Type')) && !html(this.type)) throw fail('denied')
+      // Another ETag alone says nothing: two servers behind one address may tag the same bytes differently. With another
+      // date too it is another file. (A header another origin does not expose says nothing; nor does a weak ETag.)
+      const etag = res.headers.get('ETag')
+      const modified = res.headers.get('Last-Modified')
+      const strong = (e: string | null) => !!e && !e.startsWith('W/')
+      if (strong(etag) && strong(this.etag) && etag !== this.etag && modified && this.modified && modified !== this.modified) throw fail('changed')
+      const total = /\/(\d+)\s*$/.exec(res.headers.get('Content-Range') ?? '')
+      if (res.status === 206 && total && Number(total[1]) !== this.size) throw fail('changed')
+      const parts: Uint8Array[] = []
+      let length = 0
+      for (const reader = res.body?.getReader(); reader; ) {
+        const { done, value } = await reader.read()
+        if (done) break
+        heard()
+        parts.push(value)
+        length += value.length
+      }
+      // A 200 means the server sent everything, which has to be as long as the file was.
+      if (res.status !== 206 && length !== this.size) throw fail('changed')
+      const buf = new Uint8Array(length)
+      let at = 0
+      for (const p of parts) {
+        buf.set(p, at)
+        at += p.length
+      }
+      return res.status === 206 ? buf : buf.subarray(start, endExcl)
+    } catch (e) {
+      if (e instanceof SourceError || this.opts.signal?.aborted) throw e
+      throw new SourceError('network', `${(e as Error)?.message || e} (${range})`)
+    } finally {
+      clearTimeout(timer)
+      this.opts.signal?.removeEventListener('abort', giveUp)
+    }
+  }
+
   private async fetchOnce(start: number, endExcl: number): Promise<Uint8Array> {
+    if (this.watched) return this.fetchWatched(start, endExcl)
     const res = await fetch(this.url, {
       headers: { ...this.opts.headers, Range: `bytes=${start}-${endExcl - 1}` },
       credentials: this.opts.credentials,

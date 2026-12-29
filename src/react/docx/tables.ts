@@ -289,6 +289,13 @@ export function placedCells<C extends { colSpan: number; rowSpan: number }>(rows
   })
 }
 
+/** how many columns `rows` are: a row with fewer cells than another can reach further, beside a cell from above (a column span alone does not) */
+export function columnsIn(rows: { colSpan: number; rowSpan: number }[][]): number {
+  let n = Math.max(1, ...rows.map((row) => row.reduce((sum, c) => sum + c.colSpan, 0)))
+  placedCells(rows, (_, g) => (n = Math.max(n, g + 1)))
+  return n
+}
+
 /**
  * A table from rows of cells as HTML has them (a cell with a row span is left out of the rows it covers; short rows are
  * filled up with empty cells), `width` pt wide, with the grid of a table the toolbar inserts; `said`: what its columns say of their widths.
@@ -297,8 +304,7 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
   const border = '0.5pt solid #000000'
   const occ: boolean[][] = []
   const rows: Table['rows'] = []
-  let nCols = 1
-  for (const row of seeds) nCols = Math.max(nCols, row.reduce((n, c) => n + c.colSpan, 0))
+  const nCols = columnsIn(seeds)
   const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill, set: { shd: true } } : {}) })
   seeds.forEach((row, ri) => {
     const cells: TableCell[] = []

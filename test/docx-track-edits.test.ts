@@ -152,7 +152,7 @@ const decided = async (d: Doc, accept: boolean) => {
 }
 
 describe('Enter and joining paragraphs are marked (#770)', () => {
-  const MARK = (tag: string) => new RegExp(`<w:pPr><w:rPr><w:${tag} w:id="\\d+" w:author="Me" w:date="[^"]+"/></w:rPr></w:pPr>`)
+  const MARK = (tag: string) => new RegExp(`<w:pPr><w:rPr><w:${tag} w:id="\\d+" w:author="Me" w:date="[^"]+" w16du:dateUtc="[^"]+"/></w:rPr></w:pPr>`)
 
   test('Enter writes the mark as inserted; the file read again is accepted and rejected', async () => {
     const d = await docx(t('Alpha'))
@@ -471,17 +471,22 @@ describe('what an accepted or rejected mark leaves, page breaks and looks includ
     expect(tracked).not.toContain('#')
   })
 
-  test('typed over a whole heading line with its break, Accept all: a heading, as with Track changes off', async () => {
-    const results = []
-    for (const tracking of [false, true]) {
-      const d = await file(p(t('Old title'), HEAD) + p(t('body text')), tracking)
-      opInsert(d.ed, at(d, '0', 0, '1', 0), 'New title ')
-      await d.settle()
-      results.push(tracking ? await decided(d, true) : await saved(d))
-    }
-    expect(results[1]).toEqual(results[0])
-    expect(results[0]).toEqual(['H:New title body text'])
-  })
+  for (const [from, want] of [
+    [0, ['H:New title ', 'body text']],
+    [4, ['H:Old New title body text']],
+  ] as const) {
+    test(`typed over a heading line ${from ? 'from inside it' : 'whole'} with its break, Accept all: a heading, as with Track changes off`, async () => {
+      const results = []
+      for (const tracking of [false, true]) {
+        const d = await file(p(t('Old title'), HEAD) + p(t('body text')), tracking)
+        opInsert(d.ed, at(d, '0', from, '1', 0), 'New title ')
+        await d.settle()
+        results.push(tracking ? await decided(d, true) : await saved(d))
+      }
+      expect(results[1]).toEqual(results[0])
+      expect(results[0]).toEqual([...want])
+    })
+  }
 
   for (const [name, format] of [
     ['a heading', (d: Doc) => d.ed.setPara({ style: 'Heading1' }, {}, d.ed.input.lastSel!)],
@@ -555,6 +560,29 @@ describe('what an accepted or rejected mark leaves, page breaks and looks includ
         }
       }
       expect(results[1]).toEqual(results[0])
+    })
+  }
+})
+
+describe('text typed or pasted over a paragraph chosen with a triple click (#661)', () => {
+  const over = { a: { pa: '0', o: 0 }, f: { pa: '1', o: 0 } }
+  for (const [name, run, want] of [
+    ['typed', (d: Doc) => opInsert(d.ed, over, 'New'), ['New', 'Second']],
+    ['pasted, two lines', (d: Doc) => opInsert(d.ed, over, 'one\ntwo'), ['one', 'two', 'Second']],
+    ['pasted, with a line break at its end', (d: Doc) => opInsert(d.ed, over, 'New\n'), ['New', 'Second']],
+  ] as const) {
+    test(`${name}: the paragraph after it has no change in it, accepted and rejected`, async () => {
+      for (const accept of [true, false]) {
+        const d = await docx(t('First'), t('Second'))
+        d.ed.input.lastSel = over
+        run(d)
+        await d.settle()
+        expect(marked(d).at(-1)).toBe('Second')
+        expect(shown(d).join('')).toContain('[-First]')
+        d.ed.review(accept, true)
+        await d.settle()
+        expect(shown(d)).toEqual(accept ? [...want] : ['First', 'Second'])
+      }
     })
   }
 })
