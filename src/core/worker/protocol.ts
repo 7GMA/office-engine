@@ -14,7 +14,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, Protection, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellFormat, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
@@ -178,6 +178,12 @@ export interface OpenResult {
    * OpenDocument file it is (`OpenParams.nativeOdf`).
    */
   ext?: string
+  /** a Word document that says how it may be changed: the viewer follows it */
+  protection?: Protection
+  /** a Word document whose changes are to be tracked: the editor opens with tracking on */
+  trackRevisions?: true
+  /** the file is digitally signed (not checked): a save after a change takes the signatures out */
+  signed?: true
   xlsx?: WorkbookMeta
   pptx?: PresentationMeta
 }
@@ -447,7 +453,8 @@ export interface Events {
   /** collaboration: a slide (or the slide list) changed remotely */
   'collab:pptx': PptxCollabResult
   /** the document opened, but not whole: what is missing from it (more columns in a CSV than a sheet holds…) */
-  warning: { text: string }
+  /** `unsigned`: the file just saved has not the digital signature of the one opened */
+  warning: { text: string; unsigned?: true }
   /** a font file of `fonts.set` could not be fetched or read: text asking for it is measured in the next font of its list */
   'font:error': { family: string; message: string }
   /** a comment was set or deleted (by this client or a collaborator) */

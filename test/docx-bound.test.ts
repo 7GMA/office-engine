@@ -249,6 +249,36 @@ describe('what is typed in a bound control is saved in its place (#602)', () => 
     expect([s.text(0), s.text(1)]).toEqual([x.text(0), x.text(1)])
   })
 
+  test('where only tracked changes are taken, half of a value and a copy of a part are no values (#296)', async () => {
+    const body = p(run('A '), control(CLIENT, run('North Ltd')), run(' B')) + p(control(CLIENT, run('North Ltd'))) + p(run('z'))
+    const parts = { settings: '<w:documentProtection w:edit="trackedChanges" w:enforcement="1"/>' }
+    const suggesting = async (values: Values = {}, text = body) => {
+      const x = await open(text, { parts, ...values })
+      x.ed.tracking = x.ed.tracksOnly = true
+      return x
+    }
+    const bindings = (xml: string) => xml.match(/dataBinding/g)?.length
+    // split by Enter: the other control and the value are as they were
+    const x = await suggesting()
+    await x.enter(8)
+    const s = await x.saved()
+    expect([s.item, bindings(s.body), (await openBlob(s.blob)).text(2)]).toEqual(['<data><client>North Ltd</client></data>', 1, 'North Ltd'])
+    // a part copied
+    const y = await suggesting()
+    const data = new Map<string, string>()
+    const clip = { files: [], setData: (k: string, v: string) => data.set(k, v), getData: (k: string) => data.get(k) ?? '' } as unknown as DataTransfer
+    y.ed.copy({ a: { pa: '0', o: 2 }, f: { pa: '0', o: 7 } }, clip, false)
+    y.ed.pasteRich({ a: { pa: '2', o: 0 }, f: { pa: '2', o: 0 } }, clip)
+    const t = await y.saved()
+    expect([t.item, bindings(t.body), (await openBlob(t.blob)).text(2)]).toEqual(['<data><client>North Ltd</client></data>', 2, 'Northz'])
+    // typed in, over it or in one without a value: that is one
+    for (const [value, a, b] of [['North Ltd', 7, 7], ['North Ltd', 2, 11], ['', 2, 2]] as const) {
+      const z = await suggesting({ data: `<data><client>${value}</client></data>` }, value ? body : p(run('A '), control(CLIENT, run('Name'), '<w:showingPlcHdr/><w:text/>')))
+      await z.type('New', a, value ? b : 6)
+      expect((await z.saved()).item).toBe(`<data><client>${value.slice(0, a - 2)}New${value.slice(b - 2)}</client></data>`)
+    }
+  })
+
   test('Enter in one that stands around a paragraph: its value has the line break, its paragraphs stay', async () => {
     for (const [pr, value] of [['<w:text/>', 'North  Ltd'], ['<w:text w:multiLine="1"/>', 'North \nLtd']]) {
       const x = await open(control(CLIENT, p(run('North Ltd')), pr) + p(run('z')))

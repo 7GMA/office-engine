@@ -784,6 +784,14 @@ export interface HFLine {
   sz?: number
 }
 
+/** how a document says it may be changed (w:documentProtection, enforced) */
+export interface Protection {
+  /** what may be changed: nothing, comments, everything as tracked changes, or the fields of the form */
+  edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms'
+  /** a password takes the protection off in Word (it is not asked for here) */
+  password?: true
+}
+
 /** a change of the headers / footers of the document (the final section's, used by every page) */
 export interface HFSet {
   /** new content per kind; [] empties it */

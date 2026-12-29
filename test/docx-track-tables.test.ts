@@ -1091,3 +1091,16 @@ describe('a table the editor copied itself, pasted while changes are tracked', (
     d.close()
   })
 })
+
+test('a table put in at the start of a document that begins with a page break before: Reject all leaves the break', async () => {
+  const d = await open('<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Text</w:t></w:r></w:p>' + para('End'))
+  const data = new Map([['text/html', '<table><tr><td>e</td><td>f</td></tr></table>']])
+  d.ed.pasteRich(caret('0', 0), { files: [], getData: (t: string) => data.get(t) ?? '', setData() {} } as unknown as DataTransfer)
+  await d.settle()
+  expect(d.blocks.map((b) => b.t)).toEqual(['p', 'tbl', 'p', 'p'])
+  const back = await d.reopen()
+  await back.ed.reviewAll(false)
+  const end = await back.reopen()
+  expect(end.blocks.map((b) => b.t === 'p' && [docxToText([b]).trim(), !!b.pb])).toEqual([['Text', true], ['End', false]])
+  for (const x of [d, back, end]) x.close()
+})

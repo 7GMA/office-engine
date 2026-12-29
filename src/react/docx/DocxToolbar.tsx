@@ -112,6 +112,8 @@ export function DocxToolbar(props: {
   onHeaderFooter?: () => void
   /** changes cannot be tracked (the file could not hold them) */
   noTracking?: boolean
+  /** the document takes tracked changes only: they are neither turned off nor accepted here, and what makes none is off */
+  tracksOnly?: boolean
   /** a short message for the user (toast) */
   onNotice?: (text: string) => void
 }) {
@@ -129,6 +131,7 @@ export function DocxToolbar(props: {
   }, [editor])
   const font = fontName(st?.font)
   const dis = !st
+  const off = dis || !!props.tracksOnly
   const sz = st?.sz ? Math.round(st.sz * 2) / 2 : undefined
   const line = st?.line ? Math.round(st.line * 100) / 100 : ''
 
@@ -159,58 +162,66 @@ export function DocxToolbar(props: {
               { value: 'delRow', label: t.table.delRow, icon: 'delRow', sep: true },
               { value: 'delCol', label: t.table.delCol, icon: 'delCol' },
               { value: 'delTable', label: t.table.delTable, icon: 'trash' },
-              { value: 'distribute', label: t.table.distribute, icon: 'colAdd', sep: true },
+              { value: 'distribute', label: t.table.distribute, icon: 'colAdd', sep: true, disabled: props.tracksOnly },
             ]}
-            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : void (editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]) || props.onNotice?.(t.docx.columnNotTracked)))}
+            onPick={(v) => (v === 'distribute' ? editor.distributeColumns() : void (editor.tableOp(v as Parameters<DocxEditor['tableOp']>[0]) || props.onNotice?.(props.tracksOnly ? t.docx.notTracked : t.docx.columnNotTracked)))}
           />
-          <Btn
-            icon="merge"
-            title={st.cells?.merged && (st.cells?.n ?? 0) < 2 ? t.table.unmerge : t.table.merge}
-            active={st.cells?.merged && (st.cells?.n ?? 0) < 2}
-            disabled={!st.cells || (st.cells.n < 2 && !st.cells.merged)}
-            onClick={() => ((st.cells?.n ?? 0) > 1 ? editor.mergeCells() : editor.unmergeCell())}
-          />
-          <ColorBtn icon="fill" title={t.docx.cellColor} value={st.cells?.shd} onPick={(c) => editor.setCellShade(c)} noneLabel={t.format.noFill} />
-          <Pop icon="borders" title={t.docx.cellBorders} chevron>
-            {(close) => (
-              <div className="de-borders-pop">
-                <div className="de-borders" role="group" aria-label={t.docx.cellBorders}>
-                  {CELL_BORDERS.map((x) => (
-                    <button key={x.k} type="button" className="de-tb" title={t.format.borders[x.k]} aria-label={t.format.borders[x.k]} onClick={() => (close(), editor.setCellBorders(x.k, `${bLine} ${bColor}`))}>
-                      <Icon name={x.icon} />
-                    </button>
-                  ))}
-                </div>
-                <div className="de-borders-side">
-                  <ColorBtn icon="color" title={t.format.borderColor} value={bColor} onPick={(c) => setBColor(c ?? '#000000')} noneLabel={t.format.black} />
-                  <Dropdown title={t.format.borderStyle} icon="lineStyle" label={null} menuWidth={150} value={bLine} options={cellLines(t)} onChange={(v) => setBLine(v)} />
-                </div>
-              </div>
-            )}
-          </Pop>
-          <Dropdown
-            title={t.format.vAlign}
-            icon={VALIGN.find((x) => x.value === st.cells?.vAlign)?.icon ?? 'vTop'}
-            label={null}
-            menuWidth={130}
-            value={st.cells?.vAlign ?? 'top'}
-            options={VALIGN.map((x) => ({ ...x, label: t.format.vAligns[x.value] }))}
-            onChange={(v) => editor.setCellVAlign(v as 'top' | 'middle' | 'bottom')}
-          />
+          {!props.tracksOnly && (
+            <>
+              <Btn
+                icon="merge"
+                title={st.cells?.merged && (st.cells?.n ?? 0) < 2 ? t.table.unmerge : t.table.merge}
+                active={st.cells?.merged && (st.cells?.n ?? 0) < 2}
+                disabled={!st.cells || (st.cells.n < 2 && !st.cells.merged)}
+                onClick={() => ((st.cells?.n ?? 0) > 1 ? editor.mergeCells() : editor.unmergeCell())}
+              />
+              <ColorBtn icon="fill" title={t.docx.cellColor} value={st.cells?.shd} onPick={(c) => editor.setCellShade(c)} noneLabel={t.format.noFill} />
+              <Pop icon="borders" title={t.docx.cellBorders} chevron>
+                {(close) => (
+                  <div className="de-borders-pop">
+                    <div className="de-borders" role="group" aria-label={t.docx.cellBorders}>
+                      {CELL_BORDERS.map((x) => (
+                        <button key={x.k} type="button" className="de-tb" title={t.format.borders[x.k]} aria-label={t.format.borders[x.k]} onClick={() => (close(), editor.setCellBorders(x.k, `${bLine} ${bColor}`))}>
+                          <Icon name={x.icon} />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="de-borders-side">
+                      <ColorBtn icon="color" title={t.format.borderColor} value={bColor} onPick={(c) => setBColor(c ?? '#000000')} noneLabel={t.format.black} />
+                      <Dropdown title={t.format.borderStyle} icon="lineStyle" label={null} menuWidth={150} value={bLine} options={cellLines(t)} onChange={(v) => setBLine(v)} />
+                    </div>
+                  </div>
+                )}
+              </Pop>
+              <Dropdown
+                title={t.format.vAlign}
+                icon={VALIGN.find((x) => x.value === st.cells?.vAlign)?.icon ?? 'vTop'}
+                label={null}
+                menuWidth={130}
+                value={st.cells?.vAlign ?? 'top'}
+                options={VALIGN.map((x) => ({ ...x, label: t.format.vAligns[x.value] }))}
+                onChange={(v) => editor.setCellVAlign(v as 'top' | 'middle' | 'bottom')}
+              />
+            </>
+          )}
         </>
       )}
       {st?.img && (
         <>
           <Sep />
-          <Btn icon="minus" title={t.docx.smaller} onClick={() => editor.resizeImage(0.8)} />
-          <span className="de-tb-hint" style={{ margin: 0 }}>
-            {Math.round(st.img.w)}×{Math.round(st.img.h)}pt
-          </span>
-          <Btn icon="plus" title={t.docx.larger} onClick={() => editor.resizeImage(1.25)} />
-          <Btn icon="fit" title={t.docx.fitWidth} onClick={() => editor.resizeImage('fit')} />
-          <Btn icon="imgOrig" title={t.docx.originalSize} onClick={image.original} />
-          <Btn icon="imgReplace" title={t.docx.replaceImage} onClick={image.replace} />
-          <Btn icon="alt" title={t.edit.altText} active={!!st.img.alt} onClick={image.alt} />
+          {!props.tracksOnly && (
+            <>
+              <Btn icon="minus" title={t.docx.smaller} onClick={() => editor.resizeImage(0.8)} />
+              <span className="de-tb-hint" style={{ margin: 0 }}>
+                {Math.round(st.img.w)}×{Math.round(st.img.h)}pt
+              </span>
+              <Btn icon="plus" title={t.docx.larger} onClick={() => editor.resizeImage(1.25)} />
+              <Btn icon="fit" title={t.docx.fitWidth} onClick={() => editor.resizeImage('fit')} />
+              <Btn icon="imgOrig" title={t.docx.originalSize} onClick={image.original} />
+              <Btn icon="imgReplace" title={t.docx.replaceImage} onClick={image.replace} />
+              <Btn icon="alt" title={t.edit.altText} active={!!st.img.alt} onClick={image.alt} />
+            </>
+          )}
           {image.download && <Btn icon="save" title={t.docx.downloadImage} onClick={image.download} />}
           <Btn icon="trash" title={t.docx.deleteImage} onClick={() => editor.deleteSelection()} />
         </>
@@ -220,7 +231,7 @@ export function DocxToolbar(props: {
         title={t.docx.style}
         width={118}
         menuWidth={250}
-        disabled={dis}
+        disabled={off}
         value={styleValue}
         placeholder={t.docx.stylePlaceholder}
         options={styleOpts}
@@ -244,7 +255,7 @@ export function DocxToolbar(props: {
         {(close) => <GridPicker onPick={(r, c) => (close(), editor.insertTable(r, c))} />}
       </Pop>
       <Btn icon="pageSetup" title={t.docx.pageSetup} disabled={!props.onPageSetup} onClick={() => props.onPageSetup?.()} />
-      <Btn icon="track" title={t.docx.track} active={!!st?.tracking} disabled={dis || props.noTracking} onClick={() => editor.setTracking(!editor.tracking)} />
+      <Btn icon="track" title={t.docx.track} active={!!st?.tracking} disabled={dis || props.noTracking || props.tracksOnly} onClick={() => editor.setTracking(!editor.tracking)} />
       <Menu
         title={t.docx.reviewTitle}
         label={t.docx.review}
@@ -252,10 +263,10 @@ export function DocxToolbar(props: {
         items={[
           { value: 'next', label: t.docx.nextChange, icon: 'down' },
           { value: 'prev', label: t.docx.prevChange, icon: 'up' },
-          { value: 'accept', label: t.docx.accept, icon: 'check', sep: true, disabled: !st?.inChange },
-          { value: 'reject', label: t.docx.reject, icon: 'close', disabled: !st?.inChange },
-          { value: 'acceptAll', label: t.docx.acceptAll, icon: 'check', sep: true },
-          { value: 'rejectAll', label: t.docx.rejectAll, icon: 'close' },
+          { value: 'accept', label: t.docx.accept, icon: 'check', sep: true, disabled: props.tracksOnly || !st?.inChange },
+          { value: 'reject', label: t.docx.reject, icon: 'close', disabled: props.tracksOnly || !st?.inChange },
+          { value: 'acceptAll', label: t.docx.acceptAll, icon: 'check', sep: true, disabled: props.tracksOnly },
+          { value: 'rejectAll', label: t.docx.rejectAll, icon: 'close', disabled: props.tracksOnly },
         ]}
         onPick={(v) => {
           if (v === 'next' || v === 'prev') {
@@ -283,17 +294,17 @@ export function DocxToolbar(props: {
         )}
       </Pop>
       <Sep />
-      <Btn icon="alignLeft" title={t.edit.alignLeft} active={st?.align === 'left'} disabled={dis} onClick={() => editor.setPara({ align: 'left' }, { align: 'left' })} />
-      <Btn icon="alignCenter" title={t.edit.center} active={st?.align === 'center'} disabled={dis} onClick={() => editor.setPara({ align: 'center' }, { align: 'center' })} />
-      <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={dis} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
-      <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={dis} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
-      <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={dis} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
+      <Btn icon="alignLeft" title={t.edit.alignLeft} active={st?.align === 'left'} disabled={off} onClick={() => editor.setPara({ align: 'left' }, { align: 'left' })} />
+      <Btn icon="alignCenter" title={t.edit.center} active={st?.align === 'center'} disabled={off} onClick={() => editor.setPara({ align: 'center' }, { align: 'center' })} />
+      <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={off} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
+      <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={off} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
+      <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={off} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
       <Dropdown<number | string>
         title={t.docx.spacing}
         icon="lineSpacing"
         label={null}
         menuWidth={210}
-        disabled={dis}
+        disabled={off}
         value={line}
         options={[
           ...LINE_SPACING.map((x) => ({ value: x.value, label: x.k ? t.format.spacings[x.k] : formatNumber(t, x.value) })),
@@ -308,14 +319,14 @@ export function DocxToolbar(props: {
         }}
       />
       <Sep />
-      <Btn icon="bullets" title={t.edit.bullets} active={st?.lst === 'bullet'} disabled={dis} onClick={() => editor.toggleList('bullet')} />
-      <Btn icon="numbers" title={t.edit.numbers} active={st?.lst === 'number'} disabled={dis} onClick={() => editor.toggleList('number')} />
-      <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab', t))} disabled={dis} onClick={() => editor.indent(-1)} />
-      <Btn icon="indent" title={kb(t.edit.indentMore, 'Tab')} disabled={dis} onClick={() => editor.indent(1)} />
+      <Btn icon="bullets" title={t.edit.bullets} active={st?.lst === 'bullet'} disabled={off} onClick={() => editor.toggleList('bullet')} />
+      <Btn icon="numbers" title={t.edit.numbers} active={st?.lst === 'number'} disabled={off} onClick={() => editor.toggleList('number')} />
+      <Btn icon="outdent" title={kb(t.edit.indentLess, shortcut('shift+tab', t))} disabled={off} onClick={() => editor.indent(-1)} />
+      <Btn icon="indent" title={kb(t.edit.indentMore, 'Tab')} disabled={off} onClick={() => editor.indent(1)} />
       <Sep />
       <Btn icon="sup" title={t.edit.sup} active={st?.va === 'sup'} disabled={dis} onClick={() => editor.toggleScript('sup')} />
       <Btn icon="sub" title={t.edit.sub} active={st?.va === 'sub'} disabled={dis} onClick={() => editor.toggleScript('sub')} />
-      <Btn icon="pagebreak" title={kb(t.docx.pageBreak, shortcut('mod+enter', t))} disabled={dis || st?.inTable} onClick={() => editor.insertPageBreak()} />
+      <Btn icon="pagebreak" title={kb(t.docx.pageBreak, shortcut('mod+enter', t))} disabled={off || st?.inTable} onClick={() => editor.insertPageBreak()} />
       <Btn icon="clear" title={kb(t.edit.clearFormat, shortcut('mod+\\', t))} disabled={dis} onClick={() => editor.clearFormat()} />
       <Sep />
       {props.onOutline && <Btn icon="outline" title={t.docx.outline} active={props.outline} onClick={props.onOutline} />}

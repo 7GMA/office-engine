@@ -37,6 +37,7 @@ export const en = {
     edit: 'Edit',
     toView: 'Switch to viewing',
     toEdit: 'Edit document',
+    toComment: 'Comment on the document',
     saveTitle: 'Save a copy (Ctrl+S)',
     saving: 'Saving…',
     /** `<office-viewer save="host">`: the page that got the file did not store it, and gave no words of its own */
@@ -44,6 +45,14 @@ export const en = {
     save: 'Save',
     download: 'Download',
     sourceStale: 'Changes made in the document are not in this source: editing it builds the document again from the source.',
+    protectedBy: {
+      readOnly: 'This document is protected: it can only be read.',
+      comments: 'This document is protected: only comments can be added.',
+      forms: 'This form is protected: only its fields are meant to be filled in, which is not possible here.',
+      trackedChanges: 'This document asks for every change to be tracked. What cannot be tracked, such as formats and merged cells, is not changed.',
+    },
+    signed: 'This file is digitally signed: saving a change takes the signature out.',
+    editAnyway: 'Edit anyway',
     pageHeld: (why: string) => `This page is of an earlier text of the source (open Code to correct it): ${why}`,
     codeCopied: 'Code copied',
     sourceCopied: 'Source copied',
@@ -354,6 +363,7 @@ export const en = {
     larger: 'Larger',
     fitWidth: 'Fit page width',
     fitWidthMenu: 'Fit to page width',
+    notTracked: 'This document takes tracked changes only, and this change cannot be tracked',
     pictureHeld: {
       group: 'A group of pictures has no original size and cannot be given another picture here',
       canvas: 'A drawing canvas cannot be resized or given another picture here',

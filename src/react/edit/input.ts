@@ -692,6 +692,8 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     return
   }
   const base = (style || (plan.applied && kept) ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (the look of the text beside it, not its tracked change: put in among deleted text it is none)
+  if (!style?.tc) delete base?.tc
   // (what a selection over a table held is out already: asked for again, it would be other text)
   opInsertRuns(host, plan.applied ? caret(plan.at) : chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
@@ -1152,6 +1154,15 @@ interface SelPoints {
   anchorOffset: number
   focusNode: Node | null
   focusOffset: number
+}
+
+/** the selection in pages that are not edited (no input is attached to them) */
+export function selIn(root: HTMLElement): Sel | null {
+  const s = selPoints(root)
+  if (!s?.anchorNode || !s.focusNode || !root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
+  const a = posFromDom(root, s.anchorNode, s.anchorOffset)
+  const f = posFromDom(root, s.focusNode, s.focusOffset)
+  return a && f ? { a, f } : null
 }
 
 /** both ends of the selection, as nodes inside the shadow root containing `root` when there is one */

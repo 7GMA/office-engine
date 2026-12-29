@@ -22,7 +22,7 @@ import { useViewCommands, useControllerObserved } from '../controller'
 import { applyDocx, docxFormat } from '../edit/format'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
-import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, rangesIn, selPoints } from '../edit/input'
+import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, rangesIn, selIn, selPoints } from '../edit/input'
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
@@ -211,14 +211,18 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [domSel, setDomSel] = useState<number[]>([])
   // (the comments controller, for the editor to tell of each change as it is made)
   const cmRef = useRef<CommentsCtl | null>(null)
-  const editor = useMemo(
-    () =>
-      new DocxEditor(client, st, () => {
-        cmRef.current?.changed()
-        bump()
-      }),
-    [client, st, bump],
-  )
+  /** the document takes tracked changes only */
+  const tracksOnly = client.info?.protection?.edit === 'trackedChanges' && !nativeOdt
+  const editor = useMemo(() => {
+    const ed = new DocxEditor(client, st, () => {
+      cmRef.current?.changed()
+      bump()
+    })
+    // (a document that says so opens with its changes tracked)
+    ed.tracking = tracksOnly || !!client.info?.trackRevisions
+    ed.tracksOnly = tracksOnly
+    return ed
+  }, [client, st, bump, tracksOnly])
   editor.autoFormat = { links: viewer.autoLinks, typography: viewer.typography, lang: (client.info?.imported || client.info?.from ? undefined : meta?.lang) ?? str.locale }
   /**
    * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
@@ -251,6 +255,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
+  const editingRef = useRef(isEditing)
+  editingRef.current = isEditing
+  const takesComments = client.info?.protection?.edit === 'comments'
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number; replace?: boolean }>({ open: false, q: '', idx: 0, tick: 0 })
   const openFind = (replace = false) => setFind((f) => ({ ...f, open: true, replace, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
@@ -270,7 +277,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const resizeRatio = useRef<number | null>(null)
 
   useEffect(() => {
-    editor.onRefused = (why) => setToast(strNow.current.docx.pictureHeld[why])
+    editor.onRefused = (why) => setToast(why === 'untracked' ? strNow.current.docx.notTracked : strNow.current.docx.pictureHeld[why])
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
     editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
     editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
@@ -1154,8 +1161,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // Host callback updates must not detach the input and cancel a queued selection update.
   const setDirty = viewer.setDirty
   useEffect(() => {
-    if (isEditing) editor.onDirty = () => setDirty(true)
-  }, [editor, isEditing, setDirty])
+    // (comments are made where they are all that is allowed, too)
+    if (isEditing || takesComments) editor.onDirty = () => setDirty(true)
+  }, [editor, isEditing, takesComments, setDirty])
 
   // Ctrl/⌘+A: every paragraph when editing, the rendered pages' text when viewing (not the viewer around them)
   useSelectAll(() => {
@@ -1797,10 +1805,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start(), disabled: !s })
     if (s?.img) {
       items.push(
-        { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', run: imageActions.original },
-        { label: str.docx.fitWidthMenu, icon: 'fit', run: () => editor.resizeImage('fit') },
-        { label: str.docx.replaceImageMenu, icon: 'imgReplace', run: imageActions.replace },
-        { label: str.edit.altTextMenu, icon: 'alt', run: askAlt },
+        { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', disabled: tracksOnly, run: imageActions.original },
+        { label: str.docx.fitWidthMenu, icon: 'fit', disabled: tracksOnly, run: () => editor.resizeImage('fit') },
+        { label: str.docx.replaceImageMenu, icon: 'imgReplace', disabled: tracksOnly, run: imageActions.replace },
+        { label: str.edit.altTextMenu, icon: 'alt', disabled: tracksOnly, run: askAlt },
         ...(imageActions.download ? [{ label: str.docx.downloadImage, icon: 'save', run: imageActions.download } as MenuItem] : []),
         { label: str.docx.deleteImage, icon: 'trash', run: () => editor.deleteSelection() },
       )
@@ -1822,13 +1830,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       items.push(
         { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href && !anchor, run: open },
-        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: askLink },
-        { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
+        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k', str), disabled: tracksOnly, run: askLink },
+        { label: str.edit.removeLink, icon: 'unlink', disabled: tracksOnly, run: () => void editor.setLink(null) },
       )
-    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
-    items.push({ label: str.docx.paragraphMenu, icon: 'lineSpacing', run: () => setParaDlg(editor.paraShape()), disabled: !s })
+    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s || (tracksOnly && ranged) })
+    items.push({ label: str.docx.paragraphMenu, icon: 'lineSpacing', run: () => setParaDlg(editor.paraShape()), disabled: !s || tracksOnly })
     if (s?.inTable) {
-      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => void (editor.tableOp(k) || setToast(str.docx.columnNotTracked))
+      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => void (editor.tableOp(k) || setToast(tracksOnly ? str.docx.notTracked : str.docx.columnNotTracked))
       items.push(
         { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, run: op('rowAbove') },
         { label: str.table.rowBelow, icon: 'rowBelow', run: op('rowBelow') },
@@ -1837,18 +1845,18 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         { label: str.table.delRow, icon: 'delRow', run: op('delRow') },
         { label: str.table.delCol, icon: 'delCol', run: op('delCol') },
         { label: str.table.delTable, icon: 'trash', run: op('delTable') },
-        ...(s.cells && s.cells.n > 1 ? [{ label: str.table.merge, icon: 'merge', run: () => editor.mergeCells() } as MenuItem] : []),
-        ...(s.cells?.merged && s.cells.n < 2 ? [{ label: str.table.unmerge, icon: 'merge', run: () => editor.unmergeCell() } as MenuItem] : []),
-        { label: str.table.distribute, icon: 'colAdd', run: () => editor.distributeColumns() },
+        ...(s.cells && s.cells.n > 1 ? [{ label: str.table.merge, icon: 'merge', disabled: tracksOnly, run: () => editor.mergeCells() } as MenuItem] : []),
+        ...(s.cells?.merged && s.cells.n < 2 ? [{ label: str.table.unmerge, icon: 'merge', disabled: tracksOnly, run: () => editor.unmergeCell() } as MenuItem] : []),
+        { label: str.table.distribute, icon: 'colAdd', disabled: tracksOnly, run: () => editor.distributeColumns() },
       )
     } else {
       items.push(
         { label: str.edit.imageMenu, icon: 'image', sep: true, run: pickImage, disabled: !s },
         { label: str.table.insert, icon: 'table', run: () => editor.insertTable(3, 3), disabled: !s },
-        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
+        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s || tracksOnly },
       )
     }
-    if (editor.restartable()) items.push({ label: str.docx.restartList, icon: 'numbers', sep: true, run: () => editor.restartList() })
+    if (editor.restartable()) items.push({ label: str.docx.restartList, icon: 'numbers', sep: true, disabled: tracksOnly, run: () => editor.restartList() })
     // the style takes the look of the selection; every paragraph of that style follows
     const match = (label: string, value: string) => () =>
       void editor
@@ -1860,10 +1868,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         label: str.docx.updateStyle,
         icon: 'styleMatch',
         sep: true,
-        disabled: !s || !!s.img,
+        disabled: !s || !!s.img || tracksOnly,
         items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, own: !o.k, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
       },
-      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => editor.clearFormat(), disabled: !s },
+      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => editor.clearFormat(), disabled: !s || tracksOnly },
       { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a', str), run: () => editor.selectAll() },
     )
     return items
@@ -1959,7 +1967,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       kind: 'docx',
       hint: () => cm.t.docx.commentHint,
       pending: () => {
-        const r = editor.commentRange()
+        const r = editor.commentRange(editingRef.current || !pagesRef.current ? undefined : selIn(pagesRef.current))
         return r ? { quote: r.quote, range: r } : null
       },
       attach: (id, p) => editor.markComment(id, p.range as CommentRange),
@@ -2363,8 +2371,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 client={client}
                 docStyle={docStyle}
                 editing={isEditing}
-                colResize={colResize}
-                onHF={isEditing && done && !nativeOdt ? openHF : undefined}
+                colResize={tracksOnly ? undefined : colResize}
+                onHF={isEditing && done && !nativeOdt && !tracksOnly ? openHF : undefined}
                 lines={st.lines}
                 lineNos={lineNos?.[i]}
               />
@@ -2374,7 +2382,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         </div>
         {imgBox && (
           <div className="de-img-sel" style={selStyle(imgBox, img)}>
-            {HANDLES.map((d) => (
+            {(tracksOnly ? [] : HANDLES).map((d) => (
               <span key={d} className={`de-img-h de-img-${d}`} style={img?.rot ? { cursor: handleCursor(d, img.rot) } : undefined} onMouseDown={(e) => startResize(d, e)} />
             ))}
             {resizeRatio.current && (
@@ -2449,9 +2457,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onLink={askLink}
           image={imageActions}
           onParagraph={() => setParaDlg(editor.paraShape())}
-          onPageSetup={done && !nativeOdt ? () => setPageDlg(true) : undefined}
-          onHeaderFooter={done && !nativeOdt ? () => setHfDlg('header') : undefined}
+          onPageSetup={done && !nativeOdt && !tracksOnly ? () => setPageDlg(true) : undefined}
+          onHeaderFooter={done && !nativeOdt && !tracksOnly ? () => setHfDlg('header') : undefined}
           noTracking={nativeOdt}
+          tracksOnly={tracksOnly}
           onNotice={setToast}
         />
       )}

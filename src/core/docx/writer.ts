@@ -5240,7 +5240,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
   if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
-  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath)
+  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges')
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }
@@ -5252,7 +5252,10 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
  * edits made it and whatever they saved before; copies that differ in anything the file would hold do not.
  */
 export async function docxDigest(doc: DocxDocument): Promise<string> {
-  const keys = await (await savedPackage(doc)).partKeys()
+  const pkg = await savedPackage(doc)
+  // (one copy has a signature still, another was opened from a save that took it out)
+  await pkg.unsign(true)
+  const keys = await pkg.partKeys()
   const list = [...keys].map(([p, k]) => `${p.toLowerCase()}\u0000${k}`).sort()
   return hexOf(hash128(list.join('\n')), 32)
 }

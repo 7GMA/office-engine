@@ -127,7 +127,14 @@ export class DocumentClient {
    */
   interceptor?: (method: keyof Methods, args: unknown[]) => Promise<unknown> | undefined
 
+  /**
+   * A protected document (`info.protection`) is changed all the same: set by *Edit anyway*. Its tracked changes are
+   * accepted and rejected as a whole (`docx.settle`) only then, whoever asks
+   */
+  unlocked = false
+
   call<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {
+    if (method === 'docx.settle' && args[1] !== null && this.info?.protection && !this.unlocked) return Promise.reject(new Error('The document is protected: its tracked changes are not accepted or rejected'))
     if (this.interceptor && !this.destroyed) {
       const r = this.interceptor(method, args)
       if (r) return r as Promise<ReturnType<Methods[M]>>
