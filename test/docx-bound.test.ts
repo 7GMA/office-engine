@@ -1,7 +1,10 @@
 /** Content controls bound to a document property or to custom XML: the value counts, and what is typed is written there (#602) */
 import { afterEach, describe, expect, test } from 'bun:test'
 import { docxToText } from '../src/react/file/text'
-import type { HeaderFooters } from '../src/core/docx/types'
+import type { Block, HeaderFooters, Table } from '../src/core/docx/types'
+import { DocxDocument } from '../src/core/docx/parser'
+import { saveDocx } from '../src/core/docx/writer'
+import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { bareDocx, wordPart, type DocxParts } from './docx-builder'
@@ -107,6 +110,43 @@ describe('a bound control shows its value (#602)', () => {
     expect(await x(p(control(CLIENT, run('Old'), '')))).toBe('Old')
   })
 
+  test('around a table cell, or a row of one cell; in a link and in an insertion, which stay around it', async () => {
+    const cell = (...paras: string[]) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${paras.join('')}</w:tc>`
+    const row = (inside: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>${inside}</w:tbl>`
+    const bold = run('Old', '<w:b/>')
+    const cells = async (inside: string) => {
+      const x = await open(row(inside) + p(run('end')))
+      return (x.st.blocks[0] as Table).rows[0].cells.map((c) => docxToText(c.blocks).trim())
+    }
+    expect(await cells(`<w:tr>${control(CLIENT, cell(p(bold)))}${cell(p(run('b')))}</w:tr>`)).toEqual(['North Ltd', 'b'])
+    expect(await cells(`<w:tr>${control(CLIENT, cell(p(bold), p(run('more'))))}</w:tr>`)).toEqual(['North Ltd'])
+    expect(await cells(control(CLIENT, `<w:tr>${cell(p(bold))}</w:tr>`))).toEqual(['North Ltd'])
+    // (around two cells it is no single value)
+    expect(await cells(control(CLIENT, `<w:tr>${cell(p(bold))}${cell(p(run('b')))}</w:tr>`))).toEqual(['Old', 'b'])
+    const x = await open(p(control(CLIENT, `<w:hyperlink r:id="rIdL">${bold}</w:hyperlink>`), run('|'), control(CLIENT, `<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">${bold}</w:ins>`)), { parts: { rels: `<Relationship Id="rIdL" Type="${R}/hyperlink" Target="https://a.example/" TargetMode="External"/>` } })
+    expect(x.para().runs.map((r) => r.t === 'text' && [r.text, !!r.s.b, r.href, r.tc?.k])).toEqual([['North Ltd', true, 'https://a.example/', undefined], ['|', false, undefined, undefined], ['North Ltd', true, undefined, 'ins']])
+  })
+
+  test('in a footnote', async () => {
+    const x = await open(p(run('a'), '<w:r><w:footnoteReference w:id="1"/></w:r>'), { parts: {
+      files: { 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${p(control(CLIENT, run('Old')))}</w:footnote>`) },
+      rels: `<Relationship Id="rIdF" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+      types: '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+    } })
+    const { foot } = (await x.client.call('docx.notes')) as { foot: Map<string, Block[]> }
+    expect(docxToText(foot.get('1')!)).toContain('North Ltd')
+  })
+
+  test('what is put in controls has a limit: the ones after it keep their text', async () => {
+    const value = 'v'.repeat(100_000)
+    const x = await open(p(control(CLIENT, run('Old'))).repeat(200) + p(run('end')), { data: `<data><client>${value}</client></data>` })
+    const texts = x.st.blocks.map((_, i) => x.text(i))
+    expect([texts.filter((t) => t === value).length, texts.filter((t) => t === 'Old').length]).toEqual([40, 160])
+    // (those are no text that was typed)
+    await x.type('X', 0, 0, 200)
+    expect((await x.saved()).item).toBe(`<data><client>${value}</client></data>`)
+  })
+
   test('a header the file names but does not have keeps nothing from opening', async () => {
     const x = await open(p(control(CLIENT, run('Old'))), { parts: { sectPr: '<w:headerReference w:type="default" r:id="rIdH"/>', rels: `<Relationship Id="rIdH" Type="${R}/header" Target="header1.xml"/>` } })
     expect(x.shown()).toBe('North Ltd')
@@ -182,6 +222,75 @@ describe('what is typed in a bound control is saved in its place (#602)', () => 
     // (the control goes with its last character, and its value stays)
     const s = await y.saved()
     expect([s.body.includes('dataBinding'), s.item]).toEqual([false, '<data><client>North Ltd</client></data>'])
+  })
+
+  test('Enter in one: no text is lost; the second half is bound no more', async () => {
+    // (also where the file gives its controls no id, and where what is before the caret is new)
+    for (const noId of [false, true]) {
+      const body = p(run('A '), control(CLIENT, run('North Ltd')), run(' B')) + p(control(CLIENT, run('North Ltd')))
+      const x = await open(noId ? body.replaceAll('<w:id w:val="42"/>', '') : body)
+      await x.enter(8)
+      const s = await x.saved()
+      expect(s.item).toBe('<data><client>North </client></data>')
+      expect(s.body.match(/dataBinding/g)).toHaveLength(2)
+      expect(s.body).not.toContain('oe-of')
+      const again = await openBlob(s.blob)
+      expect([again.text(0), again.text(1), again.text(2)]).toEqual(['A North ', 'Ltd B', 'North '])
+      // typed on in both halves
+      await x.type('!', 3, 3, 1)
+      const t = await openBlob((await x.saved()).blob)
+      expect([t.text(0), t.text(1)]).toEqual(['A North ', 'Ltd! B'])
+    }
+    const x = await open(p(run('A '), control(CLIENT, run('North Ltd')), run(' B')))
+    await x.type('New', 3)
+    await x.erase(2, 3)
+    await x.enter(5)
+    const s = await openBlob((await x.saved()).blob)
+    expect([s.text(0), s.text(1)]).toEqual([x.text(0), x.text(1)])
+  })
+
+  test('Enter in one that stands around a paragraph: its value has the line break, its paragraphs stay', async () => {
+    for (const [pr, value] of [['<w:text/>', 'North  Ltd'], ['<w:text w:multiLine="1"/>', 'North \nLtd']]) {
+      const x = await open(control(CLIENT, p(run('North Ltd')), pr) + p(run('z')))
+      await x.enter(6)
+      const s = await x.saved()
+      expect(s.item).toBe(`<data><client>${value}</client></data>`)
+      const again = await openBlob(s.blob)
+      expect([again.text(0), again.text(1), again.text(2)]).toEqual(['North ', 'Ltd', 'z'])
+    }
+  })
+
+  test('two controls given different texts: the first one counts, the other keeps its text', async () => {
+    const x = await open(p(control(CLIENT, run('North Ltd'))) + p(control(CLIENT, run('North Ltd'))) + p(control(CLIENT, run('North Ltd'))))
+    await x.over('North', 'South', 0)
+    await x.over('North', 'West', 1)
+    const s = await x.saved()
+    expect(s.item).toBe('<data><client>South Ltd</client></data>')
+    const again = await openBlob(s.blob)
+    expect([0, 1, 2].map((i) => again.text(i))).toEqual(['South Ltd', 'West Ltd', 'South Ltd'])
+  })
+
+  test('a text put in a control of a header is the one that shows and is saved', async () => {
+    // (the dialog writes a header anew today; one that keeps its controls puts its XML in the part like this)
+    const header = (title: string) => wordPart('hdr', p(control(TITLE, run(title)), run(' - '), control(CLIENT, run('Old'))))
+    const pkg = async (blob: Blob) => new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+    const src = await pkg(await file(p(control(TITLE, run('Old title'))), {
+      parts: { sectPr: '<w:headerReference w:type="default" r:id="rIdH"/>', files: { 'word/header1.xml': header('Old title') }, rels: `<Relationship Id="rIdH" Type="${R}/header" Target="header1.xml"/>`, types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>' },
+    }))
+    const doc = await DocxDocument.open(src, 'word/document.xml')
+    await doc.stream({ onMeta() {}, onBlocks() {} } as never)
+    const shown = async () => docxToText((await doc.headerFooter('rIdH'))!).trim()
+    expect(await shown()).toBe('Report 2025 - North Ltd')
+    doc.pkg.setPart('word/header1.xml', header('Report 2030'))
+    doc.markEdited()
+    doc.sectTouched = true
+    expect(await shown()).toBe('Report 2030 - North Ltd')
+    const saved = await pkg(await saveDocx(doc))
+    expect([/<dc:title>([^<]*)/.exec(await saved.text('docProps/core.xml'))?.[1], (await saved.text('word/document.xml')).includes('Report 2030')]).toEqual(['Report 2030', true])
+    expect(await saved.text('word/header1.xml')).toContain('Report 2030')
+    // (put back: it shows the value)
+    doc.pkg.setPart('word/header1.xml', header('Old title'))
+    expect(await shown()).toBe('Report 2025 - North Ltd')
   })
 
   test('many controls of a large part: opened and saved in reasonable time', async () => {

@@ -2136,9 +2136,8 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const was = this.bound && this.pkg.has(rel.target) ? await this.pkg.text(rel.target) : undefined
-    const now = was && this.bound!.fill(was)
-    const root = now !== was ? parseXml(now!, SKIP_EXT) : await this.pkg.xml(rel.target)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT) : await this.pkg.xml(rel.target)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2174,7 +2173,8 @@ export class DocxDocument {
   async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
-    const root = await this.pkg.xml(rel.target)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT) : await this.pkg.xml(rel.target)
     if (!root) return new Map()
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2305,7 +2305,7 @@ export class DocxDocument {
       item = index
       // (a control bound to a value shows that, whatever text the file left in it)
       const was = capture!.items[index]
-      const now = this.bound?.fill(was, true) ?? was
+      const now = this.bound?.item(was, index) ?? was
       if (now !== was) {
         capture!.items[index] = now
         els = parseXml(`<x>${now}</x>`, undefined, DOCX_UNDERSTOOD)!.c

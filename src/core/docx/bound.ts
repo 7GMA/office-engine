@@ -6,14 +6,22 @@
  */
 import { relOfType, relsOfType, type OpcPackage, type Rels } from '../opc'
 import { clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
+import { plainXml } from '../xmlform'
 import { textContentXml } from './run-text'
 
 /** the ids Word gives the parts of the properties */
 const CORE_ID = '{6C3C8BC8-F283-45AE-878A-BAB7291924A1}'
 const APP_ID = '{6668398D-A668-4E3E-A5EB-62B293D839F1}'
+/** the parts beside the body whose controls show their values */
+const PARTS = /\/(?:header|footer|footnotes|endnotes)$/
 /** what is read for values at most, in characters: of one part and of all */
 const PART_MAX = 4_000_000
 const ALL_MAX = 16_000_000
+/**
+ * What is put in controls at most, in characters, in the body and in the other parts: a small file can name one large
+ * value any number of times. The controls after that keep the text the file has.
+ */
+const FILLED_MAX = 4_000_000
 
 interface Store {
   path: string
@@ -42,6 +50,9 @@ function textOf(n: RNode): string | undefined {
   if (n.c.some(isNode)) return undefined
   return n.c.map((c) => (typeof c === 'string' && c.startsWith('<![CDATA[') ? c.slice(9, -3) : textContent(c))).join('')
 }
+
+/** the children of the elements passed through, by namespace and name: many controls name places side by side */
+const children = new WeakMap<RNode, Map<string, number[]>>()
 
 /**
  * Follows an XPath of the kind Word writes, `/ns0:data[1]/ns0:client[1]`, with an attribute or `text()` at its end; no
@@ -74,9 +85,21 @@ function follow(store: Store, xpath: string, mappings: string): Place | undefine
     const ns = prefix === undefined ? '' : spaces.get(prefix)
     if (node) scope.push(node)
     const list = node ? node.c : [root]
-    let left = Number(nth ?? 1)
-    const k = list.findIndex((c) => isNode(c) && (name === '*' || (local(c.q) === name && (ns === undefined || nsOf(c) === ns))) && !--left)
-    if (k < 0) {
+    let by = node && children.get(node)
+    if (!by) {
+      by = new Map()
+      for (const [k, c] of list.entries()) {
+        if (!isNode(c)) continue
+        for (const key of ['*', `*\n${local(c.q)}`, `${nsOf(c)}\n${local(c.q)}`]) {
+          const same = by.get(key)
+          if (same) same.push(k)
+          else by.set(key, [k])
+        }
+      }
+      if (node) children.set(node, by)
+    }
+    const k = by.get(name === '*' ? '*' : `${ns ?? '*'}\n${name}`)?.[Number(nth ?? 1) - 1]
+    if (k === undefined) {
       if (!store.props || i !== 1 || i !== steps.length - 1 || attr || (nth && nth !== '1')) return undefined
       return { key: `${store.path}+${ns ?? ''}:${name}`, store, add: { ns, name }, value: '' }
     }
@@ -163,44 +186,103 @@ const isPrompt = (control: RNode) => {
   return !!mark && !/^(0|false|off)$/.test(getAttr(mark, 'val', true) ?? '')
 }
 
+/** what a link, an insertion or a tag is: the text of a control can stand inside one */
+const AROUND = new Set(['hyperlink', 'ins', 'moveTo', 'smartTag', 'customXml'])
+
+const collect = (n: RNode, name: string, out: RNode[] = []): RNode[] => {
+  for (const c of kidsOf(n)) {
+    if (local(c.q) === name) out.push(c)
+    else collect(c, name, out)
+  }
+  return out
+}
+const parentOf = (n: RNode, of: RNode): RNode | undefined => {
+  if (n.c.includes(of)) return n
+  for (const c of kidsOf(n)) {
+    const found = parentOf(c, of)
+    if (found) return found
+  }
+  return undefined
+}
+
 /** puts `text` in the place of what the control holds, in the look of its first run; false: it has no place for it */
 function show(control: RNode, text: string): boolean {
   const content = kidOf(control, 'sdtContent')!
   const pr = kidOf(control, 'sdtPr')!
-  const all: RNode[] = []
-  const collect = (n: RNode, name: string): RNode[] => {
-    for (const c of kidsOf(n)) {
-      if (local(c.q) === name) all.push(c)
-      else collect(c, name)
-    }
-    return all.splice(0)
-  }
   const paras = collect(content, 'p')
   if (!paras.length && kidsOf(content).some((c) => local(c.q) === 'tc' || local(c.q) === 'tr')) return false
-  if (paras.length > 1 && paras.some((p) => !content.c.includes(p))) return false
-  const holder = paras[0] ?? content
+  // (a control around a cell or a row has its paragraphs in the cell; around several cells it is no single value)
+  const home = paras.length ? parentOf(content, paras[0])! : content
+  if (paras.some((p) => !home.c.includes(p))) return false
+  let holder = paras[0] ?? content
   const prompt = isPrompt(control)
   const look = prompt ? kidOf(pr, 'rPr') : kidOf(collect(holder, 'r').find((r) => kidOf(r, 't')) ?? kidsOf(holder, 'r')[0], 'rPr')
   if (prompt) removeKids(pr, 'showingPlcHdr')
   const W = prefixOf(content.q)
   const run = el(`${W}r`, {}, [...(look ? [clone(look)] : []), ...parseRaw(textContentXml(text, W))])
   const kept = (n: RNode['c'][number]) => isNode(n) && (local(n.q) === 'pPr' || /Range(Start|End)$|^bookmark(Start|End)$/.test(local(n.q)))
+  // (all of it in one link: the link stays around it)
+  for (;;) {
+    const inner = holder.c.filter((c) => !kept(c) && (isNode(c) || !!textContent(c).trim()))
+    const only = inner.length === 1 ? inner[0] : undefined
+    if (prompt || !isNode(only) || !AROUND.has(local(only.q))) break
+    holder = only
+  }
   const first = holder.c.findIndex((c) => !kept(c))
   const before = first < 0 ? holder.c : holder.c.slice(0, first)
   holder.c = [...before, run, ...holder.c.slice(before.length).filter(kept)]
   holder.self = false
   content.self = false
   const others = new Set(paras.slice(1))
-  content.c = content.c.filter((c) => !others.has(c as RNode))
+  home.c = home.c.filter((c) => !others.has(c as RNode))
   return true
+}
+
+const isOneLine = (control: RNode) => !/^(1|true|on)$/.test(getAttr(kidOf(kidOf(control, 'sdtPr'), 'text')!, 'multiLine', true) ?? '')
+/** `text` as a control shows it: one of one line has a line break as a space */
+const asShown = (control: RNode, text: string) => (isOneLine(control) ? text.replace(/\n/g, ' ') : text)
+const same = (control: RNode, a: string, b: string) => a === b || asShown(control, a) === asShown(control, b)
+
+/** How much is put in controls: a file, a part or an item read again counts once. */
+class Room {
+  private used = new Map<string | number, number>()
+  private all = 0
+  begin(key: string | number) {
+    this.all -= this.used.get(key) ?? 0
+    this.used.delete(key)
+  }
+  take(key: string | number, text: string): boolean {
+    // (a line break and a tab are elements)
+    const n = text.length + 30 * (text.match(/[\n\t]/g)?.length ?? 0)
+    if (this.all + n > FILLED_MAX) return false
+    this.all += n
+    this.used.set(key, (this.used.get(key) ?? 0) + n)
+    return true
+  }
+}
+
+/** says of a control the save writes which one of the file it is: `BoundText.save` tells by it that one was split, and takes it out */
+export const markBound = (binding: RNode, name: string) => void (binding.a = ` oe-of="${name}"${binding.a}`)
+const MARK = /(<(?:[\w.-]+:)?dataBinding) oe-of="[\d.]+"/g
+
+type Texts = Map<string, Set<string>>
+const put = (texts: Texts, key: string, text: string) => {
+  const has = texts.get(key)
+  if (has) has.add(text)
+  else texts.set(key, new Set([text]))
 }
 
 export class BoundText {
   /** the texts the controls of the body showed as opened, by their places: another one was typed */
-  private opened = new Map<string, Set<string>>()
+  private opened: Texts = new Map()
+  /** the same of the parts beside it that were edited, as the file has them */
+  private had = new Map<string, Texts>()
 
   /** the places found so far, by what the controls say of them (each save asks for them again) */
   private places = new Map<string, Place | undefined>()
+
+  private body = new Room()
+  private parts = new Room()
 
   private constructor(private stores: Store[]) {}
 
@@ -245,48 +327,99 @@ export class BoundText {
     return place
   }
 
-  /**
-   * `xml` with each bound control showing its value, or that of `values` where given (those of no other place are left).
-   * An empty value leaves the text there is. `note`: what they show then is what was opened.
-   */
-  fill(xml: string, note = false, values?: Map<string, { value: string }>): string {
+  /** goes through the bound controls of `xml`, `was`: what one shows (undefined: more than text); `fn`: whether it changed the control */
+  private each(xml: string, fn: (control: RNode, place: Place, was: string | undefined) => boolean): string {
     let out = ''
     let done = 0
     for (const { from, to, node } of controls(xml)) {
       const place = this.placeOf(node)
-      const was = place && shownIn(node)
-      if (!place || was === undefined) continue
-      let value = values ? values.get(place.key)?.value : place.value || undefined
-      const text = kidOf(kidOf(node, 'sdtPr'), 'text')!
-      if (value !== undefined) value = value.replace(/\r\n?/g, '\n')
-      // (a control of one line shows a line break as a space)
-      if (value !== undefined && !/^(1|true|on)$/.test(getAttr(text, 'multiLine', true) ?? '')) value = value.replace(/\n/g, ' ')
-      const put = value !== undefined && value !== was && show(node, value)
-      if (note) {
-        const seen = this.opened.get(place.key)
-        const now = put ? value! : was
-        if (seen) seen.add(now)
-        else this.opened.set(place.key, new Set([now]))
-      }
-      if (!put) continue
+      if (!place || !fn(node, place, shownIn(node))) continue
       out += xml.slice(done, from) + serialize(node)
       done = to
     }
     return done ? out + xml.slice(done) : xml
   }
 
-  /** Writes what was typed in the controls of the body of `pkg` to their places, and shows it in the others bound to them. */
-  async save(pkg: OpcPackage, mainPath: string): Promise<void> {
-    if (!this.opened.size) return
-    const body = await pkg.text(mainPath)
-    const typed = new Map<string, Place>()
-    for (const { node } of controls(body)) {
-      const place = this.placeOf(node)
-      const text = place && shownIn(node)
-      if (text === undefined || typed.has(place!.key) || (this.opened.get(place!.key)?.has(text) ?? true)) continue
-      typed.set(place!.key, { ...place!, value: text })
+  /** shows `value` in a control that shows another text; an empty value leaves the text there is */
+  private set(control: RNode, value: string, was: string, room: Room, key: string | number): string | undefined {
+    const text = asShown(control, value.replace(/\r\n?/g, '\n'))
+    return text && !same(control, text, was) && room.take(key, text) && show(control, text) ? text : undefined
+  }
+
+  /** Item `index` of the body with each bound control showing its value. */
+  item(xml: string, index: number): string {
+    this.body.begin(index)
+    return this.each(xml, (control, place, was) => {
+      if (was === undefined) return false
+      const now = this.set(control, place.value, was, this.body, index)
+      put(this.opened, place.key, now ?? was)
+      return now !== undefined
+    })
+  }
+
+  /**
+   * A header, a footer or the notes with each bound control showing its value; undefined: as they are. In one that was
+   * edited, a control with another text than the file has there shows what was typed.
+   */
+  async part(pkg: OpcPackage, path: string): Promise<string | undefined> {
+    if (!pkg.has(path)) return undefined
+    const xml = await pkg.text(path)
+    const had = await this.textsOf(pkg, path)
+    this.parts.begin(path)
+    const now = this.each(xml, (control, place, was) => was !== undefined && (!had || !!had.get(place.key)?.has(was)) && this.set(control, place.value, was, this.parts, path) !== undefined)
+    return now === xml ? undefined : now
+  }
+
+  /** the texts the file has in the bound controls of a part that was edited; undefined: it was not */
+  private async textsOf(pkg: OpcPackage, path: string): Promise<Texts | undefined> {
+    if (pkg.changed(path) === undefined || !pkg.zip.has(path)) return undefined
+    let had = this.had.get(path)
+    if (!had) {
+      const texts: Texts = (had = new Map())
+      this.each(plainXml(await pkg.zip.text(path)), (_, place, was) => (was !== undefined && put(texts, place.key, was), false))
+      this.had.set(path, had)
     }
-    if (!typed.size) return
+    return had
+  }
+
+  /**
+   * Writes what was typed in the controls to their places, and shows it in the others bound to them. A control that
+   * holds another text of its own keeps it and is bound no more: the second half of one split by Enter, or one that got
+   * another text than the first. Else that text would be gone, here or where the file is opened next.
+   */
+  async save(pkg: OpcPackage, mainPath: string): Promise<void> {
+    const marked = await pkg.text(mainPath)
+    const body = marked.replace(MARK, '$1')
+    if (body !== marked) pkg.setPart(mainPath, body)
+    const typed = new Map<string, Place>()
+    /** by part, the controls to be bound no more: the how manieth they are */
+    const loose = new Map<string, Set<number>>()
+    const look = (path: string, xml: string, own: (place: Place, text: string) => boolean) => {
+      const firsts = new Map<string, string | undefined>()
+      let i = -1
+      this.each(xml, (control, place, text) => {
+        i++
+        const of = getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')
+        const again = of !== undefined && firsts.has(of)
+        if (of !== undefined && !again) firsts.set(of, text)
+        if (text === undefined) return false
+        const first = again ? firsts.get(of) : undefined
+        const known = typed.get(place.key)
+        const mine = own(place, text)
+        if (again ? first === undefined || !same(control, first, text) : mine && known && !same(control, known.value, text)) {
+          if (!loose.has(path)) loose.set(path, new Set())
+          loose.get(path)!.add(i)
+        } else if (mine && !known) typed.set(place.key, { ...place, value: asShown(control, text) })
+        return false
+      })
+    }
+    look(mainPath, marked, (place, text) => !(this.opened.get(place.key)?.has(text) ?? true))
+    const others = [...new Set([...(await pkg.rels(mainPath)).values()].flatMap((r) => (!r.external && PARTS.test(r.type) && pkg.has(r.target) ? [r.target] : [])))]
+    for (const path of others) {
+      const had = await this.textsOf(pkg, path)
+      if (had) look(path, await pkg.text(path), (place, text) => text !== place.value && !(had.get(place.key)?.has(text) ?? true))
+    }
+    if (!typed.size && !loose.size) return
     const roots = new Map<Store, { nodes: ReturnType<typeof parseRaw>; root: RNode }>()
     // (those added go behind the rest: the ways to the others stay)
     for (const p of typed.values()) {
@@ -312,11 +445,19 @@ export class BoundText {
       }
     }
     for (const [store, { nodes }] of roots) pkg.setPart(store.path, serialize(nodes))
-    const again = async (path: string, xml: string) => {
-      const now = this.fill(xml, false, typed)
+    const room = new Room()
+    for (const path of [mainPath, ...others]) {
+      const xml = await pkg.text(path)
+      let i = -1
+      const now = this.each(xml, (control, place, was) => {
+        if (loose.get(path)?.has(++i)) {
+          removeKids(kidOf(control, 'sdtPr')!, 'dataBinding')
+          return true
+        }
+        const value = typed.get(place.key)?.value
+        return value !== undefined && was !== undefined && this.set(control, value, was, room, path) !== undefined
+      })
       if (now !== xml) pkg.setPart(path, now)
     }
-    await again(mainPath, body)
-    for (const r of (await pkg.rels(mainPath)).values()) if (!r.external && /\/(header|footer)$/.test(r.type) && pkg.has(r.target)) await again(r.target, await pkg.text(r.target))
   }
 }

@@ -6,6 +6,7 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
+import { markBound } from './bound'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
@@ -1494,6 +1495,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const id = isNode(own) ? kidOf(own, 'id') : undefined
           const val = id && getAttr(id, 'val', true)
           if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
+          const binding = doc.bound && isNode(own) ? kidOf(own, 'dataBinding') : undefined
+          if (binding) markBound(binding, name)
           return own
         })
       // (a control whose content is another than in the file no longer shows its prompt)
@@ -3927,7 +3930,9 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
     if (was !== undefined) (undo.raw ??= {})[k] = was
     else (undo.parts ??= {})[k] = []
     const raw = set.raw?.[k]
-    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, was)
+    // (what the lines were changed from is what the part shows, with the values its bound controls have)
+    const shown = rel && (await doc.bound?.part(doc.pkg, rel.target))
+    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, shown ?? was)
     if (rel) {
       doc.pkg.setPart(rel.target, xml)
       continue
