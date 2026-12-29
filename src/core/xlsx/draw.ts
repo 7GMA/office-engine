@@ -26,7 +26,7 @@ import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, print
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { either, facingBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
-import { acrossEnd, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, spreadPitch, stopsOf, textRoom, textStart, type Span } from './textrun'
+import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, spreadPitch, stopsOf, textRoom, textStart, type Span } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
 import type { CellCss, CellLink, CellOut, CondLook, Merge, RowOut, TextRun } from './types'
@@ -670,12 +670,11 @@ export class SheetDrawer {
     return Math.max(0, w - padL - padR)
   }
 
-  /** a cell whose text may run on over the empty cells to its right: left aligned, one line, not turned nor shrunk */
+  /** a cell whose text may run on over the empty cells to its right: at the left, one line, not turned nor shrunk */
   private runsRight(cell: CellOut): boolean {
     const css = this.styles[cell[2]] ?? {}
-    const align = css.textAlign as string | undefined
     // (asked of texts only: a number's `###` never runs)
-    return (!align || align === 'left') && mayRunOver(css, 0)
+    return cellAlign(css, 0, cell[1]) === 'left' && mayRunOver(css, 0)
   }
 
   /** the row at `y` px from the sheet's top */
@@ -1111,7 +1110,7 @@ export class SheetDrawer {
       if (!written || !/HYPERLINK\s*\(/i.test(written)) return
       const formula = formulaAt(this.d, k)
       if (!formula) return
-      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined)
+      const [link] = await linksAt(this.wb, this.sheet, this.d, r, c, stripFunctionPrefixes(formula), undefined, true)
       if (link?.from === 'formula') linkOver(link, x1.r0, x1.c0, x1.r1, x1.c1)
     }
     if (this.links.size) {
@@ -1410,7 +1409,7 @@ export class SheetDrawer {
     const inner = this.innerWidth(css, w)
     // (a number shrunk to its cell is shown whole)
     const { text, squeeze = 1 } = kind === 1 && raw && (css.textRotate || !css.shrinkToFit) ? await this.fitted(cell, css, w, h) : { text: raw }
-    const align = (css.textAlign as string | undefined) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
+    const align = cellAlign(css, kind, raw)
     const valign = css.alignItems === 'flex-start' ? 'top' : css.alignItems === 'center' ? 'center' : 'bottom'
     const wrap = css.whiteSpace === 'pre-wrap'
     const rot = Number(css.textRotate ?? 0)
@@ -1472,8 +1471,10 @@ export class SheetDrawer {
       const n = one > 0 ? Math.min(1000, Math.floor(Math.max(0, inner - line) / one + 1e-6)) : 0
       const start = raw.slice(0, at) + ch.repeat(n)
       const end = raw.slice(at)
-      const items = start ? [await part(start, 0)] : []
-      if (end) items.push(await part(end, inner - (await this.width(end, style))))
+      // (in a right-to-left cell the first part is at the right, as the grid's flex box has it)
+      const rtl = readsRtl(css, cell[3], raw)
+      const items = start ? [await part(start, rtl ? inner - (await this.width(start, style)) : 0)] : []
+      if (end) items.push(await part(end, rtl ? 0 : inner - (await this.width(end, style))))
       return { items: [clipped(items, x, x + w)] }
     }
     if (wrap && squeeze === 1) {
@@ -1532,7 +1533,8 @@ export class SheetDrawer {
     const parts = runs && text === raw ? runs.map((r) => ({ text: r.t, style: this.runStyle(css, color, r, factor) })) : [{ text, style: this.runStyle(css, color, undefined, factor) }]
     const out: ParaSpec[] = []
     let cur: ParaSpec['runs'] = []
-    const para = (): ParaSpec => ({ runs: cur, align: a, marL: 0, indent: 0, lineMult: LINE, before: 0, after: 0, emptySize: size })
+    const rtl = readsRtl(css, cell[3], raw)
+    const para = (): ParaSpec => ({ runs: cur, align: a, marL: 0, indent: 0, lineMult: LINE, before: 0, after: 0, emptySize: size, ...(rtl ? { rtl } : {}) })
     for (const p of parts) {
       const t = wrap ? p.text : oneLine(p.text)
       const pieces = stacked ? [...t].flatMap((ch, i, all) => (i < all.length - 1 ? [ch, '\n'] : [ch])) : t.split(/(\r\n|\n|\r)/)

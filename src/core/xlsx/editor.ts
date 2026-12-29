@@ -670,6 +670,15 @@ export type { XfSpec }
 /** a format patch that may carry its format as content (`style`) besides a style index (`xf`, what an older version sends) */
 export type FmtPatchX = FmtPatch & { style?: XfSpec; skip?: SkipRows }
 
+/** see `StyleEditor.numFmts` */
+interface NumFmts {
+  byCode: Map<string, number>
+  byId: Map<number, string | undefined>
+  /** the highest number, 163 (the last one before a workbook's own) when there is none */
+  max: number
+  read: number
+}
+
 class StyleEditor {
   nodes: RChild[]
   root: RNode
@@ -681,6 +690,10 @@ class StyleEditor {
    * as the live one (collaboration snapshots rely on it).
    */
   private found = new Map<string, Map<string, number>>()
+  /** per list of children: its elements by the name asked for ('': all), and how many of the children were read (see `entries`) */
+  private lists = new WeakMap<RChild[], Map<string, { kids: RNode[]; read: number }>>()
+  /** per list of `<numFmt>`: what its first `read` say (see `numFmts`) */
+  private codes = new WeakMap<RNode[], NumFmts>()
   changed = false
 
   constructor(xml: string) {
@@ -698,11 +711,45 @@ class StyleEditor {
     return n
   }
 
+  /**
+   * `kidsOf` of a section, kept: a table can have tens of thousands of entries, and each of them is asked for by its
+   * index. Nothing has to say that the table changed: an entry is only added after the others (`append`), and is read
+   * when the list is next asked for; one taken out gives the section another list of children (`truncate`). To be read
+   * only, and not held on to while entries are added.
+   */
+  private entries(sec: RNode | undefined, tag = ''): RNode[] {
+    if (!sec) return []
+    let by = this.lists.get(sec.c)
+    if (!by) this.lists.set(sec.c, (by = new Map()))
+    let l = by.get(tag)
+    if (!l) by.set(tag, (l = { kids: [], read: 0 }))
+    for (; l.read < sec.c.length; l.read++) {
+      const k = sec.c[l.read]
+      if (isNode(k) && (!tag || local(k.q) === tag)) l.kids.push(k)
+    }
+    return l.kids
+  }
+
+  /** the number formats of the table by their code and by their number: of two entries alike the first */
+  private numFmts(): NumFmts {
+    const list = this.entries(kidOf(this.root, 'numFmts'), 'numFmt')
+    let n = this.codes.get(list)
+    if (!n) this.codes.set(list, (n = { byCode: new Map(), byId: new Map(), max: 163, read: 0 }))
+    for (; n.read < list.length; n.read++) {
+      const id = Number(getAttr(list[n.read], 'numFmtId'))
+      const code = getAttr(list[n.read], 'formatCode')
+      if (code !== undefined && !n.byCode.has(code)) n.byCode.set(code, id)
+      if (!n.byId.has(id)) n.byId.set(id, code)
+      n.max = Math.max(n.max, id)
+    }
+    return n
+  }
+
   private append(sectionName: string, node: RNode): number {
     const sec = this.section(sectionName)
     sec.c.push(node)
     sec.self = false
-    const n = kidsOf(sec).length
+    const n = this.entries(sec).length
     setAttr(sec, 'count', String(n))
     this.changed = true
     return n - 1
@@ -712,7 +759,7 @@ class StyleEditor {
     let m = this.found.get(sectionName)
     if (!m) {
       const idx = new Map<string, number>()
-      kidsOf(kidOf(this.root, sectionName)).forEach((k, i) => {
+      this.entries(kidOf(this.root, sectionName)).forEach((k, i) => {
         const s = serialize([k])
         if (!idx.has(s)) idx.set(s, i)
       })
@@ -734,7 +781,9 @@ class StyleEditor {
 
   /** `own`: the table's own entry of that code first, when it has one (a format as content is the entry it was taken from) */
   private numFmtId(code: string, own = false): number {
-    if (own) for (const f of kidsOf(kidOf(this.root, 'numFmts'), 'numFmt')) if (getAttr(f, 'formatCode') === code) return Number(getAttr(f, 'numFmtId'))
+    const { byCode, max } = this.numFmts()
+    const had = byCode.get(code)
+    if (own && had !== undefined) return had
     // By its number, a format that is the same in every Excel only. The currency and accounting ones (5–8, 41–44)
     // are of the reader's own currency, and 23–36, 50–58 of an East Asian Excel alone: written by number, "$" would
     // show as "€" elsewhere, a Chinese date as m/d/yyyy.
@@ -742,31 +791,24 @@ class StyleEditor {
       const id = Number(key)
       if (c === code && (id <= 4 || (id >= 9 && id <= 22) || (id >= 37 && id <= 40) || (id >= 45 && id <= 49))) return id
     }
-    const sec = kidOf(this.root, 'numFmts')
-    let max = 163
-    for (const f of kidsOf(sec, 'numFmt')) {
-      const id = Number(getAttr(f, 'numFmtId'))
-      if (getAttr(f, 'formatCode') === code) return id
-      max = Math.max(max, id)
-    }
+    if (had !== undefined) return had
     this.append('numFmts', el(this.P + 'numFmt', { numFmtId: String(max + 1), formatCode: code }))
     return max + 1
   }
 
   /** the format `xfIndex` as content (see `XfSpec`) */
   spec(xfIndex: number): XfSpec {
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const x = clone(xfs[xfIndex] ?? xfs[0] ?? el(this.P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     const of = (section: string, attr: string): string | undefined => {
-      const k = kidsOf(kidOf(this.root, section))[Number(getAttr(x, attr) ?? 0) || 0]
+      const k = this.entries(kidOf(this.root, section))[Number(getAttr(x, attr) ?? 0) || 0]
       return k ? serialize([k]) : undefined
     }
     const out: XfSpec = { xf: '', font: of('fonts', 'fontId'), fill: of('fills', 'fillId'), border: of('borders', 'borderId') }
     const id = Number(getAttr(x, 'numFmtId') ?? 0) || 0
     if (id >= 164) {
-      const f = kidsOf(kidOf(this.root, 'numFmts'), 'numFmt').find((n) => Number(getAttr(n, 'numFmtId')) === id)
-      const code = f && getAttr(f, 'formatCode')
-      if (code !== undefined && code !== null) out.numFmt = code
+      const code = this.numFmts().byId.get(id)
+      if (code !== undefined) out.numFmt = code
     }
     // the indexes are this table's: each is set to 0 where it is (not taken away), so that `adopt` puts the receiving
     // table's in the same place and an entry of the same content, attribute for attribute, is found as the same
@@ -794,7 +836,7 @@ class StyleEditor {
 
   /** the format `xfIndex` with or without the mark of text typed after an apostrophe */
   quoted(xfIndex: number, on: boolean): number {
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const xf = clone(xfs[xfIndex] ?? xfs[0] ?? el(this.P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     if (on) setAttr(xf, 'quotePrefix', '1')
     else setAttr(xf, 'quotePrefix', undefined)
@@ -806,11 +848,11 @@ class StyleEditor {
     const hit = this.cache.get(key)
     if (hit !== undefined) return hit
     const P = this.P
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const xf = clone(xfs[xfIndex] ?? xfs[0] ?? el(P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     const fontKeys = ['b', 'i', 'u', 'strike', 'color', 'sz', 'font'] as const
     if (fontKeys.some((k) => k in patch)) {
-      const fonts = kidsOf(this.section('fonts'), 'font')
+      const fonts = this.entries(this.section('fonts'), 'font')
       const font = clone(fonts[Number(getAttr(xf, 'fontId') ?? 0)] ?? fonts[0] ?? el(P + 'font'))
       const put = (l: string, n: RNode | undefined) => setOrdered(font, n, l, FONT_ORDER)
       if (patch.b !== undefined) put('b', patch.b ? el(P + 'b') : undefined)
@@ -841,7 +883,7 @@ class StyleEditor {
     }
     if (patch.border) {
       const sides = (patch as FmtPatch & { sides?: Record<string, boolean> }).sides ?? {}
-      const borders = kidsOf(this.section('borders'), 'border')
+      const borders = this.entries(this.section('borders'), 'border')
       const b = clone(borders[Number(getAttr(xf, 'borderId') ?? 0)] ?? borders[0] ?? el(P + 'border'))
       const color = officeHex(patch.borderColor) ?? '000000'
       const order = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal']
@@ -889,7 +931,7 @@ class StyleEditor {
     const out: Record<string, number> = {}
     for (const name of ['numFmts', 'fonts', 'fills', 'borders', 'cellXfs']) {
       const sec = kidOf(this.root, name)
-      const n = kidsOf(sec).length
+      const n = this.entries(sec).length
       out[name] = !sec ? ABSENT : !n && sec.self ? EMPTY : n
     }
     return out
@@ -899,7 +941,7 @@ class StyleEditor {
     for (const [name, was] of Object.entries(m)) {
       const sec = kidOf(this.root, name)
       const len = Math.max(0, was)
-      const kids = kidsOf(sec)
+      const kids = this.entries(sec)
       if (!sec || kids.length < len || (kids.length === len && was >= 0)) continue
       const drop = new Set<RChild>(kids.slice(len))
       sec.c = sec.c.filter((c) => !drop.has(c))

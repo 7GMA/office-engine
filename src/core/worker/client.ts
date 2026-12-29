@@ -2,7 +2,7 @@ import { passwordError } from '../filetype'
 import { isCfb } from '../legacy/cfb'
 import { isWebImage } from '../opc'
 import { pictureUrl } from '../svgfile'
-import type { DocSource } from '../source'
+import { sourceError, type DocSource } from '../source'
 import type { Events, Evt, FileKind, Methods, OpenParams, OpenResult, Req, Res } from './protocol'
 import { Engine } from './engine'
 import { defaultWorker } from '#default-worker'
@@ -117,7 +117,7 @@ export class DocumentClient {
     if (!p) return
     this.pending.delete(msg.id)
     if (msg.ok) p.resolve(msg.result)
-    else p.reject(passwordError(msg.code) ?? new Error(msg.error))
+    else p.reject(passwordError(msg.code) ?? sourceError(msg.code, msg.error) ?? new Error(msg.error))
   }
 
   /**
