@@ -60,6 +60,11 @@ export function keyOf(e: Pick<KeyPress, 'key' | 'code'>): string {
   return e.key
 }
 
+const US_SIGNS: Record<string, string> = { BracketLeft: '[', BracketRight: ']' }
+
+/** `keyOf`, and for `[` and `]` too the key at their place where it types a letter of another script (`х`, `ъ`) */
+export const usSign = (e: Pick<KeyPress, 'key' | 'code'>): string => (NON_LATIN.test(e.key) && US_SIGNS[e.code]) || keyOf(e)
+
 const APPLE_NAMES: Record<string, string> = { mod: '⌘', ctrl: '⌃', shift: '⇧', alt: '⌥' }
 const NAMES: Record<string, string> = { mod: 'Ctrl', ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt' }
 

@@ -29,7 +29,7 @@ import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { eachParagraph, type Story } from './walk'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deadFields, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -2049,6 +2049,27 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
   }
 
+  /** every run a point larger or smaller than it is, by its own size (Ctrl+] and Ctrl+[ of Word) */
+  growFont(d: 1 | -1) {
+    const sel = this.input.sel()
+    const base = this.state()?.sz
+    const next = (sz: number) => Math.max(1, Math.min(400, sz + d))
+    if (!sel || base === undefined) return
+    if (collapsed(sel)) return this.setSize(next(base))
+    const r = this.selectedParas(sel)
+    if (!r) return
+    const paras = r.pas.map((pa, i) => {
+      const p = this.para(pa)!
+      const own = p.markSz ?? this.defaultSz ?? base
+      return this.withRuns(p, mapRange(p.runs as RRun[], i === 0 ? r.s.o : 0, i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[]), (x) => {
+        if (!untaken(x)) return x
+        const sz = next((x.s as RunStyle | undefined)?.sz ?? own)
+        return formatted(x, { sz }, { sz })
+      }))
+    })
+    this.replace(r.pas, paras, sel, { label: 'format' })
+  }
+
   toggle(key: 'b' | 'i' | 'u' | 'strike') {
     const st = this.state()
     const on = !(st && st[key])
@@ -4000,12 +4021,30 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.onPainter?.(false)
       return
     }
+    this.painter = this.formatHere()
+    if (this.painter) this.onPainter?.(true)
+  }
+
+  /** the format copied with the keyboard: given as often as asked, until another one is copied */
+  private copied: RunSet | null = null
+
+  copyKeyFormat() {
+    this.copied = this.formatHere() ?? this.copied
+  }
+
+  pasteKeyFormat() {
+    const sel = this.input.sel()
+    const set = this.copied ?? this.painter
+    if (set && sel && !collapsed(sel)) this.paint(set)
+  }
+
+  private formatHere(): RunSet | null {
     // (of a selection, what its first character has)
     const sel = this.input.sel()
     const s = sel && ordered(this, sel)[0]
     const st = this.state(s && !collapsed(sel) ? { a: s, f: { ...s, o: s.o + 1 } } : sel)
-    if (!st) return
-    this.painter = {
+    if (!st) return null
+    return {
       b: st.b,
       i: st.i,
       u: st.u ? 'single' : 'none',
@@ -4017,7 +4056,6 @@ export class DocxEditor implements RichHost<Paragraph> {
       sz: st.sz,
       font: st.font ? (/^\s*"?([^",]+)/.exec(st.font)?.[1] ?? st.font) : undefined,
     } as RunSet
-    this.onPainter?.(true)
   }
 
   /** applies the copied formatting to the current selection (after the mouse is released) */
@@ -4027,6 +4065,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!set || !sel || collapsed(sel)) return false
     this.painter = null
     this.onPainter?.(false)
+    this.paint(set)
+    return true
+  }
+
+  private paint(set: RunSet) {
     const s: Partial<RunStyle> = {}
     for (const [k, v] of Object.entries(set)) {
       if (k === 'font') (s as Record<string, unknown>).font = v ? cssFont(v as string) : undefined
@@ -4038,7 +4081,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     const onLink = (run: RRun, d: object) =>
       linkOf(run) ? Object.fromEntries(Object.entries(d).map(([k, v]) => [k, v === 'auto' || v === 'none' && k === 'hl' || v === 'baseline' ? null : v])) : d
     this.format(s, set, { fit: onLink })
-    return true
   }
 
   // ---------------------------------------------------------------- toolbar state

@@ -27,6 +27,7 @@ import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
+import { textCommand } from '../edit/text-keys'
 
 interface SlideCache {
   models: Map<number, SlideModel>
@@ -389,7 +390,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         stopEditing()
         return true
       }
-      return false
+      // PowerPoint's keys for the text (Ctrl+R aligned it right there and loaded the page again here)
+      const c = textCommand(e)
+      if (c === 'left' || c === 'center' || c === 'right' || c === 'justify') editor.setAlign(c)
+      else if (c === 'larger' || c === 'smaller') editor.stepSize(c === 'larger' ? 1 : -1)
+      else if (c === 'sub' || c === 'sup') editor.toggleBaseline(c)
+      else if (c === 'clear') editor.clearFormat()
+      else return false
+      return true
     }
   })
   useEffect(() => () => viewer.setTyping(false), [viewer.setTyping])

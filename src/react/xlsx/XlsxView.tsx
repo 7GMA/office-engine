@@ -65,6 +65,7 @@ import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
+import { sheetCommand } from './sheet-keys'
 
 const BLOCK = 128
 const HH = 22
@@ -924,6 +925,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   }
   /** the sheet added right after sheet `id` (a new one, or its copy) */
   const after = (id: string) => () => store.idOf(store.indexOf(id) + 1)
+  const addSheet = () => void bookOp({ op: 'add', after: cur }, after(curId))
   const duplicate = (id: string) => void bookOp({ op: 'duplicate', index: store.indexOf(id) }, after(id))
   const moveSheet = (id: string, dir: -1 | 1) => {
     const from = store.indexOf(id)
@@ -1107,13 +1109,14 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         flush={flushGrid}
         onSheet={show}
         gotoSheet={gotoSheet}
+        onAddSheet={addSheet}
         onSelection={onSelection}
         said={said}
       />
       <div className="de-tab-bar" hidden={headless}>
         <div className="de-tabs" role="tablist">
           {viewer.editable && (
-          <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={() => void bookOp({ op: 'add', after: cur }, after(curId))}>
+          <button type="button" className="de-tab de-tab-add" title={str.xlsx.addSheet} onClick={addSheet}>
             <Icon name="sheetAdd" size={16} />
           </button>
         )}
@@ -1223,6 +1226,8 @@ interface GridProps {
   flush: MutableRefObject<(keepTyped?: boolean) => Promise<void>>
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
+  /** a new sheet after this one (Shift+F11) */
+  onAddSheet: () => void
   /** the shown selection (merged cells included), for the status figures beside the tabs */
   /** `at` is the active cell; `toLastRow`: whole columns, down to the last row there will be */
   onSelection: (r: Range, at: { r: number; c: number }, toLastRow: boolean) => void
@@ -1508,7 +1513,7 @@ export function withMerges(r: Range, merges: Merge[]): Range {
 /** the hidden input field of a grid at rest: inside the view, so that nothing scrolls to it */
 const SINK_STYLE: CSSProperties = { left: 4, top: 4, width: 1, height: 1 }
 
-function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet, onSelection, said }: GridProps) {
+function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet, onAddSheet, onSelection, said }: GridProps) {
   const viewer = useViewer()
   const str = useStrings()
   const editable = viewer.editable
@@ -3025,7 +3030,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       ? ['z', 'y', 'b', 'i', 'u', 'd', 'r', '\\', 'x', 'f', 'h', 'a', 's', 'l', ';', ' '].includes(k) || e.code === 'Semicolon' || e.code === 'Space' || /^(Enter|Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)
       : /^(Enter|Tab|Escape|Delete|Backspace|Arrow|Home|End|Page|F2$| $)/.test(e.key) || (e.altKey && e.code === 'Equal')
     // (copy, cut and paste come as events of their own; the rest is the browser's)
-    if (!ours || (mod && k === 'x' && !e.shiftKey)) return
+    if ((!ours && !sheetCommand(e, sel.whole)) || (mod && k === 'x' && !e.shiftKey)) return
     e.preventDefault()
     const { key, code, shiftKey, ctrlKey, metaKey, altKey } = e
     gather({ key: { key, code, shiftKey, ctrlKey, metaKey, altKey } })
@@ -3331,17 +3336,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    */
   const pageRows = (dir: 1 | -1, extend: boolean): number => {
     const m = !extend ? mergeAt(sel.ar, sel.ac) : undefined
-    const from = m && dir > 0 ? m.r1 : extend ? sel.fr : sel.ar
+    return pageOf(rowAxis, frozen.rows, mainH, m && dir > 0 ? m.r1 : extend ? sel.fr : sel.ar, dir)
+  }
+  /** the same sideways (Alt+PageDown, Alt+PageUp) */
+  const pageCols = (dir: 1 | -1): number => {
+    const m = mergeAt(sel.ar, sel.ac)
+    return pageOf(colAxis, frozen.cols, mainW, m && dir > 0 ? m.c1 : sel.ac, dir)
+  }
+  const pageOf = (axis: Axis, held: number, view: number, from: number, dir: 1 | -1): number => {
     if (dir > 0) {
-      const top = Math.max(from, frozen.rows)
-      const end = rowAxis.pos(top) + mainH
-      let to = (end >= rowAxis.total() ? rowAxis.count : rowAxis.index(end)) - 1
-      while (to > top + 1 && !rowAxis.size(to)) to--
+      const top = Math.max(from, held)
+      const end = axis.pos(top) + view
+      let to = (end >= axis.total() ? axis.count : axis.index(end)) - 1
+      while (to > top + 1 && !axis.size(to)) to--
       return Math.max(1, to - from)
     }
-    const start = rowAxis.pos(from + 1) - mainH
-    let to = start <= 0 ? 0 : rowAxis.index(start - 1) + 1
-    while (to < from - 1 && !rowAxis.size(to)) to++
+    const start = axis.pos(from + 1) - view
+    let to = start <= 0 ? 0 : axis.index(start - 1) + 1
+    while (to < from - 1 && !axis.size(to)) to++
     return Math.min(-1, to - from)
   }
 
@@ -3959,6 +3971,23 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (e.key === 'Escape' && linkCard) setLinkOff(true)
     if (e.key === 'Escape') resting.hide()
     byKey.current = true
+    const command = sheetCommand(e, sel.whole)
+    if (command && 'do' in command && command.do !== 'addSheet') {
+      e.preventDefault()
+      if (command.do === 'showActive') scrollIntoView(act.r, act.c)
+      else {
+        tabStart.current = null
+        moveBy(0, pageCols(command.do === 'screenRight' ? 1 : -1), false)
+      }
+      return
+    }
+    if (command && editable) {
+      e.preventDefault()
+      if ('numFmt' in command) fmt({ numFmt: command.numFmt })
+      else if ('rows' in command) rowsOp(command.rows)
+      else onAddSheet()
+      return
+    }
     const moves: Record<string, [number, number]> = {
       ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
       PageDown: [pageRows(1, e.shiftKey), 0], PageUp: [pageRows(-1, e.shiftKey), 0],
