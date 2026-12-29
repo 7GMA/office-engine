@@ -224,6 +224,7 @@ export const de: Strings = {
     removeLink: 'Link entfernen',
     image: 'Bild einfügen',
     imageMenu: 'Bild einfügen…',
+    pictureRefused: (formats: string) => `Dieses Bild kann nicht eingefügt werden (${formats}). Möglich sind PNG, JPEG, GIF, BMP, SVG und WebP.`,
     altText: 'Alternativtext',
     altTextMenu: 'Alternativtext…',
     altLabel: 'Bild für Bildschirmleseprogramme beschreiben',
@@ -596,6 +597,8 @@ export const de: Strings = {
     showGridlines: 'Gitternetzlinien einblenden',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `Das Blatt wurde nicht vollständig geladen (${n.toLocaleString(locale)} Zeilen sind angekommen): Öffnen Sie die Datei erneut, um alles zu drucken oder zu exportieren`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
+    printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
+      `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     sortPaged: 'Dieses Blatt ist zu groß, um als Ganzes sortiert zu werden: Markieren Sie die Zeilen, die sortiert werden sollen (zum Beispiel A10:D200)',
     filterPaged: 'Dieses Blatt ist zu groß, um als Ganzes gefiltert zu werden: Markieren Sie die Zeilen, die gefiltert werden sollen (zum Beispiel A10:D200)',

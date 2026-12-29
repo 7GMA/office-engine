@@ -1,11 +1,13 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
 import { CHANGED_FILL, shownIn } from '../../core/docx/spec'
+import { spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
+import { shownCell, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -15,7 +17,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
-import { framesOf, groupElement, grown, pictureElement } from '../../core/docx/shapes'
+import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -32,6 +34,8 @@ export interface RenderCtx {
   field?: (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) => string
   measuring: boolean
   editable: boolean
+  /** the spaces of two paragraphs are added up (see `DocxMeta`) */
+  addSpace?: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
   web?: boolean
   /** shown again (a header row on a later page): no id and no heading element a second time */
@@ -152,26 +156,35 @@ const inExact = (css: CSSProperties, exact: boolean | undefined): CSSProperties 
 /** (what has lines of its own in it: the font only) */
 const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
 
-/** contextual spacing flags: 'b' drop space before, 'a' drop space after */
-export type Spacing = '' | 'b' | 'a' | 'ba'
-
-export function contextual(p: Block | undefined, prev: Block | undefined, next: Block | undefined): Spacing {
-  if (!p || p.t !== 'p' || !p.ps.contextual) return ''
-  const b = prev?.t === 'p' && prev.sid === p.sid ? 'b' : ''
-  const a = next?.t === 'p' && next.sid === p.sid ? 'a' : ''
-  return (b + a) as Spacing
+/** the space above and below a paragraph (pt), numbers of their own: a block is drawn again only when one of them changes */
+export interface Space {
+  above?: number
+  below?: number
 }
 
-function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
+/** The space around `b` between its neighbours, as `spaceOf` says it (`cell`: they are those of a table cell). */
+export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, cell?: boolean): Space {
+  if (b?.t !== 'p') return {}
+  const { before, after } = spaceOf(b, prev, next, add, cell)
+  return { above: before, below: after }
+}
+
+function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
   // 'distribute': justified, and the last line is stretched as well (text-align-last does it where the browser knows it)
   const dist = ps.align === 'distribute'
+  // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right.) One
+  // below zero takes the paragraph out past the margin: a margin of the element, as there is no padding below zero
+  const [left, right] = (ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]).map((v) => v ?? 0)
   const css: CSSProperties = {
-    paddingTop: sp.includes('b') ? undefined : pt(ps.before),
-    paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
-    paddingLeft: pt(ps.indL),
-    paddingRight: pt(ps.indR),
+    paddingTop: pt(above),
+    paddingBottom: pt(below),
+    paddingLeft: pt(Math.max(0, left)),
+    paddingRight: pt(Math.max(0, right)),
+    ...(left < 0 ? { marginLeft: pt(left) } : {}),
+    ...(right < 0 ? { marginRight: pt(right) } : {}),
     textIndent: pt(ps.indFirst),
-    textAlign: dist ? 'justify' : (ps.align as CSSProperties['textAlign']),
+    // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
+    textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
     ...(dist ? { textAlignLast: 'justify' as const } : {}),
     lineHeight: lineHeight(ps),
   }
@@ -223,12 +236,15 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
   const group = ctx.measuring ? undefined : groupElement(x)
   const el = ctx.measuring || x.group ? undefined : pictureElement(x)
   const own = pictureKey(ctx.client, x)
-  const boxed = !!(el || x.group || x.beside)
+  const rot = x.group ? undefined : x.look?.rot
+  const room = turnedSize(x.w, x.h, rot)
+  const boxed = !!(el || x.group || x.beside || rot)
   const shown = x.hidden ? null : !boxed ? (
     <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
   ) : (
-    <span className="de-pic" style={{ width: `${x.w}pt`, height: `${x.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
-      {el ? (
+    <span className="de-pic" style={{ width: `${room.w}pt`, height: `${room.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
+      {/* (while measuring, a turned picture is the room it takes) */}
+      {rot && ctx.measuring ? null : el ? (
         <PicView el={el} client={ctx.client} live own={own} />
       ) : group ? (
         <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
@@ -295,8 +311,8 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         at += f.n
         return (
           <span key={k} className="de-tframe" style={style}>
-            {x.blocks.slice(from, at).map((b, i) => (
-              <BlockView key={from + i} block={b} ctx={ctx} />
+            {x.blocks.slice(from, at).map((b, i, all) => (
+              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, all[i - 1], all[i + 1], ctx.addSpace)} />
             ))}
           </span>
         )
@@ -407,6 +423,15 @@ function tabsLaidOut(p: Paragraph): boolean {
 }
 
 /**
+ * The text of a run as the elements it is drawn in: each tab one, and the text between them up to each line break, where
+ * text can stand at a stop past the edge of the paragraph (it is moved there, see tabs.ts); else one.
+ */
+function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
+  if (!tabs || text.length < 2 || !/[\t\n]/.test(text) || !(p.ps.tabs?.some((t) => t.a !== 'left' && t.a !== 'clear') || p.runs.some((x) => x.t === 'ref' && x.ptab))) return [text]
+  return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
+}
+
+/**
  * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
  * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
  */
@@ -468,7 +493,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
-          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
+          {tabs ? tabPieces(x.text, x.ptab, x.tabs, true) : x.text}
         </span>
       )
     case 'img': {
@@ -495,7 +520,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
       if (floating(x))
         return ctx.measuring ? (
           <span {...obj} />
@@ -586,9 +611,9 @@ function endsInBreak(p: Paragraph): boolean {
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
+function ParaView({ p, ctx, pa, space, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; from?: number; to?: number; height?: number }) {
   const visible = p.runs.length > 0
-  const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
+  const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
@@ -630,13 +655,27 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
+      const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      else {
+        // (one link around them, not one each)
+        const href = shown.t === 'text' ? shown.href : undefined
+        let at = a
+        const views = parts.map((text, k) => {
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} tabs exact={exact} />
+          at += text.length
+          return view
+        })
+        if (href) runs.push(<Fragment key={i}>{linked(inner, href, views)}</Fragment>)
+        else runs.push(...views)
+      }
     }
     o += n
   })
   return (
     <Tag
-      dir={ctx.web && p.ps.bidi ? 'rtl' : undefined}
+      dir={p.ps.bidi ? 'rtl' : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
       style={style}
       data-pa={pa}
@@ -711,13 +750,18 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
   const shown = fit?.cols ?? t.cols
   const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
-  if (t.align === 'center') style.margin = '0 auto'
-  else if (t.align === 'right') style.marginLeft = 'auto'
-  else if (t.indL) style.marginLeft = `${t.indL}pt`
+  const side = tableSide(t)
+  if (side === 'center') style.margin = '0 auto'
+  // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
+  else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
+  else if (side === 'right') style.marginLeft = 'auto'
+  else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
-  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => (
+  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
+    const look = shownCell(t, c)
+    return (
     <td
       data-tc={c.tc?.k}
       title={c.tc ? tcTitle(ctx, c.tc, true) : undefined}
@@ -726,14 +770,16 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
       contentEditable={rest && ctx.editable ? false : undefined}
       style={{
-        borderTop: c.borders.t,
-        borderRight: c.borders.r,
-        borderBottom: c.borders.b,
-        borderLeft: c.borders.l,
+        // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
+        direction: t.bidi ? 'ltr' : undefined,
+        borderTop: look.borders.t,
+        borderRight: look.borders.r,
+        borderBottom: look.borders.b,
+        borderLeft: look.borders.l,
         background: tinted(cssColor(c.shd), c.tc ?? t.rows[ri].tc),
         ...inkOver(c.shd),
         verticalAlign: c.vAlign,
-        padding: `${c.pad[0]}pt ${c.pad[1]}pt ${c.pad[2]}pt ${c.pad[3]}pt`,
+        padding: `${look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
       {!rest &&
@@ -743,12 +789,13 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
             block={b}
             ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-            sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
+            {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
             nested
           />
         ))}
     </td>
-  )
+    )
+  }
   const gaps = gapsCached(t)
   /** the columns a row leaves out before its first cell: a place without borders */
   const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
@@ -790,7 +837,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
       const cols = [...from]
-      const d = dx * ptPerPx
+      // (a column of a right-to-left table is made wider by dragging its edge to the left)
+      const d = dx * ptPerPx * (t.bidi ? -1 : 1)
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
         cols[i] += room
@@ -815,12 +863,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const handles = resize
     ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ [t.bidi ? 'right' : 'left']: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
-    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
+    <table className="de-tbl" aria-label={t.alt} dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (
@@ -837,7 +885,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, marginRight: t.align === 'center' ? 'auto' : undefined, ...(t.align === 'center' ? { marginLeft: 'auto' } : t.align === 'right' ? { marginLeft: 'auto' } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}) }}>
       {table}
       {handles}
     </div>
@@ -849,7 +897,8 @@ export interface BlockViewProps {
   ctx: RenderCtx
   /** editable address (top-level: block index; table: block index used as prefix) */
   pa?: string
-  sp?: Spacing
+  above?: number
+  below?: number
   nested?: boolean
   /**
    * A part of a block split across pages: the characters [from, to) of a paragraph, the rows [from, to) of a table;
@@ -863,10 +912,10 @@ export interface BlockViewProps {
   height?: number
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, sp = '', nested, from, to, head, height }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, nested, from, to, head, height }: BlockViewProps) {
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} sp={sp} from={from} to={to} height={height} />
+      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} from={from} to={to} height={height} />
     case 'tbl':
       return (
         <div style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>

@@ -6,8 +6,10 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
+import { spaceOf } from '../spacing'
 import { CHANGED_FILL, shownIn } from '../spec'
 import { columnWidths } from '../table-fit'
+import { shownCell, tableSide } from '../table-look'
 import { over, type Env, type FieldValues, inCell } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
@@ -29,7 +31,7 @@ export interface Sink {
 export interface PBox {
   m: MPara
   lines: Line[]
-  /** px: space above and below (after contextual spacing) */
+  /** px: space above and below (see `spaceOf`) */
   before: number
   after: number
   /** the border's room above and below the lines (borders and their padding) */
@@ -40,8 +42,9 @@ export interface PBox {
   joinBottom: boolean
   /** how far its box goes out past its indents (see `boxHang`) */
   hang: Hang
-  /** the column's width */
+  /** the column's width, and how far past it a tab stop may be (see `breakPara`) */
   width: number
+  past?: number
 }
 
 const bw = (b: Border | undefined) => (b ? b.w * PX : 0)
@@ -95,24 +98,19 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
   return hang
 }
 
-/** a paragraph's own spacing, as its neighbors leave it (contextual spacing between paragraphs of one style) */
-function spacing(p: Paragraph, prev: Block | undefined, next: Block | undefined): { before: number; after: number } {
-  const ctx = p.ps.contextual
-  const before = ctx && prev?.t === 'p' && prev.sid === p.sid ? 0 : (p.ps.before ?? 0) * PX
-  const after = ctx && next?.t === 'p' && next.sid === p.sid ? 0 : (p.ps.after ?? 0) * PX
-  return { before, after }
-}
-
-/** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`. */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room): Promise<PBox> {
+/**
+ * Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave
+ * given by `room`; `past`: see `breakPara`.
+ */
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
-  const { before, after } = spacing(p, prev, next)
+  const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
   const padT = p.ps.bTop && !joinTop ? bw(p.ps.bTop) + bs(p.ps.bTop) : 0
   const padB = p.ps.bBottom && !joinBottom ? bw(p.ps.bBottom) + bs(p.ps.bBottom) : 0
-  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)))
-  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width }
+  const lines = breakPara(m, width, room && ((top, h, first) => room(top + before + padT, h, first)), undefined, past)
+  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
 }
 
 /** the height of lines [from, to) of a paragraph box with what goes above the first and below the last */
@@ -256,7 +254,7 @@ function linesFrom(pb: PBox, at: Pos | undefined): { pb: PBox; k: number } {
   if (l && !before(at, l.from)) return { pb, k }
   const above = pb.lines.slice(0, k)
   const top = above.length ? above[k - 1].top + above[k - 1].h : 0
-  return { pb: { ...pb, lines: [...above, ...breakPara(pb.m, pb.width, undefined, at).map((x) => ({ ...x, top: x.top + top }))] }, k }
+  return { pb: { ...pb, lines: [...above, ...breakPara(pb.m, pb.width, undefined, at, pb.past).map((x) => ({ ...x, top: x.top + top }))] }, k }
 }
 
 /** a paragraph box's lines from the place `at` in its text, as many as go into `room` px */
@@ -282,8 +280,8 @@ function takePara(box: PBox, at: Pos | undefined, room: number, how: Take): Part
   }
 }
 
-/** blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes */
-export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0): Promise<Stack> {
+/** blocks one below the other in a box `width` px wide: table cells, headers, footers, notes, text boxes (`past`: see `breakPara`) */
+export async function stack(env: Env, blocks: Block[], width: number, f: FieldValues, depth = 0, past = 0): Promise<Stack> {
   const parts: { y: number; draw: (x: number, y: number, sink: Sink) => void; take: (from: Cursor | undefined, room: number, how: Take) => Part }[] = []
   const notes: Note[] = []
   let y = 0
@@ -291,7 +289,9 @@ export async function stack(env: Env, blocks: Block[], width: number, f: FieldVa
   for (let i = 0; i < shown.length; i++) {
     const b = shown[i]
     if (b.t === 'p') {
-      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), shown[i - 1], shown[i + 1])
+      const [prev, next] = [shown[i - 1], shown[i + 1]]
+      // (only a cell's text is nested in something)
+      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), spaceOf(b, prev, next, env.addSpace, depth > 0), prev, next, undefined, past)
       for (const l of pb.lines) for (const ref of l.notes) notes.push({ ref, y: y + pb.before + pb.padT + l.top })
       parts.push({
         y,
@@ -450,7 +450,9 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   const edges = [0]
   for (const c of cols) edges.push(edges[edges.length - 1] + c)
   const total = edges[edges.length - 1]
-  const x = t.align === 'center' ? (width - total) / 2 : t.align === 'right' ? width - total : (t.indL ?? 0) * PX
+  const side = tableSide(t)
+  const indent = t.align ? 0 : (t.indL ?? 0) * PX
+  const x = side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
   // the grid: which columns each row's cells start at (cells merged from rows above take theirs)
   // (per grid column, the row after the last that a merge from above covers: not a grid of rows × columns)
   const covered = new Int32Array(nCols)
@@ -465,9 +467,11 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const span = Math.max(1, Math.min(cell.colSpan, nCols - g))
       const rspan = Math.max(1, Math.min(cell.rowSpan, t.rows.length - ri))
       if (rspan > 1) for (let k = g; k < g + span; k++) covered[k] = Math.max(covered[k], ri + rspan)
-      const cx = edges[Math.min(g, cols.length)]
-      const cw = edges[Math.min(g + span, cols.length)] - cx
-      const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
+      const from = edges[Math.min(g, cols.length)]
+      const cw = edges[Math.min(g + span, cols.length)] - from
+      // (the columns of a right-to-left table stand from the right)
+      const cx = t.bidi ? total - from - cw : from
+      const pad = shownCell(t, cell).pad.map((v) => v * PX) as [number, number, number, number]
       const inner = Math.max(1, cw - pad[1] - pad[3])
       const content = await stack(over(inCell(env, inner), cell.shd), shownIn(t.rows, ri, cell), inner, f, depth)
       const tc = cell.tc ?? row.tc
@@ -530,7 +534,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         sink.items.push({ t: 'group', clip: rectPath(cx - 1, top, c.w + 2, h), items: inner.items })
       } else part.draw(cx + c.pad[3], top + padT + off, sink)
     }
-    const b = cell.borders
+    const b = shownCell(t, cell).borders
     const t0 = cssBorder(b.t)
     const r0 = cssBorder(b.r)
     const b0 = cssBorder(b.b)

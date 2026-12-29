@@ -93,6 +93,20 @@ export function groupPictures(runs: Inline[]): Inline[] {
 /** a picture run as the slide element that draws it: undefined where the bitmap stretched over its size is all */
 export function pictureElement(x: Img): (SlideEl & { t: 'pic' }) | undefined {
   if (!x.look && !x.crop) return undefined
-  const { flipH, flipV, ...look } = x.look ?? {}
-  return { t: 'pic', box: { x: 0, y: 0, w: (x.w * 4) / 3, h: (x.h * 4) / 3, ...(flipH ? { flipH } : {}), ...(flipV ? { flipV } : {}) }, target: x.target, ...look, ...(x.crop ? { crop: x.crop } : {}) }
+  const { flipH, flipV, rot, ...look } = x.look ?? {}
+  const w = (x.w * 4) / 3
+  const h = (x.h * 4) / 3
+  // (a turned picture turns about its centre, in the middle of the room its turned frame takes)
+  const room = turnedSize(w, h, rot)
+  return { t: 'pic', box: { x: (room.w - w) / 2, y: (room.h - h) / 2, w, h, ...(rot ? { rot } : {}), ...(flipH ? { flipH } : {}), ...(flipV ? { flipV } : {}) }, target: x.target, ...look, ...(x.crop ? { crop: x.crop } : {}) }
+}
+
+/** the room a frame of `w` × `h` takes when turned by `rot` degrees: what a line, a cell or a page gives it */
+export function turnedSize(w: number, h: number, rot: number | undefined): { w: number; h: number } {
+  if (!rot) return { w, h }
+  const a = (rot * Math.PI) / 180
+  const c = Math.abs(Math.cos(a))
+  const s = Math.abs(Math.sin(a))
+  const whole = (v: number) => Math.round(v * 1000) / 1000
+  return { w: whole(w * c + h * s), h: whole(w * s + h * c) }
 }

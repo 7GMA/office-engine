@@ -60,6 +60,9 @@ export interface ParaStyle {
   indFirst?: number
   before?: number
   after?: number
+  /** the space is automatic (w:beforeAutospacing, w:afterAutospacing), and `before` / `after` do not count: what it comes to is said by `spaceOf` */
+  beforeAuto?: boolean
+  afterAuto?: boolean
   line?: number
   lineRule?: 'auto' | 'exact' | 'atLeast'
   shd?: string
@@ -75,7 +78,7 @@ export interface ParaStyle {
   pageBreakBefore?: boolean
   outline?: number
   contextual?: boolean
-  /** a right-to-left paragraph (w:bidi): read for the PDF layout */
+  /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
 
@@ -192,6 +195,10 @@ type InlineRun =
       fld?: string
       /** which field it is the result of (its number in the document) */
       fn?: number
+      /** a note's own mark, in the note's text: shows the number its reference shows */
+      nm?: true
+      /** the PDF layout gives the run the width of the widest of these (see `numbered` of `note-numbers.ts`) */
+      hold?: readonly string[]
       /** a document read from Markdown: which constructs of the file show as this text (see `Run.mk` of markdown/held) */
       mk?: string
     }
@@ -267,7 +274,7 @@ type InlineRun =
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; hold?: readonly string[]; sym?: SymChar; lk?: string; cm?: string[] }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -343,8 +350,8 @@ export interface PicGroup {
   alts: (string | undefined)[]
 }
 
-/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring */
-export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean }
+/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring, its turn (degrees clockwise) */
+export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean; rot?: number }
 
 /** WordArt text drawn across a shape (a VML textpath: watermarks) */
 export interface WordArt {
@@ -357,6 +364,13 @@ export interface WordArt {
   opacity?: number
   /** degrees, clockwise */
   rot?: number
+}
+
+/** how footnotes or endnotes are numbered (`w:footnotePr`, `w:endnotePr`) */
+export interface NotePr {
+  fmt?: string
+  start?: number
+  restart?: 'continuous' | 'eachSect' | 'eachPage'
 }
 
 /** a section's properties the view does not use and the PDF layout does (Word's sectPr) */
@@ -372,6 +386,9 @@ export interface SectExtra {
   borders?: PageBorders
   /** the text's place between the margins (w:vAlign) */
   vAlign?: 'top' | 'center' | 'bottom' | 'both'
+  /** how its notes are numbered, where it says so itself */
+  footnotePr?: NotePr
+  endnotePr?: NotePr
 }
 
 export interface PageBorders {
@@ -401,6 +418,8 @@ export interface ListMarker {
   jc?: 'right' | 'center'
   /** the number the marker is of, and its format (w:numFmt): what a download tells a list's numbering by */
   num?: { n: number; fmt: string }
+  /** the list the paragraph is an item of (w:numId) */
+  list?: string
 }
 
 export interface Paragraph {
@@ -781,6 +800,8 @@ export interface TableFit {
 
 export interface Table {
   t: 'tbl'
+  /** its alternative text in the file (w:tblDescription, else w:tblCaption) */
+  alt?: string
   /** what its cells look like by their places (absent in a table new in the editor until the worker has said) */
   look?: TableLook
   /** what names a table of the file at the top level: its body item, and which of that item's tables it is (see `tableId`) */
@@ -799,6 +820,11 @@ export interface Table {
   rows: TableRow[]
   align?: 'left' | 'center' | 'right'
   indL?: number
+  /**
+   * a right-to-left table (w:bidiVisual): its columns from the right, and all it says about left and right the other way
+   * round, `align` and `indL` too (see `shownCell`, `tableSide`)
+   */
+  bidi?: boolean
   w?: number
 }
 
@@ -887,8 +913,15 @@ export interface DocxMeta {
   decimal?: string
   /** lines under text go on under the spaces a line ends with (w:ulTrailSpace: Word's "draw underline on trailing spaces") */
   ulTrail?: boolean
+  /**
+   * the space after a paragraph and the space before the next are added up (w:doNotUseHTMLParagraphAutoSpacing); absent:
+   * the larger of the two is between them
+   */
+  addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
+  /** how the settings have notes numbered (a section's own `sx` wins) */
+  notePr?: { foot?: NotePr; end?: NotePr }
   /** final page setup known (end of document reached) */
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */

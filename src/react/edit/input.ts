@@ -73,6 +73,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   noteMarks?(p: P): NoteMark[]
   /** ArrowRight / ArrowLeft with a caret that may have to leave a container (a table); true when handled */
   arrow?(sel: Sel, dir: 1 | -1): boolean
+  /** ArrowDown / ArrowUp, likewise: a caret on the last or first line of a container may have to leave it */
+  arrowLine?(sel: Sel, dir: 1 | -1): boolean
   /** copy / cut: puts the selection on the clipboard from the model; true when handled (the browser's own copy is skipped) */
   copy?(sel: Sel, data: DataTransfer, cut: boolean): boolean
   /** a selection is being dragged: what the browser's own copy of the page would not take along goes into `data` */
@@ -371,7 +373,14 @@ function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null 
  * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML). One line alone is a
  * paragraph where it goes into an empty one, elsewhere it is text of the paragraph it goes into.
  */
-export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: ReplaceOpts = {}, props?: ((p: RichPara) => RichPara)[]) {
+export function opInsertRuns(
+  host: RichHost,
+  sel: Sel,
+  lines: RRun[][],
+  // (`dress`: what becomes of a pasted run, given the run that typed text would be like)
+  opts: ReplaceOpts & { lone?: boolean; dress?: (run: RRun, typed: RRun | undefined) => RRun } = {},
+  props?: ((p: RichPara) => RichPara)[],
+) {
   const over = typedOver(host, sel)
   sel = over.sel
   // (what is pasted ends with a line break: the paragraph after it is there already, and the caret goes to it)
@@ -391,12 +400,14 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
   const fallback = near?.tc ? (({ tc: _tc, ...rest }) => rest as RRun)(near) : near
   // pasted runs join the comment threads covering both sides of the paste, nothing else
   const cm = marksAt(p.runs, o)
-  const fill = (runs: RRun[]) => runs.map((r) => standing(withMarks(r.t === 'text' && !r.s && fallback ? { ...fallback, ...r, s: fallback.s, src: fallback.src } : r, cm), held))
+  const worn = (r: RRun) => (opts.dress ? opts.dress(r, fallback) : r.t === 'text' && !r.s && fallback ? { ...fallback, ...r, s: fallback.s, src: fallback.src } : r)
+  const fill = (runs: RRun[]) => runs.map((r) => standing(withMarks(worn(r), cm), held))
   if (lines.length === 1 && !after) {
     const ins = fill(lines[0])
     const runs = normalize([...left, ...ins, ...right])
+    // (`lone`: the line is a paragraph of its own, and `props[0]` is for it too, as for an empty one)
     const now = host.withRuns(p, runs)
-    host.replace(plan.pas, [props?.[0] && !plen(p.runs) ? props[0](now) : now], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
+    host.replace(plan.pas, [props?.[0] && (opts.lone || !plen(p.runs)) ? props[0](now) : now], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
     return
   }
   const out: RichPara[] = []
@@ -1378,6 +1389,10 @@ export class RichInput {
     }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.shiftKey && !e.altKey) {
       if (at && collapsed(at) && this.host.arrow?.(at, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
+      return
+    }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mod && !e.shiftKey && !e.altKey) {
+      if (at && collapsed(at) && this.host.arrowLine?.(at, e.key === 'ArrowDown' ? 1 : -1)) e.preventDefault()
       return
     }
     if (e.key === 'Tab' && !mod) {

@@ -154,16 +154,32 @@
  *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
  *   presentation has its time in UTC
  * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
- * - 74: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
+ * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
+ *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
+ *   written into the shape
+ * - 69: a number entered with a format of its own (`fmt` with `value`: today's date by a key) gives its cell that format
+ * - 70: a document converted from DOC, RTF or ODT says in its settings whether the spaces of two paragraphs are added up
+ * - 71: a classic PowerPoint comment that answers another is a reply in its thread (deleted with it); the text of a Word
+ *   comment has its hyphens and symbols
+ * - 72: `<sup>` and `<sub>` in a Markdown file are raised and lowered text, not text, so the places in its paragraphs are
+ *   others (each copy reads the upload itself; see `MARKDOWN_REV`)
+ * - 73: what a reader does not implement in `mc:AlternateContent` is read from its Fallback: ink of a document is a
+ *   picture, whose new size or words go to the ink too; on a slide ink is moved with its picture
+ * - 74: a fill or an outline of a slide's object shown from its `mc:Fallback` goes to the Fallback's shape too
+ * - 75: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
+ *   a LAMBDA written without any reads as the formula that calls it
+ * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
+ *   upload itself; see `MARKDOWN_REV`)
+ * - 95: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
  *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`)
  */
-export const OPS_REV = 74
+export const OPS_REV = 95
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 10
+export const MARKDOWN_REV = 76
 
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 49

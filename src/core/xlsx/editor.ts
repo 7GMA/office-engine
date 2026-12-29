@@ -53,7 +53,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, MAX_JOINED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -94,6 +94,8 @@ interface BookState {
 export interface Change {
   /** its number among the steps of undo made in this workbook */
   step?: number
+  /** one of several operations made as one (`sheetOps`): the step before it, taken back and made again with it */
+  joins?: number
   /** the paste of cells cut: the step before it that cleared them where they were, taken back and made again with it */
   with?: number
   sheet: number
@@ -614,7 +616,7 @@ type Parsed = ReturnType<typeof parseInput>
 
 /** the number an input brings with it (`CellInput.value`), which is not read from its text; a Text cell holds the text */
 function written(x: CellInput, style: number, fmt: string): Parsed | undefined {
-  return typeof x.value === 'number' && Number.isFinite(x.value) && fmt !== '@' ? { e: [T_NUM, x.value, style] } : undefined
+  return typeof x.value === 'number' && Number.isFinite(x.value) && fmt !== '@' ? { e: [T_NUM, x.value, style], want: x.fmt || undefined } : undefined
 }
 
 /**
@@ -688,6 +690,15 @@ export type { XfSpec }
 /** a format patch that may carry its format as content (`style`) besides a style index (`xf`, what an older version sends) */
 export type FmtPatchX = FmtPatch & { style?: XfSpec; skip?: SkipRows }
 
+/** see `StyleEditor.numFmts` */
+interface NumFmts {
+  byCode: Map<string, number>
+  byId: Map<number, string | undefined>
+  /** the highest number, 163 (the last one before a workbook's own) when there is none */
+  max: number
+  read: number
+}
+
 class StyleEditor {
   nodes: RChild[]
   root: RNode
@@ -699,6 +710,10 @@ class StyleEditor {
    * as the live one (collaboration snapshots rely on it).
    */
   private found = new Map<string, Map<string, number>>()
+  /** per list of children: its elements by the name asked for ('': all), and how many of the children were read (see `entries`) */
+  private lists = new WeakMap<RChild[], Map<string, { kids: RNode[]; read: number }>>()
+  /** per list of `<numFmt>`: what its first `read` say (see `numFmts`) */
+  private codes = new WeakMap<RNode[], NumFmts>()
   changed = false
 
   constructor(xml: string) {
@@ -716,11 +731,45 @@ class StyleEditor {
     return n
   }
 
+  /**
+   * `kidsOf` of a section, kept: a table can have tens of thousands of entries, and each of them is asked for by its
+   * index. Nothing has to say that the table changed: an entry is only added after the others (`append`), and is read
+   * when the list is next asked for; one taken out gives the section another list of children (`truncate`). To be read
+   * only, and not held on to while entries are added.
+   */
+  private entries(sec: RNode | undefined, tag = ''): RNode[] {
+    if (!sec) return []
+    let by = this.lists.get(sec.c)
+    if (!by) this.lists.set(sec.c, (by = new Map()))
+    let l = by.get(tag)
+    if (!l) by.set(tag, (l = { kids: [], read: 0 }))
+    for (; l.read < sec.c.length; l.read++) {
+      const k = sec.c[l.read]
+      if (isNode(k) && (!tag || local(k.q) === tag)) l.kids.push(k)
+    }
+    return l.kids
+  }
+
+  /** the number formats of the table by their code and by their number: of two entries alike the first */
+  private numFmts(): NumFmts {
+    const list = this.entries(kidOf(this.root, 'numFmts'), 'numFmt')
+    let n = this.codes.get(list)
+    if (!n) this.codes.set(list, (n = { byCode: new Map(), byId: new Map(), max: 163, read: 0 }))
+    for (; n.read < list.length; n.read++) {
+      const id = Number(getAttr(list[n.read], 'numFmtId'))
+      const code = getAttr(list[n.read], 'formatCode')
+      if (code !== undefined && !n.byCode.has(code)) n.byCode.set(code, id)
+      if (!n.byId.has(id)) n.byId.set(id, code)
+      n.max = Math.max(n.max, id)
+    }
+    return n
+  }
+
   private append(sectionName: string, node: RNode): number {
     const sec = this.section(sectionName)
     sec.c.push(node)
     sec.self = false
-    const n = kidsOf(sec).length
+    const n = this.entries(sec).length
     setAttr(sec, 'count', String(n))
     this.changed = true
     return n - 1
@@ -730,7 +779,7 @@ class StyleEditor {
     let m = this.found.get(sectionName)
     if (!m) {
       const idx = new Map<string, number>()
-      kidsOf(kidOf(this.root, sectionName)).forEach((k, i) => {
+      this.entries(kidOf(this.root, sectionName)).forEach((k, i) => {
         const s = serialize([k])
         if (!idx.has(s)) idx.set(s, i)
       })
@@ -752,7 +801,9 @@ class StyleEditor {
 
   /** `own`: the table's own entry of that code first, when it has one (a format as content is the entry it was taken from) */
   private numFmtId(code: string, own = false): number {
-    if (own) for (const f of kidsOf(kidOf(this.root, 'numFmts'), 'numFmt')) if (getAttr(f, 'formatCode') === code) return Number(getAttr(f, 'numFmtId'))
+    const { byCode, max } = this.numFmts()
+    const had = byCode.get(code)
+    if (own && had !== undefined) return had
     // By its number, a format that is the same in every Excel only. The currency and accounting ones (5–8, 41–44)
     // are of the reader's own currency, and 23–36, 50–58 of an East Asian Excel alone: written by number, "$" would
     // show as "€" elsewhere, a Chinese date as m/d/yyyy.
@@ -760,31 +811,24 @@ class StyleEditor {
       const id = Number(key)
       if (c === code && (id <= 4 || (id >= 9 && id <= 22) || (id >= 37 && id <= 40) || (id >= 45 && id <= 49))) return id
     }
-    const sec = kidOf(this.root, 'numFmts')
-    let max = 163
-    for (const f of kidsOf(sec, 'numFmt')) {
-      const id = Number(getAttr(f, 'numFmtId'))
-      if (getAttr(f, 'formatCode') === code) return id
-      max = Math.max(max, id)
-    }
+    if (had !== undefined) return had
     this.append('numFmts', el(this.P + 'numFmt', { numFmtId: String(max + 1), formatCode: code }))
     return max + 1
   }
 
   /** the format `xfIndex` as content (see `XfSpec`) */
   spec(xfIndex: number): XfSpec {
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const x = clone(xfs[xfIndex] ?? xfs[0] ?? el(this.P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     const of = (section: string, attr: string): string | undefined => {
-      const k = kidsOf(kidOf(this.root, section))[Number(getAttr(x, attr) ?? 0) || 0]
+      const k = this.entries(kidOf(this.root, section))[Number(getAttr(x, attr) ?? 0) || 0]
       return k ? serialize([k]) : undefined
     }
     const out: XfSpec = { xf: '', font: of('fonts', 'fontId'), fill: of('fills', 'fillId'), border: of('borders', 'borderId') }
     const id = Number(getAttr(x, 'numFmtId') ?? 0) || 0
     if (id >= 164) {
-      const f = kidsOf(kidOf(this.root, 'numFmts'), 'numFmt').find((n) => Number(getAttr(n, 'numFmtId')) === id)
-      const code = f && getAttr(f, 'formatCode')
-      if (code !== undefined && code !== null) out.numFmt = code
+      const code = this.numFmts().byId.get(id)
+      if (code !== undefined) out.numFmt = code
     }
     // the indexes are this table's: each is set to 0 where it is (not taken away), so that `adopt` puts the receiving
     // table's in the same place and an entry of the same content, attribute for attribute, is found as the same
@@ -812,7 +856,7 @@ class StyleEditor {
 
   /** the format `xfIndex` with or without the mark of text typed after an apostrophe */
   quoted(xfIndex: number, on: boolean): number {
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const xf = clone(xfs[xfIndex] ?? xfs[0] ?? el(this.P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     if (on) setAttr(xf, 'quotePrefix', '1')
     else setAttr(xf, 'quotePrefix', undefined)
@@ -824,11 +868,11 @@ class StyleEditor {
     const hit = this.cache.get(key)
     if (hit !== undefined) return hit
     const P = this.P
-    const xfs = kidsOf(this.section('cellXfs'), 'xf')
+    const xfs = this.entries(this.section('cellXfs'), 'xf')
     const xf = clone(xfs[xfIndex] ?? xfs[0] ?? el(P + 'xf', { numFmtId: '0', fontId: '0', fillId: '0', borderId: '0' }))
     const fontKeys = ['b', 'i', 'u', 'strike', 'color', 'sz', 'font'] as const
     if (fontKeys.some((k) => k in patch)) {
-      const fonts = kidsOf(this.section('fonts'), 'font')
+      const fonts = this.entries(this.section('fonts'), 'font')
       const font = clone(fonts[Number(getAttr(xf, 'fontId') ?? 0)] ?? fonts[0] ?? el(P + 'font'))
       const put = (l: string, n: RNode | undefined) => setOrdered(font, n, l, FONT_ORDER)
       if (patch.b !== undefined) put('b', patch.b ? el(P + 'b') : undefined)
@@ -859,7 +903,7 @@ class StyleEditor {
     }
     if (patch.border) {
       const sides = (patch as FmtPatch & { sides?: Record<string, boolean> }).sides ?? {}
-      const borders = kidsOf(this.section('borders'), 'border')
+      const borders = this.entries(this.section('borders'), 'border')
       const b = clone(borders[Number(getAttr(xf, 'borderId') ?? 0)] ?? borders[0] ?? el(P + 'border'))
       const color = officeHex(patch.borderColor) ?? '000000'
       const order = ['left', 'start', 'right', 'end', 'top', 'bottom', 'diagonal', 'vertical', 'horizontal']
@@ -907,7 +951,7 @@ class StyleEditor {
     const out: Record<string, number> = {}
     for (const name of ['numFmts', 'fonts', 'fills', 'borders', 'cellXfs']) {
       const sec = kidOf(this.root, name)
-      const n = kidsOf(sec).length
+      const n = this.entries(sec).length
       out[name] = !sec ? ABSENT : !n && sec.self ? EMPTY : n
     }
     return out
@@ -917,7 +961,7 @@ class StyleEditor {
     for (const [name, was] of Object.entries(m)) {
       const sec = kidOf(this.root, name)
       const len = Math.max(0, was)
-      const kids = kidsOf(sec)
+      const kids = this.entries(sec)
       if (!sec || kids.length < len || (kids.length === len && was >= 0)) continue
       const drop = new Set<RChild>(kids.slice(len))
       sec.c = sec.c.filter((c) => !drop.has(c))
@@ -943,8 +987,11 @@ export class XlsxEditor {
 
   /** the steps undo and redo can take back now */
   get history(): { undo: number; redo: number } {
-    // (a cut and paste is two of them)
-    const count = (stack: Change[]) => stack.length - stack.filter((x) => x.with !== undefined && stack.some((y) => y.step === x.with)).length
+    // (a cut and paste is two of them, several operations made as one are as many)
+    const count = (stack: Change[]) => {
+      const steps = new Set(stack.map((x) => x.step))
+      return stack.filter((x) => (x.with === undefined || !steps.has(x.with)) && (x.joins === undefined || !steps.has(x.joins))).length
+    }
     return { undo: count(this.undoStack), redo: count(this.redoStack) }
   }
   private styleEd?: StyleEditor
@@ -1519,13 +1566,31 @@ export class XlsxEditor {
     // (the list goes on filling while the action computes; only a room rolls a change back)
     if (this.wb.calc.shared) ch.circles = this.wb.calc.computed
     this.undoStack.push(ch)
-    if (this.undoStack.length > 200) {
-      const gone = this.undoStack.shift()!
-      // (cells cut go with their paste: taken back alone, it would leave them nowhere)
-      if (this.undoStack[0].with === gone.step) this.undoStack.shift()
-    }
+    if (!this.keeping) this.dropOldest()
     this.redoStack = []
     return sized
+  }
+
+  private dropOldest() {
+    while (this.undoStack.length > 200) {
+      let gone = this.undoStack.shift()!
+      // (cells cut go with their paste: taken back alone, it would leave them nowhere. So do operations made as one)
+      while (gone.step !== undefined && (this.undoStack[0]?.with === gone.step || this.undoStack[0]?.joins === gone.step)) gone = this.undoStack.shift()!
+    }
+  }
+
+  /** what is made in several steps and taken back where one is refused is being made: the oldest steps go once it is done */
+  private keeping = false
+
+  private async keepSteps<T>(make: () => Promise<T>): Promise<T> {
+    const outer = this.keeping
+    this.keeping = true
+    try {
+      return await make()
+    } finally {
+      this.keeping = outer
+      if (!outer) this.dropOldest()
+    }
   }
 
   /**
@@ -1777,9 +1842,17 @@ export class XlsxEditor {
     return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
+  /**
+   * While several operations are made or taken back as one: another follows (`more`), so all formulas are computed once,
+   * after the last of them (`owed`: they are to be).
+   */
+  private later?: { more: boolean; owed: boolean }
+
   /** after rows/columns moved: rebuild the dependency graph and recompute every formula */
   private recalcAll(): number[] {
     this.wb.calc.invalidate()
+    if (this.later) this.later.owed = this.later.more
+    if (this.later?.more) return []
     const all: { sheet: number; key: number }[] = []
     for (const [sheet, d] of this.wb.sheetsData) for (const key of d.formulas.keys()) all.push({ sheet, key })
     return [...this.wb.calc.recalc([], all.sort(inOrder))]
@@ -1867,7 +1940,9 @@ export class XlsxEditor {
       const st = getEntry(d, x.r, x.c)?.[2] ?? this.lockStyleAt(d, x.r, x.c)
       const ctx = this.inputContext(st, opts)
       const p = written(x, st, ctx.fmt) ?? (await this.typedInput(sheet, d, x.r, x.c, x.input, st, ctx, lists))
-      const { value: _, ...cell } = x
+      const { value, ...cell } = x
+      // (a format is of a formula, or of the number that came with it: not of a text that reads as one)
+      if (p.f === undefined && value === undefined) delete cell.fmt
       out.push({
         ...cell,
         ...reading(x.input, p),
@@ -2160,7 +2235,11 @@ export class XlsxEditor {
       // (a table's header is a name: what is typed there is text, whatever it looks like)
       if (input !== '' && input[0] !== "'" && isHeader(r, c)) p = { e: [T_STR, input, st] }
       else if (asText?.has(key) && input !== '') p = { e: [T_STR, input, st], quote: true }
-      else if (carried) p = readInput(input, x.read, st, xfs[st]?.numFmt ?? '')
+      else if (carried) {
+        p = readInput(input, x.read, st, xfs[st]?.numFmt ?? '')
+        // (a number that came with its format: the cell gets it, whatever format it has here)
+        if (p.e?.[0] === T_NUM && typeof fmt === 'string' && fmt && fmt.length <= 255) p.want = fmt
+      }
       else if (!opts.given && written(x, st, xfs[st]?.numFmt ?? '')) p = written(x, st, xfs[st]?.numFmt ?? '')!
       else {
         const ctx = this.inputContext(st, opts.given ? { ...opts, year: 0 } : opts)
@@ -3027,27 +3106,63 @@ export class XlsxEditor {
     this.apply(d, ch.cells, which)
     if (ch.lay) applyDelta(d, ch.lay, which)
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
-    const recalc = all ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
+    const recalc = all || (this.later?.owed && !this.later.more) ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
     const renamed = ch.follow && (which === 'prev' ? ch.renamed!.map((x) => ({ ...x, from: x.to, to: x.from })) : ch.renamed)
     return { sheet: ch.sheet, range: ch.range, ...(renamed ? { renamed } : {}), ...(moved ? { relocated: which === 'prev' ? relocationBack(moved) : moved } : {}), ...(ch.sheetwide ? { sheetwide: true } : {}), layout: ch.full || ch.lay || ch.book ? this.layout(ch.sheet) : undefined, recalc, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
+  /**
+   * Takes back (makes again) the step on top of `from`, and the ones it is one with (`Change.joins`): each result, the
+   * last with those before it. All formulas are computed again once, after the last.
+   */
+  private whole(from: Change[], one: () => XlsxEditResult | null, more: () => boolean): XlsxEditResult | null {
+    const results: XlsxEditResult[] = []
+    try {
+      do {
+        this.later = { owed: this.later?.owed ?? false, more: more() }
+        const res = from.length ? one() : null
+        if (res) results.push(res)
+      } while (this.later.more)
+    } finally {
+      this.later = undefined
+    }
+    const last = results.pop()
+    return last ? { ...last, ...(results.length ? { earlier: results } : {}) } : null
+  }
+
   undo(): XlsxEditResult | null {
+    const stack = this.undoStack
+    return this.whole(stack, () => this.undoOne(), () => {
+      // (cells cut were cleared by the operation before their paste, which has the link)
+      const at = stack.length - (stack.at(-1)?.with !== undefined && stack.at(-2)?.step === stack.at(-1)!.with ? 2 : 1)
+      return stack[at]?.joins !== undefined && stack[at - 1]?.step === stack[at].joins
+    })
+  }
+
+  redo(): XlsxEditResult | null {
+    const stack = this.redoStack
+    return this.whole(stack, () => this.redoOne(), () => {
+      const at = stack.length - (stack.at(-2)?.with !== undefined && stack.at(-2)!.with === stack.at(-1)?.step ? 2 : 1)
+      return stack[at - 1]?.joins !== undefined && stack[at - 1].joins === stack[at]?.step
+    })
+  }
+
+  private undoOne(): XlsxEditResult | null {
     const ch = this.undoStack.pop()
     if (!ch) return null
     this.redoStack.push(ch)
     const res: XlsxEditResult = { ...this.step(ch, 'prev'), undone: true }
-    return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undo()) : res
+    return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undoOne()) : res
   }
 
-  redo(): XlsxEditResult | null {
+  private redoOne(): XlsxEditResult | null {
     const ch = this.redoStack.pop()
     if (!ch) return null
     this.undoStack.push(ch)
     const res = this.step(ch, 'next')
-    return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redo()!, res) : res
+    return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redoOne()!, res) : res
   }
 
   // ---------------------------------------------------------------- collaboration
@@ -3569,6 +3684,41 @@ export class XlsxEditor {
   private async allSheets(): Promise<{ name: string; d: SheetData }[]> {
     await Promise.all(this.wb.sheets.map((s) => this.wb.loadSheet(s.index, () => {})))
     return this.wb.sheets.map((s) => ({ name: s.name, d: this.wb.sheetsData.get(s.index)! }))
+  }
+
+  /**
+   * Operations made one after the other (`make`: one of them), as one step of undo. One that is refused refuses them
+   * all: those before it are taken back, and what could be redone still can.
+   */
+  async sheetOps(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
+    if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
+    return this.keepSteps(() => this.makeAll(ops, make))
+  }
+
+  private async makeAll(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
+    await this.ready()
+    const [before, redo] = [this.steps, this.redoStack]
+    const made = (x: Change | undefined) => x?.step !== undefined && x.step > before
+    const results: XlsxEditResult[] = []
+    try {
+      // (what these write is not made of what cells show, as a paste or a fill may be)
+      const rows = ops.every((op) => op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols')
+      for (const [i, op] of ops.entries()) {
+        if (rows) this.later = { more: i < ops.length - 1, owed: false }
+        results.push(await make(op))
+        this.undoStack.forEach((x, i, all) => {
+          if (made(x) && made(all[i - 1]) && x.with === undefined) x.joins = all[i - 1].step
+        })
+      }
+    } catch (e) {
+      this.later = undefined
+      while (made(this.undoStack.at(-1))) this.undoOne()
+      this.redoStack = redo
+      throw e
+    } finally {
+      this.later = undefined
+    }
+    return results.length > 1 ? { ...results.pop()!, earlier: results } : (results[0] ?? null)
   }
 
   async sheetOp(sheet: number, given: SheetOp): Promise<XlsxEditResult> {
@@ -4197,7 +4347,11 @@ export class XlsxEditor {
    * Pastes cells that are still where they were cut (`clears`): they are cleared there first, and the two are one step
    * of undo. A paste that is refused leaves everything as it was. `cut` is called between the two.
    */
-  async pasteCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
+  pasteCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
+    return this.keepSteps(() => this.clearAndPaste(sheet, op, cut))
+  }
+
+  private async clearAndPaste(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
     await this.ready()
     const { from } = op
     const at = this.wb.sheets.findIndex((x) => x.path === from.sheet)

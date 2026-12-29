@@ -451,10 +451,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         }
         // (white space between two elements is no paragraph of its own; a no-break space is not white space)
         if (!pre && !cur && (read.from || read.special ? /^[ \t\r\n\f]*$/.test(text) : !text.trim())) continue
-        // a file is shown as a browser shows it, its no-break spaces kept; into a document they come as spaces
+        // a file and a mail are shown as a browser shows them, their no-break spaces kept; into a document they come as spaces
         if (pre) text = text.replace(/\r\n?/g, '\n')
-        // a file keeps its no-break spaces; in a paste or a mail only one that stands alone stays one
-        else if (read.from || read.special) text = text.replace(SPACES, ' ')
+        // a file and a mail (`layout`) keep their no-break spaces; in a paste only one that stands alone stays one
+        else if (read.from || read.special || layout) text = text.replace(SPACES, ' ')
         else text = text.replace(/[\s\u00a0]+/g, (m) => (m === '\u00a0' ? m : ' '))
         if (!text) continue
         add(toRun(text, c), child)

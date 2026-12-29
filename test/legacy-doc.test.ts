@@ -667,6 +667,13 @@ describe('Word 97 binary: settings of the document and the page', () => {
     expect((await made(() => {})).settings).not.toMatch(/trackRevisions|documentProtection|autoHyphenation/)
   })
 
+  test('the spaces of two paragraphs are added up in a file of Word 97, and in a later one that says so (#665)', async () => {
+    const add = '<w:compat><w:doNotUseHTMLParagraphAutoSpacing/><w:compatSetting '
+    expect((await made(() => {})).settings).toContain(add)
+    expect((await made((d) => (d.dopBits = { 512: 0x04, 543: 0 }))).settings).toContain(add)
+    expect((await made((d) => (d.dopBits = { 512: 0xfb, 543: 0 }))).settings).not.toContain('doNotUseHTML')
+  })
+
   test('the page colour (#874)', async () => {
     // (COLORREF: red in the low byte)
     const { document, settings } = await made((d) => (d.background = { fill: 0x00ffff }))

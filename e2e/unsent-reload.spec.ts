@@ -70,7 +70,8 @@ const records = (page: Page) =>
       }),
   )
 const typeDocx = async (v: Viewer, text: string) => {
-  await v.page.locator('.de-page-inner').first().click()
+  // (a paragraph, not the middle of the page: by the fonts of the machine that is the picture, which takes no typing)
+  await v.page.locator('.de-page-inner [data-pa="0"]').click()
   await v.page.keyboard.press('End')
   await v.page.keyboard.type(text)
 }

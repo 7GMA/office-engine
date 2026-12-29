@@ -1,6 +1,7 @@
 import { passwordError } from '../filetype'
 import { isCfb } from '../legacy/cfb'
 import { isWebImage } from '../opc'
+import { drawsStored, storedPixels } from '../stored'
 import { pictureUrl } from '../svgfile'
 import { sourceError, type DocSource } from '../source'
 import type { Events, Evt, FileKind, Methods, OpenParams, OpenResult, Req, Res } from './protocol'
@@ -169,11 +170,14 @@ export class DocumentClient {
     return () => set!.delete(fn as (d: unknown) => void)
   }
 
-  /** Object URL for a package part (images, media). Cached per client; revoked on destroy. */
+  /**
+   * Object URL for a package part (images, media). Cached per client; revoked on destroy. A photo of an Office document
+   * comes without its EXIF turn: the stored pixels are what is meant there, on the screen and in any canvas.
+   */
   mediaUrl(path: string): Promise<string> {
     let p = this.urls.get(path)
     if (!p) {
-      p = this.call('part', path).then(pictureUrl)
+      p = this.call('part', path).then(async (blob) => pictureUrl(drawsStored(this.info) ? await storedPixels(blob) : blob))
       this.urls.set(path, p)
     }
     return p

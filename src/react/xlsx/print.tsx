@@ -10,7 +10,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, wrapHeights } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
-import { acrossEnd, fills, fillTimes, mayRunOver, spreadPitch } from '../../core/xlsx/textrun'
+import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { type Strings } from '../strings/en'
@@ -52,6 +52,32 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
   return { data: out, looks, rowStyles }
 }
 
+
+/**
+ * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
+ * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print. `signal` gives
+ * the pages up.
+ */
+export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string, t: Strings, signs?: ShownSigns, signal?: AbortSignal): Promise<Printable | Blob> {
+  signal?.throwIfAborted()
+  // (the sheet on screen is printed, also one of a file whose sheets are all hidden)
+  const pages = client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, shown: signs, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  const given = new Promise<never>((_, reject) => {
+    signal?.addEventListener('abort', () => (client.call('pages.cancel').catch(() => {}), reject(signal.reason)), { once: true })
+  })
+  const out = await Promise.race([pages, given])
+  if ('pdf' in out) return out.pdf
+  // (one sheet, one paper: its pages' size is the paper's, and they hold their own margins)
+  const { w, h } = out.pages[0]
+  return {
+    node: null,
+    paper: out.pages,
+    size: `${w}px ${h}px`,
+    margin: '0',
+    fonts: out.fonts,
+    notice: out.total > out.pages.length ? t.xlsx.printOnlyFirstPages(out.pages.length, out.total, t.locale) : undefined,
+  }
+}
 
 const MAX_ROW = 1_048_575
 const MAX_COL = 16_383
@@ -233,7 +259,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
@@ -252,11 +278,15 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
             <span>{text.slice(fill[0])}</span>
           </span>
         )
-      const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
+      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const rtl = readsRtl(own, kind, raw)
+      const align = cellAlign(own, kind, raw)
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
-      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      let spill = !!text && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      // (a right-to-left one at the right runs over an empty neighbour before it)
+      const prev = cols[k - 1]
+      if (rtl && align === 'right') spill = !!text && !m && !whiteSpace && prev !== undefined && !cells.get(prev)?.[1] && !covered.has(key(r, prev))
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
         let end = c
@@ -284,11 +314,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)
-      if (align !== 'left') style.textAlign = align as CSSProperties['textAlign']
+      if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
       const valign = VALIGN[alignItems as string]
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
       if (color) style.color = cssColor(color)
+      if (rtl) style.direction = 'rtl'
+      else if (direction) style.direction = 'ltr'
       if (settle) {
         settle(style as Record<string, unknown>, r, c, m)
         const end = m ? Math.min(m.c1, lastC) : c

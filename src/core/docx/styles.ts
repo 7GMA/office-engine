@@ -148,10 +148,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'spacing': {
         const b = num(c.a.before)
         const a = num(c.a.after)
-        if (c.a.beforeAutospacing === '1' || c.a.beforeAutospacing === 'true') ps.before = 14
-        else if (b !== undefined) ps.before = b / 20
-        if (c.a.afterAutospacing === '1' || c.a.afterAutospacing === 'true') ps.after = 14
-        else if (a !== undefined) ps.after = a / 20
+        // (a space and whether it is automatic are two things, each its own or the style's: `w:before` is what counts once
+        // `w:beforeAutospacing` is off. Off is said, `undefined`, to take it from the style.)
+        const auto = (v: string) => (v === '1' || v === 'true' || v === 'on' ? true : undefined)
+        if (b !== undefined) ps.before = b / 20
+        if (a !== undefined) ps.after = a / 20
+        if (c.a.beforeAutospacing !== undefined) ps.beforeAuto = auto(c.a.beforeAutospacing)
+        if (c.a.afterAutospacing !== undefined) ps.afterAuto = auto(c.a.afterAutospacing)
         const line = num(c.a.line)
         if (line !== undefined) {
           const rule = (c.a.lineRule as ParaStyle['lineRule']) ?? 'auto'
@@ -386,6 +389,7 @@ export class StyleSheet {
     const def = readDef(s)
     if (!def) return
     this.defs.set(def.id, def)
+    this.byName = undefined
     this.paraCache.clear()
     this.codeCache.clear()
   }
@@ -401,6 +405,26 @@ export class StyleSheet {
       this.codeCache.set(id, r)
     }
     return r ?? undefined
+  }
+
+  private byName?: Map<string, string>
+
+  /**
+   * The id of the paragraph style a field names: by name, alias or id, whatever their case, and a heading also by its
+   * level (`STYLEREF 1`) or what some languages of Word call it
+   */
+  paragraphStyle(name: string): string | undefined {
+    if (!this.byName) {
+      this.byName = new Map()
+      const paras = [...this.defs.values()].filter((d) => d.type === 'paragraph')
+      // (a name wins over an alias, and that over an id)
+      for (const d of paras) this.byName.set(d.id.toLowerCase(), d.id)
+      for (const d of paras) for (const a of kid(d.el, 'aliases')?.a.val?.split(',') ?? []) this.byName.set(a.trim().toLowerCase(), d.id)
+      for (const d of paras) this.byName.set(d.name.toLowerCase(), d.id)
+    }
+    const key = name.trim().toLowerCase()
+    const level = /^(?:(?:heading|überschrift|titre|título|titolo|标题|kop|rubrik|заголовок) ?)?([1-9])$/.exec(key)?.[1]
+    return this.byName.get(key) ?? (level ? this.byName.get(`heading ${level}`) : undefined)
   }
 
   /** the element of paragraph style `id`: what the style says itself, nothing inherited */

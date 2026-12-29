@@ -149,6 +149,12 @@ interface Walk {
   count: number
 }
 
+/** a shape's `rotation` in degrees clockwise: a number of them, or of 65536ths with `fd` */
+export function vmlRotation(v: string | undefined): number {
+  const spin = Number(v?.replace(/fd$/, ''))
+  return Number.isFinite(spin) ? (v?.endsWith('fd') ? spin / 65536 : spin) % 360 : 0
+}
+
 /**
  * One shape; `unit`: a group's children are placed in its own numbers, without units; `member`: one of several beside
  * each other in a `w:pict`, whose picture is drawn with the others
@@ -166,8 +172,7 @@ function shape(el: XEl, walk: Walk, depth: number, unit: boolean, member = false
   let dx = 0
   let dy = 0
   let flip = style('flip') ?? ''
-  const spin = Number(style('rotation')?.replace(/fd$/, ''))
-  const rot = Number.isFinite(spin) ? (style('rotation')?.endsWith('fd') ? spin / 65536 : spin) % 360 : 0
+  const rot = vmlRotation(style('rotation'))
   const xfrm = () =>
     node('xfrm', { ...(rot ? { rot: whole(rot * 60000) } : {}), ...(flip.includes('x') ? { flipH: '1' } : {}), ...(flip.includes('y') ? { flipV: '1' } : {}) }, [
       node('off', { x: whole(x * EMU_PT), y: whole(y * EMU_PT) }),
