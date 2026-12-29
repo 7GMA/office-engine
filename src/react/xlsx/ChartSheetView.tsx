@@ -2,13 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import type { SheetDrawing } from '../../core/xlsx/drawings'
 import type { ChartSheetInfo } from '../../core/xlsx/types'
-import { chartUrl, releaseChart } from '../common/chart'
+import { releaseChart } from '../common/chart'
 import { useSize } from '../common/hooks'
 import { useViewer } from '../common/Slots'
 import { useViewCommands } from '../controller'
 import type { Printable } from '../file/print'
-import { useStrings, type Strings } from '../strings'
-import { drawingEl } from './drawings'
+import { useStrings } from '../strings'
+import { drawingEl, PrintedDrawing } from './drawings'
 
 /** the size a chart sheet is printed at, on a page lying on its side */
 const PRINT_W = 960
@@ -82,10 +82,8 @@ export function ChartSheetView({ client, sheet, edits, goto, turnTab, takeFocus 
 }
 
 /** what printing a chart sheet prints */
-export async function chartPrintable(client: DocumentClient, sheet: ChartSheetInfo, strings: Strings): Promise<Printable> {
+export async function chartPrintable(client: DocumentClient, sheet: ChartSheetInfo): Promise<Printable> {
   const chart = await client.call('xlsx.chartSheet', sheet.path)
   const style = { width: PRINT_W, height: PRINT_H }
-  // (its picture is made for this page and let go with the model, when the page is gone)
-  if (chart?.model) chartUrl(chart.model, PRINT_W, PRINT_H)
-  return { node: drawingEl(sheet.path, chart ?? { kind: 'chart', title: sheet.name }, style, strings), size: 'landscape', margin: '12mm' }
+  return { node: <PrintedDrawing d={chart ?? { kind: 'chart', title: sheet.name }} style={style} />, size: 'landscape', margin: '12mm' }
 }

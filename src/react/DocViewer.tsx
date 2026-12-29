@@ -33,6 +33,7 @@ import { openAsking, openedFrom, useDocument, type AskPassword } from './useDocu
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
+import { TOO_LARGE } from '../collab/protocol'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
 import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
@@ -962,6 +963,8 @@ function Viewer(props: DocViewerProps) {
   const clearToast = useCallback(() => setToast(null), [])
   // the file opened but not whole (a CSV with more columns than a sheet holds): what is missing is said, not left to be found
   useEffect(() => client?.on('warning', (w) => setToast(w.text)), [client])
+  // (a workbook's view says why any edit was not made; a picture put in a document or a slide has nobody else to say it)
+  useEffect(() => (client?.kind === 'xlsx' ? undefined : collab.collab?.on('error', (e) => e.message === TOO_LARGE && setToast(tRef.current.collab.tooLarge))), [client, collab.collab, tRef])
   // a protected file is saved without its password: said when it opens, before anything is saved from it
   const unprotects = !!client?.info?.encrypted && canSave
   useEffect(() => {

@@ -12,6 +12,8 @@ export interface Printable {
   node: ReactNode
   /** what a web page has after it and paper does not (a document's footnotes and endnotes) */
   after?: ReactNode
+  /** what a web page opens from: 'rtl' for a sheet whose columns run from the right, so that column A is in view */
+  dir?: 'rtl'
   /** CSS `@page` size: '612pt 792pt', 'landscape', 'auto' */
   size: string
   /** named `@page` sizes, for pages that set `page: <name>` (paper of several sizes) */
@@ -26,6 +28,8 @@ export interface Printable {
   title?: string
   /** font files the content names by family, which the page printed from does not have */
   fonts?: SvgPages['fonts']
+  /** a picture shown more than once is written into the web page once */
+  sharePictures?: boolean
   /** pages that are SVG pictures, in place of `node`: added a few at a time, so that the tab answers */
   paper?: SvgPages['pages']
 }
@@ -59,6 +63,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
 @media screen {
   .de-print-paper { content-visibility: auto; }
 }
+.de-print-sheet[dir='rtl'] td { direction: ltr; }
 /* position: own paint layer, so clipping cells after layout (fitText) stays cheap */
 .de-print-table { position: relative; border-collapse: collapse; table-layout: fixed; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
@@ -67,6 +72,13 @@ html, body { margin: 0; padding: 0; background: #fff; }
 /* the link of a cell looks as its cell does; an address in a text is underlined, as in the grid */
 :where(.de-print-table) a { color: inherit; text-decoration: none; }
 .de-print-table { --de-sheet-link: #1155cc; }
+/* what stands over the cells of a sheet, placed from the corner of the cell it starts in */
+.de-print-table .de-print-drawing { position: absolute; font: 13px/1.4 system-ui, sans-serif; white-space: normal; text-align: start; text-decoration: none; color: #000;
+  --de-text: #1f2328; --de-muted: #656d76; --de-border: #d0d7de; --de-chrome: #f6f8fa; --de-accent: #2563eb; pointer-events: none; }
+.de-print-text { display: block; padding-bottom: 1px; }
+.de-print-mark { position: absolute; top: 0; inset-inline-end: 0; width: 0; height: 0; border-top: 8px solid #f29900; border-inline-start: 8px solid transparent; }
+/* (its sides are its own direction's: the corner towards the sheet's last column, whatever the cell reads) */
+.de-print-sheet[dir='rtl'] .de-print-mark { direction: rtl; }
 .de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
 .de-print-note { display: flex; gap: 8px; margin-top: 8px; }
 .de-print-note > div { flex: 1; min-width: 0; }
@@ -411,25 +423,58 @@ function linkNotes(host: HTMLElement) {
   }
 }
 
+/**
+ * Each picture (`<img>`) shown more than once becomes an element of its size whose background is the picture, named by a
+ * class: the rules returned hold each address once.
+ */
+function sharedPictures(host: HTMLElement): string {
+  const by = new Map<string, HTMLImageElement[]>()
+  for (const img of host.querySelectorAll('img')) {
+    const src = img.getAttribute('src')
+    // (an SVG picture has a data: URL from the start; a very short one costs less than the rule would)
+    if (!src || !(src.startsWith('blob:') || (src.length > 1000 && /^data:image\/[\w+.-]+;base64,[\w+/=]*$/.test(src)))) continue
+    const had = by.get(src)
+    if (had) had.push(img)
+    else by.set(src, [img])
+  }
+  let rules = ''
+  let n = 0
+  for (const [src, all] of by) {
+    if (all.length < 2) continue
+    const name = `de-shared-${++n}`
+    rules += `.${name} { background: url("${src}") 0 0 / 100% 100% no-repeat; }\n`
+    for (const img of all) {
+      const span = host.ownerDocument.createElement('span')
+      for (const a of img.attributes) if (a.name !== 'src' && a.name !== 'alt' && a.name !== 'draggable') span.setAttribute(a.name, a.value)
+      span.classList.add(name)
+      if (img.alt) (span.setAttribute('role', 'img'), span.setAttribute('aria-label', img.alt))
+      img.replaceWith(span)
+    }
+  }
+  return rules
+}
+
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
   title = p.title ?? title
   const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings, { file: true })
   try {
     linkNotes(m.host)
+    let shared = p.sharePictures ? sharedPictures(m.host) : ''
     let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="-?[\d.]+")/g, '')
-    const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
+    const blobs = new Set((body + shared).match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
       try {
         const data = await toDataUrl(await (await fetch(url)).blob())
         body = body.split(url).join(data)
+        shared = shared.split(url).join(data)
       } catch {
         // revoked: the picture is left out
       }
     }
     const html =
-      `<!doctype html>\n<html${p.lang ? ` lang="${esc(p.lang).replace(/"/g, '&quot;')}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-      `<title>${esc(title)}</title><style>${cssFor(p)}</style></head><body>${body}</body></html>\n`
+      `<!doctype html>\n<html${p.lang ? ` lang="${esc(p.lang).replace(/"/g, '&quot;')}"` : ''}${p.dir ? ` dir="${p.dir}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<title>${esc(title)}</title><style>${cssFor(p)}${shared}</style></head><body>${body}</body></html>\n`
     return new Blob([html], { type: 'text/html;charset=utf-8' })
   } finally {
     m.dispose()
