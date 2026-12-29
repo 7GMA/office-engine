@@ -91,10 +91,13 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
   const linked: (Construct | undefined)[] = []
   for (const [id, list] of stretches) {
     const c = constructOf(table, id)!
+    let end = -1
     for (const [from, to] of list) {
       if (isLink(c)) {
         if (!c.bare) {
-          out.shown.push(c)
+          // (a formula or a footnote's mark in its text has no link here: the text on both sides is still one)
+          if (end < 0 || at.slice(end, from).some((r) => !r.math && !r.note)) out.shown.push(c)
+          end = to
           for (let k = from; k < to; k++) linked[k] = c
         }
         continue

@@ -492,10 +492,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // offsets depend on (`stamp`).
   const focused = () => (pagesRef.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement ?? null
   const jumpFrom = (stamp: string) => ({ active: focused(), stamp })
-  const jumpLands = (from: ReturnType<typeof jumpFrom>, stamp: string) => {
+  const jumpEnds = (from: ReturnType<typeof jumpFrom>, stamp: string) => {
     const now = focused()
-    return isEditing && stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === document.body)))
+    return stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === document.body)))
   }
+  const jumpLands = (from: ReturnType<typeof jumpFrom>, stamp: string) => isEditing && jumpEnds(from, stamp)
   const stampOf = (b: Block | undefined, text = true) => (!b ? '' : b.t === 'p' ? `${b.pid}` + (text ? `\n${runsText(b.runs as RRun[])}` : '') : b.t === 'tbl' ? `t${b.tid}` : b.t)
   const totalW = Math.max(size.w, pageW * z + PAD * 2)
   const leftOf = (box: PageSetup) => Math.max(PAD, (totalW - box.w * PX * z) / 2)
@@ -1605,18 +1606,28 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const pa = s.box === undefined && editable(p) ? s.pa : undefined
     return {
       page: pageOfPos(s.at, s.box ?? o),
+      after: pa === undefined ? undefined : { pa, o: o + 1 },
+      stamp: stampOf(p),
       shown: (root: HTMLElement): Range | undefined => (pa !== undefined ? paraRanges(root, pa, o, o + 1) : rangesIn(drawnUnaddressed(root).get(drawnKey(p)) ?? [], o, o + 1))[0],
     }
   }
-  /** the text of a footnote below the pages at the top of the view, or its mark in the text a third down the view */
+  /**
+   * The text of a footnote below the pages at the top of the view, or its mark in the text a third down the view. The
+   * keyboard goes along: from the mark to the number of the note, and back to the mark (the caret behind it when editing)
+   */
   const gotoFootnote = (id: string, back = false) => {
     const ref = back ? noteRefAt('foot', id) : undefined
     if (back && (!ref || ref.page < 0)) return
+    const from = jumpFrom(ref?.stamp ?? '')
     scrollToY(ref ? tops[ref.page] - 16 : acc)
     afterScroll(() => {
       const sc = scrollRef.current
       const el = ref ? pagesRef.current && ref.shown(pagesRef.current) : belowRef.current?.querySelector(`[data-footnote="${CSS.escape(id)}"]`)
       if (sc && el) scrollByY(el.getBoundingClientRect().top - sc.getBoundingClientRect().top - (ref ? sc.clientHeight / 3 : 24))
+      if (!jumpEnds(from, back ? (noteRefAt('foot', id)?.stamp ?? '') : '')) return
+      if (ref?.after && isEditing) return void editor.input.restore({ a: ref.after, f: ref.after })
+      const to = ref ? pagesRef.current?.querySelector<HTMLElement>(`a[data-note-to="${CSS.escape(id)}"]`) : (el as Element | null | undefined)?.querySelector('button')
+      to?.focus({ preventScroll: true })
     })
   }
   const backRef = useRef(gotoFootnote)

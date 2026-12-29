@@ -184,3 +184,29 @@ describe('@office-engine/markdown', () => {
     expect(html).not.toMatch(/<img|<script|javascript:/)
   })
 })
+
+test('a mark in the text of a link: the link stays as it is written when something else is edited, a formula in one too', async () => {
+  for (const link of ['[li[^1]nk](https://e.org "T")', '[li$x$nk](https://e.org)'])
+    expect(await edited(`a ${link} b[^1]\n\nEnd\n\n[^1]: Note.\n`, (d) => opInsert(d.ed, caret(spot(d, 'End')), '!'))).toEqual({ text: `a ${link} b[^1]\n\nEnd!\n\n[^1]: Note.\n`, lost: [] })
+})
+
+test('text with marks copied, cut or dragged within the document keeps them, as often as it is put in', async () => {
+  const defs = '\n\n[^1]: One.\n\n[^b]: Two.\n'
+  for (const text of ['one[^1]', '**bo[^1]ld**', 'x $y$[^1]', 'one[^1][^b]', 'one[^1] and[^1]'])
+    for (const how of ['copy', 'cut', 'drag'] as const) {
+      const md = `S ${text} z[^b]\n\nEnd${defs}`
+      const d = await open(md)
+      const data = new Map<string, string>()
+      const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+      const len = runsText((d.st.blocks[0] as Paragraph).runs as RRun[]).length
+      const sel: Sel = { a: { pa: '0', o: 2 }, f: { pa: '0', o: len - 3 } }
+      if (how === 'drag') d.ed.carry(sel, dt, false), d.ed.remove(sel)
+      else d.ed.copy(sel, dt, how === 'cut')
+      d.ed.pasteRich(caret({ pa: '1', o: 3 }), dt)
+      d.ed.pasteRich(caret({ pa: '1', o: 0 }), dt)
+      expect(await d.save()).toEqual({ text: `S ${how === 'copy' ? text : ''} z[^b]\n\n${text}End${text}${defs}`, lost: [] })
+      while (d.ed.canUndo) d.ed.undo()
+      expect((await d.save()).text).toBe(md)
+      d.client.destroy()
+    }
+})
