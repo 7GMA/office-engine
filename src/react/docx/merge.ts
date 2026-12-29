@@ -182,6 +182,9 @@ export function relooked(before: Paragraph[], next: Paragraph[], cuts: Cut[]): L
         text.push([1, ''])
       }
       // (not where in the file each comes from: runs alike become one, which has that of the first)
+      // (a paragraph mark marked as a change, or no longer: the paragraph's look, for this)
+      const mark = starts[j] + plen(ps[j].runs as RRun[])
+      if (ps[j].end && mark >= x && mark <= y) paras.push(stable(ps[j].end))
       for (const r of sliceRuns(ps[j].runs as RRun[], Math.max(0, x - starts[j]), y - starts[j])) text.push([plen([r]), stable(r.t === 'text' ? { ...r, text: '', src: undefined, rp: undefined } : r)])
     }
     return { paras: paras.join(), text }
@@ -352,7 +355,10 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit 
     into[i] = rows.length
     const [won, lost] = !p || (q && !mine) ? [q!, p] : [p, q]
     // (who gave it a look, or won a tie, need not be the one whose edit gave its mark one)
-    rows.push({ p: won.pd?.mark || !lost?.pd?.mark ? won : { ...won, pd: markedAs(won.pd, lost.pd.mark) }, part: isPart(ids, i), made: false, runs: [] })
+    let row = won.pd?.mark || !lost?.pd?.mark ? won : { ...won, pd: markedAs(won.pd, lost.pd.mark) }
+    // (a change of the paragraph mark that one of the two made is not lost to the other's look)
+    if (!row.end && lost?.end) row = { ...row, end: lost.end }
+    rows.push({ p: row, part: isPart(ids, i), made: false, runs: [] })
   }
   const insert = (s: Side, at: number, ins: number) =>
     put(s, at, at + ins, (j) => {

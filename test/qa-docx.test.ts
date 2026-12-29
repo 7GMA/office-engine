@@ -8,11 +8,17 @@ import { rebuildZip } from '../src/core/zipwrite'
 import { SaxParser, parseXml } from '../src/core/xml'
 import { formatNumber } from '../src/core/docx/numbering'
 import { resolveRuns, trackEdit } from '../src/react/docx/track'
-import { deleteRange, type RRun } from '../src/react/edit/rich'
+import { deleteRange, plen, type RRun, type Sel } from '../src/react/edit/rich'
 import type { Inline, Table, TrackMark } from '../src/core/docx/types'
 import { deleteRow, gridOf, mergeCells, newTable } from '../src/react/docx/tables'
 
 /** for a table where no cell has to be made */
+/** `trackEdit` of an edit that replaced the selection `on` (a caret: what is next to it) */
+const trackSel = (before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, on: Sel, mark: TrackMark) => {
+  const [a, b] = [on.a, on.f].sort((x, y) => Number(x.pa) - Number(y.pa) || x.o - y.o)
+  const last = before[Number(b.pa) - Number(pa0)]
+  return trackEdit(before, next, pa0, sel, on, mark, [a.o, plen(last.runs as RRun[]) - b.o])
+}
 const noPara = () => {
   throw new Error('a cell was made')
 }
@@ -340,7 +346,7 @@ describe('P3-030 deleting what another author inserted', () => {
     const o = 'Hello '.length
     const next = { ...p, runs: deleteRange(p.runs as RRun[], o, o + 3) as Inline[], edited: true }
     const sel = { a: { pa: '0', o }, f: { pa: '0', o: o + 3 } }
-    const r = trackEdit([before], [next], '0', sel, sel, ME)
+    const r = trackSel([before], [next], '0', sel, sel, ME)
     const del = r.next[0].runs.find((x) => x.t === 'text' && x.tc?.k === 'del') as Extract<Inline, { t: 'text' }>
     expect(del.text).toBe('new')
     expect(del.tc).toMatchObject({ k: 'del', author: 'Vy', ins: { k: 'ins', author: 'Lan' } })

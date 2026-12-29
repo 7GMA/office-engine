@@ -37,7 +37,8 @@ export function FilterCard(props: {
     setOff(new Set(shown ? data.values.filter((v) => !shown.has(v.toLowerCase())) : []))
     search.current?.focus()
   }, [data])
-  const label = (v: string) => v || t.xlsx.filterBlanks
+  const names = useMemo(() => new Map(data?.labels?.map((x, i) => [data.values[i], x])), [data])
+  const label = (v: string) => (names.get(v) ?? v) || t.xlsx.filterBlanks
   const found = useMemo(() => {
     const all = data?.values ?? []
     const needle = q.trim().toLowerCase()

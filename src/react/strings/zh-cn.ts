@@ -254,6 +254,7 @@ export const zhCn: Strings = {
 
   docx: {
     markdownLost: (what: string) => `Markdown 文件无法原样保留全部内容：${what}。`,
+    htmlLost: (what: string) => `HTML 文件无法按显示内容保留全部：${what}。`,
     markdownLoss: { link: '链接的写法', picture: '图片', html: 'HTML', footnote: '脚注', math: '公式', charref: '字符引用', container: '外层的引用或列表', format: '格式', indent: '缩进', break: '换行', cells: '合并单元格', content: '部分内容' },
     markdownLossAt: (what: string, at: string) => (at ? `“${at}”中的${what}` : what),
     status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages} 页 · ${words.toLocaleString(locale)} 字`,

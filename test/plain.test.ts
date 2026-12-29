@@ -349,7 +349,7 @@ describe('large plain documents', () => {
   })
 
   test('HTML keeps every paragraph beyond the browser function-argument limit', () => {
-    const ps = htmlParas('<h1>First</h1>' + '<p>paragraph</p>'.repeat(count) + '<h1>Last</h1>', false)
+    const ps = htmlParas('<h1>First</h1>' + '<p>paragraph</p>'.repeat(count) + '<h1>Last</h1>')
     expect(ps).toHaveLength(count + 2)
     expect(importedText(ps[0])).toBe('First')
     expect(importedText(ps[count])).toBe('paragraph')
@@ -515,10 +515,10 @@ describe('list items the reader finds', () => {
     expect(ps.map((p) => [p.list ?? '', p.heading ?? 0, textOf(p)])).toEqual([['', 3, 'Title'], ['', 0, 'text']])
   })
 
-  test('an HTML file is read flat and without pictures; a list after a list inside it knows it is the same one', () => {
+  test('an HTML file is read with its pictures; a list after a list inside it knows it is the same one', () => {
     const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWpAXQAAAABJRU5ErkJggg=='
-    const ps = htmlParas(`<p><img src="${png}"></p><ol start="3"><li>a<ul><li>x</li></ul></li><li>b</li></ol>`, false)
-    expect(ps.flatMap((p) => p.runs).some((r) => r.picture)).toBe(false)
+    const ps = htmlParas(`<p><img src="${png}"></p><ol start="3"><li>a<ul><li>x</li></ul></li><li>b</li></ol>`)
+    expect(ps.flatMap((p) => p.runs).some((r) => r.picture)).toBe(true)
     const items = ps.filter((p) => p.list)
     expect(items.map((p) => [p.list, p.level, p.start])).toEqual([['number', undefined, 3], ['bullet', undefined, undefined], ['number', undefined, undefined]])
     expect(items[2].listId).toBe(items[0].listId!)
@@ -538,11 +538,11 @@ describe('long web pages are read once', () => {
 
   // (each took the square of its length: 47 s for 400 kB of "<div ", 80 s of "<pre ")
   test('many start tags with no end', () => {
-    for (const tag of ['<div ', '<pre ']) expect(textsOf(quickly(() => htmlParas('<p>a</p>' + tag.repeat(80_000), false)))).toEqual(['a'])
+    for (const tag of ['<div ', '<pre ']) expect(textsOf(quickly(() => htmlParas('<p>a</p>' + tag.repeat(80_000))))).toEqual(['a'])
   })
 
   test('a diagram block of many "<" that close nothing', () => {
-    const ps = quickly(() => htmlParas('<div class="mermaid">graph LR\n A --> B ' + '<'.repeat(200_000) + '</div>', false))
+    const ps = quickly(() => htmlParas('<div class="mermaid">graph LR\n A --> B ' + '<'.repeat(200_000) + '</div>'))
     expect(ps.length).toBeGreaterThan(0)
   })
 
@@ -569,7 +569,7 @@ describe('long web pages are read once', () => {
   })
 
   test('diagram blocks: the class in any quotes, a code block of a language, a tag without its end after one', () => {
-    const drawn = (html: string) => htmlParas(html, false).filter((p) => p.image).length
+    const drawn = (html: string) => htmlParas(html).filter((p) => p.image).length
     expect(drawn(`<DIV data-a="1" class='x mermaid'>graph LR<br>A --&gt; B</DIV>`)).toBe(1)
     expect(drawn('<pre>\n <code class="language-dot">digraph { a -> b }</code>\n</pre>')).toBe(1)
     expect(drawn('<div class="mermaid">graph LR\nA --> B <pre class="mermaid">graph LR\nC --> D</pre>')).toBe(1)

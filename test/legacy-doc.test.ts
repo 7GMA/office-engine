@@ -795,3 +795,17 @@ describe('Word 97 binary: a page background described as a shape’s fill is', (
     expect(await made({ fill: 0x00ff0000, flags: 0x00100010 })).toContain('<w:background w:color="0000FF"/>')
   })
 })
+
+test('an alignment given only as the side of the page (sprmPJc80) keeps that side in a right-to-left paragraph', async () => {
+  const d = new DocBuilder()
+  const bidi = sprm(0x2441, 1)
+  // (the right side is where a right-to-left paragraph begins: nothing to say)
+  d.p('a', 0, [...bidi, ...sprm(0x2403, 2)])
+  d.p('b', 0, [...bidi, ...sprm(0x2403, 0)])
+  d.p('c', 0, [...sprm(0x2403, 2)])
+  // (both sprms, as Word writes them: the second is of the line, `end` here)
+  d.p('d', 0, [...bidi, ...sprm(0x2403, 0), ...sprm(0x2461, 2)])
+  d.p('e', 0, [...sprm(0x2403, 1), ...bidi])
+  const { paras } = await open(d.build())
+  expect(paras.map((p) => p.ps.align)).toEqual([undefined, 'left', 'right', 'left', 'center'])
+})

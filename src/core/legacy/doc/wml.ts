@@ -176,7 +176,9 @@ export function pPrXml(a: Pap, base: Pap, e: PExtra = {}): string {
   if (ind) x += `<w:ind${ind}/>`
   if (a.ctxSp !== base.ctxSp) x += onOff('contextualSpacing', a.ctxSp)
   if (a.mirror !== base.mirror) x += onOff('mirrorIndents', a.mirror)
-  if (a.jc !== base.jc) x += `<w:jc w:val="${JC[a.jc] ?? 'left'}"/>`
+  // (w:jc is of the line: left and right of the page are the other way round in a right-to-left paragraph)
+  const jc = (p: Pap) => (p.jcPage && p.bidi && (p.jc === 0 || p.jc === 2) ? 2 - p.jc : p.jc)
+  if (jc(a) !== jc(base)) x += `<w:jc w:val="${JC[jc(a)] ?? 'left'}"/>`
   if (a.outLvl !== base.outLvl && a.outLvl >= 0 && a.outLvl <= 9) x += `<w:outlineLvl w:val="${a.outLvl}"/>`
   if (e.markRPr) x += e.markRPr
   if (e.sectPr) x += e.sectPr

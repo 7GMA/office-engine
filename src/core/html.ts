@@ -3,10 +3,13 @@
  * (also in the worker, where a small DOM-free parser reads them).
  */
 import { awayWords, cleanAlt, outsidePicture } from './docx/away'
+import type { ImportPara } from './convert'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
-import { dict } from './dict'
+import { dataPicture } from './htmlimport'
+import { namedEntity } from './entities'
+import { hiddenBy, NOWHERE, placeOf, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
 const MAX_HTML_DEPTH = 512
@@ -25,12 +28,32 @@ export interface PastedPara {
   table?: PastedCell[][]
   /** the table has lines between its cells (a `border` attribute or style) */
   border?: boolean
+  /** a file read with where its text is (`Read`): the element that made the paragraph, when one did */
+  el?: LElement
+  /** a file only: where the paragraph stands */
+  place?: Place
+  /** a paragraph that is not read from text: a diagram's drawing (see `htmlParas`) */
+  atom?: ImportPara
   /** an empty line of the text (`<p><br></p>`), not a block with nothing in it: the look its line has */
+  /** the `<br>` of a file that ends the block it stands in, left out of the runs */
+  br?: LElement
   blank?: RunSet
+}
+
+/** what the save of a file needs of a reading (see plainmerge.ts): the node of the source each run is read from */
+export interface Read {
+  from?: Map<Inline, LNode>
+  /** an element read as a whole, in place of what it holds: its paragraphs, or null to read it as usual */
+  special?: (el: LElement) => PastedPara[] | null
+  /** set by the reading: what of the page is not shown, and where the table cell being read stands */
+  hidden?: (el: HElement) => boolean
+  place?: Place
 }
 
 /** a cell of a pasted table, with the paragraphs it holds */
 export interface PastedCell {
+  /** a file's: the `<td>` or `<th>` */
+  el?: LElement
   colSpan: number
   rowSpan: number
   paras: PastedPara[]
@@ -46,22 +69,28 @@ type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationL
 type HStyle = Partial<Record<StyleKey, string>>
 
 /** What the conversion reads of a node: a DOM node, or one of the light parser's */
-interface HNode {
+export interface HNode {
   readonly nodeType: number
   readonly textContent: string | null
   readonly childNodes: ArrayLike<HNode>
 }
-interface HElement extends HNode {
+export interface HElement extends HNode {
   readonly tagName: string
   readonly style: HStyle
   getAttribute(name: string): string | null
 }
 
 /** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it */
-type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean }
+export type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean }
 
-/** elements that are paragraphs, or hold them */
-const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE'])
+export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR'])
+/** the block elements that are a paragraph even when they hold nothing; any other is one only for the text it holds */
+const OWN_PARA = /^(?:P|LI|H[1-6]|PRE|TR|DT|DD)$/
+/** of them, those that are a block in a paste or a mail: there each but a list and the rows of a table is a paragraph */
+const PASTED_BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'DL', 'DT', 'DD', 'FIGURE'])
+const ROWS = /^(?:TABLE|TBODY|THEAD)$/
+/** the white space a browser shows as one space: a no-break space is not of it */
+export const SPACES = /[ \t\r\n\f]+/g
 /** elements that end the paragraph before them and the one in them, and are none themselves (`rich`) */
 const PARTS = new Set(['CENTER', 'NAV', 'ASIDE', 'MAIN', 'ADDRESS', 'FORM', 'FIELDSET', 'DETAILS', 'HR', 'BODY', 'HTML'])
 /** how such an element says that it is part of the sentence it is in */
@@ -72,6 +101,8 @@ const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCR
  * heading: the item would be a heading and a list item at once, and a web page written from it keeps only the item.
  */
 const ITEM_TEXT = /^(?:P|DIV)$/
+/** of a file: any other box that is not a paragraph of its own does too */
+const ITEM_BOX = /^(?:P|DIV|CENTER|SECTION|ARTICLE|MAIN|NAV|ASIDE|HEADER|FOOTER|ADDRESS|FORM|FIELDSET|DETAILS|SUMMARY|FIGURE|FIGCAPTION)$/
 
 function hex(color: string | null | undefined): string | undefined {
   if (!color) return undefined
@@ -93,7 +124,7 @@ function sizePt(v: string): number | undefined {
   return m[2] === 'px' ? n * 0.75 : m[2] === 'em' || m[2] === 'rem' ? n * 11 : n
 }
 
-function styleOf(el: HElement, base: Ctx): Ctx {
+export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
   const mk = base.paste ? el.getAttribute('data-oe-mk') : null
@@ -167,6 +198,9 @@ function styleOf(el: HElement, base: Ctx): Ctx {
 
 /** all that the `style` attribute of an element says, also what `HStyle` has no name for */
 const cssOf = (el: HElement) => parseStyle(el.getAttribute('style') ?? '') as Record<string, string | undefined>
+
+/** whether an element of a file is a block: one of `BLOCK`, but not one that says it is part of its sentence */
+export const isBlock = (el: LElement): boolean => BLOCK.has(el.tagName) && !(PARTS.has(el.tagName) && INLINE.test(cssOf(el as unknown as HElement).display ?? ''))
 
 const NOTHING = /^(?:0+\.?0*|\.0+)(?:%|[a-z]+)?$/i
 /**
@@ -272,7 +306,7 @@ function styledBorder(style: string): boolean {
 
 /**
  * Converts HTML (clipboard from Word, Google Docs, web pages; .html files) into paragraphs of formatted runs (`dom`: false reads it with the light parser also where DOMParser exists, as the worker does).
- * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines. A picture that does not come out is its alternative text, and a paragraph ends at a `<center>`, a `<form>`… too (`PARTS`). Without it (a file) pictures are left out, and those elements are read through: the save of an HTML file cuts its source by the same rules (see plainmerge.ts).
+ * `rich` (the clipboard, mail): data: pictures come out as picture runs and, with `tables`, tables as `table` paragraphs; else a table is flattened to tab-separated lines. A picture that does not come out is its alternative text, and a paragraph ends at a `<center>`, a `<form>`… too (`PARTS`). Without it pictures are left out, and those elements are read through. An HTML file is read by `fileParas`: there they are blocks (`isBlock`), which the save cuts its source by too (see plainmerge.ts).
  * `paste`: a paste into the editor, where what our own clipboard says (`data-oe-*`) counts and a picture that
  * does not come out leaves nothing; in a file or a mail it does not.
  * `layout` (a mail message): a table of one column that holds tables lays the page out (a newsletter's): its cells come
@@ -283,8 +317,13 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   return convert(body, rich?.paste ? { paste: true } : {}, !!rich, !!rich?.tables, !!rich?.layout)
 }
 
+/** the paragraphs of a file, from the tree of the light parser: the one reading of it, for the view and for the save */
+export function fileParas(root: LElement, read: Read): PastedPara[] {
+  return convert(root, {}, true, true, false, read)
+}
+
 /** elements whose background is a box's, not the text's (`layout`) */
-const BOXES = new Set([...BLOCK, ...PARTS, 'TD', 'TH', 'TFOOT'])
+const BOXES = new Set([...PASTED_BLOCK, ...PARTS, 'TD', 'TH', 'TFOOT'])
 
 /** the style of an element; with `layout`, the background of a box is left to the box */
 function styleIn(el: HElement, base: Ctx, layout: boolean): Ctx {
@@ -310,11 +349,15 @@ const SHOWN = new Set(['TABLE', 'IMG'])
 const laysOut = (table: HElement): boolean =>
   holds(table, TABLES) && tableRows(table).every((tr) => cellsOf(tr).filter((td) => textOf(td).trim() || holds(td, SHOWN)).length <= 1)
 
-function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout = false): PastedPara[] {
+function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout = false, read: Read = {}): PastedPara[] {
   const out: PastedPara[] = []
   let cur: PastedPara | null = null
+  const file = !!(read.from || read.special)
+  const hidden = read.hidden ?? (read.hidden = hiddenBy(styleSheets(root)))
+  /** where the block being read stands */
+  let place: Place = read.place ?? NOWHERE
   const para = (props: Partial<PastedPara> = {}) => {
-    cur = { runs: [], ...props }
+    cur = { runs: [], ...(file && place !== NOWHERE ? { place } : {}), ...props }
     out.push(cur)
     return cur
   }
@@ -324,18 +367,36 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   let item: PastedPara | null = null
   /** `item` while it has nothing in it but the white space of the source */
   const emptyItem = () => (item && item.runs.every((r) => r.t === 'text' && r.text === ' ') ? item : null)
+  /** a run of the current paragraph, read from `node` */
+  const add = (run: Inline, node: HNode) => {
+    ;(cur ?? para()).runs.push(run)
+    read.from?.set(run, node as LNode)
+  }
   const walk = (node: HNode, c: Ctx, list: 'bullet' | 'number' | undefined, depth: number, pre: boolean, listId?: object) => {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType === 3) {
         let text = child.textContent ?? ''
-        if (!pre) text = text.replace(/[\s ]+/g, (m) => (m.includes(' ') && m.length === 1 ? ' ' : ' '))
-        if (!text || (!pre && !cur && !text.trim())) continue
-        ;(cur ?? para()).runs.push(toRun(text, c))
+        // (white space between two elements is no paragraph of its own; a no-break space is not white space)
+        if (!pre && !cur && (read.from || read.special ? /^[ \t\r\n\f]*$/.test(text) : !text.trim())) continue
+        // a file is shown as a browser shows it, its no-break spaces kept; into a document they come as spaces
+        if (pre) text = text.replace(/\r\n?/g, '\n')
+        // a file keeps its no-break spaces; in a paste or a mail only one that stands alone stays one
+        else if (read.from || read.special) text = text.replace(SPACES, ' ')
+        else text = text.replace(/[\s\u00a0]+/g, (m) => (m === '\u00a0' ? m : ' '))
+        if (!text) continue
+        add(toRun(text, c), child)
         continue
       }
       if (child.nodeType !== 1) continue
       const el = child as HElement
-      if (SKIP.has(el.tagName)) continue
+      // (what a browser does not show is left out of a file's view; a save keeps it. A paste and a mail show it)
+      if (SKIP.has(el.tagName) || (file && hidden(el))) continue
+      const whole = read.special?.(el as LElement)
+      if (whole) {
+        out.push(...whole)
+        cur = null
+        continue
+      }
       const css = el.getAttribute('style') ?? ''
       // Word writes the list marker as text of its own, in an element it marks to be ignored: the paragraph is the item
       if (/mso-list:\s*ignore/i.test(css)) {
@@ -343,7 +404,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         continue
       }
       if (el.tagName === 'BR') {
-        ;(cur ?? para()).runs.push(toRun('\n', c))
+        add(toRun('\n', c), el)
         continue
       }
       // MathML that says its TeX (a Markdown formula, ours copied, KaTeX / Wikipedia): the formula; other MathML: its text
@@ -351,7 +412,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const tex = texAnnotation(el)
         if (tex !== null) {
           const math: TexMath = { tex, delim: el.getAttribute('display') === 'block' ? '$$' : '$' }
-          ;(cur ?? para()).runs.push({ t: 'ref', text: tex.trim(), s: c.sz ? { sz: c.sz } : {}, math })
+          add({ t: 'ref', text: tex.trim(), s: c.sz ? { sz: c.sz } : {}, math }, el)
           continue
         }
       }
@@ -366,14 +427,19 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       }
       if (el.tagName === 'IMG' && rich) {
         const src = (el.getAttribute('src') ?? '').trim()
-        const words = c.paste ? '' : altWords(el, c)
+        const words = c.paste || file ? '' : altWords(el, c)
         if (DATA_IMG.test(src) && src.length <= MAX_IMG) {
           const st = el.style
-          ;(cur ?? para()).runs.push({ t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste ? { href: c.href } : {}) } as Inline)
-        } else if (words) (cur ?? para()).runs.push(toRun(words, c))
+          const img = { t: 'img', target: src, w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
+          // (a file's: only one the document can hold, so what the reading says and what the view shows are one)
+          if (!file || dataPicture(src, img.w, img.h)) add(img, el)
+        } else if (words) add(toRun(words, c), el)
         continue
       }
       if (el.tagName === 'TABLE' && tables) {
+        cur = null
+        // (a file's caption is a paragraph before the table)
+        if (file) for (const k of Array.from(el.childNodes)) if (k.nodeType === 1 && (k as HElement).tagName === 'CAPTION') walk({ nodeType: 1, textContent: null, childNodes: [k] }, styleIn(el, c, layout), list, depth, pre, listId)
         cur = null
         if (layout && laysOut(el)) {
           const tc = styleIn(el, c, true)
@@ -388,24 +454,29 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           continue
         }
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
-        out.push({ runs: [], table: tableOf(el, c, rich, layout), ...(border ? { border } : {}) })
+        const table = tableOf(el, c, rich, layout, file ? { ...read, place: placeOf(el, place) } : { hidden })
+        // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
+        if (!file || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
-        if (cur && (cur as PastedPara).runs.length) (cur as PastedPara).runs.push(toRun('\t', c))
+        if (cur && (cur as PastedPara).runs.length) add(toRun('\t', c), el)
         walk(el, styleIn(el, c, layout), list, depth, pre, listId)
         continue
       }
       const st = styleIn(el, c, layout)
-      if (BLOCK.has(el.tagName)) {
+      if (file ? isBlock(el as LElement) : PASTED_BLOCK.has(el.tagName)) {
+        const outer = place
+        if (file) place = placeOf(el, place)
         const isList = el.tagName === 'UL' || el.tagName === 'OL'
         const nextList = el.tagName === 'UL' ? 'bullet' : el.tagName === 'OL' ? 'number' : list
         const nextDepth = isList ? depth + 1 : depth
         let made: PastedPara | undefined
-        const own = cur && cur === item && ITEM_TEXT.test(el.tagName) ? emptyItem() : null
+        const own = cur && cur === item && (file ? ITEM_BOX : ITEM_TEXT).test(el.tagName) ? emptyItem() : null
         if (own) {
           own.runs.length = 0
-        } else if (!isList && el.tagName !== 'TABLE' && el.tagName !== 'TBODY' && el.tagName !== 'THEAD') {
+          if (file && place !== NOWHERE) own.place = place
+        } else if (file ? OWN_PARA.test(el.tagName) : !isList && !ROWS.test(el.tagName)) {
           const h = /^H([1-6])$/.exec(el.tagName)
           made = para({ heading: h ? Number(h[1]) : undefined, list: el.tagName === 'LI' ? nextList ?? 'bullet' : undefined, level: el.tagName === 'LI' && depth > 1 ? depth - 1 : undefined })
           if (el.tagName === 'LI') {
@@ -416,6 +487,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             made.start = olStart.n
             olStart = null
           }
+          if (read.from) made.el = el as LElement
+        } else if (file) {
+          // (a box of others is a paragraph only for what text is directly in it)
+          cur = null
         } else endText()
         if (el.tagName === 'OL') {
           // (a blank `start` is none, as in a browser; `Number` would read it as 0)
@@ -432,6 +507,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         }
         // (an empty first block leaves the item waiting for its text)
         cur = own && cur === own ? emptyItem() : null
+        place = outer
         continue
       }
       const part = PARTS.has(el.tagName) && !INLINE.test(cssOf(el).display ?? '')
@@ -442,15 +518,18 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   }
   /** what follows is a paragraph of its own (one with nothing in it yet waits on: the item of `<li><center>`) */
   const endText = () => {
-    if (rich && cur?.runs.some((r) => r.t !== 'text' || r.text !== ' ')) cur = null
+    if (rich && !file && cur?.runs.some((r) => r.t !== 'text' || r.text !== ' ')) cur = null
   }
   const markers = new Map<PastedPara, string>()
   walk(root, base, undefined, 0, false)
   // trim whitespace-only edges
   const trimEnd = (p: PastedPara) => {
     p.runs = p.runs.filter((r) => r.t !== 'text' || r.text)
-    const last = p.runs[p.runs.length - 1]
-    if (last?.t === 'text' && !(last.text = last.text.replace(/ +$/, ''))) p.runs.pop()
+    // (white space can be several runs: before `</body>` and after it)
+    for (let last = p.runs[p.runs.length - 1]; last?.t === 'text' && !(last.text = last.text.replace(/ +$/, '')); last = p.runs[p.runs.length - 1]) {
+      p.runs.pop()
+      if (!file) break
+    }
   }
   for (const p of out) {
     const first = p.runs[0]
@@ -461,10 +540,17 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     const last = p.runs[p.runs.length - 1]
     if (last?.t !== 'text' || !last.text.endsWith('\n')) continue
     last.text = last.text.slice(0, -1)
+    // (a file's empty line made by no block of its own, as of a `<div>`: the element is where its `<br>` stands)
+    const br = read.from?.get(last) as LElement | undefined
     trimEnd(p)
-    if (!p.runs.length) p.blank = last.d ?? {}
+    // (a save asks where it stands: it is of this paragraph, though it is read as no line of it)
+    if (br?.nodeType === 1 && br.tagName === 'BR') p.br = br
+    if (!p.runs.length) {
+      p.blank = last.d ?? {}
+      p.el ??= br?.parent
+    }
   }
-  const empty = (p: PastedPara) => !p.runs.length && !p.table && !p.blank
+  const empty = (p: PastedPara) => !p.runs.length && !p.table && !p.atom && !p.blank
   // an item left out here (all it holds is a list, or a heading) is still counted: its list goes on from the next one.
   // (Counted in one pass, and the rest looked through once: a mail can hold any number of such lists)
   const counted = new Map<object, number>()
@@ -483,6 +569,19 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     counted.delete(p.listId!)
   }
   while (out.length && empty(out[out.length - 1])) out.pop()
+  return out
+}
+
+/** the text of the page's `<style>` elements */
+function styleSheets(root: HNode): string[] {
+  const out: string[] = []
+  const todo: HNode[] = [root]
+  while (todo.length) {
+    const n = todo.pop()!
+    if ((n as HElement).tagName === 'STYLE') out.push((n as { css?: string }).css ?? n.textContent ?? '')
+    // (in the page's order: of two rules that count the same, the later one holds)
+    else for (const k of Array.from(n.childNodes).reverse()) if (k.nodeType === 1) todo.push(k)
+  }
   return out
 }
 
@@ -505,17 +604,23 @@ function tableRows(table: HElement, within?: Map<HElement, HElement>): HElement[
 
 const cellsOf = (tr: HElement): HElement[] => Array.from(tr.childNodes).filter((k): k is HElement => k.nodeType === 1 && ((k as HElement).tagName === 'TD' || (k as HElement).tagName === 'TH'))
 
-function tableOf(table: HElement, c: Ctx, rich: boolean, layout = false): PastedCell[][] {
+/** `read`: a file's, whose rows and cells that are not shown are left out and whose empty cells have a paragraph */
+function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, read: Read): PastedCell[][] {
+  const file = !!(read.from || read.special)
   const span = (el: HElement, name: string, max: number) => Math.max(1, Math.min(max, parseInt(el.getAttribute(name) ?? '1', 10) || 1))
   const tc = styleIn(table, c, layout)
+  // (a file's rows and cells that are not shown, by themselves or by the part of the table they are in, are left out)
+  const shown = (el: HElement) => !file || !read.hidden!(el)
   const within = new Map<HElement, HElement>()
-  return tableRows(table, within).map((tr) => {
+  return tableRows(table, within).filter((tr) => shown(tr) && (!within.has(tr) || shown(within.get(tr)!))).map((tr) => {
     const part = within.get(tr)
     const rc = hides(tr) || (part && hides(part)) ? { ...tc, hidden: true } : tc
-    return cellsOf(tr).map((el) => {
+    return cellsOf(tr).filter(shown).map((el) => {
       const fill = hex(el.style.backgroundColor) ?? hex(el.getAttribute('bgcolor')) ?? hex(tr.style.backgroundColor) ?? hex(tr.getAttribute('bgcolor'))
       // a table inside a cell comes out as lines of text
-      return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras: convert(el, styleIn(el, rc, layout), rich, false, layout), ...(fill ? { fill } : {}) }
+      const paras = convert(el, styleIn(el, rc, layout), rich, false, layout, file ? { ...read, place: placeOf(el, read.place!) } : { hidden: read.hidden })
+      if (file && !paras.length) paras.push({ runs: [], el: el as LElement })
+      return { colSpan: span(el, 'colspan', 64), rowSpan: span(el, 'rowspan', 1000), paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })
 }
@@ -581,7 +686,7 @@ function plainCellText(root: HNode, onTable?: (table: HElement, before: string) 
       if (parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
       return
     }
-    const block = BLOCK.has(tag)
+    const block = PASTED_BLOCK.has(tag)
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
     for (const k of Array.from(n.childNodes)) walk(k, depth + 1, pre || tag === 'PRE')
     if (block && parts.length && !parts[parts.length - 1].endsWith('\n')) parts.push('\n')
@@ -649,9 +754,27 @@ export function htmlToSheets(html: string): HtmlSheet[] {
 
 // ---------------------------------------------------------------- DOM-free parser (worker)
 
-interface LElement extends HElement {
-  childNodes: HNode[]
+/** where a node of the light parser stands in the text it is read from */
+export interface LElement extends HElement {
+  childNodes: LNode[]
+  parent?: LElement
+  /** the start tag (`from`..`inner`), what it holds, the end tag (`innerEnd`..`to`; empty when the file leaves it out) */
+  from: number
+  inner: number
+  innerEnd: number
+  to: number
+  /** a `<style>`'s text (it is not a text node: nothing of it is read as the page's) */
+  css?: string
 }
+export interface LText extends HNode {
+  nodeType: 3
+  textContent: string
+  childNodes: []
+  parent?: LElement
+  /** the stretches of the source the text is read from, as [from, to, from, to…] */
+  segs: number[]
+}
+export type LNode = LElement | LText
 
 const VOID = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'KEYGEN', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR'])
 /** content is text up to the end tag (only TEXTAREA's is shown) */
@@ -666,27 +789,38 @@ const SCOPE = ['TABLE', 'TD', 'TH', 'CAPTION', 'HTML', 'TEMPLATE', 'OBJECT', 'BU
 const HEADING = /^H[1-6]$/
 
 /** HTML 4 Latin-1 entities, U+00A0 to U+00FF */
-const LATIN1 =
-  'nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest ' +
-  'Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig ' +
-  'agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml'
-const ENTITIES: Record<string, number> = dict({
-  ...Object.fromEntries(LATIN1.split(' ').map((n, k) => [n, 0xa0 + k])),
-  amp: 38, lt: 60, gt: 62, quot: 34, apos: 39,
-  OElig: 338, oelig: 339, Scaron: 352, scaron: 353, Yuml: 376, fnof: 402, circ: 710, tilde: 732,
-  ensp: 8194, emsp: 8195, thinsp: 8201, zwnj: 8204, zwj: 8205, lrm: 8206, rlm: 8207, ndash: 8211, mdash: 8212,
-  lsquo: 8216, rsquo: 8217, sbquo: 8218, ldquo: 8220, rdquo: 8221, bdquo: 8222, dagger: 8224, Dagger: 8225, bull: 8226,
-  hellip: 8230, permil: 8240, prime: 8242, Prime: 8243, lsaquo: 8249, rsaquo: 8250, euro: 8364, trade: 8482,
-  larr: 8592, uarr: 8593, rarr: 8594, darr: 8595, harr: 8596, minus: 8722, infin: 8734, ne: 8800, le: 8804, ge: 8805,
-})
+const ENTITY = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,31}));?/g
+
+/** what a character reference stands for; itself when it is none */
+function entity(m: string, dec?: string, hx?: string, name?: string): string {
+  if (name) return namedEntity(name, m.endsWith(';')) ?? m
+  const cp = dec ? Number(dec) : parseInt(hx!, 16)
+  return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : '�'
+}
 
 export function decodeEntities(s: string): string {
   if (!s.includes('&')) return s
-  return s.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{1,7}));?/g, (m, dec?: string, hx?: string, name?: string) => {
-    if (name) return ENTITIES[name] ? String.fromCharCode(ENTITIES[name]) : m
-    const cp = dec ? Number(dec) : parseInt(hx!, 16)
-    return cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : '�'
-  })
+  return s.replace(ENTITY, entity)
+}
+
+/** the decoded characters of `html[from, to)`, each with the stretch of the source that stands for it */
+export function sourceChars(html: string, from: number, to: number): { c: string; s: number; e: number }[] {
+  const out: { c: string; s: number; e: number }[] = []
+  const raw = html.slice(from, to)
+  let at = 0
+  const plain = (end: number) => {
+    for (; at < end; at++) out.push({ c: raw[at], s: from + at, e: from + at + 1 })
+  }
+  for (const m of raw.matchAll(ENTITY)) {
+    plain(m.index)
+    const c = entity(m[0], m[1], m[2], m[3])
+    if (c === m[0]) continue
+    // (a character of two units: the second takes nothing of the source)
+    for (let k = 0; k < c.length; k++) out.push({ c: c[k], s: from + (k ? m.index + m[0].length : m.index), e: from + m.index + m[0].length })
+    at = m.index + m[0].length
+  }
+  plain(raw.length)
+  return out
 }
 
 /** inline `style` declarations, camel-cased like CSSStyleDeclaration's properties */
@@ -710,24 +844,38 @@ function parseStyle(css: string | null): HStyle {
 
 const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
 
-function element(tagName: string, attrText: string): LElement {
+export function element(tagName: string, attrText: string, from = -1, inner = -1): LElement {
   const attrs = new Map<string, string>()
   for (const m of attrText.matchAll(ATTR)) {
     const name = m[1].toLowerCase()
     if (!attrs.has(name)) attrs.set(name, decodeEntities(m[2] ?? m[3] ?? m[4] ?? ''))
   }
-  return { nodeType: 1, tagName, textContent: null, childNodes: [], style: parseStyle(attrs.get('style') ?? null), getAttribute: (n) => attrs.get(n.toLowerCase()) ?? null }
+  return { nodeType: 1, tagName, textContent: null, childNodes: [], from, inner, innerEnd: inner, to: inner, style: parseStyle(attrs.get('style') ?? null), getAttribute: (n) => attrs.get(n.toLowerCase()) ?? null }
 }
 
 /**
  * A forgiving HTML parser for where there is no DOMParser (the worker): elements, text and entities, with the
- * end tags HTML lets a file leave out (paragraphs, list items, table rows and cells, the head).
+ * end tags HTML lets a file leave out (paragraphs, list items, table rows and cells, the head). `file`: of a file to be
+ * saved, where `</body>` and `</html>` end nothing: what follows them is still in the body, as browsers read it.
  */
-export function parseHtml(html: string): HNode {
-  const root = element('#ROOT', '')
+export function parseHtml(html: string, file = false): LElement {
+  const root = element('#ROOT', '', 0, 0)
+  root.innerEnd = root.to = html.length
   const stack: LElement[] = [root]
   const top = () => stack[stack.length - 1]
-  const popTo = (k: number) => void (stack.length = Math.max(k, 1))
+  /** where the tag being read begins (and, an end tag, where it ends): what it closes ends there */
+  let tagAt = 0
+  let tagEnd = 0
+  /** the body and the page that were closed: they stay open (`file`) */
+  const closed = new Set<LElement>()
+  const popTo = (k: number, ended?: LElement) => {
+    while (stack.length > Math.max(k, 1)) {
+      const el = stack.pop()!
+      if (closed.has(el)) continue
+      el.innerEnd = tagAt
+      el.to = el === ended ? tagEnd : tagAt
+    }
+  }
   /** closes the nearest open `tags` element, unless one of `until` comes first */
   const closeIn = (tags: string[], until: string[]) => {
     for (let k = stack.length - 1; k > 0; k--) {
@@ -737,16 +885,18 @@ export function parseHtml(html: string): HNode {
     }
   }
   const leaveHead = () => closeIn(['HEAD'], [])
-  const text = (raw: string) => {
+  const text = (raw: string, at: number) => {
     if (!raw) return
     if (/\S/.test(raw)) leaveHead()
     const t = decodeEntities(raw)
-    const kids = top().childNodes
-    const last = kids[kids.length - 1]
-    if (last?.nodeType === 3) kids[kids.length - 1] = { nodeType: 3, textContent: last.textContent + t, childNodes: [] }
-    else kids.push({ nodeType: 3, textContent: t, childNodes: [] })
+    const parent = top()
+    const last = parent.childNodes[parent.childNodes.length - 1] as LText | undefined
+    if (last?.nodeType === 3) {
+      last.textContent += t
+      last.segs.push(at, at + raw.length)
+    } else parent.childNodes.push({ nodeType: 3, textContent: t, childNodes: [], parent, segs: [at, at + raw.length] })
   }
-  const open = (tag: string, attrText: string) => {
+  const open = (tag: string, attrText: string, inner: number) => {
     if (!HEAD_CONTENT.has(tag) && tag !== 'HEAD' && tag !== 'HTML') leaveHead()
     if (ENDS_P.has(tag)) closeIn(['P'], SCOPE)
     if (tag === 'LI') closeIn(['LI'], [...SCOPE, 'UL', 'OL'])
@@ -755,22 +905,24 @@ export function parseHtml(html: string): HNode {
     else if (tag === 'TD' || tag === 'TH') closeIn(['TD', 'TH'], ['TR', 'TABLE'])
     else if (tag === 'THEAD' || tag === 'TBODY' || tag === 'TFOOT') closeIn(['THEAD', 'TBODY', 'TFOOT'], ['TABLE'])
     else if (tag === 'OPTION') closeIn(['OPTION'], ['SELECT'])
-    else if (HEADING.test(tag) && HEADING.test(top().tagName)) stack.pop()
-    const el = element(tag, attrText)
-    top().childNodes.push(el)
+    else if (HEADING.test(tag) && HEADING.test(top().tagName)) popTo(stack.length - 1)
+    const el = element(tag, attrText, tagAt, inner)
+    el.parent = top()
+    el.parent.childNodes.push(el)
     // nested deeper than a browser's own parser allows: what follows stays at this depth
     if (!VOID.has(tag) && stack.length < MAX_HTML_DEPTH) stack.push(el)
+    return el
   }
   const n = html.length
   let i = html.charCodeAt(0) === 0xfeff ? 1 : 0
   while (i < n) {
     const lt = html.indexOf('<', i)
     if (lt < 0) {
-      text(html.slice(i))
+      text(html.slice(i), i)
       break
     }
-    text(html.slice(i, lt))
-    i = lt
+    text(html.slice(i, lt), i)
+    tagAt = i = lt
     if (html.startsWith('<!--', i)) {
       const e = html.indexOf('-->', i + 4)
       i = e < 0 ? n : e + 3
@@ -786,7 +938,7 @@ export function parseHtml(html: string): HNode {
     const nameAt = i + (end ? 2 : 1)
     const m = /^[A-Za-z][^\s/>]*/.exec(html.slice(nameAt, nameAt + 64))
     if (!m) {
-      text('<')
+      text('<', i)
       i++
       continue
     }
@@ -801,28 +953,43 @@ export function parseHtml(html: string): HNode {
     }
     const tag = m[0].toUpperCase()
     const attrText = html.slice(nameAt + m[0].length, j)
-    i = j + 1
+    i = Math.min(j + 1, n)
     if (end) {
+      tagEnd = i
       for (let k = stack.length - 1; k > 0; k--) if (stack[k].tagName === tag) {
-        popTo(k)
+        const el = stack[k]
+        if (!file || (tag !== 'BODY' && tag !== 'HTML')) popTo(k, el)
+        else {
+          popTo(k + 1)
+          if (!closed.has(el)) [el.innerEnd, el.to] = [tagAt, tagEnd]
+          closed.add(el)
+        }
         break
       }
       continue
     }
-    open(tag, attrText)
+    const el = open(tag, attrText, i)
     if (RAW.has(tag)) {
       const close = new RegExp(`</${tag}[\\s/>]`, 'ig')
       close.lastIndex = i
       const e = close.exec(html)
       const content = html.slice(i, e ? e.index : n)
-      if (tag === 'TEXTAREA') text(content.replace(/^\r?\n/, ''))
-      stack.pop()
+      if (tag === 'TEXTAREA') {
+        const shown = content.replace(/^\r?\n/, '')
+        text(shown, i + content.length - shown.length)
+      }
+      if (top() === el) stack.pop()
+      el.innerEnd = i + content.length
+      if (tag === 'STYLE') el.css = content
       i = e ? (html.indexOf('>', e.index) + 1 || n) : n
+      el.to = i
     } else if (tag === 'PRE' || tag === 'LISTING') {
       // a newline right after the start tag is not content
       if (html[i] === '\r') i++
       if (html[i] === '\n') i++
     }
   }
+  tagAt = n
+  popTo(1)
   return root
 }

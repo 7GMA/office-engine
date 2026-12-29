@@ -159,6 +159,8 @@ export interface DocViewerProps {
    * This does not select UI texts or change formulas or saved values.
    */
   locale?: Locale
+  /** ISO 4217 code of the currency the sheet toolbar's currency button formats with ("EUR"), written as `locale` writes it. Default: dollars. */
+  currency?: string
   /** Texts replacing the enclosing provider's or English texts, key by key (see `Strings`): a group may be given in part, e.g. `{ file: { menu: 'Datei' } }`. */
   strings?: StringsOverride
   /**
@@ -419,8 +421,9 @@ function Viewer(props: DocViewerProps) {
     // the source the document was built from: what was not edited is kept from it
     const built =
       stale && ops
-        ? // (a Markdown file is saved from the file the document was built from, not from an earlier save: see markdown/save.ts)
-          Promise.resolve((saveFormat === 'markdown' ? null : code) ?? (client.call('plain.source') as Promise<string | null>))
+        ? // (saved from the file the document was built from, not from an earlier save: its paragraphs are what the
+          // document's ids name, see markdown/save.ts and plainmerge.ts)
+          (client.call('plain.source') as Promise<string | null>)
             .then((base) => ops.text(saveFormat === 'html' ? 'html' : 'md', base ?? undefined))
             .catch(() => null)
         : Promise.resolve(null)
@@ -466,7 +469,8 @@ function Viewer(props: DocViewerProps) {
   }, [client])
 
   // ---- comments ----
-  const cmOn = props.comments !== false && !isPicture && !isCode && !isPdf
+  // (a Markdown or HTML file is saved as itself, which holds no comment: none is offered that Save would drop)
+  const cmOn = props.comments !== false && !isPicture && !isCode && !isPdf && !rebuilds
   const cmCtl = useMemo(() => (client && cmOn ? new CommentsCtl(client) : null), [client, cmOn])
   useEffect(() => {
     cmCtl?.attach()
@@ -583,17 +587,22 @@ function Viewer(props: DocViewerProps) {
   const codeExt = isCode ? extOf(codeFile) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
   const saveExt = isCode ? (bareName ? '' : `.${codeExt}`) : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
   const saveName = baseName + saveExt
-  /** the text of a file saved in its own format: the source as edited, or built from the edited document; `reading`: called as it is read */
-  const sourceText = useCallback(async (reading?: () => void): Promise<string> => {
+  /**
+   * The text of a file saved in its own format: the source as edited, or built from the edited document; `reading`:
+   * called as it is read; `aside`: for a copy (a download), which leaves what the viewer holds as it is
+   */
+  const sourceText = useCallback(async (reading?: () => void, aside = false): Promise<string> => {
     if (!client) return ''
     // (in a room too when nothing was typed here: the document holds the others' edits, which the file does not)
     const built = lastEdit.current === 'doc' || (!!props.collab && lastEdit.current !== 'source')
     if (rebuilds && built && fileOps.current) {
-      const base = (saveFormat === 'markdown' ? null : codeNow.current) ?? ((await client.call('plain.source')) as string | null) ?? undefined
+      // (from the file the document was built from, not from an earlier save: see markdown/save.ts and plainmerge.ts)
+      const base = ((await client.call('plain.source')) as string | null) ?? undefined
       // (the document is read as the call is made)
       const at = saveSession.revision
       reading?.()
       const text = (await fileOps.current.text(saveFormat === 'html' ? 'html' : 'md', base)) as string
+      if (aside) return text
       // (edited meanwhile: still to be built from the document)
       if (saveSession.revision === at) lastEdit.current = null
       setSource(text)
@@ -749,8 +758,8 @@ function Viewer(props: DocViewerProps) {
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency],
   )
 
   const editSource = (text: string) => {
@@ -970,6 +979,9 @@ function Viewer(props: DocViewerProps) {
     canSave,
     canDownload: allowDownload && !!client,
     ops: fileOps,
+    source: rebuilds
+      ? { action: saveFormat === 'html' ? 'html' : 'text:md', download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
+      : undefined,
     create: (kind: DocKind) =>
       replace(t.bar.replaceNew(t.newWhat[kind]), () => {
         const blank = kind === 'docx' ? parasToDocx([]) : kind === 'xlsx' ? rowsToXlsx([], 'Sheet1') : blankPptx()

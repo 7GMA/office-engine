@@ -448,6 +448,7 @@ class XlsBook {
 
     const first = Math.min(this.firstTab, active)
     return packXlsx({
+      converted: true,
       pack,
       sheets: packSheets,
       stylesXml: styles.xml(),

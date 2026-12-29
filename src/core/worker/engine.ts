@@ -1,6 +1,6 @@
 import { DocxDocument } from '../docx/parser'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
-import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
+import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
@@ -14,6 +14,7 @@ import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
+import { signsOf } from '../xlsx/numfmt'
 import type { BookOp, CellInput, FindOptions, FmtPatch, Range, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -251,6 +252,8 @@ export class Engine {
         return this.need(this.pkg).blob(args[0] as string)
       case 'plain.source':
         return this.plainText
+      case 'text.reread':
+        return reread(args[0] as string, args[1] as string)
       case 'plain.original':
         return this.original
       case 'plain.file':
@@ -350,13 +353,13 @@ export class Engine {
       case 'xlsx.vet':
         return this.xed().vet(args[0] as number, args[1] as SheetOp[])
       case 'xlsx.listValues':
-        return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number)
+        return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
       case 'xlsx.region':
         return this.xed().region(args[0] as number, args[1] as Range)
       case 'xlsx.filterValues':
-        return this.xed().filterValues(args[0] as number, args[1] as number)
+        return this.xed().filterValues(args[0] as number, args[1] as number, signsOf(args[2]))
       case 'xlsx.format':
         return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
       case 'xlsx.sheetOp': {
@@ -431,7 +434,7 @@ export class Engine {
       case 'collab.docx.places':
         return docxPlaces(this.need(this.docx))
       case 'xlsx.block':
-        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true)
+        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
       case 'xlsx.cell':
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
@@ -754,4 +757,13 @@ function retarget(items: DrawItem[], at: Map<number, number>): DrawItem[] {
     } else out.push(it)
   }
   return out
+}
+
+/** the blocks a file of this name and text opens as */
+async function reread(text: string, name: string): Promise<Block[]> {
+  const blocks: Block[] = []
+  const engine = new Engine((event, data) => void (event === 'docx:blocks' && blocks.push(...(data as Block[]))))
+  await engine.open(new TextEncoder().encode(text), { name, encoding: 'utf-8' })
+  await engine.call('docx.start', [])
+  return blocks
 }

@@ -70,6 +70,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `injectStyles`     | `boolean`                                                    | `true`    | Inject the stylesheet; false when the page loads `@p10node/office-engine/styles.css` itself                                                                  |
 | `theme`            | `'light' \| 'dark' \| 'auto' \| ThemeOptions`                | `'light'` | Color scheme of the chrome; `'auto'` follows `prefers-color-scheme`; an object adds token overrides ([Theming](theming.md)). Documents keep their own colors |
 | `locale`           | `string`                                                     | inherited | BCP 47 tag for number/date display and numeric input. See [UI texts](#ui-texts) and [input](#numbers-typed-in-a-locale)                                      |
+| `currency`         | `string`                                                     | –         | ISO 4217 code (`EUR`) the sheet toolbar's currency button formats with, written as `locale` writes it; dollars without one                                   |
 | `strings`          | `StringsOverride`                                            | –         | Texts merged over the enclosing provider or English, key by key; may include a formatting `locale`                                                           |
 | `editable`         | `boolean`                                                    | `false`   | Open in edit mode (Pages, Keynote, Numbers, Visio files and e-mail stay view only)                                                                            |
 | `allowEdit`        | `boolean`                                                    | `true`    | Show Edit/View button                                                                                                                                        |
@@ -156,7 +157,8 @@ function Viewer({ file }: { file: File }) {
 Commands: `setEditing(on)`, `save()`, `undo()`, `redo()`, `zoomIn()`, `zoomOut()`, `setZoom('fit' | number)`,
 `goto(outlineId)`, `gotoPage(n)`, `present()` (a slideshow from the slide in view), `print()`, `fileAction(id)` (a File menu
 action: `pdf`, `html`, `text:md`, `details`, `rename`…), `toggleComments(open?)`, `format(command)` (below). A command the
-open document has no use for does nothing. `subscribe(fn)` returns its unsubscribe; `snapshot()` the current state;
+open document has no use for does nothing. For an open Markdown or HTML file, `text:md` or `html` (its own format) downloads
+the file that `save()` writes, without saving it. `subscribe(fn)` returns its unsubscribe; `snapshot()` the current state;
 `useViewerState(ctl)` is the state in React. Without `react`, `mount()` returns the controller (`mounted.controller`), and
 `<office-viewer headless>` has it as `element.controller`. Keep a subscription active to receive the complete DOCX
 headings and PPTX slide titles.
@@ -277,6 +279,8 @@ beyond it, above the viewer.
 | `onEvent`        | `(e: CommentEvent) => void`                               | –                            |
 | `open`           | `boolean`                                                 | `false`                      |
 | `focus`          | `string` (a comment id)                                   | –                            |
+
+Comments are offered where the open file can hold them. Pictures, PDF files, source files, Markdown and HTML files have none.
 
 `focus` shows a thread when the document opens (a link from a notification): the panel opens on it and the document scrolls to its place.
 
@@ -468,6 +472,8 @@ Document content stays in its original language. Default new sheet names, the au
 - With no supported tag from the prop, local table or enclosing provider, numeric input uses a decimal point and commas grouping by thousands. The browser’s language does not affect numeric input.
 - The whole text is read as one number or not at all: `12,5` without a locale is not 12, `1.5` with `de-DE` is not 15. A cell keeps what is not a number as text; a field keeps its previous value (the font size box shows it again, Page setup disables Apply). The rules, grouping included: [Features](features.md#numbers-typed-in-a-locale).
 - What is saved is the number (`<v>1.5</v>`), the same in every locale; changing `locale` changes no value of a workbook. A number edited again shows the locale's decimal separator (`1,5` in the formula bar and the cell), which reads back as the same number.
+- Cells show numbers with the same separators, and the built-in formats 14 and 22 the locale's short date ([Features](features.md#numbers-typed-in-a-locale)). The worker is told per call: `xlsx.block`, `xlsx.copy`, `xlsx.listValues` and `xlsx.filterValues` (`labels`) take a last argument, and `xlsx.find` / `xlsx.replace` the option `shown`, of the shape `{ decimal: ',', group: '.', date: 'dd.mm.yyyy' }`; left out, cells read as the file has them.
+- `CellInput.value` is a number written as it is, in place of reading `input` (which a Text cell takes).
 - Formulas are not localized: `=1.5+A1`, `=SUM(1,5)` and the English function names, whatever the locale.
 - With `locale`, the Page setup and Header & footer fields are text fields read by the same rules; without it they stay the browser's number fields.
 - Collaboration: a number is read where it is typed and the shared `set` operation carries it, so every participant, and a server replaying the log with `compact`, holds the same whatever their number data.

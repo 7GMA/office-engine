@@ -109,8 +109,24 @@
  *   paste or a fill replaces those of the target, and empties what the empty end of the copied block is pasted on
  *   (`size`); a sort takes pictures and runs with their rows; a cleared cell loses its link, and an address typed over
  *   a linked cell becomes the link
+ * - 48: a paragraph of a document keeps the tracked change of its mark (Enter and joins with Track changes on), which is
+ *   written and put together with other changes
+ * - 49: an HTML file opens as another document (its tables as tables, what a browser does not show left out, a `<br>`
+ *   that ends a block no line of its own). The history of a room of one made before cannot be applied to it: see
+ *   `HTML_REV`
+ * - 50: a date typed into a cell with a number format gives the cell the date's format; a replacement carries the signs
+ *   its maker sees numbers with (`opts.shown`) and matches and replaces in them
+ * - 51: formulas compute other values from the same operations: one of a file without an array mark takes one value of a
+ *   range where one value goes, inside functions too; the relative parts of a defined name move with the cell that uses
+ *   it; references to other workbooks read the values the file keeps; a `_xludf.` function and a name the workbook
+ *   does not have are errors IFERROR catches, in every formula; the fits and add-in functions take arrays in a
+ *   formula without the mark; a table column with brackets in its name is read; rows hidden or shown by hand compute
+ *   SUBTOTAL and AGGREGATE again
+ * - 52: in a document, a format goes on symbols, note marks, equations and fields too; Automatic color, No highlight
+ *   and superscript or subscript turned off are written as such; a right-to-left paragraph saves left and right as the other of start and end; an indent or space
+ *   that is set takes the place of one given in characters, lines or as automatic
  */
-export const OPS_REV = 47
+export const OPS_REV = 52
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -118,8 +134,12 @@ export const OPS_REV = 47
  */
 export const MARKDOWN_REV = 10
 
+/** the same for the document an HTML file opens as */
+export const HTML_REV = 49
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string } | undefined): number => (info?.imported === 'markdown' ? MARKDOWN_REV : 0)
+export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

@@ -25,6 +25,8 @@ import { Btn, Icon } from '../edit/Toolbar'
 import { sheetName } from '../../core/names'
 import { findLinks, openHref, type TextLink } from '../../core/url'
 import { useLocale } from '../common/locale'
+import { formatValue, type ShownSigns } from '../../core/xlsx/numfmt'
+import { shownSigns } from '../../core/xlsx/typed-date'
 import { numberText, percentText } from '../../core/number-input'
 import { isPercentFormat } from '../../core/xlsx/numfmt'
 import { seriesNames } from '../../core/xlsx/series'
@@ -265,6 +267,18 @@ class XlsxStore {
     })
     if (h.outcome) this.away(h)
   }
+  /** the signs cells are shown with (`shownSigns`): those of the viewer's locale */
+  signs?: ShownSigns
+  /** cells are shown with `signs` from here on: what was read with others is read again */
+  showWith(signs: ShownSigns | undefined) {
+    if (JSON.stringify(signs) === JSON.stringify(this.signs)) return
+    this.signs = signs
+    for (const s of this.sheets.values()) {
+      s.edits++
+      for (const b of s.blocks.values()) outdate(b)
+    }
+  }
+
   /** edit results applied (here or a collaborator's): charts read their cells again */
   edits = 0
   /** edits that undo / redo can still take back (counted here: the worker's history says nothing until asked) */
@@ -411,7 +425,7 @@ class XlsxStore {
       const rowsAt = s.rows
       const edits = s.edits
       this.client
-        .call('xlsx.block', sheet, b * BLOCK, (b + 1) * BLOCK)
+        .call('xlsx.block', sheet, b * BLOCK, (b + 1) * BLOCK, false, this.signs)
         .then((res) => {
           const rows = new Map<number, CellOut[]>()
           const own = new Map<number, number>()
@@ -662,6 +676,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const meta = client.info.xlsx as WorkbookMeta
   const visible = meta.sheets.filter((s) => !s.hidden)
   const store = useMemo(() => storeFor(client), [client])
+  // cells are shown with the signs they are typed with (set before the grid asks for its rows)
+  const viewLocale = useLocale()
+  store.showWith(useMemo(() => shownSigns(viewLocale), [viewLocale]))
   // (where the host says, else the sheet the file was saved on, else the first one shown)
   const [first] = useState(() => Math.min(initialSheet ?? (meta.active !== undefined && meta.sheets[meta.active] && !meta.sheets[meta.active].hidden ? meta.active : undefined) ?? visible[0]?.index ?? 0, meta.sheets.length - 1))
   /** the open sheet, by its id: a collaborator's sheets added, moved or deleted leave the reader on it */
@@ -698,7 +715,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
-    printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str),
+    printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
       const s = store.sheet(cur)
@@ -1822,7 +1839,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   function fittedNumber(raw: string, w: number, h: number, css: Record<string, string | number>, format: string | undefined) {
     const base = meta.baseFont as Record<string, string>
-    return fitCell(raw, { w: w - indentOf(css), h, format, px: fontPx(css.fontSize, basePx), font: fontOf(css, base, basePx), baseFont: fontOf({}, base, basePx), rot: Number(css.textRotate ?? 0), out: tiltsOut(css) })
+    return fitCell(raw, { w: w - indentOf(css), h, format, px: fontPx(css.fontSize, basePx), font: fontOf(css, base, basePx), baseFont: fontOf({}, base, basePx), rot: Number(css.textRotate ?? 0), out: tiltsOut(css), decimal: store.signs?.decimal })
   }
 
   function cellLayers(rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number, painted: Map<number, number[]>): ReactNode[] {
@@ -3041,7 +3058,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       let rows = cached?.complete ? cached.rows : undefined
       if (rows) cached!.fixed.forEach((r) => fixed?.add(r))
       else {
-        const read = (await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK)).rows
+        const read = (await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK, false, store.signs)).rows
         rows = new Map(read.map((x) => [x.r, x.cells]))
         if (fixed) for (const x of read) if (x.fixed) fixed.add(x.r)
       }
@@ -3386,7 +3403,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     store.clip = null
     store.emit()
     client
-      .call('xlsx.copy', sheet, range, cut)
+      .call('xlsx.copy', sheet, range, cut, store.signs)
       .then(async (data) => {
         if (local === null) await navigator.clipboard.writeText(data.text)
         const g = data.range
@@ -3571,10 +3588,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (a workbook that counts its days from 1904 is 1462 days behind one that counts from 1900: today, not a day four years on)
     const serial = time ? (d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds()) / 86400 : Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000) + 25569 - (meta.date1904 ? 1462 : 0)
     const at = { r0: act.r, c0: act.c, r1: act.r, c1: act.c }
+    // (in a locale the short date of whoever reads the file, the built-in format 14)
+    const numFmt = time ? 'hh:mm' : locale ? 'm/d/yyyy' : 'yyyy-mm-dd'
+    // the value goes in as it is; a cell formatted as Text takes it as the text shown here, and stays one
+    const input = formatValue(serial, (!time && store.signs?.date) || numFmt, !!meta.date1904).text
+    const text = meta.formats[styleOf(act.r, act.c)] === '@'
     lastRun.current = (async () => {
       // (a date that is refused gives the cell no date format: what it holds would read as a day)
-      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input: String(serial) }], { grow: true })))) return
-      await runWide(client.call('xlsx.format', place(), at, { numFmt: time ? 'hh:mm' : 'yyyy-mm-dd' }), at)
+      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input, value: serial }], typed))) || text) return
+      await runWide(client.call('xlsx.format', place(), at, { numFmt }), at)
     })()
   }
 
@@ -3607,7 +3629,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (mode !== 'copy') ok = await sheetOp({ op: 'fill', range: ext, dir, mode, src, names: seriesNames(locale ?? navigator.language) })
     else if (down ? h === 1 : w === 1) ok = await sheetOp({ op: 'fill', range: ext, dir })
     else {
-      const clip = await client.call('xlsx.copy', place(), src)
+      const clip = await client.call('xlsx.copy', place(), src, false, store.signs)
       // (the rows the filter hides are not there: the block is of the source rows shown, repeated over the rows shown)
       const sh = clip.size?.[0] ?? clip.cells.length
       const rows = down ? shownWithin(src.r1 + 1, ext.r1) : sh
@@ -3849,7 +3871,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const { r, c } = act
     setListAt({ r, c, idx: -1 })
     setLinkOff(true)
-    client.call('xlsx.listValues', place(), r, c).then(
+    client.call('xlsx.listValues', place(), r, c, store.signs).then(
       // (the keys start on the value the cell holds)
       (data) => setListAt((p) => (p && p.r === r && p.c === c && !p.data ? { ...p, data, idx: data.values.indexOf(String(store.row(place(), r)?.find((x) => x[0] === c)?.[1] ?? '')) } : p)),
       (e: Error) => {
@@ -3981,7 +4003,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const openFilter = (col: number) => {
     setFilterAt({ col })
     setLinkOff(true)
-    client.call('xlsx.filterValues', place(), col).then(
+    client.call('xlsx.filterValues', place(), col, store.signs).then(
       (data) => setFilterAt((p) => (p && p.col === col && !p.data ? { col, data } : p)),
       (e: Error) => {
         setFilterAt(null)
@@ -4208,13 +4230,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     let live = true
     const id = setTimeout(() => {
-      client.call('xlsx.find', place(), find.q, findOpts).then((m) => live && setMatches(m), () => {})
+      client.call('xlsx.find', place(), find.q, { ...findOpts, shown: store.signs }).then((m) => live && setMatches(m), () => {})
     }, 150)
     return () => {
       live = false
       clearTimeout(id)
     }
-  }, [client, sheet, find.open, find.q, find.tick, findOpts, detailTick])
+  }, [client, sheet, find.open, find.q, find.tick, findOpts, detailTick, store.signs])
   const gotoMatch = (i: number) => {
     const m = matches[i]
     if (!m) return
@@ -4757,7 +4779,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             const taken = look?.icon && !look.hide ? ICON_ROOM : 0
             if (css.shrinkToFit && !css.textRotate) return look?.text ?? cell[1]
             const h = actM ? rowAxis.pos(actM.r1 + 1) - rowAxis.pos(actM.r0) : rowAxis.size(act.r)
-            return fittedNumber(look?.text ?? cell[1], w - taken, h, css, meta.formats[cell[2]]).text
+            const text = fittedNumber(look?.text ?? cell[1], w - taken, h, css, meta.formats[cell[2]]).text
+            // (the places are counted after a point)
+            return store.signs ? text.replace(store.signs.decimal, '.') : text
           }}
           merged={merged}
           frozen={!!(s.frozen.rows || s.frozen.cols)}
@@ -4804,7 +4828,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onReplace={(text, all) => {
             const m = matches[Math.min(find.idx, matches.length - 1)]
             if (!m) return
-            void run(client.call('xlsx.replace', place(), find.q, text, findOpts, all ? undefined : { r: m.r, c: m.c })).then((done) => {
+            void run(client.call('xlsx.replace', place(), find.q, text, { ...findOpts, shown: store.signs }, all ? undefined : { r: m.r, c: m.c })).then((done) => {
               // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
               if (done && !all && !lastEdit.current) gotoMatch((matches.indexOf(m) + 1) % matches.length)
               if (done && all) {
