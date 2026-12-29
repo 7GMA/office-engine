@@ -14,8 +14,8 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
+import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, Protection, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellFormat, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
 import type { SheetDrawing } from '../xlsx/drawings'
@@ -50,6 +50,8 @@ export interface PdfExport {
   hidden?: boolean
   /** a workbook: the sheets written, by index, or the active one, or all of them (default all); hidden ones only with `hidden` */
   sheets?: number[] | 'active' | 'all'
+  /** a workbook: every sheet written with its formulas in place of their values, or none (default: as each sheet's view says) */
+  showFormulas?: boolean
   /**
    * a document or a workbook: the pages written, from 0 (default all); a workbook's by their place among all the
    * pages of the sheets written
@@ -176,6 +178,12 @@ export interface OpenResult {
    * OpenDocument file it is (`OpenParams.nativeOdf`).
    */
   ext?: string
+  /** a Word document that says how it may be changed: the viewer follows it */
+  protection?: Protection
+  /** a Word document whose changes are to be tracked: the editor opens with tracking on */
+  trackRevisions?: true
+  /** the file is digitally signed (not checked): a save after a change takes the signatures out */
+  signed?: true
   xlsx?: WorkbookMeta
   pptx?: PresentationMeta
 }
@@ -239,7 +247,7 @@ export interface Methods {
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
-  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
+  'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns, formulas?: boolean): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** the cells of a protected sheet that can be typed in, in runs of rows; undefined: it is not protected, or not read yet */
   'xlsx.unlocked'(sheet: number): UnlockedRows[] | undefined
@@ -313,6 +321,8 @@ export interface Methods {
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
+  /** what the cells of a range have of their formats; what they differ in is left out (`CellFormat`) */
+  'xlsx.formatOf'(sheet: number, range: Range): CellFormat
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
@@ -443,7 +453,8 @@ export interface Events {
   /** collaboration: a slide (or the slide list) changed remotely */
   'collab:pptx': PptxCollabResult
   /** the document opened, but not whole: what is missing from it (more columns in a CSV than a sheet holds…) */
-  warning: { text: string }
+  /** `unsigned`: the file just saved has not the digital signature of the one opened */
+  warning: { text: string; unsigned?: true }
   /** a font file of `fonts.set` could not be fetched or read: text asking for it is measured in the next font of its list */
   'font:error': { family: string; message: string }
   /** a comment was set or deleted (by this client or a collaborator) */

@@ -6,7 +6,7 @@
  */
 import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { WayOut } from '../common/focus'
-import { cmd, isApple, keyOf } from '../common/keys'
+import { cmd, isApple, keyOf, repeatKey } from '../common/keys'
 
 export interface RichPara {
   runs: RRun[]
@@ -109,6 +109,10 @@ export interface RichHost<P extends RichPara = RichPara> {
   /** forgets what `redo` would bring back next */
   dropRedo?(): void
   redo(): void
+  /** F4 and Ctrl+Y: what was undone brought back, else the last command done again (see repeat.ts) */
+  again?(): void
+  /** `fn` takes out what is selected, by a key: a command that can be done again */
+  deleting?(fn: () => void): void
   toggle?(key: 'b' | 'i' | 'u'): void
   shortcut?(e: KeyboardEvent): boolean
   /** style for text typed into an empty paragraph */
@@ -688,6 +692,8 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     return
   }
   const base = (style || (plan.applied && kept) ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (the look of the text beside it, not its tracked change: put in among deleted text it is none)
+  if (!style?.tc) delete base?.tc
   // (what a selection over a table held is out already: asked for again, it would be other text)
   opInsertRuns(host, plan.applied ? caret(plan.at) : chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
@@ -1148,6 +1154,15 @@ interface SelPoints {
   anchorOffset: number
   focusNode: Node | null
   focusOffset: number
+}
+
+/** the selection in pages that are not edited (no input is attached to them) */
+export function selIn(root: HTMLElement): Sel | null {
+  const s = selPoints(root)
+  if (!s?.anchorNode || !s.focusNode || !root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
+  const a = posFromDom(root, s.anchorNode, s.anchorOffset)
+  const f = posFromDom(root, s.focusNode, s.focusOffset)
+  return a && f ? { a, f } : null
 }
 
 /** both ends of the selection, as nodes inside the shadow root containing `root` when there is one */
@@ -1796,6 +1811,8 @@ export class RichInput {
     const sel = this.live()
     if (!sel) return
     const h = this.host
+    // (Delete and Backspace over a selection are a command: see `deleting`)
+    const del = (fn: () => void) => (!collapsed(sel) && h.deleting ? h.deleting(fn) : fn())
     switch (t) {
       case 'insertText':
       case 'insertReplacementText': {
@@ -1820,16 +1837,16 @@ export class RichInput {
         break
       }
       case 'deleteContentBackward':
-        opBackspace(h, sel)
+        del(() => opBackspace(h, sel))
         break
       case 'deleteWordBackward':
-        opBackspace(h, sel, true)
+        del(() => opBackspace(h, sel, true))
         break
       case 'deleteContentForward':
-        opDeleteForward(h, sel)
+        del(() => opDeleteForward(h, sel))
         break
       case 'deleteWordForward':
-        opDeleteForward(h, sel, true)
+        del(() => opDeleteForward(h, sel, true))
         break
       case 'deleteSoftLineBackward':
       case 'deleteHardLineBackward':
@@ -1962,6 +1979,11 @@ export class RichInput {
     }
     if (e.key === 'Escape') return this.out.arm(!e.defaultPrevented)
     if (leaves) return
+    if (repeatKey(e) && this.host.again) {
+      e.preventDefault()
+      this.host.again()
+      return
+    }
     if (cmd(e) && !e.altKey) {
       if (k === 'z') {
         e.preventDefault()
@@ -1971,7 +1993,8 @@ export class RichInput {
       }
       if (k === 'y') {
         e.preventDefault()
-        this.host.redo()
+        if (this.host.again) this.host.again()
+        else this.host.redo()
         return
       }
       if (k === 'a' && !e.shiftKey) {

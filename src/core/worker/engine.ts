@@ -69,7 +69,7 @@ const WRITES = new Set<string>([
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
-  'xlsx.copy', 'xlsx.formats',
+  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
   'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
@@ -297,6 +297,8 @@ export class Engine {
       }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown
+      if (this.docx.protection) res.protection = this.docx.protection
+      if (this.docx.trackRevisions && !this.odt) res.trackRevisions = true
     }
     else if (main.kind === 'xlsx') {
       const wb = (this.xlsx = await XlsxWorkbook.open(pkg, main.path))
@@ -307,6 +309,10 @@ export class Engine {
       res.xlsx = wb.meta()
     }
     else res.pptx = (this.pptx = await PptxPresentation.open(pkg, main.path)).meta
+    if (await pkg.signed()) {
+      res.signed = true
+      pkg.onUnsigned = () => this.warn('The digital signature is not in the saved file: it was for the file as it was before the changes', { unsigned: true })
+    }
     // comment changes (also those made by edits, like rows deleted) reach the views
     this.comments()
     return res
@@ -449,6 +455,8 @@ export class Engine {
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
+      case 'xlsx.formatOf':
+        return this.xed().formatOf(args[0] as number, args[1] as Range)
       case 'xlsx.formats':
         return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
@@ -535,7 +543,7 @@ export class Engine {
       case 'collab.docx.places':
         return docxPlaces(this.need(this.docx))
       case 'xlsx.block':
-        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
+        return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]), args[5] === true)
       case 'xlsx.cell':
         // (the formula of a hidden cell does not leave the worker)
         return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number).then((d) => (d?.hidden ? { ...d, value: '', formula: undefined } : d))
@@ -664,10 +672,10 @@ export class Engine {
   private fileName?: string
 
   /** a warning told once per document */
-  private warn(text: string) {
+  private warn(text: string, more: { unsigned?: true } = {}) {
     if (this.warned.has(text)) return
     this.warned.add(text)
-    this.emit('warning', { text })
+    this.emit('warning', { text, ...more })
   }
 
   /** how the pages of a sheet are drawn: in the font files of `fonts.set`, their pictures read from the package */
@@ -699,7 +707,7 @@ export class Engine {
       for (const p of opts.pages) if (!Number.isInteger(p) || p < 0) throw new Error(`No page ${p}: pages are counted from 0`)
     }
     const wanted = opts.pages ? new Set(opts.pages) : undefined
-    const { pages, count } = await workbookPages(wb, [...new Set(which)], { ...this.sheetDrawOptions(opts.timeZone, fonts), signs: signsOf(opts.shown), ...(paint ? { between: paint.between } : {}) }, wanted || paint ? (i, held) => (!wanted || wanted.has(i)) && (!paint || paint.take(held)) : undefined)
+    const { pages, count } = await workbookPages(wb, [...new Set(which)], { ...this.sheetDrawOptions(opts.timeZone, fonts), signs: signsOf(opts.shown), ...(opts.showFormulas !== undefined ? { showFormulas: opts.showFormulas } : {}), ...(paint ? { between: paint.between } : {}) }, wanted || paint ? (i, held) => (!wanted || wanted.has(i)) && (!paint || paint.take(held)) : undefined)
     if (paint) paint.total = wanted ? wanted.size : count
     if (wanted) for (const p of wanted) if (p >= count) throw new Error(`No page ${p + 1}: the sheets are printed on ${count}`)
     // nothing to print (empty sheets): one empty page, as a printer gives

@@ -327,3 +327,17 @@ test('a copied table keeps its lines when it is changed after the paste', async 
   expect(await lines()).toBe(2)
   d.client.destroy()
 })
+
+test('two tables, one right after the other, are pasted at the top of a document and are in its file', async () => {
+  const tbl = (x: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${para(x)}</w:tc></w:tr></w:tbl>`
+  const d = await load(para('top') + tbl('a') + tbl('b') + para('end'))
+  const data = new Map<string, string>()
+  const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+  d.ed.copy({ a: { pa: '1.0.0.0', o: 0 }, f: { pa: '3', o: 1 } }, dt, false)
+  const at = { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
+  d.ed.input.lastSel = at
+  d.ed.pasteRich(at, dt)
+  await idle(d)
+  expect((await xml(d)).match(/<tbl>|<t[ >][^<]*/g)?.map((t) => t.replace(/<t(bl)?(>| [^>]*>)/, (_, b) => (b ? '#' : '')))).toEqual(['#', 'a', '#', 'b', 'etop', '#', 'a', '#', 'b', 'end'])
+  d.client.destroy()
+})

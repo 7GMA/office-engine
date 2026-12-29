@@ -8,6 +8,8 @@ import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInp
 import { stepSize } from '../edit/format-values'
 import { symbolShown, symbolTyped } from '../../core/symbol'
 import { clipHtml, clipRead, type ClipPara, type ClipRun } from './clipboard'
+import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
+import { Repeat } from '../edit/repeat'
 import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of what was copied, for pasting into the same text (see `copy`) */
@@ -75,6 +77,22 @@ export interface PptxFormat {
 /** the commands of the toolbar on text: the box being edited has them, and so does a selection of whole shapes */
 export type TextCommands = Pick<PptxEditor, 'toggle' | 'setFont' | 'setSize' | 'stepSize' | 'setColor' | 'setHighlight' | 'toggleBaseline' | 'setAlign' | 'setLineSpacing' | 'toggleBullet' | 'setList' | 'indentLevel' | 'clearFormat'>
 
+/** what a command of the text says (see `shapeText`) */
+export interface TextOp {
+  set?: PRunSet
+  step?: 1 | -1
+  para?: ParaSet
+  /** change of case: of the text being edited only, whole shapes have none */
+  letters?: LetterCase
+}
+
+/** where a command is done again (see repeat.ts): the text being edited, else that of the shapes selected */
+export interface PptxNow {
+  words(op: TextOp): void
+}
+
+const TEXT_COMMANDS = ['toggle', 'setFont', 'setSize', 'stepSize', 'setColor', 'setHighlight', 'toggleBaseline', 'setAlign', 'setLineSpacing', 'toggleBullet', 'setList', 'indentLevel', 'clearFormat'] as const
+
 /** what the toolbar says of a text that is not being edited: that of its start */
 export function formatOf(body: TextBody): PptxFormat {
   const p = body.paras.find((x) => x.runs.some((r) => r.text && !r.br)) ?? body.paras[0]
@@ -98,7 +116,7 @@ export function formatOf(body: TextBody): PptxFormat {
 }
 
 /** the commands on all the text of whole shapes: `run` writes what a command says of each, `st` is what they go by */
-export function shapeText(st: PptxFormat, run: (op: { set?: PRunSet; step?: 1 | -1; para?: ParaSet }) => void): TextCommands {
+export function shapeText(st: PptxFormat, run: (op: TextOp) => void): TextCommands {
   const set = (s: PRunSet) => run({ set: s })
   const list = (bullet: 'none' | 'bullet' | 'number') => run({ para: { bullet } })
   return {
@@ -121,7 +139,7 @@ export function shapeText(st: PptxFormat, run: (op: { set?: PRunSet; step?: 1 | 
   }
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -454,8 +472,96 @@ export class PptxEditor implements RichHost<EPara> {
     for (const fn of this.stateSubs) fn(s)
   }
 
+  /** the last command, for F4: of the text here, and of the view's shapes and slides */
+  readonly lastCommand = new Repeat<PptxNow>()
+  /** F4 with nothing typed here to bring back: the view's to do */
+  onAgain?: () => void
+
   constructor(private client: DocumentClient) {
     this.input = new RichInput(this)
+    // (kept as what the command says of the text, so that shapes selected whole take it too)
+    for (const name of TEXT_COMMANDS) {
+      const run = this[name] as (...a: unknown[]) => void
+      ;(this as Record<typeof name, unknown>)[name] = (...a: unknown[]) => {
+        const st = this.state()
+        let op: TextOp | undefined
+        if (st) (shapeText(st, (o) => (op = o))[name] as (...a: unknown[]) => void)(...a)
+        this.lastCommand.command((on) => op && on.words(op), () => run.apply(this, a))
+      }
+    }
+  }
+
+  /** does what a command of the toolbar says (see `shapeText`) to the text selected */
+  apply({ set, step, para, letters }: TextOp) {
+    if (letters) return this.setCase(letters)
+    if (step) return this.stepSize(step)
+    if (para) {
+      if (para.algn) this.setAlign(para.algn as TPara['algn'])
+      else if (para.lnPct !== undefined) this.setLineSpacing(para.lnPct)
+      else if (para.bullet) this.setList(para.bullet === 'none' ? null : para.bullet)
+      else if (para.lvlBy) this.indentLevel(para.lvlBy as 1 | -1)
+      return
+    }
+    if (!set) return
+    if (set.clear) return this.clearFormat()
+    if (set.color !== undefined) return this.setColor(set.color)
+    if (set.font !== undefined) return this.setFont(set.font as string)
+    if (set.sz !== undefined) return this.setSize(set.sz as number)
+    if (set.hl !== undefined) return this.setHighlight(set.hl)
+    if (set.baseline !== undefined) return this.format({ baseline: set.baseline || undefined }, set)
+    this.format(set as Partial<RunStyle>, set)
+  }
+
+  /** Shift+F3: lower case, Each Word, UPPER CASE, from what the text is */
+  changeCase() {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!r) return
+    const to = nextCase(r.pas.map((pa, i) => caseText(this.para(pa).runs, i ? 0 : r.from, i < r.pas.length - 1 ? Infinity : r.to)).join(' '))
+    if (to) this.setCase(to)
+  }
+
+  /** the letters of what is selected, or of the word at the caret, in case `to`: each run keeps its look. One step */
+  setCase(to: LetterCase) {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!sel || !r) return
+    const after = { a: { ...sel.a }, f: { ...sel.f } }
+    let changed = false
+    const next = r.pas.map((pa, i) => {
+      const p = this.para(pa)
+      const [a, b] = [i ? 0 : r.from, i < r.pas.length - 1 ? plen(p.runs) : r.to]
+      const lang = (x: RRun) => (x.s as RunStyle | undefined)?.lang
+      const out = recase(p.runs, a, b, to, lang)
+      if (!out.changed) return p
+      changed = true
+      for (const end of [after.a, after.f]) if (end.pa === pa && end.o > a) end.o += recase(p.runs, a, Math.min(end.o, b), to, lang).grown
+      return this.withRuns(p, out.runs)
+    })
+    if (changed) this.lastCommand.command((on) => on.words({ letters: to }), () => this.replace(r.pas, next, after, { label: 'case' }))
+  }
+
+  private caseRange(sel: Sel): { pas: string[]; from: number; to: number } | null {
+    if (collapsed(sel)) {
+      const word = wordAt(this.para(sel.a.pa)?.runs ?? [], sel.a.o)
+      return word ? { pas: [sel.a.pa], from: word[0], to: word[1] } : null
+    }
+    const [a, b] = ordered(this, sel)
+    return { pas: this.span(a.pa, b.pa), from: a.o, to: b.o }
+  }
+
+  /** F4, and Ctrl+Y: what was undone is brought back, else the last command is done again */
+  again() {
+    if (this.future.length) this.redo()
+    else this.onAgain?.()
+  }
+
+  /** `fn` deletes what is selected: done again, it deletes what is selected then */
+  deleting(fn: () => void) {
+    this.lastCommand.command(() => {
+      const sel = this.active ? this.input.sel() : null
+      if (sel && !collapsed(sel)) this.deleting(() => opDelete(this, sel))
+    }, fn)
   }
 
   get active() {
@@ -781,6 +887,7 @@ export class PptxEditor implements RichHost<EPara> {
     if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     this.paras = [...before.slice(0, i0), ...next, ...before.slice(i0 + pas.length)]
     if (opts.history !== false) {
+      this.lastCommand.edited()
       const now = Date.now()
       const last = this.history[this.history.length - 1]
       const label = opts.label ?? 'edit'
@@ -1055,6 +1162,7 @@ export class PptxEditor implements RichHost<EPara> {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
+      this.lastCommand.forget()
       const here = this.input.placed(sel).a
       const p = this.para(here.pa)
       const at = lookTyped(this, here) ?? this.mark(p)

@@ -13,8 +13,11 @@ export async function load(blob: Blob) {
   const client = await DocumentClient.open(blob, { worker: false })
   const st: any = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
   client.on('docx:blocks', (b) => st.blocks.push(...(b as Block[])))
+  let meta: any
+  client.on('docx:meta', (m) => (meta = m))
   await client.call('docx.start')
   const ed = new DocxEditor(client, st, () => {})
+  ed.movesRead(meta)
   /** every write answered and taken in */
   const settle = async () => {
     for (let i = 0; i < 500; i++) {

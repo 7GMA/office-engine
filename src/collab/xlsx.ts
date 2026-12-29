@@ -48,6 +48,7 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.addRow': 'op',
   'xlsx.region': 'read',
   'xlsx.copy': 'read',
+  'xlsx.formatOf': 'read',
   'xlsx.format': 'op',
   'xlsx.formats': 'read',
   'xlsx.sheetOp': 'op',

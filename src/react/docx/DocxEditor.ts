@@ -3,6 +3,7 @@
  * mirrors every change to the worker (which regenerates the XML).
  */
 import { flushSync } from 'react-dom'
+import { moveKey } from '../../core/docx/moves'
 import { tally, type Count } from './count'
 import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
@@ -13,7 +14,7 @@ import { mirrored } from '../../core/docx/styles'
 import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
-  Block, BlockPlace, CanonStyle, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
@@ -33,13 +34,15 @@ import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
-import { changeSpans, deletion, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
-import { keepCells, mergedInto } from './cells'
+import { added, changeSpans, deletion, hasChanges, moveVerdict, resolveBreaks, resolveMarks, resolveRuns, reviewed, trackEdit, verdictOf, wholeDeleted, type Verdict } from './track'
+import { followedCells, keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { eachParagraph, type Story } from './walk'
 import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
+import { Repeat, repeats } from '../edit/repeat'
+import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -131,8 +134,14 @@ interface Entry {
   moved?: Moved
   /** see `ReplaceOpts.keep` (typing gone on with: of all of it) */
   keep?: [head: number, tail: number]
+  /** see `Splice` (an edit of one paragraph in several places) */
+  cuts?: Splice[]
   /** paragraphs a page break cuts: which part of its paragraph the first one is (none: the first) */
   part?: number
+  /** a part of the review of this move: the parts of one move are undone together or not at all ('': see `settleSent`) */
+  move?: string
+  /** a review of moves made in a room: what redo asks for again */
+  again?: { moves: string[]; accept: boolean }
   /**
    * The entry was applied without some of its blocks, which a collaborator's edit holds (see `DocxEditor.coming`): the
    * entry with them, and those blocks as they stood. `rest`: the last of those it brings back is one of them, and these
@@ -191,6 +200,8 @@ const showsText = (x: RRun) => x.t === 'field' || /[^\s\u00ad\u200b-\u200f\u2060
 
 const path = (pa: string) => pa.split('.').map(Number)
 
+const unmoved = ({ mv: _, ins, ...tc }: TrackMark): TrackMark => ({ ...tc, ...(ins ? { ins: unmoved(ins) } : {}) })
+
 /** the answers to several writes as one, the later over the earlier */
 export const together = (answers: EditResult[]): EditResult =>
   answers.reduce(
@@ -225,6 +236,8 @@ const parasIn = (t: Table) => t.rows.flatMap((r) => r.cells.flatMap((c) => c.blo
 
 /** edits that are not the author's own typing: never turned into tracked changes */
 const UNTRACKED = new Set(['undo', 'redo', 'collab', 'accept', 'reject', 'restore', 'unlink', 'strike'])
+/** the edits a tracked change says all of: what a document that takes tracked changes only takes (a comment changes no text) */
+const TRACKED = new Set(['strike', 'type', 'linebreak', 'enter', 'delete', 'merge', 'paste', 'link', 'image', 'comment', 'autoformat', 'case'])
 
 const sliceRunsOf = (p: Paragraph, a: number, b: number) => splitRuns(splitRuns(p.runs as RRun[], b)[0], a)[1] as Inline[]
 
@@ -405,6 +418,19 @@ export interface Known {
 /** when a paragraph came back without all of its text (which: when that is known) */
 type Lost = { t: number } & Partial<Known>
 
+/** `del` characters at `at` of the text a paragraph had, replaced by `ins` new ones */
+type Splice = [at: number, del: number, ins: number]
+
+/** the splices that put back what `cuts` changed */
+const undone = (cuts: Splice[]) => {
+  let grown = 0
+  return cuts.map(([at, del, ins]): Splice => {
+    const back: Splice = [at + grown, ins, del]
+    grown += ins - del
+    return back
+  })
+}
+
 /** see `replacedAlike`; not known what the edit left in place: as the texts tell */
 const overAlike = (before: Paragraph[], next: Paragraph[], keep: [number, number] | undefined) => !!keep && replacedAlike(linesOf(before), linesOf(next), Math.max(keep[0], 0), Math.max(keep[1], 0))
 
@@ -447,7 +473,7 @@ export interface Moved {
  * `keep`: see `ReplaceOpts.keep`), or top-level blocks replaced (`moved`: with text that went from one paragraph to
  * another)
  */
-export type DocxCommit = { kind: 'paras'; before: Paragraph[]; next: Paragraph[]; over?: boolean; keep?: [head: number, tail: number] } | { kind: 'blocks'; bi: number; before: Block[]; next: Block[]; moved?: Moved }
+export type DocxCommit = { kind: 'paras'; before: Paragraph[]; next: Paragraph[]; over?: boolean; keep?: [head: number, tail: number]; cuts?: Splice[] } | { kind: 'blocks'; bi: number; before: Block[]; next: Block[]; moved?: Moved }
 
 /**
  * The list a paragraph is in: what the last edit of it asks for (`pd.list`) while the worker has not said yet what the
@@ -493,6 +519,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   styles: StyleInfo[] = []
   private history: Entry[] = []
   private future: Entry[] = []
+  /** the last command, for F4 (see edit/repeat.ts) */
+  private readonly lastCommand = new Repeat<DocxEditor>()
   private pend: { s: Partial<RunStyle>; d: RunSet; at: { pa: string; o: number } } | null = null
   /** next id for new paragraphs / tables (a collaboration session gives each client its own range) */
   nextPid = 1_000_000_000
@@ -548,6 +576,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     private changed: () => void,
   ) {
     this.input = new RichInput(this)
+    // what F4 does again
+    const command = repeats<DocxEditor>(this.lastCommand, this)
+    for (const name of ['format', 'setCase', 'growFont', 'clearFormat', 'restartList', 'space', 'insertTable', 'tableOp', 'mergeCells', 'unmergeCell', 'setCellBorders', 'setCellShade', 'setCellVAlign', 'distributeColumns', 'insertPageBreak', 'resizeImage', 'insertText'] as const) command(name)
+    command('setPara', (patch, optimistic) => [patch, optimistic])
+    command('indent', (dir) => [dir])
+    // (the indents and spacing a dialog gave go to the paragraphs selected then)
+    const shape = this.setShape
+    this.setShape = (paras, set) =>
+      this.lastCommand.command((ed) => {
+        const at = ed.paraShape()
+        if (at) ed.setShape(at.paras, set)
+      }, () => shape.call(this, paras, set))
   }
 
   // ---------------------------------------------------------------- addressing
@@ -798,7 +838,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (this.st.blocks[bi].t !== 'tbl') continue
         const t = this.tableAt(bi)!
         const next = rowsOf(bi)
-        this.replaceBlocks(bi, 1, next ? [{ ...next, tid: t.tid ?? this.nextPid++ }] : [], null)
+        this.asTracked(() => this.replaceBlocks(bi, 1, next ? [{ ...next, tid: t.tid ?? this.nextPid++ }] : [], null))
       }
     })
     return true
@@ -948,7 +988,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (next.length > 1) next.push(i > b[0] ? { ...this.emptied(i - 1, first), orig: [] } : this.emptied(i - 1, first))
       if (i < b[0]) next.push(x)
     }
-    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s })
+    // (the text joined to the first paragraph looks as that one's style says, as when no table was between)
+    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s }, true, true)
     return s
   }
 
@@ -1035,7 +1076,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
-    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...this.origOf(a), ...this.origOf(b)], end: b.end, ...(b.holds ? { holds: true } : {}) }
+    // (two parts of one, with the page break between them gone: what it carries is there once)
+    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], end: b.end, ...(b.holds ? { holds: true } : {}) }
     // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
     const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
@@ -1102,9 +1144,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     return moved
   }
 
-  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean } = {}): Sel | void {
+  /** `marked`: `next` says its tracked changes itself. `cuts`: the places of one paragraph it was changed in, in order */
+  replace(pas: string[], next: Paragraph[], sel: Sel, opts: ReplaceOpts & { history?: boolean; marked?: boolean; cuts?: Splice[] } = {}): Sel | void {
     const before = pas.map((pa) => this.para(pa)!)
     if (before.some((b) => !b)) return
+    if (this.gone.size && !this.unreviewing && (opts.label === 'undo' || opts.label === 'redo')) next = this.stayGone(next)
+    if (opts.history !== false && opts.label !== undefined && !TRACKED.has(opts.label) && !this.asMarked && this.untracked()) return
     // (paragraphs that are not neighbours, a command on the whole document: a run of neighbours at a time)
     if (pas.some((pa, i) => i && pa !== shiftPa(pas[0], i))) {
       const runs: number[] = [0]
@@ -1125,8 +1170,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
     const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1] + (opts.after ?? 0)
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
-    if (this.tracking && opts.history !== false && !UNTRACKED.has(opts.label ?? '')) {
-      const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.cutting)
+    if (this.tracking && opts.history !== false && !opts.marked && !UNTRACKED.has(opts.label ?? '')) {
+      const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.tracksOnly || this.cutting)
       next = r.next
       sel = r.sel
       // (what the edit takes out is still there)
@@ -1136,7 +1181,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     const c = this.container(pas[0])!
     const at = c.at
-    if (opts.history !== false) next = next.map((p, i) => (p.caret && !p.runs.length && emptiedBy(before, p) && !(i === 0 && samePara(c.list[at - 1], p)) && !(i === next.length - 1 && samePara(c.list[at + pas.length], before[before.length - 1])) ? marked(p) : p))
+    // (tracked changes only: what went was put in here, and the mark of a paragraph that was there is as it was)
+    const keeps = (p: Paragraph) => this.tracksOnly && before.some((b) => b.pid === p.pid)
+    if (opts.history !== false) next = next.map((p, i) => (p.caret && !p.runs.length && emptiedBy(before, p) && !keeps(p) && !(i === 0 && samePara(c.list[at - 1], p)) && !(i === next.length - 1 && samePara(c.list[at + pas.length], before[before.length - 1])) ? marked(p) : p))
     // an empty item typed in with a format just picked: its number or bullet has the look of the mark, which gets it too
     const [p] = next
     if (opts.label === 'type' && opts.history !== false && !this.tracking && pas.length === 1 && next.length === 1 && !p.pb && !before[0].runs.length && p.runs.length && listOf(p))
@@ -1144,6 +1191,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     before.forEach((p, i) => this.countParts(c.list, p, at + i))
     const ends = c.cell ? undefined : this.endsAt(at - 1, at)
     const list = this.splice(pas[0], pas.length, next)
+    this.succeed(before, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
     const moved = this.followParts(list, at + next.length, before[before.length - 1], next[next.length - 1])
     // heights: estimate from what was there, remeasure soon
@@ -1153,6 +1201,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (at < this.st.frontier) this.st.frontier = Math.max(0, this.st.frontier + next.length - pas.length)
     }
     if (opts.history !== false) {
+      this.lastCommand.edited()
       const now = Date.now()
       const last = this.history[this.history.length - 1]
       const label = opts.apart ? 'replace' : (opts.label ?? 'edit')
@@ -1170,7 +1219,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       } else {
         let part = 0
         if (before[0].pb) for (let i = at - 1; i >= 0 && sameBlock(list[i], before[0]); i--) part++
-        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, ...(part ? { part } : {}) })
+        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, cuts: opts.cuts, ...(part ? { part } : {}), ...(this.settling !== undefined ? { move: this.settling } : {}) })
         if (this.history.length > 500 && !this.batch) this.history.shift()
       }
       this.future = []
@@ -1182,7 +1231,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // rebase, puts them back as they were, not with the id they took)
     const over = overAlike(before, next, opts.keep)
     const keep = opts.keep && opts.keep[0] >= 0 ? ([opts.keep[0], moved.reduce((n, [p]) => n + plen(p.runs as RRun[]) + 1, opts.keep[1])] as [number, number]) : undefined
-    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep })
+    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts })
     // a collaborator's paragraphs may come with the look a style had before it changed
     if (opts.label === 'collab') this.catchUp()
     this.pendingSel = sel
@@ -2109,7 +2158,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const end = shiftPa(pas[0], back.list.length - 1)
     const within = (p: Pos): Pos => (back.held.length && this.cmp(p.pa, end) > 0 ? { pa: end, o: plen(back.list[back.list.length - 1].runs as RRun[]) } : p)
     const sel = moveSel(side === 'before' ? e.selBefore : e.selAfter, e.pas[0], pas[0])
-    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e) })
+    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && e.cuts ? (side === 'before' ? undone(e.cuts) : e.cuts) : undefined })
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
@@ -2142,7 +2191,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       }
     }
     if (theirs && notElsewhere(this.st.blocks, bi, n, theirs).length < theirs.length) theirs = undefined
-    const next = theirs ?? this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
+    let next = theirs ?? this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
+    if (this.gone.size && !this.unreviewing) next = this.stayGone(next)
     this.replaceBlocks(bi, n + cut.length, next, side === 'before' ? e.selBefore : e.selAfter, false, true)
     // (the step with their text in it, on both sides; without the paragraphs that stay elsewhere, which may have a part of it)
     if (theirs || (e.moved && back.stayed.size && !back.held.length)) return { ...(e.whole ?? e), blocks: { bi, before: next, after: next, [side === 'before' ? 'after' : 'before']: now }, at: ++this.tick }
@@ -2170,7 +2220,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * it cannot be told from their change (the same characters, several paragraphs, a look only) the entry is given up.
    * Returns the entry for the other stack: it brings back the paragraph as it is now.
    */
-  private rebased(e: Entry, pas: string[], from: Paragraph[], to: Paragraph[]): Entry | undefined {
+  private rebased(e: Entry, pas: string[], from: Paragraph[], to: Paragraph[], undo: boolean): Entry | undefined {
     const cur = pas.length === 1 && from.length === 1 && to.length === 1 && to[0].pid === from[0].pid ? this.para(pas[0]) : undefined
     if (!cur) return undefined
     // (where a step left out changed the paragraph, or after it, the text may be another's; and so for the steps before this one)
@@ -2178,13 +2228,17 @@ export class DocxEditor implements RichHost<Paragraph> {
     const mine = left && textDiff(runsText(from[0].runs as RRun[]), runsText(to[0].runs as RRun[]))
     if (mine) this.stillStands(cur.pid!, left.t, mine.at)
     if (!this.holds(e, from[0], to[0]) || (mine && this.stoodSince(e) && mine.at + Math.max(mine.del, 1) > left.head)) return undefined
-    const r = rebaseRuns(cur.runs as RRun[], from[0].runs as RRun[], to[0].runs as RRun[])
+    const [now, was, back] = [cur.runs as RRun[], from[0].runs as RRun[], to[0].runs as RRun[]]
+    const back2 = e.cuts && rebaseCuts(now, was, back, undo ? undone(e.cuts) : e.cuts)
+    const r = e.cuts ? back2 : rebaseRuns(now, was, back)
     if (!r) return undefined
     const next: Paragraph = { ...cur, runs: r.runs as Paragraph['runs'], edited: true }
     const at = { pa: pas[0], o: r.at }
     const sel = { a: at, f: at }
-    this.replace(pas, [next], sel, { history: false, label: 'undo', want: true, keep: overAll(e) })
-    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e) }
+    this.replace(pas, [next], sel, { history: false, label: 'undo', want: true, keep: overAll(e), cuts: back2?.cuts })
+    // (from the entry's before to its after, as its cuts are)
+    const cuts = back2 && (undo ? undone(back2.cuts) : back2.cuts)
+    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e), ...(cuts ? { cuts } : {}) }
   }
 
   /** after a batch: the caret or selection at `sel`, the state told */
@@ -2195,8 +2249,11 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // the state published while an entry is applied comes before its move to the other stack: publish again after
   undo() {
+    // a review that waits for the room is the last thing done: it is undone once it is made
+    const waiting = this.sent[this.sent.length - 1]
+    if (waiting && (this.history[this.history.length - 1]?.at ?? 0) <= waiting.mark) return void waiting.undos++
     if (this.settles(() => this.undo(), false)) return
-    this.undoStep()
+    this.undoStepOf()
     this.moving = undefined
     this.forget()
     this.onHistory?.(this.canUndo, this.canRedo)
@@ -2208,29 +2265,65 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   redo() {
+    const waiting = this.sent[this.sent.length - 1]
+    if (waiting?.undos) return void waiting.undos--
     if (this.settles(() => this.redo(), true)) return
-    this.redoStep()
+    const top = this.future[this.future.length - 1]
+    if (top?.again && this.shareReview) this.redoReview(top)
+    else this.redoStepOf()
     this.moving = undefined
     this.forget()
     this.onHistory?.(this.canUndo, this.canRedo)
   }
 
-  private undoStep() {
+  /**
+   * The parts of a group, each through the usual path (`one` takes it from `from` to `to`, where it can). The steps of a
+   * move's review go together: where one cannot go (a collaborator changed its paragraph's parts), those of the same
+   * move that went are taken `back`, so that the move is never left reviewed at one end. Returns the parts that are
+   * still the group's.
+   */
+  private replayGroup(parts: Entry[], from: Entry[], to: Entry[], one: () => void, back: () => void): Entry[] {
+    const failed = new Set<string>()
+    this.batched(() => {
+      const made: { move?: string; entry: Entry }[] = []
+      for (const part of parts) {
+        const move = part.move
+        from.push(part)
+        const n = to.length
+        one()
+        if (to.length > n) made.push({ move, entry: to.pop()! })
+        else if (move !== undefined) failed.add(move)
+      }
+      // (and the moves that have a paragraph in common with one that failed: a step holds its paragraphs whole, so taking
+      // one move's steps back would write over what the other's undo put there)
+      const pidsOf = (x: Entry) => [...x.before, ...x.after].map((p) => p.pid)
+      for (let more = failed.size > 0; more; ) {
+        more = false
+        const held = new Set(parts.flatMap((x) => (x.move !== undefined && failed.has(x.move) ? pidsOf(x) : [])))
+        for (const x of parts)
+          if (x.move !== undefined && !failed.has(x.move) && pidsOf(x).some((pid) => held.has(pid))) (failed.add(x.move), (more = true))
+      }
+      for (const m of made.reverse()) {
+        if (m.move === undefined || !failed.has(m.move)) continue
+        to.push(m.entry)
+        const n = from.length
+        back()
+        if (from.length > n) from.pop()
+      }
+    })
+    return parts.filter((x) => x.move === undefined || !failed.has(x.move))
+  }
+
+  private undoStepOf() {
     const top = this.history.pop()
     const e = top && this.resumed(top, 'after')
     if (!e) return
+    if (!e.group) this.unreviewing = e.move !== undefined
     if (e.group) {
       if (e.style) this.restyle(e.style.id, e.style.undo)
       // its parts, last first, each through the usual path
-      this.batched(() => {
-        for (const part of [...e.group!].reverse()) {
-          this.history.push(part)
-          const n = this.future.length
-          this.undoStep()
-          if (this.future.length > n) this.future.pop()
-        }
-      })
-      this.future.push(e)
+      const kept = this.replayGroup([...e.group].reverse(), this.history, this.future, () => this.undoStepOf(), () => this.redoStepOf())
+      if (kept.length || e.settle) this.future.push(kept.length < e.group.length ? { ...e, group: kept.reverse() } : e)
       this.shown(e.selBefore)
       return
     }
@@ -2257,7 +2350,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (pasAfter.some((pa, i) => this.para(pa)?.pid !== e.after[i].pid)) return
     if (this.stoodSince(e) || this.editedSince(e, e.after) || !this.asLeft(pasAfter, e.after, e.before)) {
       const cur = pasAfter.map((pa) => this.para(pa)!)
-      const back = this.rebased(e, pasAfter, e.after, e.before)
+      const back = this.rebased(e, pasAfter, e.after, e.before, true)
       if (back) this.future.push({ ...back, before: [this.para(pasAfter[0])!], after: cur })
       return
     }
@@ -2265,21 +2358,37 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (done) this.future.push(done)
   }
 
-  private redoStep() {
+  /**
+   * A review of moves made in a room is not put back as it was made: what else the command did is, and the review is
+   * asked for again, to be made in the room's order (see `settleSent`).
+   */
+  private redoReview(top: Entry) {
+    const rest = (top.group ?? [top]).filter((x) => x.move === undefined)
+    this.future.pop()
+    let done: Entry | undefined
+    if (rest.length) {
+      const n = this.history.length
+      this.future.push(rest.length > 1 ? { ...rest[rest.length - 1], group: rest, selBefore: rest[0].selBefore } : rest[0])
+      this.redoStepOf()
+      if (this.history.length > n) done = this.history[this.history.length - 1]
+    }
+    // (what `reviewAll` decided in the file is part of the step still)
+    if (top.settle) {
+      if (done) done.settle = top.settle
+      else this.history.push((done = { ...top, again: undefined, move: undefined, group: [] }))
+    }
+    this.sendReview(top.again!.moves, top.again!.accept, done, true)
+  }
+
+  private redoStepOf() {
     const top = this.future.pop()
     const e = top && this.resumed(top, 'before')
     if (!e) return
+    if (!e.group) this.unreviewing = e.move !== undefined
     if (e.group) {
       if (e.style) this.restyle(e.style.id, e.style.redo)
-      this.batched(() => {
-        for (const part of e.group!) {
-          this.future.push(part)
-          const n = this.history.length
-          this.redoStep()
-          if (this.history.length > n) this.history.pop()
-        }
-      })
-      this.history.push(e)
+      const kept = this.replayGroup(e.group, this.future, this.history, () => this.redoStepOf(), () => this.undoStepOf())
+      if (kept.length || e.settle) this.history.push(kept.length < e.group.length ? { ...e, group: kept } : e)
       this.shown(e.selAfter)
       return
     }
@@ -2301,7 +2410,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (pasNow.some((pa, i) => this.para(pa)?.pid !== e.before[i].pid)) return
     if (this.stoodSince(e) || this.editedSince(e, e.before) || !this.asLeft(pasNow, e.before, e.after)) {
       const cur = pasNow.map((pa) => this.para(pa)!)
-      const again = this.rebased(e, pasNow, e.before, e.after)
+      const again = this.rebased(e, pasNow, e.before, e.after, false)
       if (again) this.history.push({ ...again, before: cur, after: [this.para(pasNow[0])!] })
       return
     }
@@ -2316,7 +2425,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   get canUndo() {
-    return this.history.length > 0
+    return this.history.length > 0 || this.sent.length > 0
   }
   get canRedo() {
     return this.future.length > 0
@@ -2512,6 +2621,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     s = everyScript(s)
     if (collapsed(sel)) {
       this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: this.input.placed(sel).a }
+      // (chosen for what is typed next: nothing is edited, and F4 has nothing older to do)
+      this.forgetCommand()
       this.input.restore(sel)
       this.emitState(sel)
       return
@@ -2546,6 +2657,87 @@ export class DocxEditor implements RichHost<Paragraph> {
       }))
     })
     this.replace(r.pas, paras, sel, { label: 'format' })
+  }
+
+  /** what a change of case goes to: the text a format does, or with a caret the word it is in */
+  private caseRange(sel: Sel): ReturnType<DocxEditor['selectedParas']> {
+    if (!collapsed(sel)) return this.formatParas(sel)
+    const { pa, o } = sel.a
+    const word = wordAt((this.para(pa)?.runs ?? []) as RRun[], o)
+    return word ? { pas: [pa], s: { pa, o: word[0] }, e: { pa, o: word[1] } } : null
+  }
+
+  /** Shift+F3: lower case, Each Word, UPPER CASE, from what the text is */
+  changeCase() {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!r) return
+    const text = r.pas.map((pa, i) => caseText(this.para(pa)!.runs as RRun[], i ? 0 : r.s.o, i < r.pas.length - 1 ? Infinity : r.e.o)).join(' ')
+    const to = nextCase(text)
+    if (to) this.setCase(to)
+  }
+
+  /**
+   * The letters of what is selected, or of the word at the caret, in case `to`: each run keeps its look. One step. Only
+   * the words that change are replaced, so that nothing else (a field, a note's reference, text marked deleted) is
+   * touched; with Track changes on, each is a deletion and an insertion, but in the author's own insertion.
+   */
+  setCase(to: LetterCase) {
+    const sel = this.input.sel()
+    const r = sel && this.caseRange(sel)
+    if (!sel || !r) return
+    const after = { a: { ...sel.a }, f: { ...sel.f } }
+    const mark = this.mark()
+    const lang = (x: RRun) => (x.s as RunStyle | undefined)?.lang ?? this.autoFormat.lang
+    // (one replace per paragraph, with the places of its words: what a collaborator does meanwhile between them stays)
+    const changes: { pa: string; next: Paragraph; cuts: Splice[]; keep?: [number, number] }[] = []
+    r.pas.forEach((pa, i) => {
+      const p = this.para(pa)!
+      if (p.ro) return
+      const runs = p.runs as RRun[]
+      const notes = this.noteMarks(p)
+      const edits = recase(runs, i ? 0 : r.s.o, i < r.pas.length - 1 ? plen(runs) : r.e.o, to, lang).edits.filter((e) => !notes.some((m) => e.a < m.end && e.b > m.at))
+      if (!edits.length) return
+      // (the runs cut where each word starts and ends: every other piece is a word)
+      const pieces = cutRuns(runs, edits.flatMap((e) => [e.a, e.b]))
+      const out: RRun[] = []
+      const cuts: Splice[] = []
+      const moved: { a: number; b: number; grown: number; text: number }[] = []
+      pieces.forEach((piece, n) => {
+        if (!(n % 2)) {
+          for (const x of piece) out.push(x)
+          return
+        }
+        const e = edits[(n - 1) / 2]
+        const x = piece[0] as RRun & { tc?: TrackMark }
+        // (the author's own insertion is changed where it is: rejecting it takes it away all the same)
+        const tracked = this.tracking && !(x.tc?.k === 'ins' && x.tc.author === mark.author)
+        if (tracked) for (const y of piece as (typeof x)[]) out.push({ ...y, tc: { ...mark, k: 'del', ...(y.tc ? { ins: y.tc } : {}) } } as RRun)
+        out.push({ ...x, text: e.text, tc: tracked ? mark : x.tc } as RRun)
+        const was = e.b - e.a
+        cuts.push(tracked ? [e.b, 0, e.text.length] : [e.a, was, e.text.length])
+        moved.push({ a: e.a, b: e.b, grown: e.text.length - (tracked ? 0 : was), text: e.text.length })
+      })
+      // (the ends of the selection stay with the letters they were between)
+      for (const end of [after.a, after.f]) {
+        if (end.pa !== pa) continue
+        let by = 0
+        for (const m of moved) {
+          // (behind the word: by what it grew. In it: as far into the new letters, which stand last)
+          if (end.o >= m.b) by += m.grown
+          else if (end.o > m.a) by += m.grown + (m.b - m.a) - m.text + Math.min(end.o - m.a, m.text) - (end.o - m.a)
+        }
+        end.o += by
+      }
+      // (what a tracked change takes out is still there: there is nothing to keep count of)
+      const [first, last] = [edits[0], edits[edits.length - 1]]
+      const keep: [number, number] | undefined = this.tracking || cuts.length > 1 ? undefined : [first.a, plen(runs) - last.b]
+      changes.push({ pa, next: this.withRuns(p, normalize(out) as Inline[]), cuts, keep })
+    })
+    if (!changes.length) return
+    this.together(() => {
+      for (const { pa, next, cuts, keep } of changes) this.replace([pa], [next], after, { label: 'case', keep, cuts, marked: true })
+    })
   }
 
   toggle(key: 'b' | 'i' | 'u' | 'strike') {
@@ -2624,7 +2816,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   restartList() {
     const sel = this.input.sel()
     const pa = this.restartable(sel)
-    if (!sel || !pa) return
+    if (!sel || !pa || this.untracked()) return
     const p = this.para(pa)!
     const all = this.parasIn(0, this.st.blocks.length - 1)
     const taken = new Set(all.map((x) => this.para(x)!.pd?.restart?.id))
@@ -2640,7 +2832,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
-    if (!sel) return
+    if (!sel || this.untracked()) return
     const pas = this.commandParas(sel)
     if (!pas) return
     const next = pas.map((pa) => {
@@ -2698,9 +2890,14 @@ export class DocxEditor implements RichHost<Paragraph> {
   toggleSpace(side: 'before' | 'after') {
     const at = this.paraShape()
     if (!at) return
-    const off = shapeOf(this.lead(at.paras[0].pa)!)[side] > 0
+    this.space(side, shapeOf(this.lead(at.paras[0].pa)!)[side] > 0)
+  }
+
+  /** the space taken off the paragraphs selected (`off`), or added to those that have none */
+  space(side: 'before' | 'after', off: boolean) {
+    const at = this.paraShape()
     // (one that has space already keeps its own)
-    this.setShape(at.paras, (p) => (off ? { [side]: 0 } : shapeOf(p)[side] > 0 ? {} : { [side]: ADDED_SPACE }))
+    if (at) this.setShape(at.paras, (p) => (off ? { [side]: 0 } : shapeOf(p)[side] > 0 ? {} : { [side]: ADDED_SPACE }))
   }
 
   /** Host API setter; the built-in toolbar retains toggleList. */
@@ -2831,7 +3028,8 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   backspaceAtStart(pa: string, p: Paragraph): boolean {
     if (this.afterBreak(pa)) return false
-    if (!listOf(p)) {
+    // (tracked changes only: the item is joined to what is before it, which is one)
+    if (!listOf(p) || this.tracksOnly) {
       // at the start of a table's first cell: the empty paragraph before the table goes
       const bi = path(pa)[0]
       return this.startsTable(pa, bi) && this.dropBeforeTable(bi - 1)
@@ -2880,13 +3078,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     const at = { pa: '0', o: 0 }
     // (suggesting: the paragraph is inserted, as by any Enter)
     const p = this.emptyPara(tpl)
-    this.replaceBlocks(0, 0, [this.tracking ? { ...p, end: this.mark() } : p], { a: at, f: at })
+    this.asTracked(() => this.replaceBlocks(0, 0, [this.tracking ? { ...p, end: this.mark() } : p], { a: at, f: at }))
     return true
   }
 
   /** Enter in an empty list item goes one level out, and at the first level ends the list (Word, Docs) */
   enterAtEmpty(pa: string, p: Paragraph): boolean {
-    if (!listOf(p) || this.afterBreak(pa)) return false
+    // (tracked changes only: one more item, which is one)
+    if (!listOf(p) || this.tracksOnly || this.afterBreak(pa)) return false
     const at = { a: { pa, o: 0 }, f: { pa, o: 0 } }
     const end = { pa, o: plen(p.runs as RRun[]) }
     // (a task item with nothing but its box keeps it on the way out, and loses it with the list)
@@ -3144,7 +3343,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s, e] = ordered(this, sel)
     const r = this.cellRange(sel)
     if (r && r.cells > 1 && !this.wholeRange(s, e)) return cellsIn(r.t, r.rect).every((c) => c.cell.blocks.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro))
-    return s.pa === e.pa || !!this.span(s.pa, e.pa) || (!s.pa.includes('.') && !e.pa.includes('.')) || this.takesCells(sel)
+    return s.pa === e.pa || !!this.span(s.pa, e.pa) || (!s.pa.includes('.') && !e.pa.includes('.')) || (this.tracksOnly && !!this.wholeRange(s, e)) || this.takesCells(sel)
   }
 
   /** whether `sel` takes cells beside text, and they hold nothing but paragraphs that can be edited: a paste brings back no other */
@@ -3212,7 +3411,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * paragraphs that are new to it, and `write` changes those it has, each as any edit of text does. (Written with the
    * table, what somebody else types in them at the same moment would be lost.)
    */
-  private cellText(bi: number, mark: TrackMark | undefined, objects = this.cutting) {
+  private cellText(bi: number, mark: TrackMark | undefined, objects = this.tracksOnly || this.cutting) {
     const marks = !this.client.info?.imported
     const own = (p: Paragraph) => p.end?.k === 'ins' && p.end.author === mark?.author
     const edits: [was: Paragraph[], next: Paragraph[]][] = []
@@ -3313,10 +3512,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     let prev = bi - 1
     let next = bi + count
     while (blocks[prev]?.t === 'sect') prev--
-    while (blocks[next]?.t === 'sect') next++
+    // (nor beside a table that is written after it: two put in at the top of a document)
+    while (blocks[next]?.t === 'sect' || this.unplaced.has((blocks[next] as Table | undefined)?.tid ?? NaN)) next++
     const id = (b: Block | undefined) => (b?.t === 'p' ? b.pid : b?.t === 'tbl' ? (b.item !== undefined ? fileTable(b.item) : b.tid) : undefined)
     return { anchor: id(blocks[prev]), before: id(blocks[next]), near: this.prevParaPid(bi) }
   }
+
+  /** tables new to the file that are not written yet */
+  private unplaced = new Set<number>()
 
   /** writes the table at `bi` whole; `want`: paragraphs of it whose style or list changed (as sendParas) */
   private commitTable(bi: number, want: number[] = [], now = false) {
@@ -3331,6 +3534,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const spec = tableSpec(t)
     const pids = spec.rows.flatMap((r) => r.cells.flatMap((c) => c.paras.map((p) => p.pid)))
     const convert = pids.filter((pid) => want.includes(pid) || this.stale.has(pid))
+    this.unplaced.delete(t.tid)
     this.send('docx.table', { tid: t.tid, item: t.item, ...this.placeAt(bi), spec, want: convert }, pids, convert)
   }
 
@@ -3353,6 +3557,42 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
+   * Of the paragraphs an edit replaced, those it took away, each with those it left in its place: what Undo and Redo
+   * know a cell by (see `heirs`), whoever made the edit.
+   */
+  private succeeded = new Map<number, Set<number>>()
+
+  private succeed(before: Paragraph[], next: Paragraph[]) {
+    const now = next.flatMap((p) => (p.pid !== undefined ? [p.pid] : []))
+    if (!now.length) return
+    for (const { pid } of before) {
+      if (pid === undefined || now.includes(pid)) continue
+      const heirs = this.succeeded.get(pid) ?? new Set()
+      for (const x of now) heirs.add(x)
+      this.succeeded.set(pid, heirs)
+    }
+  }
+
+  /**
+   * The tables `b` and `was`, the two sides of a step of the history, as `keepCells` can find their cells in `cur`, the
+   * table now. A paragraph both sides have, which the step therefore leaves alone, may be gone since with others in its
+   * place (a paste and a Backspace leave a cell with no id it had): those stand for it. The entry itself is not changed.
+   */
+  private heirs(b: Table, was: Table, cur: Table): [Table, Table] {
+    const there = new Map(parasIn(cur).map((p) => [p.pid!, p]))
+    const [own, other] = [new Set(pidsIn(b)), new Set(pidsIn(was))]
+    for (const pid of own) {
+      if (there.has(pid) || !other.has(pid) || !this.succeeded.has(pid)) continue
+      const seen = new Set([pid])
+      // (a set goes on over what is added to it while it is walked)
+      for (const x of seen) for (const y of this.succeeded.get(x) ?? []) seen.add(y)
+      const now = parasIn(cur).filter((p) => seen.has(p.pid!) && !own.has(p.pid!) && !other.has(p.pid!))
+      if (now.length) [b, was] = [followedCells(b, [pid], now), followedCells(was, [pid], now)]
+    }
+    return [b, was]
+  }
+
+  /**
    * About to undo (`side` before) or redo an entry of blocks. What the cells of its tables hold is not of the entry: the
    * paragraphs in them stay as they are now, edited since maybe. The other side of the entry has the tables as they are
    * now, to go back to. False: a cell that would go (of a row added, say) holds what someone else wrote there since, and
@@ -3365,8 +3605,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const same = (b: Block) => (x: Block): x is Table => x.t === 'tbl' && sameBlock(x, b)
     const now = from.map((b) => (b.t === 'tbl' && this.st.blocks.find(same(b))) || b)
     const put = list.map((b) => {
-      const [was, cur] = [from.find(same(b)), now.find(same(b))]
+      let [was, cur] = [from.find(same(b)), now.find(same(b))]
       if (b.t !== 'tbl' || !was || !cur) return b
+      ;[b, was] = this.heirs(b, was as Table, cur as Table)
       // (but those the step itself wrote, or took out of a cell, are as it had them, where nobody wrote in them since)
       const [had, there] = [was, cur].map((t) => new Map(parasIn(t).map((p) => [p.pid!, p])))
       const own = parasIn(b).filter((p) => {
@@ -3390,6 +3631,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** Replaces top-level blocks (table insert/delete/restructure) with history + write-back. */
   /** `want`: the paragraphs brought in are converted again (what a collaborator's op brings is shown as this copy has it) */
   replaceBlocks(bi: number, count: number, next: Block[], sel: Sel | null, history = true, want = false) {
+    if (history && !this.asMarked && this.untracked()) return
     // (undo of a deletion near the end, where a collaborator took blocks away since: at the end)
     bi = Math.min(bi, this.st.blocks.length)
     const before = this.st.blocks.slice(bi, bi + count)
@@ -3418,6 +3660,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const key = (b: Block) => (b.t === 'tbl' ? `t${b.tid ?? 'i' + b.item}` : b.t === 'p' ? `p${b.pid}` : '')
     const nextKeys = new Set(now.map(key))
     const beforeKeys = new Set(was.map(key))
+    for (const b of next) if (b.t === 'tbl' && b.item === undefined && b.tid !== undefined && !beforeKeys.has(key(b))) this.unplaced.add(b.tid)
     // paragraphs that appear / disappear
     const anchorP = [...was, ...now].find((b): b is Paragraph => b.t === 'p' && b.pid !== undefined && beforeKeys.has(key(b)) && nextKeys.has(key(b)))
     const added = now.filter((b): b is Paragraph => b.t === 'p' && b.pid !== undefined && !beforeKeys.has(key(b)))
@@ -3494,7 +3737,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!history) this.catchUp()
     if (history) {
       const s = sel ?? this.input.lastSel ?? { a: { pa: String(bi), o: 0 }, f: { pa: String(bi), o: 0 } }
-      this.history.push({ pas: [], before: [], after: [], blocks: { bi, before, after: next }, selBefore: this.input.lastSel ?? s, selAfter: s, label: 'table', t: Date.now(), made: ++this.tick })
+      this.lastCommand.edited()
+      this.history.push({ pas: [], before: [], after: [], blocks: { bi, before, after: next }, selBefore: this.input.lastSel ?? s, selAfter: s, label: 'table', t: Date.now(), made: ++this.tick, ...(this.settling !== undefined ? { move: this.settling } : {}) })
       this.future = []
       this.forget()
       this.history[this.history.length - 1].moved = moving
@@ -3530,7 +3774,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       after.splice(0, 2, a, t, b)
     }
     const at = { pa: `${instead ? bi : bi + 1}.0.0.0`, o: 0 }
-    this.replaceBlocks(bi, 1, after, { a: at, f: at })
+    this.asTracked(() => this.replaceBlocks(bi, 1, after, { a: at, f: at }))
   }
 
   /** a table put in here: suggesting, it is inserted, all of it */
@@ -3570,7 +3814,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const t = this.tableAt(bi)
     if (!t) return true
     const mark = this.tracking ? this.mark() : undefined
-    if (!mark || !kind.startsWith('del')) return this.tableStep(kind, sel, t, mark)
+    if (!mark || !kind.startsWith('del')) return this.asTracked(() => this.tableStep(kind, sel, t, mark))
     const { cells } = gridOf(t)
     const g = cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
     if (kind === 'delCol' && strikeCol(t, g, mark, (tpl) => this.cellPara(tpl)) === undefined) return false
@@ -3579,7 +3823,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const inside = new Set(cells.flatMap((c) => (kind === 'delTable' || (kind === 'delCol' ? c.g === g : goes(c)) ? [`${bi}.${c.ri}.${c.ci}`] : [])))
     this.together(() => {
       for (const pa of this.parasIn(bi, bi)) if (inside.has(pa.slice(0, pa.lastIndexOf('.')))) this.strikeText(pa, mark)
-      this.tableStep(kind, sel, this.tableAt(bi)!, mark)
+      this.asTracked(() => this.tableStep(kind, sel, this.tableAt(bi)!, mark))
     })
     this.emitState(this.pendingSel)
     return true
@@ -3799,9 +4043,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [mid, right] = splitRuns(rest, r.end - r.at)
     const ins = r.sup ? formatRange(mid, 0, plen(mid), { va: 'sup' }, { va: 'sup' }) : [{ ...mid[0], text: r.text! }]
     const by = plen(ins) - plen(mid)
+    if (r.sup && this.onOthers(mid)) return
     const moved = (x: Pos): Pos => (x.pa === to.pa && x.o >= r.end ? { ...x, o: x.o + by } : x)
     const now = this.input.caret ?? { a: to, f: to }
-    this.replace([to.pa], [this.withRuns(p, normalize([...left, ...ins, ...right]))], { a: moved(now.a), f: moved(now.f) }, r.sup ? { label: 'format' } : { label: 'autoformat', keep: [r.at, plen(right)] })
+    this.asTracked(() => this.replace([to.pa], [this.withRuns(p, normalize([...left, ...ins, ...right]))], { a: moved(now.a), f: moved(now.f) }, r.sup ? { label: 'format' } : { label: 'autoformat', keep: [r.at, plen(right)] }))
     // (French: the space inside the closing quote ends the address before it)
     const quoted = links && r.text?.startsWith('\u00A0') ? typedLinks(before.slice(0, r.at) + '\u00A0', markdown) : []
     const next = quoted.length ? this.para(to.pa) : undefined
@@ -3836,6 +4081,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!lk || from < 0 || (from !== l.start && plain.indexOf(word, from + 1) >= 0)) return
       const [left, rest] = splitRuns(runs, from)
       const [mid, right] = splitRuns(rest, l.end - l.start)
+      if (this.onOthers(mid)) return
       runs = [...left, ...mid.map((r) => linked(r, l.href, lk)), ...right]
     })
     if (runs === now.runs) return
@@ -3843,7 +4089,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // the old paragraph)
     flushSync(() => {
       const focused = this.input.focused
-      this.replace([to.pa], [this.withRuns(now, runs)], caret, { label: 'format', want: true })
+      this.asTracked(() => this.replace([to.pa], [this.withRuns(now, runs)], caret, { label: 'format', want: true }))
       if (!focused) this.pendingNoRefocus = true
     })
   }
@@ -3857,6 +4103,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
     if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
     if (!collapsed(sel)) sel = this.wholeFieldLinks(sel)
+    // (a new link at the caret is text put in; on text that is there it is a format of it)
+    if ((!url || !collapsed(sel) || inLink) && this.untracked()) return
     if (!url) {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
@@ -3995,7 +4243,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   insertPageBreak() {
     const sel = this.input.sel()
-    if (!sel) return
+    if (!sel || this.untracked()) return
     const p = this.para(sel.f.pa)
     if (!p || sel.f.pa.includes('.')) return
     const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
@@ -4068,8 +4316,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     if (!html) return false
     // tables are made at top level only: in a cell a pasted table is lines of text
+    const tables = !inCell
     const put = (source: string) => {
-      const pasted = read(!inCell, source, !inCell && this.keepsCells())
+      const pasted = read(tables, source, tables && this.keepsCells())
       const { items } = pasted
       told(pasted)
       if (!items.length) return false
@@ -4092,6 +4341,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   private insertClip(sel: Sel, clip: Clip) {
     // (rows and cells marked deleted are left out of a copy, as text is: see `cleaner`)
     if (!clip.cut || this.tracking) clip = { ...clip, blocks: live(clip.blocks) }
+    // (nor is a table of which only hidden rows were copied)
+    clip = { ...clip, blocks: clip.blocks.filter((b) => b.t !== 'tbl' || b.rows.length) }
     const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
     // cells into cells, each into the one at its place
     const [table] = clip.blocks
@@ -4106,6 +4357,20 @@ export class DocxEditor implements RichHost<Paragraph> {
         void this.pasteCells(first, item, async () => this.insertClip(sel, { ...clip, blocks: textBlocks(clip.blocks) }), true)
         return
       }
+    }
+    // (tracked changes only: a paragraph with a look of its own is none. It is its text, in paragraphs that look as the
+    // one it goes into, as anything pasted there)
+    if (this.tracksOnly && !inCell && clip.blocks.some((b) => b.t === 'tbl')) {
+      const here = this.para(ordered(this, sel)[0].pa)
+      if (!here) return
+      const { caret: _, ...look } = { ...here, pid: undefined, from: here.from ?? here.pid, orig: [], bm: undefined, bmAt: undefined, br: undefined, end: undefined }
+      // (none of them begins a page: that one does)
+      const pd = here.pb ? { ...look.pd, pageBreak: false } : look.pd
+      clip = { ...clip, whole: false, blocks: clip.blocks.map((b) => (b.t === 'p' ? { ...look, pb: undefined, pd, runs: b.runs } : b)) }
+    } else if (this.tracksOnly) {
+      const clean = this.cleaner(clip, false)
+      opInsertRuns(this, sel, textBlocks(clip.blocks).map((b) => clean(b as Paragraph) as RRun[]), { label: 'paste', want: true })
+      return
     }
     let following: string | undefined
     if (!collapsed(sel)) {
@@ -4184,7 +4449,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       out = over ? mid : [...mid, rest]
       to = over ? { i: out.length, o: 0 } : { i: out.length - 1, o: plen(tail) }
     }
-    if (tables) this.replaceBlocks(c.at, 1, out, at(to.i, to.o))
+    if (tables) this.asTracked(() => this.replaceBlocks(c.at, 1, out, at(to.i, to.o)))
     else this.replace([pa], out as Paragraph[], at(to.i, to.o), opts)
   }
 
@@ -4229,6 +4494,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (cm?.length) out.cm = cm
         else delete out.cm
         if (!asWas) delete out.tc
+        // a moved text cut and put elsewhere is no part of its move any more, as the saved file cannot say it is
+        // (its range stays behind): a plain insertion here, and what stays of the move a plain deletion or insertion
+        else if (out.tc) out.tc = unmoved(out.tc)
         if (mark && (out.t !== 'text' || marked)) out.tc = mark
         if (out.t === 'text' && out.mk && !asWas) out.mk = again(out.mk)
         if (out.t === 'text' && out.fn !== undefined) out.fn = field(out.fn)
@@ -4326,7 +4594,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const filled = fill(now, lines, text.put)
     if (!filled) return flat()
     const [ri, ci] = filled.at
-    const put = (next: Table, sel: Sel | null) => this.replaceBlocks(now.bi, 1, [{ ...next, tid: now.t.tid ?? this.nextPid++ }], sel)
+    const put = (next: Table, sel: Sel | null) => this.asTracked(() => this.replaceBlocks(now.bi, 1, [{ ...next, tid: now.t.tid ?? this.nextPid++ }], sel))
     const end = ({ blocks }: TableCell): Sel => {
       const at = { pa: `${now.bi}.${ri}.${ci}.${blocks.length - 1}`, o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) }
       return { a: at, f: at }
@@ -4408,7 +4676,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (a heading stays one: a document without the style gets it, as from the style menu)
     const [from, to] = ordered(this, sel)
     const whole = !from.o && (to.o === plen((this.para(to.pa)?.runs ?? []) as RRun[]) || (!to.o && to.pa !== from.pa))
-    if (items.length > 1 || (whole && this.takesKind(sel, items[0]))) {
+    if (!this.tracksOnly && (items.length > 1 || (whole && this.takesKind(sel, items[0])))) {
       const same = this.keepsLook(sel, items.length)
       for (const n of new Set(items.map((p, i) => (same(i) ? undefined : p.heading)))) if (n && !this.headingId(n)) await this.canonId(`h${n}` as CanonStyle).catch(() => undefined)
     }
@@ -4451,7 +4719,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [{ pa }] = ordered(this, sel)
     const p = this.para(pa)
     const c = this.container(pa)
-    if (!p || !c || listOf(p) || (list && (p.ps.outline ?? 9) < 9) || (this.tracking && !collapsed(sel))) return false
+    if (!p || !c || listOf(p) || (list && (p.ps.outline ?? 9) < 9) || (this.tracking && !collapsed(sel)) || this.tracksOnly) return false
     // (a table cell of a Markdown file holds text only)
     if (c.cell && this.client.info?.imported === 'markdown') return false
     return !samePara(c.list[c.at - 1], p) && !samePara(c.list[c.at + 1], p)
@@ -4488,7 +4756,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const alone = paras.length === 1 && this.takesKind(sel, paras[0])
     const same = this.keepsLook(sel, paras.length)
     const props = paras.map((p, i) => {
-      if (paras.length === 1 && !alone) return undefined
+      // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
+      if ((paras.length === 1 && !alone) || this.tracksOnly) return undefined
       // a paragraph after a list item is split from it and would stay an item
       const leaves = !p.list && i > 0 && !!paras[i - 1].list
       const h = this.headingOf(p)
@@ -4585,7 +4854,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const gone = this.isEmptyPara(bi) && this.st.blocks[bi - 1]?.t !== 'tbl'
       const pa = String(gone ? bi + 1 : bi + 2)
       const to = { a: { pa, o: 0 }, f: { pa, o: 0 } }
-      this.replaceBlocks(gone ? bi : bi + 1, gone ? 1 : 0, [t], to)
+      this.asTracked(() => this.replaceBlocks(gone ? bi : bi + 1, gone ? 1 : 0, [t], to))
       return to
     }
     let next: Block[]
@@ -4602,7 +4871,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       caret = String(bi + 2)
     }
     const to = { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } }
-    this.replaceBlocks(bi, 1, next, to)
+    this.asTracked(() => this.replaceBlocks(bi, 1, next, to))
     return to
   }
 
@@ -4611,7 +4880,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** applies a built-in style (Title, Heading 1…), creating it in the document when missing */
   async applyCanon(kind: CanonStyle) {
     const sel = this.input.sel()
-    if (!sel) return
+    if (!sel || this.untracked()) return
     let id = this.styles.find((s) => s.canon === kind)?.id
     let caret: Sel | null = null
     if (!id) {
@@ -4709,11 +4978,12 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** Changes the page setup of the whole document (size, orientation, margins, columns); undoable. */
   async setPage(set: PageSet): Promise<PageSetResult | undefined> {
-    if (!Object.keys(set).length) return
+    if (!Object.keys(set).length || this.untracked()) return
     const res = await this.client.call('docx.page', set)
     if (!res) return
     this.paged(res)
     const sel = this.input.lastSel ?? { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
+    this.lastCommand.edited()
     this.history.push({ pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: 'page', t: Date.now(), page: { undo: res.undo, redo: set } })
     this.future = []
     this.emitState(this.input.sel() ?? sel)
@@ -4724,6 +4994,33 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** edits are recorded as tracked changes ("suggesting") */
   tracking = false
+  /** the document takes tracked changes only: a command that makes a change which is none does nothing */
+  tracksOnly = false
+  /** the blocks being replaced hold tracked changes and nothing else: see `asTracked` */
+  private asMarked = false
+
+  /** whether an untracked change is refused; said where so */
+  private untracked(): boolean {
+    if (this.tracksOnly) this.onRefused?.('untracked')
+    return this.tracksOnly
+  }
+
+  /** whether a look given to `runs` is refused: where only tracked changes are taken, text that was there keeps its own */
+  private onOthers(runs: RRun[]): boolean {
+    return this.tracksOnly && runs.some((r) => (r as Inline).tc?.k !== 'ins')
+  }
+
+  /** `fn` replaces whole blocks, by the same with what is another marked; or gives a look to text that is inserted */
+  private asTracked<T>(fn: () => T): T {
+    const was = this.asMarked
+    this.asMarked = true
+    try {
+      return fn()
+    } finally {
+      this.asMarked = was
+    }
+  }
+
   /** the name tracked changes made here are signed with */
   author: () => string = () => 'Me'
 
@@ -4735,6 +5032,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   onTracking?: (on: boolean) => void
 
   setTracking(on: boolean) {
+    if (!on && this.untracked()) return
     this.tracking = on
     this.onTracking?.(on)
     this.emitState(this.input.sel())
@@ -4757,16 +5055,369 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** how many tracked changes there are in what is edited here: runs of inserted / deleted text, marks, rows, cells (see `reviewAll` for the others) */
   changeCount(): number {
     const rows = this.st.blocks.reduce((n, b) => n + (b.t === 'tbl' ? b.rows.reduce((k, r) => k + rowChanges(r).length, 0) : 0), 0)
-    return this.allParas().reduce((n, x) => n + changeSpans(x.p).length, rows)
+    const moves = new Set<string>()
+    /** whether the change is a half of a move: counted with the other half, as one */
+    const moved = (tc: TrackMark) => {
+      const name = tc.mv ? this.moveOf(tc) : undefined
+      if (name !== undefined) moves.add(name)
+      return name !== undefined
+    }
+    const n = this.allParas().reduce((n, x) => n + changeSpans(x.p).filter((c) => !moved(c.tc)).length, rows)
+    return n + moves.size
+  }
+
+  /**
+   * Which tracked move each change of the file is a half of (`DocxMeta.moves`), once all of the document is read; until
+   * then the other half of a move may not be there yet, and no move is reviewed
+   */
+  moves?: Record<string, string>
+  /** the moves of which the file has text that the document does not show (in an equation, a ruby, a simple field) */
+  private blindMoves = new Set<string>()
+  /** whether the last review left a move alone because it could not take both its halves */
+  moveHeld = false
+  /**
+   * In a room: sends a review of moves, to be made in the room's order (see docx-moves.ts); unset, it is made at once.
+   * Resolves once it is made here.
+   */
+  shareReview?: (moves: string[], accept: boolean) => Promise<unknown>
+  /**
+   * The reviews sent and not made yet, first sent first: `mark`, when; `undos`, how often undo was asked of it since;
+   * `rest`, the step of what else the command did; `redo`, it is asked for by redo
+   */
+  private sent: { moves: string[]; accept: boolean; mark: number; undos: number; rest?: Entry; redo?: boolean; made?: Promise<unknown>; got?: string[] }[] = []
+  /** a review waits for the room longer than a moment (the view tells) */
+  onMoveWaits?: () => void
+  /** a move reviewed here was settled by someone else first (the view tells) */
+  onMoveLost?: () => void
+  /** the move of which a review is being made: see `Entry.move` */
+  private settling?: string
+  /** the moves reviewed in the room, and how: see `stayGone` */
+  private gone = new Map<string, boolean>()
+  /** while undo or redo puts back a step that is part of a review of a move */
+  private unreviewing = false
+
+  /**
+   * What undo or redo of another step puts back was kept as the paragraphs were, with marks of a move that may have been
+   * reviewed since (also in a paragraph this copy has joined to another meanwhile, of which it does not know that it was
+   * changed). A move that is nowhere in the document any more stays reviewed: putting marks of it back would leave one
+   * half of it pending.
+   */
+  private stayGone<T extends Block>(next: T[]): T[] {
+    const back = new Set(next.flatMap((p) => (p.t === 'p' ? [...this.movedIn(p, false).keys()] : [])).filter((n) => this.gone.has(n)))
+    if (!back.size) return next
+    this.eachMark((tc) => {
+      const name = tc.mv ? this.moveOf(tc) : undefined
+      if (name !== undefined) back.delete(name)
+      const around = tc.ins?.mv ? this.moveOf(tc.ins) : undefined
+      if (around !== undefined) back.delete(around)
+    })
+    for (const name of back) {
+      const accept = this.gone.get(name)!
+      const verdict = moveVerdict(accept, this.moveOf, new Set([name]))
+      next = next.map((p) => {
+        if (p.t !== 'p') return p
+        const end = p.end && verdict(p.end)
+        if (!this.movedIn(p, false).has(name)) return p
+        // (`edited`: a paragraph of the file without its marks is no longer as the file has it, and written as that it gets them back)
+        return { ...p, runs: resolveRuns(p.runs, 0, plen(p.runs as RRun[]), accept, verdict), ...(p.end && end !== p.end ? { end: end ?? undefined } : {}), edited: true }
+      })
+    }
+    return next
+  }
+  /** while a review is only tried, for the moves it would settle */
+  private trying?: Set<string>
+  private tryingRows?: Set<string>
+
+  /** the name of the move a mark is of, when it is of one */
+  readonly moveOf = (tc: TrackMark): string | undefined => this.moves?.[moveKey(tc.k, tc.id)]
+
+  /** all of the document is read, as the file has it: what `meta` says of its moves can be gone by */
+  movesRead(meta: { moves?: Record<string, string>; moveTexts?: string[] }) {
+    this.moves = meta.moves ?? {}
+    this.blindMoves.clear()
+    if (!meta.moveTexts?.length) return
+    const shown = new Set<string>()
+    this.eachMark((tc) => {
+      for (const m of [tc, tc.ins]) if (m?.mv) shown.add(moveKey(m.k, m.id))
+    })
+    for (const key of meta.moveTexts) if (!shown.has(key)) this.blindMoves.add(this.moves[key])
+  }
+
+  /**
+   * Every tracked mark of the document, with whether a review can reach it: not in a paragraph the editor leaves as it
+   * is, a text box or a table in a table
+   */
+  private eachMark(fn: (tc: TrackMark, reached: boolean) => void) {
+    const reach = new Set(this.allParas().map((x) => x.p))
+    const walk = (blocks: Block[]) => {
+      for (const b of blocks) {
+        if (b.t === 'tbl') b.rows.forEach((r) => r.cells.forEach((c) => walk(c.blocks)))
+        if (b.t !== 'p') continue
+        const here = reach.has(b)
+        for (const tc of this.marksOfPara(b)) fn(tc, here)
+        for (const r of b.runs) if (r.t === 'box') walk(r.blocks)
+      }
+    }
+    walk(this.st.blocks)
+  }
+
+  private marksOfPara(p: Paragraph): TrackMark[] {
+    return [p.br?.tc, p.end, ...p.runs.flatMap((r) => [r.tc, r.t === 'field' ? r.other : undefined])].filter((tc): tc is TrackMark => !!tc)
+  }
+
+  /** the moves that have both halves in the document now, and whether a part of one is out of reach */
+  private liveMoves(): Map<string, { dirs: Set<string>; held: boolean }> {
+    const out = new Map<string, { dirs: Set<string>; held: boolean }>()
+    this.eachMark((tc, reached) => {
+      for (const m of [tc, tc.ins]) {
+        const name = m?.mv ? this.moveOf(m) : undefined
+        if (name === undefined) continue
+        let move = out.get(name)
+        if (!move) out.set(name, (move = { dirs: new Set(), held: false }))
+        move.dirs.add(m!.k)
+        if (!reached) move.held = true
+      }
+    })
+    // (a move with a half gone is reviewed as the plain deletion or insertion it is)
+    for (const [name, move] of out) if (move.dirs.size < 2 && !this.blindMoves.has(name)) out.delete(name)
+    return out
+  }
+
+  /**
+   * How many tracked marks of each move `p` has that a review of it takes: its own, and, rejecting, those of text changed
+   * inside it (accepting such a change says nothing of the move, rejecting one takes the text out with it)
+   */
+  private movedIn(p: Paragraph, accept: boolean): Map<string, number> {
+    const out = new Map<string, number>()
+    const add = (tc: TrackMark | undefined, size: number) => {
+      for (const m of accept ? [tc] : [tc, tc?.ins]) {
+        const name = m?.mv ? this.moveOf(m) : undefined
+        if (name !== undefined) out.set(name, (out.get(name) ?? 0) + size)
+      }
+    }
+    add(p.br?.tc, 1)
+    add(p.end, 1)
+    for (const r of p.runs) {
+      add(r.tc, r.t === 'text' ? r.text.length : 1)
+      if (r.t === 'field') add(r.other, 1)
+    }
+    return out
   }
 
   /**
    * Accepts (or rejects) the tracked changes in the selection — the change at the caret when nothing is selected —
-   * or all of them. Undoable.
+   * or all of them. A tracked move is one change: one of its halves reviewed, or a part of one, both halves are, wherever
+   * they stand; and neither is where one of them cannot be. One step to undo. Returns how many changes, a move as one.
+   *
+   * The other changes are made first. Then each move, paragraph by paragraph, as steps that do nothing else (see
+   * `MoveStep`): in a room, a step can be left out without what it was made with.
    */
-  review(accept: boolean, all = false): number {
+  review(accept: boolean, all = false, elsewhere = false): number {
+    if (this.untracked()) return 0
+    this.moveHeld = false
+    const live = this.liveMoves()
+    const plain = verdictOf(accept)
+    /** whether the move is not to be reviewed: not all read, or with a part out of reach or of sight */
+    const unreached = (name: string) => this.blindMoves.has(name) || !!live.get(name)?.held
+    // (`elsewhere`: what is out of reach is decided in the file, see `reviewAll`: no half of a move stays behind)
+    const barred = (name: string | undefined) => !elsewhere && (!this.moves || (name !== undefined && unreached(name)))
+    /** the move a review of the mark would settle: its own, or, rejecting, that of the moved text it is a change in */
+    const settles = (tc: TrackMark) => (tc.mv ? tc : !accept && tc.ins?.mv ? tc.ins : undefined)
+    const held = (tc: TrackMark) => {
+      const move = tc.mv ? tc : tc.ins?.mv ? tc.ins : undefined
+      return !!move && barred(this.moveOf(move))
+    }
+    const moves = new Set<string>()
+    const verdict: Verdict = (tc) => {
+      if (held(tc)) {
+        // (accepting a change inside moved text that cannot be reviewed says nothing of the move: it stays as well)
+        this.moveHeld = true
+        return tc
+      }
+      return plain(tc)
+    }
+    /** those with a half in a row or column that goes as a whole */
+    const inRows = new Set<string>()
+    // tried first: which moves does what is chosen settle
+    if (live.size) {
+      this.trying = new Set()
+      this.tryingRows = inRows
+      try {
+        this.reviewSelected(accept, all, verdict)
+        for (const name of this.trying) if (this.moves && live.has(name) && !barred(name)) moves.add(name)
+      } finally {
+        this.trying = this.tryingRows = undefined
+      }
+    }
+    // (in a room a move waits for the hub, but one a row takes a half of: that half goes now, and the other with it; and
+    // one with a half decided in the file, which the hub's order could not take: see `settleSent`)
+    const waits = [...moves].filter((n) => this.shareReview && !inRows.has(n) && !unreached(n))
+    const now = new Set([...moves].filter((n) => !waits.includes(n)))
+    const rest: Verdict = (tc) => {
+      const move = settles(tc)
+      // (but the moved text of an insertion, chosen and rejected: the insertion is rejected with it)
+      const inserted = !accept && !!tc.mv && !!tc.ins
+      return move && !inserted && moves.has(this.moveOf(move) ?? '') ? tc : verdict(tc)
+    }
+    // (a move already asked for and not answered is not asked for again, and was told then)
+    const ask = waits.filter((n) => !this.sent.some((x) => x.moves.includes(n)))
+    let done = 0
+    this.together(() => {
+      done = this.reviewSelected(accept, all, rest)
+      if (!moves.size) return
+      done += now.size + ask.length
+      if (!now.size) return
+      const keep = done > now.size + ask.length ? this.placeOfSel(this.pendingSel) : this.placeOfSel(this.input.sel())
+      this.settleMoves(accept, now)
+      if (this.shareReview) for (const name of now) this.gone.set(name, accept)
+      // (the caret stays at what was reviewed, not at the other half)
+      const at = keep?.()
+      if (!at) return
+      this.history[this.history.length - 1].selAfter = at
+      this.shown(at)
+    })
+    if (ask.length) this.sendReview(ask, accept, done > ask.length || now.size ? this.history[this.history.length - 1] : undefined)
+    if (done) this.emitState(this.input.sel())
+    return done
+  }
+
+  /** whether what asks for reviews now says itself that they wait */
+  private saysWaits = false
+
+  private sendReview(moves: string[], accept: boolean, rest?: Entry, redo?: boolean) {
+    const waiting: DocxEditor['sent'][number] = { moves, accept, mark: this.tick, undos: 0, rest, redo }
+    this.sent.push(waiting)
+    if (!redo) this.future = []
+    // (a command that says itself that moves wait, with what else it did, is not talked over)
+    const slow = this.saysWaits ? undefined : setTimeout(() => this.onMoveWaits?.(), 1000)
+    const answered = () => {
+      clearTimeout(slow)
+      const i = this.sent.indexOf(waiting)
+      if (i >= 0) this.sent.splice(i, 1)
+    }
+    waiting.made = this.shareReview!(moves, accept).then(
+      () => {
+        answered()
+        // (after the session is done with its task, which says where the caret is)
+        if (waiting.undos) setTimeout(() => Array.from({ length: waiting.undos }, () => this.undo()))
+        this.onHistory?.(this.canUndo, this.canRedo)
+      },
+      // (the session stopped: nothing was made)
+      () => answered(),
+    )
+    this.onHistory?.(this.canUndo, this.canRedo)
+  }
+
+  /**
+   * Makes a review of moves that has its place in the room's order (see docx-moves.ts), from the document as it is: of a
+   * move that is not there with both its halves, or that cannot be reviewed, nothing. `mine`: it was asked for here,
+   * and is a step to undo, one with what else the command did.
+   */
+  settleSent(names: readonly string[], accept: boolean, mine: boolean): string[] {
+    const live = this.liveMoves()
+    const moves = new Set(names.filter((n) => this.moves && live.has(n) && !this.blindMoves.has(n) && !live.get(n)!.held))
+    const [history, future] = [[...this.history], this.future]
+    // (also where only tracked changes are taken: it is somebody's who may)
+    if (moves.size) this.asTracked(() => this.together(() => this.settleMoves(accept, moves)))
+    for (const name of moves) this.gone.set(name, accept)
+    if (!mine) {
+      this.history = history
+      this.future = future
+      return [...moves]
+    }
+    const waiting = this.sent.find((x) => x.accept === accept && x.moves.join('\n') === names.join('\n'))
+    if (waiting) waiting.got = [...moves]
+    if (!moves.size) {
+      this.onMoveLost?.()
+      return []
+    }
+    const entry = this.history.pop()!
+    // what was done while it waited is made after the review in the room's order: its steps stay on top of this one.
+    // (What undo of them puts back loses the marks of the reviewed moves: see `stayGone`)
+    const first = waiting ? this.history.findIndex((x) => (x.at ?? 0) > waiting.mark) : -1
+    const later = first < 0 ? [] : this.history.splice(first)
+    const at = ++this.tick
+    const parts = (entry.group ?? [entry]).map((x) => ({ ...x, at, move: x.move ?? '' }))
+    const rest = waiting?.rest && this.history[this.history.length - 1] === waiting.rest ? this.history.pop()! : undefined
+    const all = [...(rest ? (rest.group ?? [rest]) : []), ...parts]
+    const again = { moves: [...names], accept }
+    const settle = rest?.settle ? { settle: rest.settle } : {}
+    this.history.push({ ...(all.length > 1 ? { ...all[all.length - 1], group: all, selBefore: all[0].selBefore } : all[0]), ...settle, again }, ...later)
+    if (waiting?.redo) this.future = future
+    this.onHistory?.(this.canUndo, this.canRedo)
+    return [...moves]
+  }
+
+  /** both halves of `moves` reviewed, from the end of the document: what goes moves nothing that is still to be done */
+  private settleMoves(accept: boolean, moves: ReadonlySet<string>) {
+    const label = accept ? 'accept' : 'reject'
+    const todo = this.allParas().flatMap((x) => {
+      const names = [...this.movedIn(x.p, false).keys()].filter((n) => moves.has(n))
+      return names.length ? [{ ...x, names }] : []
+    })
+    for (const { pa, names } of todo.reverse())
+      for (const move of names) {
+        const verdict = moveVerdict(accept, this.moveOf, new Set([move]))
+        const open = (tc: TrackMark | undefined) => !!tc && verdict(tc) !== tc
+        /** one change of the paragraph, as an entry of the history and an edit of its own */
+        const step = (pas: string[], next: Paragraph[]) => {
+          this.settling = move
+          try {
+            this.putReviewed(pas, next, { pa, o: 0 }, label)
+          } finally {
+            this.settling = undefined
+          }
+        }
+        // (whether its line goes altogether is told before its text does)
+        const gone = !!this.para(pa) && this.goesWhole(pa)
+        let p = this.para(pa)
+        const text = !!p?.runs.some((r) => open(r.tc) || (r.t === 'field' && open(r.other)))
+        if (p && text) p = { ...p, runs: resolveRuns(p.runs, 0, plen(p.runs as RRun[]), accept, verdict), edited: true }
+        // (the text and the mark of a paragraph in one step, as Accept all makes them: undone, the paragraph comes back
+        // with its text, not empty and then typed into, which what others did at the same time would write over)
+        if (p && open(p.end)) {
+          const after = this.para(shiftPa(pa, 1))
+          const pas = after ? [pa, shiftPa(pa, 1)] : [pa]
+          const next = resolveMarks(after ? [p, after] : [p], (i) => i === 0, accept, (a, b, r) => this.join(a, b, r as RRun[]), () => gone, this.mayGo([pa]), verdict)
+          // (a mark that stays leaves the paragraph after it alone: the step, and what it takes to undo it, are of one)
+          if (after && next.length === 2 && next[1] === after) step([pa], [next[0]])
+          else step(pas, next)
+        } else if (p && text) step([pa], [p])
+        p = this.para(pa)
+        if (p && open(p.br?.tc) && this.breakAt(pa)) {
+          const prev = shiftPa(pa, -1)
+          step([prev, pa], resolveBreaks([this.para(prev)!, p], accept, undefined, verdict))
+        }
+      }
+  }
+
+  /** the caret `sel`, to be found again after more paragraphs have changed */
+  private placeOfSel(sel: Sel | null): (() => Sel | undefined) | undefined {
+    if (!sel) return undefined
+    const paras = this.allParas()
+    const i = paras.findIndex((x) => x.pa === sel.a.pa)
+    if (i < 0) return undefined
+    // (its paragraph, else the first after it that is left: one that goes joins that one)
+    const pids = paras.slice(i).map((x) => x.p.pid)
+    return () => {
+      const now = new Map(this.allParas().map((x) => [x.p.pid, x]))
+      const k = pids.findIndex((pid) => now.has(pid))
+      if (k < 0) return undefined
+      const { pa, p } = now.get(pids[k])!
+      const at = { pa, o: k ? 0 : Math.min(sel.a.o, plen(p.runs as RRun[])) }
+      return { a: at, f: at }
+    }
+  }
+
+  /** accepts or rejects what is chosen, leaving the marks `verdict` leaves; while `trying`, nothing is changed */
+  private reviewSelected(accept: boolean, all: boolean, verdict: Verdict): number {
     const { rows, one } = this.rowsChosen(all, this.input.sel())
-    if (!rows.size) return this.reviewText(accept, all)
+    if (!rows.size) return this.reviewText(accept, all, verdict)
+    if (this.trying) {
+      if (!one) this.reviewText(accept, all, verdict)
+      for (const [t, chosen] of rows) this.tryRows(t, chosen, accept, one)
+      return 0
+    }
     let done = 0
     const { blocks } = this.st
     // the paragraphs whose mark goes, and joins them to what is after a table that goes too: each may be, by then, one
@@ -4776,26 +5427,46 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!goes(b) || blocks[i + 1]?.t !== 'tbl') return []
       let k = i
       while (goes(blocks[k - 1]) || samePara(blocks[k - 1], blocks[k] as Paragraph)) k--
-      return [blocks.slice(k, i + 1).map((x) => (x as Paragraph).pid!)]
+      const of = blocks.slice(k, i + 1) as Paragraph[]
+      return [{ pids: of.map((x) => x.pid!), added: !accept && of.every(added) && of.some((x) => x.runs.length > 0) }]
     })
     this.together(() => {
-      if (!one) done = this.reviewText(accept, all)
+      if (!one) done = this.reviewText(accept, all, verdict)
       for (const [t, chosen] of rows) done += this.reviewRows(t, chosen, accept, one)
-      for (const pids of joins.reverse()) this.joinOn(pids, accept ? 'accept' : 'reject')
+      for (const { pids, added } of joins.reverse()) this.joinOn(pids, accept ? 'accept' : 'reject', added)
     })
-    if (done) this.emitState(this.input.sel())
     return done
   }
 
-  /** joins the last there is of the paragraphs `pids`, whose marks were decided, to the one that is after it now that a table is gone */
-  private joinOn(pids: number[], label: 'accept' | 'reject') {
+  /** `reviewRows` while `trying`: the moves it would take a half of */
+  private tryRows(t: Table, of: Marked, accept: boolean, inside: boolean) {
+    const goes = (tc: TrackMark | null | undefined) => !!tc && goesWith(tc, accept)
+    t.rows.forEach((row, ri) =>
+      row.cells.forEach((cell, ci) => {
+        if (!(of.rows.has(ri) && goes(row.tc)) && !(of.cells.has(`${ri}.${ci}`) && goes(cell.tc))) return
+        for (const b of cell.blocks) if (b.t === 'p') for (const name of this.movedIn(b, false).keys()) (this.trying!.add(name), this.tryingRows!.add(name))
+      }),
+    )
+    const text = inside ? decidedText(t, of, accept) : undefined
+    if (text?.size) for (const { pa, p } of this.allParas()) if (text.has(p)) this.putReviewed([pa], [text.get(p)!], { pa, o: 0 }, accept ? 'accept' : 'reject')
+  }
+
+  /**
+   * Joins the last there is of the paragraphs `pids`, whose marks were decided, to the one that is after it now that a
+   * table is gone, which keeps its look where all before it was `added`, a text (see `resolveMarks`)
+   */
+  private joinOn(pids: number[], label: 'accept' | 'reject', added: boolean) {
     const { blocks } = this.st
     let i = blocks.length - 1
     while (i >= 0 && !pids.includes((blocks[i] as Paragraph).pid!)) i--
     const [p, q] = [this.para(String(i)), this.para(String(i + 1))]
     if (!p || !q || p.end) return
     const at = { pa: String(i), o: plen(p.runs as RRun[]) }
-    this.replace([String(i), String(i + 1)], [this.join(p, q, normalize([...p.runs, ...q.runs] as RRun[]))], { a: at, f: at }, { label, want: true, remount: true })
+    const joined = this.join(p, q, normalize([...p.runs, ...q.runs] as RRun[]))
+    const next = added ? { ...q, runs: joined.runs, orig: joined.orig, br: p.br, edited: true } : joined
+    // (a page starts there if one did at either)
+    if (label === 'reject' && !next.br && !next.pb && (p.pb || q.pb)) Object.assign(next, { pb: true, pd: { ...next.pd, pageBreak: true } })
+    this.replace([String(i), String(i + 1)], [next], { a: at, f: at }, { label, want: true, remount: true })
   }
 
   /**
@@ -4842,7 +5513,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!now()) return 0
     // (the text as edits of its own, as any: what somebody else types there at the same moment stays)
     const text = inside ? decidedText(now()!, of, accept) : undefined
-    if (text?.size) for (const { pa, p } of this.allParas()) if (text.has(p)) this.reviewed([pa], [text.get(p)!], { pa, o: 0 }, accept ? 'accept' : 'reject')
+    if (text?.size) for (const { pa, p } of this.allParas()) if (text.has(p)) this.putReviewed([pa], [text.get(p)!], { pa, o: 0 }, accept ? 'accept' : 'reject')
     const cur = now()!
     const next = resolveRows(cur, of, accept, (tpl) => this.cellPara(tpl))
     const first = Math.min(...of.rows, ...[...of.cells].map((at) => parseInt(at)))
@@ -4876,16 +5547,17 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * Accepts (or rejects) every tracked change of the document: those `review` knows, and those in what is not edited here
    * (headers, footers, notes, comments, text boxes, tables in cells, tables of contents) or that are of a format. One undo
-   * step. `left`: how many the file would still have, counted in what a save writes.
+   * step. `left`: how many the file would still have, counted in what a save writes. `lost`: the moves of a room that
+   * someone else reviewed first, which are not in `done`. Where moves wait for the room's order, `waiting` is told at once
+   * what was done without them.
    */
-  async reviewAll(accept: boolean): Promise<{ done: number; left: number }> {
-    if (this.deciding) return { done: 0, left: 0 }
+  async reviewAll(accept: boolean, waiting?: (done: number) => void): Promise<{ done: number; left: number; lost?: number }> {
+    if (this.untracked() || this.deciding) return { done: 0, left: 0 }
     let turn = () => {}
-    this.deciding = new Promise<void>((r) => (turn = r))
+    const mine = (this.deciding = new Promise<void>((r) => (turn = r)))
     try {
       // (first what is not edited here: the paragraphs written after it are written from what that left)
       const before = await this.client.call('docx.changes', accept)
-      let done = 0
       let settle: Entry['settle']
       let top: Entry | undefined
       if (before?.rest) {
@@ -4894,14 +5566,17 @@ export class DocxEditor implements RichHost<Paragraph> {
         // (what was typed meanwhile is a step of its own)
         top = this.history[this.history.length - 1]
         if (res) this.settle(res)
-        done += res?.count ?? 0
         const drop = new Set(res?.drop)
         // (not one that keeps two tables apart, nor the last of a cell or the document after one)
         const goes = (list: Block[], i: number) => {
-          const [b, next] = [list[i], list[i + 1]]
+          const b = list[i]
           if (b.t !== 'p' || !drop.has(b.pid!)) return false
+          if (list[i + 1]?.t === 'p') return true
+          // (a table that is decided away next is none)
+          const left = (x: Block) => (x.t === 'p' ? !drop.has(x.pid!) : x.t !== 'tbl' || !x.rows.every((r) => r.tc && goesWith(r.tc, accept)))
+          const prev = list.slice(0, i).reverse().find(left)
+          const next = list.slice(i + 1).find(left)
           if (next?.t === 'p') return true
-          const prev = list.slice(0, i).reverse().find((x) => x.t !== 'p' || !drop.has(x.pid!))
           return next?.t === 'tbl' ? prev?.t !== 'tbl' : prev?.t === 'p'
         }
         this.together(() => {
@@ -4915,19 +5590,44 @@ export class DocxEditor implements RichHost<Paragraph> {
           }
         })
       }
-      done += this.review(accept, true)
+      const asked = this.sent.length
+      /** those asked for by a command before this one, which counts them */
+      const theirs = new Set(this.sent.slice(0, asked).flatMap((x) => x.moves))
+      this.saysWaits = !!waiting
+      this.review(accept, true, true)
+      this.saysWaits = false
+      /**
+       * How many changes were pending before this command and are not in `now`: a move counts as one there, wherever its
+       * places are, so it does here, however it was made
+       */
+      const gone = (now: ChangesLeft | null) => Math.max(0, (before?.all ?? 0) - (now?.all ?? 0) - [...theirs].filter((n) => before?.moves?.includes(n) && !now?.moves?.includes(n)).length)
+      // (the moves of a room, which its order decides: see `docx-moves.ts`)
+      const waits = this.sent.slice(asked)
       if (settle) {
         const group = this.history.splice(this.history.lastIndexOf(top!) + 1)
         const sel = this.input.lastSel ?? { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
         const last: Entry = group[group.length - 1] ?? { pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: accept ? 'accept' : 'reject', t: Date.now() }
-        this.history.push({ ...last, group, settle })
+        const entry = { ...last, group, settle }
+        this.history.push(entry)
         this.future = []
+        // (the moves, once made, are part of this step)
+        for (const x of waits) x.rest = entry
+      }
+      // (what is left is told once they are made, those asked for before too: undo waits for them by itself, see `sent`)
+      if (this.sent.length) {
+        this.deciding = undefined
+        turn()
+        if (waiting) waiting(gone(await this.client.call('docx.changes', accept)))
+        await Promise.all(this.sent.map((x) => x.made))
       }
       const after = await this.client.call('docx.changes', accept)
+      // (not one that someone else made first, the other way maybe, nor one that was never made and is pending still)
+      const lost = waits.flatMap((x) => x.moves.filter((n) => !x.got?.includes(n) && before?.moves?.includes(n) && !after?.moves?.includes(n)))
       this.emitState(this.input.sel() ?? this.input.lastSel)
-      return { done, left: after?.all ?? 0 }
+      return { done: Math.max(0, gone(after) - lost.length), left: after?.all ?? 0, ...(lost.length ? { lost: lost.length } : {}) }
     } finally {
-      this.deciding = undefined
+      // (not that of a command begun while this one waited for the room)
+      if (this.deciding === mine) this.deciding = undefined
       turn()
     }
   }
@@ -5008,10 +5708,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the tables of the file as they were last read again, for what is in their cells and not edited (see `settle`) */
   private nested = new Map<number, Table>()
 
-  private reviewText(accept: boolean, all = false): number {
+  private reviewText(accept: boolean, all: boolean, verdict: Verdict): number {
     const label = accept ? 'accept' : 'reject'
     let done = 0
-    if (all) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true)
+    if (all) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true, verdict)
     const sel = this.input.sel()
     if (!sel) return 0
     const [s, e] = ordered(this, sel)
@@ -5020,26 +5720,27 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!pas) {
       const whole = this.wholeRange(s, e)
       const cells = whole ? undefined : this.cellRange(sel)
-      if (whole) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true)
+      if (whole) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true, verdict)
       if (cells && cells.cells > 1) {
         // (what is in a cell of a changed column, or of a deleted row, of which this is only a part, waits for all of it)
         const of = this.markedAt(cells)
         const waits = (c: { ri: number; ci: number; cell: TableCell }) => (c.cell.tc && !of.cells.has(`${c.ri}.${c.ci}`)) || (cells.t.rows[c.ri].tc?.k === 'del' && !of.rows.has(c.ri))
         const inside = new Set(cellsIn(cells.t, cells.rect).flatMap((c) => (waits(c) ? [] : [`${cells.bi}.${c.ri}.${c.ci}`])))
         const chosen = this.allParas().filter((x) => inside.has(x.pa.slice(0, x.pa.lastIndexOf('.'))))
-        return this.reviewMany(accept, chosen, () => [0, Infinity], () => true)
+        return this.reviewMany(accept, chosen, () => [0, Infinity], () => true, verdict)
       }
       const list = this.allParas()
       const [from, to] = [list.findIndex((x) => x.pa === s.pa), list.findIndex((x) => x.pa === e.pa)]
       if (from < 0 || to < from) return 0
-      return this.reviewMany(accept, list.slice(from, to + 1), (pa) => [pa === s.pa ? s.o : 0, pa === e.pa ? e.o : Infinity], (pa) => pa !== e.pa)
+      return this.reviewMany(accept, list.slice(from, to + 1), (pa) => [pa === s.pa ? s.o : 0, pa === e.pa ? e.o : Infinity], (pa) => pa !== e.pa, verdict)
     }
     // the caret at the start of a part stands on the page break before it, when that is a change: on that alone
     if (s.pa === e.pa && s.o === 0 && e.o === 0 && this.breakAt(s.pa)) {
       const prev = shiftPa(s.pa, -1)
-      const next = resolveBreaks([this.para(prev)!, this.para(s.pa)!], accept)
+      const next = resolveBreaks([this.para(prev)!, this.para(s.pa)!], accept, undefined, verdict)
+      if (verdict(this.para(s.pa)!.br!.tc!) === this.para(s.pa)!.br!.tc) return 0
       const at = next.length > 1 ? s : { pa: prev, o: plen(this.para(prev)!.runs as RRun[]) }
-      this.replace([prev, s.pa], next, { a: at, f: at }, { label, want: true, remount: true })
+      this.putReviewed([prev, s.pa], next, at, label)
       return 1
     }
     // the paragraph marks the selection goes over; the caret at one, with no change of text there: that one
@@ -5077,14 +5778,14 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (b > a && a === m.at + 1) a--
         if (b === m.at + 1) b--
       }
-      done += changeSpans({ ...p, runs: sliceRunsOf(p, a, b) }).filter((x) => !x.brk && !x.mark).length
-      return { ...p, runs: resolveRuns(p.runs, a, b, accept), edited: true }
+      done += changeSpans(reviewed({ ...p, runs: sliceRunsOf(p, a, b) }, verdict)).filter((x) => !x.brk && !x.mark).length
+      return { ...p, runs: resolveRuns(p.runs, a, b, accept, verdict), edited: true }
     })
     // (the page breaks inside the selection)
-    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(whole)), accept, (p) => breaks.has(p.br))
-    done += marks.filter(Boolean).length + pas.slice(1).filter((pa) => this.para(pa)!.br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
+    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(whole), verdict), accept, (p) => breaks.has(p.br), verdict)
+    done += marks.filter((m, i) => m && verdict(this.para(whole[i])!.end!) !== this.para(whole[i])!.end).length + pas.slice(1).filter((pa) => reviewed(this.para(pa)!, verdict).br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
     if (!done) return 0
-    this.reviewed(whole, next, s, label)
+    this.putReviewed(whole, next, s, label)
     return done
   }
 
@@ -5092,13 +5793,14 @@ export class DocxEditor implements RichHost<Paragraph> {
    * Accepts or rejects in `chosen` (in document order): the changes of the text in `range` of each paragraph, the change
    * of its mark where `marked`. One undo step.
    */
-  private reviewMany(accept: boolean, chosen: { pa: string; p: Paragraph }[], range: (pa: string) => [number, number], marked: (pa: string) => boolean): number {
+  private reviewMany(accept: boolean, chosen: { pa: string; p: Paragraph }[], range: (pa: string) => [number, number], marked: (pa: string) => boolean, verdict: Verdict): number {
     const label = accept ? 'accept' : 'reject'
     let done = 0
     // one paragraph (or one run of neighbouring top-level paragraphs) at a time
     // (a part a page break ends is taken with the one after it: the break may go)
     // (and one a paragraph mark before it may join to)
-    const changed = chosen.filter((x, i) => hasChanges(x.p) || (!!chosen[i - 1]?.p.end && x.pa === shiftPa(chosen[i - 1].pa, 1)))
+    const open = new Map(chosen.map((x) => [x.p, reviewed(x.p, verdict)]))
+    const changed = chosen.filter((x, i) => hasChanges(open.get(x.p)!) || (!!chosen[i - 1] && !!open.get(chosen[i - 1].p)!.end && x.pa === shiftPa(chosen[i - 1].pa, 1)))
     // (with every part of its paragraph, one a page break cuts)
     const pids = new Set(changed.map((x) => x.p.pid))
     const hits = chosen.filter((x) => pids.has(x.p.pid))
@@ -5109,7 +5811,6 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (last && h.pa === shiftPa(last.pa, 1) && (!h.pa.includes('.') || h.p.pid === last.p.pid || last.p.end)) g.push(h)
       else groups.push([h])
     }
-    const h0 = this.history.length
     this.batched(() => {
       // (from the end: a break that goes takes a block with it, and the addresses after it move)
       for (const g of groups.reverse()) {
@@ -5119,19 +5820,16 @@ export class DocxEditor implements RichHost<Paragraph> {
         const runs = g.map(({ pa, p }) => {
           const [a, b] = range(pa)
           const end = Math.min(b, plen(p.runs as RRun[]))
-          found += changeSpans({ ...p, runs: sliceRunsOf(p, a, end) }).filter((x) => !x.brk && !x.mark).length + (p.end && marked(pa) ? 1 : 0) + (p.br?.tc ? 1 : 0)
-          return { ...p, runs: resolveRuns(p.runs, a, end, accept), edited: true }
+          const o = reviewed(p, verdict)
+          found += changeSpans(reviewed({ ...p, runs: sliceRunsOf(p, a, end) }, verdict)).filter((x) => !x.brk && !x.mark).length + (o.end && marked(pa) ? 1 : 0) + (o.br?.tc ? 1 : 0)
+          return { ...p, runs: resolveRuns(p.runs, a, end, accept, verdict), edited: true }
         })
         if (!found) continue
         done += found
-        const next = resolveBreaks(resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(pas)), accept)
-        this.reviewed(pas, next, { pa: pas[0], o: 0 }, label)
+        const next = resolveBreaks(resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(pas), verdict), accept, undefined, verdict)
+        this.putReviewed(pas, next, { pa: pas[0], o: 0 }, label)
       }
     })
-    // one undo step for the whole command
-    const parts = this.history.splice(Math.min(h0, this.history.length))
-    if (parts.length) this.history.push(parts.length > 1 ? { ...parts[parts.length - 1], group: parts } : parts[0])
-    if (done) this.emitState(this.input.sel())
     return done
   }
 
@@ -5142,13 +5840,26 @@ export class DocxEditor implements RichHost<Paragraph> {
   private mayGo(pas: string[]): boolean {
     const last = pas[pas.length - 1]
     if (last.includes('.') || !this.cellPa(Number(last) + 1)) return false
+    // (it begins a page, and the table goes too: the paragraph after that one, from which it was split, is what does then)
+    const t = this.st.blocks[Number(last) + 1]
+    if (pas.some((pa) => this.para(pa)?.pb) && t.t === 'tbl' && t.rows.every((r) => r.tc && goesWith(r.tc, false))) return false
     let i = Number(last)
     while (this.st.blocks[i - 1]?.t === 'p') i--
     return this.st.blocks[i - 1]?.t !== 'tbl'
   }
 
   /** puts what reviewing made of the paragraphs `pas` in their place, the caret at `at` */
-  private reviewed(pas: string[], next: Paragraph[], at: Pos, label: 'accept' | 'reject') {
+  private putReviewed(pas: string[], next: Paragraph[], at: Pos, label: 'accept' | 'reject') {
+    if (this.trying) {
+      const sum = (paras: Paragraph[]) => {
+        const out = new Map<string, number>()
+        for (const p of paras) for (const [name, n] of this.movedIn(p, label === 'accept')) out.set(name, (out.get(name) ?? 0) + n)
+        return out
+      }
+      const now = sum(next)
+      for (const [name, n] of sum(pas.map((pa) => this.para(pa)!))) if ((now.get(name) ?? 0) < n) this.trying.add(name)
+      return
+    }
     if (next.length) return void this.replace(pas, next, { a: at, f: at }, { label, want: true, remount: true })
     // (nothing is left of them: a table stands where they were)
     const bi = Number(pas[0])
@@ -5244,11 +5955,12 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** Changes the headers / footers (text, page numbers, different first page); undoable. */
   async setHeaderFooter(set: HFSet): Promise<HFSetResult | undefined> {
-    if (!set.parts && !set.raw && set.titlePg === undefined) return
+    if ((!set.parts && !set.raw && set.titlePg === undefined) || this.untracked()) return
     const res = await this.client.call('docx.hf', set)
     if (!res) return
     this.hfed(res)
     const sel = this.input.lastSel ?? { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
+    this.lastCommand.edited()
     this.history.push({ pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: 'header', t: Date.now(), hf: { undo: res.undo, redo: set } })
     this.future = []
     this.emitState(this.input.sel() ?? sel)
@@ -5295,7 +6007,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const r = sel && this.selectedParas(sel)
     const c = r && this.container(r.s.pa)
     const src = r && this.para(r.s.pa)
-    if (!sel || !r || !c || !src) return
+    if (!sel || !r || !c || !src || this.untracked()) return
     const picked = this.commandParas(sel)!.map((pa) => this.para(pa)!)
     const id = target.startsWith('@') ? await this.canonId(target.slice(1) as CanonStyle) : target
     if (!id) return
@@ -5328,6 +6040,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     const alone = () => {
       if (!style) return false
+      this.lastCommand.edited()
       this.history.push({ pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: 'style', t: Date.now(), style })
       this.future = []
       this.emitState(this.input.sel())
@@ -5507,10 +6220,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** told why a command of the selected picture does nothing (see `Inline` `img` `held`) */
-  onRefused?: (why: 'group' | 'canvas' | 'vmlGroup') => void
+  onRefused?: (why: 'group' | 'canvas' | 'vmlGroup' | 'untracked') => void
 
   /** whether a picture's `what` cannot be written into the file; said where so */
   refused(x: { held?: 'group' | 'canvas' | 'vmlGroup' }, what: 'size' | 'original' | 'alt' | 'replace'): boolean {
+    if (this.untracked()) return true
     // (the size of one of its pictures is not that of a group)
     const no = x.held === 'vmlGroup' || (x.held === 'canvas' && what !== 'alt') || (x.held === 'group' && (what === 'replace' || what === 'original'))
     if (no) this.onRefused?.(x.held!)
@@ -5568,7 +6282,26 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** deletes the selection (or the selected object) */
   deleteSelection() {
     const sel = this.input.sel()
-    if (sel && !collapsed(sel)) opInsert(this, sel, '')
+    if (sel && !collapsed(sel)) this.deleting(() => opInsert(this, sel, ''))
+  }
+
+  /** `fn` deletes what is selected: done again, it deletes what is selected then */
+  deleting(fn: () => void) {
+    this.lastCommand.command((ed) => {
+      const sel = ed.input.sel()
+      if (sel && !collapsed(sel)) ed.deleting(() => opDelete(ed, sel))
+    }, fn)
+  }
+
+  /** something was done that is not done again (a comment written, a mark chosen at the caret) */
+  forgetCommand() {
+    this.lastCommand.forget()
+  }
+
+  /** F4, and Ctrl+Y: what was undone is brought back, else the last command is done again */
+  again() {
+    if (this.canRedo) this.redo()
+    else this.lastCommand.repeat(this)
   }
 
   insertText(text: string) {

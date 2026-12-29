@@ -2182,6 +2182,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-dark .de-src-btn { color: var(--de-text); }
 .de-src-btn:hover { background: var(--de-hover); }
 .de-src-notice { flex: none; padding: 6px 12px; font-size: 12px; line-height: 1.4; color: var(--de-muted); background: var(--de-head); border-bottom: 1px solid var(--de-border); }
+.de-protected .de-btn { margin-inline-start: 8px; padding: 1px 8px; border: 1px solid var(--de-border); background: var(--de-pop); color: var(--de-text); }
 .de-src-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: stretch; background: var(--de-src-bg); }
 .de-src-gutter, .de-src-hl, .de-src-input { margin: 0; font: 13px/20px var(--de-src-font); letter-spacing: 0; tab-size: 4; white-space: pre; word-wrap: normal; overflow-wrap: normal; }
 .de-src-gutter {
@@ -2280,3 +2281,17 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   /* menus and cards have an edge */
   .de-root :is(.de-dd-pop, .de-tb-pop, .de-ctx, .de-cm-pop, .de-dialog) { outline: 1px solid CanvasText; }
 }
+.de-fc { width: 440px; }
+.de-fc-panel { display: flex; flex-direction: column; gap: 10px; min-height: 280px; }
+.de-fc-panel > * { flex: none; }
+.de-fc-field { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.de-fc-field > span { flex: none; min-width: 96px; }
+.de-fc-field input, .de-fc-field select { flex: 1; min-width: 0; }
+.de-fc-field output { overflow-wrap: anywhere; }
+.de-dialog input.de-fc-color { flex: none; width: 44px; height: 28px; padding: 2px; }
+.de-dialog input[type='checkbox'] { width: auto; }
+.de-fc-line { padding: 5px 10px; border: 1px solid var(--de-border); border-radius: var(--de-radius); background: var(--de-pop); color: var(--de-text); font: inherit; font-size: 12.5px; cursor: pointer; }
+.de-fc-line[aria-pressed='true'] { background: var(--de-accent); border-color: var(--de-accent); color: var(--de-accent-ink); }
+.de-fc-line[aria-pressed='mixed'] { border-style: dashed; border-color: var(--de-accent); }
+.de-fc-preview { display: grid; width: 160px; align-self: center; padding: 4px; background: var(--de-input-bg); }
+.de-fc-preview span { height: 30px; }

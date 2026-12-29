@@ -293,7 +293,7 @@ describe('several ranges (#411)', () => {
   }
   const offered = async (v: Viewer, cell: string) => {
     const items = await menu(v, cell)
-    return [items.some((x) => /^Delete the selected rows|^Insert \d+ rows? above|^Unhide rows|^Hide the selected rows/.test(x)), items.some((x) => /^Delete the selected columns|^Insert \d+ columns?|^Unhide columns|^Hide the selected columns/.test(x))]
+    return [items.some((x) => /^Delete the selected rows|^Insert \d+ rows? above|^Hide the selected rows/.test(x)), items.some((x) => /^Delete the selected columns|^Insert \d+ columns?|^Hide the selected columns/.test(x))]
   }
   /** which items of the toolbar's Rows menu can be picked */
   const toolbarRows = async (v: Viewer) => {
@@ -309,7 +309,9 @@ describe('several ranges (#411)', () => {
     await holding(v, 'ControlOrMeta', () => header(v, 'c', 'D').click())
     expect(await offered(v, 'A2')).toEqual([false, true])
     expect(await toolbarRows(v)).toMatch(/column/i)
-    expect(await toolbarRows(v)).not.toMatch(/\brow/i)
+    // (but to unhide, which takes nothing from anybody)
+    expect((await toolbarRows(v)).replace(/Unhide rows/, '')).not.toMatch(/\brow/i)
+    expect(await toolbarRows(v)).toContain('Unhide rows')
     await keys(v, 'Control+9')
     expect(await toast(v)).toBe('The selection has whole columns: it names no rows')
     expect(await values(v, FIVE)).toBe(FULL)
@@ -317,12 +319,40 @@ describe('several ranges (#411)', () => {
     await v.clickCell('A1')
     await holding(v, 'ControlOrMeta', () => header(v, 'r', '4').click())
     expect(await offered(v, 'A1')).toEqual([true, false])
-    expect(await toolbarRows(v)).not.toMatch(/column(?!.*row)/i)
+    expect((await toolbarRows(v)).replace(/Unhide columns/, '')).not.toMatch(/column(?!.*row)/i)
+    expect(await toolbarRows(v)).toContain('Unhide columns')
     await keys(v, 'Control+0')
     expect(await toast(v)).toBe('The selection has whole rows: it names no columns')
     // both at once: neither
     await holding(v, 'ControlOrMeta', () => header(v, 'c', 'B').click())
     expect(await offered(v, 'B2')).toEqual([false, false])
+    expect(await values(v, FIVE)).toBe(FULL)
+    expect(v.errors).toEqual([])
+  })
+
+  test('with a whole column selected, alone or among others, Unhide rows still gives every row back; with a whole row, the columns', async () => {
+    const v = await serve()
+    const shown = async (kind: 'r' | 'c', name: string) => header(v, kind, name).count()
+    const unhide = async () => (await v.page.getByTitle('Insert, delete or hide rows & columns').click(), v.option('Unhide rows').click(), v.page.waitForTimeout(400))
+    for (const several of [false, true]) {
+      await v.clickCell('A2')
+      await keys(v, 'Control+9')
+      await v.page.waitForTimeout(300)
+      expect(await shown('r', '2')).toBe(0)
+      await header(v, 'c', 'B').click()
+      if (several) await holding(v, 'ControlOrMeta', () => header(v, 'c', 'D').click())
+      await unhide()
+      expect(await shown('r', '2')).toBe(1)
+      await v.clickCell('B1')
+      await keys(v, 'Control+0')
+      await v.page.waitForTimeout(300)
+      expect(await shown('c', 'B')).toBe(0)
+      await header(v, 'r', '3').click()
+      if (several) await holding(v, 'ControlOrMeta', () => header(v, 'r', '5').click())
+      await keys(v, 'Control+Shift+Digit0')
+      await v.page.waitForTimeout(400)
+      expect(await shown('c', 'B')).toBe(1)
+    }
     expect(await values(v, FIVE)).toBe(FULL)
     expect(v.errors).toEqual([])
   })
@@ -475,6 +505,101 @@ describe('several ranges (#411)', () => {
     expect(each).toBeLessThan(250)
     await keys(v, 'ControlOrMeta+b')
     expect(await toast(v)).toBe('Too many ranges for one command: 100 at most')
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('several ranges with the last keys (#411, #444)', () => {
+  const bold = async (v: Viewer, cell: string) => (await v.clickCell(cell), await v.page.waitForTimeout(300), v.page.locator('.de-ebar button[aria-label^="Bold"]').getAttribute('aria-pressed'))
+
+  test('F4 does the command again to all ranges selected then, one step of Undo', async () => {
+    const v = await serve()
+    await v.clickCell('A1')
+    await keys(v, 'ControlOrMeta+b')
+    await v.clickCell('B2')
+    await add(v, 'D4')
+    await keys(v, 'F4')
+    expect([await bold(v, 'B2'), await bold(v, 'D4'), await bold(v, 'C3')]).toEqual(['true', 'true', 'false'])
+    await keys(v, 'ControlOrMeta+z')
+    await v.page.waitForTimeout(600)
+    expect([await bold(v, 'B2'), await bold(v, 'D4'), await bold(v, 'A1')]).toEqual(['false', 'false', 'true'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('Format cells gives its format to every range, one step of Undo; what they differ in is mixed', async () => {
+    const v = await serve()
+    await v.clickCell('A1')
+    await keys(v, 'ControlOrMeta+b')
+    await v.clickCell('A1')
+    await add(v, 'C3')
+    await keys(v, 'Control+1')
+    const dialog = v.page.getByRole('dialog', { name: 'Format cells' })
+    await dialog.getByRole('tab', { name: 'Font' }).click()
+    expect(await dialog.getByLabel('Bold').evaluate((e) => (e as HTMLInputElement).indeterminate)).toBe(true)
+    await dialog.getByLabel('Italic').check()
+    await dialog.getByRole('button', { name: 'OK' }).click()
+    const italic = async (cell: string) => (await v.clickCell(cell), v.page.locator('.de-ebar button[aria-label^="Italic"]').getAttribute('aria-pressed'))
+    await v.page.waitForTimeout(500)
+    expect([await italic('A1'), await italic('C3'), await italic('B2'), await bold(v, 'A1'), await bold(v, 'C3')]).toEqual(['true', 'true', 'false', 'true', 'false'])
+    await keys(v, 'ControlOrMeta+z')
+    await v.page.waitForTimeout(600)
+    expect([await italic('A1'), await italic('C3')]).toEqual(['false', 'false'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('with formulas shown, several ranges are still not copied, and their figures are of the values', async () => {
+    const v = await serve([sheet([[1, { f: 'A1*40', v: 40 }], [2, 3]])])
+    await keys(v, 'Control+Backquote')
+    await v.clickCell('A1')
+    await add(v, 'B1')
+    await figures(v, 'Sum: 41')
+    await keys(v, 'ControlOrMeta+c')
+    expect(await toast(v)).toContain('one')
+    expect(await v.page.locator('.de-taken').count()).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('F4 of a command of rows does nothing where one of the ranges is a whole column', async () => {
+    const v = await serve()
+    await v.clickCell('A5')
+    await keys(v, 'Shift+Space', 'Control+-')
+    await header(v, 'c', 'B').click()
+    await add(v, 'D1')
+    await keys(v, 'F4')
+    await v.clickCell('A1')
+    expect(await v.formula('A1')).toBe('1')
+    expect(await v.formula('A4')).toBe('16')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Format cells of ranges of different shape and look opens on every tab', async () => {
+    const box = '<mergeCells count="1"><mergeCell ref="C4:D5"/></mergeCells>'
+    const v = await serve([sheet([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15], [16, 17, 18, 19, 20], [21, 22, 23, 24, 25]], box)])
+    await v.clickCell('A1')
+    await keys(v, 'ControlOrMeta+b', 'Control+1')
+    const dialog = v.page.getByRole('dialog', { name: 'Format cells' })
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    const shapes: [string, () => Promise<unknown>][] = [
+      ['one row and two rows', async () => (await v.clickCell('A1'), await keys(v, 'Shift+ArrowRight'), await add(v, 'B2', 'C3'))],
+      ['a cell and part of a column', async () => (await v.clickCell('A1'), await add(v, 'E1', 'E5'))],
+      ['whole columns', async () => (await header(v, 'c', 'A').click(), await holding(v, 'ControlOrMeta', () => header(v, 'c', 'C').click()))],
+      ['a whole column and a whole row', async () => (await header(v, 'c', 'A').click(), await holding(v, 'ControlOrMeta', () => header(v, 'r', '2').click()))],
+      ['a merged cell and a cell', async () => (await v.clickCell('C4'), await add(v, 'A1'))],
+    ]
+    for (const [name, pick] of shapes) {
+      await pick()
+      await keys(v, 'Control+1')
+      for (const tab of ['Number', 'Alignment', 'Font', 'Border', 'Fill', 'Protection']) {
+        await dialog.getByRole('tab', { name: tab }).click()
+        expect([name, tab, await dialog.getByRole('tabpanel').count(), v.errors]).toEqual([name, tab, 1, []])
+      }
+      await dialog.getByRole('tab', { name: 'Border' }).click()
+      await dialog.getByRole('button', { name: 'Outline' }).click()
+      await dialog.getByRole('button', { name: 'OK' }).click()
+      await v.page.waitForTimeout(300)
+      await keys(v, 'ControlOrMeta+z')
+      await v.page.waitForTimeout(300)
+    }
     expect(v.errors).toEqual([])
   })
 })

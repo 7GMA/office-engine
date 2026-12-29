@@ -41,6 +41,26 @@ export function mergedInto(was: Table, now: Table): Into[] {
 }
 
 /**
+ * `t`, a table as a change or a step of Undo holds it, after an edit of its paragraphs it does not know of: `was` were
+ * replaced by `now`. A cell is known by its paragraphs (see `keepCells`): where the edit took some of them away (all a
+ * paste and a Backspace leave of a cell may be new), those it left stand in their place. `set`: those the change wrote.
+ */
+export function followedCells<T extends Block>(t: T, was: number[], now: Paragraph[], set?: Set<number>): T {
+  if (t.t !== 'tbl') return t
+  const lost = new Set(was.filter((pid) => !set?.has(pid) && !now.some((p) => p.pid === pid)))
+  const has = (b: Block) => b.t === 'p' && lost.has(b.pid!)
+  if (!lost.size || !cellsOf(t).some((c) => c.blocks.some(has))) return t
+  const there = new Set(cellsOf(t).flatMap(pidsOf))
+  const add = now.filter((p) => !there.has(p.pid!))
+  if (!add.length) return t
+  const cell = (c: TableCell): TableCell => {
+    const at = c.blocks.findIndex(has)
+    return at < 0 ? c : { ...c, blocks: [...c.blocks.slice(0, at), ...add, ...c.blocks.slice(at).filter((b) => !has(b))] }
+  }
+  return { ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map(cell) })) }
+}
+
+/**
  * `next`, a change of table `cur` made before what its cells hold now (rows, columns, borders…): it is about the table,
  * so the paragraphs of the cells stay as they are now, wherever their cell is, with those put after them since (Enter,
  * lines pasted). `had`: the paragraphs the change found or put in the cells: another one is new since, and one of them

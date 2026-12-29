@@ -144,6 +144,8 @@ export interface SheetProgress {
   defaultRowH?: number
   frozen?: FrozenPanes
   gridLines?: boolean
+  /** `sheetView showFormulas` */
+  showFormulas?: boolean
   /** the sheet's zoom (1: 100%) and whether its row and column headings show */
   zoom?: number
   headings?: boolean
@@ -256,6 +258,11 @@ export interface RowOut {
   fixed?: boolean
   /** what the conditional formats and table styles make of its places, in column order (a row may have nothing else) */
   cf?: CondRun[]
+  /**
+   * Where the sheet shows its formulas: the cells as they are drawn (on screen and on paper). `cells` are the values,
+   * whatever is shown, for all that reads the sheet (copy, fit, find, names said to a screen reader, export).
+   */
+  drawn?: CellOut[]
 }
 
 export interface BlockOut {
@@ -425,17 +432,80 @@ export interface SetOptions {
 
 export type BorderKind = 'all' | 'outer' | 'inner' | 'none' | 'top' | 'bottom' | 'left' | 'right'
 
-export interface FmtPatch {
-  border?: BorderKind
-  borderColor?: string
+/** how a cell is aligned across (`<alignment horizontal>`) */
+export const HORIZONTAL = ['left', 'center', 'right', 'fill', 'justify', 'centerContinuous', 'distributed'] as const
+/** and up and down (`<alignment vertical>`) */
+export const VERTICAL = ['top', 'center', 'bottom', 'justify', 'distributed'] as const
+/** the styles a border line can be given */
+export const LINE_STYLES = ['thin', 'medium', 'thick', 'dashed', 'dotted', 'double', 'hair', 'mediumDashed', 'dashDot', 'mediumDashDot', 'dashDotDot', 'mediumDashDotDot', 'slantDashDot'] as const
+/** the patterns of a fill (`<patternFill patternType>`), solid among them */
+export const PATTERNS = ['solid', 'darkGray', 'mediumGray', 'lightGray', 'gray125', 'gray0625', 'darkHorizontal', 'darkVertical', 'darkDown', 'darkUp', 'darkGrid', 'darkTrellis', 'lightHorizontal', 'lightVertical', 'lightDown', 'lightUp', 'lightGrid', 'lightTrellis'] as const
+
+/** the lines of a range of cells: its four edges, those between its rows and its columns, and the two across each cell */
+export const RANGE_LINES = ['top', 'bottom', 'left', 'right', 'insideH', 'insideV', 'diagonalDown', 'diagonalUp'] as const
+export type RangeLine = (typeof RANGE_LINES)[number]
+
+/** a border line: its style and color (`#rrggbb`; none: black) */
+export interface BorderLine {
+  style: (typeof LINE_STYLES)[number]
+  color?: string
+}
+
+/**
+ * What the cells of a range have of their formats (`xlsx.formatOf`). What they differ in is left out; null is none of
+ * it (no fill, the automatic color, the default alignment).
+ */
+export interface CellFormat {
+  numFmt?: string
+  font?: string
+  sz?: number
   b?: boolean
   i?: boolean
-  u?: boolean
+  u?: boolean | 'double'
   strike?: boolean
   color?: string | null
   fill?: string | null
-  align?: 'left' | 'center' | 'right' | null
-  valign?: 'top' | 'center' | 'bottom' | null
+  pattern?: (typeof PATTERNS)[number] | null
+  patternColor?: string | null
+  align?: (typeof HORIZONTAL)[number] | null
+  valign?: (typeof VERTICAL)[number]
+  indent?: number
+  wrap?: boolean
+  shrink?: boolean
+  rotate?: number | null
+  direction?: 'ltr' | 'rtl' | null
+  locked?: boolean
+  hidden?: boolean
+  /** the sheet is protected: `locked` and `hidden` cannot be changed */
+  sheetProtected?: boolean
+  /** by line of the range; a line its cells differ in is left out */
+  lines: Partial<Record<RangeLine, BorderLine | null>>
+}
+
+export interface FmtPatch {
+  border?: BorderKind
+  /** lines of the range one by one; null takes a line away, and a line not named is left */
+  lines?: Partial<Record<RangeLine, BorderLine | null>>
+  borderColor?: string
+  b?: boolean
+  i?: boolean
+  u?: boolean | 'double'
+  strike?: boolean
+  color?: string | null
+  fill?: string | null
+  /** the fill's pattern, drawn in `patternColor` over `fill`; null or 'solid': `fill` alone */
+  pattern?: (typeof PATTERNS)[number] | null
+  patternColor?: string | null
+  align?: (typeof HORIZONTAL)[number] | null
+  valign?: (typeof VERTICAL)[number] | null
+  /** steps of indent, 0 to 250 */
+  indent?: number
+  shrink?: boolean
+  /** the reading order; null: by the text */
+  direction?: 'ltr' | 'rtl' | null
+  /** what protecting the sheet does to the cell */
+  locked?: boolean
+  hidden?: boolean
   /** text rotation in degrees (-90…90), 255 = vertical stack, null = none */
   rotate?: number | null
   wrap?: boolean

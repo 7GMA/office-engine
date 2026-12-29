@@ -44,6 +44,8 @@ export interface SheetDrawOptions {
   /** a part's bytes (pictures), by its name in the package */
   part: (name: string) => Promise<Uint8Array | null>
   onWarning?: (text: string) => void
+  /** every sheet with its formulas in place of their values, or none (default: as each sheet's view says) */
+  showFormulas?: boolean
   /** the file's name, for `&F` of a header or footer */
   file?: string
   /** the moment the pages are printed, for `&D` and `&T` (default now) */
@@ -393,18 +395,23 @@ export class SheetDrawer {
   /** true once a page drawn links to another */
   linksPages = false
 
+  private asFormulas: boolean
+
   private constructor(
     private wb: XlsxWorkbook,
     private sheet: number,
     private d: SheetData,
     private opts: SheetDrawOptions,
   ) {
-    this.styles = wb.styles.xfs.map((x) => x.css)
+    this.asFormulas = opts.showFormulas ?? d.showFormulas
+    // (a sheet that shows its formulas has them at the left, in columns twice as wide, as in Excel)
+    const wide = this.asFormulas ? 2 : 1
+    this.styles = wb.styles.xfs.map((x) => (this.asFormulas ? { ...x.css, textAlign: 'left' } : x.css))
     this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)
     this.rowAxis = new SizeAxis(d.defaultRowH)
-    this.colAxis = new SizeAxis(d.defaultColW)
+    this.colAxis = new SizeAxis(d.defaultColW * wide)
     // the last <col> that covers a column gives its width and style: they are read from the last to the first, each
     // column once (`next`: the first column from i on that none has covered), so a file's <col> elements cost no more
     // than its columns and the elements themselves
@@ -418,7 +425,7 @@ export class SheetDrawer {
       const hi = Math.min(ci.max, MAX_COL - 1)
       const style = ci.x?.style !== undefined ? Number(ci.x.style) : 0
       for (let c = free(Math.min(MAX_COL, Math.max(0, ci.min))); c <= hi; c = free(c)) {
-        this.colAxis.set(c, ci.w)
+        this.colAxis.set(c, ci.w * wide)
         if (style > 0) this.colStyles.set(c, style)
         next[c] = c + 1
       }
@@ -507,12 +514,12 @@ export class SheetDrawer {
       if (from < 0) return
       for (let a = from; a <= to; a += 2000) {
         const b = Math.min(to, a + 1999)
-        const block = await this.wb.block(this.sheet, a, b + 1, 'whole', this.opts.signs)
+        const block = await this.wb.block(this.sheet, a, b + 1, 'whole', this.opts.signs, this.asFormulas)
         for (let r = a; r <= b; r++) this.rowCache.set(r, { cells: new Map(), filled: [] })
         for (const row of block.rows) {
           const cells = new Map<number, CellOut>()
           const filled: number[] = []
-          for (const c of row.cells) {
+          for (const c of (row.drawn ?? row.cells)) {
             cells.set(c[0], this.printed(c))
             // (an error printed as nothing is still a value, as is a formula's empty text: text does not run over them)
             if (occupied(c)) filled.push(c[0])
@@ -543,16 +550,18 @@ export class SheetDrawer {
       for (let c = c0; c <= Math.min(c1, Math.max(c0, edge)); c++) {
         const had = cells.get(c)
         const [, text = '', si = row.s ?? this.colStyles.get(c) ?? 0, kind = 0, color, runs, held, fill] = had ?? []
-        const key = `${si}|${look.text === undefined ? '' : 'text'}|${JSON.stringify(look.css ?? {})}`
+        // (a formula shown is not hidden or written over by a rule, nor given an icon)
+        const rule: typeof look = this.asFormulas ? { css: look.css, bar: look.bar } : look
+        const key = `${si}|${rule.text === undefined ? '' : 'text'}|${JSON.stringify(rule.css ?? {})}`
         let style = this.lookStyles.get(key)
         if (style === undefined) {
-          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...look.css }) - 1))
+          this.lookStyles.set(key, (style = this.styles.push({ ...this.styles[si], ...rule.css }) - 1))
           // (what a rule writes is in a number format of the rule's)
-          this.formats[style] = look.text === undefined ? this.formats[si] : '0'
+          this.formats[style] = rule.text === undefined ? this.formats[si] : '0'
         }
-        const shown = look.hide ? '' : (look.text ?? text)
-        cells.set(c, [c, shown, style, kind, look.css?.color !== undefined ? undefined : look.text !== undefined ? look.color : color, look.text === undefined ? runs : undefined, held, look.text === undefined ? fill : look.fill])
-        if (look.bar || look.icon) this.looks.set(row.r * MAX_COL + c, look)
+        const shown = rule.hide ? '' : (rule.text ?? text)
+        cells.set(c, [c, shown, style, kind, rule.css?.color !== undefined ? undefined : rule.text !== undefined ? rule.color : color, rule.text === undefined ? runs : undefined, held, rule.text === undefined ? fill : rule.fill])
+        if (rule.bar || rule.icon) this.looks.set(row.r * MAX_COL + c, rule)
       }
     }
   }
@@ -599,12 +608,12 @@ export class SheetDrawer {
     const turned = new MergeSweep(byRow)
     for (let a = 0; a <= last; a += 2000) {
       await this.opts.between?.()
-      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs)
+      const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs, this.asFormulas)
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
         let font = 0
-        for (const c of row.cells) {
+        for (const c of row.drawn ?? row.cells) {
           const size = this.styles[c[2]]?.fontSize
           if (size !== undefined) font = Math.max(font, fontRowHeight(fontPx(size, this.basePx), this.basePx))
           if (c[1] !== '' || this.shows(c[2])) add(row.r, c[0])

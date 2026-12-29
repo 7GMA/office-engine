@@ -127,6 +127,8 @@ export interface TRun {
   caps?: boolean
   /** small capitals: the text keeps its letters */
   smallCaps?: boolean
+  /** the run's language, told only where it has capitals of its own (Turkish i), for Change case */
+  lang?: string
   /** an underline other than a single line: the value of `u` in the file (`dbl`, `wavy`, `dottedHeavy`…) */
   uStyle?: string
   /** letter spacing, pt */

@@ -234,8 +234,18 @@
  *   columns others insert or delete meanwhile; `rowHeight` without `px` takes the heights of rows away
  * - 111: a footnote of a Markdown file is a mark in the text and a note of its own (it was text, and a paragraph for the
  *   definition), so older operations do not apply to the document: see `MARKDOWN_REV`
+ * - 112: a paragraph made of a heading or another by Enter, while someone's table on its way splits that one, keeps the
+ *   style and alignment given to it since (`blocksOverStarts`)
+ * - 113: a cell format says indent, shrink, reading order, pattern, protection and the lines of a range one by one
+ *   (`FmtPatch`): a copy of before would leave them out. On a protected sheet a format given, painted or cleared leaves
+ *   each cell locked or hidden as it was: a copy of before would take that from the format given. In a document, of two
+ *   texts put in at one place the new text of a tracked change that struck what is before it comes first (`mergeParas`)
+ * - 114: in a document, a change of a table (a row added, cells merged) sequenced after edits that replaced the paragraphs
+ *   of a cell takes those they left for that cell (`cellsFollow`): the cell no longer gets its old text back
+ * - 115: a tracked move is reviewed as one change, made in the hub's order by every copy from the document it has
+ *   then (`review` ops); a save takes out the ranges of a move that was reviewed
  */
-export const OPS_REV = 111
+export const OPS_REV = 115
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

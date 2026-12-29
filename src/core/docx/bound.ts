@@ -180,6 +180,12 @@ function shownIn(control: RNode): string | undefined {
   return !content || !walk(content) ? undefined : isPrompt(control) ? '' : text
 }
 
+/** the control has come with a tracked insertion: nothing in it was there before (one that was, and is typed over, keeps its text as deleted) */
+const inserted = (control: RNode) => {
+  const texts = collect(control, 't')
+  return texts.length > 0 && !collect(control, 'delText').length && texts.length === collect(control, 'ins').reduce((n, x) => n + collect(x, 't').length, 0)
+}
+
 /** the control shows its prompt, not a value */
 const isPrompt = (control: RNode) => {
   const mark = kidOf(kidOf(control, 'sdtPr'), 'showingPlcHdr')
@@ -385,9 +391,11 @@ export class BoundText {
   /**
    * Writes what was typed in the controls to their places, and shows it in the others bound to them. A control that
    * holds another text of its own keeps it and is bound no more: the second half of one split by Enter, or one that got
-   * another text than the first. Else that text would be gone, here or where the file is opened next.
+   * another text than the first. Else that text would be gone, here or where the file is opened next. `tracked`: the
+   * document takes tracked changes only. One split there is bound no more in both halves, nor is a copy of a part of one:
+   * nothing was typed, and the other controls would show half of the value when the split or the copy is rejected.
    */
-  async save(pkg: OpcPackage, mainPath: string): Promise<void> {
+  async save(pkg: OpcPackage, mainPath: string, tracked = false): Promise<void> {
     const marked = await pkg.text(mainPath)
     const body = marked.replace(MARK, '$1')
     if (body !== marked) pkg.setPart(mainPath, body)
@@ -396,12 +404,18 @@ export class BoundText {
     const loose = new Map<string, Set<number>>()
     const look = (path: string, xml: string, own: (place: Place, text: string) => boolean) => {
       const firsts = new Map<string, string | undefined>()
+      const split = new Set(tracked ? [...xml.matchAll(/ oe-of="([\d.]+)"/g)].map((m) => m[1]).filter((m, i, all) => all.indexOf(m) !== i) : [])
       let i = -1
       this.each(xml, (control, place, text) => {
         i++
         const of = getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')
         const again = of !== undefined && firsts.has(of)
         if (of !== undefined && !again) firsts.set(of, text)
+        if ((of !== undefined && split.has(of)) || (tracked && text !== undefined && place.value && own(place, text) && inserted(control))) {
+          if (!loose.has(path)) loose.set(path, new Set())
+          loose.get(path)!.add(i)
+          return false
+        }
         if (text === undefined) return false
         const first = again ? firsts.get(of) : undefined
         const known = typed.get(place.key)
