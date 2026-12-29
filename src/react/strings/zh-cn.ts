@@ -327,7 +327,8 @@ export const zhCn: Strings = {
     picturesLeft: (n: number) => `已略过 ${n} 张图片：剪贴板中只有其地址`,
     markdownLoss: { link: '链接的写法', picture: '图片', html: 'HTML', footnote: '脚注', math: '公式', charref: '字符引用', container: '外层的引用或列表', format: '格式', indent: '缩进', break: '换行', cells: '合并单元格', content: '部分内容' },
     markdownLossAt: (what: string, at: string) => (at ? `“${at}”中的${what}` : what),
-    status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages} 页 · ${words.toLocaleString(locale)} 字`,
+    /** `selected`: the words of the selection, when there is one */
+    status: (page: number, pages: number, words: number, locale: string | undefined = undefined, selected: number | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages} 页 · ${selected === undefined ? '' : `${selected.toLocaleString(locale)}/`}${words.toLocaleString(locale)} 字`,
     statusLoading: (page: number, pages: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages}+ 页 · 正在加载…`,
     pages: '页数',
     words: '字数',

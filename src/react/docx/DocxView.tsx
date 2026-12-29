@@ -57,7 +57,7 @@ import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
 import { useDocFonts } from '../common/fonts'
-import { countBlocks } from './count'
+import { tally, uncounted, withNotes, type Count } from './count'
 import { cmd, keyOf, shortcut } from '../common/keys'
 import { textCommand, type TextCommand } from '../edit/text-keys'
 
@@ -133,8 +133,10 @@ function outlineOf(blocks: Block[], titleId: string | undefined) {
     const level = headingLevel(b)
     const lvl = title ? 0 : level !== undefined && level <= 6 ? level - 1 : undefined
     if (lvl === undefined) return
-    const text = shownText(b).trim()
-    if (text) out.push({ bi, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text })
+    // (what stands for a picture or a note mark is no text)
+    const text = shownText(b).replace(/\uFFFC/g, '').trim()
+    const number = b.marker?.num && b.marker.num.fmt !== 'bullet' ? b.marker.text.trim() : ''
+    if (text) out.push({ bi, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text: number ? `${number} ${text}` : text })
   })
   return out
 }
@@ -952,24 +954,60 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const cur = !tops.length ? 0 : went ? wentTo.n : lowerIndex(tops, seen) + 1
   // word count: as soon as the document is loaded, then when the typing pauses, but every few seconds at the latest
   const [words, setWords] = useState<number>()
-  const counting = useRef({ known: new WeakMap<Block, number>(), due: 0 }).current
+  const counting = useRef({ known: new WeakMap<Block, Count>(), due: 0, asked: '' }).current
+  // (the notes are read once, when the text has any, and again when it calls one that was not there)
+  const [notesRead, setNotesRead] = useState(0)
   const counted = words !== undefined
   useEffect(() => {
     if (!done) return
     const count = () => {
       counting.due = 0
-      setWords(countBlocks(st.blocks, counting.known))
+      const c = tally(st.blocks, counting.known)
+      const missing = uncounted(c, readNotes()).join()
+      if (missing && missing !== counting.asked) {
+        const again = !!readNotes()
+        counting.asked = missing
+        void askNotes.current(again)?.then(() => setNotesRead((n) => n + 1))
+      }
+      // (the first number said has the notes in it)
+      if (!counted && missing && notesRef.current?.waits) return
+      setWords(withNotes(c, readNotes(), counting.known))
     }
     if (!counted) return count()
     const now = performance.now()
     counting.due ||= now + 3000
     const id = setTimeout(count, Math.max(0, Math.min(600, counting.due - now)))
     return () => clearTimeout(id)
-  }, [version, done, st, counted, counting])
+  }, [version, done, st, counted, counting, notesRead])
+  // the words of what is selected, beside those of the document
+  const [picked, setPicked] = useState<number>()
+  useEffect(() => {
+    if (!counted) return
+    let id = 0
+    const read = () => {
+      id = 0
+      const root = pagesRef.current
+      const s = root && !isEditing ? selPoints(root) : null
+      const ends = root && s?.anchorNode && s.focusNode && [posFromDom(root, s.anchorNode, s.anchorOffset), posFromDom(root, s.focusNode, s.focusOffset)]
+      const sel = isEditing ? editor.input.sel() : ends && ends[0] && ends[1] ? { a: ends[0], f: ends[1] } : null
+      const c = sel && editor.count(sel, counting.known)
+      setPicked((c && withNotes(c, readNotes(), counting.known)) || undefined)
+    }
+    const later = () => void (id ||= window.setTimeout(read, 150))
+    later()
+    document.addEventListener('selectionchange', later)
+    const off = editor.subscribeState(later)
+    return () => {
+      clearTimeout(id)
+      document.removeEventListener('selectionchange', later)
+      off()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [counted, words, isEditing, editor, counting])
   const status = done?.error
     ? str.common.error(done.error)
     : complete && words !== undefined
-      ? str.docx.status(cur, pages.length, words, str.locale)
+      ? str.docx.status(cur, pages.length, words, str.locale, picked)
       : str.docx.statusLoading(cur, pages.length, str.locale)
 
   // A selection within one cell of a row cut by a page end goes, in the DOM, through the other cells of that row (the
@@ -1424,7 +1462,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const more = complete ? '' : '+'
       return [
         [str.docx.pages, formatCount(str, pages.length) + more],
-        [str.docx.words, formatCount(str, countBlocks(st.blocks, counting.known)) + more],
+        [str.docx.words, formatCount(str, withNotes(tally(st.blocks, counting.known), readNotes(), counting.known)) + more],
         [str.docx.characters, formatCount(str, chars) + more],
         [str.docx.paragraphs, formatCount(str, paras) + more],
         [str.docx.pageSize, str.format.inches(formatNumber(str, +(page.w / 72).toFixed(2)), formatNumber(str, +(page.h / 72).toFixed(2)))],
@@ -1700,24 +1738,32 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   editor.author = () => cm?.me.name ?? 'Me'
   const cmState = useCommentsState(cm)
   // the footnotes and endnotes, read once a thread is found nowhere else (a failed reading leaves those unlisted)
-  const notesRef = useRef<{ client: DocumentClient; notes?: Notes } | null>(null)
+  const notesRef = useRef<{ client: DocumentClient; notes?: Notes; waits?: Promise<void> } | null>(null)
+  const readNotes = () => (notesRef.current?.client === client ? notesRef.current.notes : undefined)
   /** headers, footers and notes: where a comment can be besides the body */
   const storiesRef = useRef<() => Story[]>(() => [])
   storiesRef.current = () => {
-    const notes = notesRef.current?.client === client ? notesRef.current.notes : undefined
+    const notes = readNotes()
     return [...headerFooters(st.blocks, meta), ...(notes ? noteStories(notes) : [])]
   }
-  const askNotes = useRef(() => {})
-  askNotes.current = () => {
-    if (!done || done.error || notesRef.current?.client === client) return
-    const asked: NonNullable<typeof notesRef.current> = (notesRef.current = { client })
-    void client.call('docx.notes').then(
+  /** reads the notes (once; `again`: anew); what it gives back is done when they are there, or cannot be read */
+  const askNotes = useRef((_again?: boolean): Promise<void> | undefined => undefined)
+  askNotes.current = (again) => {
+    if (!done || done.error) return undefined
+    const had = notesRef.current?.client === client ? notesRef.current : null
+    if (had && !again) return had.waits ?? Promise.resolve()
+    const asked: NonNullable<typeof notesRef.current> = (notesRef.current = { client, notes: had?.notes })
+    return (asked.waits = client.call('docx.notes').then(
       (notes) => {
+        asked.waits = undefined
         asked.notes = notes
         cmRef.current?.touch()
       },
-      (e: Error) => console.warn('[office-engine] notes not read:', e.message),
-    )
+      (e: Error) => {
+        asked.waits = undefined
+        console.warn('[office-engine] notes not read:', e.message)
+      },
+    ))
   }
   const revealRef = useRef<(id: string) => void>(() => {})
   revealRef.current = (id: string) => {
@@ -1783,7 +1829,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       },
       placed: (threads) => {
         const places = editor.commentPlaces(storiesRef.current())
-        if (threads.some((t) => !places.has(t.root.id))) askNotes.current()
+        if (threads.some((t) => !places.has(t.root.id))) void askNotes.current()
         const order = new Map([...places.keys()].map((id, i) => [id, i]))
         return threads
           .filter((t) => places.has(t.root.id))

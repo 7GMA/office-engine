@@ -320,7 +320,8 @@ export const de: Strings = {
     picturesLeft: (n: number) => (n === 1 ? 'Ein Bild wurde ausgelassen: Die Zwischenablage enthält nur seine Adresse' : `${n} Bilder wurden ausgelassen: Die Zwischenablage enthält nur ihre Adressen`),
     markdownLoss: { link: 'die Schreibweise eines Links', picture: 'ein Bild', html: 'HTML', footnote: 'eine Fußnote', math: 'eine Formel', charref: 'eine Zeichenreferenz', container: 'ein Zitat oder eine Liste darum', format: 'Formatierung', indent: 'ein Einzug', break: 'ein Zeilenumbruch', cells: 'verbundene Zellen', content: 'ein Teil des Inhalts' },
     markdownLossAt: (what: string, at: string) => (at ? `${what} in „${at}“` : what),
-    status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `Seite ${page.toLocaleString(locale)} von ${pages.toLocaleString(locale)} · ${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
+    /** `selected`: the words of the selection, when there is one */
+    status: (page: number, pages: number, words: number, locale: string | undefined = undefined, selected: number | undefined = undefined) => `Seite ${page.toLocaleString(locale)} von ${pages.toLocaleString(locale)} · ${selected === undefined ? '' : `${selected.toLocaleString(locale)} von `}${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : selected === undefined ? 'Wörter' : 'Wörtern'}`,
     statusLoading: (page: number, pages: number, locale: string | undefined = undefined) => `Seite ${page.toLocaleString(locale)} von ${pages.toLocaleString(locale)}+ · wird geladen…`,
     pages: 'Seiten',
     words: 'Wörter',
