@@ -10,7 +10,7 @@ declare const __OE_VERSION__: string | undefined
 export const NAME = 'Office Engine'
 
 /**
- * The version of this build. A build of a release has the release's ("0.24.0"). Any other build (a checkout, the
+ * The version of this build. A build of a release has the release's ("0.25.0"). Any other build (a checkout, the
  * playground of the main branch) says that it is none, with the commit it was made from where the build knew it:
  * "0.0.0-dev+1a2b3c4".
  */

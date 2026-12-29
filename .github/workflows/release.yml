@@ -149,9 +149,16 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          built=$(bun -e "import { VERSION } from './dist/index.js'; console.log(VERSION)")
+          built=$(bun -e "const m = await import('./dist/index.js'); console.log(m.VERSION ?? '')")
+          # a tag published again by hand is built from its own sources, but by this file as main has it: a release
+          # from before builds named their version (v0.24.0, and any line cut from it or from an older one) has
+          # none to check. A new release (a push) always has one
+          if [ -z "$built" ] && [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "The build of $TAG names no version: it was released before builds did. Nothing to check."
+            exit 0
+          fi
           if [ "$built" != "$VERSION" ]; then
-            echo "::error::The build names its version '$built', not '$VERSION'"
+            echo "::error::The build names its version '${built:-none}', not '$VERSION'"
             exit 1
           fi
 
