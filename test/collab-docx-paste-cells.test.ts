@@ -86,11 +86,7 @@ describe('cells pasted into cells in a room', () => {
         bob.ed.tracking = true
         const all = at('1.0.0.0', 0, '1.3.0.0', 5)
         if (paste) bob.ed.pasteRich(at('1.2.0.0'), clipboard(BLOCKS['two paragraphs beside one']))
-        else {
-          bob.ed.copy(all, clipboard(''), true)
-          bob.ed.input.lastSel = all
-          opDelete(bob.ed, all)
-        }
+        else bob.ed.copy(all, clipboard(''), true)
         expect(shown(await r.same())).not.toEqual(was)
         bob.ed.undo()
         expect(shown(await r.same())).toEqual(was)
