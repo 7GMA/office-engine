@@ -289,6 +289,11 @@ const heldIn = (blocks: Block[]): Map<number, { text: string; objects: string }>
 }
 
 const samePara = (b: Block | undefined, p: Paragraph) => b?.t === 'p' && b.pid === p.pid
+/** whether text in `p` is seen: not where all of it is hidden (`w:vanish`, a run with no size here), nor where it is empty and its mark is hidden */
+const seen = (p: Paragraph): boolean => (p.runs.length ? p.runs.some((r) => !(r.t === 'shape' && !r.w && !r.h)) : !(p.caret as { s?: RunStyle } | undefined)?.s?.vanish)
+/** `p`, a new paragraph with nothing in it, without what hides the text of the one it was made like: the look of its mark, or its style */
+const unhidden = (p: Paragraph): Paragraph => ({ ...p, sid: undefined, pd: { style: '', list: 'none', pageBreak: false, mark: { bare: true } } })
+
 /** whether an edit of `before` left `p` without content: it had some, or is new */
 const emptiedBy = (before: Paragraph[], p: Paragraph) => before.every((b) => b.pid !== p.pid || b.runs.length > 0)
 
@@ -662,6 +667,30 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
+   * Suggesting, over tables or section breaks: the text of the paragraphs `pas` from `s` to `e` is struck out, those side
+   * by side as in any deletion. What cannot be suggested stays: a table, a section break, the paragraphs around them apart,
+   * and a paragraph of hidden text.
+   */
+  private strike(pas: string[], s: Pos, e: Pos): Pos {
+    const groups: string[][] = []
+    for (const pa of pas.filter((x) => seen(this.para(x)!))) {
+      const g = groups[groups.length - 1]
+      if (g && shiftPa(g[g.length - 1], 1) === pa) g.push(pa)
+      else groups.push([pa])
+    }
+    // (the last first: text suggested before is taken out, a paragraph of it whole)
+    this.together(() => {
+      for (const g of groups.reverse()) {
+        const last = g[g.length - 1]
+        const [a, f] = [g[0] === s.pa ? s : { pa: g[0], o: 0 }, last === e.pa ? e : { pa: last, o: plen(this.para(last)!.runs as RRun[]) }]
+        if (a.pa !== f.pa || a.o !== f.o) opDelete(this, { a, f })
+      }
+    })
+    this.shown({ a: s, f: s })
+    return s
+  }
+
+  /**
    * Deletes a top-level range that spans tables or section breaks: the end paragraphs are joined, everything between
    * goes. The section breaks stay, each after a paragraph, as in the file, where a paragraph holds one: the joined one
    * has the first, the others keep the paragraph they had, without its text.
@@ -673,6 +702,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const b = path(e.pa)
     if (a.length !== 1 || b.length !== 1) return this.deleteCells(s, e)
     if (a[0] >= b[0]) return null
+    if (this.tracking && this.para(s.pa) && this.para(e.pa)) return this.strike(this.parasIn(a[0], b[0]), s, e)
     const first = this.para(s.pa)
     const last = this.para(e.pa)
     if (!first || !last) return null
@@ -1997,12 +2027,23 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * Deletes a selection from a cell to another, or into a table or out of it: the cells it takes are emptied, and stay;
    * the text outside goes, with the tables between. `s` before `e`; null: that text cannot go, and nothing did.
+   * Suggesting: the text of all that is struck out, and the tables stay.
    */
   private deleteCells(s: Pos, e: Pos): Pos | null {
     const taken = this.cellsTaken({ a: s, f: e })
     if (!taken.length) return null
     const [lo, hi] = [path(s.pa)[0], path(e.pa)[0]]
     const [a, b] = [s, e].map((p) => !p.pa.includes('.'))
+    if (this.tracking) {
+      const r = this.formatParas({ a: s, f: e })
+      if (!r) return null
+      const first = r.pas.find((pa) => seen(this.para(pa)!))
+      if (first === undefined) return null
+      this.strike(r.pas, r.s, r.e)
+      const at = a ? s : { pa: first, o: 0 }
+      this.shown({ a: at, f: at })
+      return at
+    }
     // the text outside: from the start of the paragraph after the one table to the end of the last before the other
     const out: number[] = []
     for (let i = a ? lo : lo + 1; i <= (b ? hi : hi - 1); i++) if (this.para(String(i))) out.push(i)
@@ -2031,27 +2072,39 @@ export class DocxEditor implements RichHost<Paragraph> {
     return at
   }
 
-  /** the first paragraph that takes text in the cell `cell` (`bi.ri.ci`) */
+  /** the first paragraph that takes text in the cell `cell` (`bi.ri.ci`): one that is seen, where there is one */
   private firstIn(cell: string): string | undefined {
     const [bi, ri, ci] = path(cell)
-    return (this.tableAt(bi)?.rows[ri]?.cells[ci]?.blocks ?? []).map((_, pi) => `${cell}.${pi}`).find((pa) => this.para(pa))
+    const pas = (this.tableAt(bi)?.rows[ri]?.cells[ci]?.blocks ?? []).map((_, pi) => `${cell}.${pi}`).filter((pa) => this.para(pa))
+    return pas.find((pa) => seen(this.para(pa)!)) ?? pas[0]
   }
 
-  /** empties cells of the table at `bi`: each as when its text is selected and deleted. What is read only in one stays, with the cell */
+  /**
+   * Empties cells of the table at `bi`: each as when its text is selected and deleted, but that what is left is a
+   * paragraph that is seen (in one of hidden text, what is typed would be hidden too). What is read only in one stays,
+   * with the cell.
+   */
   private emptyTaken(bi: number, cells: [ri: number, ci: number][]) {
-    const tables: string[] = []
+    const tables = new Map<string, Paragraph>()
     for (const [ri, ci] of cells) {
-      const { blocks } = this.tableAt(bi)!.rows[ri].cells[ci]
-      const pas = blocks.map((_, pi) => `${bi}.${ri}.${ci}.${pi}`)
-      if (blocks.every((b) => b.t !== 'p' || this.para(pas[blocks.indexOf(b)]))) {
-        if (blocks.some((b) => b.t !== 'p')) tables.push(`${ri}:${ci}`)
-        else if (!blocks.every(blankPara) || blocks.length > 1) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) } })
-      }
+      const cell = this.tableAt(bi)!.rows[ri].cells[ci]
+      const pas = cell.blocks.map((_, pi) => `${bi}.${ri}.${ci}.${pi}`)
+      if (cell.blocks.some((b, pi) => b.t === 'p' && !this.para(pas[pi]))) continue
+      const paras = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
+      const k = paras.findIndex(seen)
+      const last = paras[paras.length - 1]
+      // (a cell with a table in it: that goes with the rest)
+      if (paras.length < cell.blocks.length) tables.set(`${ri}:${ci}`, k < 0 ? unhidden(this.cellPara(cell)) : this.cellPara({ blocks: [paras[k]] }))
+      else if (k) {
+        const at = { pa: pas[0], o: 0 }
+        const left = k < 0 ? unhidden(this.cellPara(cell)) : { ...this.withRuns(paras[k], []), orig: paras.flatMap((p) => this.origOf(p)), end: last.end }
+        this.replace(pas, [left], { a: at, f: at }, { want: true })
+      } else if (paras.length > 1 || !blankPara(last)) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen(last.runs as RRun[]) } })
     }
-    // (a cell with a table in it: that goes with the rest. Suggesting it stays: tables are not tracked)
-    if (!tables.length || this.tracking) return
+    if (!tables.size) return
     const t = this.tableAt(bi)!
-    this.putTable(bi, t, { ...t, rows: t.rows.map((row, ri) => ({ ...row, cells: row.cells.map((c, ci) => (tables.includes(`${ri}:${ci}`) ? { ...c, blocks: this.refilled(c, [], undefined) } : c)) })) }, 0, 0)
+    const put = (c: TableCell, at: string) => (tables.has(at) ? { ...c, blocks: [tables.get(at)!] } : c)
+    this.putTable(bi, t, { ...t, rows: t.rows.map((row, ri) => ({ ...row, cells: row.cells.map((c, ci) => put(c, `${ri}:${ci}`)) })) }, 0, 0)
   }
 
   // ---------------------------------------------------------------- formatting
@@ -2079,8 +2132,9 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * The cells a selection takes whole, with their table: of one from a cell to another those between the two, as they are
-   * tinted; of one that goes into a table, or out of it, all from that end of the table to the cell. None: it is of text
-   * in one cell, or outside tables, where a table between goes with the text.
+   * tinted; of one that goes into a table, or out of it, all from that end of the table to the cell. (One that ends at the
+   * start of a cell takes nothing of that one, as with a paragraph.) None: it is of text in one cell, or outside tables,
+   * where a table between goes with the text.
    */
   private cellsTaken(sel: Sel): { bi: number; cells: [ri: number, ci: number][] }[] {
     const [s, e] = ordered(this, sel)
@@ -2095,7 +2149,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = all.findIndex(([i, j]) => i === ri && j === ci)
       return { bi, cells: all.filter((_, i) => keep(i, at)) }
     }
-    return [...(a.length < 4 ? [] : [upTo(a, (i, at) => i >= at)]), ...(b.length < 4 ? [] : [upTo(b, (i, at) => i <= at)])]
+    return [...(a.length < 4 ? [] : [upTo(a, (i, at) => i >= at)]), ...(b.length < 4 ? [] : [upTo(b, (i, at) => (e.o || b[3] ? i <= at : i < at))])]
   }
 
   /**

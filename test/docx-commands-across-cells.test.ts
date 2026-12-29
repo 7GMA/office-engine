@@ -83,7 +83,7 @@ for (const [name, sel, look, left, at] of cases) {
 
 test('a paragraph command goes to the same: alignment, a style, a list and back, an indent', async () => {
   const d = await open()
-  const sel = range('0', 1, '1.0.1.0', 0)
+  const sel = range('0', 1, '1.0.1.0', 1)
   const of = (get: (p: Paragraph) => unknown) => all(d.blocks).filter((p) => get(p)).map(textOf)
   d.ed.input.lastSel = sel
   d.ed.setPara({ align: 'center' }, { align: 'center' })
@@ -150,9 +150,133 @@ test('a merged cell, and one with a table and several paragraphs in it', async (
 test('with changes tracked the text of the cells is struck out', async () => {
   const d = await open()
   d.ed.tracking = true
-  opDelete(d.ed, range('0', 1, '1.0.1.0', 0))
+  opDelete(d.ed, range('0', 1, '1.0.1.0', 1))
   await d.settle()
   expect([...(await d.xml()).matchAll(/<w:delText[^>]*>([^<]*)/g)].map((m) => m[1])).toEqual(['op', 'a1', 'b1'])
+  d.close()
+})
+
+/** the document of the saved file with all that is suggested in it rejected, or accepted */
+async function reviewed(d: Awaited<ReturnType<typeof open>>, accept: boolean) {
+  const again = await d.reopen()
+  again.ed.review(accept, true)
+  await again.settle()
+  const xml = await again.xml()
+  expect(xml).not.toMatch(/<w:(del|ins) /)
+  again.close()
+  return { shows: shown(again.blocks), xml }
+}
+const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
+const cells = (...inner: string[]) => `<w:tbl><w:tblPr/><w:tblGrid>${inner.map(() => '<w:gridCol w:w="2000"/>').join('')}</w:tblGrid><w:tr>${inner.map(cell).join('')}</w:tr></w:tbl>`
+
+const between = table([['a', 'b']]) + para('p') + table([['BETWEEN']]) + para('q') + table([['c', 'd']]) + para('z')
+for (const [name, sel, text, struck] of [
+  ['from a table over another into a third', range('0.0.0.0', 0, '4.0.0.0', 1), between, ['a', 'b', 'p', 'BETWEEN', 'q', 'c']],
+  ['tables side by side', range('0.0.1.0', 0, '2.0.0.0', 1), table([['a', 'b']]) + table([['BETWEEN']]) + table([['c', 'd']]) + para('z'), ['b', 'BETWEEN', 'c']],
+  ['from text to text, over a table', range('0', 1, '2', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'm']],
+  ['from text over a table into the next', range('0', 1, '3.0.0.0', 1), body, ['op', 'a1', 'b1', 'c1', 'a2', 'b2', 'c2', 'mid', 'd1']],
+  ['over a section break', range('0.0.0.0', 0, '3', 1), table([['a', 'b']]) + '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>s</w:t></w:r></w:p>' + para('zz'), ['a', 'b', 's', 'z']],
+  ['a cell with a table in it', range('0.0.0.0', 0, '1', 1), cells(para('x') + table([['in']]) + para('y'), para('b')) + para('zz'), ['x', 'y', 'b', 'z']],
+] as const)
+  test(`with changes tracked nothing between the two ends leaves: ${name}`, async () => {
+    for (const typed of ['', 'X']) {
+      const d = await open(text)
+      const was = shown(d.blocks)
+      d.ed.tracking = true
+      typed ? opInsert(d.ed, sel, typed) : opDelete(d.ed, sel)
+      await d.settle()
+      expect(JSON.stringify(shown(d.blocks)).replace('X', '')).toBe(JSON.stringify(was))
+      expect([...(await d.xml()).matchAll(/<w:delText[^>]*>([^<]*)/g)].map((m) => m[1])).toEqual([...struck])
+      expect((await reviewed(d, false)).shows).toEqual(was)
+      // (accepted, the text is gone and the tables are there)
+      const { shows, xml } = await reviewed(d, true)
+      expect(shows.filter((x) => typeof x !== 'string').length).toBe(was.filter((x) => typeof x !== 'string').length)
+      for (const t of struck) if (t.length > 1) expect(xml).not.toContain(`>${t}<`)
+      while (d.ed.canUndo) d.ed.undo()
+      await d.settle()
+      expect(shown(d.blocks)).toEqual(was)
+      expect(await d.xml()).not.toContain('<w:del')
+      d.close()
+    }
+  })
+
+const HIDE = '<w:rPr><w:vanish/></w:rPr>'
+const hidden = (t: string) => `<w:p><w:pPr>${HIDE}</w:pPr>${t && `<w:r>${HIDE}<w:t>${t}</w:t></w:r>`}</w:p>`
+for (const [name, first] of [
+  ['hidden text before the text of the cell', hidden('secret') + para('aaaa')],
+  ['an empty paragraph with a hidden mark before it', hidden('') + para('aaaa')],
+  ['hidden text and a table', hidden('secret') + table([['in']]) + para('aaaa')],
+  ['hidden text alone', hidden('secret')],
+  ['two hidden paragraphs, one of them empty', hidden('') + hidden('secret')],
+  ['hidden text, and a style that hides', '<w:p><w:pPr><w:pStyle w:val="Hid"/></w:pPr><w:r><w:t>secret</w:t></w:r></w:p>'],
+] as const)
+  test(`what is typed is seen: ${name}`, async () => {
+    const styles = '<w:style w:type="paragraph" w:styleId="Hid"><w:name w:val="Hid"/><w:rPr><w:vanish/></w:rPr></w:style>'
+    const last = first.split('</w:p>').length - 2 - (first.includes('<w:tbl>') ? 1 : 0)
+    for (const [end, left] of [[`0.0.1.0`, 'zz'], ['1', 'z']] as const)
+      for (const after of [false, true]) {
+        const d = await load(await bareDocx(cells(first, para('b')) + para('zz'), { styles }))
+        const sel = range(`0.0.0.${last}`, textOf(d.ed.para(`0.0.0.${last}`)!).length, end, 1)
+        // (typed over it, and typed after Delete)
+        if (after) {
+          opDelete(d.ed, sel)
+          await d.settle()
+          opInsert(d.ed, range('0.0.0.0', 0, '0.0.0.0', 0), 'X')
+        } else opInsert(d.ed, sel, 'X')
+        await d.settle()
+        const again = await d.reopen()
+        // (the text of a hidden run is not read as text)
+        for (const c of [d, again]) expect(shown(c.blocks)).toEqual([['X|'], left])
+        again.close()
+        while (d.ed.canUndo) d.ed.undo()
+        await d.settle()
+        expect((await d.xml()).includes('secret')).toBe(first.includes('secret'))
+        d.close()
+      }
+  })
+
+test('with changes tracked hidden text between stays too, from text to text', async () => {
+  const d = await open(para('top') + cells(hidden('secret') + para('aaaa'), para('b')) + hidden('more') + para('zz'))
+  d.ed.tracking = true
+  opDelete(d.ed, range('0', 1, '3', 1))
+  await d.settle()
+  for (const accept of [false, true]) expect((await reviewed(d, accept)).xml).toMatch(/secret.*more/)
+  expect((await reviewed(d, false)).shows).toEqual(['top', ['/aaaa|b'], '', 'zz'])
+  d.close()
+})
+
+test('with changes tracked the hidden text of a cell stays, and what is typed does not go in it', async () => {
+  const d = await open(cells(hidden('secret') + para('aaaa'), para('b')) + para('zz'))
+  d.ed.tracking = true
+  opInsert(d.ed, range('0.0.0.1', 4, '0.0.1.0', 1), 'X')
+  await d.settle()
+  const again = await d.reopen()
+  expect(textOf((again.blocks[0] as Table).rows[0].cells[0].blocks[1])).toContain('X')
+  again.close()
+  for (const accept of [false, true]) expect((await reviewed(d, accept)).xml).toContain('secret')
+  d.close()
+})
+
+test('an end at the start of a cell takes nothing of it, as with a paragraph', async () => {
+  const d = await open()
+  const line = range('0', 0, '1.0.0.0', 0)
+  d.ed.input.lastSel = line
+  d.ed.toggle('b')
+  expect(bold(d.blocks)).toEqual(['top'])
+  expect(d.ed.state(line)?.b).toBe(true)
+  d.ed.undo()
+  opDelete(d.ed, line)
+  await d.settle()
+  expect(shown(d.blocks)).toEqual(['', ...T2.slice(0, 1), 'mid', T2[1], 'bottom'])
+  d.ed.undo()
+  opInsert(d.ed, range('0', 1, '1.0.1.0', 0), 'X')
+  await d.settle()
+  expect(shown(d.blocks)).toEqual(['tX', ['|b1|c1', 'a2|b2|c2'], 'mid', T2[1], 'bottom'])
+  d.ed.undo(), d.ed.undo()
+  // (out of one table to the start of the next: the text between, no cell of that)
+  opDelete(d.ed, range('1.1.2.0', 1, '3.0.0.0', 0))
+  await d.settle()
+  expect(shown(d.blocks)).toEqual(['top', ['a1|b1|c1', 'a2|b2|'], '', T2[1], 'bottom'])
   d.close()
 })
 
@@ -162,7 +286,7 @@ test('in a room: what another person types beside it, or in a cell of it, stays'
   opInsert(b.ed, range('1.0.2.0', 2, '1.0.2.0', 2), '!')
   opInsert(b.ed, range('1.1.1.0', 2, '1.1.1.0', 2), '?')
   expect(await shows()).toEqual(['top', ['||c1!', '|?|c2'], 'mid', T2[1], 'bottom'])
-  a.ed.input.lastSel = range('0', 0, '3.0.0.0', 0)
+  a.ed.input.lastSel = range('0', 0, '3.0.0.0', 1)
   a.ed.toggle('b')
   opInsert(b.ed, range('2', 1, '2', 1), 'i')
   await shows()
@@ -171,4 +295,16 @@ test('in a room: what another person types beside it, or in a cell of it, stays'
   await shows()
   // (one that someone wrote in since keeps the look, as any paragraph does)
   expect(bold(b.blocks)).toEqual(['mid'])
+})
+
+test('in a room, with changes tracked and hidden text: both copies are the same, and so are the files', async () => {
+  const { a, b, shows } = await docxRoom(cells(hidden('secret') + para('aaaa'), para('b')) + para('p') + table([['c']]) + para('q') + table([['d', 'e']]) + para('z'), shown)
+  a.ed.tracking = true
+  opDelete(a.ed, range('0.0.1.0', 0, '4.0.0.0', 1))
+  opInsert(b.ed, range('2.0.0.0', 1, '2.0.0.0', 1), '!')
+  expect(await shows()).toEqual([['/aaaa|b'], 'p', ['c!'], 'q', ['d|e'], 'z'])
+  a.ed.tracking = false
+  opInsert(a.ed, range('0.0.0.1', 4, '0.0.1.0', 1), 'X')
+  opInsert(b.ed, range('5', 1, '5', 1), '?')
+  expect(await shows()).toEqual([['X|'], 'p', ['c!'], 'q', ['d|e'], 'z?'])
 })
