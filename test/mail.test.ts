@@ -126,6 +126,11 @@ describe('mail: Internet message headers', () => {
     expect(iso('Tue, 31 Feb 2026 09:15:00 +0100')).toBeUndefined()
     expect(iso('31-Apr-2026 09:15:00 +0100')).toBeUndefined()
     expect(iso('29 Feb 26 09:15:00 +0100')).toBeUndefined()
+    expect(iso('2026-02-31T10:00:00Z')).toBeUndefined()
+    expect(iso('2026-02-28T10:00:00Z')).toBe('2026-02-28T10:00:00.000Z')
+    expect(iso('Tue Feb 31 10:00:00 2026')).toBeUndefined()
+    expect(iso('Sun Feb 29 10:00:00 +0100 2026')).toBeUndefined()
+    expect(iso('Thu Feb 29 10:00:00 +0000 2024')).toBe('2024-02-29T10:00:00.000Z')
     expect(iso('Thu, 29 Feb 2024 00:15:00 +0100')).toBe('2024-02-28T23:15:00.000Z')
     expect(iso('Sat, 31 Jan 26 23:15:00 -0500 (EST)')).toBe('2026-02-01T04:15:00.000Z')
   })
@@ -134,7 +139,12 @@ describe('mail: Internet message headers', () => {
     expect(metaCharset(latin1('<html><head><meta charset="windows-1251">'))).toBe('windows-1251')
     expect(metaCharset(latin1("<META http-equiv='Content-Type' content='text/html; charset=koi8-r'>"))).toBe('koi8-r')
     expect(metaCharset(concat([Uint8Array.of(0xef, 0xbb, 0xbf), latin1('<meta charset=iso-8859-1>')]))).toBe('utf-8')
-    expect(metaCharset(latin1('<meta charset=utf-16>'))).toBe('utf-8')
+    for (const label of ['utf-16', 'UTF-16BE', 'unicode', 'ucs-2', 'iso-10646-ucs-2', 'csunicode', 'unicodefeff', 'unicodefffe']) expect(metaCharset(latin1(`<meta charset=${label}>`))).toBe('utf-8')
+    // (one in a comment names nothing, also in one that is not closed; `<!-->` is a whole comment)
+    expect(metaCharset(latin1('<!-- <meta charset=koi8-r> --><meta charset=utf-8>'))).toBe('utf-8')
+    expect(metaCharset(latin1('<!--[if !mso]><!--><meta charset=koi8-r><!--<![endif]-->'))).toBe('koi8-r')
+    expect(metaCharset(latin1('<!--><meta charset=koi8-r><!-- x -->'))).toBe('koi8-r')
+    expect(metaCharset(latin1('<!-- <meta charset=koi8-r>'))).toBeUndefined()
     expect(metaCharset(latin1('<p>charset=koi8-r</p>'))).toBeUndefined()
   })
 })
@@ -227,15 +237,19 @@ describe('mail: Internet message structure', () => {
     // a label nobody knows: UTF-8, else Windows-1252, as with none
     expect(html('text/html', '<meta charset="x-none"><p>caf\xe9</p>')).toContain('<p>café</p>')
     expect(html('text/html', '<p>caf\xc3\xa9</p>')).toBe('<p>café</p>')
+    // a label for UTF-16 on a part that can be read as it is
+    expect(html('text/html', '<meta charset=unicode><p>Hello there</p>')).toContain('<p>Hello there</p>')
   })
 
   test('no-break spaces of an HTML message are kept, other white space collapses', async () => {
-    const body = '<div>Name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Ann</div>\r\n<div>&nbsp;&nbsp;&nbsp;&nbsp;indented</div>\r\n<div>one  \t\r\n two &nbsp; three</div>'
+    const body = '<div>Name:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Ann</div>\r\n<div>&nbsp;&nbsp;&nbsp;&nbsp;indented</div>\r\n<div>one  \t\r\n two &nbsp; three</div>\r\n<div>&#x3000;&#x3000;wide</div>'
     const { blocks } = await open(eml(['From: a@x.org', 'To: b@y.org', 'Subject: Spaces', 'Content-Type: text/html; charset=utf-8'], body), 'a.eml')
     const lines = paras(blocks).map(textOf)
     expect(lines).toContain(`Name:${'\u00a0'.repeat(6)}Ann`)
     expect(lines).toContain(`${'\u00a0'.repeat(4)}indented`)
     expect(lines).toContain('one two \u00a0 three')
+    // (the indent of Chinese or Japanese text)
+    expect(lines).toContain('\u3000\u3000wide')
   })
 
   test('a boundary that starts another one: a delimiter is a line of its own, blanks after it are padding', () => {

@@ -49,9 +49,16 @@ export function decodeCharset(b: Uint8Array, charset: string | undefined): strin
 /** the charset an HTML document names in its own <meta> (a byte order mark goes before it), for one that comes with no other word on it */
 export function metaCharset(b: Uint8Array): string | undefined {
   if (b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) return 'utf-8'
-  const label = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(binary(b.subarray(0, 2048)))?.[1]
-  // (one that could be read as ASCII is not in UTF-16, whatever it says)
-  return label && /^utf-?16/i.test(label) ? 'utf-8' : label
+  // (a <meta> in a comment names nothing)
+  const head = binary(b.subarray(0, 2048)).replace(/<!--(?:-?>|[^]*?(?:-->|$))/g, '')
+  const label = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(head)?.[1]
+  if (!label) return undefined
+  try {
+    // (one that could be read as ASCII is not in UTF-16, whatever it says: "unicode" and "ucs-2" are names of it too)
+    return new TextDecoder(label).encoding.startsWith('utf-16') ? 'utf-8' : label
+  } catch {
+    return label
+  }
 }
 
 export function base64(s: string): Uint8Array {
@@ -262,6 +269,17 @@ export function parseParams(raw: string | undefined): { value: string; params: R
   return { value: first.trim().toLowerCase(), params }
 }
 
+/** the day of the month a date is written with, and the first of that month: "31 Feb 2026", "Feb 31 10:00:00 2026", "2026-02-31T10:00:00" */
+function dayOf(t: string): { month: string; day: number } | undefined {
+  const mail = /^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d+)/.exec(t)
+  if (mail) return { month: `1 ${mail[2]} ${mail[3]} 00:00:00 GMT`, day: Number(mail[1]) }
+  // (the year comes last, after a zone that can look like one: "+0100 2026")
+  const c = /^([A-Za-z]{3})[a-z]*\s+(\d{1,2})\b.*?(?<![+-])\b(\d{4})\b/.exec(t)
+  if (c) return { month: `1 ${c[1]} ${c[3]} 00:00:00 GMT`, day: Number(c[2]) }
+  const iso = /^(\d{4}-\d{2})-(\d{2})/.exec(t)
+  return iso ? { month: `${iso[1]}-01T00:00:00Z`, day: Number(iso[2]) } : undefined
+}
+
 /** a Date header as a date (RFC 5322 and the obsolete forms browsers read), or undefined */
 export function parseDate(raw: string): Date | undefined {
   if (!raw) return undefined
@@ -269,8 +287,12 @@ export function parseDate(raw: string): Date | undefined {
   const t = removeEnclosed(raw, '(', ')').replace(/^\s*[A-Za-z]{3},?\s*/, '').trim()
   const d = new Date(t)
   // ("31 Feb" would be read as 3 March: a day its month does not have is no date)
-  const day = /^(\d{1,2})[\s-]+([A-Za-z]{3})[a-z]*[\s-]+(\d+)/.exec(t)
-  if (day && new Date(`${day[1]} ${day[2]} ${day[3]} 00:00:00 GMT`).getUTCDate() !== Number(day[1])) return undefined
+  const said = dayOf(t)
+  if (said) {
+    const day = new Date(said.month)
+    day.setUTCDate(said.day)
+    if (day.getUTCDate() !== said.day) return undefined
+  }
   return Number.isNaN(d.getTime()) ? undefined : d
 }
 
