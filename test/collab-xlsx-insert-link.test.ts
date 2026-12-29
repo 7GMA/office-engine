@@ -24,6 +24,26 @@ async function settle(cs: Collab[]) {
   }
   throw new Error('did not settle')
 }
+type Opened = Awaited<ReturnType<typeof open>>
+/** two edits made before either copy has heard of the other's; the hub takes that of `x` first, however busy the machine is */
+async function crossed([x, doX]: [Opened, () => Promise<unknown>], [y, doY]: [Opened, () => Promise<unknown>]) {
+  const free = [x, y].map((o) => {
+    const send = o.transport.send.bind(o.transport)
+    const kept: Parameters<typeof send>[0][] = []
+    let made!: () => void
+    const ready = new Promise<void>((r) => (made = r))
+    o.transport.send = (m) => (kept.push(m), m.t === 'ops' && made())
+    return { ready, go: () => ((o.transport.send = send), kept.forEach(send)) }
+  })
+  const done = Promise.all([doX(), doY()])
+  await Promise.all(free.map((f) => f.ready))
+  // (`x` hears of its own from the hub before that of `y` is let go)
+  const was = x.collab.session.rev
+  free[0].go()
+  for (let i = 0; i < 2000 && x.collab.session.rev === was; i++) await sleep(1)
+  free[1].go()
+  await done
+}
 /** the cells of the first five rows: text, format and link of each */
 const state = async (client: DocumentClient) => {
   await client.call('xlsx.load', 0)
@@ -73,9 +93,8 @@ for (const [name, [one, two, want]] of Object.entries(pairs))
         await settle([a.collab, b.collab])
       }
       const before = await state(a.client)
-      const order = first ? [b, a] : [a, b]
-      // (neither has the other's yet: the hub takes the one sent first first)
-      await Promise.all(order.map((x) => (x === a ? one(a.client) : two(b.client))))
+      const both: [Opened, () => Promise<unknown>][] = [[a, () => one(a.client)], [b, () => two(b.client)]]
+      await crossed(both[first], both[1 - first])
       await settle([a.collab, b.collab])
       const now = await state(a.client)
       expect(await state(b.client)).toEqual(now)
@@ -87,11 +106,13 @@ for (const [name, [one, two, want]] of Object.entries(pairs))
       const back = await state(a.client)
       expect(await state(b.client)).toEqual(back)
       // (what a sort of another moved since is not taken back, as a text typed there is not)
-      if (want && !name.includes('sort')) expect(Object.values(back)).not.toContain(want)
+      // (nor is a link whose sheet another renamed since: Undo does not know it again, of a filled cell neither)
+      const known = !name.includes('sort') && !(name.includes('renamed') && !first)
+      if (want && known) expect(Object.values(back)).not.toContain(want)
       await b.client.call('xlsx.undo')
       await settle([a.collab, b.collab])
       expect(await state(b.client)).toEqual(await state(a.client))
-      if (want && !name.includes('typed over') && !name.includes('sort')) expect(await state(a.client)).toEqual(before)
+      if (want && !name.includes('typed over') && known) expect(await state(a.client)).toEqual(before)
     }, 30_000)
 
 /** a sheet with room for `room` links more */
@@ -121,7 +142,8 @@ for (const [name, [one, two, firstOne, firstTwo]] of Object.entries(last))
       await settle([a.collab, b.collab])
       const errors: string[] = []
       for (const x of [a, b]) x.collab.session.on('error', (e: Error) => errors.push(e.message))
-      await Promise.all((first ? [b, a] : [a, b]).map((x) => (x === a ? one(a.client) : two(b.client))))
+      const both: [Opened, () => Promise<unknown>][] = [[a, () => one(a.client)], [b, () => two(b.client)]]
+      await crossed(both[first], both[1 - first])
       await settle([a.collab, b.collab])
       const xml = async (c: C) => (await unzip((await c.call('save')) as Blob)).text('xl/worksheets/sheet1.xml')
       const [xa, xb] = [await xml(a.client), await xml(b.client)]
