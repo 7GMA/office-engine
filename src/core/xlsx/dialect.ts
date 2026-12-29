@@ -130,7 +130,9 @@ export function topLines(lines: string[], form: TextDialect): void {
 }
 
 /** a field as it is written; `text`: it is no number and no boolean */
-export function writeField(v: string, text: boolean, form: TextDialect): string {
-  const quoted = v === '' ? !!form.quotedBlanks : form.quotes === 'all' || (form.quotes === 'texts' && text) || needsQuotes(v, form.sep)
+export function writeField(v: string, text: boolean, form: TextDialect, head = false): string {
+  // Without a sep= line, a separator in the first row can make the reader choose it for the whole file.
+  const other = head && text && /[\t;,|]/.test(v)
+  const quoted = v === '' ? !!form.quotedBlanks : form.quotes === 'all' || (form.quotes === 'texts' && text) || other || needsQuotes(v, form.sep)
   return quoted ? inQuotes(v) : v
 }

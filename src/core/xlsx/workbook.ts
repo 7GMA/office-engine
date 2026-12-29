@@ -2346,7 +2346,9 @@ export class XlsxWorkbook {
     const step = d.pages?.size ?? 4096
     const blank = writeField('', true, form)
     const blanks = blank + (form.sep + blank).repeat(Math.max(0, lastC))
-    for (let r0 = 0; r0 <= lastR; r0 += step) {
+    let head = !form.directive
+    // Even without a row, the file can have a sep= line.
+    for (let r0 = 0; r0 <= lastR || (!r0 && form.directive); r0 += step) {
       const r1 = Math.min(r0 + step, lastR + 1)
       const b = await this.block(sheet, r0, r1, false, signs)
       const lines: string[] = []
@@ -2367,9 +2369,11 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
-          line[c[0]] = writeField(out, c[3] === 0, form)
+          line[c[0]] = writeField(out, c[3] === 0, form, head)
         })
-        lines.push(line.join(form.sep))
+        const written = line.join(form.sep)
+        lines.push(written)
+        if (head && written) head = false
         next++
       }
       for (; next < r1; next++) lines.push(blanks)

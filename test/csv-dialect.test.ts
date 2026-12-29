@@ -4,6 +4,7 @@ import { convert } from '../packages/convert/src/convert'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
+import { parseCsv } from '../src/core/convert'
 import { encoderOf } from '../src/core/textfile'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
@@ -33,6 +34,28 @@ async function open(file: string | Uint8Array | Blob, name = 'a.csv', params: Op
 }
 
 describe('a CSV that was opened, downloaded as CSV', () => {
+  test('a separator in the first row stays in its field when the file is opened again (#1155)', async () => {
+    for (const value of ['a;b', 'a\tb', 'a|b']) {
+      const file = '"' + value + '"\nc'
+      const saved = await (await open(file)).text()
+      expect(saved).toBe(file)
+      expect(parseCsv(saved)).toEqual([[value], ['c']])
+    }
+    const o = await open('name,note\nAna,x;y\n')
+    await o.set(0, 1, 'a;b;c')
+    const saved = await o.text()
+    expect(saved).toBe('name,"a;b;c"\nAna,x;y\n')
+    expect(parseCsv(saved)).toEqual([['name', 'a;b;c'], ['Ana', 'x;y']])
+  })
+
+  test('the separator is guessed after leading blank lines, even on another page', async () => {
+    const file = Array.from({ length: 500 }, (_, i) => 'row' + i).join('\n')
+    const o = await open(file, 'a.csv', { residentCells: 200, pageRows: 25 })
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'clear', range: { r0: 0, c0: 0, r1: 24, c1: 0 } } as never])
+    await o.set(25, 0, 'x;y')
+    expect(await o.text()).toBe('\n'.repeat(25) + '"x;y"\n' + file.slice(file.indexOf('row26')))
+  })
+
   test('nothing changed: the same file', async () => {
     for (const file of [
       'name;price\nAlpha;12,5\n',
@@ -250,6 +273,10 @@ describe('a CSV that was opened, downloaded as CSV', () => {
 })
 
 describe('a CSV with a `sep=` line', () => {
+  test('the line survives a download even when the file has no data rows (#1155)', async () => {
+    for (const file of ['sep=;', 'sep=,\n', '\uFEFFsep=|\r\n']) expect(await (await open(file)).text()).toBe(file)
+  })
+
   test('is downloaded with it, first, whatever was changed and read again', async () => {
     for (const file of ['sep=;\r\nname;price\r\nAlpha;12,5\r\n', '\uFEFFsep=|\nname|price\nAlpha|12.5\n', 'sep=\t\nname\tprice\nAlpha\t2\n', 'sep=,\r\na,b']) {
       expect([file, await (await open(file)).text()]).toEqual([file, file])
