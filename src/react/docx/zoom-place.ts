@@ -20,6 +20,8 @@ export interface ZoomPlace {
   /** where in the box it is, from its top left corner */
   dx: number
   dy: number
+  /** the side its lines start at, when that was in view: it stays in view too, or a page grown wider than the view shows no line from its start */
+  start?: 'left' | 'right'
   /** what it was taken for (see `DocxView`), and where the box was scrolled to once it was put back */
   of: string
   y?: number
@@ -28,8 +30,11 @@ export interface ZoomPlace {
 
 const at = (v: number, from: number, size: number) => (size > 0 ? Math.min(1, Math.max(0, (v - from) / size)) : 0)
 
-/** the place at the point (x, y) of the window; undefined when no page is drawn */
-export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: number, y: number, of: string): ZoomPlace | undefined {
+/** from the start of a line to the side of the view, at least (px) */
+const START = 24
+
+/** the place at the point (x, y) of the window; undefined when no page is drawn. `lines`: the start of its lines stays in view */
+export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: number, y: number, of: string, lines: boolean): ZoomPlace | undefined {
   const box = sc.getBoundingClientRect()
   let page: HTMLElement | undefined
   let pr: DOMRect | undefined
@@ -54,6 +59,7 @@ export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: 
   const bi = parseInt(pa, 10)
   const own = r ?? pr
   const fx = at(x, own.left, own.width)
+  const start = el && getComputedStyle(el).direction === 'rtl' ? 'right' : 'left'
   return {
     b: el && blocks[bi],
     sub: pa.slice(String(bi).length),
@@ -66,6 +72,7 @@ export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: 
     left: x - own.left - fx * own.width,
     dx: x - box.left,
     dy: y - box.top,
+    start: lines && own[start] >= box.left && own[start] <= box.right ? start : undefined,
     of,
     tries: 0,
   }
@@ -80,5 +87,8 @@ export function movedBy(root: HTMLElement, sc: HTMLElement, blocks: Block[], p: 
   if (!el) return
   const r = el.getBoundingClientRect()
   const box = sc.getBoundingClientRect()
-  return { x: r.left + p.fx * r.width + p.left - box.left - p.dx, y: r.top + p.fy * r.height + (bi < 0 ? p.over : 0) - box.top - p.dy }
+  let x = r.left + p.fx * r.width + p.left - box.left - p.dx
+  if (p.start === 'left') x = Math.min(x, r.left - box.left - START)
+  else if (p.start) x = Math.max(x, r.right - box.left - sc.clientWidth + START)
+  return { x, y: r.top + p.fy * r.height + (bi < 0 ? p.over : 0) - box.top - p.dy }
 }

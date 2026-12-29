@@ -1778,7 +1778,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > sc.clientHeight)) return
     y ??= at?.top
     // else the middle of the view
-    return placeAt(root, sc, st.blocks, at?.left ?? box.left + sc.clientWidth / 2, y ?? box.top + sc.clientHeight / 2, of)
+    return placeAt(root, sc, st.blocks, at?.left ?? box.left + sc.clientWidth / 2, y ?? box.top + sc.clientHeight / 2, of, !at)
   }
   if (zoomed.z !== z) {
     if (!returning.current) zoomed.place = zoomPlace(zoomed.place, z / zoomed.z)

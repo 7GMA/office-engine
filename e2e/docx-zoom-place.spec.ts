@@ -74,8 +74,9 @@ test('the text in the middle of the view stays there, also by the fit, and after
     await zoomTo(v, z)
     const now = await middle(v)
     expect(now.text).toBe(from.text)
-    // (a letter is a few pixels wide)
-    expect(Math.abs(now.o - from.o)).toBeLessThan(z < 0.4 ? 8 : 4)
+    // (a letter is a few pixels wide; across, the lines of a page wider than the view are shown from their start)
+    if (z === 'fit' || z <= 1) expect(Math.abs(now.o - from.o)).toBeLessThan(z === 0.25 ? 8 : 4)
+    else expect((await at(v, from.text))!.x).toBeCloseTo(24, 0)
   }
   expect(Math.abs((await scrollTop(v)) - y)).toBeLessThan(1.5)
   // scrolled in between: the new middle is the one that stays
