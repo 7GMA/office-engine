@@ -248,9 +248,10 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.sheetOp': {
         const o = a[1] as SheetOp
         // (columns widened for what an edit wrote: no step of one's own to undo, nor the end of what can be redone, and
-        // to the others widths like any. That edit undone meanwhile: they stay as they are)
-        if (o.op === 'widen') {
-          if (o.joins !== undefined && !this.undoStack.some((x) => x.kind === 'op' && x.id === o.joins)) return Promise.resolve(null)
+        // to the others widths like any. That edit undone meanwhile: they stay as they are. With no edit to be a part of,
+        // as from a double click on columns' edges, it goes as it is: one operation, one step, however many columns)
+        if (o.op === 'widen' && o.joins !== undefined) {
+          if (!this.undoStack.some((x) => x.kind === 'op' && x.id === o.joins)) return Promise.resolve(null)
           const sheet = this.path(a[0])
           const runs: { op: 'colWidth'; c0: number; c1: number; px: number }[] = []
           for (const { c, px } of [...o.cols].sort((x, y) => x.c - y.c)) {

@@ -735,6 +735,7 @@ export const zhCn: Strings = {
       `共 ${total.toLocaleString(locale)} 页，仅打印前 ${n.toLocaleString(locale)} 页。要打印其余页面，请设置打印区域或隐藏已打印的行；如果应用提供了字体，“PDF 文档”生成的文件包含更多页面。`,
     cellLocked: '此单元格已锁定，工作表受保护。请先（在 Excel 中）撤消工作表保护，再进行更改。',
     sheetLoading: '工作表仍在加载中——请稍后重试',
+    fitGivenUp: '自动调整未完成：测量期间行或列发生了移动。请重试。',
     sortPaged: '此工作表过大，无法整体排序：请选择要排序的行（例如 A10:D200）',
     filterPaged: '此工作表过大，无法整体筛选：请选择要筛选的行（例如 A10:D200）',
     cellGone: '正在编辑的单元格已被其他人删除',

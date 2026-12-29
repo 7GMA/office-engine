@@ -427,6 +427,8 @@ export class SheetData implements MarkHolder {
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
+  /** `<sheetFormatPr zeroHeight>`: Excel hides the rows the file has no element for */
+  zeroHeight = false
   frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
   /** what else the sheet's view says: its zoom (1: 100%), whether zeros and the row and column headings are shown */
@@ -681,6 +683,7 @@ class SheetHandler implements SaxHandler {
         const h = ooxmlNumber(a.defaultRowHeight, 0, MAX_ROW_HEIGHT_PT)
         if (h) this.d.defaultRowH = Math.max(1, Math.round((h * 4) / 3))
         this.d.customRowH = a.customHeight === '1' || a.customHeight === 'true'
+        this.d.zeroHeight = a.zeroHeight === '1' || a.zeroHeight === 'true'
         const w = ooxmlNumber(a.defaultColWidth, 0, MAX_COL_WIDTH)
         const base = ooxmlInt(a.baseColWidth, 0, MAX_COL_WIDTH)
         if (w) this.d.defaultColW = Math.max(1, Math.round(w * 7))

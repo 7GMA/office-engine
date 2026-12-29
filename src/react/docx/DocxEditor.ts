@@ -5254,7 +5254,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   private async setStyle(id: string, look: StyleLook) {
-    const res = await this.client.call('docx.styleSet', id, look)
+    // (what is not known of the look is not said: a document that names no font has none to give, and a shared session
+    // refuses a value that is none)
+    const said = Object.fromEntries(Object.entries(look).filter(([, v]) => v !== undefined))
+    const res = await this.client.call('docx.styleSet', id, said)
     if (res) this.styled(res)
     return res
   }

@@ -230,8 +230,10 @@
  * - 109: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
  *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`); a comment op that leaves the text
  *   of its comment as it was says so (`kept`), and takes the text the comment has where it is applied (none there: nothing)
+ * - 110: the widths of many columns come as one operation (`widen` with no edit it is a part of), which is moved with the
+ *   columns others insert or delete meanwhile; `rowHeight` without `px` takes the heights of rows away
  */
-export const OPS_REV = 109
+export const OPS_REV = 110
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
