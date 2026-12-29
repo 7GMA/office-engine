@@ -183,8 +183,9 @@
  * - 82: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
  *   when its cell is cut and pasted on a sheet that is not protected
  * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
+ * - 84: a sort takes the conditional formats of its cells with them
  */
-export const OPS_REV = 83
+export const OPS_REV = 84
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
