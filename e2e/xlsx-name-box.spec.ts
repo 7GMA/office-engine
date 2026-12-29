@@ -353,12 +353,15 @@ test('the note and the message stand beside their cell in a sheet from the right
     const [note, cell] = [await at('.de-card-stack'), await at('.de-sel')]
     // (past the cell, the way the columns run)
     const gap = view.startsWith('right') ? cell.x - note.x - note.width : note.x - cell.x - cell.width
-    expect([view, seen(note), gap > 0 && gap < 20, Math.round(note.scale * 100)]).toEqual([view, true, true, 100])
+    expect([view, seen(note), gap > 0 && gap < 20]).toEqual([view, true, true])
+    // (`offsetWidth` is a whole number)
+    expect(Math.abs(note.scale - 1)).toBeLessThan(0.02)
     await go(v, 'B4')
     await v.page.locator('.de-card-stack').waitFor({ state: 'detached' })
     const [message, under] = [await at('.de-prompt-card'), await at('.de-sel')]
     const over = Math.min(message.x + message.width, under.x + under.width) - Math.max(message.x, under.x)
-    expect([view, seen(message), over > 20, Math.round(message.scale * 100)]).toEqual([view, true, true, 100])
+    expect([view, seen(message), over > 20]).toEqual([view, true, true])
+    expect(Math.abs(message.scale - 1)).toBeLessThan(0.02)
     expect(v.errors).toEqual([])
   }
 })

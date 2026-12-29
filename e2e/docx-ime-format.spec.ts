@@ -103,7 +103,8 @@ describe('a format chosen at the caret, then a word composed', () => {
       }
       for (const place of ['Alpha', 'Beta ']) {
         const keys = await at(place, (x) => x.page.keyboard.type('word'))
-        expect(keys.flat().map(([t]) => t)).toEqual(['word'])
+        // (cleared, it is as the plain text before it: one run with it)
+        expect(keys.flat().map(([t]) => t)).toEqual([name === 'clear formatting' && place === 'Beta ' ? 'Beta word' : 'word'])
         expect([name, place, await at(place, (x) => compose(x, spelled('word')))]).toEqual([name, place, keys])
       }
       expect(v.errors).toEqual([])
