@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { Fragment, type CSSProperties, type ReactNode } from 'react'
+import { byCell, sparklineEl } from './sparklines'
 import type { DocumentClient } from '../../core/worker/client'
 import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
@@ -8,11 +9,12 @@ import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
-import { fontOf, lineWidth, wrapHeights } from './measure'
-import { oneLine } from '../../core/xlsx/rowfit'
+import { fontOf, lineWidth, runCss, wrapHeights } from './measure'
+import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
 import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
+import { findLinks, openHref } from '../../core/url'
 import { type Strings } from '../strings/en'
 
 export interface SheetLayout {
@@ -52,6 +54,38 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
   return { data: out, looks, rowStyles }
 }
 
+/** the addresses the cells of the sheet lead to, by cell (row * 16384 + column): those a browser may open */
+async function sheetHrefs(client: DocumentClient, sheet: () => number, rows: number): Promise<Map<number, string>> {
+  const out = new Map<number, string>()
+  for (let r0 = 0; r0 < rows; r0 += CHUNK) {
+    for (const [r, c, address] of await client.call('xlsx.hrefs', sheet(), r0, Math.min(rows, r0 + CHUNK))) {
+      const href = openHref(address)
+      if (href) out.set(r * 16384 + c, href)
+    }
+  }
+  return out
+}
+
+/** the text of a cell with the web and mail addresses in it made links; `own`: the cell has a color of its own */
+function withLinks(text: string, raw: string, wraps: boolean, own: boolean): ReactNode {
+  const out: ReactNode[] = []
+  let at = 0
+  for (const l of findLinks(raw)) {
+    const href = openHref(l.href)
+    if (!href) continue
+    const [start, end] = wraps ? [l.start, l.end] : [oneLineAt(raw, l.start), oneLineAt(raw, l.end)]
+    if (start > at) out.push(text.slice(at, start))
+    out.push(
+      <a key={start} href={href} className={own ? 'de-xlink de-xlink-own' : 'de-xlink'}>
+        {text.slice(start, end)}
+      </a>,
+    )
+    at = end
+  }
+  if (!out.length) return text
+  if (at < text.length) out.push(text.slice(at))
+  return out
+}
 
 /**
  * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
@@ -183,12 +217,17 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
 /** Shown values of the sheet as CSV / TSV (UTF-8 BOM for CSV so Excel reads accents). */
 const VALIGN: Record<string, CSSProperties['verticalAlign']> = dict({ 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' })
 
-/** The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. */
-export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns): Promise<Printable> {
+/**
+ * The sheet as a table (used range, hidden rows / columns left out), fitted to the paper width. `web`: for a web page,
+ * whose cells are links where the sheet's are.
+ */
+export async function sheetPrintable(client: DocumentClient, sheet: () => number, l: SheetLayout, meta: WorkbookMeta, t: Strings, signs?: ShownSigns, web = false): Promise<Printable> {
   if (!l.done) throw new Error(t.xlsx.sheetLoading)
   // (the rows that did not arrive would be gone from the file made, without a word)
   if (l.error) throw new Error(t.xlsx.notAllLoaded(l.rows, t.locale))
   const { data, looks, rowStyles } = await sheetRows(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS), signs)
+  const hrefs = web ? await sheetHrefs(client, sheet, Math.min(l.rows, MAX_PRINT_ROWS)) : undefined
+  const sparks = byCell(await client.call('xlsx.sparklines', sheet()))
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1
@@ -200,6 +239,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       lastC = Math.max(lastC, c[0])
     }
   }
+  for (const s of sparks.list) if (s.r < MAX_PRINT_ROWS) (lastR = Math.max(lastR, s.r)), (lastC = Math.max(lastC, s.c))
   const merges = l.merges.filter((m) => m.r0 <= lastR && m.c0 <= lastC)
   for (const m of merges) {
     lastR = Math.max(lastR, Math.min(m.r1, MAX_PRINT_ROWS - 1))
@@ -233,6 +273,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     return Math.max(1, n)
   }
 
+  const colStyle = Array.from({ length: lastC + 1 }, (_, c) => l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] ?? 0)
+  /** the format of a place without a cell: that of its row, else of its column */
+  const placeStyle = (r: number, c: number) => rowStyles.get(r) || colStyle[c]
   const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
   const base = meta.baseFont as Record<string, string>
   const basePx = fontPx(base.fontSize, 14.67)
@@ -255,7 +298,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (covered.has(key(r, c))) return
       const m = anchors.get(key(r, c))
       const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
-      const [, value = '', si = 0, kind = 0, format, , , filled] = cell ?? []
+      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, , filled] = cell ?? []
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
@@ -269,6 +312,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
       let content: ReactNode = text
+      // (each run of a rich text with its own font)
+      const inRuns = !!parts && look?.text === undefined && !!text
+      if (inRuns) content = parts.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>)
       if (fitted?.squeeze) content = <span style={{ whiteSpace: 'pre', ...(shrinkToFit ? { fontSize: `${fitted.squeeze}em` } : { display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }) }}>{text}</span>
       if (fill && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
@@ -283,23 +329,36 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const align = cellAlign(own, kind, raw)
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      let spill = !!text && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      /** nothing is in the way of a text there */
+      const free = (at: number) => !cells.get(at)?.[1] && !covered.has(key(r, at)) && !anchors.has(key(r, at))
+      let spill = !!text && !m && align === 'left' && !rtl && !whiteSpace && (next === undefined || free(next))
       // (a right-to-left one at the right runs over an empty neighbour before it)
       const prev = cols[k - 1]
-      if (rtl && align === 'right') spill = !!text && !m && !whiteSpace && prev !== undefined && !cells.get(prev)?.[1] && !covered.has(key(r, prev))
+      if (rtl && align === 'right') spill = !!text && !m && !whiteSpace && prev !== undefined && free(prev)
+      // (as far as they are empty: what it is cut at, `fitText`, to the left under 0; past the first or last column it runs on)
+      let over: number | undefined
+      if (spill) {
+        let j = rtl ? k - 1 : k + 1
+        while (j >= 0 && j < cols.length && free(cols[j])) j += rtl ? -1 : 1
+        if (cols[j] !== undefined) over = rtl ? l.colAxis.pos(cols[j] + 1) - l.colAxis.pos(c) : l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
+      }
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
         let end = c
         if (!m && !taken && mayRunOver(own, kind)) {
           let last = c
           while (last < lastC && !cells.get(last + 1)?.[1] && !cells.get(last + 1)?.[6] && !covered.has(key(r, last + 1)) && !anchors.has(key(r, last + 1))) last++
-          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? rowStyles.get(r) ?? l.colStyles?.find(([min, max]) => min <= cc && cc <= max)?.[2] ?? 0], 'fillText')
+          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? placeStyle(r, cc)], 'fillText')
         }
         const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
         const times = fillTimes(lineWidth(text, own, base, basePx), room)
         spill = end > c
-        if (times > 1) content = text.repeat(times)
+        over = undefined
+        if (times > 1) content = inRuns ? Array.from({ length: times }, (_, n) => <Fragment key={n}>{content}</Fragment>) : text.repeat(times)
       }
+      const href = text ? hrefs?.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
+      if (href) content = <a href={href}>{content}</a>
+      else if (hrefs && kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, own.color !== undefined || !!color)
       // "Distributed": every line to both edges, a lone word in the middle
       const lone = !!distributed && !/\s/.test(text)
       if (distributed) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
@@ -337,16 +396,20 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
       if (taken) style.paddingLeft = taken + 2
+      const spark = sparks.rows.get(m?.r0 ?? r)?.get(m?.c0 ?? c)
+      if (spark) style.position = 'relative'
       tds.push(
         <td
           key={c}
           style={style}
-          data-de-fit={text && !spill ? (kind === 1 ? '#' : '') : undefined}
+          data-de-fit={text && (!spill || over !== undefined) ? (kind === 1 ? '#' : inRuns ? 'runs' : '') : undefined}
+          data-de-over={text && over ? over : undefined}
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
           {decor}
-          {decor && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
+          {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: Math.max(1, w - 1), height: Math.max(1, (m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h) - 1) }, t)}
+          {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
         </td>,
       )
     })

@@ -112,6 +112,38 @@ async function broken(p: Paragraph, width: number): Promise<{ text: string[]; li
   return { text, lines: ls }
 }
 
+describe('the color of the pages (#763)', () => {
+  const back = async (el: string, settings = '<w:displayBackgroundShape/>') => {
+    const body = para('Invitation') + table([['cell']], { tcPr: () => '<w:shd w:val="clear" w:fill="FFFFFF"/>' })
+    const parts = { settings, files: { 'word/document.xml': wordPart('document', `${el}<w:body>${body}<w:sectPr>${sect()}</w:sectPr></w:body>`) } }
+    const { input } = await open('', parts)
+    const [page] = await layout('', parts)
+    const hex = (c: { r: number; g: number; b: number }) => [c.r, c.g, c.b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('')
+    const first = page.items[0] as Extract<DrawItem, { t: 'path' }>
+    const ink = (t: string) => texts(page.items).filter((x) => t.includes(x.text)).map((x) => hex(x.fill))[0]
+    return [input.meta.back, hex((first.fill as { color: { r: number; g: number; b: number } }).color), ink('Invitation'), ink('cell')]
+  }
+
+  test('they are painted with it, and automatic text is white on a dark one', async () => {
+    expect(await back('<w:background w:color="1F3864"/>')).toEqual(['#1f3864', '1f3864', 'ffffff', '000000'])
+    expect(await back('<w:background w:color="FFF2CC"/>')).toEqual(['#fff2cc', 'fff2cc', '000000', '000000'])
+  })
+
+  test('a color of the theme, darker or lighter', async () => {
+    expect((await back('<w:background w:themeColor="accent1"/>'))[0]).toBe('#4472c4')
+    expect((await back('<w:background w:color="auto" w:themeColor="text1"/>'))[0]).toBe('#000000')
+    expect((await back('<w:background w:themeColor="background1" w:themeShade="80"/>'))[0]).toBe('#808080')
+    expect((await back('<w:background w:themeColor="text1" w:themeTint="33"/>'))[0]).toBe('#cccccc')
+  })
+
+  test('white when the settings do not have it shown, or it is no color', async () => {
+    const white = [undefined, 'ffffff', '000000', '000000']
+    expect(await back('<w:background w:color="1F3864"/>', '')).toEqual(white)
+    expect(await back('<w:background w:color="1F3864"/>', '<w:displayBackgroundShape w:val="0"/>')).toEqual(white)
+    for (const a of ['w:color="auto"', 'w:color="red;x"', 'w:themeColor="toString"', 'w:themeColor="none"', '']) expect(await back(`<w:background ${a}/>`)).toEqual(white)
+  })
+})
+
 describe('line breaking', () => {
   test('a line ends at the last space that fits; the spaces stay on it', async () => {
     // "aaa bbb ccc" is 3 + 3 + 3 characters and two spaces: 152 px
@@ -1043,6 +1075,67 @@ describe('gutter and facing pages (#752)', () => {
     // (an inch is left)
     expect(await at({ sectPr: setup({ gutter: 99999 }) }, para('a'))).toEqual([612 - 72 - 72])
     expect(await at({ sectPr: setup({ gutter: 9000, left: 6000, right: 6000 }) }, para('a'))).toEqual([300])
+  })
+})
+
+describe('column breaks, and columns of different widths (#323)', () => {
+  const COL = '<w:r><w:br w:type="column"/></w:r>'
+  const r = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+  const two = sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')
+  const own = (more = '', cols = [[2880, 720], [5760, 0]]) => sect(12240, 15840, 1440, `<w:cols w:num="${cols.length}" w:equalWidth="0"${more}>${cols.map(([w, s]) => `<w:col w:w="${w}" w:space="${s}"/>`).join('')}</w:cols>`)
+  /** each page's lines: "x,line on the page:text" */
+  const at = (pages: Page[]) => pages.map((p) => texts(p.items).map((t) => `${Math.round(t.x)},${Math.round(t.y)}:${t.text}`))
+  const seps = (p: Page) => p.items.flatMap((i) => (i.t === 'path' && i.d.length === 2 && i.d[0].k === 'M' && i.d[1].k === 'L' && i.d[0].x === i.d[1].x ? [[Math.round(i.d[0].x), Math.round(i.d[0].y), Math.round(i.d[1].y)]] : []))
+
+  test('what follows a column break starts the next column, or the next page behind the last one', async () => {
+    const [top] = at(await layout(para('one'), { sectPr: two }))[0]
+    const y = top.slice(top.indexOf(','), top.indexOf(':'))
+    // in a paragraph: it goes on without a first line and without the space above it
+    expect(at(await layout(`<w:p><w:pPr><w:spacing w:before="400"/><w:ind w:firstLine="720"/></w:pPr>${r('one')}${COL}${r('two')}${COL}${r('three')}</w:p>`, { sectPr: two })).map((p) => p.slice(-1)[0])).toEqual([`432${y}:two`, `96${y}:three`])
+    // before its text, behind it, and alone in a paragraph: the paragraph mark behind it takes no line
+    for (const body of [para('one') + `<w:p>${COL}${r('two')}</w:p>`, `<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
+    // one column: the next page
+    expect(at(await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`))).toEqual([[`96${y}:one`], [`96${y}:two`]])
+    // a break in a table's cell stays a line's
+    const cell = texts((await layout(table([['a']]).replace('</w:p>', `${COL}${r('c')}</w:p>`), { sectPr: two }))[0].items)
+    expect(cell.map((t) => t.text)).toEqual(['a', 'c'])
+    expect(cell[0].x).toBe(cell[1].x)
+  })
+
+  test('columns with a column break in them are not balanced', async () => {
+    const body = many(6) + `<w:p>${COL}${r('second')}</w:p><w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${two}</w:sectPr></w:pPr></w:p>` + para('after')
+    const got = at(await layout(body, { sectPr: `<w:type w:val="continuous"/>${sect()}` }))[0]
+    expect(got.filter((t) => t.startsWith('96,'))).toHaveLength(7)
+    expect(got.filter((t) => t.startsWith('432,'))).toHaveLength(1)
+  })
+
+  test('columns of different widths: each text in its own, a paragraph cut between two broken again', async () => {
+    const pages = await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`, { sectPr: own() })
+    expect(at(pages)[0].map((t) => t.split(',')[0])).toEqual(['96', '336'])
+    // a letter is a fixed part of its size: a line of the second column holds twice as many
+    const long = await layout(`<w:p>${r('ab '.repeat(3000))}</w:p>`, { sectPr: own() })
+    const ends = (x: number) => Math.max(...texts(long[0].items).filter((t) => Math.round(t.x) >= x && t.x < x + 240).map((t) => t.x + t.advances.reduce((a, b) => a + b, 0)))
+    expect(ends(96)).toBeLessThanOrEqual(96 + 192 + 8)
+    expect(ends(336)).toBeGreaterThan(336 + 300)
+    expect(ends(336)).toBeLessThanOrEqual(336 + 384 + 8)
+    expect(long.flatMap((p) => texts(p.items)).map((t) => t.text).join('').replace(/\s/g, '')).toBe('ab'.repeat(3000))
+    // (and back in the narrow one on the next page)
+    expect(texts(long[1].items).filter((t) => t.x < 330).every((t) => t.x + t.advances.reduce((a, b) => a + b, 0) <= 296)).toBe(true)
+  })
+
+  test('the line between columns, as far as the text reaches; damaged widths are equal columns', async () => {
+    const body = `<w:p>${r('one')}${COL}${r('two')}</w:p>` + many(4)
+    const [line, ...more] = seps((await layout(body, { sectPr: own(' w:sep="1"') }))[0])
+    expect(more).toEqual([])
+    expect(line[0]).toBe(312)
+    expect(line[1]).toBe(96)
+    const last = Math.max(...texts((await layout(body, { sectPr: own() }))[0].items).map((t) => t.y))
+    expect(line[2]).toBeGreaterThan(last)
+    expect(line[2]).toBeLessThan(last + 12)
+    expect(seps((await layout(body, { sectPr: own() }))[0])).toEqual([])
+    // (nothing in the second column: no line)
+    expect(seps((await layout(para('one'), { sectPr: own(' w:sep="1"') }))[0])).toEqual([])
+    for (const cols of [[[0, 720], [5760, 0]], [[-1, 720], [NaN, 0]]]) expect(at(await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`, { sectPr: own('', cols) }))[0].map((t) => t.split(',')[0])).toEqual(['96', '432'])
   })
 })
 
@@ -2533,6 +2626,27 @@ test('the paragraphs of one box have one straight edge, where the first line of 
   // of another box, or beside none: each its own
   const other = shd.replace('FFF2CC', 'DDEEFF')
   expect(await edges(shd + plain, other + hung, shd + plain)).toMatchObject({ left: [l, l - 24, l] })
+})
+
+test('paragraphs with the same borders are one box: a line between them only when the file asks for one (#324)', async () => {
+  const side = (s: string) => `<w:${s} w:val="single" w:sz="16" w:space="6" w:color="0000FF"/>`
+  const box = (more = '') => `<w:pBdr>${['top', 'left', 'bottom', 'right'].map(side).join('')}${more}</w:pBdr><w:spacing w:before="0" w:after="240"/>`
+  /** where the lines across are, and the texts' baselines, px from the first line */
+  const read = async (pPr: string) => {
+    const [page] = await layout([para('one', pPr), para('two', pPr), para('behind')].join(''))
+    const ys = page.items.flatMap((x) => (x.t === 'path' && x.stroke && x.d.length === 2 && x.d[0].k === 'M' && x.d[1].k === 'L' && x.d[0].y === x.d[1].y ? [x.d[0].y] : []))
+    return { ys: ys.map((y) => Math.round(y - ys[0])), text: texts(page.items).map((t) => t.y - ys[0]) }
+  }
+  const [plain, between] = [await read(box()), await read(box(side('between')))]
+  expect(plain.ys).toHaveLength(2)
+  expect(between.ys).toHaveLength(3)
+  // (its distance of 6 pt above it, 2 pt of line and 6 pt below it)
+  expect(between.text[1] - between.text[0] - (plain.text[1] - plain.text[0])).toBeCloseTo((14 * 96) / 72, 3)
+  // the 12 pt after the first are above the line between, those after the last behind the box
+  const down = (a: { ys: number[]; text: number[] }) => a.text[2] - a.text[1]
+  expect(down(between)).toBeCloseTo(down(plain), 3)
+  expect(Math.abs(between.ys[2] - between.text[1] - (plain.ys[1] - plain.text[1]))).toBeLessThanOrEqual(1)
+  expect(between.ys[1] - between.text[0]).toBeGreaterThan(between.ys[2] - between.text[1] + 14)
 })
 
 test('a run that says its color is automatic does not take that of its style (#319)', async () => {

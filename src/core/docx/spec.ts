@@ -46,7 +46,7 @@ export function inlineSpec(x: Inline): SpecRun {
       if (x.src) return { obj: 'copy', src: x.src, size: x.resized ? [x.w, x.h] : undefined, alt: x.altSet ? (x.alt ?? '') : undefined, rid: x.repl ? x.rid : undefined, ...wear }
       return x.rid ? { obj: 'image', rid: x.rid, w: x.w, h: x.h, alt: x.alt, ...wear } : { text: '' }
     default:
-      if (x.src) return { obj: 'copy', src: x.src, ...set, ...wear }
+      if (x.src) return { obj: x.t === 'ref' && x.form ? 'form' : 'copy', src: x.src, ...set, ...wear }
       // a pasted formula: made from its TeX
       if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...set, ...wear }
       // a pasted symbol character (its source run is another document's): written as a w:sym again, with its font
@@ -151,6 +151,7 @@ export function tableSpec(t: Table): TableSpec {
       src: r.src,
       ...(r.made ? { made: true } : {}),
       ...(r.before !== undefined ? { before: r.before } : {}),
+      ...(r.hidden === false ? { hidden: false as const } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,

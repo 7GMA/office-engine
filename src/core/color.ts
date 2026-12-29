@@ -184,6 +184,9 @@ const CSS_NAMED: Record<string, string> = (() => {
   return out
 })()
 
+/** the color a name of CSS stands for (`yellow`), as '#rrggbb'; undefined when it is none */
+export const namedColor = (name: string): string | undefined => CSS_NAMED[name.trim().toLowerCase()]
+
 /**
  * A preset color (`a:prstClr`): a color of CSS by its name, with `dk`, `lt` and `med` for dark, light and medium
  * (`dkBlue`, `ltCoral`, `medAquamarine`). One unknown is black, as before: there were 23 and `dkBlue` was black.

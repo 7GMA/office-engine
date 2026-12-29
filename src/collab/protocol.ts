@@ -170,21 +170,69 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 77: Mermaid, PlantUML and Graphviz texts are drawn as other pictures (lines that are now read, a note of those that
+ *   are not), and some that could not be drawn are: a Markdown, HTML or diagram file with one opens as another document
+ *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
+ * - 78: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
+ *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
+ * - 79: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
+ *   workbook: that of the locale it was typed in
+ * - 80: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
+ * - 81: a check box or a drop-down list of a form in a document is one character, where each of its field's marks was one
+ * - 82: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
+ *   when its cell is cut and pasted on a sheet that is not protected
+ * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
+ * - 84: a sort takes the conditional formats of its cells with them
+ * - 85: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
+ *   `*`, `?` and `~` as wildcards
+ * - 86: a workbook converted from XLS has its charts of every kind but surfaces, its chart sheets and its charts in
+ *   groups, so it has other drawings than before (each copy converts the upload itself)
+ * - 87: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
+ *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
+ *   gets another layout (`layout`), and a new slide takes the layout of the one before it
+ * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
+ *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
+ * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
+ * - 90: a column break of a document cuts its paragraph in two parts, as a page break does (it was a character of it)
+ * - 91: a sheet is hidden or shown (`book` operation `hide`)
+ * - 92: groups of rows and columns are folded (`sheet` operation `outline`)
+ * - 93: a cell holds 32,767 characters at most: a formula that gives more is `#VALUE!`, and a longer field of a CSV file
+ *   is cut (each copy reads the upload itself); a Numbers sheet without a table is a sheet of the workbook too
+ * - 94: a formula typed into a cell without a format takes that of the amounts it computes with (`=A1*2`, `=SUM(…)`);
+ *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
+ * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
+ *   into a hidden row
+ * - 96: a paragraph hidden whole takes no number in its list
+ * - 97: INDIRECT of an array of addresses gives a reference for each, and an error given to a function in place of a
+ *   range (`#REF!`) is its result
+ * - 98: an answer typed over the prompt of a content control is saved as one: the control does not say any more that it
+ *   shows its prompt, and the text is not in the prompt's style
+ * - 99: in a table cell, a paragraph typed, joined, pasted or put back beside a content control or a bookmark has one
+ *   place in the file, in or out of it, however the edits of two people met
+ * - 100: two formats given to the same text or paragraphs of a document at once are put together by attribute
+ *   (`given` of `text` and `paras`)
+ * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
+ *   given for one
+ * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
  */
-export const OPS_REV = 76
+export const OPS_REV = 102
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 76
+export const MARKDOWN_REV = 77
+
+/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 49
+export const HTML_REV = 80
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

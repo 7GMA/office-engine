@@ -1,20 +1,23 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { drawsNothing } from './hidden'
 import { linkedFrame } from '../pptx/linked'
 import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
-import type { SlideEl } from '../pptx/types'
+import type { Box, SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { chartTheme } from '../xlsx/chart-theme'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
-import { OpcPackage, relOfType, type Rels } from '../opc'
+import { OpcPackage, relOfType, SKIP_EXT, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
+import { latinLook, wholeLook } from './scripts'
 import { emuToPt } from '../units'
-import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
+import { lookOf } from '../pptx/look'
+import { PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
-import { vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
+import { artPath, vmlArt, vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
@@ -23,7 +26,7 @@ import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
 import {
-  border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
+  border, borderCss, hexColor, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, themeHex, type NumPr,
   mirrored,
 } from './styles'
 import type {
@@ -31,11 +34,15 @@ import type {
 } from './types'
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
+import { spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
+import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
+import { BoundText } from './bound'
 import { CLOSE, isPageValue, MAX_CODE, OPEN, resolveStyles } from './page-values'
+import { formFields } from './form'
 import { sameRecord } from '../same'
 import { hash128, hexOf } from '../hash'
 
@@ -97,6 +104,12 @@ const sidesOf = (shown: [string, TrackMark | undefined][]): [string, string] => 
 /** records that a run of field `f` is in the change `tc`, or in none */
 const inChange = (f: FieldState, tc: TrackMark | undefined) => (f.marks ??= new Map()).set(JSON.stringify(tc) ?? '', tc)
 
+/** whether the content control `el` shows its prompt: what the file has in it is that, not an answer */
+const showsPrompt = (el: XEl): boolean => {
+  const is = kid(kid(el, 'sdtPr'), 'showingPlcHdr')
+  return !!is && !/^(0|false|off)$/.test(is.a.val ?? '')
+}
+
 /** the object of a page number field whose runs are not all in its own change says so (`other`): accepting or rejecting changes acts on it */
 function otherChanges(f: FieldState): void {
   const x = f.made
@@ -144,6 +157,8 @@ export interface ParaRecord {
   marker?: ListMarker
   /** the look of the paragraph mark, which its list marker takes (see `markerOf`) */
   markRs?: RunStyle
+  /** it takes no place, hidden whole (`goneParagraph`): it takes no number */
+  gone?: boolean
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
 }
@@ -307,16 +322,22 @@ export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): Pa
   let h = t(sz?.a.h, DEFAULT_PAGE.h)
   if (sz?.a.orient === 'landscape' && h > w) [w, h] = [h, w]
   const cols = kid(sectPr, 'cols')
-  const n = Number(cols?.a.num ?? 1)
+  // (columns with widths of their own are as many as have one; `num` counts equal ones. Damaged ones are equal)
+  const own = cols && ['0', 'false', 'off'].includes(cols.a.equalWidth ?? '') ? kids(cols, 'col').map((c): [number, number] => [t(c.a.w, 0), t(c.a.space, 0)]) : []
+  const uneven = own.length > 1 && own.length <= 12 && own.every(([cw, gap]) => cw >= 1 && cw < 1584 && gap < 1584)
+  const n = own.length > 1 ? own.length : Number(cols?.a.num ?? 1)
   const gutter = num(mar?.a.gutter, 0)! / 20
+  const [mt, mb] = [t(mar?.a.top, 72), t(mar?.a.bottom, 72)]
   // (facing pages have it between them, never at the top)
   const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
   return {
     w, h,
-    mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
+    mt, mr: t(mar?.a.right ?? mar?.a.end, 72), mb, ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
+    ...(Number(mar?.a.top) < 0 ? { fixedTop: mt } : {}), ...(Number(mar?.a.bottom) < 0 ? { fixedBottom: mb } : {}),
     ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
-    ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
+    ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36), ...(uneven ? { colOwn: own } : {}) } : {}),
+    ...(['1', 'true', 'on'].includes(cols?.a.sep ?? '') ? { colSep: true } : {}),
   }
 }
 
@@ -333,7 +354,7 @@ function notePr(pr: XEl | undefined): NotePr | undefined {
   return Object.keys(out).length ? out : undefined
 }
 
-/** a section's headers / footers, page numbers, page borders and vertical alignment (for the PDF layout) */
+/** a section's headers / footers, page numbers, page borders, vertical alignment and line numbers */
 export function sectExtra(sectPr: XEl): SectExtra {
   const hf: SectExtra['hf'] = {}
   for (const tag of ['headerReference', 'footerReference'] as const) {
@@ -370,6 +391,20 @@ export function sectExtra(sectPr: XEl): SectExtra {
   const endnotes = notePr(kid(sectPr, 'endnotePr'))
   if (footnotes) out.footnotePr = footnotes
   if (endnotes) out.endnotePr = endnotes
+  const ln = kid(sectPr, 'lnNumType')
+  const by = num(ln?.a.countBy)
+  if (by !== undefined && by >= 1 && by <= 1e6) {
+    // (the file gives the number before the first one)
+    const before = num(ln!.a.start)
+    const at = num(ln!.a.distance)
+    const restart = ln!.a.restart
+    out.lineNumbers = {
+      by: Math.floor(by),
+      first: before !== undefined && before >= 0 && before <= 1e6 ? Math.floor(before) + 1 : 1,
+      restart: restart === 'newSection' || restart === 'continuous' ? restart : 'newPage',
+      ...(at !== undefined && at > 0 ? { distance: Math.min(at, 31680) / 20 } : {}),
+    }
+  }
   return out
 }
 
@@ -491,13 +526,15 @@ function textOfRuns(e: XEl): string {
  * `begin` marks of the fields that end in the paragraph, and of those PAGE / NUMPAGES ones. A field left open at the
  * end of the list is none of them: the file never ends it, as far as can be told, and nothing is hidden because of it.
  */
-function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl> } {
+function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; closed: Set<XEl>; paged: Set<XEl>; form?: boolean } {
   type Open = { instr: string; gone?: string; from: number; phase: 'instr' | 'result'; mark: XEl; ended?: boolean }
   const out = new Set<XEl>()
   const closed = new Set<XEl>()
   const paged = new Set<XEl>()
   // (the runs read so far, once; a field keeps where its own start: the work does not grow with the fields left open)
   const all: XEl[] = []
+  /** one of them has the data of a form field */
+  let form = false
   const open: Open[] = []
   /** the open fields still in their instruction (the last is the innermost) */
   const inInstr: Open[] = []
@@ -513,6 +550,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
           const f: Open = { instr: '', from: all.length - 1, phase: 'instr', mark: c }
           open.push(f)
           inInstr.push(f)
+          form ||= c.c.some((x) => x.n === 'ffData')
         } else if (c.a.fldCharType === 'separate' && open.length) {
           const top = open[open.length - 1]
           if (top.phase === 'instr') inInstr.pop()
@@ -537,7 +575,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
   // part with fields that are never ended (`cut`), inside one of those it is: nothing makes it part of an instruction)
   const spans = found.filter(({ around }) => (cut ? !around?.ended : !around))
   for (const { f } of spans) paged.add(f.mark)
-  if (!spans.length) return { runs: out, closed, paged }
+  if (!spans.length) return { runs: out, closed, paged, form }
   const edge = new Int32Array(all.length + 1)
   for (const { f, to } of spans) {
     edge[f.from]++
@@ -547,7 +585,7 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
     inside += edge[i]
     if (inside > 0) out.add(all[i])
   }
-  return { runs: out, closed, paged }
+  return { runs: out, closed, paged, form }
 }
 
 /**
@@ -629,9 +667,32 @@ function holdsMarks(el: XEl): boolean {
   return walk(el)
 }
 
+/** what a WordArt shape says of its text; its turn is its own, not that of a group it is in */
+function wordArt(art: XEl): WordArt {
+  const tp = artPath(art)!
+  const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
+  const says = (what: string, value: RegExp) => value.test(new RegExp(`(?:^|;)\\s*font-${what}\\s*:\\s*([^;]+)`, 'i').exec(tp.a.style ?? '')?.[1] ?? '')
+  const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(art.a.style ?? '')?.[1]?.trim())
+  // (one with no fill is an outline: drawn in the color of its line)
+  const color = /^f/i.test(art.a.filled ?? '') ? (vmlColor(art.a.strokecolor) ?? '#000000') : vmlColor(art.a.fillcolor)
+  const op = desc(art, 'fill')?.a.opacity
+  const part = op ? (op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : op.endsWith('%') ? Number(op.slice(0, -1)) / 100 : Number(op)) : NaN
+  return {
+    text: tp.a.string!.replace(/\r\n?/g, '\n').trim(),
+    ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
+    ...(says('weight', /^\s*(bold|[6-9]00)/i) ? { b: true } : {}),
+    ...(says('style', /^\s*(italic|oblique)/i) ? { i: true } : {}),
+    ...(color ? { color } : {}),
+    ...(Number.isFinite(part) ? { opacity: Math.max(0, Math.min(1, part)) } : {}),
+    ...(rot ? { rot } : {}),
+  }
+}
+
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
+  /** the text is that of the document's columns: a column break splits a paragraph, as a page break does */
+  columns = false
   /** how the margins of the sections are meant: of the body's converter (`DocxDocument.margins`) */
   margins: MarginSettings = {}
   private fields: FieldState[] = []
@@ -651,6 +712,8 @@ export class Converter {
   private boxDepth = 0
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
+  /** how many content controls that show their prompt the runs being read lie in */
+  private prompts = 0
   /** how many of them are content controls or tags, which text can be put back into (see `Stands.sd`) */
   private tagged = 0
   private wrapSeq = 0
@@ -668,6 +731,8 @@ export class Converter {
   private inField = new Set<XEl>()
   /** the `begin` marks of the paragraph being read: those of fields that end in it, and of PAGE / NUMPAGES ones among them */
   private fieldMarks = { closed: new Set<XEl>(), paged: new Set<XEl>() }
+  /** what the check boxes and lists of a form in it show, by the mark of their field (see `formFields`) */
+  private forms?: ReturnType<typeof formFields>['shown']
   /** comment threads whose range is open at this point of the body, in the order they opened */
   private open: string[] = []
   /** threads whose range was seen */
@@ -706,9 +771,13 @@ export class Converter {
       case 'tbl':
         out.push(this.table(el))
         break
-      case 'sdt':
+      case 'sdt': {
+        const prompt = showsPrompt(el) ? 1 : 0
+        this.prompts += prompt
         for (const c of kid(el, 'sdtContent')?.c ?? []) this.blocks(c, out)
+        this.prompts -= prompt
         break
+      }
       case 'customXml':
       case 'ins':
       case 'smartTag':
@@ -768,9 +837,10 @@ export class Converter {
     if (ps.bidi && ps.align) ps.align = mirrored(ps.align, true)
     const base = overStyles(merge<RunStyle>(this.styles.docRs, layer?.rs), st.rs, this.styles.docRs)
     const markRs = merge<RunStyle>(base, readRPr(kid(pPr, 'rPr'), this.theme))
+    const markLook = wholeLook(markRs)
     const sid = d.styleId ?? this.styles.defaultPara ?? ''
     const code = this.styles.code(sid)
-    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, sid, ...(code !== undefined ? { code } : {}) }
+    let cur: Paragraph = { t: 'p', ps, runs: [], markSz: markLook.sz, markFont: markLook.font, sid, ...(code !== undefined ? { code } : {}) }
     if (ps.pageBreakBefore) cur.pb = true
     // the bookmarks starting in it (or just before it), for links and page references of the PDF layout
     const bm = this.bookmarks
@@ -783,23 +853,27 @@ export class Converter {
     }
     for (const b of descAll(el, 'bookmarkStart')) if (b.a.name && b.a.name !== '_GoBack' && bm.length < 1000) bm.push(b.a.name)
     let lst: 'bullet' | 'number' | undefined
-    if (level && numPr) {
+    const numberIt = () => {
+      if (!level || !numPr) return
       if (forced) {
         lst = level.fmt === 'bullet' ? 'bullet' : 'number'
-        if (forced.marker) cur.marker = forced.marker
-        else cur.marker = { text: level.fmt === 'bullet' ? '•' : '', s: markerLook(markRs, level.rs), tab: level.suff === 'tab' }
+        if (forced.marker) first.marker = forced.marker
+        else first.marker = { text: level.fmt === 'bullet' ? '•' : '', s: markerLook(markRs, level.rs), tab: level.suff === 'tab' }
       } else {
         const m = markerOf(this.numbering, numPr, markRs)
         if (m) {
-          cur.marker = m.marker
+          first.marker = m.marker
           lst = m.lst
         }
       }
       if (lst) {
-        cur.lst = lst
-        cur.ilvl = numPr.ilvl
+        first.lst = lst
+        first.ilvl = numPr.ilvl
       }
     }
+    // (a paragraph whose mark is hidden takes its number once it is known that something of it shows)
+    const first = cur
+    if (!markRs.vanish) numberIt()
     const rec: ParaRecord = {
       layer,
       num: numPr && numPr.numId !== '0' ? numPr : undefined,
@@ -822,6 +896,11 @@ export class Converter {
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
     this.inField = scan.runs
     this.fieldMarks = scan
+    // (not in what is not shown, or is a page number's: the instruction of a field begun in a paragraph before)
+    const savedForms = this.forms
+    const form = scan.form && !this.fields[this.fields.length - 1]?.hid ? formFields(el, this.cur.runs.keys(), (instr) => !!fieldKind(instr), (r) => !!this.lookOf(r, base).vanish) : undefined
+    this.forms = form?.shown
+    for (const r of form?.runs ?? []) scan.runs.add(r)
     const parts: Paragraph[] = [cur]
     // comments without a range whose reference stands before any text: they take the next character
     let waiting: string[] = []
@@ -838,6 +917,7 @@ export class Converter {
           x = { ...x, cm }
         }
         this.made++
+        if (x.t === 'text' || x.t === 'ref' || x.t === 'field') x = { ...x, s: spoken(x.s, x.t === 'field' ? '' : x.text, this.styles.docRs) }
         // pictures, boxes, fields, note references inside w:ins / w:del belong to the change too
         if (this.tc && x.t !== 'text' && !x.tc) x = { ...x, tc: this.tc } as Inline
         // and those in a link are part of it, as its text is
@@ -872,13 +952,27 @@ export class Converter {
       },
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
-        cur = { t: 'p', ps, runs: [], markSz: markRs.sz, markFont: markRs.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm ? { br } : {}) }
+        // (the paragraph goes on in the next column: no first line, and no space above it)
+        const { before: _before, indFirst: _indFirst, ...rest } = ps
+        const on = br.col ? rest : ps
+        cur = { t: 'p', ps: on, runs: [], markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
     }
     this.inlines(el.c, base, undefined, undefined, sink)
     stand(cur.runs.length)
+    if (markRs.vanish) {
+      // (one the editor wrote with nothing in it is where its caret is, not hidden text)
+      if (parts.length === 1 && !first.pb && first.runs.every(drawsNothing) && !(forced && !first.runs.length)) {
+        first.gone = rec.gone = true
+        delete first.marker
+      } else {
+        numberIt()
+        rec.lst = first.lst
+        rec.marker = first.marker
+      }
+    }
     // an empty line of which the mark has a look of its own: what is typed there is written with it, and shown so at once
     if (pid !== undefined && kid(pPr, 'rPr')?.c.length) for (const part of parts) if (!part.runs.length) part.caret = { t: 'text', text: '', s: forced?.typed ? merge<RunStyle>(base, this.styles.char(kid(forced.typed, 'rStyle')?.a.val), readRPr(forced.typed, this.theme)) : markRs }
     // (one not met among the runs, in a text box say, stands at the paragraph's start)
@@ -892,6 +986,7 @@ export class Converter {
     this.cur = saved
     this.inField = savedField
     this.fieldMarks = savedMarks
+    this.forms = savedForms
     // the change of the paragraph mark: w:ins / w:del (or a move) in its properties, both for a deleted insertion
     let end: TrackMark | undefined
     for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
@@ -1036,14 +1131,18 @@ export class Converter {
         case 'customXml':
         case 'bdo':
         case 'dir':
-        case 'sdt':
+        case 'sdt': {
           // (the wrappers are kept by the writer; runs in different ones must not merge, see `rp`)
           this.wraps.push(++this.wrapSeq)
           this.tagged++
+          const prompt = c.n === 'sdt' && showsPrompt(c) ? 1 : 0
+          this.prompts += prompt
           this.inlines(c.n === 'sdt' ? kid(c, 'sdtContent')?.c ?? [] : c.c, base, href, lk, sink)
+          this.prompts -= prompt
           this.tagged--
           this.wraps.pop()
           break
+        }
         case 'commentRangeStart':
         case 'commentRangeEnd':
           this.rangeMark(c)
@@ -1068,7 +1167,7 @@ export class Converter {
         case 'oMathPara': {
           const text = ommlText(c)
           // (the runs of an equation say their look each for itself: it is shown as the first says)
-          const s = { ...kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
+          const s = { ...latinLook(kids(desc(c, 'r'), 'rPr').reduce((all, rPr) => merge(all, readRPr(rPr, this.theme)), base)), i: true, font: '"Cambria Math", "STIX Two Math", serif' }
           // a formula of a Markdown file (ours): its TeX comes along, to be drawn and saved as it was written
           const math = mathOf(c.a)
           // an equation is one object: it is written back as it was, not as the flat text shown here
@@ -1080,9 +1179,15 @@ export class Converter {
     }
   }
 
+  /** the look of a run, in text of the look `base` */
+  private lookOf(r: XEl, base: RunStyle): RunStyle {
+    const rPr = kid(r, 'rPr')
+    return merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+  }
+
   private run(r: XEl, base: RunStyle, href: string | undefined, lk: string | undefined, out: Sink): void {
     const rPr = kid(r, 'rPr')
-    const s = merge<RunStyle>(overStyles(base, this.styles.char(kid(rPr, 'rStyle')?.a.val), this.styles.docRs), readRPr(rPr, this.theme))
+    const s = this.lookOf(r, base)
     const { src, d, cm, in: stands } = this.srcOf(r)
     // every object of the run is in the comment ranges its text is in, and stands where it does
     const sink: Sink =
@@ -1122,9 +1227,11 @@ export class Converter {
       sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
-    // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
+    // a column break where text is in no column of the page (a table cell, a header), a break that clears a float, an
+    // absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
     // (not an absolute tab beside a field's mark, which has a piece of its own, below)
-    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' || c.a.clear !== undefined))
+    const inColumns = this.columns && !this.cur?.rec.layer && !this.tableDepth && !this.boxDepth
+    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
     if (src && !this.fields.length && (special || (!marks && r.c.some((c) => c.n === 'ptab')))) {
       const pt = r.c.find((c) => c.n === 'ptab')
       const ptab = pt && absTab(pt)
@@ -1147,7 +1254,7 @@ export class Converter {
       return
     }
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
-      sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
+      sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(this.prompts ? { ph: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
     /** a field's mark or instruction that shares its run: a piece of its own (that of a page field is part of its one object) */
     const part = (c: XEl, fc?: string) => {
       if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
@@ -1177,6 +1284,8 @@ export class Converter {
       switch (c.n) {
         case 'fldChar': {
           const type = c.a.fldCharType
+          // (a check box or a list of a form: one object, which stands for its field)
+          const form = this.forms?.get(c)
           if (type === 'begin') {
             // (a sound part: every field is one, wherever it ends)
             const cut = !!this.hooks.fieldsCut
@@ -1212,7 +1321,7 @@ export class Converter {
               // (a field nothing was made of, one with an empty result, still has its place in a header)
               // (in a header, a result that is empty on one page may show text on another)
               if (this.hooks.partFields && !f.resulted && isPageValue(f.value)) sink.push({ t: 'ref', text: '', s, src, fld: f.value, ...(d ? { d } : {}), ...(f.fi ? { fi: f.fi } : {}) })
-              else if (f.fi && !f.named && !f.kind) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
+              else if (f.fi && !f.named && !f.kind && !form) sink.push({ t: 'shape', w: 0, h: 0, fi: f.fi })
               otherChanges(f)
               // (the runs of a field inside another are that one's too)
               const around = this.fields[this.fields.length - 2]
@@ -1223,6 +1332,8 @@ export class Converter {
             this.openFields.delete(f?.n ?? 0)
           }
           part(c, type?.[0])
+          // (at its end the field is no longer an open one, and says itself which it is)
+          if (form) sink.push({ t: 'ref', text: form.text, s: form.sz ? { ...s, sz: form.sz } : s, form: true, src, ...(d ? { d } : {}), ...(f?.fi && !this.fields.length ? { fi: f.fi } : {}) })
           break
         }
         case 'instrText':
@@ -1259,7 +1370,7 @@ export class Converter {
           else text('\t')
           break
         case 'br':
-          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
+          if (c.a.type === 'page' || (c.a.type === 'column' && inColumns)) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
           else if (hidden) unseen(c)
           else pageText('\n')
           break
@@ -1291,7 +1402,7 @@ export class Converter {
           // (a picture that is a character of Unicode is set in the font of the text: it shows where there is no symbol font too;
           // a space is as wide as that of the symbol font)
           const plain = picture && !/[\uE000-\uF8FF]/.test(shown)
-          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, ...(picture ? { caps: false, smallCaps: false } : {}) }
+          const style = { ...s, font: font && (!plain || shown === ' ') ? `"${font}", ${s.font ?? 'serif'}` : s.font, fontEa: undefined, fontCs: undefined, ...(picture ? { caps: false, smallCaps: false } : {}) }
           sink.push({ t: 'ref', text: shown, s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           break
         }
@@ -1494,17 +1605,21 @@ export class Converter {
       return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
     }
     const picture = tb ? undefined : desc(el, 'imagedata')
+    // WordArt: a shape with a text of its own on its path. One in a group is drawn with the group, whose numbers its size is
+    // in (a group that holds a text box too is that text box)
+    const arts = this.target(picture?.a['r:id']) ? [] : vmlArt(elements)
+    const art = !tb && elements.includes(arts[0]) ? arts[0] : undefined
     // shapes and groups are read as their DrawingML would be; a `w:pict` that holds a picture is that picture's run
-    if (!this.target(picture?.a['r:id']) && !desc(el, 'textpath')) {
-      const drawn = vmlShape(el)
+    if (!this.target(picture?.a['r:id']) && !art && !(tb && arts.length)) {
+      const drawn = vmlShape(el, elements, arts.length > 0)
       const unseen = new Set(elements.filter(vmlHidden).flatMap((e) => descAll(e, 'txbxContent')))
       if (drawn) return this.vmlDrawn(drawn, desc(el, 'wrap') ?? desc(drawn.from, 'wrap'), tb ? descAll(el, 'txbxContent').filter((t) => !unseen.has(t)) : [], sink, src)
     }
-    const shape = desc(el, 'shape') ?? desc(el, 'rect')
+    const shape = art ?? desc(el, 'shape') ?? desc(el, 'rect')
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
-    const fl = vmlFloat(style, desc(el, 'wrap'))
+    const fl = vmlFloat(style, (art && desc(art, 'wrap')) ?? desc(el, 'wrap'))
     if (tb) {
       return this.textBox([tb], undefined, w, h, sink, src, fl)
     }
@@ -1522,29 +1637,16 @@ export class Converter {
       return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
     }
     const crop = cropOf(['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as Crop)
-    const tp = desc(el, 'textpath')
     if (target && w && h) {
-      const around = tp ? undefined : this.vmlAround(el, data!, target)
+      const around = desc(el, 'textpath') ? undefined : this.vmlAround(el, data!, target)
       // (turned and mirrored as its shape's style says; a picture of a group is drawn with the group)
       const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim())
       const flip = /(?:^|;)\s*flip\s*:\s*([^;]+)/i.exec(style ?? '')?.[1] ?? ''
       const look: PicLook = { ...(flip.includes('x') ? { flipH: true } : {}), ...(flip.includes('y') ? { flipV: true } : {}), ...(rot ? { rot } : {}) }
       const turned = !around?.group && Object.keys(look).length ? { look } : {}
       sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...turned, ...around })
-    } else if (tp?.a.string && shape) {
-      // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
-      const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
-      const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
-      const fill = desc(el, 'fill')
-      const op = fill?.a.opacity
-      const wm: WordArt = {
-        text: tp.a.string,
-        ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
-        ...(vmlColor(shape.a.fillcolor) ? { color: vmlColor(shape.a.fillcolor) } : {}),
-        ...(op ? { opacity: Math.max(0, Math.min(1, op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : Number(op))) || 1 } : {}),
-        ...(rot ? { rot: Number(rot[1]) } : {}),
-      }
-      sink.push({ t: 'shape', w, h, src, wm, ...(fl ? { fl } : {}) })
+    } else if (art) {
+      sink.push({ t: 'shape', w, h, src, wm: wordArt(art), ...(fl ? { fl } : {}) })
     } else sink.push({ t: 'shape', w: 0, h: 0, src })
   }
 
@@ -1556,9 +1658,23 @@ export class Converter {
     // (a text box whose width the file leaves out, or gives as a share: its text is shown over what room there is)
     if (contents.length && !w) return this.textBox(contents, undefined, w, h, sink, src, fl)
     const read = this.readDrawing(node, w, h)
+    const arts = this.artsOf(read)
     if (contents.length) return this.textBox(contents, read, w, h, sink, src, fl)
     const alt = from.a.alt || undefined
-    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length ? { diagram: read.drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length || arts.length ? { diagram: read!.drawing } : {}), ...(arts.length ? { arts } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+  }
+
+  /** the WordArt of a group (see `vmlShape`): each where the group has it, turned as the group turns it; its frames are taken out of the drawing */
+  private artsOf(read: ReadDrawing | undefined): { wm: WordArt; box: Box }[] {
+    const out: { wm: WordArt; box: Box }[] = []
+    for (const [content, { box }] of read?.texts ?? []) {
+      const art = content.c.length === 1 && artPath(content.c[0]) ? content.c[0] : undefined
+      if (!art) continue
+      const { rot: _, ...wm } = wordArt(art)
+      if (box.w && box.h) out.push({ wm: { ...wm, ...(box.rot ? { rot: box.rot } : {}) }, box })
+    }
+    if (out.length) read!.drawing.els = read!.drawing.els.filter((e) => !(e.t === 'shape' && e.unseen))
+    return out
   }
 
   /** of a VML picture's run, the rest of its `w:pict`: the group it stands in, and the shapes beside it */
@@ -1624,6 +1740,7 @@ export class Converter {
       if (onOff(kid(trPr, 'tblHeader'))) row.header = true
       if (kid(trPr, 'del')) row.del = true
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
+      if (onOff(kid(trPr, 'hidden'))) row.hidden = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
       if (col) {
         row.before = col
@@ -1655,6 +1772,9 @@ export class Converter {
         const borders: CellBorders = {}
         for (const [side, name] of [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const) if (tcB[name] !== undefined) borders[side] = borderCss(tcB[name])
         if (Object.keys(borders).length) own.borders = borders
+        const down = tcB.tl2br && borderCss(tcB.tl2br)
+        const up = tcB.tr2bl && borderCss(tcB.tr2bl)
+        const turn = TURNS[kid(tcPr, 'textDirection')?.a.val ?? '']
         const mar = kid(tcPr, 'tcMar')
         if (mar) own.mar = readMargins(mar)
         cells.push({
@@ -1664,6 +1784,8 @@ export class Converter {
           rowSpan: 1,
           w: tcW && (tcW.a.type ?? 'dxa') === 'dxa' ? Number(tcW.a.w) / 20 : undefined,
           ...(Object.keys(own).length ? { own } : {}),
+          ...(turn ? { turn } : {}),
+          ...(down || up ? { cross: { ...(down ? { down } : {}), ...(up ? { up } : {}) } } : {}),
           borders: {},
           pad: [0, 5.4, 0, 5.4],
           gs: col,
@@ -1712,6 +1834,9 @@ export class Converter {
     })
   }
 }
+
+/** the directions of a cell's text that turn it, by the names of both editions of the format (the others are read as text is) */
+const TURNS: Record<string, TableCell['turn']> = dict({ tbRl: 'rl', rl: 'rl', tbRlV: 'rl', rlV: 'rl', tbLrV: 'rl', lrV: 'rl', btLr: 'lr', lr: 'lr' })
 
 function flatten(el: XEl, name: string): XEl[] {
   const out: XEl[] = []
@@ -1975,7 +2100,10 @@ export class DocxDocument {
   static async open(pkg: OpcPackage, mainPath: string): Promise<DocxDocument> {
     const rels = await pkg.rels(mainPath)
     const themeRel = relOfType(rels, 'theme')
-    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
+    const setRel = relOfType(rels, 'settings')
+    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
+    const langs = kid(settings, 'themeFontLang')?.a
+    const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined, { ea: langs?.eastAsia, cs: langs?.bidi })
     const stylesRel = relOfType(rels, 'styles')
     const numRel = relOfType(rels, 'numbering')
     const styles = new StyleSheet(stylesRel ? await pkg.xml(stylesRel.target) : undefined, theme)
@@ -1987,8 +2115,6 @@ export class DocxDocument {
     const doc = new DocxDocument(pkg, mainPath, rels, styles, numbering, theme, comments)
     await doc.readCharts()
     await doc.readDiagrams(mainPath, rels)
-    const setRel = relOfType(rels, 'settings')
-    const settings = setRel ? await pkg.xml(setRel.target).catch(() => undefined) : undefined
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
@@ -2003,6 +2129,7 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
         const fmt = kid(pr, 'numFmt')?.a.val
@@ -2013,6 +2140,7 @@ export class DocxDocument {
       }
     }
     doc.decimal ??= decimalOf(styles.lang)
+    doc.bound = await BoundText.read(pkg, rels)
     return doc
   }
 
@@ -2032,6 +2160,8 @@ export class DocxDocument {
   sectPids = new Set<number>()
   /** the parts of even pages (shown when `evenOdd`); the editor does not change them */
   evenRefs: { header?: string; footer?: string } = {}
+  /** what the content controls bound to a property or to custom XML show, where the file has such places */
+  bound?: BoundText
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
   /** how the margins of every section are meant */
@@ -2046,6 +2176,8 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file has the color of its pages shown (w:displayBackgroundShape) */
+  private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
@@ -2157,7 +2289,8 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT, DOCX_UNDERSTOOD) : await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2193,7 +2326,8 @@ export class DocxDocument {
   async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
-    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT, DOCX_UNDERSTOOD) : await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return new Map()
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2301,6 +2435,7 @@ export class DocxDocument {
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.columns = true
     conv.margins = this.margins
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
@@ -2323,6 +2458,13 @@ export class DocxDocument {
     let held = true
     const onItem = (index: number, els: XEl[]) => {
       item = index
+      // (a control bound to a value shows that, whatever text the file left in it)
+      const was = capture!.items[index]
+      const now = this.bound?.item(was, index) ?? was
+      if (now !== was) {
+        capture!.items[index] = now
+        els = parseXml(`<x>${now}</x>`, undefined, DOCX_UNDERSTOOD)!.c
+      }
       // (read again when the document is streamed a second time)
       this.itemParas.delete(index)
       this.tables.delete(index)
@@ -2340,7 +2482,18 @@ export class DocxDocument {
       if (!firstSect) for (const b of made) if (b.t === 'sect') firstSect = b.page
     }
     let capture: Capture | undefined
-    const tb = new TreeBuilder({ understood: DOCX_UNDERSTOOD, emitDepth: 2, onElement: (el) => capture!.element(el) })
+    /** the color of the pages, which stands before the body */
+    let back: { back?: string } = {}
+    const tb = new TreeBuilder({
+      understood: DOCX_UNDERSTOOD,
+      emitDepth: 2,
+      onElement: (el) => capture!.element(el),
+      onShallowOpen: (name, a, depth) => {
+        if (depth !== 1 || name !== 'background' || !this.showsBack) return
+        const color = hexColor(a.color) ?? themeHex(this.theme, a)
+        back = color ? { back: color } : {}
+      },
+    })
     capture = new Capture(tb, onItem, this.mainPath)
     const flush = () => {
       if (!pending.length) return
@@ -2357,7 +2510,7 @@ export class DocxDocument {
         if (held) {
           if (now - started < hold) return
           held = false
-          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta })
+          cb.onMeta({ page: firstSect ?? { ...DEFAULT_PAGE }, ...baseMeta, ...back })
           flush()
           return
         }
@@ -2381,7 +2534,7 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
       // The headers and footers the editor changes are those of the last section with a page. That is the body's own,
@@ -2431,6 +2584,7 @@ export class DocxDocument {
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.columns = true
     conv.margins = this.margins
     const out: Block[] = []
     conv.paragraph(root, out)
@@ -2483,7 +2637,7 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num) {
+      if (inf.num && !inf.gone) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
         const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
         if (m) {

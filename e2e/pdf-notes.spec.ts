@@ -152,6 +152,33 @@ describe('the notes of a PDF file (#392)', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('in a file with pages of different widths the mark and the card are where the note is, at Fit and at a zoom', async () => {
+    const widths = [595, 1400, 300]
+    const v = await open(notedPdf(widths.map((w) => [`<< /Type /Annot /Subtype /Text /Rect [${w / 2 - 10} 640 ${w / 2 + 10} 660] /Contents (of ${w}) >>`]), 0, widths), {}, { width: 700, height: 800 })
+    for (const zoom of ['fit', 0.5, 1.5] as const) {
+      await v.page.evaluate((z) => window.__ctl.setZoom(z), zoom)
+      for (const [i, w] of widths.entries()) {
+        await v.page.evaluate((n) => window.__ctl.gotoPage(n), i + 1)
+        await marks(v, i + 1).waitFor()
+        await marks(v, i + 1).evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'center' }))
+        await v.page.waitForTimeout(200)
+        await marks(v, i + 1).focus()
+        await v.page.keyboard.press('Enter')
+        await card(v).waitFor()
+        expect(await card(v).innerText()).toContain(`of ${w}`)
+        const [c, m, p] = await Promise.all([card(v), marks(v, i + 1), v.page.locator(`.de-pdf-page[data-page="${i + 1}"]`)].map(async (x) => (await x.boundingBox())!))
+        // the mark at the middle of its page
+        expect(Math.abs((m.x + m.width / 2 - p.x) / p.width - 0.5)).toBeLessThan(0.02)
+        // the card right under (or over) the place of the note, which is larger than its mark at 150 %, and over it from side to side
+        expect(Math.min(Math.abs(c.y - m.y - m.height), Math.abs(m.y - c.y - c.height))).toBeLessThan(20)
+        expect(c.x).toBeLessThanOrEqual(m.x + m.width)
+        expect(c.x + c.width).toBeGreaterThanOrEqual(m.x)
+        await v.page.keyboard.press('Escape')
+      }
+    }
+    expect(v.errors).toEqual([])
+  })
+
   test('comments={false} hides them, and a note is on its own page', async () => {
     const body = notedPdf([[], [sticky('/Contents (page two)')]])
     const v = await open(body)

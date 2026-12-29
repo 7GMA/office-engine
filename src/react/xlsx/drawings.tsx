@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl, releaseChart } from '../common/chart'
-import { sheetPicture, type SheetDrawing } from '../../core/xlsx/drawings'
-import { PicView } from '../pptx/Slide'
+import type { SheetDrawing } from '../../core/xlsx/drawings'
+import { collapsed, sheetPicture, sheetShapes } from '../../core/xlsx/drawing-el'
+import { DiagramView, PicView } from '../pptx/Slide'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import { Icon } from '../edit/Toolbar'
 import type { Strings } from '../strings'
@@ -17,27 +18,25 @@ export interface ShownDrawing extends SheetDrawing {
 const REREAD_MS = 300
 
 /**
- * The pictures and charts of the sheet (`xlsx.drawings`), read again when another sheet is shown and after edits
- * (`edits` counts them), so charts follow the cells; the charts' pictures of the list replaced are released.
+ * Something read of the sheet shown: read again when another sheet is shown and after edits (`edits` counts them), so
+ * that it follows the cells; `release` is told of what is replaced or left.
  */
-export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 0): ShownDrawing[] {
-  const [list, setList] = useState<ShownDrawing[]>([])
-  const shown = useRef<ShownDrawing[]>([])
-  const read = (live: () => boolean) =>
-    client
-      .call('xlsx.drawings', sheet)
-      .then((drawings) => Promise.all(drawings.map(async (d) => ({ ...d, url: d.target ? await client.mediaUrl(d.target).catch(() => undefined) : undefined }))))
+export function useSheetRead<T>(sheet: number, edits: number, client: DocumentClient, read: () => Promise<T>, empty: T, release?: (old: T) => void): T {
+  const [value, setValue] = useState<T>(empty)
+  const shown = useRef(empty)
+  const take = (live: () => boolean) =>
+    read()
       .then((next) => {
         if (!live()) return
-        releaseCharts(shown.current)
+        release?.(shown.current)
         shown.current = next
-        setList(next)
+        setValue(next)
       })
-      .catch((e: Error) => console.warn('[office-engine] drawings not read:', e.message))
+      .catch((e: Error) => console.warn('[office-engine] not read:', e.message))
   useEffect(() => {
     let live = true
-    setList([])
-    void read(() => live)
+    setValue(empty)
+    void take(() => live)
     return () => {
       live = false
     }
@@ -45,25 +44,61 @@ export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 
   useEffect(() => {
     if (!edits) return
     let live = true
-    const timer = setTimeout(() => void read(() => live), REREAD_MS)
+    const timer = setTimeout(() => void take(() => live), REREAD_MS)
     return () => {
       live = false
       clearTimeout(timer)
     }
   }, [edits]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => releaseCharts(shown.current), [])
-  return list
+  useEffect(() => () => release?.(shown.current), []) // eslint-disable-line react-hooks/exhaustive-deps
+  return value
+}
+
+const NONE: ShownDrawing[] = []
+
+/** The pictures, charts and shapes of the sheet (`xlsx.drawings`) */
+export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 0): ShownDrawing[] {
+  return useSheetRead(
+    sheet,
+    edits,
+    client,
+    async () => {
+      const drawings = await client.call('xlsx.drawings', sheet)
+      return Promise.all(drawings.map(async (d): Promise<ShownDrawing> => ({ ...d, url: d.target ? await client.mediaUrl(d.target).catch(() => undefined) : undefined })))
+    },
+    NONE,
+    releaseCharts,
+  )
 }
 
 function releaseCharts(list: ShownDrawing[]) {
-  for (const d of list) releaseChart(d.model)
+  for (const d of list) {
+    releaseChart(d.model)
+    for (const el of d.els ?? []) if (el.t === 'chart') releaseChart(el.model)
+  }
 }
+
+/** shapes, a text box or a group at its place; drawn again only when it was read again or has another size */
+const Shapes = memo(
+  function Shapes({ d, style, client }: { d: ShownDrawing; style: CSSProperties & { width: number; height: number }; client: DocumentClient }) {
+    const el = useMemo(() => sheetShapes(d, style.width, style.height), [d, style.width, style.height])
+    return (
+      <div className="de-xl-shapes" style={style}>
+        <DiagramView el={el} client={client} live />
+      </div>
+    )
+  },
+  (a, b) => a.d === b.d && a.client === b.client && a.style.left === b.style.left && a.style.top === b.style.top && a.style.width === b.style.width && a.style.height === b.style.height,
+)
+
+/** where something lies on a sheet */
+export type Placed = Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size' | 'flat'>
 
 /**
  * Where a drawing lies on the sheet, px from its top left: anchored to cells it moves and grows with their rows and
  * columns (a hidden one is 0 wide); given by a size it keeps that size.
  */
-export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
+export function drawingBox<D extends Placed>(d: D, cols: Axis, rows: Axis): { x: number; y: number; w: number; h: number } | null {
   let x: number
   let y: number
   if (d.from) {
@@ -75,11 +110,12 @@ export function drawingBox(d: SheetDrawing, cols: Axis, rows: Axis): { x: number
   } else return null
   const w = d.to ? cols.pos(d.to.c) + d.to.dx - x : (d.size?.w ?? 0)
   const h = d.to ? rows.pos(d.to.r) + d.to.dy - y : (d.size?.h ?? 0)
-  return w >= 2 && h >= 2 ? { x, y, w, h } : null
+  if (collapsed(d, (r) => rows.size(r), (c) => cols.size(c))) return null
+  return (w >= 2 && h >= 2) || (d.flat && w >= 0 && h >= 0 && (w >= 2 || h >= 2)) ? { x, y, w, h } : null
 }
 
 /** How many rows and columns the sheet needs to reach every drawing (a drawing given by a size taken over default-sized cells) */
-export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { rows: number; cols: number } {
+export function drawingExtent<D extends Placed>(list: D[], cols: Axis, rows: Axis): { rows: number; cols: number } {
   let r = 0
   let c = 0
   for (const d of list) {
@@ -101,7 +137,8 @@ export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { r
  * of a kind not drawn or that could not be drawn, a picture the browser cannot draw).
  */
 export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & { width: number; height: number }, strings: Strings, client?: DocumentClient): ReactNode {
-  // (turned, mirrored or cut: as a slide draws such a picture)
+  if (d.els && client) return <Shapes key={key} d={d} style={style} client={client} />
+  // (turned, mirrored, cut or outlined: as a slide draws such a picture)
   if (d.url && d.look && client)
     return (
       <div key={key} className="de-xl-pic" style={style}>

@@ -22,6 +22,8 @@ export interface Printable {
   notice?: string
   /** the language of the text, when the document says it */
   lang?: string
+  /** the title the document gives itself: the web page's, in place of the file's name */
+  title?: string
   /** font files the content names by family, which the page printed from does not have */
   fonts?: SvgPages['fonts']
   /** pages that are SVG pictures, in place of `node`: added a few at a time, so that the tab answers */
@@ -43,6 +45,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print :where(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: inherit; font-weight: inherit; }
 .de-print *, .de-print *::before, .de-print *::after { box-sizing: border-box; }
 .de-print img { max-width: none; }
+/* the items of a list are in list elements (see listElements), and look as their paragraphs do */
+.de-print-list, .de-print-list :where(ul, ol) { list-style: none; margin: 0; padding: 0; }
+.de-print-list li { display: block; }
 .de-print-page { position: relative; overflow: hidden; background: #fff; break-after: page; }
 .de-print-page:last-child { break-after: auto; }
 /* a page of a document taller than the sheet runs over several: the box shows all of it */
@@ -59,6 +64,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
 .de-print-table.de-print-grid td { border: 1px solid #e2e4e7; }
 .de-print-grid + .de-print-grid { margin-top: -1px; }
+/* the link of a cell looks as its cell does; an address in a text is underlined, as in the grid */
+:where(.de-print-table) a { color: inherit; text-decoration: none; }
+.de-print-table { --de-sheet-link: #1155cc; }
 .de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
 .de-print-note { display: flex; gap: 8px; margin-top: 8px; }
 .de-print-note > div { flex: 1; min-width: 0; }
@@ -136,13 +144,18 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
 }
 
 const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/
+/** how much wider a text may be in the font of who reads the web page */
+const WIDER = 1.4
 
 /**
- * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###).
+ * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###; "runs" a
+ * text in spans, which is clipped), and as many px past them as `data-de-over` says (under 0: to the left).
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
- * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped.
+ * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped,
+ * and every text of a web page (`file`): nothing of it is missing there. One that fills most of its room is clipped there
+ * too, as the page may be read with a wider font.
  */
-function fitText(host: HTMLElement) {
+function fitText(host: HTMLElement, file = false) {
   const view = host.ownerDocument.defaultView!
   const range = host.ownerDocument.createRange()
   const box = (text: Text, i: number) => {
@@ -151,7 +164,8 @@ function fitText(host: HTMLElement) {
     return range.getBoundingClientRect()
   }
   const cuts: [Text, string][] = []
-  const clips: HTMLElement[] = []
+  /** and how far past its cell a text may run */
+  const clips: [HTMLElement, number][] = []
   const texts: [Element, string][] = []
   // a number at the two edges of its cell (a format with a fill), and between them the character it repeats, once
   for (const el of host.querySelectorAll('.de-spread')) {
@@ -169,25 +183,33 @@ function fitText(host: HTMLElement) {
     texts.push([a, a.textContent + gap.textContent!.repeat(one > 0 ? Math.min(1000, Math.floor((room - wide) / one + 1e-6)) : 0)], [gap, ''])
   }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
-    const node = el.firstChild
-    if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
-    const text = node as Text
-    const s = text.data
-    range.selectNodeContents(text)
+    const number = el.dataset.deFit === '#'
+    let node = el.firstChild
+    // (a number that is a link)
+    if (number && node?.nodeName === 'A' && !node.nextSibling) node = node.firstChild
+    if (!node) continue
+    /** clipped, whatever is in it; else cut: a text and nothing beside it */
+    const whole = !number && (file || el.dataset.deFit === 'runs')
+    if (!whole && (node.nodeType !== Node.TEXT_NODE || node.nextSibling)) continue
+    const s = el.textContent!
+    range.selectNodeContents(el)
     const t = range.getBoundingClientRect()
     const b = el.getBoundingClientRect()
+    const over = Number(el.dataset.deOver ?? 0)
     // the padding box: what overflow: hidden would show
-    const left = b.left + el.clientLeft - 0.5
-    const right = b.left + el.clientLeft + el.clientWidth + 0.5
-    if (t.left >= left && t.right <= right) continue
+    const left = b.left + el.clientLeft + Math.min(0, over) - 0.5
+    const right = b.left + el.clientLeft + el.clientWidth + Math.max(0, over) + 0.5
     const cs = view.getComputedStyle(el)
-    if (el.dataset.deFit === '#') {
+    const wraps = cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap'
+    if (t.left >= left && t.right <= right && !(file && !number && !wraps && t.width * WIDER > right - left)) continue
+    if (number) {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-      cuts.push([text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
-    } else if (RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
+      cuts.push([node as Text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
+    } else if (whole || over < 0 || wraps || RTL.test(s)) {
       // characters out of visual order, or lines wrapped
-      clips.push(el)
+      clips.push([el, over])
     } else {
+      const text = node as Text
       const lines: string[] = []
       let start = 0
       for (const line of s.split('\n')) {
@@ -205,7 +227,10 @@ function fitText(host: HTMLElement) {
   }
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
-  for (const el of clips) el.style.overflow = 'hidden'
+  for (const [el, over] of clips) {
+    if (over) el.style.clipPath = over > 0 ? `inset(0 ${-over}px 0 0)` : `inset(0 0 0 ${over}px)`
+    else el.style.overflow = 'hidden'
+  }
   for (const [el, s] of texts) el.textContent = s
 }
 
@@ -214,6 +239,50 @@ interface Mounted {
   doc: Document
   host: HTMLElement
   dispose(): void
+}
+
+/**
+ * The list items of a document (`data-li`: level and kind) that stand one after another, each in a list element of its
+ * own around its paragraph, which keeps its look; a deeper level is a list in the item above it. (On the screen, where
+ * the text is edited, no element can be added: a screen reader is told by roles there.)
+ */
+function listElements(host: HTMLElement) {
+  const doc = host.ownerDocument
+  const items = [...host.querySelectorAll<HTMLElement>('[data-li]')]
+  let open: { level: number; kind: string; list: HTMLElement }[] = []
+  let next: Element | null = null
+  for (const el of items) {
+    const [level, kind] = el.dataset.li!.split(' ')
+    const depth = Number(level)
+    // (an item that does not follow the one before it starts lists of its own)
+    if (el !== next) open = []
+    next = el.nextElementSibling
+    while (open.length && open[open.length - 1].level > depth) open.pop()
+    if (open.length && open[open.length - 1].level === depth && open[open.length - 1].kind !== kind) open.pop()
+    const li = doc.createElement('li')
+    if (!open.length || open[open.length - 1].level < depth) {
+      const list = doc.createElement(kind)
+      const above = open[open.length - 1]?.list.lastElementChild
+      if (above) above.append(list)
+      else {
+        list.className = 'de-print-list'
+        el.before(list)
+      }
+      open.push({ level: depth, kind, list })
+    }
+    open[open.length - 1].list.append(li)
+    li.append(el)
+    el.removeAttribute('data-li')
+  }
+}
+
+/** an id is once in a page: of a bookmark the file has twice, the first */
+function oneOfEach(host: HTMLElement) {
+  const seen = new Set<string>()
+  for (const el of host.querySelectorAll('a[id]:empty')) {
+    if (seen.has(el.id)) el.remove()
+    else seen.add(el.id)
+  }
 }
 
 /** adds the content's own font files to the frame, and reads them before it is laid out */
@@ -234,7 +303,7 @@ async function addFonts(doc: Document, fonts: NonNullable<Printable['fonts']>) {
 }
 
 /** renders the printable into an off-screen same-origin iframe (keeps host page CSS out) */
-async function mount(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<Mounted> {
+async function mount(p: Printable, title: string, strings: Strings, { signal, file = false }: { signal?: AbortSignal; file?: boolean } = {}): Promise<Mounted> {
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
@@ -272,9 +341,11 @@ async function mount(p: Printable, title: string, strings: Strings, signal?: Abo
       await sleep(0)
     }
     await settle(doc, host)
-    fitText(host)
+    fitText(host, file)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
+    listElements(host)
+    oneOfEach(host)
     signal?.throwIfAborted()
   } catch (e) {
     dispose()
@@ -288,7 +359,7 @@ let printing: Mounted | null = null
 /** Opens the browser print dialog for the content (choose "Save as PDF" there). */
 export async function printDocument(p: Printable, title: string, strings: Strings, signal?: AbortSignal): Promise<void> {
   printing?.dispose()
-  const m = await mount(p, title, strings, signal)
+  const m = await mount(p, title, strings, { signal })
   printing = m
   const w = m.frame.contentWindow!
   const cleanup = () => {
@@ -342,10 +413,11 @@ function linkNotes(host: HTMLElement) {
 
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
-  const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings)
+  title = p.title ?? title
+  const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings, { file: true })
   try {
     linkNotes(m.host)
-    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-fit="#?"/g, '')
+    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="-?[\d.]+")/g, '')
     const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
       try {

@@ -23,7 +23,7 @@ interface CommentUndo {
   prev: DocComment | null
 }
 
-const isCommentUndo = (u: unknown): u is CommentUndo => !!u && typeof u === 'object' && 'cid' in u && 'prev' in u
+export const isCommentUndo = (u: unknown): u is CommentUndo => !!u && typeof u === 'object' && 'cid' in u && 'prev' in u
 
 export async function applyComment(client: DocumentClient, op: CommentOp): Promise<ApplyResult> {
   const prev = await client.direct('comments.set', op.cid, op.c)

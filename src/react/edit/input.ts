@@ -4,7 +4,8 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
-import { collapsed, deleteRange, fieldUnits, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { WayOut } from '../common/focus'
 import { cmd, isApple, keyOf } from '../common/keys'
 
 export interface RichPara {
@@ -17,8 +18,12 @@ export interface ReplaceOpts {
   remount?: boolean
   /** how many characters at the start of the first paragraph and at the end of the last one the edit did not touch (below 0: not known) */
   keep?: [head: number, tail: number]
+  /** how many of those at the end are between the edit and the caret (letters an input method left as they were) */
+  after?: number
   /** how the new text looks is a guess: the paragraph is converted again (DOCX) */
   want?: boolean
+  /** a step of its own for Undo, not one with typing before or after it (Replace) */
+  apart?: boolean
 }
 
 /**
@@ -48,6 +53,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   linkPast?(pa: string, dir: 1 | -1): string | undefined
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
   join(a: P, b: P, runs: RRun[]): P
+  /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
+  unseen?(pa: string): boolean
   /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
   deleteAtEnd?(pa: string, p: P): boolean
   /** Enter at offset 0 (above a table that begins the document); true when handled */
@@ -79,7 +86,26 @@ export interface RichHost<P extends RichPara = RichPara> {
   copy?(sel: Sel, data: DataTransfer, cut: boolean): boolean
   /** a selection is being dragged: what the browser's own copy of the page would not take along goes into `data` */
   drag?(sel: Sel, data: DataTransfer): void
+  /**
+   * A selection is moved (`copy`: copied) by a drop within the editor: what `pasteRich` puts there goes into `data`;
+   * false: it cannot be moved. Without it the text is moved as the model has it.
+   */
+  carry?(sel: Sel, data: DataTransfer, copy: boolean): boolean
+  /** whether `pa` is in what `sel` selects, where that is not what stands between its ends (cells of a table) */
+  within?(sel: Sel, pa: string): boolean | undefined
+  /** whether what `sel` selects can be taken out: what cannot is copied by a drag */
+  removable?(sel: Sel): boolean
+  /** where the paragraph `p` stands now, after an edit elsewhere */
+  find?(p: P): string | undefined
+  /** takes what was moved away out, as a cut does; without it, as a deletion does */
+  remove?(sel: Sel): void
+  /** whether what is deleted stays, marked as deleted */
+  tracks?(): boolean
+  /** what `fn` edits is one step to undo */
+  together?(fn: () => void): void
   undo(): void
+  /** forgets what `redo` would bring back next */
+  dropRedo?(): void
   redo(): void
   toggle?(key: 'b' | 'i' | 'u'): void
   shortcut?(e: KeyboardEvent): boolean
@@ -99,10 +125,17 @@ export interface RichHost<P extends RichPara = RichPara> {
   allSelected?(): boolean
   /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported */
   deleteAcross?(s: Pos, e: Pos): Pos | null
+  /**
+   * Text was typed (not pasted) at `at`; `entered`: Enter was pressed there. What typing it finished (an address, a
+   * quoted word) may be changed now, as a step of its own.
+   */
+  onTyped?(at: Pos, text: string, entered?: boolean): void
   /** an IME composition ended and its text was put in: what waited for the end of it can be applied */
   composed?(): void
 }
 
+/** the browser's own commands for a format */
+const FORMAT_INPUT: Record<string, 'b' | 'i' | 'u'> = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' }
 const NAV = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
 /** keys that only hold or switch a modifier */
 const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock', 'OS'])
@@ -122,6 +155,99 @@ export function holdsParas(host: RichHost, sel: Sel): boolean {
 }
 
 const caret = (p: Pos): Sel => ({ a: p, f: p })
+
+/**
+ * Where a caret at (node, offset) stands: the box of the character after it, else the right edge of the one before. (The
+ * box of a collapsed range is none, or that of the whole element, at some of the places a caret is put.)
+ */
+function caretBox(node: Node, offset: number): { left: number; top: number; bottom: number } {
+  // (before or after an object: by the object's box)
+  if (node.nodeType === 1) {
+    for (const [at, after] of [[node.childNodes[offset], false], [node.childNodes[offset - 1], true]] as const) {
+      const obj = at?.nodeType === 1 && ((at as Element).matches('[data-obj]') ? (at as Element) : (at as Element).querySelector('[data-obj]'))
+      const box = obj && boxOf(obj)
+      if (box) return { left: after ? box.right : box.left, top: box.top, bottom: box.bottom }
+    }
+  }
+  let text = node.nodeType === 3 ? (node as Text) : null
+  if (!text) {
+    const at = node.childNodes[offset] ?? node
+    text = at.nodeType === 3 ? (at as Text) : (document.createTreeWalker(at, NodeFilter.SHOW_TEXT).nextNode() as Text | null)
+    offset = 0
+  }
+  if (text?.length) {
+    const range = document.createRange()
+    const i = Math.min(offset, text.length - 1)
+    range.setStart(text, i)
+    range.setEnd(text, i + 1)
+    const box = range.getBoundingClientRect()
+    if (box.height) return { left: offset > i ? box.right : box.left, top: box.top, bottom: box.bottom }
+  }
+  return (node.nodeType === 1 ? (node as Element) : node.parentElement!).getBoundingClientRect()
+}
+
+/**
+ * What `el` and all in it take in the line, or null. An inline element's own box is that of its font, not of a picture
+ * in it; what floats or is placed by itself is in no line.
+ */
+function boxOf(el: Element): { left: number; right: number; top: number; bottom: number } | null {
+  const css = getComputedStyle(el)
+  if (css.position === 'absolute' || css.position === 'fixed' || css.cssFloat !== 'none') return null
+  const own = el.getBoundingClientRect()
+  let box = own.width || own.height ? { left: own.left, right: own.right, top: own.top, bottom: own.bottom } : null
+  for (const child of el.children) {
+    const inner = boxOf(child)
+    if (inner) box = box ? { left: Math.min(box.left, inner.left), right: Math.max(box.right, inner.right), top: Math.min(box.top, inner.top), bottom: Math.max(box.bottom, inner.bottom) } : inner
+  }
+  return box
+}
+
+/**
+ * The place nearest to `x` on the first (or last) line of the rendered paragraph `p`, with the top and foot of that
+ * line. A place is beside a character, or before or after an object (a picture, a formula, a field drawn as one, a text
+ * box): an object is not gone into. A paragraph with neither has the one place at its start.
+ */
+function onLine(p: HTMLElement, first: boolean, x: number): { node: Node; offset: number; top: number; bottom: number } {
+  const range = document.createRange()
+  const rtl = getComputedStyle(p).direction === 'rtl'
+  const found: { node: Node; offset: number; top: number; bottom: number; x: number }[] = []
+  const characters = (n: Text) => {
+    for (let i = 0; i < n.length; i++) {
+      range.setStart(n, i)
+      range.setEnd(n, i + 1)
+      const box = range.getBoundingClientRect()
+      if (!box.height) continue
+      const at = { node: n, top: box.top, bottom: box.bottom }
+      found.push({ ...at, offset: i, x: rtl ? box.right : box.left })
+      // (after a break, a space or the filler of an empty line is the next place, or none)
+      if (n.data[i] !== '\n' && n.data[i] !== ' ' && n.data[i] !== '\u200b') found.push({ ...at, offset: i + 1, x: rtl ? box.left : box.right })
+    }
+  }
+  const walk = (el: Element) => {
+    el.childNodes.forEach((n, i) => {
+      if (n.nodeType === 3) return characters(n as Text)
+      if (n.nodeType !== 1 || (n as Element).classList.contains('de-marker')) return
+      if (!(n as Element).hasAttribute('data-obj')) return walk(n as Element)
+      const box = boxOf(n as Element)
+      if (!box) return
+      const at = { node: el, top: box.top, bottom: box.bottom }
+      found.push({ ...at, offset: i, x: rtl ? box.right : box.left }, { ...at, offset: i + 1, x: rtl ? box.left : box.right })
+    })
+  }
+  walk(p)
+  if (!found.length) {
+    const [node, offset] = domIn(p, partOf(p)[0])
+    const box = p.getBoundingClientRect()
+    return { node, offset, top: box.top, bottom: box.bottom }
+  }
+  // the line of the place that ends highest (starts lowest), and what stands beside it: by half its height, as the
+  // boxes of the letters of lines set close reach into each other
+  const edge = found.reduce((a, b) => ((first ? b.bottom < a.bottom : b.top > a.top) ? b : a))
+  const half = (edge.bottom - edge.top) / 2
+  const line = found.filter((c) => (first ? c.top < edge.bottom - half : c.bottom > edge.top + half))
+  const best = line.reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a))
+  return { node: best.node, offset: best.offset, top: Math.min(...line.map((c) => c.top)), bottom: Math.max(...line.map((c) => c.bottom)) }
+}
 /** the paragraph element a DOM node is in */
 const paraOf = (n: Node | null | undefined) => (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest<HTMLElement>('[data-pa]') ?? null
 
@@ -137,6 +263,8 @@ function keepDom(el: Node): () => void {
     }
   }
 }
+/** `at` is in `s`, or at one of its ends, all in one paragraph */
+const holds = (s: Sel, at: Pos) => s.a.pa === at.pa && s.f.pa === at.pa && Math.min(s.a.o, s.f.o) <= at.o && at.o <= Math.max(s.a.o, s.f.o)
 const sameSel = (a: Sel, b: Sel) => a.a.pa === b.a.pa && a.a.o === b.a.o && a.f.pa === b.f.pa && a.f.o === b.f.o
 
 // ---------------------------------------------------------------- model operations
@@ -258,10 +386,13 @@ export function typedOver(host: RichHost, sel: Sel): { sel: Sel; next?: string }
   return last === undefined ? { sel } : { sel: { a: s, f: { pa: last, o: plen(host.para(last)!.runs) } }, next }
 }
 
-/** the look of what starts at `a` of `runs` and is about to be deleted; undefined: an object, or a link (what is typed where one was is not in it) */
-function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
-  const run = sliceRuns(runs, a, b)[0]
-  if (run?.t !== 'text' || linkOf(run) !== undefined) return undefined
+/** the first text of [a, b) of `p` that says a look (see `firstText`): the mark of a note says its own, not that of text */
+const saysLook = (host: RichHost, p: RichPara | undefined, a: number, b: number): RRun | undefined => (p ? firstText(p.runs, a, b, host.noteMarks?.(p)) : undefined)
+
+/** the look of the text at [a, b) of `p` that is about to be deleted; undefined: no text, or a link's (what is typed where one was is not in it) */
+function lookGone(host: RichHost, p: RichPara | undefined, a: number, b: number): RRun | undefined {
+  const run = saysLook(host, p, a, b)
+  if (!run || linkOf(run) !== undefined) return undefined
   const { tc: _tc, cm: _cm, ...look } = run
   return { ...look, text: '' }
 }
@@ -269,8 +400,39 @@ function lookGone(runs: RRun[], a: number, b: number): RRun | undefined {
 /** the same for the selection `sel` */
 function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
   const [s, e] = ordered(host, sel)
-  const runs = host.para(s.pa)?.runs ?? []
-  return lookGone(runs, s.o, e.pa === s.pa ? e.o : plen(runs))
+  const p = host.para(s.pa)
+  return lookGone(host, p, s.o, e.pa === s.pa ? e.o : plen(p?.runs ?? []))
+}
+
+/**
+ * The look of what is put over the selection `sel`, one rule for typing, a paste and Replace: that of the first character
+ * it replaces, as in Word. Not looked at: what is no text (a picture, a field, a note's reference, a symbol), a note's
+ * own mark, text marked as deleted and a content control's prompt. Of a link that goes on beside what is replaced the
+ * new text is a part; of one replaced whole it has the look without the link's. Undefined: a caret, or nothing replaced
+ * says a look (it is then that at the caret)
+ */
+export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
+  if (collapsed(sel)) return undefined
+  const [s, e] = ordered(host, sel)
+  const p = host.para(s.pa)
+  const runs = p?.runs ?? []
+  // (over several paragraphs: of the first one. From its very end what is replaced first is its mark: the look at the caret)
+  const b = e.pa === s.pa ? e.o : plen(runs)
+  const first = saysLook(host, p, s.o, b)
+  if (!first) {
+    // (a prompt replaced: not its look, nor that of what is left of it beside the new text)
+    if (!sliceRuns(runs, s.o, b).some((r) => r.ph)) return undefined
+    const answered = runs.filter((r) => !r.ph)
+    const near = lookAt(answered, plen(splitRuns(runs, s.o)[0].filter((r) => !r.ph)))
+    return near && { ...near, tc: undefined, cm: undefined }
+  }
+  const { tc: _tc, cm: _cm, fld, fn, ...look } = first
+  // (of a field's result only where that goes on before it: put at its start, the new text is no part of it)
+  const before = splitRuns(runs, s.o)[0].at(-1)
+  const result = fld && before?.fld === fld && before.fn === fn ? { fld, fn } : {}
+  const link = linkOf(first)
+  const own = link === undefined || link === linkIn(host, sel) ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+  return { ...own, ...result }
 }
 
 /** the look the caret at `sel` keeps from what was deleted there (see `goingOn`) */
@@ -353,7 +515,8 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
   return r && outOfLink(r)
 }
 
-function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null {
+/** `exact`: it goes where `sel` says, among the letters it is one of (see `newIn`) */
+export function planAt(host: RichHost, sel: Sel, split = false, exact = false): Plan<RichPara> | null {
   if (!collapsed(sel)) {
     const plan = planDelete(host, sel)
     if (plan && !plan.applied) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
@@ -361,6 +524,7 @@ function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null 
   }
   const p = host.para(sel.a.pa)
   if (!p) return null
+  if (exact) return { pas: [sel.a.pa], paras: [p], at: sel.a }
   let o = beforeMark(host, p, sel.a.o)
   // (where text was just deleted it is put back as it stood: a letter of a field's result corrected stays in it)
   if (!mendingAt(host, sel.a)) o = outOfField(p.runs, o)
@@ -389,7 +553,7 @@ export function opInsertRuns(
   if (after) lines = lines.slice(0, -1)
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
-  const kept = lookKept(host, sel)
+  const kept = lookKept(host, sel) ?? lookOver(host, sel)
   const plan = planAt(host, sel, lines.length > 1 || !!after)
   if (!plan) return
   const p = plan.paras[0]
@@ -426,17 +590,75 @@ export function opInsertRuns(
   host.replace(after ? [...plan.pas, next!] : plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: after ? 0 : plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, after ? plen(after.runs) + 1 : plen(right)] })
 }
 
-export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts) {
+/**
+ * Letters an input method took back at the caret and wrote anew (a word gone on with), and what of that is new. `over`: how
+ * many of the new ones stand for one that was there, and keep its look (`look`); `after`: how far behind them the caret is.
+ * `within`, `held`: the link and the content control these letters are in, which the new ones are in too.
+ */
+interface Rewritten {
+  over: number
+  after: number
+  look?: RRun
+  within?: string
+  held?: unknown
+}
+
+/**
+ * What is new in `text`, which an input method wrote in place of the letters in `sel`: the rest of them is not touched.
+ * Null: something else than letters is to go with them (a field, a note's mark, a picture, a line break).
+ */
+function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string; again: Rewritten } | null {
+  const [s, e] = ordered(host, sel)
+  const p = host.para(s.pa)
+  if (s.pa !== e.pa || !p || /[\r\n\v]/.test(text)) return null
+  // (what shows nothing, a field's mark or a bookmark, is not looked at here)
+  const letters: { c: string; o: number; run: RRun; struck: boolean }[] = []
+  let pos = 0
+  for (const run of p.runs) {
+    const from = pos
+    pos += rlen(run)
+    if (pos <= s.o || from >= e.o) continue
+    if (run.t === 'text') for (let o = Math.max(from, s.o); o < Math.min(pos, e.o); o++) letters.push({ c: run.text![o - from], o, run, struck: (run.tc as { k?: string } | undefined)?.k === 'del' })
+    else if (!quiet(run)) return null
+  }
+  if (!letters.length) return null
+  const was = letters.map((l) => l.c).join('')
+  if (was.includes('\n')) return null
+  // (text marked as deleted is no longer there: a letter equal to one of it is new)
+  const struck = letters.some((l) => l.struck)
+  const d = struck ? { at: 0, del: was.length, ins: text.length } : textDiff(was, text) ?? { at: was.length, del: 0, ins: 0 }
+  const gone = letters.slice(d.at, d.at + d.del)
+  const end = letters[letters.length - 1].o + 1
+  const a = gone[0]?.o ?? (d.at ? letters[d.at - 1].o + 1 : letters[0].o)
+  const b = gone.length ? gone[gone.length - 1].o + 1 : a
+  const marks = fieldUnits(p.runs)
+  for (let o = a; o < b; o++) if (marks.has(o)) return null
+  if (host.noteMarks?.(p).some((m) => m.at < end && m.end > letters[0].o)) return null
+  const live = gone.filter((l) => !l.struck)
+  const { run: near } = live[0] ?? gone[0] ?? letters[Math.max(0, d.at - 1)]
+  const { tc: _tc, cm: _cm, ...look } = near
+  const at = (o: number): Pos => ({ pa: s.pa, o })
+  return {
+    sel: { a: at(a), f: at(b) },
+    text: text.slice(d.at, d.at + d.ins),
+    again: { over: Math.min(live.length, d.ins), after: end - b, look: { ...look, text: '' }, within: linkOf(near), held: standsAt(near) },
+  }
+}
+
+/** `again`: the text is written in place of letters taken back (see `newIn`) */
+export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
   const chosen = sel
   if (text) sel = typedOver(host, sel).sel
-  const within = linkIn(host, sel, text)
-  const held = heldIn(host, sel)
-  const kept = lookKept(host, sel)
-  const gone = text ? undefined : (kept ?? goneFrom(host, sel))
-  const plan = planAt(host, sel)
+  const within = again ? again.within : linkIn(host, sel, text)
+  const held = again ? again.held : heldIn(host, sel)
+  // (of letters an input method wrote again, the look is theirs: see `newIn`)
+  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel))
+  const gone = text ? undefined : (lookKept(host, sel) ?? goneFrom(host, sel))
+  const plan = planAt(host, sel, false, !!again)
   if (!plan) return
   const style = host.pendingStyle?.()
-  host.clearPending?.()
+  // (a composition given up, or no letter more than were there: what was chosen is still for what is typed next)
+  if (text.length > (again?.over ?? 0)) host.clearPending?.()
   const p = plan.paras[0]
   const o = plan.at.o
   // (a vertical tab is a line break within its paragraph: PowerPoint and Word write Shift+Enter so in plain text)
@@ -444,12 +666,17 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   if (lines.length === 1 || opts?.label === 'linebreak' || host.keepsLines?.(p)) {
     // (a code block keeps pasted lines as its own)
     const t = lines.join('\n')
-    const runs = insertText(p.runs, o, t, style, plainRun(host, p), within, kept, held)
+    // (what was chosen at the caret is not for letters that were there)
+    const old = style && again ? again.over : 0
+    const before = insertText(p.runs, o, t.slice(0, old), undefined, plainRun(host, p), within, again?.look, held)
+    const runs = insertText(before, o + old, t.slice(old), style, plainRun(host, p), within, kept ?? (old ? undefined : again?.look), held)
     // (typed out of a link: how it looks without that is the document's to say)
     const look = linkOf(kept ?? lookAt(p.runs, o, within))
-    const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look
-    const at = { pa: plan.at.pa, o: o + t.length }
-    const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o] })
+    // (or a link replaced whole: how its text looks outside it is a guess too)
+    const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look || (kept?.d as { link?: unknown } | undefined)?.link === null
+    const after = again?.after ?? 0
+    const at = { pa: plan.at.pa, o: o + t.length + after }
+    const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o], ...(after ? { after } : {}) })
     // (nothing put in: what was there is still being put right)
     mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, t ? undefined : (held ?? null), gone)
     return
@@ -513,15 +740,19 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
     if (at < o && !word) return opBackspace(host, caret({ pa, o: at }))
     const [a, b] = markWhole(host, p, from, o)
     const now = host.replace([pa], [host.withRuns(p, deleteRange(p.runs, a, b))], caret({ pa, o: a }), { label: 'delete', keep: [a, plen(p.runs) - b] })
-    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, lookGone(p.runs, a, b))
+    mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, lookGone(host, p, a, b))
     return
   }
   if (host.backspaceAtStart?.(pa, p)) return
-  const prev = host.prev(pa)
+  let prev = host.prev(pa)
+  const between: string[] = []
+  for (; prev && host.unseen?.(prev); prev = host.prev(prev)) between.unshift(prev)
   const pp = prev ? host.para(prev) : undefined
   if (!prev || !pp) return
   const merged = host.join(pp, p, normalize([...pp.runs, ...p.runs]))
-  host.replace([prev, pa], [merged], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', keep: [plen(pp.runs), plen(p.runs)] })
+  // (what is hidden between them stays, after the two)
+  const kept = between.map((x) => host.para(x)!)
+  host.replace([prev, ...between, pa], [merged, ...kept], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', ...(kept.length ? {} : { keep: [plen(pp.runs), plen(p.runs)] }) })
 }
 
 export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
@@ -548,11 +779,14 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
     mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, kept)
     return
   }
-  const next = host.next(pa)
+  let next = host.next(pa)
+  const between: string[] = []
+  for (; next && host.unseen?.(next); next = host.next(next)) between.push(next)
   const np = next ? host.para(next) : undefined
   if (!next || !np) return void host.deleteAtEnd?.(pa, p)
   const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
-  host.replace([pa, next], [merged], caret({ pa, o }), { label: 'merge', keep: [len, plen(np.runs)] })
+  const kept = between.map((x) => host.para(x)!)
+  host.replace([pa, ...between, next], [merged, ...kept], caret({ pa, o }), { label: 'merge', ...(kept.length ? {} : { keep: [len, plen(np.runs)] }) })
 }
 
 // ---------------------------------------------------------------- DOM mapping
@@ -648,6 +882,8 @@ export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null 
   let least = Infinity
   for (const p of root.querySelectorAll<HTMLElement>('[data-pa]')) {
     const r = p.getBoundingClientRect()
+    // (not shown: in a hidden row of a table)
+    if (!r.width && !r.height) continue
     const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
     if (d < least) [best, least] = [p, d]
   }
@@ -832,7 +1068,10 @@ export function focusWithSelection(element: HTMLElement) {
 
 export class RichInput {
   root: HTMLElement | null = null
+  private out = new WayOut()
   private composing: Sel | null = null
+  /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
+  private takenBack = false
   /** the composition was kept away from a DOM selection: takes its text out of the DOM, selects again what was */
   private putBack: (() => void) | null = null
   private justComposed = ''
@@ -870,6 +1109,8 @@ export class RichInput {
   private held = false
   private onAct = () => {
     this.acts++
+    // (no pointer is pressed during a drag: one that is says that one is over)
+    this.dragged = null
     this.held = true
   }
   private onRelease = () => {
@@ -910,6 +1151,9 @@ export class RichInput {
     root.addEventListener('copy', this.onCopy)
     root.addEventListener('cut', this.onCopy)
     root.addEventListener('dragstart', this.onDragStart)
+    root.addEventListener('drop', this.onDrop)
+    // (on the document: the element dragged may be drawn anew before its drag ends)
+    document.addEventListener('dragend', this.onDragEnd, true)
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
     document.addEventListener('pointercancel', this.onRelease, true)
@@ -935,6 +1179,8 @@ export class RichInput {
     r.removeEventListener('copy', this.onCopy)
     r.removeEventListener('cut', this.onCopy)
     r.removeEventListener('dragstart', this.onDragStart)
+    r.removeEventListener('drop', this.onDrop)
+    document.removeEventListener('dragend', this.onDragEnd, true)
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
     document.removeEventListener('pointercancel', this.onRelease, true)
@@ -966,8 +1212,27 @@ export class RichInput {
     return !!root && (active === root || !!active && root.contains(active))
   }
 
+  /** whether it is on the page */
+  get attached() {
+    return !!this.root
+  }
+
   get isComposing() {
     return !!this.composing
+  }
+
+  /** an input method is composing at `at` (or over it): for the document the caret is still there, though it moves with the text composed */
+  composingAt(at: Pos): boolean {
+    return !!this.composing && holds(this.composing, at)
+  }
+
+  /**
+   * `sel`, or while an input method composes the caret its text is for: the browser moves its own through that text, of
+   * which the document has nothing yet
+   */
+  placed(sel: Sel): Sel {
+    const c = this.composing
+    return c && collapsed(sel) && c.a.pa === sel.a.pa && c.f.pa === sel.a.pa ? caret(ordered(this.host, c)[1]) : sel
   }
 
   readSel(): Sel | null {
@@ -1177,14 +1442,27 @@ export class RichInput {
     return a && f ? { a, f } : null
   }
 
+  private type(sel: Sel, text: string, opts?: ReplaceOpts) {
+    opInsert(this.host, sel, text, opts)
+    this.host.onTyped?.(ordered(this.host, sel)[0], text)
+  }
+
   private onBeforeInput = (e: InputEvent) => {
     const t = e.inputType
-    if (this.composing || t === 'insertCompositionText') return
+    if (this.composing || t === 'insertCompositionText') {
+      // (Ctrl+B while composing: for the text composed. Left to the browser it would be written into the page alone)
+      const key = FORMAT_INPUT[t]
+      if (key) {
+        e.preventDefault()
+        this.host.toggle?.(key)
+      }
+      return
+    }
     if (t === 'deleteCompositionText' || t === 'insertFromComposition') {
       if (e.cancelable) e.preventDefault()
       if (t === 'insertFromComposition' && e.data && e.data !== this.justComposed) {
         const sel = this.live()
-        if (sel) opInsert(this.host, sel, e.data, { remount: true })
+        if (sel) this.type(sel, e.data, { remount: true })
       }
       this.justComposed = ''
       return
@@ -1198,14 +1476,16 @@ export class RichInput {
       case 'insertText':
       case 'insertReplacementText': {
         const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
-        opInsert(h, t === 'insertReplacementText' && target ? target : sel, text)
+        if (t === 'insertText') this.type(sel, text)
+        else opInsert(h, target ?? sel, text)
         break
       }
       case 'insertParagraph':
         opEnter(h, sel)
+        h.onTyped?.(ordered(h, sel)[0], '\n', true)
         break
       case 'insertLineBreak':
-        opInsert(h, sel, '\n', { label: 'linebreak' })
+        this.type(sel, '\n', { label: 'linebreak' })
         break
       case 'insertFromPaste':
       case 'insertFromDrop':
@@ -1245,13 +1525,9 @@ export class RichInput {
         h.redo()
         break
       case 'formatBold':
-        h.toggle?.('b')
-        break
       case 'formatItalic':
-        h.toggle?.('i')
-        break
       case 'formatUnderline':
-        h.toggle?.('u')
+        h.toggle?.(FORMAT_INPUT[t])
         break
     }
   }
@@ -1259,6 +1535,8 @@ export class RichInput {
   private onCompStart = () => {
     const sel = this.live()
     this.composing = sel
+    const was = this.last
+    this.takenBack = !!sel && !!was && !collapsed(sel) && collapsed(was) && holds(sel, was.a)
     this.putBack = this.setAside(sel)
   }
 
@@ -1324,8 +1602,16 @@ export class RichInput {
     if (!sel) return
     this.justComposed = e.data ?? ''
     // always rebuild the paragraph: the IME mutated its DOM
-    if (e.data) opInsert(this.host, sel, e.data, { remount: true })
-    else opInsert(this.host, sel, '', { remount: true })
+    const text = e.data ?? ''
+    const again = this.takenBack ? newIn(this.host, sel, text) : null
+    if (again) {
+      opInsert(this.host, again.sel, again.text, { remount: true }, again.again)
+      this.host.onTyped?.(ordered(this.host, sel)[0], text)
+    } else {
+      if (this.takenBack) this.host.clearPending?.()
+      if (text) this.type(sel, text, { remount: true })
+      else opInsert(this.host, sel, '', { remount: true })
+    }
     setTimeout(() => (this.justComposed = ''), 0)
     this.host.composed?.()
   }
@@ -1341,10 +1627,14 @@ export class RichInput {
   private keyDown(e: KeyboardEvent) {
     if (e.isComposing || this.composing) return
     const k = keyOf(e)
+    // Tab after an Escape that nothing else used is the browser's: the keyboard's way out of the text
+    const leaves = e.key !== 'Escape' && this.out.takes(e)
     if (this.host.shortcut?.(e)) {
       e.preventDefault()
       return
     }
+    if (e.key === 'Escape') return this.out.arm(!e.defaultPrevented)
+    if (leaves) return
     if (cmd(e) && !e.altKey) {
       if (k === 'z') {
         e.preventDefault()
@@ -1381,6 +1671,10 @@ export class RichInput {
       e.preventDefault()
       return
     }
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mod && !e.altKey && this.crossCell(e.key, e.shiftKey, due)) {
+      e.preventDefault()
+      return
+    }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.shiftKey && !e.altKey) {
       if (at && collapsed(at) && this.host.arrow?.(at, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
       return
@@ -1393,7 +1687,7 @@ export class RichInput {
       e.preventDefault()
       const sel = this.live()
       if (!sel) return
-      if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) opInsert(this.host, sel, '\t')
+      if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) this.type(sel, '\t')
     }
   }
 
@@ -1448,20 +1742,143 @@ export class RichInput {
     const next = extend ? { a: sel.a, f } : caret(f)
     if (!this.restore(next)) return false
     this.host.moved?.(next)
-    // shown: the view scrolls to it (the browser does that for the caret it moves itself)
-    const n = getSel(root)?.focusNode
-    const r = n && document.createRange()
-    if (r && n) {
-      r.setStart(n, getSel(root)!.focusOffset)
-      const box = r.getBoundingClientRect()
-      let sc = root.parentElement
-      while (sc && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement
-      const view = sc?.getBoundingClientRect()
-      if (sc && view && box.height) {
-        if (box.bottom > view.bottom - 8) sc.scrollTop += box.bottom - view.bottom + 48
-        else if (box.top < view.top + 8) sc.scrollTop -= view.top - box.top + 48
+    this.reveal()
+    return true
+  }
+
+  /** the view scrolls to a caret put by hand (the browser does that for one it moves itself) */
+  private reveal() {
+    const root = this.root
+    const n = root && getSel(root)?.focusNode
+    if (!root || !n) return
+    const box = caretBox(n, getSel(root)!.focusOffset)
+    let sc = root.parentElement
+    while (sc && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement
+    const view = sc?.getBoundingClientRect()
+    if (!sc || !view || box.bottom <= box.top) return
+    if (box.bottom > view.bottom - 8) sc.scrollTop += box.bottom - view.bottom + 48
+    else if (box.top < view.top + 8) sc.scrollTop -= view.top - box.top + 48
+  }
+
+  /** where across the page an up / down arrow taken by hand was going, and the caret it left there */
+  private goal: { x: number; at: Pos } | null = null
+
+  /**
+   * The arrows in a table row cut by a page end. The parts of the row stand one after the other in the DOM (cell A, cell
+   * B; on the next page cell A, cell B again), which is not the order of the text: the browser would go from one cell
+   * into another. So at the edge of what a part shows of a cell the caret goes where the text goes on: down and up to the
+   * cell's other part, else the row below or above, at the same place across; right and left to the next character.
+   */
+  private crossCell(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', extend: boolean, due: Sel | null): boolean {
+    const root = this.root
+    // (a plain up or down arrow with a selection goes from the end it points to: there first, then as from a caret)
+    if (root && !extend && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      const sel = this.readSel()
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('tr[data-tr]'), (tr) => tr.dataset.tr)
+      if (sel && !collapsed(sel) && (!due || sameSel(sel, due)) && new Set(rows).size < rows.length) {
+        const end = caret(ordered(this.host, sel)[key === 'ArrowDown' ? 1 : 0])
+        if (this.restore(end)) {
+          this.host.moved?.(end)
+          due = null
+        }
       }
     }
+    const s = root && selPoints(root)
+    const node = s?.focusNode
+    const el = node && (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest<HTMLElement>('[data-pa]')
+    if (!root || !s || !node || !el || !root.contains(el)) return false
+    const sel = this.readSel()
+    const para = sel && this.host.para(sel.f.pa)
+    if (!sel || !para || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
+    const path = sel.f.pa.split('.').map(Number)
+    if (path.length !== 4 && path.length !== 1) return false
+    const vertical = key === 'ArrowUp' || key === 'ArrowDown'
+    const dir = vertical ? (key === 'ArrowDown' ? 1 : -1) : (key === 'ArrowRight') !== (getComputedStyle(el).direction === 'rtl') ? 1 : -1
+    // (not into what takes no place: a hidden paragraph, a hidden row)
+    const there = (x: Element) => !x.classList.contains('de-gone') && !(x.closest('tr') as HTMLTableRowElement | null)?.hidden
+    const rowParts = (bi: number, ri: number) => [...root.querySelectorAll<HTMLTableRowElement>(`tr[data-tr="${bi}.${ri}"]`)]
+    // (what turned text or a row of exact height stands in is between the cell and its paragraphs)
+    const textIn = (td: Element) => [...td.querySelectorAll<HTMLElement>(':scope > [data-pa], :scope > .de-turn > [data-pa], :scope > .de-cut > [data-pa]')].filter(there)
+    const [bi, ri, ci] = path
+    const inTable = path.length === 4
+    /** the row next to here in the direction of the arrow: of the body, only upwards into the table before */
+    let row = inTable ? ri + dir : -1
+    let table = bi
+    if (!inTable) {
+      if (dir > 0) return false
+      table = bi - 1
+      row = root.querySelectorAll(`tr[data-tr^="${table}."]`).length - 1
+      while (row >= 0 && !rowParts(table, row).length) row--
+    }
+    if (!(rowParts(table, row).length > 1 || (inTable && rowParts(bi, ri).length > 1))) return false
+
+    // at the edge of what stands here? Up and down within a cell of a cut row, at the edge of the paragraph already:
+    // the browser does not stop at one without text, and goes on into the other cell
+    const mine = inTable ? textIn(el.closest('td')!) : [el]
+    if (el !== mine[dir > 0 ? mine.length - 1 : 0]) {
+      let beside = dir > 0 ? el.nextElementSibling : el.previousElementSibling
+      while (beside && !there(beside)) beside = dir > 0 ? beside.nextElementSibling : beside.previousElementSibling
+      if (!vertical || rowParts(bi, ri).length < 2 || beside !== mine[mine.indexOf(el) + dir]) return false
+    }
+    const [from, to] = partOf(el)
+    let x = 0
+    // (a part that ends with a line break: before it is the end of the last line, and the browser goes on from there)
+    const broken = !vertical && dir > 0 && to !== Infinity && sel.f.o === to - 1 && runsText(para.runs)[to - 1] === '\n'
+    if (vertical) {
+      const box = caretBox(node, s.focusOffset)
+      x = this.goal && !extend && this.goal.at.pa === sel.f.pa && this.goal.at.o === sel.f.o ? this.goal.x : box.left
+      const edge = onLine(el, dir < 0, x)
+      const mid = (box.top + box.bottom) / 2
+      if (mid < edge.top - 1 || mid > edge.bottom + 1) return false
+    } else if (!broken && (dir > 0 ? to !== Infinity || sel.f.o < plen(para.runs) : from > 0 || sel.f.o > 0)) return false
+
+    /** the paragraphs of a cell, over the parts of its row, in the order of the text */
+    const cell = (t: number, r: number, c: number) => rowParts(t, r).flatMap((tr) => textIn(tr.querySelector(`:scope > td[data-ci="${c}"]`) ?? tr.ownerDocument.createElement('td')))
+    const end = (list: HTMLElement[]) => list[dir > 0 ? 0 : list.length - 1]
+    let target: HTMLElement | undefined
+    if (inTable) {
+      const own = cell(bi, ri, ci)
+      target = own[own.indexOf(el) + dir]
+      for (let c = ci + dir; !target && !vertical && c >= 0 && rowParts(bi, ri).some((tr) => tr.querySelector(`:scope > td[data-ci="${c}"]`)); c += dir) target = end(cell(bi, ri, c))
+    }
+    for (let r = row; !target && r >= 0 && rowParts(table, r).length; r += dir) {
+      const parts = rowParts(table, r)
+      if (dir < 0) parts.reverse()
+      const tds = parts.flatMap((tr) => [...tr.querySelectorAll<HTMLTableCellElement>(':scope > td[data-ci]')].filter((td) => textIn(td).length))
+      if (!vertical) {
+        const all = tds.map((td) => Number(td.dataset.ci))
+        if (all.length) target = end(cell(table, r, dir > 0 ? Math.min(...all) : Math.max(...all)))
+        continue
+      }
+      const under = tds.find((td) => {
+        const box = td.getBoundingClientRect()
+        return x >= box.left && x < box.right
+      })
+      const td = under ?? tds[0]
+      if (td) target = end(textIn(td))
+    }
+    // out of the table: the paragraph of the body beside it
+    if (!target && inTable) target = end([...root.querySelectorAll<HTMLElement>(`.de-page-inner [data-pa="${bi + dir}"]`)])
+    if (!target && !broken) return false
+
+    let f: Pos
+    if (broken) f = { pa: sel.f.pa, o: to }
+    else if (vertical) {
+      const found = onLine(target!, dir > 0, x)
+      getSel(root)?.collapse(found.node, found.offset)
+      const read = this.readSel()
+      if (!read) return false
+      f = read.f
+    } else {
+      const other = this.host.para(target!.dataset.pa!)
+      if (!other) return false
+      f = { pa: target!.dataset.pa!, o: dir > 0 ? 0 : plen(other.runs) }
+    }
+    const next = extend ? { a: sel.a, f } : caret(f)
+    if (!this.restore(next)) return false
+    this.goal = vertical ? { x, at: f } : null
+    this.host.moved?.(next)
+    this.reveal()
     return true
   }
 
@@ -1473,6 +1890,7 @@ export class RichInput {
     // (not the press that opens a menu over the selection)
     if (!e?.button) this.whole = null
     this.acts++
+    this.out.arm(false)
     this.expected = null
     this.pressed = performance.now()
   }
@@ -1494,13 +1912,81 @@ export class RichInput {
    * lands there. Not when a press of the mouse brings the focus: the caret goes where it was pressed.
    */
   private onFocus = () => {
+    this.out.arm(false)
     if (performance.now() - this.pressed < 100 || this.composing || this.override || !this.lastSel || this.readSel()) return
     this.restore(this.lastSel, false)
   }
 
+  /** the selection being dragged, from dragstart to the drop or the end of the drag */
+  private dragged: Sel | null = null
+
   private onDragStart = (e: DragEvent) => {
     const sel = this.live()
+    this.dragged = sel && !collapsed(sel) ? sel : null
     if (sel && e.dataTransfer) this.host.drag?.(sel, e.dataTransfer)
+  }
+
+  private onDragEnd = () => {
+    this.dragged = null
+  }
+
+  /**
+   * What was dragged from this text is moved here, in one step. The browser's own way is two edits, a deletion and an
+   * insertion, the second at a place read after the first redrew the text, and sometimes only the first: not taken.
+   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point).
+   */
+  private onDrop = (e: DragEvent) => {
+    const src = this.dragged
+    this.dragged = null
+    if (!src || !this.root) return
+    e.preventDefault()
+    // (a drop on what is not edited here, a header, a text box, a table in a cell: nothing, as the browser has it)
+    const shut = (e.target as Element).closest?.('[contenteditable=false]')
+    if (shut && shut !== this.root && this.root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
+    const to = posAtPoint(this.root, e.clientX, e.clientY)
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+    if (to) this.move(src, to, mac ? e.altKey : e.ctrlKey)
+  }
+
+  /** moves (`copy`: copies) the selection `src` to `to`; into itself, nothing */
+  private move(src: Sel, to: Pos, copy: boolean) {
+    const h = this.host
+    const [s, e] = ordered(h, src)
+    const past = (a: Pos, b: Pos) => h.cmp(a.pa, b.pa) || a.o - b.o
+    // (the paragraph itself, not its address: taking the source out moves those)
+    const target = h.para(to.pa)
+    if (!target || (h.within?.(src, to.pa) ?? (past(to, s) >= 0 && past(to, e) <= 0))) return
+    if (h.removable && !h.removable(src)) copy = true
+    const data = new DataTransfer()
+    const carried = h.carry ? h.carry(src, data, copy) : !!h.copy?.(src, data, false)
+    if (h.carry && !carried) return
+    const lines = (h.span(s.pa, e.pa) ?? []).map((pa) => sliceRuns(h.para(pa)!.runs, pa === s.pa ? s.o : 0, pa === e.pa ? e.o : plen(h.para(pa)!.runs)))
+    const put = (at: Pos) => {
+      const p = h.para(at.pa)
+      if (p && h.keepsLines?.(p)) opInsert(h, caret(at), data.getData('text/plain'))
+      else if (!(carried && h.pasteRich?.(caret(at), data)) && lines.length) opInsertRuns(h, caret(at), lines)
+    }
+    const take = () => (h.remove ? h.remove(src) : opDelete(h, src))
+    let lost = false
+    const step = () => {
+      const after = past(to, e) > 0
+      if (copy) return put(to)
+      // (what comes before the source is unmoved by taking it out; so is the source by what goes in after it, which is
+      // the order where what is taken out stays, marked deleted: nothing moves up there)
+      if (after && h.tracks?.()) return void (put(to), take())
+      take()
+      if (!after) return put(to)
+      // what stood after the source moved up
+      if (to.pa === e.pa) return put({ pa: s.pa, o: s.o + to.o - e.o })
+      const pa = h.find?.(target)
+      if (pa !== undefined) return put({ pa, o: to.o })
+      // (nowhere to put it: it is not taken out either)
+      lost = true
+    }
+    if (h.together) h.together(step)
+    else step()
+    // (nothing happened: there is nothing to bring back either)
+    if (lost) h.undo(), h.dropRedo?.()
   }
 
   private onCopy = (e: ClipboardEvent) => {

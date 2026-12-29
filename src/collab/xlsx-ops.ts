@@ -28,6 +28,7 @@ export type PBookOp =
   | { op: 'rename'; path: string; name: string; was?: string }
   | { op: 'delete'; path: string }
   | { op: 'move'; path: string; to: number }
+  | { op: 'hide'; path: string; hidden: boolean }
   | { op: 'duplicate'; path: string }
 
 /**
@@ -198,6 +199,13 @@ function shiftSheetOp(op: SheetOp, axis: 'row' | 'col', at: number, n: number): 
       const calc = op.calc && x !== null ? { ...op.calc, [axis === 'row' ? 'r' : 'c']: x } : undefined
       const { down: _d, right: _g, rows: _r, calc: _c, ...rest } = op
       return down || right || rows || calc ? { ...rest, ...(down ? { down } : {}), ...(right ? { right } : {}), ...(rows ? { rows } : {}), ...(calc ? { calc } : {}) } : null
+    }
+    case 'outline': {
+      const axis = op.axis === 'rows' ? 'row' : 'col'
+      const moved = (runs: [number, number][]) => runs.flatMap(([a, b]) => { const s = span(a, b, axis); return s ? [s] : [] })
+      const marks = op.marks.flatMap(([i, on]): [number, boolean][] => { const s = span(i, i, axis); return s ? [[s[0], on]] : [] })
+      const next = { ...op, hide: moved(op.hide), show: moved(op.show), marks }
+      return next.hide.length || next.show.length || marks.length ? next : null
     }
     case 'hideRows':
     case 'hideCols': {
@@ -661,10 +669,10 @@ const commentMoved = (o: XOp, p: XOp) => {
 const overlap = (a: Range, b: Range) => a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
 
 /**
- * A filter or a sort that does not say its rows (there are too many to say): they are worked out from the cells where
+ * A filter or a sort that does not say its rows (there are too many to say), or a group opened where a filter may keep some shut: they are worked out from the cells where
  * it is applied, also from those of other sheets its formulas read.
  */
-const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.op.hidden) || (o.op.op === 'sort' && !o.op.order))
+const fromCells = (o: XOp) => o.t === 'sheet' && ((o.op.op === 'filterBy' && !o.op.hidden) || (o.op.op === 'sort' && !o.op.order) || (o.op.op === 'outline' && o.op.axis === 'rows' && o.op.show.length > 0))
 
 /**
  * An edit of a selection that names no runs of rows to leave out. The editors of this revision always name them (none
@@ -675,13 +683,16 @@ const byFilter = (o: XOp) =>
   o.t === 'fmt' ? !isRuns(o.patch.skip, MAX_TEXT_ROWS) : o.t === 'replace' ? !isRuns(o.skip, MAX_TEXT_ROWS) : o.t === 'sheet' && (o.op.op === 'fill' || (o.op.op === 'clear' && !o.op.hidden) || (o.op.op === 'paste' && !o.op.moved && !o.op.kept)) && !isRuns(o.op.skip, MAX_TEXT_ROWS)
 
 /** what changes which rows the filter hides */
-const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'sort')
+const hides = (o: XOp) => o.t === 'sheet' && (o.op.op === 'filter' || o.op.op === 'filterBy' || o.op.op === 'hideRows' || o.op.op === 'outline' || o.op.op === 'sort')
 
 /** whether remote ops interact with pending local ones (→ rebase) */
 export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   if (remote.some((o) => isStructural(o) || o.t === 'revert')) return true
   // the same cells everywhere: those the room has, without what is typed here and not sequenced yet
   if (pending.some(fromCells) || remote.some(fromCells)) return true
+  // a fold remembers which rows it found hidden: before or after another change of that, it remembers other ones
+  const folds = (o: XOp) => o.t === 'sheet' && o.op.op === 'outline' && o.op.axis === 'rows'
+  if ((pending.some(folds) && remote.some(hides)) || (remote.some(folds) && pending.some(hides))) return true
   if ((pending.some(byFilter) && remote.some(hides)) || (remote.some(byFilter) && pending.some(hides))) return true
   // Comments set on both sides: the one sequenced first is applied first everywhere. Not only the same comment set
   // twice: a cell holds one thread, and a thread set on a cell that has one answers it (`XlsxComments.place`), so which
@@ -719,6 +730,10 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
   const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'
   if ((pending.some(headers) && remote.some(writes)) || (remote.some(headers) && pending.some(names))) return true
+  // A formula that may say how the workbook reads the dates in formulas does so when it is the first with such dates:
+  // any write of cells on the other side may be of another, or take the last one away.
+  const orders = (o: XOp) => o.t === 'set' && o.cells.some((c) => c.read?.[0] === 'f' && c.read[1] !== undefined)
+  if ((pending.some(orders) && remote.some(writes)) || (remote.some(orders) && pending.some(writes))) return true
   const fp = remote.flatMap(footprints)
   return pending.some((p) => footprints(p).some((a) => fp.some((b) => b.sheet === a.sheet && overlap(a.range, b.range))))
 }

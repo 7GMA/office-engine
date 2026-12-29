@@ -14,7 +14,7 @@ import { useFileOps, useSelectAll, useViewer } from '../common/Slots'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
-import { formatNumber, useStrings, type Strings } from '../strings'
+import { formatNumber, langOf, useStrings, type Strings } from '../strings'
 import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
 import { NoteCard, noteAt, NoteMarks, notesOf, type OpenNote, type PdfNote } from './notes'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
@@ -63,7 +63,7 @@ function useFault(ranges: Ranges | null): Fault | null {
 function Lost({ fault, ranges, say }: { fault: Fault; ranges: Ranges; say?: boolean }) {
   const t = useStrings()
   return (
-    <div className="de-error" role={say ? 'status' : undefined}>
+    <div className="de-error" role={say ? 'status' : undefined} lang={langOf(t)}>
       <div>{t.pdf.fault[fault]}</div>
       <button
         type="button"
@@ -231,7 +231,7 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', notes = true, onSt
   if (error)
     return (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.pdf.notShown}</strong>
           <div>{error}</div>
         </div>
@@ -241,7 +241,7 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', notes = true, onSt
     return (
       <div className="de-center">
         {locked && !prompt ? (
-          <div className="de-error" role="alert">
+          <div className="de-error" role="alert" lang={langOf(t)}>
             <strong>{t.pdf.notShown}</strong>
             <div>{t.pdf.password}</div>
             <PasswordButton onClick={() => askPassword(locked, false, false)} />
@@ -289,20 +289,25 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / (first.w * PX))) : 1
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
   const s = z * PX
+  // "Fit" is the first page's: one wider than it is drawn smaller, so that every page has its sides in view
+  const room = zoom === 'fit' && size.w ? size.w - PAD * 2 : Infinity
+  /** CSS pixels per point of a page `w` points wide */
+  const scaleOf = useCallback((w: number) => Math.min(s, Math.max(0.2 * PX, room / w)), [s, room])
   const layout = useMemo(() => {
     const tops = new Float64Array(count + 1)
     let y = PAD
     let maxW = 0
     for (let i = 0; i < count; i++) {
       const sz = sizes.current[i] ?? first
+      const k = scaleOf(sz.w)
       tops[i] = y
-      y += sz.h * s + GAP
-      maxW = Math.max(maxW, sz.w)
+      y += sz.h * k + GAP
+      maxW = Math.max(maxW, sz.w * k)
     }
     tops[count] = y - GAP + PAD
     return { tops, maxW, total: tops[count] }
-  }, [count, s, first, sizesVer]) // eslint-disable-line react-hooks/exhaustive-deps
-  const contentW = Math.max(size.w, layout.maxW * s + PAD * 2)
+  }, [count, scaleOf, first, sizesVer]) // eslint-disable-line react-hooks/exhaustive-deps
+  const contentW = Math.max(size.w, layout.maxW + PAD * 2)
   /** the last page whose top is at or above `y` (0 when none is) */
   const pageAt = useCallback(
     (y: number) => {
@@ -329,16 +334,17 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   const anchor = useRef<{ index: number; frac: number; end?: boolean } | null>(null)
   /** where the view was put last. It stays the place meant until the reader scrolls away from it: a page's size read meanwhile moves what is around it, not the view */
   const put = useRef(-1)
-  const layoutRef = useLatest({ layout, pageAt, s })
+  const layoutRef = useLatest({ layout, pageAt, scaleOf })
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const on = () => {
       if (Math.abs(el.scrollTop - put.current) < 1.5) return
       put.current = -1
-      const { layout, pageAt, s } = layoutRef.current
+      const { layout, pageAt, scaleOf } = layoutRef.current
       const i = pageAt(el.scrollTop)
-      const h = (sizes.current[i] ?? first).h * s + GAP
+      const sz = sizes.current[i] ?? first
+      const h = sz.h * scaleOf(sz.w) + GAP
       anchor.current = { index: i, frac: (el.scrollTop - layout.tops[i]) / h }
     }
     el.addEventListener('scroll', on, { passive: true })
@@ -348,7 +354,8 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     const el = scrollRef.current
     const a = anchor.current
     if (!el || !a) return
-    const h = sizeOf(a.index).h * s + GAP
+    const sz = sizeOf(a.index)
+    const h = sz.h * scaleOf(sz.w) + GAP
     el.scrollTop = a.end ? el.scrollHeight : layout.tops[a.index] + a.frac * h
     if (put.current >= 0) put.current = el.scrollTop
   }, [layout]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -372,10 +379,11 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
       const k = Math.max(0, Math.min(count - 1, i))
       el.scrollTop = layout.tops[k] - PAD + y
       // (said at once: a page's size read just now would put the old place back before the scroll is heard of)
-      anchor.current = { index: k, frac: (y - PAD) / ((sizes.current[k] ?? first).h * s + GAP) }
+      const sz = sizes.current[k] ?? first
+      anchor.current = { index: k, frac: (y - PAD) / (sz.h * scaleOf(sz.w) + GAP) }
       put.current = el.scrollTop
     },
-    [scrollRef, count, layout, first, s],
+    [scrollRef, count, layout, first, scaleOf],
   )
   /** End and Home: a scroll of the browser's own goes to the end known when the key is pressed, and stops at the first page size read on its way */
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -407,7 +415,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
         const own = page.getViewport({ scale: 1 })
         // (its size, which the place in view is kept by, may not have been read yet)
         onSize(index, own.width, own.height)
-        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.s - 8)
+        if (typeof (own.rotation % 180 ? left : top) === 'number') y = Math.max(0, own.convertToViewportPoint(Number(left ?? 0), Number(top ?? 0))[1] * layoutRef.current.scaleOf(own.width) - 8)
       }
       goPage(index, y)
     },
@@ -606,11 +614,13 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   if (size.h > 0) for (let i = from; i <= to && i < count; i++) shown.add(i)
   // (in the file's order, which a selection across them follows)
   const mounted = [...shown].sort((a, b) => a - b)
-  const leftOf = (i: number) => Math.max(PAD, (contentW - sizeOf(i).w * s) / 2)
+  // (in the middle of the view, not of a wider page's width: that one would push the others out of it)
+  const leftOf = (i: number) => Math.max(PAD, (size.w - sizeOf(i).w * scaleOf(sizeOf(i).w)) / 2)
   const pages: React.ReactNode[] = []
   if (size.h > 0)
     for (const i of mounted) {
       const sz = sizeOf(i)
+      const k = scaleOf(sz.w)
       pages.push(
         <PdfPage
           key={i}
@@ -621,7 +631,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
           fault={fault}
           drawnBefore={drawnBefore.current}
           onWaiting={onWaiting}
-          s={s}
+          s={k}
           top={layout.tops[i]}
           left={leftOf(i)}
           size={sz}
@@ -649,9 +659,9 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
             {'\u00a0'}
           </span>
         </div>
-        {notes && note && scrollRef.current && <NoteCard open={note} at={noteBox(note, layout.tops[note.page], leftOf(note.page), sizeOf(note.page), s)} scroller={scrollRef.current} onClose={closeNote} />}
+        {notes && note && scrollRef.current && <NoteCard open={note} at={noteBox(note, layout.tops[note.page], leftOf(note.page), sizeOf(note.page), scaleOf(sizeOf(note.page).w))} scroller={scrollRef.current} onClose={closeNote} />}
       </div>
-      <div className="de-pdf-said" role="status">
+      <div className="de-pdf-said" role="status" lang={langOf(t)}>
         {waiting > 0 && fault ? t.pdf.fault[fault] : ''}
       </div>
       {!headless && <ZoomControl zoom={zoom} effective={z} onChange={setZoom} />}

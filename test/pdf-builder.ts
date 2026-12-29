@@ -113,9 +113,9 @@ function pdfOf(objects: string[]): Uint8Array {
 
 /**
  * A page of 595 × 842 pt for each list of annotations. An annotation is written as it stands, as object 10, 11… (on
- * through the at most five pages); lines of text at 700 and 600 pt.
+ * through the at most five pages); lines of text at 700 and 600 pt. `widths`: of pages that are not 595 wide.
  */
-export function notedPdf(pages: readonly (readonly string[])[], rotate = 0): Uint8Array {
+export function notedPdf(pages: readonly (readonly string[])[], rotate = 0, widths: readonly number[] = []): Uint8Array {
   const text = 'BT /F1 20 Tf 100 700 Td (The price was agreed in May) Tj 0 -100 Td (and holds for the year) Tj ET'
   // (objects 5 to 9 are the pages)
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${text.length} >>\nstream\n${text}\nendstream`, ...Array.from({ length: 5 }, () => 'null')]
@@ -123,7 +123,7 @@ export function notedPdf(pages: readonly (readonly string[])[], rotate = 0): Uin
   const kids = pages.map((list, i) => {
     const refs = list.map((a) => `${10 + notes.push(a) - 1} 0 R`)
     if (i > 4) throw new Error('at most five pages')
-    objects[4 + i] = `<< /Type /Page /Parent 2 0 R${rotate ? ` /Rotate ${rotate}` : ''} /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R /Annots [${refs.join(' ')}] >>`
+    objects[4 + i] = `<< /Type /Page /Parent 2 0 R${rotate ? ` /Rotate ${rotate}` : ''} /MediaBox [0 0 ${widths[i] ?? 595} 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R /Annots [${refs.join(' ')}] >>`
     return `${5 + i} 0 R`
   })
   objects[1] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages.length} >>`

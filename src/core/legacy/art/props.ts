@@ -24,6 +24,7 @@ export const P = {
   pib: 0x0104,
   pictureContrast: 0x0108,
   pictureBrightness: 0x0109,
+  pictureBooleans: 0x013f,
   geoLeft: 0x0140,
   geoTop: 0x0141,
   geoRight: 0x0142,
@@ -39,6 +40,10 @@ export const P = {
   fillBlip: 0x0186,
   fillAngle: 0x018b,
   fillFocus: 0x018c,
+  fillToLeft: 0x018d,
+  fillToTop: 0x018e,
+  fillToRight: 0x018f,
+  fillToBottom: 0x0190,
   fillShadeColors: 0x0197,
   fillBooleans: 0x01bf,
   lineColor: 0x01c0,
@@ -54,6 +59,7 @@ export const P = {
   lineEndArrowWidth: 0x01d4,
   lineEndArrowLength: 0x01d5,
   lineBooleans: 0x01ff,
+  shadowColor: 0x0201,
   hspMaster: 0x0301,
   posh: 0x038f,
   posrelh: 0x0390,
@@ -219,7 +225,7 @@ const SYS: Record<number, string> = {
   19: 'C0C0C0', 20: 'FFFFFF', 21: '000000', 22: 'DFDFDF', 23: '000000', 24: 'FFFFE1',
 }
 
-/** colors a scheme-relative color can refer to (the shape's own fill and line colors) */
+/** the colors of a shape a color can refer to */
 export interface ColorCtx {
   /** the slide's color scheme: background, text, shadow, title, fill, accent, hyperlink, followed hyperlink */
   scheme: string[]
@@ -228,34 +234,85 @@ export interface ColorCtx {
   fillBack?: string
   lineBack?: string
   shadow?: string
+  /** it has no fill, no line: some colors are then the other one's */
+  unfilled?: boolean
+  unlined?: boolean
 }
 
-/** OfficeArtCOLORREF → RRGGBB */
+const OWN = {
+  fill: [P.fillColor, 0xffffff],
+  line: [P.lineColor, 0],
+  fillBack: [P.fillBackColor, 0xffffff],
+  lineBack: [P.lineBackColor, 0xffffff],
+  shadow: [P.shadowColor, 0x808080],
+} as const
+
+/** The colors of a shape, each of which can be made of another one; what refers to itself, or to no color, is the default. */
+export function shapeColors(p: Props, scheme: string[] = []): Required<ColorCtx> {
+  const unfilled = !p.flag(P.fillBooleans, 4, true)
+  const unlined = !p.flag(P.lineBooleans, 3, true)
+  const color = (name: keyof typeof OWN, asked: string[]): string => {
+    const [pid, def] = OWN[name]
+    const within = [...asked, name]
+    const other = (k: keyof typeof OWN) => (within.includes(k) ? undefined : color(k, within))
+    const ctx: ColorCtx = {
+      scheme, unfilled, unlined,
+      get fill() { return other('fill') },
+      get line() { return other('line') },
+      get fillBack() { return other('fillBack') },
+      get lineBack() { return other('lineBack') },
+      get shadow() { return other('shadow') },
+    }
+    return colorRef(p.get(pid), ctx) ?? colorRef(def, ctx)!
+  }
+  return { scheme, unfilled, unlined, fill: color('fill', []), line: color('line', []), fillBack: color('fillBack', []), lineBack: color('lineBack', []), shadow: color('shadow', []) }
+}
+
+/** the color of the shape an index from 0xF0 names ([MS-ODRAW] 2.2.2) */
+function ownColor(index: number, ctx: ColorCtx): string | undefined {
+  switch (index) {
+    case 0xf1:
+      return ctx.unlined ? ctx.fill : (ctx.line ?? ctx.fill)
+    case 0xf2:
+      return ctx.line
+    case 0xf3:
+      return ctx.shadow
+    case 0xf5:
+      return ctx.fillBack
+    case 0xf6:
+      return ctx.lineBack
+    case 0xf7:
+      return ctx.unfilled ? ctx.line : (ctx.fill ?? ctx.line)
+    default:
+      // (0xF4 is "the current color": the fill's)
+      return ctx.fill
+  }
+}
+
+/** OfficeArtCOLORREF → RRGGBB (undefined: none, or one to be ignored) */
 export function colorRef(v: number | undefined, ctx: ColorCtx): string | undefined {
   if (v === undefined) return undefined
   const r = v & 0xff
   const g = (v >>> 8) & 0xff
   const b = (v >>> 16) & 0xff
   const flags = v >>> 24
+  if (flags === 0xff) return undefined
   if (flags & 0x08) return ctx.scheme[r] ?? ctx.scheme[1]
+  // a system color or one of the shape's (the low byte), changed: green says how, blue by how much
   if (flags & 0x10) {
-    // a system or shape-relative color, modified
-    const idx = v & 0xffff
-    let base: string | undefined
-    if (r >= 0xf0) {
-      base = [ctx.fill, ctx.line ?? ctx.fill, ctx.line, ctx.shadow, ctx.fill, ctx.fillBack, ctx.lineBack, ctx.fill ?? ctx.line][r - 0xf0]
-      base ??= r === 0xf2 || r === 0xf1 ? '000000' : 'FFFFFF'
-    } else base = SYS[idx & 0xff] ?? '000000'
+    const base = r >= 0xf0 ? (ownColor(r, ctx) ?? (r === 0xf2 || r === 0xf1 ? '000000' : 'FFFFFF')) : (SYS[r] ?? '000000')
     return modify(base, g, b)
   }
   return rgbHex(r, g, b)
 }
 
-/** sysIndex color functions: darken, lighten, add / subtract gray, threshold; invert */
-function modify(base: string, param: number, fn: number): string {
-  const c = [0, 2, 4].map((i) => parseInt(base.slice(i, i + 2), 16))
+/** a color changed by a function (1-6, over the bits: gray before it, inverted after it) and its parameter */
+function modify(base: string, fn: number, param: number): string {
+  let c = [0, 2, 4].map((i) => parseInt(base.slice(i, i + 2), 16))
+  if (fn & 0x80) c = c.fill(0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2])
   const out = c.map((x) => {
     switch (fn & 0x0f) {
+      // darker, lighter: 255 leaves the color as it is, 0 makes it black, white
       case 1:
         return (x * param) / 255
       case 2:
@@ -272,6 +329,7 @@ function modify(base: string, param: number, fn: number): string {
         return x
     }
   })
-  const inv = out.map((x) => (fn & 0x20 ? 255 - x : fn & 0x40 ? x ^ 0x80 : x))
-  return rgbHex(inv[0], inv[1], inv[2])
+  const flip = (fn & 0x20 ? 0xff : 0) ^ (fn & 0x40 ? 0x80 : 0)
+  const [r, g, b] = out.map((x) => Math.max(0, Math.min(255, Math.round(x))) ^ flip)
+  return rgbHex(r, g, b)
 }

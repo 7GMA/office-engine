@@ -13,18 +13,26 @@ import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { checkSheetName } from '../core/names'
 
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
 const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.load': 'read',
   'xlsx.block': 'read',
   'xlsx.cell': 'read',
+  'xlsx.unlocked': 'read',
+  'xlsx.hrefs': 'read',
   'xlsx.stats': 'read',
   'xlsx.figures': 'read',
   'xlsx.names': 'read',
   'xlsx.fillTarget': 'read',
   'xlsx.totals': 'read',
+  'xlsx.noteBoxes': 'read',
   'xlsx.drawings': 'read',
+  'xlsx.sparklines': 'read',
+  'xlsx.outline': 'read',
+  'xlsx.tabColors': 'read',
+  'xlsx.chartSheet': 'read',
   'xlsx.find': 'read',
   'xlsx.findPart': 'read',
   'xlsx.text': 'read',
@@ -41,6 +49,8 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.formats': 'read',
   'xlsx.sheetOp': 'op',
   'xlsx.sheetOps': 'op',
+  'xlsx.tableOps': 'read',
+  'xlsx.pasteTable': 'op',
   'xlsx.filterValues': 'read',
   'xlsx.bookOp': 'op',
   'xlsx.import': 'op',
@@ -89,7 +99,10 @@ class Nothing extends Error {}
  * an operation of one's own, taken back by its record (`block`: it wrote its cells as one, see `XOp` revert). `with`: the
  * paste of cells cut, one step with the operation before it that cleared them where they were
  */
-type Own = { kind: 'op'; id: string; block?: true; with?: string }
+type Own = { kind: 'op'; id: string; block?: true; with?: string; table?: true }
+
+/** whether `above`, made after `below`, is one step with it (`Own.with`); the merged cells of a pasted table are one with each other too */
+const oneStep = (above: Own, below: Own) => above.with !== undefined && (above.with === below.id || (!!above.table && above.with === below.with))
 
 /** cells cut and pasted: cleared where they were, then pasted (`refused`: why the first was not done, nor then the second) */
 interface Move {
@@ -159,6 +172,7 @@ export class XlsxCollab implements Adapter<XOp> {
   private born = new Map<string, string>()
   /** the sheets as the last operation that changed them left them (`meta` is kept by whoever shows the workbook, if anybody does) */
   private sheets?: WorkbookMeta['sheets']
+  private chartSheets?: WorkbookMeta['chartSheets']
   /** what an import puts in its sheet, with the operation that added it */
   private onto = new WeakMap<XOp, string>()
   /** the operations that grow tables, made of an edit here, until they are applied */
@@ -256,11 +270,18 @@ export class XlsxCollab implements Adapter<XOp> {
         if (op.op === 'paste' && op.clears) return this.move(this.path(a[0]), op, name)
         return this.local({ t: 'sheet', id: this.id(), sheet: this.path(a[0]), op, ...(name !== undefined ? { name } : {}) })
       }
+      case 'xlsx.pasteTable':
+        return this.client.direct('xlsx.tableOps', a[0], a[1], a[2], a[3]).then((ops) => this.several(a[0], ops, true))
       case 'xlsx.sheetOps':
         return this.several(a[0], a[1])
       case 'xlsx.replace':
         return this.local({ t: 'replace', id: this.id(), sheet: this.path(a[0]), query: a[1], by: a[2], opts: a[3], at: a[4] })
       case 'xlsx.bookOp':
+        try {
+          checkSheetName(a[0])
+        } catch (e) {
+          return Promise.reject(e)
+        }
         return this.local({ t: 'book', id: this.id(), op: this.pbook(a[0]) })
       case 'xlsx.undo':
         return this.history(this.undoStack, this.redoStack, 'prev')
@@ -271,23 +292,49 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   /**
-   * Operations asked for as one: each is one of the room, and a step of its own to undo where it is one. They are sent
+   * Operations asked for as one: each is one of the room, and a step of its own to undo where it is one (those of a
+   * pasted `table` are one step: the paste and then its merged cells). They are sent
    * together, not each after the answer to the one before: rows others put in or take out meanwhile move them all.
    */
-  private async several(sheet: number, ops: SheetOp[]): Promise<XlsxEditResult | null> {
+  private async several(sheet: number, ops: SheetOp[], table = false): Promise<XlsxEditResult | null> {
     if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
     // (one that is refused refuses them all, before any is sent)
     await this.client.direct('xlsx.vet', sheet, ops)
+    let first: string | undefined
+    const entries: (UndoEntry | undefined)[] = []
     const all = await Promise.allSettled(
       ops.map(async (op, i) => {
-        const res = (await this.intercept('xlsx.sheetOp', [sheet, op])) as XlsxEditResult | null
+        const sending = this.intercept('xlsx.sheetOp', [sheet, op])
+        // (all are sent before the first answer: the entry of each is on top now)
+        const entry = this.undoStack.at(-1)
+        entries[i] = entry
+        if (table && entry?.kind === 'op') {
+          if (i === 0) first = entry.id
+          else if (first !== undefined) Object.assign(entry, { with: first, table: true })
+          this.publishHistory()
+        }
+        const res = (await sending) as XlsxEditResult | null
         // (shown as it is made, in its order with what comes from the others; the last is the answer)
         if (res && i < ops.length - 1) this.client.notify('collab:xlsx', res)
         return res
       }),
     )
-    for (const x of all) if (x.status === 'rejected') throw x.reason
-    return (all.at(-1) as PromiseFulfilledResult<XlsxEditResult | null> | undefined)?.value ?? null
+    // Never half of them: what was applied of the others is taken back. A merged cell of a pasted table that is refused
+    // after all is left out, the values stay.
+    const failed = all.find((x, i): x is PromiseRejectedResult => x.status === 'rejected' && !(table && i > 0))
+    if (failed) {
+      for (let i = all.length - 1; i >= 0; i--) {
+        const entry = entries[i]
+        if (all[i].status !== 'fulfilled' || !entry || !this.undoStack.includes(entry)) continue
+        this.undoStack.splice(this.undoStack.indexOf(entry), 1)
+        this.publishHistory()
+        const res = (await this.back(entry, 'prev', true)) as XlsxEditResult | null
+        if (res) this.client.notify('collab:xlsx', res)
+      }
+      throw failed.reason
+    }
+    const last = [...all].reverse().find((x): x is PromiseFulfilledResult<XlsxEditResult | null> => x.status === 'fulfilled')
+    return last?.value ?? null
   }
 
   /** whether the session is live (set by it) */
@@ -339,7 +386,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // The list of sheets as it is by now: others may have changed it since. The new one may be gone from it, and its path
     // be that of a sheet somebody made after that, which is not to be written to.
     const there = () => this.born.get(sheet) === made
-    const answer = (): XlsxEditResult => ({ ...res, sheets: this.sheets, added: there() ? sheet : undefined })
+    const answer = (): XlsxEditResult => ({ ...res, sheets: this.sheets, chartSheets: this.chartSheets, added: there() ? sheet : undefined })
     show(answer())
     // (asked again as each of them is about to be made: what the others did may be on its way here)
     const put = (op: XOp) => {
@@ -381,6 +428,8 @@ export class XlsxCollab implements Adapter<XOp> {
         return { op: 'move', path: this.path(b.from), to: b.to }
       case 'duplicate':
         return { op: 'duplicate', path: this.path(b.index) }
+      case 'hide':
+        return { op: 'hide', path: this.path(b.index), hidden: b.hidden }
     }
   }
 
@@ -423,9 +472,9 @@ export class XlsxCollab implements Adapter<XOp> {
     } else if (!isStructural(op)) entry = { kind: 'op', id: op.id, ...(op.t === 'sheet' && (op.op.op === 'paste' || op.op.op === 'fill' || op.op.op === 'sort') ? { block: true as const } : {}), ...(after !== undefined ? { with: after } : {}) }
     if (entry) this.undoStack.push(entry)
     if (this.undoStack.length > 200) {
-      const [gone, next] = this.undoStack.splice(0, 1).concat(this.undoStack[0])
+      const gone = this.undoStack.shift()!
       // (cells cut go with their paste: taken back alone, it would leave them nowhere)
-      if (gone.kind === 'op' && next.kind === 'op' && next.with === gone.id) this.undoStack.shift()
+      while (gone.kind === 'op' && this.undoStack[0]?.kind === 'op' && (this.undoStack[0] as Own).with === gone.id) this.undoStack.shift()
     }
     const redo = this.redoStack
     const cleared: UndoEntry[] = (this.redoStack = [])
@@ -473,19 +522,35 @@ export class XlsxCollab implements Adapter<XOp> {
     const e = from.pop()
     if (!e) return Promise.resolve(null)
     to.push(e)
-    // cells cut and pasted: the clear and the paste, in the order each way takes them
-    const next = from.at(-1)
-    if (e.kind === 'op' && next?.kind === 'op' && (which === 'prev' ? e.with === next.id : next.with === e.id)) {
-      from.pop()
-      if (which === 'prev' && this.aged(next.id)) {
+    // operations that are one step, in the order each way takes them: cells cut and pasted (the clear and the paste), a
+    // table pasted and its merged cells
+    const chain: Own[] = []
+    for (let top = e; top.kind === 'op' && (chain.length < 2 || chain.some((x) => x.table)); ) {
+      chain.push(top)
+      const next = from.at(-1)
+      if (next?.kind !== 'op' || !(which === 'prev' ? oneStep(top, next) : oneStep(next, top))) break
+      // (a pair, unless it is of a table: that is as long as it is)
+      if (chain.length === 2 && !chain.some((x) => x.table)) break
+      top = next
+      to.push(from.pop() as Own)
+    }
+    if (chain.length > 1) {
+      const last = chain[chain.length - 1]
+      if (which === 'prev' && this.aged(last.id)) {
         // (the room forgets the clear before the paste: with the paste alone taken back, the cells would be nowhere)
-        to.pop()
+        to.splice(-chain.length)
         return this.history(from, to, which)
       }
-      to.push(next)
       this.publishHistory()
-      const both = [this.back(e, which, true), this.back(next, which, true)] as Promise<XlsxEditResult | null>[]
-      return Promise.all(which === 'prev' ? both : both.reverse()).then(([paste, clear]) => (paste ? withCleared(paste, clear) : clear))
+      const sent = chain.map((x) => this.back(x, which, true)) as Promise<XlsxEditResult | null>[]
+      if (chain.some((x) => x.table)) {
+        return Promise.all(sent).then((all) => {
+          const results = all.filter((r): r is XlsxEditResult => !!r)
+          const answer = results.pop()
+          return answer ? { ...answer, ...(results.length ? { earlier: results } : {}) } : null
+        })
+      }
+      return Promise.all(which === 'prev' ? sent : sent.reverse()).then(([paste, clear]) => (paste ? withCleared(paste, clear) : clear))
     }
     this.publishHistory()
     return this.back(e, which)
@@ -650,7 +715,10 @@ export class XlsxCollab implements Adapter<XOp> {
     if (op.t === 'book') {
       if (op.op.op === 'delete') this.born.delete(op.op.path)
       if (res?.added) this.born.set(res.added, op.id)
-      if (res?.sheets) this.sheets = res.sheets
+      if (res?.sheets) {
+        this.sheets = res.sheets
+        this.chartSheets = res.chartSheets
+      }
     }
     // (checked where the paste was made, in that one call: nobody else is asked about it)
     if (op.t === 'set') delete op.around
@@ -663,6 +731,8 @@ export class XlsxCollab implements Adapter<XOp> {
     if (kind === 'local' && op.t === 'fmt' && carried?.block && !op.patch.block?.styles) op.patch = { ...op.patch, block: carried.block }
     // a filter with the range it was put on here (cut to the cells this sheet has: the others' may reach further now)
     if (kind === 'local' && op.t === 'sheet' && op.op.op === 'filter' && !op.op.exact && carried && 'filter' in carried) op.op = { op: 'filter', range: carried.filter ?? null, exact: true }
+    // a group opened, with the rows that came back here (a copy that joined since holds no record of what folds hid)
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'outline' && !op.op.exact && res?.unfolded) op.op = { ...op.op, show: res.unfolded, exact: true }
     // the cells of a typed edit with what each was read as here: a number or a date as this machine's data reads it, a
     // formula with the format of the cells it reads (they may have other formats elsewhere by then)
     if (kind === 'local' && op.t === 'set' && carried?.cells) op.cells = carried.cells
@@ -736,7 +806,9 @@ export class XlsxCollab implements Adapter<XOp> {
     const next: XOp = { t: 'sheet', id: this.id(), sheet: op.sheet, op: grows }
     this.followers.add(next)
     // (asked to be undone meanwhile, the edit is not on the stack: its growth is the step before what is there)
-    const at = this.undoStack.findIndex((e) => e.kind === 'op' && e.id === op.id)
+    let at = this.undoStack.findIndex((e) => e.kind === 'op' && e.id === op.id)
+    // (past the merged cells of a pasted table, which stay one step with it)
+    for (let e = this.undoStack[at + 1]; at >= 0 && e?.kind === 'op' && e.with === op.id; e = this.undoStack[at + 1]) at++
     this.undoStack.splice(at < 0 ? this.undoStack.length : at + 1, 0, { kind: 'op', id: next.id })
     this.publishHistory()
     return next

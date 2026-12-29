@@ -6,6 +6,10 @@ export interface SheetInfo {
   index: number
   path: string
   hidden: boolean
+  /** hidden so that Excel does not offer to show it (`state="veryHidden"`): not offered here either */
+  veryHidden?: boolean
+  /** the color of its tab (`#rrggbb`) */
+  tabColor?: string
 }
 
 /** CSS-ish props for a cell format (cellXfs entry). Keys are React style keys. */
@@ -17,7 +21,22 @@ export interface BookName {
   of: string
 }
 
+/** a sheet that is one chart: a tab among the sheets, shown read-only, with no place in their count */
+export interface ChartSheetInfo {
+  name: string
+  path: string
+  /** the index of the sheet whose tab follows its own (the number of sheets: the last tabs) */
+  before: number
+  hidden: boolean
+  tabColor?: string
+}
+
 export interface WorkbookMeta {
+  chartSheets?: ChartSheetInfo[]
+  /** the tabs' colors were not read with the workbook (its file comes by ranges): `xlsx.tabColors` */
+  tabColorsLater?: boolean
+  /** the path of the chart sheet the file was saved on */
+  activeChart?: string
   sheets: SheetInfo[]
   styles: CellCss[]
   /** number format code per style */
@@ -56,6 +75,11 @@ export interface RowAttrs {
   hidden?: boolean
   /** hidden by a criterion of the sheet's filter that is not set here, whatever its other columns let through */
   kept?: boolean
+  /**
+   * of a hidden row, what folding its group found (never written to a file): 'hid', the fold hid it, so that opening
+   * brings it back; 'was', it was hidden before, so that opening leaves it so
+   */
+  fold?: 'hid' | 'was'
   x?: Record<string, string>
 }
 
@@ -99,6 +123,13 @@ export interface TableEnd {
   totals?: boolean
 }
 
+/** the cells of the rows `r0` to `r1` of a protected sheet that can be typed in: the first and last columns of each stretch */
+export interface UnlockedRows {
+  r0: number
+  r1: number
+  cols: [number, number][]
+}
+
 export interface SheetProgress {
   sheet: number
   /** number of rows known so far (max row index + 1) */
@@ -113,6 +144,11 @@ export interface SheetProgress {
   defaultRowH?: number
   frozen?: FrozenPanes
   gridLines?: boolean
+  /** the sheet's zoom (1: 100%) and whether its row and column headings show */
+  zoom?: number
+  headings?: boolean
+  /** with `tabColorsLater`: the color of this sheet's tab, which was read with it */
+  tabColor?: string | null
   /** only when done */
   merges?: Merge[]
   /** only when done: the sheet's filter (null: it has none) */
@@ -121,6 +157,8 @@ export interface SheetProgress {
   tableFilters?: Merge[]
   /** only when done: where Tab adds a row to a table of the sheet */
   tableEnds?: TableEnd[]
+  /** only when done, and of a protected sheet: its unlocked cells, in runs of rows (see `unlocked.ts`) */
+  unlocked?: UnlockedRows[]
   error?: string
   /** the sheet's rows are read from its file by pages as they are shown (a text file too large to be held in memory) */
   paged?: boolean
@@ -236,6 +274,8 @@ export interface CellDetail {
   type: string
   /** text entered after an apostrophe, which the editor of the cell shows before it */
   quoted?: boolean
+  /** the sheet is protected and the format of the cell says "Hidden": what it holds is not told here (Excel's formula bar is empty) */
+  hidden?: boolean
   /** where the cell links to, when it does (see `CellLink`) */
   links?: CellLink[]
   /** the rule the file gives the cell for what may be typed in it, when it has one */
@@ -304,9 +344,10 @@ export interface CellLink {
  * What an input was read as where it was typed. `'n'`: the number, and the number format typing gives a cell of the
  * General format ('' for none). `'b'`: TRUE or FALSE. `'e'`: the error value. `'s'`: the input is the text. `"'"`: the
  * input is the text, typed after an apostrophe (which the input no longer has). `'f'`: the input is the formula, with
- * its "=" (its format: `CellInput.fmt`).
+ * its "=" (its format: `CellInput.fmt`); then the order whoever typed it reads dates in, where a date in its texts
+ * leaves that open.
  */
-export type CellReading = ['n', number, string] | ['b', boolean] | ['e', string] | ['s'] | ["'"] | ['f']
+export type CellReading = ['n', number, string] | ['b', boolean] | ['e', string] | ['s'] | ["'"] | ['f', ('day' | 'month')?]
 
 export interface CellInput {
   r: number
@@ -339,7 +380,8 @@ export interface CellInput {
 export interface SetOptions {
   /**
    * BCP 47 tag the numbers were typed in: its decimal and grouping separators (`1,5` and `1.234,5` in `de-DE`).
-   * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale.
+   * Undefined: a decimal point and commas grouping by thousands. Formulas are read the same in every locale; the first
+   * whose dates may be read in two orders (`"05/12/2026"`) sets the locale's for the workbook (see `date-order.ts`).
    */
   locale?: string
   /**
@@ -461,8 +503,10 @@ export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
 export interface XlsxEditResult {
-  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides) */
-  replaced?: { cells: number; left: number }
+  /** the chart sheets, where the sheets changed: they stand among them */
+  chartSheets?: ChartSheetInfo[]
+  /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
+  replaced?: { cells: number; left: number; long?: string[] }
   /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */
@@ -530,6 +574,8 @@ export interface XlsxEditResult {
   sorted?: number[]
   /** a filter operation: the rows the filter hides after it (as `hidden` of the operation) */
   filtered?: [number, number][]
+  /** of a group opened: the runs of rows that came back */
+  unfolded?: [number, number][]
   /** an edit of a selection: the rows it left as they were (as `skip` of the operation) */
   skipped?: SkipRows
   /** for the view, set by the collaboration layer: rows / columns a collaborator inserted (`n` > 0) or deleted (`n` < 0) at `at` */
@@ -564,6 +610,8 @@ export interface ClipHeld {
   is?: string
   /** attributes of its `<f>` the model does not have */
   f?: string
+  /** the decimal mark of its number, of a text file whose own is the other one */
+  mark?: '.' | ','
   /** its formula is an array formula of the one cell */
   array?: true
   link?: LinkHeld
@@ -586,6 +634,11 @@ export interface XlsxClip {
   range: Range
   /** by row, then column */
   cells: ClipCell[][]
+  /**
+   * Of cells cut: those whose formula the sheet hides, each as [row, column, the cell] of `cells`, where it has its value
+   * alone. Moved they take the formula along (`movedCells`), copied they do not.
+   */
+  hidden?: [number, number, ClipCell][]
   /** where rows the filter hides were left out of `range`: the row of the sheet each row of `cells` is (`from.rows` of a paste) */
   rows?: number[]
   /**
@@ -601,6 +654,21 @@ export interface XlsxClip {
  */
 export type SkipRows = [number, number][]
 
+/** a cell of a table another program put on the clipboard, as its HTML says it (`xlsx.pasteTable`) */
+export interface PastedSheetCell {
+  /** what it shows */
+  text: string
+  /** the value the clipboard says it holds (a string is text, whatever it looks like); left out: `text` is read as typed */
+  v?: number | boolean | string
+  numFmt?: string
+  look?: Pick<FmtPatch, 'b' | 'i' | 'u' | 'strike' | 'color' | 'fill' | 'align' | 'valign' | 'wrap'>
+  borders?: Partial<Record<'top' | 'bottom' | 'left' | 'right', [style: NonNullable<FmtPatch['borderStyle']>, color: string]>>
+  /** the address it links to */
+  link?: string
+  /** [rows, columns] it is merged over; the places it covers are null */
+  span?: [number, number]
+}
+
 /** how many operations `xlsx.sheetOps` takes as one step */
 export const MAX_JOINED = 100
 
@@ -608,6 +676,12 @@ export type SheetOp =
   | { op: 'insertRows' | 'deleteRows' | 'insertCols' | 'deleteCols'; at: number; n: number }
   | { op: 'merge' | 'unmerge'; range: Range; mode?: 'all' | 'across' | 'down' }
   | { op: 'hideRows' | 'hideCols'; a: number; b: number; hidden: boolean }
+  /**
+   * Groups of rows or columns folded: the runs to hide and to show, and the summary rows (columns) marked collapsed or
+   * no longer (see `outline.ts`). A row the sheet's filter hides stays hidden.
+   */
+  /** `exact`: the rows of `show` are those that come back (as a room is told); else those of them that folding hid */
+  | { op: 'outline'; axis: 'rows' | 'cols'; hide: [number, number][]; show: [number, number][]; marks: [number, boolean][]; exact?: boolean }
   | { op: 'gridlines'; show: boolean }
   | { op: 'colWidth'; c0: number; c1: number; px: number }
   /**
@@ -696,6 +770,8 @@ export type SheetOp =
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }
   | { op: 'rename'; index: number; name: string }
+  /** the sheet's tab taken away or brought back (one that is shown has to stay) */
+  | { op: 'hide'; index: number; hidden: boolean }
   | { op: 'delete'; index: number }
   | { op: 'move'; from: number; to: number }
   /** a copy of the sheet (cells, formats, widths, merges) after it, called "Name (2)" */
@@ -714,8 +790,18 @@ export interface FindOptions {
 export interface FindMatch {
   r: number
   c: number
-  /** text the match was found in (value or formula) */
+  /** the text of the cell the match was found in (value or formula), as the cell shows it */
   text: string
+}
+
+/** a text a cell is searched and replaced in */
+export interface CellText {
+  text: string
+  /**
+   * What the cell gets when a replacement made this text of it: the number, or what is typed. Null: it says nothing the
+   * cell could hold (no date any more), and the cell stays as it is.
+   */
+  read(next: string): { value: number } | { input: string; text?: boolean } | null
 }
 
 /** which of the matches of a search are asked for */
