@@ -414,8 +414,8 @@ function tree(items: Item[]): Inline[] {
 /** a text with nothing in it to read */
 const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 
-/** the raw HTML the viewer reads as formatting, where each has its other end */
-const TAG = /^<\/?(strong|em|del)>$/
+/** the raw HTML the viewer reads as formatting, where each has its other end (`<sup>` and `<sub>`: Markdown has no marks for them) */
+export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
 /** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
 export function parseInline(s: string, refs: References, math: boolean, tags = false, made?: Construct[]): Inline[] {

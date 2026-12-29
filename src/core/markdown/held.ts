@@ -11,12 +11,15 @@ import { hash128, hexOf } from '../hash'
 import { dataPicture } from '../htmlimport'
 import { bare, safeHref } from '../url'
 import { parseSource, type Source } from './blocks'
+import { TAG } from './inline'
 import type { Block, Construct, Inline } from './tree'
 
 export const BOLD = 1
 export const ITALIC = 2
 export const STRIKE = 4
 export const CODE = 8
+export const SUP = 16
+export const SUB = 32
 
 export interface Run {
   /** the text; "\n" alone is a hard line break */
@@ -251,7 +254,8 @@ export interface SourceUnits {
   marked: Map<string, Construct>
 }
 
-const FORMAT = /^<\/?(strong|em|del)>$/
+/** what the tags of `TAG` say of the text between them */
+const TAGS: Record<string, number> = { strong: BOLD, em: ITALIC, del: STRIKE, sup: SUP, sub: SUB }
 
 /** the units of a Markdown text, in the order of the document it opens as */
 export function unitsOfSource(md: string): SourceUnits {
@@ -269,7 +273,7 @@ export function unitsOfSource(md: string): SourceUnits {
   const marked = new Map<string, Construct>()
   const mark = (c: Construct): string | undefined => {
     // (what the document says by itself needs no mark: a formula, a picture it holds; `<b>…</b>` is its bold)
-    if (c.kind === 'math' || (c.kind === 'picture' && /^data:/i.test(c.target ?? '')) || FORMAT.test(c.lit)) return undefined
+    if (c.kind === 'math' || (c.kind === 'picture' && /^data:/i.test(c.target ?? '')) || TAG.test(c.lit)) return undefined
     if (!c.id) marked.set((c.id = `${hexOf(hash128(c.lit), 8)}.${marked.size + 1}`), c)
     return c.id
   }
@@ -298,8 +302,10 @@ export function unitsOfSource(md: string): SourceUnits {
       if (!end) (open[name] ??= []).push(out.length)
       // (an end with no start, like a start with no end, stays as typed)
       if (from !== undefined) {
-        const bit = name === 'strong' ? BOLD : name === 'em' ? ITALIC : STRIKE
-        for (let k = from + 1; k < out.length; k++) if (!out[k].math && out[k].pic === undefined) out[k].m |= bit
+        const bit = TAGS[name]
+        // (raised and lowered at once is neither in a document: the inner one of the two holds)
+        const not = bit & (SUP | SUB) ? SUP | SUB : 0
+        for (let k = from + 1; k < out.length; k++) if (!out[k].math && out[k].pic === undefined && !(out[k].m & not)) out[k].m |= bit
         out[from].t = ''
         return
       }
@@ -488,8 +494,8 @@ function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonN
     }
     const s = r.s
     const href = r.t === 'text' ? safeHref(r.href) : undefined
-    const m = (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0)
-    if ((s.hl && s.hl !== 'none') || s.va || (hyper && !href && ((s.u && s.u !== 'none') || (s.color && s.color !== 'auto' && s.color !== '#000000')))) extra = true
+    const m = (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0) | (s.va === 'sup' ? SUP : s.va === 'sub' ? SUB : 0)
+    if ((s.hl && s.hl !== 'none') || (hyper && !href && ((s.u && s.u !== 'none') || (s.color && s.color !== 'auto' && s.color !== '#000000')))) extra = true
     out.push({ t: r.text, m, ...(href ? { href } : {}), ...(r.t === 'text' && typeof r.mk === 'string' ? { mk: r.mk } : {}) })
   }
   return { runs: out, extra }

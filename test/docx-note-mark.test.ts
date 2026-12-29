@@ -29,7 +29,7 @@ describe('a note with a mark of its own', () => {
     expect(shown(d)).toBe('A1 B† C2 D3x E*')
     expect(shown(d, 1)).toBe('F‡ Gi')
     expect(docxToText(d.st.blocks)).toContain('A1 B† C2 D3x E*')
-    expect(docxToMarkdown(d.st.blocks)).toContain('A1 B† C2 D3x E\\*')
+    expect(docxToMarkdown(d.st.blocks)).toContain('A<sup>1</sup> B<sup>†</sup> C<sup>2</sup> D<sup>3x</sup> E<sup>\\*</sup>')
     expect(docxToHtml(d.st.blocks)).toContain('B<sup>†</sup> C<sup>2</sup>')
   })
 

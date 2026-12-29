@@ -161,14 +161,16 @@
  * - 70: a document converted from DOC, RTF or ODT says in its settings whether the spaces of two paragraphs are added up
  * - 71: a classic PowerPoint comment that answers another is a reply in its thread (deleted with it); the text of a Word
  *   comment has its hyphens and symbols
+ * - 72: `<sup>` and `<sub>` in a Markdown file are raised and lowered text, not text, so the places in its paragraphs are
+ *   others (each copy reads the upload itself; see `MARKDOWN_REV`)
  */
-export const OPS_REV = 71
+export const OPS_REV = 72
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 10
+export const MARKDOWN_REV = 72
 
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 49
