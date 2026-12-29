@@ -40,18 +40,13 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
       if (tree.name(run) !== 'r') {
         if (depth) open!.pieces.push({ run, from: 0, to: tree.kids(run).length - 1 })
         else if (tree.name(run) === 'fldSimple') {
-          const label = fieldLabel(tree.attr(run, 'instr') ?? '')
-          if (label) found.push({ label, gone, at: run, pieces: [{ run, from: 0, to: tree.kids(run).length - 1 }] })
+          found.push({ label: fieldLabel(tree.attr(run, 'instr') ?? ''), gone, at: run, pieces: [{ run, from: 0, to: tree.kids(run).length - 1 }] })
         }
         return
       }
       const kids = tree.kids(run)
       let from = depth ? 0 : -1
       let to = kids.length - 1
-      const done = () => {
-        const label = fieldLabel(instr)
-        if (label) found.push({ ...open!, label })
-      }
       /** the field that ends in this run, where another begins after it */
       kids.forEach((c, i) => {
         const tag = tree.name(c)
@@ -69,7 +64,7 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
         else if (type === 'end' && depth && !--depth) {
           to = i
           open!.pieces.push({ run, from, to })
-          done()
+          found.push({ ...open!, label: fieldLabel(instr) })
           from = -1
         }
       })

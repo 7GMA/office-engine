@@ -8,7 +8,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import type { HFLine, HFSetResult } from '../src/core/docx/types'
 import { lineEdits, pairLines } from '../src/core/docx/hf-lines'
 import { ZipArchive } from '../src/core/zip'
-import { partOf } from '../src/react/docx/HeaderFooterDialog'
+import { partOf, strayTokens } from '../src/react/docx/HeaderFooterDialog'
 import { problems } from './docx-valid'
 import { clients, commentParts, field, fld, instr, open, p, rangeEnd, rangeStart, run, sdt } from './docx-holds'
 
@@ -133,7 +133,59 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     const body = p(fld('begin'), instr('IF 1=1'), fld('separate'), run('yes')) + p(run('and'), fld('end')) + p(run('x'))
     const h = await header(body)
     expect((await h.shown()).text).toBe('yes\nand\nx')
-    expect((await h.apply(['yes', 'x'])).xml).toBe(body.replace(run('and'), ''))
+    expect((await h.apply(['yes', 'and', 'xy'])).xml).toBe(body.replace('>x<', '>xy<'))
+    expect((await h.apply(['x', 'yes', 'and'])).xml).toBe(p(run('x')) + body.replace(p(run('x')), ''))
+  })
+
+  test('a field over several paragraphs whose result is typed over is text from then on: it would be worked out again', async () => {
+    const link = p(fld('begin'), instr('HYPERLINK "https://a.example"'), fld('separate'), run('one')) + p(run('two'), fld('end'))
+    const inner = fld('begin') + instr('PAGE') + fld('separate') + run('7') + fld('end')
+    const far = (code: string) => p(run('at '), fld('begin'), code, fld('separate'), run('yes')) + p(run('and'), fld('end'), run(' end')) + p(run('x'))
+    const plain = (...lines: string[][]) => lines.map((l) => p(...l.map((t) => run(t)))).join('')
+    for (const code of [instr('IF 1=1'), instr('IF ') + inner + instr(' = 7')]) {
+      const now = async (...lines: string[]) => (await (await header(far(code))).apply(lines)).xml
+      expect(await now('at yes', 'or end', 'x')).toBe(plain(['at ', 'yes'], ['or', ' end'], ['x']))
+      expect(await now('at yes', 'x')).toBe(plain(['at ', 'yes'], ['x']))
+      expect(await now('at no', 'and end', 'x')).toBe(plain(['at ', 'no'], ['and', ' end'], ['x']))
+      // what is typed beside it leaves it
+      expect(await now('in yes', 'and ends', 'x')).toBe(far(code).replace('at ', 'in ').replace(' end<', ' ends<'))
+      // a line put in the middle of it
+      expect(await now('at yes', 'new', 'and end', 'x')).not.toContain('fldChar')
+    }
+    // a field in the result of one is as that one: a formula typed over is text, one that is not stays
+    const sum = fld('begin') + instr('=') + inner + instr('+ 40') + fld('separate') + run('47') + fld('end')
+    const nested = async (...lines: string[]) => (await (await header(far(instr('IF 1=1')).replace(run('yes'), run('yes ') + sum))).apply(lines)).xml
+    expect(await nested('at yes 9', 'and end', 'x')).toBe(plain(['at ', 'yes ', '9'], ['and', ' end'], ['x']))
+    expect(await nested('at no 47', 'and end', 'x')).toBe(p(run('at '), run('no '), sum) + plain(['and', ' end'], ['x']))
+    // (a link has its own text; a field that is never ended is none)
+    expect((await (await header(link)).apply(['one', 'too'])).xml).toBe(link.replace('two', 'too'))
+    const cut = p(fld('begin'), run('a')) + p(run('b'))
+    expect((await (await header(cut)).apply(['a', 'c'])).xml).toBe(cut.replace('>b<', '>c<'))
+  })
+
+  test('a formula, and an instruction that begins with no name of a field, have a token too: the text typed over one is text', async () => {
+    const page = field('PAGE', run('7'))
+    const formula = fld('begin') + instr('=') + page + instr('+ 40') + fld('separate') + run('47') + fld('end')
+    const simple = (code: string) => `<w:fldSimple w:instr=" ${code} ">${run('5')}</w:fldSimple>`
+    const kinds: [string, string][] = [
+      [formula, '{= + 40}'], [field('=SUM(ABOVE)', run('5')), '{= SUM(ABOVE)}'], [simple('=2+3'), '{= 2+3}'], [fld('begin') + instr('=') + page + fld('end'), '{=}'],
+      [field('Total_2', run('5')), '{FIELD Total_2}'], [simple('_Ref12'), '{FIELD _Ref12}'], [field('Überschrift', run('5')), '{FIELD Überschrift}'], [field('AVeryLongNameOfABookmark', run('5')), '{FIELD AVeryLongNameOfABookmark}'],
+      [field('', run('5')), '{FIELD}'], [simple(''), '{FIELD}'], [field('unknown', run('5')), '{UNKNOWN}'], [field('DATE\\@ "d"', run('5')), '{DATE \\@ "d"}'], [field('PAGE\\*roman', run('v')), '{PAGE \\*roman}'],
+    ]
+    for (const [xml, token] of kinds) {
+      const body = p(run('Doc '), xml, run(' end')) + p(run('last'))
+      const now = async (...lines: string[]) => (await header(body)).apply(lines)
+      expect(await (await header(body)).shown()).toMatchObject({ text: `Doc ${token} end\nlast`, tokens: [token] })
+      expect(strayTokens(token, [token])).toEqual([])
+      expect((await now(`The ${token} end`, 'last')).xml).toBe(body.replace('Doc', 'The'))
+      expect((await now('Globex', 'last')).xml).toBe(p(run('Globex')) + p(run('last')))
+      expect((await now('Doc 99 end', 'last')).xml).toBe(p(run('Doc '), run('99'), run(' end')) + p(run('last')))
+      expect((await now('', 'last')).xml).toBe('<w:p/>' + p(run('last')))
+      // moved to the other line, and typed twice
+      const moved = await now('Doc end', `last ${token}`)
+      expect(moved.shown.text).toBe(`Doc end\nlast ${token}`)
+      expect((await now(`Doc ${token} end`, `last ${token}`)).shown.tokens).toHaveLength(2)
+    }
   })
 
   test('braces of the text that read as a token stay text until a token is typed there', async () => {
@@ -311,7 +363,8 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       const r = run(`${pick(words)} ${pick(words)}`, pick(looks))
       return pick([
         () => r, () => r, () => r,
-        () => field(pick(['PAGE', 'DATE \\@ "d"', 'IF 1=1']), run('1', pick(looks.slice(0, 3)))),
+        () => fld('begin') + instr('=') + field('PAGE', run('2')) + instr('+ 40') + fld('separate') + run('42', pick(looks.slice(0, 3))) + fld('end'),
+        () => field(pick(['PAGE', 'DATE \\@ "d"', 'IF 1=1', '= 2 + 3', 'Total_2', '']), run('1', pick(looks.slice(0, 3)))),
         () => `<w:r><w:t>a</w:t><w:tab/><w:t>b</w:t><w:br/><w:noBreakHyphen/><w:t>c</w:t></w:r>`,
         () => `<w:hyperlink w:anchor="x">${r}</w:hyperlink>`,
         () => field('HYPERLINK "https://a.example"', r),
@@ -359,7 +412,9 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       // (pictures and equations are never lost)
       const objects = lines.join('').match(/<m:oMath>.*?<\/m:oMath>|<w:pict>/g) ?? []
       const lost = objects.filter((o) => got.xml.split(o).length !== lines.join('').split(o).length)
-      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || problems(part(got.xml)).length) failed.push(`${problems(part(got.xml)).join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
+      // (no formula without its token)
+      const formulas = [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
+      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || problems(part(got.xml)).length) failed.push(`${problems(part(got.xml)).join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
       for (const c of clients.splice(0)) c.destroy()
     }
     if (failed.length) console.log(`${failed.length} failed\n` + failed.slice(0, 3).join('\n'))

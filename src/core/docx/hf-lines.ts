@@ -3,8 +3,8 @@
  * another. Text only: `writer.ts` does to the part what these say.
  */
 
-/** a field in the text of the dialog: `{PAGE}`, `{DATE \@ "d MMM"}`, `{DATE #2}` */
-export const FIELD_TOKEN = '\\{[A-Z]{1,20}(?:[ #][^{}]*)?\\}'
+/** a field in the text of the dialog: `{PAGE}`, `{DATE \@ "d MMM"}`, `{DATE #2}`, `{= 2 + 3}` */
+export const FIELD_TOKEN = '\\{(?:[A-Z]{1,20}|=)(?:[ #][^{}]*)?\\}'
 
 const ATOM = new RegExp(`${FIELD_TOKEN}|[\\p{L}\\p{M}\\p{N}]+|[^]`, 'gu')
 const atomsOf = (text: string): string[] => text.match(ATOM) ?? []
