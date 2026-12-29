@@ -39,7 +39,7 @@ import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
 import { useDocFonts } from '../common/fonts'
-import { countWords } from './count'
+import { countBlocks } from './count'
 import { cmd, keyOf, shortcut } from '../common/keys'
 
 const PX = 4 / 3
@@ -610,24 +610,25 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     else if (wentTo && (wentThere.current === wentTo || Math.abs(scroll.now() - wentTo.y) > 1 || tops[wentTo.n - 1] !== wentTo.top || wentTo.h !== size.h || wentTo.z !== z)) setWentTo(null)
   })
   const cur = !tops.length ? 0 : went ? wentTo.n : lowerIndex(tops, seen) + 1
-  // word count (debounced, off the typing path)
-  const [words, setWords] = useState(0)
+  // word count: as soon as the document is loaded, then when the typing pauses, but every few seconds at the latest
+  const [words, setWords] = useState<number>()
+  const counting = useRef({ known: new WeakMap<Block, number>(), due: 0 }).current
+  const counted = words !== undefined
   useEffect(() => {
     if (!done) return
-    const id = setTimeout(() => {
-      let n = 0
-      const count = (b: Block) => {
-        if (b.t === 'p') n += countWords(shownText(b))
-        else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) c.blocks.forEach(count)
-      }
-      st.blocks.forEach(count)
-      setWords(n)
-    }, 600)
+    const count = () => {
+      counting.due = 0
+      setWords(countBlocks(st.blocks, counting.known))
+    }
+    if (!counted) return count()
+    const now = performance.now()
+    counting.due ||= now + 3000
+    const id = setTimeout(count, Math.max(0, Math.min(600, counting.due - now)))
     return () => clearTimeout(id)
-  }, [version, done, st])
+  }, [version, done, st, counted, counting])
   const status = done?.error
     ? str.common.error(done.error)
-    : complete
+    : complete && words !== undefined
       ? str.docx.status(cur, pages.length, words, str.locale)
       : str.docx.statusLoading(cur, pages.length, str.locale)
 
@@ -685,8 +686,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     }
     // typing needs a caret: at the start of the document once its first page has content
     if (!rendered || !claimFocus(pagesRef.current) || editor.input.readSel()) return
-    const all = editor.all()
-    if (all && !editor.input.restore({ a: all.a, f: all.a })) editor.pendingSel = { a: all.a, f: all.a }
+    const at = editor.textStart()
+    if (at && !editor.input.restore({ a: at, f: at })) editor.pendingSel = { a: at, f: at }
   }, [isEditing, rendered]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -939,7 +940,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const more = complete ? '' : '+'
       return [
         [str.docx.pages, formatCount(str, pages.length) + more],
-        [str.docx.words, formatCount(str, words) + more],
+        [str.docx.words, formatCount(str, countBlocks(st.blocks, counting.known)) + more],
         [str.docx.characters, formatCount(str, chars) + more],
         [str.docx.paragraphs, formatCount(str, paras) + more],
         [str.docx.pageSize, str.format.inches(formatNumber(str, +(page.w / 72).toFixed(2)), formatNumber(str, +(page.h / 72).toFixed(2)))],
@@ -1615,6 +1616,8 @@ interface PageViewProps {
 function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
   const { box: page, avail } = section
+  // (its header and footer stand by its own margins, not by those of a section a continuous break brings onto it)
+  const hfPad = `0 ${section.page.mr}pt 0 ${section.page.ml}pt`
   const { number, sectionPages, docPages } = at
   const fmt = section.sx?.pgFmt
   const ctx = useMemo<RenderCtx>(() => {
@@ -1679,7 +1682,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHeader}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}
@@ -1698,7 +1701,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onFooter}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}

@@ -2,6 +2,7 @@
  * The RTF interpreter: a stack of group states (destination, character and paragraph properties, `\uc`), control
  * words applied to it, and text flowing into stories (body, headers / footers, notes, text boxes) as WordprocessingML.
  */
+import type { DocProps } from '../props'
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { charsetCp, CP_SYMBOL, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
@@ -134,6 +135,8 @@ export class RtfReader {
   fields: Field[] = []
   /** when the file says it was last changed (else printed, else made) */
   date?: { day?: string; time: string }
+  /** what `\info` and `\userprops` say of the document */
+  readonly props: DocProps = {}
   /** bookmarks: name → w:id, and those started but not ended */
   readonly marks = new Map<string, number>()
   readonly openMarks = new Set<number>()

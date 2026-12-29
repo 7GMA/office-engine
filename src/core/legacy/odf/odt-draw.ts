@@ -84,6 +84,8 @@ export interface DrawHost {
   readonly columnWidth: number
   /** the target of a link (relationship id or bookmark) */
   link(href: string): { rid?: string; anchor?: string }
+  /** the equation a frame's formula object is (or its text); undefined for a frame that is no formula */
+  formula(frame: ONode, rPr: string): string | undefined
 }
 
 const SHAPES = new Set(['draw:custom-shape', 'draw:rect', 'draw:ellipse', 'draw:circle', 'draw:polygon', 'draw:regular-polygon'])
@@ -189,6 +191,8 @@ export class OdtDraw {
   private frame(fr: ONode, rPr: string, href?: string): string {
     const box = child(fr, 'draw:text-box')
     if (box) return this.textBox(fr, box, rPr)
+    const formula = this.host.formula(fr, rPr)
+    if (formula !== undefined) return formula
     // the picture: the frame's images (several: an SVG with a PNG fallback), else an object's replacement image
     const images = children(fr, 'draw:image')
     let pick: { bytes: Uint8Array; name: string; ext: string } | undefined
