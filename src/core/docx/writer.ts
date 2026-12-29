@@ -779,7 +779,12 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   const numPr = (numId: string, ilvl: number) =>
     el(W + 'numPr', {}, [el(W + 'ilvl', { [val]: String(ilvl) }), el(W + 'numId', { [val]: numId })])
   if (pd.list === 'none') put('numPr', styleNum ? numPr('0', 0) : undefined)
-  else if (pd.list) put('numPr', numPr(await ensureList(doc, pd.list), pd.ilvl ?? 0))
+  else if (pd.list) {
+    const numId = await ensureList(doc, pd.list)
+    // (an item pasted on a deeper level, or moved there after it was made)
+    if (pd.ilvl) await ensureLevel(doc, numId, pd.ilvl)
+    put('numPr', numPr(numId, pd.ilvl ?? 0))
+  }
   else if (pd.ilvl !== undefined) {
     const cur = kidOf(pPr, 'numPr')
     const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId

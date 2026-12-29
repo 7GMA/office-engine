@@ -153,8 +153,9 @@
  * - 66: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
  *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
  *   presentation has its time in UTC
+ * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
  */
-export const OPS_REV = 66
+export const OPS_REV = 67
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
