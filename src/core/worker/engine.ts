@@ -451,7 +451,7 @@ export class Engine {
       case 'xlsx.filterValues':
         return this.xed().filterValues(args[0] as number, args[1] as number, signsOf(args[2]))
       case 'xlsx.format':
-        return this.withHistory(this.xed().format(args[0] as number, args[1] as Range, args[2] as FmtPatch))
+        return this.withHistory(this.xed().formatAll(args[0] as number, args[1] as Range | Range[], args[2] as FmtPatch))
       case 'xlsx.sheetOp':
         return this.withHistory(this.sheetOp(args[0] as number, args[1] as SheetOp))
       case 'xlsx.sheetOps':
@@ -542,7 +542,7 @@ export class Engine {
       case 'xlsx.hrefs':
         return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
-        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
+        return this.need(this.xlsx).stats(args[0] as number, args[1] as Range | Range[], undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':
         return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
