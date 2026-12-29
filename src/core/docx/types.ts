@@ -87,6 +87,8 @@ export interface ParaStyle {
   keepNext?: boolean
   /** the paragraph is not split across pages (w:keepLines) */
   keepLines?: boolean
+  /** its lines are not counted where the section numbers its lines (w:suppressLineNumbers) */
+  noLineNumbers?: boolean
   /** widow / orphan control (w:widowControl); absent: on, as in Word */
   widowControl?: boolean
   pageBreakBefore?: boolean
@@ -388,7 +390,7 @@ export interface NotePr {
   restart?: 'continuous' | 'eachSect' | 'eachPage'
 }
 
-/** a section's properties the view does not use and the PDF layout does (Word's sectPr) */
+/** what a section says besides its paper, margins and columns (Word's sectPr) */
 export interface SectExtra {
   /** the header / footer parts by relationship id; a kind not set is the section before's */
   hf: Partial<Record<'header' | 'footer' | 'firstHeader' | 'firstFooter' | 'evenHeader' | 'evenFooter', string>>
@@ -404,6 +406,19 @@ export interface SectExtra {
   /** how its notes are numbered, where it says so itself */
   footnotePr?: NotePr
   endnotePr?: NotePr
+  /** its lines are numbered in the margin (w:lnNumType) */
+  lineNumbers?: LineNumbers
+}
+
+export interface LineNumbers {
+  /** the numbers that are shown: each that is a multiple of this one */
+  by: number
+  /** the number of the first line */
+  first: number
+  /** where they begin again; 'continuous': they go on from the section before */
+  restart: 'newPage' | 'newSection' | 'continuous'
+  /** from the text to the number, pt (none: as Word chooses) */
+  distance?: number
 }
 
 export interface PageBorders {

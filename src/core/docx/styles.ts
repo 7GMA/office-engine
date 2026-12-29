@@ -210,6 +210,7 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'keepNext': ps.keepNext = onOff(c); break
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break
+      case 'suppressLineNumbers': ps.noLineNumbers = onOff(c); break
       case 'contextualSpacing': ps.contextual = onOff(c); break
       case 'bidi': ps.bidi = onOff(c); break
       case 'pageBreakBefore': ps.pageBreakBefore = onOff(c); break

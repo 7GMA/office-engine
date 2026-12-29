@@ -9,14 +9,14 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
-import { blocksKey, breakPara, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Room } from './para'
+import { blocksKey, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
 
 export interface FlowInput {
   blocks: Block[]
@@ -844,8 +844,12 @@ class Flow {
       // (where the text ends, the space below the paragraph left out: its notes may stand in it)
       const end = page.y + partH(box, k, j, false)
       // (in text columns line by line: columns are balanced by their lines)
-      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0)
-      else page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
+      const nums = await this.numbersOf(box, blocks, k, j)
+      if (page.frames.length > 1) for (let x = k; x < j; x++) page.y += this.placed(() => (nums?.(x, x, page.y), drawPara(box, x, x + 1, frame.x, page.y, this.sinkOf(page), false)), x === 0 ? 0 : p.ps.widowControl !== false && (x === 1 || x === n - 1) ? 3 : p.ps.keepLines ? 2 : 0)
+      else {
+        for (let x = k; nums && x < j; x++) nums(x, k, page.y)
+        page.y += drawPara(box, k, j, frame.x, page.y, this.sinkOf(page), false)
+      }
       for (const r of box.lines.slice(k, j).flatMap((l) => l.notes)) await this.addNote(r, end)
       this.mark(page)
       if (j === n) {
@@ -856,6 +860,42 @@ class Flow {
       await this.advance()
     }
     return i
+  }
+
+  private count: LineCount = { n: 0 }
+  private numbers = new Map<string, { m: MPara; line: Line }>()
+
+  /**
+   * The numbers of the lines [k, j) of a paragraph placed on this page, where its section numbers its lines: draws that
+   * of line `x`, the lines from `from` on being drawn at `y`. (Lines of tables, notes and text boxes have none.)
+   */
+  private async numbersOf(box: PBox, blocks: Block[], k: number, j: number): Promise<((x: number, from: number, y: number) => void) | undefined> {
+    const sec = this.curSec()
+    const ln = this.sections[sec]?.sx?.lineNumbers
+    if (!ln || blocks !== this.sections[sec].blocks || !countsLines(box.m.p)) return undefined
+    const page = this.page
+    const right = this.frame.x - lineNumberGap(ln, page.frames.length) * PX
+    const shown: ({ m: MPara; line: Line } | undefined)[] = []
+    for (let x = k; x < j; x++) {
+      const n = countLine(this.count, ln, page, sec)
+      if (n === undefined) {
+        shown.push(undefined)
+        continue
+      }
+      let one = this.numbers.get(String(n))
+      if (!one) {
+        const m = await measurePara(this.env, { t: 'p', ps: {}, runs: [{ t: 'text', text: String(n), s: {} }] }, this.fields(page))
+        this.numbers.set(String(n), (one = { m, line: breakPara(m, 1000)[0] }))
+      }
+      shown.push(one)
+    }
+    return (x, from, y) => {
+      const one = shown[x - k]
+      if (!one) return
+      const at = box.lines[x]
+      const top = y + (from === 0 ? box.before + box.padT : -box.lines[from].top)
+      drawLine(one.m, one.line, right - one.line.inked, top + at.top + at.base - one.line.base - one.line.top, page.body)
+    }
   }
 
   private sinkOf(page: PageState): Sink {
@@ -1107,10 +1147,9 @@ class Flow {
     const sec = this.sections[p.sec]
     // page borders
     const pbr = sec.sx?.borders
-    if (pbr && !p.blank && !(pbr.display === 'firstPage' && p.inSection > 0) && !(pbr.display === 'notFirstPage' && p.inSection === 0)) {
-      const [st, sr, sb, sl] = pbr.space.map((v) => v * PX)
-      const box = pbr.from === 'page' ? [sl, st, W - sr, H - sb] : [s.ml * PX - sl, s.mt * PX - st, W - s.mr * PX + sr, H - s.mb * PX + sb]
-      const [x1, y1, x2, y2] = box
+    const box = borderBox(sec.sx, p, s)
+    if (pbr && box) {
+      const [x1, y1, x2, y2] = box.map((v) => v * PX)
       if (pbr.top) items.push(...borderLine(pbr.top, x1, y1, x2, y1))
       if (pbr.bottom) items.push(...borderLine(pbr.bottom, x1, y2, x2, y2))
       if (pbr.left) items.push(...borderLine(pbr.left, x1, y1, x1, y2))
@@ -1158,16 +1197,11 @@ class Flow {
     }
     // the text between the margins of a section that centers it (or puts it at the bottom)
     let body: DrawItem[] = p.body
-    const va = sec.sx?.vAlign
-    if (va === 'center' || va === 'bottom') {
-      const used = Math.max(p.y, ...p.used) - p.top
-      const free = p.bottom - p.notesH - p.top - used
-      const dy = va === 'center' ? free / 2 : free
-      if (free > 0) {
-        body = [{ t: 'group', transform: [1, 0, 0, 1, 0, dy], items: p.body }]
-        for (const a of p.anchors) a.y += dy
-        for (const o of p.outline) o.y += dy
-      }
+    const dy = dropOf(sec.sx, p.bottom - p.notesH - Math.max(p.y, ...p.used))
+    if (dy > 0) {
+      body = [{ t: 'group', transform: [1, 0, 0, 1, 0, dy], items: p.body }]
+      for (const a of p.anchors) a.y += dy
+      for (const o of p.outline) o.y += dy
     }
     // (the rest of the page, header and footer, notes and borders)
     this.hold(items)
