@@ -163,6 +163,8 @@ export interface ParaRecord {
   gone?: boolean
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
+  /** the runs in a tracked change that show nothing, or may, and that something is made of: hidden ones, those of a page number */
+  held?: number[]
 }
 
 /** a reference to a note, and the mark it has instead of a number (`own`) */
@@ -199,6 +201,8 @@ export interface ConvHooks {
      */
     asRead?: { open: readonly string[]; before: (id: string) => boolean }
   }
+  /** see `DocxDocument.decided` */
+  decided?: Set<string>
   /** registers a table of the body (not one in a cell or a text box); returns what names it */
   table?(el: XEl): number
   /** comment ranges in the body: the thread root of a w:id (undefined: not a known comment) */
@@ -643,6 +647,16 @@ function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   return tc
 }
 
+/** the tracked change of a row or a cell, as its properties `pr` have it: put in (`ins`), deleted (`del`), or put in and deleted since */
+function changeIn(pr: XEl | undefined, ins: string, del: string): TrackMark | undefined {
+  const mark = (name: string, k: TrackMark['k']): TrackMark | undefined => {
+    const c = kid(pr, name)
+    return c && { k, id: markId(c.a.id), author: c.a.author, date: c.a.date, ...(c.a.dateUtc ? { utc: c.a.dateUtc } : {}) }
+  }
+  const [put, gone] = [mark(ins, 'ins'), mark(del, 'del')]
+  return gone && put ? { ...gone, ins: put } : (gone ?? put)
+}
+
 /** whether the paragraph has, beside its text, something that goes with it when it is removed (see `Paragraph.holds`) */
 function holdsMarks(el: XEl): boolean {
   // (Word's own `_GoBack`, where the caret was last, is nothing to keep)
@@ -1076,15 +1090,18 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
-          if (kind) {
-            // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
-            const prev = this.tc
-            let n = c
+          // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
+          const prev = this.tc
+          let n = c
+          const whole = () => {
             for (;;) {
               const inner = n.c.filter((x) => x.n !== 'proofErr')
               if (inner.length !== 1 || !CHANGE_NAMES.has(inner[0].n)) break
               this.tc = changeMark((n = inner[0]), this.tc)
             }
+          }
+          if (kind) {
+            whole()
             const within = [...CHANGE_NAMES].map((name) => desc(n, name)).find(Boolean)
             const other = within ? changeMark(within, this.tc) : undefined
             const shown = this.resultOf(c, prev)
@@ -1094,6 +1111,7 @@ export class Converter {
             this.tc = prev
           } else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
             const fi = this.inPartField() ?? this.hooks.partFields?.get(c)
+            whole()
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
             const late = this.lateValue(c.a.instr ?? '')
@@ -1104,6 +1122,7 @@ export class Converter {
               const { d: _d, ...at } = this.objOf(c)
               sink.push({ t: 'shape', w: 0, h: 0, ...at, ...(this.tc ? { tc: this.tc } : {}), ...(fi ? { fi } : {}) })
             }
+            this.tc = prev
           } else {
             this.inlines(c.c, base, href, lk, sink)
             // (one of a picture has its place in a header, as one with marks)
@@ -1215,6 +1234,7 @@ export class Converter {
       const fc = r.c.map((c) => (c.n === 'fldChar' ? (c.a.fldCharType?.[0] ?? '') : '')).join('')
       sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
     }
+    if (tc && src && (s.vanish || this.inField.has(r))) (this.cur!.rec.held ??= []).push(src[1])
     if (s.vanish) return keep()
     if (r.c.some((c) => c.n === 'ruby')) {
       // ruby: the base text is shown, the run with its annotation stays whole
@@ -1245,7 +1265,7 @@ export class Converter {
       sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
-    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
+    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') + (src && this.hooks.decided?.has(`${src[0]}:${src[1]}`) ? `|c${src[0]}.${src[1]}` : '') || undefined
     const mk = this.hooks.markdown ? kid(rPr, 'mdMark')?.a.v : undefined
     // the words of a picture a Markdown file names by an address: one picture, not text (see `away` of `Inline`)
     const away = this.hooks.markdown && !this.fields.length ? kid(rPr, 'mdPic')?.a : undefined
@@ -1732,7 +1752,8 @@ export class Converter {
         row.exact = th.a.hRule === 'exact'
       }
       if (onOff(kid(trPr, 'tblHeader'))) row.header = true
-      if (kid(trPr, 'del')) row.del = true
+      const change = changeIn(trPr, 'ins', 'del')
+      if (change) row.tc = change
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       if (onOff(kid(trPr, 'hidden'))) row.hidden = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
@@ -1770,6 +1791,7 @@ export class Converter {
         const up = tcB.tr2bl && borderCss(tcB.tr2bl)
         const turn = TURNS[kid(tcPr, 'textDirection')?.a.val ?? '']
         const mar = kid(tcPr, 'tcMar')
+        const put = changeIn(tcPr, 'cellIns', 'cellDel')
         if (mar) own.mar = readMargins(mar)
         cells.push({
           blocks,
@@ -1782,8 +1804,9 @@ export class Converter {
           ...(down || up ? { cross: { ...(down ? { down } : {}), ...(up ? { up } : {}) } } : {}),
           borders: {},
           pad: [0, 5.4, 0, 5.4],
+          ...(put ? { tc: put } : {}),
           gs: col,
-          vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
+          vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : ({ rest: 'restart', cont: 'continue' } as const)[kid(tcPr, 'cellMerge')?.a.vMerge ?? ''],
           said: saidWidth(tcW),
         })
         col += span
@@ -1962,8 +1985,8 @@ export class DocxDocument {
   prefix = ''
   suffix = ''
   info = new Map<number, PInfo>()
-  /** where each original paragraph lives in the source (never changes); `inner`: in a table or a text box, not in the body itself */
-  origLoc = new Map<number, { item: number; ord: number; inner?: boolean }>()
+  /** where each original paragraph lives in the source (never changes); `inner`: in a table or a text box, not in the body itself; `read`: what it was read as */
+  origLoc = new Map<number, { item: number; ord: number; inner?: boolean; read: PInfo }>()
   /** original paragraph id per (item, ord) */
   ordPid = new Map<string, number>()
   itemParas = new Map<number, number[]>()
@@ -2147,6 +2170,12 @@ export class DocxDocument {
   markEdited() {
     this.edited = true
   }
+
+  /** tracked changes were accepted or rejected in the XML the document is read from (see `settleChanges`) */
+  settled = false
+
+  /** the runs of the file (`pid:run`) that had a change of format decided: not joined to others alike, or that could not be taken back */
+  decided = new Set<string>()
 
   /** relationship ids of the headers / footers shown (final section) */
   hfRefs?: Record<HFKind, string | undefined>
@@ -2403,7 +2432,7 @@ export class DocxDocument {
         info.item = item
         info.ord = ord
         this.info.set(pid, info)
-        this.origLoc.set(pid, inner ? { item, ord, inner } : { item, ord })
+        this.origLoc.set(pid, { item, ord, read: info, ...(inner ? { inner } : {}) })
         this.ordPid.set(`${item}:${ord}`, pid)
         let list = this.itemParas.get(item)
         if (!list) this.itemParas.set(item, (list = []))
@@ -2563,7 +2592,7 @@ export class DocxDocument {
   reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = [], typed?: string): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker, ...(typed ? { typed: parseXml(typed, undefined, DOCX_UNDERSTOOD) } : {}) }
-    const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
+    const hooks: ConvHooks = { markdown: this.markdown, forced, decided: this.decided, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])
       // (the first is the paragraph itself; a box in a box is read twice: an id is given once)
@@ -2586,6 +2615,37 @@ export class DocxDocument {
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
+  }
+
+  /**
+   * What body item `i` shows once its XML was changed (see `settleChanges`), its tables above all: `para` is told of each
+   * paragraph in it. The lists are counted as they were (see `recomputeMarkers`).
+   */
+  reread(i: number, para: (pid: number, rec: ParaRecord) => void): Block[] {
+    const root = parseXml(`<item>${this.items[i]}</item>`, undefined, DOCX_UNDERSTOOD)
+    const ords = collectParas(root.c)
+    let nth = 0
+    const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, {
+      markdown: this.markdown,
+      decided: this.decided,
+      table: () => tableId(i, nth++),
+      para: (el, rec) => {
+        const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
+        if (pid !== undefined) para(pid, rec)
+        return pid
+      },
+      comment: (num) => this.comments.rootOfNum(num),
+      note: this.noteText,
+      chart: (target) => this.charts.get(target),
+      diagram: this.drawDiagrams(this.mainPath),
+    })
+    conv.markFree = !this.splitMark
+    conv.columns = true
+    const lists = this.numbering.counted()
+    const out: Block[] = []
+    for (const el of root.c) conv.blocks(el, out)
+    this.numbering.recount(lists)
+    return out
   }
 
   /**

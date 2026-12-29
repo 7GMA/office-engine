@@ -226,6 +226,17 @@ export function fileText(s: string): string {
   return out
 }
 
+/**
+ * `c`, set by one who did not touch its text (Resolve, an undo of one): with the text and the mentions of the comment
+ * there is `now`, which may have others by then. Null where there is none: it was deleted meanwhile, and stays so.
+ * (It has no text of its own to come back with, and the one it was made with may be the file's from before a decision.)
+ */
+export function keptText(c: DocComment, now: DocComment | null | undefined): DocComment | null {
+  if (!now) return null
+  const { mentions: _, ...rest } = c
+  return { ...rest, text: now.text, ...(now.mentions ? { mentions: now.mentions } : {}) }
+}
+
 /** ISO time without milliseconds (what Office writes) */
 export const isoOf = (t: number) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z')
 export const nowIso = () => isoOf(Date.now())
@@ -282,8 +293,12 @@ export class CommentStore<Orig = unknown> {
    * Sets (null: deletes) comment `id` as someone asks for it (an editor, a collaborator): kept as the file would give
    * it back (`key`, `canon`), within what the format allows (`place`). Returns what it was.
    */
-  put(id: string, c: DocComment | null): DocComment | null {
+  put(id: string, c: DocComment | null, kept?: boolean): DocComment | null {
     const k = this.key(id)
+    if (kept && c) {
+      c = keptText(c, this.map.get(k))
+      if (!c) return null
+    }
     const next = c ? this.place(this.canon({ ...c, id: k })) : null
     // (what the format has no place for: nothing changes)
     if (next === undefined) return this.map.get(k) ?? null

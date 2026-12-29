@@ -1932,6 +1932,14 @@ describe('headers, footers and fields', () => {
     expect(pages.map((p) => lines(p)[0]?.text ?? '')).toEqual(['HDR', '', 'FIRST', 'HDR'])
   })
 
+  test('rows put in and deleted as tracked changes are tinted over the fill of their cells', async () => {
+    const row = (t: string, pr = '') => `<w:tr>${pr}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>${t === 'b' ? '<w:shd w:val="clear" w:fill="FFFF00"/>' : ''}</w:tcPr>${para(t)}</w:tc></w:tr>`
+    const change = (k: string, id: number) => `<w:trPr><w:${k} w:id="${id}" w:author="Ann"/></w:trPr>`
+    const [page] = await layout(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${row('a')}${row('b', change('del', 1))}${row('c', change('ins', 2))}</w:tbl>${para('z')}`)
+    const fills = page.items.flatMap((i) => (i.t === 'path' && i.fill?.t === 'color' ? [Object.values(i.fill.color).join()] : [])).slice(1)
+    expect(fills).toEqual(['255,255,0,1', '217,48,37,0.13', '26,115,232,0.12'])
+  })
+
   test('the empty page before a section on an odd page has no page border, even with borders on the first page only', async () => {
     const red = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="4" w:color="FF0000"/>`
     const borders = `<w:pgBorders w:display="firstPage">${red('top')}${red('left')}${red('bottom')}${red('right')}</w:pgBorders>`

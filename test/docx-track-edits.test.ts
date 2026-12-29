@@ -586,3 +586,61 @@ describe('text typed or pasted over a paragraph chosen with a triple click (#661
     })
   }
 })
+
+describe('the part after an inserted page break, joined with the paragraph after it, stays behind its break (#667)', () => {
+  const PAGE = '<w:r><w:br w:type="page"/></w:r>'
+  const at = (pa: number, o: number, to = pa, p = o) => ({ a: { pa: String(pa), o }, f: { pa: String(to), o: p } })
+  /** `marked`, with `⏎` before a part after a page break */
+  const page = (d: Doc) => marked(d).map((x, i) => ((d.st.blocks[i] as Paragraph).br ? `⏎${x}` : x))
+  const joins: [string, (d: Doc, part: number, end: number) => void, string][] = [
+    ['Backspace', (d, part) => opBackspace(d.ed, at(part + 1, 0)), '[+twom]'],
+    ['Delete', (d, part, end) => opDeleteForward(d.ed, at(part, end)), '[+twom]'],
+    ['a selection over it deleted', (d, part, end) => opDelete(d.ed, at(part, end - 1, part + 1, 0)), '[+twm]'],
+    ['a selection over it typed over', (d, part, end) => opInsert(d.ed, at(part, end - 1, part + 1, 0), 'X'), '[+twXm]'],
+  ]
+  for (const [name, join, want] of joins) {
+    test(`${name}: pasted with its break`, async () => {
+      const d = await docx(t('one') + PAGE + t('two'), t('mid'), t('end'))
+      const before = await documentXml(d)
+      const kept: Record<string, string> = {}
+      const clip = { files: [], setData: (k: string, v: string) => (kept[k] = v), getData: (k: string) => kept[k] ?? '' } as unknown as DataTransfer
+      const from = at(0, 0, 2, 1)
+      d.ed.copy((d.ed.input.lastSel = from), clip, false)
+      d.ed.pasteRich((d.ed.input.lastSel = at(3, 3)), clip)
+      await d.settle()
+      expect(page(d)).toEqual(['one', '⏎two', 'mid', 'end[+one]', '⏎[+two]¶+', '[+m]'])
+      join(d, 4, 3)
+      await d.settle()
+      const now = ['one', '⏎two', 'mid', 'end[+one]', `⏎${want}`]
+      expect(page(d)).toEqual(now)
+      expect(page(await reopened(d))).toEqual(now)
+      expect(await decided(d, false)).toEqual(['one', 'two', 'mid', 'end'])
+      while (d.ed.canUndo) {
+        d.ed.undo()
+        await d.settle()
+      }
+      expect(await documentXml(d)).toBe(before)
+      while (d.ed.canRedo) {
+        d.ed.redo()
+        await d.settle()
+      }
+      expect(page(await reopened(d))).toEqual(now)
+    })
+  }
+
+  test('a break the file has as inserted', async () => {
+    const d = await docx(`${t('one')}<w:ins w:id="1" ${BY}>${PAGE}</w:ins>${ins('two')}`, t('mid'))
+    opDelete(d.ed, (d.ed.input.lastSel = at(1, 3, 2, 0)))
+    await d.settle()
+    const now = ['one', '⏎[+two]¶-', 'mid']
+    expect(page(d)).toEqual(now)
+    expect(page(await reopened(d))).toEqual(now)
+    // (a line of my own put behind it, and joined again)
+    opEnter(d.ed, at(1, 3))
+    opInsert(d.ed, at(2, 0), 'new')
+    await d.settle()
+    opBackspace(d.ed, at(2, 0))
+    await d.settle()
+    expect(page(await reopened(d))).toEqual(page(d))
+  })
+})

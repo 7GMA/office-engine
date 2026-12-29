@@ -133,7 +133,7 @@ async function check(seed: number): Promise<boolean> {
     const marked = await same(`Suggested ${typed}`)
     if (marked.replace('X', '') !== start || marked.length !== start.length + typed.length) throw new Error(`${at}\nsuggested: ${marked}`)
     const read = await d.reopen()
-    read.ed.review(false, true)
+    await read.ed.reviewAll(false)
     await read.settle()
     const left = `${shown(read.blocks)} ${(await read.xml()).match(/<w:(del|ins) [^>]*>/)?.[0] ?? ''}`.trim()
     read.close()

@@ -54,6 +54,7 @@ import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
+import { live } from './rows'
 import { layoutTabs } from './tabs'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { docxFonts, docxPageFonts } from '../../core/fonts'
@@ -192,6 +193,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
+  /** how often the text of footnotes or endnotes has changed in the file: what was read of them before is old */
+  const [noteText, setNoteText] = useState(0)
   const [pageDlg, setPageDlg] = useState(false)
   /** the paragraphs the Paragraph dialog is open for */
   const [paraDlg, setParaDlg] = useState<ReturnType<DocxEditor['paraShape']>>(null)
@@ -276,6 +279,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       setMeta((m) => (m ? { ...m, page: pg, sects } : m))
     }
     editor.onHF = (r) => setMeta((m) => (m ? withHF(m, r) : m))
+    editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {
       editor.onRefused = editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
@@ -474,7 +478,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   areasRef.current = areas
   // ---- footnotes and endnotes: read and measured where the text calls some (`page-notes.tsx`) ----
   const noteNumsRef = useRef<NoteNumbers>(undefined)
-  const pageNotes = usePageNotes({ client, blocks: st.blocks, version, meta, secs, done: !!done, laidOut: !!done && st.frontier >= total, fonts, fontKey, numbers: noteNumsRef })
+  const pageNotes = usePageNotes({ client, blocks: st.blocks, version, meta, secs, done: !!done, laidOut: !!done && st.frontier >= total, fonts, fontKey, numbers: noteNumsRef, textAt: noteText })
   setEndSizes(pageNotes, st.heights, st.lines, noteNumsRef.current)
   /** what the pages show: the body, then the blocks of the endnotes */
   const allBlocks = pageNotes.ends.length ? [...st.blocks, ...pageNotes.ends] : st.blocks
@@ -1537,7 +1541,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     text: async (format, base) => {
       if (!done) throw new Error(str.common.stillLoading)
       // (the document as it is at the call: the pictures are read before the text is made, typing goes on)
-      let blocks = st.blocks.slice()
+      // (a Markdown or HTML file has no tracked changes: what is deleted in a table is not saved, as deleted text is not)
+      let blocks = base === undefined ? st.blocks.slice() : live(st.blocks)
       // a download of a document has its headers, footers and notes too; a file built from a plain one is its body
       const around = base === undefined && !client.info?.imported ? { meta, notes: (await client.call('docx.notes')) as Notes } : undefined
       // (with the numbers of notes the pages show)
@@ -1820,7 +1825,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
     items.push({ label: str.docx.paragraphMenu, icon: 'lineSpacing', run: () => setParaDlg(editor.paraShape()), disabled: !s })
     if (s?.inTable) {
-      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
+      const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => void (editor.tableOp(k) || setToast(str.docx.columnNotTracked))
       items.push(
         { head: str.table.menu, label: str.table.rowAbove, icon: 'rowAbove', sep: true, run: op('rowAbove') },
         { label: str.table.rowBelow, icon: 'rowBelow', run: op('rowBelow') },
@@ -1878,6 +1883,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   }
   /** reads the notes (once; `again`: anew); what it gives back is done when they are there, or cannot be read */
   const askNotes = useRef((_again?: boolean): Promise<void> | undefined => undefined)
+  // (changes decided in the file: the list of comments and the word count have the text that was)
+  useEffect(() => {
+    if (noteText && notesRef.current) void askNotes.current(true)?.then(() => setNotesRead((n) => n + 1))
+  }, [noteText])
   askNotes.current = (again) => {
     if (!done || done.error) return undefined
     const had = notesRef.current?.client === client ? notesRef.current : null

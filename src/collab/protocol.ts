@@ -227,8 +227,11 @@
  *   cannot be applied to it: see `CSV_REV`
  * - 108: tables pasted in a document while someone deletes across another table or pastes in the same paragraph are both
  *   kept, and a paragraph with a page break in it that is typed in, split or joined meanwhile (`docx-both`)
+ * - 109: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
+ *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`); a comment op that leaves the text
+ *   of its comment as it was says so (`kept`), and takes the text the comment has where it is applied (none there: nothing)
  */
-export const OPS_REV = 108
+export const OPS_REV = 109
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

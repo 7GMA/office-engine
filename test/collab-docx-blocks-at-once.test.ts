@@ -435,3 +435,42 @@ describe('a table that a change only has among its blocks is left as it is', () 
     }
   }, 20_000)
 })
+
+describe('cells of several paragraphs pasted while a row is put in the table, tracked', () => {
+  const cell = (a: string, b: string) => `<td><p>${a}</p><p>${b}</p></td>`
+  const html = `<table><tr>${cell('p1', 'p2')}${cell('p3', 'p4')}</tr><tr>${cell('p5', 'p6')}${cell('p7', 'p8')}</tr></table>`
+  const clipboard = { files: [], getData: (type: string) => (type === 'text/html' ? html : '') } as unknown as DataTransfer
+  const PASTED = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `p${i}`)
+  /** which of the pasted paragraphs `text` has */
+  const has = (text: string) => PASTED.filter((p) => text.includes(p))
+
+  for (const [op, row] of [['rowBelow', '1.0.0.0'], ['rowBelow', '1.1.0.0'], ['rowAbove', '1.1.0.0']] as const)
+    for (const first of [0, 1])
+      for (const accept of [true, false])
+        test(`${op} at ${row}, ${first ? 'the row' : 'the paste'} first, then ${accept ? 'Accept' : 'Reject'} all`, async () => {
+          const { copies, atOnce, late } = await room(await bareDocx(para('One') + table([['x', 'y'], ['u', 'v']]) + para('End')))
+          const [a, b] = copies as [Copy, Copy]
+          a.ed.setTracking(true)
+          b.ed.setTracking(true)
+          const acts: [Copy, () => void][] = [
+            [a, () => void a.ed.pasteRich(at('1.0.0.0', 1), clipboard)],
+            [b, () => ((b.ed.input.lastSel = at(row, 0)), b.ed.tableOp(op))],
+          ]
+          await atOnce(...((first ? [acts[1], acts[0]] : acts) as typeof acts))
+          const all = [...copies, await late()]
+          await settle(...all)
+          const files = async () => Promise.all(all.map(async (c) => bodyOf(await c.client.call('save'))))
+          expect(new Set(all.map(line)).size).toBe(1)
+          expect(has(line(a))).toEqual(PASTED)
+          let saved = await files()
+          expect(new Set(saved).size).toBe(1)
+          expect(has(saved[0]!)).toEqual(PASTED)
+          await a.ed.reviewAll(accept)
+          await settle(...all)
+          expect(new Set(all.map(line)).size).toBe(1)
+          saved = await files()
+          expect(new Set(saved).size).toBe(1)
+          expect(has(line(a))).toEqual(accept ? PASTED : [])
+          expect(has(saved[0]!)).toEqual(accept ? PASTED : [])
+        }, 30_000)
+})
