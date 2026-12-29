@@ -8,7 +8,7 @@ import type { Paragraph } from '../src/core/docx/types'
 import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { plen, runsText, type RRun } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
-import { at, bodyOf, closeAll, line, load, room, settle, shape, type Copy } from './docx-room'
+import { at, bodyOf, closeAll, line, load, room, settle, shape, type Copy } from './docx-copies'
 
 afterEach(closeAll)
 
@@ -34,7 +34,7 @@ const paste = (mark: string, text = 't'): Act => (c) => {
 const del = (from: string, to: string): Act => (c) => void opDelete(c.ed, at(...pos(c, from), ...pos(c, to)))
 const back = (mark: string): Act => (c) => void opBackspace(c.ed, at(...pos(c, mark)))
 
-async function same(copies: Copy[], late: () => Promise<Copy>, want?: string) {
+async function same(copies: Copy[], late: () => Promise<Copy>, want?: string, hidden = false) {
   const all = [...copies, await late()]
   await settle(...all)
   const files: string[] = []
@@ -42,9 +42,9 @@ async function same(copies: Copy[], late: () => Promise<Copy>, want?: string) {
     if (want !== undefined) expect(line(c)).toBe(want)
     const file = await c.client.call('save')
     files.push(await bodyOf(file))
-    expect(line(await load(file))).toBe(line(c))
+    if (!hidden) expect(line(await load(file))).toBe(line(c))
   }
-  expect(new Set(all.map(line)).size).toBe(1)
+  if (!hidden) expect(new Set(all.map(line)).size).toBe(1)
   expect(new Set(files.map(shape)).size).toBe(1)
   expect(new Set(files).size).toBe(1)
 }
@@ -95,7 +95,8 @@ describe('changes of blocks at the same moment', () => {
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ'
 const SEEDS = +(process.env.BLOCKS_SEEDS ?? 30)
 
-async function random(seed: number, undoes: boolean) {
+/** `hidden`: tables only are pasted, and some paragraphs have a hidden mark: what is put in them is in the files but on no page, so only the files are asked */
+async function random(seed: number, undoes: boolean, hidden = false) {
   const rnd = seedOf(seed * 7919 + 13)
   const pick = <T>(xs: T[]) => xs[Math.floor(rnd() * xs.length)]
   let used = 0
@@ -104,14 +105,15 @@ async function random(seed: number, undoes: boolean) {
   const cell = () => `${++n}`
   const body = Array.from({ length: 5 }, (_, i) => {
     if (i % 2) return table([[cell()]])
-    const paras = Array.from({ length: 1 + Math.floor(rnd() * 2) }, () => (rnd() < 0.35 ? `<w:p><w:r><w:t>${word(2)}</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>${word(2)}</w:t></w:r></w:p>` : para(word(3))))
+    const paras = Array.from({ length: 1 + Math.floor(rnd() * 2) }, () => (rnd() < 0.35 ? `<w:p><w:r><w:t>${word(2)}</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>${word(2)}</w:t></w:r></w:p>` : hidden && rnd() < 0.5 ? para(word(3)).replace('<w:p>', '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr>') : para(word(3))))
     return paras.join('')
   }).join('')
   const { copies, atOnce, late } = await room(await bareDocx(body), ['a', 'b', ...(rnd() < 0.3 ? ['c'] : [])])
   const [gone, maybe, typed] = [new Set<string>(), new Set<string>(), new Set<string>()]
   const log: string[] = []
   const act = (who: number): Act => {
-    const kind = pick(undoes ? ['paste', 'del', 'del', 'back', 'type', 'enter', 'undo', 'undo', 'redo'] : ['paste', 'paste', 'del', 'del', 'back', 'type', 'enter'])
+    // (text typed under a hidden mark is not on the page, and the next change of that paragraph there writes it without: known)
+    const kind = pick(hidden ? ['paste'] : undoes ? ['paste', 'del', 'del', 'back', 'type', 'enter', 'undo', 'undo', 'redo'] : ['paste', 'paste', 'del', 'del', 'back', 'type', 'enter'])
     return (c) => {
       const paras = c.st.blocks.flatMap((b, i) => (b.t === 'p' ? [[i, plen(b.runs as RRun[])] as const] : []))
       const some = pick(paras)
@@ -144,13 +146,13 @@ async function random(seed: number, undoes: boolean) {
       const lost = [...LETTERS.slice(0, used)].filter((l) => !texts.includes(l) && !gone.has(l) && !maybe.has(l) && !typed.has(l))
       // (an undo after what others did can bring a text back that is there: known, only the copies are asked then)
       if (twice.length && (!undoes || process.env.BLOCKS_TWICE)) throw new Error(`twice ${twice}`)
-      if (lost.length && !undoes) throw new Error(`lost ${lost}`)
+      if (lost.length && !undoes && !hidden) throw new Error(`lost ${lost}`)
       // (typed at the moment another deletes the paragraph, it goes with it)
       for (const l of typed) if (!texts.includes(l)) gone.add(l)
       typed.clear()
       const back = [...texts].filter((l) => gone.has(l))
       if (back.length && !undoes) throw new Error(`back ${back}`)
-      await same(copies, late)
+      await same(copies, late, undefined, hidden)
     }
   } catch (e) {
     throw new Error(`seed ${seed}: ${(e as Error).message.slice(0, 200)}\n${log.join('\n')}`)
@@ -158,6 +160,26 @@ async function random(seed: number, undoes: boolean) {
     closeAll()
   }
 }
+
+describe('three at once: what one typed is there once', () => {
+  const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+  const type = (mark: string, text: string, then?: (c: Copy, pa: string, o: number) => void): Act => (c) => {
+    const [pa, o] = pos(c, mark)
+    opInsert(c.ed, at(pa, o), text)
+    then?.(c, pa, o)
+  }
+  // (the letter that Enter took to a new line stood at the end of the joined paragraph as well)
+  for (const [name, body, acts, want] of [
+    ['a letter and Enter in a paragraph that another joins and a third pastes a table behind', para('ABC') + para('DEF') + para('End'), [back('|DEF'), paste('DEF|'), type('DEF|', 'R', (c, pa, o) => void opEnter(c.ed, at(pa, o)))], 'ABCDEF R [t]  End'],
+    ['a letter at the end of a cut paragraph that another deletes up to, while a third pastes a table in what is deleted', para('DE') + CUT + table([['x']]) + CUT.replace('Mi', 'LM').replace('dd', 'NO') + para('End'), [del('DE|', '|NO'), paste('dd|'), type('NO|', 'S')], 'DE [t] NOS End'],
+  ] as const)
+    for (const order of orders)
+      test(`${name}, order ${order.join('')}`, async () => {
+        const { copies, atOnce, late } = await room(await bareDocx(body), ['a', 'b', 'c'])
+        await atOnce(...order.map((i): [Copy, () => void] => [copies[i], () => acts[i](copies[i])]))
+        await same(copies, late, want)
+      })
+})
 
 describe('undo of a change of blocks after what others did there', () => {
   /** what both copies show, their files being the same */
@@ -261,11 +283,141 @@ describe('undo of a change of blocks after what others did there', () => {
   }, 30_000)
 })
 
+describe('a paragraph a page break cuts, Enter before it, a table pasted in it, Enter taken back', () => {
+  const CUT = '<w:p w:rsidR="00AB12CD"><w:r><w:t>KL</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>MN</w:t></w:r></w:p>'
+  for (const order of ['one after the other', 'the table first', 'the undo first'])
+    test(`the file has the text once: ${order}`, async () => {
+      const { copies, atOnce, late } = await room(await bareDocx(para('ABC') + CUT))
+      const [a, b] = copies
+      const put = () => (a.ed as unknown as Paster).pasteTable(at('2', 2), [[{ paras: [{ runs: [{ t: 'text', text: '3', s: {} }] }], colSpan: 1, rowSpan: 1 }]])
+      const undo = () => b.ed.undo()
+      opEnter(b.ed, at('1', 0))
+      await settle(...copies)
+      if (order === 'one after the other') {
+        put()
+        await settle(...copies)
+        undo()
+        await settle(...copies)
+      } else await atOnce(...((order === 'the table first' ? [[a, put], [b, undo]] : [[b, undo], [a, put]]) as [Copy, () => void][]))
+      await same(copies, late, 'ABC KL [3]  ⏎MN')
+    })
+
+  test('alone, what is taken back is in the file as it was', async () => {
+    for (const edit of [(c: Copy) => opEnter(c.ed, at('1', 0)), (c: Copy) => opInsert(c.ed, at('1', 1), 'X'), (c: Copy) => opInsert(c.ed, at('2', 1), 'X')]) {
+      const { copies: [a] } = await room(await bareDocx(para('ABC') + CUT), ['a'])
+      edit(a)
+      await settle(a)
+      a.ed.undo()
+      await settle(a)
+      expect(await bodyOf(await a.client.call('save'))).toContain(CUT)
+      closeAll()
+    }
+  })
+})
+
+describe('a table taken out, and then the paragraphs around it joined, while another deletes across it', () => {
+  const BODY = para('ABC') + table([['1']]) + para('DEF') + table([['2']]) + '<w:p><w:r><w:t>GH</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>IJ</w:t></w:r></w:p>'
+  for (const first of ['the deletion', 'the join'])
+    test(`${first} first`, async () => {
+      const { copies, atOnce, late } = await room(await bareDocx(BODY))
+      const [a, b] = copies
+      const across = () => opDelete(a.ed, at('2', 0, '5', 1))
+      const join = () => {
+        b.ed.replaceBlocks(3, 1, [], at('2', 3))
+        opBackspace(b.ed, at('3', 0))
+      }
+      await atOnce(...((first === 'the join' ? [[b, join], [a, across]] : [[a, across], [b, join]]) as [Copy, () => void][]))
+      await same(copies, late, 'ABC [1] J')
+    })
+})
+
 describe('changes of blocks at the same moment, at random', () => {
-  for (const undoes of [false, true])
-    test(undoes ? 'with undo and redo: every copy and every file is the same' : 'no letter is lost, none is there twice', async () => {
+  for (const [name, undoes, hidden] of [
+    ['no letter is lost, none is there twice', false, false],
+    ['with undo and redo: every copy and every file is the same', true, false],
+    ['tables pasted beside hidden marks: every file is the same', false, true],
+  ] as const)
+    test(name, async () => {
       const bad: string[] = []
-      for (let seed = +(process.env.BLOCKS_FROM ?? 1), n = 0; n < SEEDS; n++, seed++) await random(seed, undoes).catch((e) => bad.push((e as Error).message))
+      for (let seed = +(process.env.BLOCKS_FROM ?? 1), n = 0; n < SEEDS; n++, seed++) await random(seed, undoes, hidden).catch((e) => bad.push((e as Error).message))
       if (bad.length) throw new Error(`${bad.length} of ${SEEDS}:\n${bad.slice(0, 3).join('\n\n')}\n${bad.map((b) => b.split('\n')[0]).join('\n')}`)
     }, 600_000)
+})
+
+describe('a table that a change only has among its blocks is left as it is', () => {
+  const SAMPLE = Bun.file(new URL('../playground/public/samples/sample.docx', import.meta.url)) as unknown as Blob
+
+  test('its cells keep the look worked out for them when a change made before is taken back and made again', async () => {
+    const { copies: [ann, ben] } = await room(SAMPLE)
+    const blocks = ann.st.blocks
+    const i = blocks.findIndex((b, k) => k > 2 && [b, blocks[k - 1], blocks[k + 1]].every((x) => x?.t === 'p') && plen((b as Paragraph).runs as RRun[]) > 8)
+    const end = plen(ann.ed.para(String(i))!.runs as RRun[])
+    // Ben joins two paragraphs, and what he sends is on its way for long
+    const wire = (ben.collab.session as unknown as { transport: { send(m: { t: string }): void } }).transport
+    const send = wire.send.bind(wire)
+    const held: { t: string }[] = []
+    wire.send = (m) => void (m.t === 'ops' ? held.push(m) : send(m))
+    opDelete(ben.ed, at(String(i), end, String(i + 1), 0))
+    // Ann puts a table between them, and, once Ben's copy has worked out how its cells look, a paragraph before it
+    ann.ed.input.lastSel = at(String(i), end)
+    ann.ed.insertTable(1, 2)
+    const cells = (c: Copy) => c.st.blocks.slice(0, i + 4).flatMap((b) => (b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((x) => x.blocks.map((p) => p.t === 'p' && `${p.ps?.after} ${p.ps?.line}`))) : []))
+    for (let n = 0; n < 200 && !cells(ben).length; n++) await Bun.sleep(5)
+    await Bun.sleep(50)
+    while (ben.ed.busy) await Bun.sleep(5)
+    const empty: Paragraph = { ...ann.ed.para(String(i))!, pid: ann.ed.nextPid++, runs: [], orig: [], edited: true }
+    ann.ed.replaceBlocks(i + 1, 0, [empty], at(String(i + 1), 0))
+    await Bun.sleep(50)
+    wire.send = send
+    held.forEach(send)
+    await settle(ann, ben)
+    const want = cells(await (async () => ({ st: (await load(await ann.client.call('save'))).st }) as Copy)())
+    expect(want.length).toBe(2)
+    expect(cells(ann)).toEqual(want)
+    expect(cells(ben)).toEqual(want)
+  }, 20_000)
+
+  // (what is typed in a paragraph of which the mark is hidden is hidden too: the page does not have it, the file does)
+  const HIDDEN = '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:t>AB</w:t></w:r></w:p>'
+  for (const [name, body, by] of [
+    ['a paragraph with a hidden mark', HIDDEN + para('CDE'), [1, 1]],
+    ['the last one of the file', para('CDE') + HIDDEN, [1, 1]],
+    ['with a table behind it', HIDDEN + table([['x']]) + para('CDE'), [1, 1]],
+    ['one at its start', HIDDEN + para('CDE'), [0, 1]],
+    ['one at its end', HIDDEN + para('CDE'), [2, 1]],
+  ] as const)
+    test(`tables pasted by two at once, ${name}: every file has the text of both`, async () => {
+      const src = await bareDocx(body)
+      for (const first of [0, 1]) {
+        const { copies, atOnce, late } = await room(src)
+        const acts = copies.map((c, k): [Copy, () => void] => [c, () => {
+          const i = c.st.blocks.findIndex((b) => b.t === 'p' && runsText(b.runs as RRun[]) === 'AB')
+          ;(c.ed as unknown as Paster).pasteTable(at(String(i), by[k]), [[{ paras: [{ runs: [{ t: 'text', text: ['109', '107'][k], s: {} }] }], colSpan: 1, rowSpan: 1 }]])
+        }])
+        await atOnce(...(first ? [acts[1], acts[0]] : acts))
+        const all = [...copies, await late()]
+        await settle(...all)
+        const files = await Promise.all(all.map(async (c) => bodyOf(await c.client.call('save'))))
+        for (const f of files) expect([...f.matchAll(/>(10[79])</g)].map((m) => m[1]).sort()).toEqual(['107', '109'])
+        expect(new Set(files).size).toBe(1)
+        closeAll()
+      }
+    }, 30_000)
+
+  test('paragraphs put on both sides of one, none of which was there: the file has them on their sides, and undone it has none', async () => {
+    for (const [body, i] of [[para('One') + table([['x']]) + para('End'), 1], [table([['x']]) + para('End'), 0]] as const) {
+      const { copies: [a, b] } = await room(await bareDocx(body))
+      const was = shape(await bodyOf(await a.client.call('save')))
+      const end = a.st.blocks[a.st.blocks.length - 1] as Paragraph
+      const made = (text: string): Paragraph => ({ ...end, from: end.pid, pid: a.ed.nextPid++, runs: [{ t: 'text', text, s: {} }], orig: [], edited: true })
+      a.ed.replaceBlocks(i, 1, [made('above'), a.st.blocks[i], made('below')], at(String(i), 0))
+      await settle(a, b)
+      const want = was.replace(/\[.*\]/, (t) => `above| ${t} below|`)
+      for (const c of [a, b]) expect(shape(await bodyOf(await c.client.call('save')))).toBe(want)
+      a.ed.undo()
+      await settle(a, b)
+      for (const c of [a, b]) expect(shape(await bodyOf(await c.client.call('save')))).toBe(was)
+      closeAll()
+    }
+  }, 20_000)
 })

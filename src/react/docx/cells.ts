@@ -1,5 +1,6 @@
 /** What the cells of a table hold when the table is changed, undone or redone, while others edit the paragraphs in them. */
 import type { Block, Paragraph, Table, TableCell } from '../../core/docx/types'
+import { tableSpec } from '../../core/docx/spec'
 import { blankPara, gridOf } from './tables'
 
 const cellsOf = (t: Table) => t.rows.flatMap((r) => r.cells)
@@ -67,4 +68,20 @@ export function keepCells(next: Table, cur: Table, had: Set<number>, set: Set<nu
     return { ...cell, blocks }
   }
   return { ...next, rows: next.rows.map((r) => ({ ...r, cells: r.cells.map(cellNow) })) }
+}
+
+/** `b` as it is written, without what its cells hold */
+const frame = (b: Table) => JSON.stringify(tableSpec({ ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: [] })) })) }))
+
+/**
+ * Whether a change leaves the table `cur` as it is (`next`: what `keepCells` gave), and only has it among the blocks
+ * around it. Such a table is not put in anew: what is written of it would be what the page holds of its cells, which is
+ * less than the file does where text is hidden, and it would be shown with the look it came with.
+ */
+export function leftAsIs(next: Table, cur: Table): boolean {
+  if (next.rows.length !== cur.rows.length || frame(next) !== frame(cur)) return false
+  const [a, b] = [cellsOf(next), cellsOf(cur)]
+  // (a table inside a cell is a copy of its own: by what it says)
+  const same = (x: Block, y: Block | undefined) => x === y || (!(x.t === 'p' && x.pid !== undefined) && JSON.stringify(x) === JSON.stringify(y))
+  return a.every((c, i) => c.blocks.length === b[i].blocks.length && c.blocks.every((x, k) => same(x, b[i].blocks[k])))
 }

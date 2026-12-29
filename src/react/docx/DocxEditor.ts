@@ -871,6 +871,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [p] = next
     if (opts.label === 'type' && opts.history !== false && !this.tracking && pas.length === 1 && next.length === 1 && !p.pb && !before[0].runs.length && p.runs.length && listOf(p))
       next = [{ ...p, pd: marked({ ...p, caret: this.lookIn(p, 0) }).pd }]
+    before.forEach((p, i) => this.countParts(c.list, p, at + i))
     const ends = c.cell ? undefined : this.endsAt(at - 1, at)
     const list = this.splice(pas[0], pas.length, next)
     // split paragraphs: trailing page-break parts follow the paragraph that now ends the range
@@ -966,8 +967,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     return { ...spec, keepSect: sectAfter(list, list.indexOf(parts[parts.length - 1], near)) }
   }
 
-  /** the paragraphs a page break cuts that a change of blocks had to do with, and how many parts each had */
+  /** the paragraphs a page break cuts that a change had to do with, and how many parts each had */
   private mostParts = new Map<number, number>()
+
+  /** before an edit of `p` in `list`: how many parts it has in the file (Enter, or a table pasted, gives those after it to another paragraph, and an undo may put back the first alone) */
+  private countParts(list: Block[], p: Paragraph, at: number) {
+    if (p.pid === undefined || p.edited || (!p.pb && !samePara(list[at + 1], p))) return
+    const parts = this.partsOf(list, p.pid, at)
+    if (paraSpec(parts).pristine && parts.length > (this.mostParts.get(p.pid) ?? 0)) this.mostParts.set(p.pid, parts.length)
+  }
 
   /** the paragraphs that end in blocks [from, to), or before a table there: where, and what each is written to end with (see `sectAfter`) */
   private endsAt(from: number, to: number): Map<number, { at: number; sect: number | boolean }> {
@@ -2568,7 +2576,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const before = this.st.blocks.slice(bi, bi + count)
     const ends = this.endsAt(bi - 1, bi + count)
     // (cells that moved look as their new places do: after a command, an undo, a collaborator's change alike)
-    next = next.map((b) => (b.t === 'tbl' ? dressTable(b) : b))
+    const stay = new Set(before.filter((b) => b.t === 'tbl' && next.includes(b)))
+    next = next.map((b) => (b.t === 'tbl' && !stay.has(b) ? dressTable(b) : b))
     this.st.blocks.splice(bi, count, ...next)
     next.forEach((b, i) => this.estimate(before[i] ?? before[0], b))
     // (the space around those beside them may be another now)
@@ -2645,7 +2654,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     for (const b of before) if (b.t === 'tbl' && !nextKeys.has(key(b)) && (b.tid !== undefined || b.item !== undefined)) this.send('docx.table', { tid: b.tid ?? -1, item: b.item, spec: null }, [], [])
     next.forEach((b, i) => {
-      if (b.t !== 'tbl') return
+      // (a table that is the same one is not written: see `leftAsIs`)
+      if (b.t !== 'tbl' || stay.has(b)) return
       // an original table coming back (undo of its deletion) is regenerated from the model like a new one
       if (b.tid === undefined && !beforeKeys.has(key(b))) this.st.blocks[bi + i] = { ...b, tid: this.nextPid++ }
       // (the paragraphs new here, in a table new or not, are converted, see `commit`)

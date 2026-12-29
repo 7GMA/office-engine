@@ -442,11 +442,16 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
 
   // what `prior` left, and which of it is as it left it
   const theirs = !('t' in prior) ? prior.next : prior.t === 'blocks' ? prior.next : []
-  const were = [...rows.slice(0, b0).map(([x]) => x.key), ...(theirs.length && !('t' in prior && prior.t === 'blocks' && !prior.before.length) ? [] : b.rows.map((r) => r.key)), ...theirs.map((x) => keyOf(x)!), ...rows.slice(b0 + b.rows.length).map(([x]) => x.key)]
+  const were = [...rows.slice(0, b0).map(([x]) => x.key), ...('t' in prior && (prior.t === 'text' || !prior.before.length) ? b.rows.map((r) => r.key) : []), ...theirs.map((x) => keyOf(x)!), ...rows.slice(b0 + b.rows.length).map(([x]) => x.key)]
   const before = were.filter((k, i) => !i || !same(k, were[i - 1]))
   const found = placesOf(before)
   const ofA = placesOf(a.rows.map((r) => r.key))
   const partsOf = groupBy(theirs.filter(isPara), (x) => x.pid)
+  // (one that `prior` only kept in place is there as it was when that was made: how long it is now, `op` says, if it is one
+  // of paragraphs)
+  const told = 't' in prior && prior.t === 'blocks' ? toldBy(prior) : undefined
+  const keptBy = (pid: number) => !!told && !told.set.has(pid) && !told.moved.some(([, , , into]) => into === pid)
+  const sizeInA = new Map('t' in op ? [] : a.rows.flatMap((r) => ('p' in r.key ? [[r.key.p, r.size - 1] as const] : [])))
   const some = new Set(out.flatMap((m) => m.from.flatMap((x) => (x.n && x.pid !== undefined ? [x.pid] : []))))
   const set = new Set<number>()
   const moved: Span[] = []
@@ -459,7 +464,7 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     const ids = new Set(carried(of))
     const carries = orig[k].length !== ids.size || orig[k].some((id) => !ids.has(id))
     if (m.all) return { blocks: m.all, as: true, start: m.start }
-    const size = was.reduce((n, x) => n + plen(runsOf(x)) + 1, -1)
+    const size = (keptBy(pid) ? (sizeInA.get(pid) ?? Infinity) : undefined) ?? was.reduce((n, x) => n + plen(runsOf(x)) + 1, -1)
     if (was.length && !m.look && !carries && (size ? from.length === 1 && from[0].pid === pid && !from[0].o && from[0].n === size : !from.length)) return { blocks: was, as: true, start: m.start }
     const had = found({ p: pid }) >= 0
     if (had) set.add(pid)
@@ -486,21 +491,21 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
   if (!before.length && !left.length) return null
   const next = left.flatMap((x) => x.blocks)
   if (!('t' in op)) {
-    const e = asParas(op, before, left, theirs)
+    const e = asParas(op, before, left, theirs.filter((x) => !isPara(x) || !keptBy(x.pid!) || !op.before.includes(x.pid!)))
     if (e) return e
   }
-  const told = 't' in op && op.t === 'blocks' ? toldBy(op) : undefined
-  for (const id of told?.set ?? []) if (placeOf({ p: id }) < 0) set.add(id)
+  const own = 't' in op && op.t === 'blocks' ? toldBy(op) : undefined
+  for (const id of own?.set ?? []) if (placeOf({ p: id }) < 0) set.add(id)
   return {
     t: 'blocks',
     before,
-    prev: told ? (op as BlocksOp).prev : null,
+    prev: own ? (op as BlocksOp).prev : null,
     next,
     ...(set.size ? { set: [...set] } : {}),
-    ...(told?.gone.size ? { gone: [...told.gone] } : {}),
+    ...(own?.gone.size ? { gone: [...own.gone] } : {}),
     ...(moved.length ? { moved } : {}),
     ...(next.some((x) => x.t === 'tbl' && found(keyOf(x)!) >= 0) ? { cells: true } : {}),
-    ...(told?.into.size ? { into: [...told.into] } : {}),
+    ...(own?.into.size ? { into: [...own.into] } : {}),
   }
 }
 
@@ -573,11 +578,14 @@ const pidsOf = (bs: Block[]) => bs.map((b) => (isPara(b) ? b.pid : undefined))
 
 /**
  * Whether `op`, a change of blocks, and one of text or paragraphs are put together here: a page break cuts one of the
- * paragraphs they are of, or paragraphs are split or joined of which `op` has not all (`known`: it has)
+ * paragraphs they are of, paragraphs are split or joined of which `op` has not all (`known`: it has), or text is changed
+ * in one that `op` takes apart or joins
  */
 export function isOfBoth(op: BlocksOp, other: TextOp | ParaEdit, known: (e: ParaEdit) => boolean): boolean {
   if ('t' in other) return isCut(pidsOf(op.next)) && toldBy(op).moved.some(([from]) => from === other.pid)
   const [was, now] = [other.before, other.next.map((p) => p.pid)]
   if (isCut(was) || isCut(now) || isCut(pidsOf(op.next))) return true
+  // (its text is in another paragraph now, in part: what it put at the end is there too)
+  if (other.cuts.length && toldBy(op).moved.some(([from, , , to]) => from !== to && was.includes(from)) && was.length === now.length && was.every((p, i) => p === now[i])) return true
   return other.cuts.length > 0 && (was.length !== now.length || was.some((p, i) => p !== now[i])) && !known(other)
 }

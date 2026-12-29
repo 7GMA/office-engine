@@ -29,7 +29,7 @@ import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, 
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
-import { keepCells, mergedInto } from '../react/docx/cells'
+import { keepCells, leftAsIs, mergedInto } from '../react/docx/cells'
 import { dict } from '../core/dict'
 
 export interface DocxHost {
@@ -1155,7 +1155,9 @@ export class DocxCollab implements Adapter<DocxOp> {
         next = next.map((b) => {
           const k = b.t === 'tbl' && bkey(b)
           const cur = k && op.before.some((x) => matches(b, x)) ? before.find((x): x is Table => x.t === 'tbl' && matches(x, k)) : undefined
-          return cur && b.t === 'tbl' ? keepCells(b, cur, had, set, into) : b
+          if (!cur || b.t !== 'tbl') return b
+          const t = keepCells(b, cur, had, set, into)
+          return leftAsIs(t, cur) ? cur : t
         })
       }
       // paragraphs around a table keep their current text: the op is about the blocks, not their content. One that a
@@ -1234,7 +1236,11 @@ export class DocxCollab implements Adapter<DocxOp> {
     // nobody edited since goes back to what it was: the paragraph a pasted table split is whole again
     // (all parts of it, of one a page break cuts, in the place of the first)
     const back = u.before.flatMap((b, i) => {
-      if (b.t !== 'p' || b.pid === undefined) return [b]
+      if (b.t !== 'p' || b.pid === undefined) {
+        // (so does a table it left alone: its cells may look another way since, worked out after the step was made)
+        const k = b.t === 'tbl' && u.next.includes(b) ? bkey(b) : null
+        return [(k && cur.find((x) => matches(x, k))) || b]
+      }
       const of = (list: Block[]) => list.filter((x): x is Paragraph => x.t === 'p' && x.pid === b.pid)
       const [now, put] = [of(cur), of(u.next)]
       if (!now.length) return [b]
