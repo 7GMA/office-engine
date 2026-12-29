@@ -150,6 +150,46 @@ export function paraEdit(before: unknown, base: unknown, next: unknown, cuts?: u
   return { before, base, next, cuts: all, ...(look || !all.length ? { look: isRange || look === 'paras' ? (look as Look) : true } : {}) }
 }
 
+/** where the offset `o` of `a` is once it was changed to `b`; in what was replaced: after what took its place */
+export function mapByDiff(o: number, a: string, b: string): number {
+  const d = textDiff(a, b)
+  if (!d || o <= d.at) return o
+  return Math.max(o, d.at + d.del) + d.ins - d.del
+}
+
+/** the characters [x, y) of paragraphs as one text */
+const textIn = (texts: string[], starts: number[], x: number, y: number) => {
+  const out: string[] = []
+  for (let j = rowAt(starts, x); j < texts.length && starts[j] <= y; j++) out.push(texts[j].slice(Math.max(0, x - starts[j]), y - starts[j]))
+  return out.join(SEP)
+}
+
+/**
+ * Where the place `o` in entry `row` of the paragraphs a change found is in those it left: entry and offset. `start`: at
+ * the place where something is put in, after that. Undefined: it cannot be told.
+ */
+export function editPos(op: { before: unknown; base?: unknown; next: Paragraph[]; cuts?: unknown }, row: number, o: number, start: boolean): [row: number, o: number] | undefined {
+  const e = paraEdit(op.before, op.base, op.next, op.cuts)
+  if (!e) return undefined
+  const [starts, texts] = [startsOf(e.base), e.next.map(textOf)]
+  const now = startsOf(texts)
+  const g = starts[row] + Math.min(o, e.base[row].length)
+  let to = g
+  let shift = 0
+  for (const [at, del, ins] of e.cuts) {
+    if (g < at) break
+    const put = () => textIn(texts, now, at + shift, at + shift + ins)
+    if (g > at && g < at + del) to = at + shift + mapByDiff(g - at, textIn(e.base, starts, at, at + del), put())
+    // (lines put in before a paragraph: a caret at its start goes on with its text)
+    else if (g > at || (!del && (start || (!o && !!e.base[row] && put().includes(SEP))))) to = g + shift + ins - del
+    else to = g + shift
+    shift += ins - del
+    if (g < at + del) break
+  }
+  const i = rowAt(now, to)
+  return [i, to - now[i]]
+}
+
 /** whether what a change replaced has to be said: the paragraphs and their texts tell another thing */
 export function untold(e: ParaEdit): boolean {
   return JSON.stringify(tidy(told(e.before, e.base, e.next.map((p) => p.pid!), e.next.map(textOf)))) !== JSON.stringify(e.cuts)
