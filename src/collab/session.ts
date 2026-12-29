@@ -71,6 +71,11 @@ export interface Adapter<Op> {
    * document's for good).
    */
   sequenced?(undo: unknown[]): Promise<void> | void
+  /**
+   * An operation no other kind depends on, nor it on them (a comment of a document): applied before the rest of its
+   * batch. The engine is waited for with it, and what is typed in that time is made on a document in the middle of the batch.
+   */
+  apart?(op: Op): boolean
   /** op must be sequenced by the hub before it is applied */
   pessimistic?(op: Op): boolean
   /**
@@ -322,6 +327,8 @@ export class CollabSession<Op = unknown> {
   private presenceTimer?: ReturnType<typeof setTimeout>
   private presenceAt = 0
   private closed = false
+  /** see `followedBy` */
+  private next?: CollabSession<Op>
   /** what the hub gave with `site`: the site is ours again when we reconnect */
   private key?: string
   private digestTimer?: ReturnType<typeof setTimeout>
@@ -1349,7 +1356,32 @@ export class CollabSession<Op = unknown> {
 
   private async remote(ops: Op[]) {
     await this.prepare(ops)
-    const pending = [...(this.inflight?.items ?? []), ...this.buffer]
+    const { apart } = this.adapter
+    if (!apart) return this.rebase(ops, this.mine())
+    await this.rebase(ops.filter(apart), this.mine().filter((it) => it.op && apart(it.op)))
+    // (nothing below waits for the engine: what is typed is before all of it or after)
+    await this.rebase(ops.filter((op) => !apart(op)), this.mine().filter((it) => !it.op || !apart(it.op)))
+  }
+
+  /** the local changes that are not in the room, in order, with those made in the sessions after this one */
+  private mine(): Item<Op>[] {
+    return [...(this.inflight?.items ?? []), ...this.buffer, ...this.later()]
+  }
+
+  /** what was typed in the sessions begun since this one was closed */
+  private later(): Item<Op>[] {
+    return this.next ? [...this.next.buffer, ...this.next.later()] : []
+  }
+
+  /**
+   * `next` goes on from here once this session is through (see `SessionOptions.resume`). What is typed in it before that
+   * is made on the document as it is then: what this one still applies moves it, as if it had been typed here.
+   */
+  followedBy(next: CollabSession<Op>) {
+    this.next = next
+  }
+
+  private async rebase(ops: Op[], pending: Item<Op>[]) {
     if (!pending.length) {
       for (const op of ops) await this.applyRemote(op)
       return
@@ -1398,7 +1430,8 @@ export class CollabSession<Op = unknown> {
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
       await this.prepare(waited)
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
-      const tail = [...items.slice(hole), ...this.buffer]
+      // (see `Adapter.apart`: those are where they belong)
+      const tail = [...items.slice(hole), ...this.buffer, ...this.later()].filter((it) => !(it.applied && it.op && this.adapter.apart?.(it.op)))
       await this.revertAll(tail)
       for (const it of tail) {
         const unsent = !items.includes(it)

@@ -87,7 +87,7 @@ interface AnyAdapter extends Adapter<unknown> {
  * of the hub starts a new session on the same document: it goes on from where the last one was, instead of having
  * the room's history applied again over the changes the document already holds.
  */
-const handed = new WeakMap<DocumentClient, { take(typed: () => boolean): Promise<SessionState>; left: Left }>()
+const handed = new WeakMap<DocumentClient, { take(typed: () => boolean): Promise<SessionState>; left: Left; session: CollabSession<unknown> }>()
 
 /** what is known of the document as a session left it */
 interface Left {
@@ -175,7 +175,7 @@ function leave(client: DocumentClient, adapter: AnyAdapter, session: CollabSessi
       return { ...next, changed: next.was === undefined || at === undefined ? !!touched : next.was !== at }
     })
   }
-  handed.set(client, { take, left })
+  handed.set(client, { take, left, session })
 }
 
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
@@ -190,6 +190,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const keep = opts.keepUnsent ?? true
   const store = keep === true ? indexedUnsent() : keep || undefined
   const session: CollabSession<unknown> = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
+  prior?.session.followedBy(session)
   adapter.submit = (op) => session.submit(op)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()

@@ -1,6 +1,6 @@
 /** A session closed and started again on the document that is still open (#513) */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { startCollab, type Collab } from '../src/collab'
+import { compact, startCollab, type Collab } from '../src/collab'
 import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
@@ -17,12 +17,12 @@ const REFUSED = /changed while it was not connected/
 const open: { client: DocumentClient; collab: Collab }[] = []
 afterEach(() => {
   for (const x of open.splice(0)) {
-    x.collab.close()
+    x.collab?.close()
     x.client.destroy()
   }
 })
 
-async function person(hub: CollabHub, src: Blob, name: string) {
+async function person(hub: CollabHub, src: Blob, name: string, from: { base?: number; held?: true } = {}) {
   const client = await DocumentClient.open(src, { worker: false })
   const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
   let ed: DocxEditor | undefined
@@ -33,8 +33,9 @@ async function person(hub: CollabHub, src: Blob, name: string) {
     registerHost(client, 'docx', { editor: ed, st })
   }
   const wire = { ms: 1 }
-  const start = (room = 'r', user = name) => startCollab(client, { transport: new MemoryTransport(hub, () => wire.ms), room, user: { name: user } })
-  const x = { client, st, ed: ed!, wire, start, collab: start() }
+  const start = (room = 'r', user = name) => startCollab(client, { transport: new MemoryTransport(hub, () => wire.ms), room, user: { name: user }, base: from.base })
+  const x = { client, st, ed: ed!, wire, start, begin: () => (x.collab = start()), collab: undefined as unknown as Collab }
+  if (!from.held) x.begin()
   open.push(x)
   return x
 }
@@ -398,6 +399,88 @@ describe('closed while the session waits for the view (#513)', () => {
   })
 })
 
+/**
+ * B adds a comment and types Z at the start while away, and comes back; A is in the middle of applying that (`how`: the
+ * engine takes its time for the comment, or text is being composed) when `then` is done. Goes on once A may.
+ */
+async function applying(how: 'comment' | 'composing', then: (a: Person, b: Person) => unknown) {
+  const { a, b } = await pair()
+  const direct = a.client.direct.bind(a.client) as (m: string, ...x: unknown[]) => Promise<unknown>
+  const input = a.ed.input as unknown as { composing: Sel | null }
+  let go = () => {}
+  const wait = new Promise<void>((r) => (go = r))
+  let begun = () => {}
+  const busy = new Promise<void>((r) => (begun = r))
+  if (how === 'comment')
+    a.client.direct = (async (m: string, ...x: unknown[]) => {
+      if (m === 'comments.set') (begun(), await wait)
+      return direct(m, ...x)
+    }) as never
+  else input.composing = at(0)
+  const wire = (b.collab.session as unknown as { transport: MemoryTransport }).transport
+  wire.drop()
+  void b.client.call('comments.set', '000000B1', { id: '000000B1', author: { name: 'Bob' }, time: '2026-12-01T10:00:00Z', text: 'n' })
+  await b.collab.session.idle()
+  opInsert(b.ed, at(0), 'Z')
+  wire.connect()
+  await (how === 'comment' ? busy : sleep(30))
+  await then(a, b)
+  go()
+  input.composing = null
+  return { a, b }
+}
+
+describe('closed and started again while a batch of somebody else is being applied (#513)', () => {
+  const again = (a: Person, user = 'Ann') => {
+    a.collab.close()
+    a.collab = a.start('r', user)
+  }
+  const same = async (a: Person, b: Person, is: string) => {
+    await settle(a, b)
+    expect([text(a), text(b)]).toEqual([is, is])
+    expect(await digest(a)).toBe(await digest(b))
+    // (nothing of it came back as an edit of A's)
+    await sleep(30)
+    expect([text(a), text(b)]).toEqual([is, is])
+  }
+  for (const how of ['comment', 'composing'] as const) {
+    for (const user of ['Ann', 'Anna'])
+      for (const times of [1, 2, 3])
+        test(`${how}, ${times} times, as ${user}: it is in the room once`, async () => {
+          const { a, b } = await applying(how, async (a) => {
+            for (let i = 0; i < times; i++) {
+              again(a, user)
+              if (i % 2) await sleep(2)
+            }
+          })
+          await same(a, b, 'ZaXbcY')
+        })
+    test(`${how}: what is typed meanwhile is sent once, and goes where it was typed`, async () => {
+      const { a, b } = await applying(how, (a) => {
+        again(a)
+        opInsert(a.ed, at(5), 'q')
+        opInsert(a.ed, at(3), 'r')
+      })
+      await same(a, b, 'ZaXbrcYq')
+    })
+    test(`${how}: the same without leaving`, async () => {
+      const { a, b } = await applying(how, (a) => {
+        opInsert(a.ed, at(5), 'q')
+        opInsert(a.ed, at(3), 'r')
+      })
+      await same(a, b, 'ZaXbrcYq')
+    })
+    test(`${how}: typed before it is closed, and after`, async () => {
+      const { a, b } = await applying(how, (a) => {
+        opInsert(a.ed, at(5), 'p')
+        again(a)
+        opInsert(a.ed, at(6), 'q')
+      })
+      await same(a, b, 'ZaXbcYpq')
+    })
+  }
+})
+
 type Do = (c: DocumentClient) => Promise<unknown>
 const set = (input: string, r = 3): Do => (c) => c.call('xlsx.set', 0, [{ r, c: 3, input }])
 const box = (x = 10): Do => (c) => c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x, y: 10, w: 50, h: 50 } }])
@@ -460,6 +543,109 @@ const KINDS: Record<string, { first: Do; same: Record<string, Do>; other: Record
     },
   },
 }
+
+/** what A is in the middle of: `b` what somebody else does, `a` what A has done before, `last` what A does right before */
+const text1 = (t: string, o = 0) => (p: Person) => void opInsert(p.ed, at(o), t)
+const MIDWAY: Record<string, Record<string, { a?: (p: Person) => unknown; b?: (p: Person) => unknown; last?: (p: Person) => unknown; snapshot?: true }>> = {
+  'a.docx': {
+    'text and a comment': { b: async (p) => (text1('Z')(p), await note('b')(p.client), text1('Y', 2)(p)) },
+    'a page and text': { b: async (p) => (text1('Z')(p), await p.client.call('docx.page', { ml: 40 }), text1('Y', 2)(p)) },
+    'text over a change of A`s on its way': { a: text1('Q', 1), b: async (p) => (await note('b')(p.client), text1('Z')(p)) },
+    'A`s page set right before': { b: text1('Z'), last: (p) => p.client.call('docx.page', { ml: 41 }) },
+    'A`s undo right before': { a: text1('Q', 1), b: text1('Z'), last: (p) => p.ed.undo() },
+    'a snapshot': { snapshot: true, b: async (p) => (text1('Z')(p), await note('b')(p.client), text1('Y', 2)(p)) },
+  },
+  'sample.xlsx': {
+    cells: { b: (p) => set('z')(p.client) },
+    'a row and a comment': { b: async (p) => (await note('b')(p.client), await p.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 }), await set('z')(p.client)) },
+    'a row over a cell of A`s on its way': { a: (p) => set('q')(p.client), b: (p) => p.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 }) },
+    'A`s undo right before': { a: (p) => set('q')(p.client), b: (p) => set('z', 5)(p.client), last: (p) => p.client.call('xlsx.undo') },
+    'a snapshot': { snapshot: true, b: async (p) => (await set('z')(p.client), await note('b')(p.client)) },
+  },
+  'sample.pptx': {
+    'a shape': { b: (p) => box(60)(p.client) },
+    'a shape and a slide': { b: async (p) => (await box(60)(p.client), await p.client.call('pptx.slides', { op: 'duplicate', index: 0 }), await box(80)(p.client)) },
+    'a shape over one of A`s on its way': { a: (p) => box(20)(p.client), b: (p) => box(60)(p.client) },
+    'A`s undo right before': { a: (p) => box(20)(p.client), b: (p) => box(60)(p.client), last: (p) => p.client.call('pptx.undo') },
+    'a snapshot': { snapshot: true, b: async (p) => (await box(60)(p.client), await p.client.call('pptx.slides', { op: 'duplicate', index: 0 })) },
+  },
+}
+
+describe('left in the middle of its work, once and twice: the document is as if it had not been (#513)', () => {
+  for (const [file, cases] of Object.entries(MIDWAY))
+    for (const [name, k] of Object.entries(cases))
+      test(`${file}: ${name}`, async () => {
+        const src = file === 'a.docx' ? await bareDocx(para('abc')) : new File([await Bun.file(`${import.meta.dir}/../playground/public/samples/${file}`).arrayBuffer()], file)
+        /** `after`: how many answers of the engine A waits for before it leaves; undefined: it stays */
+        const run = async (after?: number, times = 1) => {
+          const hub = new CollabHub()
+          const b = await person(hub, src, 'Bob')
+          let a = k.snapshot ? undefined : await person(hub, src, 'Ann')
+          await settle(b, ...(a ? [a] : []))
+          if (k.snapshot) {
+            await k.b!(b)
+            await settle(b)
+            const server = await DocumentClient.open(src, { worker: false })
+            const fresh = () => DocumentClient.open(src, { worker: false })
+            const snap = await compact(server, { batches: hub.rooms.get('r')!.log, fresh })
+            // (a text is brought there from the file of the room, the others are opened as they are by then)
+            const now = snap.init ? src : new File([(await server.call('save')) as Blob], file)
+            server.destroy()
+            expect(hub.snapshot('r', snap)).toBe(true)
+            a = await person(hub, now, 'Ann', { base: snap.seq, held: true })
+          }
+          const p = a!
+          let left = after
+          const leave = () => {
+            for (let i = 0; i < times; i++) {
+              p.collab.close()
+              p.collab = p.start()
+            }
+          }
+          const direct = p.client.direct.bind(p.client) as (m: string, ...x: unknown[]) => Promise<unknown>
+          p.client.direct = (async (m: string, ...x: unknown[]) => {
+            await sleep(1)
+            const res = await direct(m, ...x)
+            if (left !== undefined && /^(comments\.set|docx\.page|collab\.(xlsx|pptx)\.(apply|revert))$/.test(m) && left-- === 0) leave()
+            return res
+          }) as never
+          if (k.snapshot) {
+            p.begin()
+            await sleep(3)
+            await k.b!(b)
+          }
+          else {
+            if (k.a) (p.collab.session as unknown as { transport: MemoryTransport }).transport.drop()
+            await k.a?.(p)
+            const wire = (b.collab.session as unknown as { transport: MemoryTransport }).transport
+            wire.drop()
+            void Promise.resolve(k.b!(b)).catch(() => {})
+            await b.collab.session.idle()
+            wire.connect()
+            await settle(b)
+            if (k.a) (p.collab.session as unknown as { transport: MemoryTransport }).transport.connect()
+            void Promise.resolve(k.last?.(p)).catch(() => {})
+          }
+          await settle(p, b)
+          await sleep(10)
+          await settle(p, b)
+          expect([after, times, await digest(p), text(p)]).toEqual([after, times, await digest(b), text(b)])
+          // (a shape gets an id by lot: how many there are, and where)
+          const slides = p.client.kind === 'pptx' && (await Promise.all(p.client.info.pptx!.slides.map((_, i) => p.client.call('pptx.slide', i)))).map((m) => m.els.map((e) => `${e.t} ${e.box.x} ${e.box.y}`))
+          return { is: slides || `${await digest(p)} ${text(p)}`, left: left! < 0 }
+        }
+        const { is } = await run()
+        let n = 0
+        for (let after = 0; after < 6; after++)
+          for (const times of [1, 2]) {
+            const x = await run(after, times)
+            if (x.left) n++
+            // (its caller was told that it is not done, or it is in the room: either is the same for both)
+            if (!k.last) expect([after, times, x.is]).toEqual([after, times, is])
+          }
+        if (file !== 'a.docx' || !/undo/.test(name)) expect(n).toBeGreaterThan(0)
+      }, 60_000)
+})
 
 describe('what counts as a change made in between (#513)', () => {
   for (const [file, k] of Object.entries(KINDS)) {
