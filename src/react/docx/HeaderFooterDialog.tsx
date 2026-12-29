@@ -45,7 +45,7 @@ const common = <T,>(xs: T[]): T | undefined => (xs.every((x) => x === xs[0]) ? x
 /** the editable form of a header / footer as converted for display; its size as typed in `locale` */
 export function partOf(blocks: Block[] | undefined, locale?: string): Part {
   const paras = (blocks ?? []).filter((b) => b.t === 'p')
-  const rich = (blocks ?? []).some((b) => b.t !== 'p' || b.runs.some((r) => r.t !== 'text' && r.t !== 'field' && !r.fi))
+  const rich = (blocks ?? []).some((b) => b.t !== 'p' || b.runs.some((r) => r.t !== 'text' && r.t !== 'field' && !(r.t === 'ref' && r.ptab) && !r.fi))
   // (the text is what the part's reading found, a page break makes no line; each field is a token it gave: see `partLines`)
   const lines = paras.flatMap((p) => (p.line === undefined ? [] : [p.line]))
   const tokens = [...new Set(paras.flatMap((p) => p.runs.flatMap((r: Inline) => (r.fi?.[1] ? [r.fi[1]] : []))))]

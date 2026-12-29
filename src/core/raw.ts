@@ -223,6 +223,20 @@ export function textContent(n: RChild): string {
   return n.c.map(textContent).join('')
 }
 
+/** the branch of an `mc:AlternateContent` a reader takes, as TreeBuilder does with `understood` */
+export const branchRead = (alt: RNode, understood: ReadonlySet<string>): RNode | undefined =>
+  alt.c.find((c): c is RNode => isNode(c) && (local(c.q) === 'Fallback' || (local(c.q) === 'Choice' && choiceUnderstood(getAttr(c, 'Requires'), understood))))
+
+/** the children of `n` as TreeBuilder has them: in place of an `mc:AlternateContent` what its branch holds */
+export function kidsRead(n: RNode, understood: ReadonlySet<string>): readonly RChild[] {
+  if (!n.c.some((c) => isNode(c) && local(c.q) === 'AlternateContent')) return n.c
+  return n.c.flatMap((c) => {
+    if (!isNode(c) || local(c.q) !== 'AlternateContent') return [c]
+    const branch = branchRead(c, understood)
+    return branch ? kidsRead(branch, understood) : []
+  })
+}
+
 /**
  * Preorder walk mirroring TreeBuilder semantics: mc:Fallback skipped, only the first
  * mc:Choice of an mc:AlternateContent is visited. `visit` returns true to stop descending.

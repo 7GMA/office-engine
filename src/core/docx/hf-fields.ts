@@ -1,11 +1,13 @@
 /**
  * The fields and the lines of text of a header or footer part, which its dialog shows, the fields as tokens in the text,
  * and writes back from them. One list for both: what reads the part to show it and what writes it anew each get theirs from here, over their own tree
- * of its XML, so that a token means the same field to both.
+ * of its XML, so that a token means the same field to both. (Both trees have in place of an `mc:AlternateContent` what the
+ * branch read holds.)
  */
 import { fieldLabel, fieldTokens } from './spec'
 import type { StyleSheet } from './styles'
 import { overStyles } from './toggle'
+import { BLOCK_WRAPS, RUN_WRAPS, runText } from './types'
 
 /** what the list needs of an XML tree (a child that is no element has the name '') */
 export interface FieldTree<N> {
@@ -16,7 +18,7 @@ export interface FieldTree<N> {
 }
 
 export interface PartField<N> {
-  /** what the dialog shows for it, `{DATE}`; '' for a field that is deleted: not shown, and gone with a rewrite */
+  /** what the dialog shows for it, `{DATE}`; '' for a field that is deleted or hidden whole: not shown */
   token: string
   /** its `begin` mark, or the `w:fldSimple` */
   at: N
@@ -25,8 +27,24 @@ export interface PartField<N> {
 }
 
 const RUNS: ReadonlySet<string> = new Set(['r', 'oMath', 'oMathPara', 'fldSimple'])
-/** what has no paragraph or run the dialog shows */
-const APART: ReadonlySet<string> = new Set(['pPr', 'rPr', 'tbl', 'Fallback'])
+/** the paragraphs of `list` that are the part's own, not of a table or a text box: the lines of the dialog */
+function ownParas<N>(list: readonly N[], tree: FieldTree<N>): N[] {
+  return list.flatMap((n) => (tree.name(n) === 'p' ? [n] : BLOCK_WRAPS.has(tree.name(n)) || /^(hdr|ftr)$/.test(tree.name(n)) ? ownParas(tree.kids(n), tree) : []))
+}
+
+const kidOf = <N>(n: N | undefined, name: string, tree: FieldTree<N>) => (n === undefined ? undefined : tree.kids(n).find((c) => tree.name(c) === name))
+const valOf = <N>(n: N | undefined, tree: FieldTree<N>) => (n === undefined ? undefined : tree.attr(n, 'val'))
+
+/** whether a run of the paragraph `p` is hidden text */
+function hiddenIn<N>(p: N, tree: FieldTree<N>, styles: StyleSheet): (run: N) => boolean {
+  const style = styles.para(valOf(kidOf(kidOf(p, 'pPr', tree), 'pStyle', tree), tree))
+  const base = overStyles({ ...styles.docRs }, style.rs, styles.docRs)
+  return (run) => {
+    const rPr = kidOf(run, 'rPr', tree)
+    const own = kidOf(rPr, 'vanish', tree)
+    return own ? !/^(0|false|off)$/.test(valOf(own, tree) ?? '') : !!overStyles(base, styles.char(valOf(kidOf(rPr, 'rStyle', tree), tree)), styles.docRs).vanish
+  }
+}
 
 /** a field that ends in another paragraph than it begins in */
 export interface FarField<N> {
@@ -49,10 +67,10 @@ export function farFields<N>(root: readonly N[], tree: FieldTree<N>): { far: Far
   const walk = (list: readonly N[], table: boolean) => {
     for (const n of list) {
       const name = tree.name(n)
-      if (!name || (APART.has(name) && name !== 'tbl')) continue
+      if (!name || name === 'pPr' || name === 'rPr') continue
       if (name === 'p') paras++, (line = table ? Math.floor(line) + 0.5 : lines++)
       if (name === 'fldSimple') all.push({ n, type: undefined, line, p: paras })
-      if (name !== 'r') walk(tree.kids(n), table || name === 'tbl')
+      if (name !== 'r') (BLOCK_WRAPS.has(name) || RUN_WRAPS.has(name) || /^(hdr|ftr|p|tbl|tr|tc)$/.test(name)) && walk(tree.kids(n), table || name === 'tbl')
       else for (const c of tree.kids(n)) if (!['', 'rPr'].includes(tree.name(c))) all.push({ n: c, type: tree.name(c) === 'fldChar' ? tree.attr(c, 'fldCharType') : undefined, line, p: paras })
     }
   }
@@ -102,11 +120,12 @@ export function farFields<N>(root: readonly N[], tree: FieldTree<N>): { far: Far
  * The fields that begin and end in one paragraph of `root`'s own (not of a table or a text box), outer ones only, also
  * those in the result of one over several paragraphs. (What is in the instruction of such a one is part of that.)
  */
-export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartField<N>[] {
+export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>, styles: StyleSheet): PartField<N>[] {
   const { far, near } = farFields(root, tree)
   const unseen = new Set(far.flatMap((f) => f.own))
   const found: { label: string; gone: boolean; at: N; pieces: PartField<N>['pieces'] }[] = []
   const paragraph = (p: N) => {
+    const hidden = hiddenIn(p, tree, styles)
     let depth = 0
     let open: (typeof found)[number] | undefined
     let instr = ''
@@ -139,7 +158,7 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
         else if (type === 'end' && depth && !--depth) {
           to = i
           open!.pieces.push({ run, from, to })
-          found.push({ ...open!, label: fieldLabel(instr) })
+          found.push({ ...open!, gone: open!.gone || open!.pieces.every((x) => tree.name(x.run) === 'r' && hidden(x.run)), label: fieldLabel(instr) })
           from = -1
         }
       })
@@ -148,21 +167,13 @@ export function partFieldList<N>(root: readonly N[], tree: FieldTree<N>): PartFi
     const under = (n: N, gone: boolean) => {
       for (const c of tree.kids(n)) {
         const name = tree.name(c)
-        if (!name || APART.has(name)) continue
         if (RUNS.has(name)) one(c, gone)
-        else under(c, gone || name === 'del' || name === 'moveFrom')
+        else if (RUN_WRAPS.has(name)) under(c, gone || name === 'del' || name === 'moveFrom')
       }
     }
     under(p, false)
   }
-  const walk = (list: readonly N[]) => {
-    for (const n of list) {
-      const name = tree.name(n)
-      if (name === 'p') paragraph(n)
-      else if (name && !APART.has(name)) walk(tree.kids(n))
-    }
-  }
-  walk(root)
+  ownParas(root, tree).forEach(paragraph)
   const tokens = fieldTokens(found.filter((f) => !f.gone).map((f) => f.label))
   let k = 0
   return found.map((f) => ({ token: f.gone ? '' : tokens[k++], at: f.at, pieces: f.pieces }))
@@ -183,54 +194,39 @@ export interface PartLine<N> {
   text: string
   /** where the text is, in its order */
   spots: LineSpot<N>[]
-  /** it holds what the dialog does not show and only it has: a picture, a shape, an equation, a symbol */
+  /** it holds what the dialog does not show and is no text: a picture, a shape, an equation, a symbol */
   holds: boolean
 }
 
-const OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'contentPart', 'sym', 'oMath', 'oMathPara'])
+const EQUATIONS: ReadonlySet<string> = new Set(['oMath', 'oMathPara'])
+/** the children of a run that are no text and no object: any other (a picture, a symbol, what is not known here) is one */
+const NOTHING: ReadonlySet<string> = new Set([
+  '', 'rPr', 'br', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak', 'commentReference', 'annotationRef', 'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator',
+])
 
 /** the lines of the part `root` as its dialog shows them: no text that is hidden or that a tracked change deletes */
 export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: StyleSheet): PartLine<N>[] {
-  const kid = (n: N | undefined, name: string) => (n === undefined ? undefined : tree.kids(n).find((c) => tree.name(c) === name))
-  const val = (n: N | undefined) => (n === undefined ? undefined : tree.attr(n, 'val'))
-  const paras: N[] = []
-  const walk = (list: readonly N[]) => {
-    for (const n of list) {
-      const name = tree.name(n)
-      if (name === 'p') paras.push(n)
-      else if (name && !APART.has(name)) walk(tree.kids(n))
-    }
-  }
-  walk(root)
   const fields = new Map<N, PartField<N>>()
   const covered = new Set<N>()
-  for (const f of partFieldList(root, tree)) {
+  for (const f of partFieldList(root, tree, styles)) {
     fields.set(f.at, f)
     for (const { run, from, to } of f.pieces) (tree.name(run) === 'r' ? tree.kids(run).slice(from, to + 1) : [run]).forEach((n) => covered.add(n))
   }
   const eachRun = (n: N, fn: (run: N, gone: boolean) => void, gone = false) => {
     for (const c of tree.kids(n)) {
       const name = tree.name(c)
-      if (!name || APART.has(name)) continue
       if (name === 'r') fn(c, gone)
       // (an equation is an object: its letters are not a line's, but places in fractions, roots…)
-      else if (fields.has(c) || covered.has(c) || OBJECTS.has(name)) fn(c, gone)
-      else eachRun(c, fn, gone || name === 'del' || name === 'moveFrom')
+      else if (fields.has(c) || covered.has(c) || EQUATIONS.has(name)) fn(c, gone)
+      else if (RUN_WRAPS.has(name)) eachRun(c, fn, gone || name === 'del' || name === 'moveFrom')
     }
   }
   const unseen = new Set(farFields(root, tree).far.flatMap((f) => f.own))
-  const objects = (n: N): boolean => tree.kids(n).some((c) => OBJECTS.has(tree.name(c)) || objects(c))
-  return paras.map((p) => {
+  return ownParas(root, tree).map((p) => {
     const spots: LineSpot<N>[] = []
     let text = ''
     let holds = false
-    const style = styles.para(val(kid(kid(p, 'pPr'), 'pStyle')))
-    const base = overStyles({ ...styles.docRs }, style.rs, styles.docRs)
-    const hidden = (run: N) => {
-      const rPr = kid(run, 'rPr')
-      const own = kid(rPr, 'vanish')
-      return own ? !/^(0|false|off)$/.test(val(own) ?? '') : !!overStyles(base, styles.char(val(kid(rPr, 'rStyle'))), styles.docRs).vanish
-    }
+    const hidden = hiddenIn(p, tree, styles)
     const put = (t: string, nodes: LineSpot<N>['nodes'], field = false) => {
       if (!t) return
       spots.push({ at: text.length, len: t.length, nodes, field })
@@ -242,23 +238,17 @@ export function partLines<N>(root: readonly N[], tree: FieldTree<N>, styles: Sty
     }
     eachRun(p, (run, gone) => {
       if (tree.name(run) !== 'r') {
-        holds ||= OBJECTS.has(tree.name(run)) && !covered.has(run)
+        holds ||= EQUATIONS.has(tree.name(run)) && !covered.has(run)
         return putField(fields.get(run))
       }
-      holds ||= objects(run)
       const none = gone || hidden(run)
       for (const c of tree.kids(run)) {
         putField(fields.get(c))
-        if (none || covered.has(c) || unseen.has(c)) continue
-        switch (tree.name(c)) {
-          case 't': put(tree.text(c).replace(/\r\n|[\t\r\n]/g, ' '), [{ run, node: c }]); break
-          case 'tab': put('\t', [{ run, node: c }]); break
-          // (a break in the paragraph is a space: a line of the dialog is a paragraph)
-          case 'br': if (tree.attr(c, 'type') !== 'page') put(' ', [{ run, node: c }]); break
-          case 'cr': put(' ', [{ run, node: c }]); break
-          case 'noBreakHyphen': put('\u2011', [{ run, node: c }]); break
-          case 'softHyphen': put('\u00AD', [{ run, node: c }]); break
-        }
+        const name = tree.name(c)
+        const said = runText(name, () => tree.text(c).replace(/\t/g, ' '), tree.attr(c, 'type'))
+        holds ||= said === undefined && !NOTHING.has(name)
+        // (a break in the paragraph is a space: a line of the dialog is a paragraph)
+        if (said !== undefined && !none && !covered.has(c) && !unseen.has(c)) put(said.replace(/\r\n|[\r\n]/g, ' '), [{ run, node: c }])
       }
     })
     return { p, text, spots, holds }

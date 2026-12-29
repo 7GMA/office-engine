@@ -28,7 +28,7 @@ import {
 import type {
   Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
 } from './types'
-import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
+import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
 import { dressTable, partsAt } from './table-look'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
@@ -473,18 +473,7 @@ export function collectRuns(p: XEl): Map<XEl, number> {
 /** the text of an element made of runs (a simple field, ruby), tabs and breaks as the converter reads them */
 function textOfRuns(e: XEl): string {
   let s = ''
-  for (const c of e.c) {
-    switch (c.n) {
-      case 't': case 'delText': s += c.t; break
-      case 'tab': case 'ptab': s += '\t'; break
-      case 'br': if (c.a.type !== 'page') s += '\n'; break
-      case 'cr': s += '\n'; break
-      case 'noBreakHyphen': s += '\u2011'; break
-      case 'softHyphen': s += '\u00AD'; break
-      case 'rPr': case 'rubyPr': case 'rt': break
-      default: s += textOfRuns(c)
-    }
-  }
+  for (const c of e.c) if (!/^(rPr|rubyPr|rt)$/.test(c.n)) s += runText(c.n, () => c.t, c.a.type) ?? textOfRuns(c)
   return s
 }
 
@@ -712,12 +701,6 @@ export class Converter {
       case 'sdt':
         for (const c of kid(el, 'sdtContent')?.c ?? []) this.blocks(c, out)
         break
-      case 'customXml':
-      case 'ins':
-      case 'smartTag':
-      case 'sdtContent':
-        for (const c of el.c) this.blocks(c, out)
-        break
       case 'commentRangeStart':
       case 'commentRangeEnd':
         this.rangeMark(el)
@@ -726,6 +709,8 @@ export class Converter {
         // (between paragraphs: it marks the next one)
         if (el.a.name && el.a.name !== '_GoBack' && this.bookmarks.length < 10_000) this.bookmarks.push(el.a.name)
         break
+      default:
+        if (BLOCK_WRAPS.has(el.n)) for (const c of el.c) this.blocks(c, out)
     }
   }
 
@@ -1024,7 +1009,12 @@ export class Converter {
               const { d: _d, ...at } = this.objOf(c)
               sink.push({ t: 'shape', w: 0, h: 0, ...at, ...(this.tc ? { tc: this.tc } : {}), ...(fi ? { fi } : {}) })
             }
-          } else this.inlines(c.c, base, href, lk, sink)
+          } else {
+            this.inlines(c.c, base, href, lk, sink)
+            // (one of a picture has its place in a header, as one with marks)
+            const fi = this.inPartField() ?? this.hooks.partFields?.get(c)
+            if (fi) sink.push({ t: 'shape', w: 0, h: 0, fi })
+          }
           break
         }
         case 'ins':
@@ -1255,31 +1245,20 @@ export class Converter {
             text(c.t, s, f?.link ?? href, late?.value, late?.n)
           }
           break
-        case 'tab':
-          if (hidden) unseen(c)
-          else pageText('\t')
-          break
         case 'ptab':
           if (hidden) part(c)
-          else if (shared) sink.push({ t: 'ref', text: '\t', s, ptab: absTab(c), src: objSrc(c), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
+          // (a header is not read by the runs of its paragraphs: there each such tab is one all the same, and goes to its place)
+          else if (shared || !src) sink.push({ t: 'ref', text: '\t', s, ptab: absTab(c), src: objSrc(c), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
           else text('\t')
           break
+        case 'tab':
         case 'br':
-          if (c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
-          else if (hidden) unseen(c)
-          else pageText('\n')
-          break
         case 'cr':
-          if (hidden) unseen(c)
-          else pageText('\n')
-          break
         case 'noBreakHyphen':
-          if (hidden) unseen(c)
-          else pageText('\u2011')
-          break
         case 'softHyphen':
-          if (hidden) unseen(c)
-          else pageText('\u00AD')
+          if (c.n === 'br' && c.a.type === 'page') sink.pageBreak({ ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
+          else if (hidden) unseen(c)
+          else pageText(runText(c.n, () => '')!)
           break
         case 'sym': {
           // a symbol is an object of its own: shown as its glyph, but kept as the code and font the file has
@@ -2139,12 +2118,12 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const root = await this.pkg.xml(rel.target)
+    const root = await this.pkg.xml(rel.target, true, DOCX_UNDERSTOOD)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
     const tree = { name: (n: XEl) => n.n, attr: (n: XEl, k: string) => n.a['w:' + k] ?? n.a[k], kids: (n: XEl) => n.c, text: (n: XEl) => n.t }
-    const partFields = new Map(partFieldList(root.c, tree).map((f, i) => [f.at, [i, f.token] as [number, string]]))
+    const partFields = new Map(partFieldList(root.c, tree, this.styles).map((f, i) => [f.at, [i, f.token] as [number, string]]))
     const lines = new Map(partLines(root.c, tree, this.styles).map((l) => [l.p, l.text]))
     const read = (fieldsCut: boolean) => {
       // (its comment marks are read for the list of comments; its threads are none of the body's)

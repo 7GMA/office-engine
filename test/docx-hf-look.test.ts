@@ -22,7 +22,7 @@ afterEach(() => {
   for (const c of clients.splice(0)) c.destroy()
 })
 
-const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
 const part = (body: string) => `<w:hdr ${NS}>${body}</w:hdr>`
 
 /** a document of `pages` with the header `body`, comments 1 to `comments` and the `styles` */
@@ -49,6 +49,11 @@ async function header(body: string, comments = 0, styles = '', pages = p(run('bo
 }
 
 const styled = (pPr: string, ...inside: string[]) => p(`<w:pPr>${pPr}</w:pPr>`, ...inside)
+/** one of two choices: that of a reader who knows the names `ns`, that of all others */
+const alt = (ns: string, choice: string, fallback: string) => `<mc:AlternateContent><mc:Choice Requires="${ns}">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`
+/** a character of an emoji font, as Word writes it */
+const EMOJI = `<w:r><w:rPr>${alt('w16se', '', '<w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji"/>')}</w:rPr>${alt('w16se', '<w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F600"/>', '<w:t>\u{1F600}</w:t>')}</w:r>`
+const PTAB = (to: string) => `<w:r><w:ptab w:relativeTo="margin" w:alignment="${to}" w:leader="none"/></w:r>`
 const BOLD = '<w:b/><w:sz w:val="22"/>'
 const RED = '<w:i/><w:color w:val="C00000"/>'
 const ACME = styled('<w:jc w:val="center"/>', run('ACME draft', BOLD))
@@ -133,6 +138,84 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     const xml = (await h.apply(['third'])).xml
     expect(text(xml)).toBe('third')
     for (const id of [1, 2]) for (const tag of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) expect(xml.split(`<w:${tag} w:id="${id}"/>`)).toHaveLength(2)
+  })
+
+  test('an emoji of Word, one of two choices of the file: it is there once, whichever line is changed', async () => {
+    const line = p(run('Great '), EMOJI, run(' job'))
+    const now = async (...lines: string[]) => (await header(line + p(run('second')))).apply(lines)
+    expect((await (await header(line)).shown()).text).toBe('Great 😀 job')
+    expect((await now('Great 😀 job', 'second!')).xml).toBe(line + p(run('second!')))
+    // typed around it, it stays the one of Word; taken out, neither choice is left
+    expect((await now('Great, 😀 jobs', 'second')).xml).toBe(p(run('Great, '), EMOJI, run(' jobs')) + p(run('second')))
+    const beside = await now('Great 😀! job', 'second')
+    expect([beside.shown.text, beside.xml.includes(EMOJI), beside.xml.replace(EMOJI, '').includes('symEx')]).toEqual(['Great 😀! job\nsecond', true, false])
+    expect((await now('Great  job', 'second')).xml).not.toMatch(/symEx|😀/)
+    // of a line split or moved it goes along once
+    for (const lines of [['Great', '😀 job', 'second'], ['second', 'Great 😀 job'], ['Great 😀 jobsecond']]) {
+      const got = await now(...lines)
+      expect(got.shown.text).toBe(lines.join('\n'))
+      expect(got.xml.split('😀')).toHaveLength(2)
+    }
+    // text that others read as another
+    const two = p(run('a '), `<w:r>${alt('unknown', '<w:t>choice</w:t>', '<w:t>fallback</w:t>')}</w:r>`, run(' b'))
+    expect((await (await header(two + p(run('second')))).apply(['a fallback b', 'second!'])).xml).toBe(two + p(run('second!')))
+    expect((await (await header(two)).apply(['a fall back b'])).xml).toBe(p(run('a '), '<w:r><w:t>fall back</w:t></w:r>', run(' b')))
+  })
+
+  test('choices in a field, around lines, and with names of their own', async () => {
+    // a field with an emoji goes with its token, whole, where that is put
+    const has = field('DATE', run('May') + EMOJI)
+    const put = await (await header(p(run('a '), has, run(' b')))).apply(['a b {DATE}'])
+    expect([put.shown.text, put.xml.endsWith(`${has}</w:p>`), put.xml.split('😀').length]).toEqual(['a b {DATE}', true, 2])
+    expect((await (await header(p(run('a '), has, run(' b')))).apply(['a  b'])).xml).not.toMatch(/symEx|😀|fldChar/)
+    const inRun = `<w:r><w:fldChar w:fldCharType="begin"/><w:instrText> DATE </w:instrText><w:fldChar w:fldCharType="separate"/>${alt('w16se', '<w:t>x</w:t>', '<w:t>y</w:t>')}<w:fldChar w:fldCharType="end"/></w:r>`
+    expect((await (await header(p(run('a '), inRun, run(' b')))).apply(['{DATE} a  b'])).xml).toStartWith(p(inRun).slice(0, -6))
+    expect((await (await header(p(run('a '), inRun, run(' b')))).apply(['a  b'])).xml).toBe(p(run('a '), run(' b')))
+    // lines that are one of two choices: a look set, or a range that ends in them, is for every reader
+    const lines = alt('unknown', p(run('choice')), p(run('one')) + p(run('two')))
+    expect((await (await header(lines)).apply(['one', 'two'], { align: 'right' })).xml).toBe(styled('<w:jc w:val="right"/>', run('one')) + styled('<w:jc w:val="right"/>', run('two')))
+    const ends = await (await header(p(rangeStart(1), run('T')) + lines + p(run('Z'), rangeEnd(1)) + p(run('last')), 1)).apply(['T', 'one', 'two', 'last'])
+    expect(ends.xml).toBe(p(rangeStart(1), run('T')) + p(run('one')) + p(run('two'), rangeEnd(1)) + p(run('last')))
+    // what the branch declares goes along
+    const own = `<w:r><mc:AlternateContent xmlns:a="urn:a"><mc:Choice Requires="x" xmlns:x="urn:x"/><mc:Fallback xmlns:b="urn:b"><w:t>text</w:t></mc:Fallback></mc:AlternateContent></w:r>`
+    expect((await (await header(p(own))).apply(['tent'])).xml).toBe(p('<w:r><w:t xmlns:b="urn:b" xmlns:a="urn:a">tent</w:t></w:r>'))
+  })
+
+  test('the three columns of Word: a tab to a place of the page shows as a tab, stays what it is, and goes with its tab', async () => {
+    const line = p(run('Left'), PTAB('center'), run('Center'), PTAB('right'), run('Right'))
+    const now = async (...lines: string[]) => (await (await header(line + p(run('second')))).apply(lines)).xml.replace(p(run('second')), '')
+    expect(await (await header(line)).shown()).toMatchObject({ text: 'Left\tCenter\tRight', rich: false })
+    expect(await now('Left\tCenter\tRight!', 'second')).toBe(line.replace('Right', 'Right!'))
+    expect(await now('Wholly\tother\ttext', 'second')).toBe(line.replace('Left', 'Wholly').replace('Center', 'other').replace('Right', 'text'))
+    expect(await now('LeftCenter\tRight', 'second')).toBe(line.replace(PTAB('center'), ''))
+    expect(await now('Left', 'second')).toBe(p(run('Left')))
+    expect(await now('Left\tCenter\tRight\tmore', 'second')).toBe(line.replace('</w:p>', '<w:r><w:tab/><w:t xml:space="preserve">more</w:t></w:r></w:p>'))
+    // moved, split, and one more like it
+    expect(await now('second', 'Left\tCenter\tRight')).toBe(line)
+    expect((await now('Left', 'Center\tRight', 'second')).match(/<w:p>|<w:ptab [^>]*alignment="\w+"/g)!.map((x) => /"(\w+)"$/.exec(x)?.[1] ?? 'p')).toEqual(['p', 'p', 'right'])
+    expect((await now('Left\tCenter\tRight', 'Left\tCenter\tRight', 'second')).split(PTAB('center'))).toHaveLength(3)
+  })
+
+  test('two lines joined keep the deleted and the hidden text of both; a line taken out goes with its own', async () => {
+    const gone = (t: string) => `<w:del w:id="5" w:author="a"><w:r><w:delText>${t}</w:delText></w:r></w:del>`
+    const hid = run('unseen', '<w:vanish/>')
+    const body = p(run('one')) + p(gone('was'), run('two'), hid) + p(run('three'))
+    for (const lines of [['onetwo', 'three'], ['one two', 'three'], ['one', 'twothree'], ['one', 'two, three'], ['onetwothree']]) {
+      const got = await (await header(body)).apply(lines)
+      expect([got.shown.text, got.xml.includes(gone('was')), got.xml.includes(hid)]).toEqual([lines.join('\n'), true, true])
+    }
+    expect((await (await header(body)).apply(['one', 'three'])).xml).toBe(p(run('one')) + p(run('three')))
+  })
+
+  test('the line behind a table taken out: an empty paragraph is left there, which Word wants', async () => {
+    const tbl = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc>${p(run('cell'))}</w:tc></w:tr></w:tbl>`
+    const last = styled('<w:jc w:val="right"/>', run('last'))
+    const empty = '<w:p><w:pPr><w:jc w:val="right"/></w:pPr></w:p>'
+    expect((await (await header(p(run('T')) + tbl + last)).apply(['T'])).xml).toBe(p(run('T')) + tbl + empty)
+    expect((await (await header(p(run('T')) + sdt('<w:id w:val="3"/>', tbl) + last)).apply(['T'])).xml).toEndWith(`</w:sdt>${empty}`)
+    // (not behind one that is followed by a line, and not where the file has none)
+    expect((await (await header(p(run('T')) + tbl + last + p(run('Z')))).apply(['T', 'Z'])).xml).toBe(p(run('T')) + tbl + p(run('Z')))
+    expect((await (await header(p(run('T')) + tbl)).apply(['T!'])).xml).toBe(p(run('T!')) + tbl)
   })
 
   test('a field over several paragraphs stays as it is until a line of it is another: then its result is text, with the fields in it', async () => {
@@ -246,7 +329,7 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     // one all in a table is not of the lines
     const inside = p(run('T')) + tbl.replace(p(run('cell'), fld('end')), p(fld('begin'), instr('QUOTE'), fld('separate'), run('cell')) + p(fld('end'))) + p(run('b'))
     expect((await (await header(inside)).apply(['T', 'new', 'b!'])).xml).toBe(inside.replace('>b<', '>b!<').replace(p(run('T')), p(run('T')) + p(run('new'))))
-    expect((await (await header(inside)).apply(['T'])).xml).toBe(inside.replace(p(run('b')), ''))
+    expect((await (await header(inside)).apply(['T'])).xml).toBe(inside.replace(p(run('b')), p()))
     // one with no result ends in the line of its end; one that ends in the empty lines at the end stays if none is put after it
     const none = p(run('T')) + p(fld('begin'), instr('SET a'), run('hid')) + p(run('hid'), fld('end'), run('after'))
     expect((await (await header(none)).apply(['T!', '', 'after'])).xml).toBe(none.replace('>T<', '>T!<'))
@@ -491,6 +574,9 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
         () => `<w:bookmarkStart w:id="${id}" w:name="b${id}"/>${r}<w:bookmarkEnd w:id="${id}"/>`,
         () => `<m:oMath><m:f><m:num><m:r><m:t>${id}</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>`,
         () => run('fmt change', `<w:b/><w:rPrChange w:id="${id}" w:author="a"><w:rPr/></w:rPrChange>`),
+        () => EMOJI, () => PTAB('center'),
+        () => alt(pick(['w14', 'w16se']), r, run(`other ${pick(words)}`)),
+        () => `<w:r>${alt('w16se', '<w:t>q</w:t>', `<w:t>${pick(words)} s</w:t><w:tab/>`)}<w:t>t</w:t></w:r>`,
         () => '<w:r><w:t>q</w:t><w:pict><v:shape id="s" style="width:9pt;height:9pt"/></w:pict><w:t>r</w:t></w:r>',
       ])()
     }
@@ -506,7 +592,10 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
         lines[a] = lines[a].replace('</w:pPr>', `</w:pPr>${fld('begin')}${instr('QUOTE')}${fld('separate')}`)
         lines[b] = lines[b].replace(/<\/w:p>$/, `${fld('end')}</w:p>`)
       }
-      const h = await header(lines.join(''))
+      // (some of the lines one of two choices)
+      const [c, d] = [rnd(lines.length), rnd(6) ? 0 : 1 + rnd(3)]
+      const body = [...lines.slice(0, c), ...(d ? [alt('w16se', p(run('choice')), lines.slice(c, c + d).join(''))] : lines.slice(c, c + d)), ...lines.slice(c + d)].join('')
+      const h = await header(body)
       const was = (await h.shown()).text.split('\n')
       const now = [...was]
       const at = rnd(now.length)
@@ -539,11 +628,14 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
       const objects = lines.join('').match(/<m:oMath>.*?<\/m:oMath>|<w:pict>/g) ?? []
       const lost = objects.filter((o) => got.xml.split(o).length !== lines.join('').split(o).length)
       // (the field over several lines whole or not at all, a mark for each other one)
-      const halves = got.xml.includes('QUOTE') !== (far && got.xml.includes(lines.slice(a, b + 1).join(''))) || got.xml.split('"begin"').length !== got.xml.split('"end"').length
+      const read = got.xml.replaceAll(alt('w16se', p(run('choice')), '|').split('|')[0], '').replaceAll('</w:p></mc:Fallback></mc:AlternateContent>', '</w:p>')
+      const halves = got.xml.includes('QUOTE') !== (far && read.includes(lines.slice(a, b + 1).join(''))) || got.xml.split('"begin"').length !== got.xml.split('"end"').length
       const wrong = problems(part(got.xml)).filter((x) => !(got.xml.includes('QUOTE') && /not ended in its paragraph|end without begin/.test(x)))
+      // (each choice is as it was, with all that others read, or none any more)
+      const choices = (got.xml.match(/<mc:AlternateContent>(?:(?!<mc:AlternateContent>)[^])*?<\/mc:AlternateContent>/g) ?? []).filter((x) => !body.includes(x))
       // (no formula without its token)
       const formulas = [got.xml.split('+ 40 </w:instrText>').length, got.shown.text.split(/\{= \+ 40(?: #\d+)?\}/).length]
-      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || halves || wrong.length) failed.push(`${wrong.join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${lines.join('')}\n  ${got.xml}`)
+      if (plain(got.shown.text) !== plain(now.join('\n')) || kept.length || lost.length || formulas[0] !== formulas[1] || halves || choices.length || wrong.length) failed.push(`${wrong.join('; ')} ${JSON.stringify(was)} -> ${JSON.stringify(now)}\n  ${JSON.stringify(got.shown.text)}\n  ${body}\n  ${got.xml}`)
       for (const c of clients.splice(0)) c.destroy()
     }
     if (failed.length) console.log(`${failed.length} failed\n` + failed.slice(0, 3).join('\n'))

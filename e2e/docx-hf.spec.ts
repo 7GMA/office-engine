@@ -336,4 +336,41 @@ describe('docx header of several looks (#184)', () => {
     expect(await part()).not.toContain('HYPERLINK')
     expect(v.errors).toEqual([])
   })
+
+  test('the three columns of Word: tabs in the dialog, each text at its place of the page, after an edit too', async () => {
+    const col = (text: string) => `<w:sdt><w:sdtPr><w:temporary/><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>${text}</w:t></w:r></w:sdtContent></w:sdt>`
+    const to = (side: string) => `<w:r><w:ptab w:relativeTo="margin" w:alignment="${side}" w:leader="none"/></w:r>`
+    const { v, dlg, part } = await openDoc(`<w:p>${col('Left')}${to('center')}${col('Center')}${to('right')}${col('Right')}</w:p>`)
+    /** how far each text is from its place: the left edge, the middle and the right edge of the header */
+    const off = (texts: string[]) =>
+      v.page.locator('.de-page[data-page="1"] .de-hf').first().evaluate((hf, texts) => {
+        const box = hf.querySelector('.de-p')!.getBoundingClientRect()
+        const walk = document.createTreeWalker(hf, NodeFilter.SHOW_TEXT)
+        const at: number[] = []
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+          const i = texts.indexOf(n.textContent!)
+          if (i < 0) continue
+          const r = document.createRange()
+          r.selectNodeContents(n)
+          const b = r.getBoundingClientRect()
+          at[i] = Math.round([b.left - box.left, (b.left + b.right - box.left - box.right) / 2, b.right - box.right][i])
+        }
+        return at.map((x) => (Math.abs(x) < 3 ? true : x))
+      }, texts)
+    await v.page.waitForTimeout(300)
+    expect(await off(['Left', 'Center', 'Right'])).toEqual([true, true, true])
+    await v.btn('Header & footer').click()
+    const area = dlg.locator('textarea')
+    expect(await area.inputValue()).toBe('Left\tCenter\tRight')
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/columns-dialog.png` })
+    await area.fill('Left\tMiddle column\tRight')
+    await dlg.getByRole('button', { name: 'Apply' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-page .de-hf')?.textContent?.includes('Middle column'))
+    await v.page.waitForTimeout(300)
+    if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/columns-page.png` })
+    expect(await off(['Left', 'Middle column', 'Right'])).toEqual([true, true, true])
+    const xml = await part()
+    expect([xml.split('<w:ptab ').length, xml.includes('<w:tab/>')]).toEqual([3, false])
+    expect(v.errors).toEqual([])
+  })
 })

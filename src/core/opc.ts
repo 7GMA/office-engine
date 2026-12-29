@@ -285,6 +285,7 @@ export class OpcPackage {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
     this.xmlCache.delete(path)
+    this.xmlCache.delete(path + '\n')
     this.relsCache.clear()
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
   }
@@ -715,11 +716,13 @@ export class OpcPackage {
   }
 
   /** Parsed XML part (cached). Missing parts resolve to undefined. */
-  xml(path: string, cache = true): Promise<XEl | undefined> {
-    const load = async () => (this.has(path) ? parseXml(await this.text(path), SKIP_EXT) : undefined)
+  xml(path: string, cache = true, understood?: ReadonlySet<string>): Promise<XEl | undefined> {
+    const load = async () => (this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined)
     if (!cache) return load()
-    let p = this.xmlCache.get(path)
-    if (!p) this.xmlCache.set(path, (p = load()))
+    // (one tree for each way to read the choices)
+    const key = understood ? path + '\n' : path
+    let p = this.xmlCache.get(key)
+    if (!p) this.xmlCache.set(key, (p = load()))
     return p
   }
 

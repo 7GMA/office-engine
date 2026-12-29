@@ -10,11 +10,11 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  attrText, branchRead, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
-import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
+import { decodeEntities, DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
@@ -3810,22 +3810,24 @@ const HF_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/
 const isFooter = (k: HFKind) => k === 'footer' || k === 'firstFooter'
 const hfType = (k: HFKind) => (k === 'firstHeader' || k === 'firstFooter' ? 'first' : 'default')
 
-const RAW_TREE = {
+export const RAW_TREE = {
   name: (n: RChild) => (isNode(n) ? local(n.q) : ''),
   attr: (n: RChild, k: string) => (isNode(n) ? getAttr(n, k, true) : undefined),
-  kids: (n: RChild): readonly RChild[] => (isNode(n) ? n.c : []),
-  text: (n: RChild) => (isNode(n) ? n.c.map((x) => (typeof x !== 'string' ? '' : x.startsWith('<![CDATA[') ? x.slice(9, -3) : x.startsWith('<') ? '' : attrText(x))).join('') : ''),
+  // (the choices as the reader takes them: its tree and this one have the same text)
+  kids: (n: RChild): readonly RChild[] => (isNode(n) ? kidsRead(n, DOCX_UNDERSTOOD) : []),
+  text: (n: RChild) => (isNode(n) ? n.c.map((x) => (typeof x !== 'string' ? '' : x.startsWith('<![CDATA[') ? x.slice(9, -3) : x.startsWith('<') ? '' : decodeEntities(x))).join('') : ''),
 }
 
 /**
  * The fields of a header / footer part as it was, each from its mark to its end (the runs, or the `w:fldSimple`), by
  * the token the dialog shows for it (see `partFieldList`)
  */
-function partFields(was: string): Map<string, RNode[]> {
-  const fields = partFieldList<RChild>(parseRaw(was), RAW_TREE).filter((f) => f.token)
+function partFields(was: string, doc: DocxDocument): Map<string, RNode[]> {
+  const fields = partFieldList<RChild>(parseRaw(was), RAW_TREE, doc.styles).filter((f) => f.token)
   const cut = ({ run, from, to }: { run: RChild; from: number; to: number }): RNode => {
     const r = run as RNode
-    return { ...r, c: r.c.filter((c, i) => (isNode(c) && local(c.q) === 'rPr') || (i >= from && i <= to)) }
+    const own = new Set(RAW_TREE.kids(r).slice(from, to + 1))
+    return { ...r, c: r.c.filter((c) => (isNode(c) && local(c.q) === 'rPr') || own.has(c) || (isAlt(c) && RAW_TREE.kids(el('', {}, [c])).some((x) => own.has(x)))) }
   }
   return new Map(fields.map((f) => [f.token, f.pieces.map(cut)]))
 }
@@ -3864,6 +3866,31 @@ function hfRunsXml(text: string, W: string, rPr: string, field: (token: string) 
 const PAGE_TOKEN = /^\{(PAGE|NUMPAGES)\}$/
 
 type RawLine = PartLine<RChild>
+
+const isAlt = (n: RChild): n is RNode => isNode(n) && local(n.q) === 'AlternateContent'
+
+/** the outermost `mc:AlternateContent` below `top` that `n` stands in */
+function altOf(n: RNode, up: Map<RNode, RNode>, top: RNode): RNode | undefined {
+  let alt: RNode | undefined
+  for (let x = up.get(n); x && x !== top; x = up.get(x)) if (isAlt(x)) alt = x
+  return alt
+}
+
+/** puts what is read of `alt` in its place: an edit of that alone would not be seen by who reads another branch */
+function settleAlt(alt: RNode, up: Map<RNode, RNode>): void {
+  const list = up.get(alt)!
+  const branch = branchRead(alt, DOCX_UNDERSTOOD)
+  const now = branch?.c ?? []
+  // (the namespaces declared on what goes)
+  const spaces = [alt, branch].flatMap((n) => [...(n?.a.matchAll(/\s(xmlns(?::[\w.-]+)?)\s*=\s*("[^"]*"|'[^']*')/g) ?? [])])
+  for (const c of now) {
+    if (!isNode(c)) continue
+    up.set(c, list)
+    for (const [text, name] of spaces.slice().reverse()) if (getAttr(c, name) === undefined) c.a += text
+  }
+  list.c.splice(list.c.indexOf(alt), 1, ...now)
+  for (const c of now) if (isAlt(c)) settleAlt(c, up)
+}
 
 const parentMap = (root: RNode): Map<RNode, RNode> => {
   const up = new Map<RNode, RNode>()
@@ -3926,7 +3953,17 @@ function unlink(line: RawLine, text: string): void {
  * A line made from `line`, to be typed over: the look of its paragraph and of the runs that show, without what is there
  * once (ranges, pictures, controls). `id`: that of a tracked change in it
  */
-function hfCopy(line: RawLine, id: () => number): RawLine {
+function hfCopy(was: RawLine, id: () => number): RawLine {
+  const own = new Map<RChild, RNode>()
+  const twin = (n: RNode): RNode => {
+    const c: RNode = { ...n, c: n.c.map((x) => (isNode(x) ? twin(x) : x)) }
+    own.set(n, c)
+    return c
+  }
+  const line: RawLine = { ...was, p: twin(was.p as RNode), spots: was.spots.map((s) => ({ ...s, nodes: s.nodes.map((x) => ({ run: own.get(x.run)!, node: own.get(x.node)! })) })) }
+  // (of the choices only the one that is read)
+  const up = parentMap(line.p as RNode)
+  for (const s of line.spots) for (const x of s.nodes) for (let alt; (alt = altOf(x.node as RNode, up, line.p as RNode)); ) settleAlt(alt, up)
   const now = new Map<RChild, RNode>()
   const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
   const kept = (n: RNode): RNode => {
@@ -3981,7 +4018,14 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
   const up = parentMap(p)
   const spots = line.spots.map((s) => ({ ...s, nodes: s.nodes as { run: RNode; node: RNode }[], now: line.text.slice(s.at, s.at + s.len) }))
   type Spot = (typeof spots)[number]
-  const isText = (s: Spot) => local(s.nodes[0].node.q) === 't'
+  const isText = (s: Spot) => /^(t|delText)$/.test(local(s.nodes[0].node.q))
+  const alt = (n: RNode) => altOf(n, up, p)
+  /** before or after `n`, and the choices it is one of */
+  const besideAll = (n: RNode, after: boolean): RunPlace => {
+    const top = alt(n) ?? n
+    const list = up.get(top)!
+    return { list, i: list.c.indexOf(top) + (after ? 1 : 0) }
+  }
   const setText = (s: Spot, now: string) => {
     const t = s.nodes[0].node
     s.now = now
@@ -3994,10 +4038,10 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
   }
   /** the place beside `node` of a run, which is cut in two there where it goes on */
   const beside = ({ run, node }: { run: RNode; node: RNode }, after: boolean): RunPlace => {
+    if (node === run || alt(run)) return besideAll(run, after)
     const list = up.get(run)!
     const at = list.c.indexOf(run)
-    if (node === run) return { list, i: at + (after ? 1 : 0) }
-    const i = run.c.indexOf(node) + (after ? 1 : 0)
+    const i = run.c.indexOf(alt(node) ?? node) + (after ? 1 : 0)
     const content = (c: RChild) => isNode(c) && local(c.q) !== 'rPr'
     if (!run.c.slice(0, i).some(content)) return { list, i: at }
     if (run.c.slice(i).some(content)) {
@@ -4016,8 +4060,9 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
     const last = (s?.nodes.filter((x) => local(x.node.q) === 't').pop() ?? s?.nodes[s.nodes.length - 1])?.run
     const own = s ? kidOf(last && local(last.q) !== 'r' ? kidOf(last, 'r') : last, 'rPr') : kidOf(kidOf(p, 'pPr'), 'rPr')
     if (!own) return ''
-    // (what is typed is not hidden, as the text of a field here may be)
-    const rPr = unchanged(clone(own), new Set([...PARA_CHANGES, 'vanish']))
+    const rPr = unchanged(clone(own), PARA_CHANGES)
+    // (what is typed is not hidden, as the text of a field here may be; one that says it is not, against its style, still says so)
+    if (!/^(0|false|off)$/.test(getAttr(kidOf(rPr, 'vanish') ?? rPr, 'val', true) ?? '')) removeKids(rPr, (l) => l === 'vanish')
     return rPr.c.length ? serialize(rPr) : ''
   }
   const edits = lineEdits(line.text, text, spots.filter((s) => s.field), (token) => PAGE_TOKEN.test(token) || !!field(token))
@@ -4029,21 +4074,22 @@ function typeLine(line: RawLine, text: string, field: (token: string) => RNode[]
     const prev = before[before.length - 1]
     const next = after[0]
     const from = gone[0] ?? prev ?? next
+    for (const s of gone) for (const x of s.nodes) for (let a; (a = alt(x.node)); ) settleAlt(a, up)
+    const around = ins && !gone.length && prev && next && alt(prev.nodes[0].node)
+    if (around && around === alt(next.nodes[0].node)) settleAlt(around, up)
     // (typed beside a link, it is not of the link)
     const link = gone.length ? undefined : linkOf(from)
     const out = link && (from === next || linkOf(next) !== link) ? link : undefined
     for (let n = from && up.get(from.nodes[0].run); n && n !== p; n = up.get(n)) if (local(n.q) === 'sdt') for (const pr of kidsOf(n, 'sdtPr')) removeKids(pr, 'showingPlcHdr')
-    const plain = !!from && !out && isText(from) && !new RegExp(`[\\t\\n\u2011\u00AD]|${FIELD_TOKEN}`).test(ins)
+    const plain = !!from && !out && isText(from) && !alt(from.nodes[0].node) && !new RegExp(`[\\t\\n\u2011\u00AD]|${FIELD_TOKEN}`).test(ins)
     /** where in the first text the edit begins */
     const off = from === gone[0] ? at - (from?.at ?? 0) : from === prev ? from.now.length : 0
     for (const s of gone) if (isText(s)) setText(s, s.now.slice(0, Math.max(0, at - s.at)) + s.now.slice(Math.max(0, at + del - s.at)))
     if (ins && plain) setText(from, from.now.slice(0, off) + ins + from.now.slice(off))
     else if (ins) {
       let place: RunPlace
-      if (out) {
-        const list = up.get(out)!
-        place = { list, i: list.c.indexOf(out) + (from === next ? 0 : 1) }
-      } else if (!from) place = { list: p, i: p.c.length }
+      if (out) place = besideAll(out, from !== next)
+      else if (!from) place = { list: p, i: p.c.length }
       else if (from === prev) place = beside(from.nodes[from.nodes.length - 1], true)
       else if (isText(from) && off > 0) {
         const rest = from.now.slice(off)
@@ -4105,13 +4151,14 @@ const MOVED = 0.75
 /**
  * The part `was` with the lines of the dialog: a line that is the same is the paragraph it was, a changed one is typed
  * over, a new one has the look of the line beside it that is most like it (the one it was split from). What the dialog
- * does not show (pictures, tables, shapes, hidden and deleted text, bookmarks, comments) stays where it is.
+ * does not show (pictures, tables, shapes, hidden and deleted text, bookmarks, comments) stays where it is; a line taken
+ * out goes with its hidden and deleted text. `said`: the lines as the dialog had them.
  */
-function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): string {
+function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string, said: string[]): string {
   const nodes = parseRaw(was)
   const root = rootEl(nodes)
   if (!root || !/^(hdr|ftr)$/.test(local(root.q))) return hfXml(doc, k, lines)
-  const had = partFields(was)
+  const had = partFields(was, doc)
   let lastId = Math.max(0, ...[...was.matchAll(/<[\w.-]+:(?:ins|del|moveTo|moveFrom|\w+Change)\s[^>]*?\bid\s*=\s*["'](\d{1,9})["']/g)].map((m) => Number(m[1])))
   const id = () => ++lastId
   const field = (token: string) => had.get(token)?.map((n) => renewed(clone(n), id))
@@ -4121,8 +4168,16 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     root.self = false
     return serialize(nodes)
   }
+  // (a line that comes back as the dialog had it is not changed, whatever is read of it here)
+  if (said.length === all.length) lines = lines.map((l, j) => ({ ...l, text: all[said[j] === l.text ? j : said.indexOf(l.text)]?.text ?? l.text }))
   const up = parentMap(root)
   const node = (l: RawLine) => l.p as RNode
+  const endsInTable = () => {
+    let last: RNode | undefined = root
+    while (last && /^(hdr|ftr|sdt|sdtContent|customXml)$/.test(local(last.q))) last = [...kidsOf(last)].pop()
+    return !!last && local(last.q) === 'tbl'
+  }
+  const tableEnd = endsInTable()
   // (the empty lines at the end, which the dialog does not show, stay)
   let n = all.length
   while (n > 1 && !all[n - 1].text.trim()) n--
@@ -4147,7 +4202,7 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
   // a field over several paragraphs has no token. It stays if each line it is in does, with none put between them. Else its
   // result is text from here on: Word would work it out again, over what was typed, and what stands in its instruction is
   // not seen. (The fields in the result are the lines' own)
-  const stays = (f: FarField<RChild>): boolean => {
+  const stays = (f: Pick<FarField<RChild>, 'from' | 'to'>): boolean => {
     const [first, last] = [Math.ceil(f.from), Math.min(Math.floor(f.to), n - 1)]
     if (first > last) return true
     const j = from.indexOf(first)
@@ -4157,10 +4212,21 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     const next = j + last - first + 1
     return last === f.to || next === lines.length || inPlace.has(from[next])
   }
+  // lines that are one of several choices: as they are in all of them, or the one that is read alone
+  const alts = new Map<RNode, { from: number; to: number }>()
+  all.forEach((l, i) => {
+    const alt = altOf(node(l), up, root)
+    if (alt) alts.set(alt, { from: alts.get(alt)?.from ?? i, to: i })
+  })
+  const looks = lines.some((l) => l.align || l.b !== undefined || l.sz !== undefined)
+  for (const [alt, f] of alts) if (looks || !stays(f)) settleAlt(alt, up)
   const changed = farFields<RChild>([root], RAW_TREE).far.filter((f) => !stays(f))
   if (changed.length) {
-    const at = parentMap(root)
-    for (const f of changed) for (const x of f.own) if (local((x as RNode).q) !== 'commentReference') takeOut(x as RNode, at, root)
+    for (const x of changed.flatMap((f) => f.own as RNode[])) {
+      const alt = altOf(x, up, root)
+      if (alt) settleAlt(alt, up)
+      if (local(x.q) !== 'commentReference') takeOut(x, up, root)
+    }
     old = partLines<RChild>([root], RAW_TREE, doc.styles).slice(0, n)
   }
   const left = new Set(old.keys())
@@ -4178,7 +4244,7 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
       const one = j === undefined ? undefined : kept[j]
       if (j === undefined || !one) return false
       const [a, b] = by < 0 ? [one, old[i]] : [old[i], one]
-      if (likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(one.text, lines[j].text)) return false
+      if (!lines[j].text.includes(a.text + b.text) && likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(one.text, lines[j].text)) return false
       const [to, gone] = [node(one), node(old[i])]
       const more = gone.c.filter((c) => !isNode(c) || local(c.q) !== 'pPr')
       const pPr = kidOf(to, 'pPr')
@@ -4230,9 +4296,11 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     const name = (m: RNode) => local(m.q).replace(/(Start|End)$/, ' ') + getAttr(m, 'id', true)
     const more = marks.filter((m) => /^(commentRange|r$)/.test(local(m.q)) || marks.filter((x) => name(x) === name(m)).length < 2)
     const before = stay.filter((j) => from[j] < i).pop()
-    if (before !== undefined) node(now[before]).c.push(...more)
+    const to = node(now[before ?? stay[0]])
+    const alt = more.length ? altOf(to, up, root) : undefined
+    if (alt) settleAlt(alt, up)
+    if (before !== undefined) to.c.push(...more)
     else {
-      const to = node(now[stay[0]])
       first.set(to, [...(first.get(to) ?? []), ...more])
     }
     drop(p)
@@ -4246,7 +4314,8 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     const p = node(l)
     if (!inPlace.has(from[j])) {
       if (from[j] >= 0) drop(p)
-      const beside = node(now[j ? j - 1 : stay[0]])
+      const at = node(now[j ? j - 1 : stay[0]])
+      const beside = altOf(at, up, root) ?? at
       const list = up.get(beside)!
       list.c.splice(list.c.indexOf(beside) + (j ? 1 : 0), 0, p)
       up.set(p, list)
@@ -4255,6 +4324,11 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string): s
     if (p.c.length || l.text) p.self = !p.c.length
     setLineLook(doc, p, lines[j])
   })
+  // (the last paragraph taken from behind a table leaves an empty one: Word wants one there)
+  if (!tableEnd && endsInTable()) {
+    const last = node(old[n - 1])
+    root.c.push({ ...last, a: '', c: kidsOf(last, 'pPr').map((c) => unchanged(clone(c), PARA_CHANGES)), self: false })
+  }
   return serialize(nodes)
 }
 
@@ -4293,7 +4367,8 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
     else (undo.parts ??= {})[k] = []
     const raw = set.raw?.[k]
     const lines = set.parts?.[k] ?? []
-    const xml = raw !== undefined ? raw : was !== undefined && lines.length ? hfEdited(doc, k, lines, was) : hfXml(doc, k, lines, was)
+    const said = async () => ((await doc.headerFooter(rid)) ?? []).flatMap((b) => (b.t === 'p' && b.line !== undefined ? [b.line] : []))
+    const xml = raw !== undefined ? raw : was !== undefined && lines.length ? hfEdited(doc, k, lines, was, await said()) : hfXml(doc, k, lines, was)
     if (rel) {
       doc.pkg.setPart(rel.target, xml)
       continue
