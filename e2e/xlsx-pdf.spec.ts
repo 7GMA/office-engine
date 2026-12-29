@@ -308,7 +308,8 @@ describe('File menu: a sheet on paper', () => {
       // (measured in the print frame, which has the declared font)
       const right = (await printed(v)).right
       expect(right.length).toBe(4)
-      expect(Math.max(...right) - Math.min(...right)).toBeLessThan(0.5)
+      // (a pair of digits is 1.8 px closer where it is kerned: six of them on one side alone would be far apart)
+      expect(Math.max(...right) - Math.min(...right)).toBeLessThan(1.7)
     })
 
   test('a CSV file is printed, and hidden rows of a sheet are left out; dark mode prints the same', async () => {

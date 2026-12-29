@@ -841,7 +841,7 @@ describe('text no file serves, on a page the platform paints', () => {
     /** a cell 20 px wide at (x, y), its text moved into it */
     const cell = (x: number, y: number, over?: Partial<Extract<DrawItem, { t: 'text' }>>): DrawItem => ({ t: 'group', clip: rectPath(x, y, 20, 20), items: [{ t: 'group', transform: [1, 0, 0, 1, x + 2, y], items: [text(over)] }] })
     const svg = pageToSvg({ w: 100, h: 100, items: [cell(0, 0), cell(0, 20), cell(50, 0), cell(0, 40, { font: { css: 'serif', weight: 700, italic: false } })] }, { words: true })
-    expect(svg).toMatch(/^<svg [^>]*font-family="serif" font-size="10" fill="rgb\(0,0,0\)" font-kerning="normal">/)
+    expect(svg).toMatch(/^<svg [^>]*font-family="serif" font-size="10" fill="rgb\(0,0,0\)" font-kerning="normal" text-rendering="geometricPrecision">/)
     expect(svg).not.toContain('<g')
     expect(svg.match(/<clipPath /g)).toHaveLength(2)
     expect(svg).toContain('<text x="2" y="15" clip-path="url(#c1)">long</text><text x="2" y="35" clip-path="url(#c1)">long</text><text x="52" y="15" clip-path="url(#c2)">long</text>')
@@ -890,12 +890,13 @@ describe('text no file serves, on a page the platform paints', () => {
   test('the canvas measurer: a character measured once, a word once for its kerning, a number not at all', async () => {
     const measured: string[] = []
     // (a kerned pair: "AV" is 2 px narrower than A and V)
-    const ctx = { font: '', measureText: (t: string) => (measured.push(t), { width: [...t.replace(/\p{M}/gu, '')].length * 10 - (t.includes('AV') ? 2 : 0), fontBoundingBoxAscent: 9, fontBoundingBoxDescent: 3 }) }
+    const ctx = { font: '', textRendering: 'auto', measureText: (t: string) => (measured.push(t), { width: [...t.replace(/\p{M}/gu, '')].length * 10 - (t.includes('AV') ? 2 : 0), fontBoundingBoxAscent: 9, fontBoundingBoxDescent: 3 }) }
     const m = canvasMeasurer(ctx)!
     const of = (text: string) => m({ text, font: 'serif', size: 10, weight: 400, italic: false })
     // (the clusters of a word share its width as their characters are wide: graphemes, white space one by one)
     expect(await of('AV e\u0301')).toEqual({ clusters: [0, 1, 2, 3], advances: [9, 9, 10, 10], ascent: 9, descent: 3 })
-    expect(ctx.font).toBe('400 10px serif')
+    // (in fractions of a pixel, as the picture is to be painted)
+    expect([ctx.font, ctx.textRendering]).toEqual(['400 10px serif', 'geometricPrecision'])
     let before = measured.length
     expect((await of('AV AV')).advances).toEqual([9, 9, 10, 9, 9])
     expect(measured.length).toBe(before)

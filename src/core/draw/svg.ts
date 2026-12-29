@@ -190,6 +190,8 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   /** the clips that the cells of a column share, by their sides */
   const columns = new Map<string, string>()
   const common = opts.words ? commonLook(page.items, opts) : {}
+  /** words are set by the browser, whose widths have to be those of the layout */
+  let set = false
 
   const text = (it: TextItem, ox: number, oy: number, clip: string): string => {
     const look = lookOf(it, opts)
@@ -206,6 +208,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
     if (opts.words || isPlatformFont(it.font)) {
       const all = words(it)
       if (!all.length) return ''
+      set = true
       // (a number the platform measured is as wide as its characters: the browser is told to set it so. As a style:
       // Chromium takes no `font-kerning` attribute of an element inside the picture)
       const kern = all.map((w) => (isPlatformFont(it.font) && unkerned(w.text) ? ' style="font-kerning:none"' : ''))
@@ -291,5 +294,8 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   const body = page.items.map((it) => item(it, 0, 0, '')).join('')
   // (a browser turns a photo in an SVG picture by its tag too, unless it is told)
   const stored = body.includes('<image ') && !opts.turnPhotos ? ' style="image-orientation:none"' : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n(page.w)}" height="${n(page.h)}" viewBox="0 0 ${n(page.w)} ${n(page.h)}"${attrs(common)}${stored}>${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${body}</svg>`
+  // (Chromium on Linux moves the pen by whole pixels from glyph to glyph, unless it is told: a column of numbers would
+  // not end at one place)
+  const exact = set ? ' text-rendering="geometricPrecision"' : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n(page.w)}" height="${n(page.h)}" viewBox="0 0 ${n(page.w)} ${n(page.h)}"${attrs(common)}${exact}${stored}>${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${body}</svg>`
 }

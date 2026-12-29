@@ -30,6 +30,7 @@ export type PlatformMeasurer = (t: PlatformText) => PlatformMeasure | Promise<Pl
 export interface MeasuringContext {
   font: string
   fontKerning?: string
+  textRendering?: string
   measureText(text: string): { width: number; fontBoundingBoxAscent?: number; fontBoundingBoxDescent?: number }
 }
 
@@ -93,6 +94,8 @@ export function canvasMeasurer(ctx: MeasuringContext | undefined = context()): P
         ctx.font = `${size}px sans-serif`
         ctx.font = css
         ctx.fontKerning = 'normal'
+        // (widths in fractions of a pixel on every system, as the picture asks for them: `draw/svg.ts`)
+        ctx.textRendering = 'geometricPrecision'
         used = true
       }
       return ctx.measureText(piece).width

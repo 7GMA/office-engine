@@ -63,8 +63,9 @@ test('printed: the rows out of view as well', async () => {
   })
   await v.page.keyboard.press('ControlOrMeta+p')
   await v.page.waitForFunction(() => (window as any).__printed, null, { timeout: 30_000 })
-  const printed = await v.page.evaluate(() => (window as any).__printed as string)
-  for (const it of ['Item 1<', 'Item 19<', 'Item 20<', 'Item 80<']) expect(printed).toContain(it)
+  // (a word before a number is a piece of its own, set by its place: no space between them)
+  const texts = await v.page.evaluate(() => [...new DOMParser().parseFromString((window as any).__printed, 'text/html').querySelectorAll('.de-print-page text')].map((t) => t.textContent!.replace(/\s/g, '')))
+  expect(texts).toEqual(expect.arrayContaining(['Item1', 'Item19', 'Item20', 'Item80']))
   expect(v.errors).toEqual([])
 })
 
