@@ -327,7 +327,7 @@ test('a sheet: Apply without a change leaves every link of the file as it is, an
   expect(v.errors).toEqual([])
 })
 
-test('a slide: Apply without a change leaves the link of a file as it is; the dialog does not come back once the text was left', async () => {
+test('a slide: Apply without a change leaves the link of a file as it is, and is no step of Undo', async () => {
   const z = unzipSync(new Uint8Array(deck(p(run('Report', '<a:hlinkClick xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId900" tooltip="tip"/>') + run(' text')))))
   const rels = 'ppt/slides/_rels/slide1.xml.rels'
   z[rels] = strToU8(strFromU8(z[rels]).replace('</Relationships>', `<Relationship Id="rId900" Type="${REL}" Target="files.old/report.xlsx" TargetMode="External"/></Relationships>`))
@@ -340,7 +340,17 @@ test('a slide: Apply without a change leaves the link of a file as it is; the di
   expect(await field(v).inputValue()).toBe('files.old/report.xlsx')
   await v.page.keyboard.press('Enter')
   await field(v).waitFor({ state: 'detached' })
+  // (in the text the button is always on: what is left to undo is seen outside)
+  await v.page.waitForFunction(() => !!document.activeElement?.closest('.de-txt-edit'))
+  await v.page.keyboard.press('Escape')
+  await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+  await v.page.waitForTimeout(500)
   expect(await v.btn('Undo (Ctrl+Z)').isDisabled()).toBe(true)
+  expect(await savedLinks(v, SLIDE)).toEqual(['files.old/report.xlsx'])
+  await v.page.locator('.de-slide-frame[data-slide="1"] [data-top="2"]').click({ position: { x: 20, y: 14 } })
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.press('ArrowRight')
   await v.page.keyboard.press('ControlOrMeta+k')
   await answer(v, 'files.old/report2.xlsx')
   expect(await savedLinks(v, SLIDE)).toEqual(['files.old/report2.xlsx'])

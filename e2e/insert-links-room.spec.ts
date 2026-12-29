@@ -155,6 +155,29 @@ test('a slide: words typed in front of the selected text while the dialog is ope
   for (const v of [ann, bob]) expect(v.errors).toEqual([])
 })
 
+test('a slide: moved in the list while the dialog is open it is still linked; deleted, the dialog closes and does not come back', async () => {
+  const [ann, bob] = await pair('a.pptx', new Uint8Array(deck()))
+  const command = async (n: number, name: string) => {
+    await bob.page.locator('.de-thumb').nth(n).click({ button: 'right' })
+    await bob.page.getByRole('menuitem', { name }).click()
+  }
+  await enter(ann)
+  await ann.page.keyboard.press('ControlOrMeta+a')
+  await ask(ann)
+  await command(0, 'Move slide down')
+  await ann.page.locator('.de-slide-frame[data-slide="2"] .de-txt-edit').waitFor()
+  await answer(ann, 'site.test')
+  expect(strFromU8(unzipSync(new Uint8Array((await ann.save()).bytes))['ppt/slides/slide1.xml'])).toMatch(/hlinkClick(?:(?!<\/a:r>).)*TARGET/)
+  await ann.page.keyboard.press('ControlOrMeta+a')
+  await ask(ann)
+  await command(1, 'Delete slide')
+  await gone(ann)
+  await ann.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').first().dblclick()
+  await ann.page.waitForTimeout(300)
+  expect(await field(ann).count()).toBe(0)
+  for (const v of [ann, bob]) expect(v.errors).toEqual([])
+})
+
 // ---- a document ----
 test('a document: words typed in front of the selected text are no part of the link; the text deleted: the dialog closes', async () => {
   const [ann, bob] = await pair('a.docx', await bareDocx(para('TARGET end') + para('last')))
