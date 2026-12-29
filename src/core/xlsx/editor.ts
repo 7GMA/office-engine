@@ -27,6 +27,7 @@ import type { CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
+import { CELL_TOO_LONG, MAX_CELL_TEXT } from './limits'
 import { LIST_REFUSED, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { arraysOf, cutBy, resultsAmong, wholeArrays, writtenOver, type CellEdit } from './whole'
@@ -1959,6 +1960,8 @@ export class XlsxEditor {
    * before (`SetOptions.validate`); a paste, a fill, a replace and what collaborators send are not checked.
    */
   async refused(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<Refused | null> {
+    const [long] = await this.tooLong(sheet, inputs)
+    if (long) return { r: long.r, c: long.c, message: `${colName(long.c)}${long.r + 1}: ${CELL_TOO_LONG}` }
     if (opts.around) {
       // (a pasted text: the lists refuse nothing of a paste, unless it is asked for too)
       const no = await this.pastedBelow(sheet, inputs)
@@ -1996,6 +1999,30 @@ export class XlsxEditor {
       if (!ok) return { r, c, ...(v.a.errorTitle ? { title: v.a.errorTitle } : {}), message: v.a.error || LIST_REFUSED }
     }
     return null
+  }
+
+  /**
+   * The inputs an edit would put over what a cell holds: longer than that, and longer than what the cell holds now (a
+   * cell a file gave more than that stays editable downwards). (An operation from the room is applied as it is: it was
+   * let through where it was made; `always`: also then, where each copy works out the cells itself.)
+   */
+  private async tooLong(sheet: number, inputs: CellInput[], always = false): Promise<CellInput[]> {
+    if (this.unchecked && !always) return []
+    const long = inputs.filter(({ input }) => {
+      // (the apostrophe before a text is no part of it; a formula is not what the cell holds but what it gives)
+      if (input.length <= MAX_CELL_TEXT + (input.startsWith("'") ? 1 : 0)) return false
+      return !(input.startsWith('=') && typedFormula(input.slice(1)) !== undefined)
+    })
+    if (!long.length) return []
+    await this.ready()
+    const d = this.sheet(sheet)
+    // (what the cells hold now, also in rows that stay in the file)
+    await this.prepare(sheet, d, long)
+    return long.filter(({ r, c, input }) => {
+      const e = d.formulas.has(r * MAX_COL + c) ? null : getEntry(d, r, c)
+      const held = e?.[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : e?.[0] === T_STR ? String(e[1]) : ''
+      return input.length - (input.startsWith("'") ? 1 : 0) > held.length
+    })
   }
 
   /** `refused` for the lines of a pasted text (`SetOptions.around`): the first cell `denyBelow` would refuse them for */
@@ -2203,6 +2230,8 @@ export class XlsxEditor {
   private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
+    const [long] = await this.tooLong(sheet, inputs)
+    if (long) throw new Error(`${colName(long.c)}${long.r + 1}: ${CELL_TOO_LONG}`)
     if (d.protection) for (const { r, c } of inputs) this.denyLocked(d, { r0: r, c0: c, r1: r, c1: c })
     if (!this.asked.has(inputs)) this.denyCut(sheet, d, { kind: 'cells', cells: inputs })
     await this.prepare(sheet, d, inputs)
@@ -4671,7 +4700,14 @@ export class XlsxEditor {
     // of an array replaced in is its formula still, over the same cells.
     const results = resultsAmong(d, this.wb.sheets[sheet].name, inputs, this.wb.pivots)
     const arrays = new Set([...arraysOf(d)].map(([key]) => key))
-    const typed = inputs.filter(({ r, c, input }) => !results.has(r * MAX_COL + c) && (!arrays.has(r * MAX_COL + c) || (input.length > 1 && input.startsWith('='))))
+    const typable = inputs.filter(({ r, c, input }) => !results.has(r * MAX_COL + c) && (!arrays.has(r * MAX_COL + c) || (input.length > 1 && input.startsWith('='))))
+    // *Replace all* leaves a cell it would make longer than a cell holds, names it, and replaces in the others. (One match
+    // replaced alone is refused as an entry is. The other copies of a room leave the same cells: they are given what is
+    // sought and what it becomes, not the cells.)
+    const long = new Set(at ? [] : await this.tooLong(sheet, typable, true))
+    const typed = typable.filter((x) => !long.has(x))
+    const longAt = [...long].map(({ r, c }) => colName(c) + (r + 1))
+    if (longAt.length && !typed.length && !this.unchecked) throw new Error(`${longAt[0]}: ${CELL_TOO_LONG}`)
     // (none of them cuts a structure: the passed over were the ones that would)
     this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
@@ -4688,7 +4724,9 @@ export class XlsxEditor {
     const stayed = new Set(found.filter(({ r, c, text }) => !other.has(r * MAX_COL + c) && now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
     const changed = typed.filter(({ r, c }) => !stayed.has(r * MAX_COL + c)).length
     for (const key of same) stayed.delete(key)
-    return { ...res, replaced: { cells: changed, left: stayed.size } }
+    // (those left for their length are named, not counted with the rest)
+    for (const { r, c } of long) stayed.delete(r * MAX_COL + c)
+    return { ...res, replaced: { cells: changed, left: stayed.size, ...(longAt.length ? { long: longAt } : {}) } }
   }
 
   private async fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): Promise<XlsxEditResult> {

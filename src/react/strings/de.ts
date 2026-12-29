@@ -626,6 +626,8 @@ export const de: Strings = {
     listOpen: 'Aus der Liste wählen',
     listEmpty: 'Die Liste hat keine Werte',
     listRefused: 'Diese Zelle nimmt nur einen Wert aus ihrer Liste an.',
+    replaceTooLong: (cells: string, more: number) => `Nicht ersetzt, eine Zelle fasst höchstens 32.767 Zeichen: ${cells}${more > 0 ? ` und ${more} weitere` : ''}.`,
+    cellTooLong: 'Eine Zelle fasst höchstens 32.767 Zeichen: Es wurde nichts eingegeben.',
     listCapped: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Werte sind aufgelistet`,
     paint: 'Format übertragen (klicken, dann Zellen auswählen)',
     currency: 'Als Währung formatieren',

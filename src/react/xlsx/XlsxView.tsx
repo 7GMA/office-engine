@@ -42,6 +42,7 @@ import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { outlineAlong, outlineLevels, outlineSides } from './outline-margin'
 import type { Fold, SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
+import { CELL_TOO_LONG } from '../../core/xlsx/limits'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { photoTurn } from '../edit/picture'
 import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
@@ -2987,7 +2988,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // cannot go around the rows a filter hides)
     const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow, [LINK_PART]: str.xlsx.linkPart }
     // (the file's own message is said as it is)
-    setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said)
+    setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said.endsWith(CELL_TOO_LONG) ? said.slice(0, -CELL_TOO_LONG.length) + str.xlsx.cellTooLong : said)
   }
 
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
@@ -5721,8 +5722,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               // (a match that is not replaced in, a result of a formula: on to the next, or Replace would stay on it)
               if (done && !all && !lastEdit.current) gotoMatch((at + 1) % found!.total)
               if (done && all) {
-                const { cells, left } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total }
-                setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left)].filter(Boolean).join(' '))
+                const { cells, left, long } = lastEdit.current?.replaced ?? { cells: 0, left: text.toLowerCase() === find.q.toLowerCase() ? 0 : found!.total, long: undefined }
+                setToast([str.xlsx.replacedCells(cells), left && str.xlsx.replaceLeft(left), long && str.xlsx.replaceTooLong(long.slice(0, 3).join(', '), long.length - 3)].filter(Boolean).join(' '))
               }
             })
           }}
