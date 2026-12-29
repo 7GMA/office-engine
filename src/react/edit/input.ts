@@ -291,7 +291,8 @@ function planAt(host: RichHost, sel: Sel): Plan<RichPara> | null {
 
 /**
  * Inserts runs at the selection; `lines[i]` (i > 0) start new paragraphs.
- * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML).
+ * `props[i]` can adjust the paragraph created for line i (e.g. heading style from pasted HTML). One line alone is a
+ * paragraph where it goes into an empty one, elsewhere it is text of the paragraph it goes into.
  */
 export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: ReplaceOpts = {}, props?: ((p: RichPara) => RichPara)[]) {
   const within = linkIn(host, sel)
@@ -310,7 +311,8 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
   if (lines.length === 1) {
     const ins = fill(lines[0])
     const runs = normalize([...left, ...ins, ...right])
-    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
+    const now = host.withRuns(p, runs)
+    host.replace(plan.pas, [props?.[0] && !plen(p.runs) ? props[0](now) : now], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
     return
   }
   const out: RichPara[] = []
