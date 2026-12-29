@@ -4,7 +4,7 @@ import { linkedFrame } from '../pptx/linked'
 import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
-import type { SlideEl } from '../pptx/types'
+import type { Box, SlideEl } from '../pptx/types'
 import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } from '../xlsx/chart'
 import { chartTheme } from '../xlsx/chart-theme'
 import { cssFont } from '../fonts'
@@ -16,7 +16,7 @@ import { latinLook, wholeLook } from './scripts'
 import { emuToPt } from '../units'
 import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
-import { vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
+import { artPath, vmlArt, vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
@@ -658,6 +658,27 @@ function holdsMarks(el: XEl): boolean {
       return c.n === 'bookmarkStart' || c.n === 'commentRangeStart' || c.n === 'commentRangeEnd' || c.n === 'commentReference' || c.n === 'sectPr' || walk(c)
     })
   return walk(el)
+}
+
+/** what a WordArt shape says of its text; its turn is its own, not that of a group it is in */
+function wordArt(art: XEl): WordArt {
+  const tp = artPath(art)!
+  const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
+  const says = (what: string, value: RegExp) => value.test(new RegExp(`(?:^|;)\\s*font-${what}\\s*:\\s*([^;]+)`, 'i').exec(tp.a.style ?? '')?.[1] ?? '')
+  const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(art.a.style ?? '')?.[1]?.trim())
+  // (one with no fill is an outline: drawn in the color of its line)
+  const color = /^f/i.test(art.a.filled ?? '') ? (vmlColor(art.a.strokecolor) ?? '#000000') : vmlColor(art.a.fillcolor)
+  const op = desc(art, 'fill')?.a.opacity
+  const part = op ? (op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : op.endsWith('%') ? Number(op.slice(0, -1)) / 100 : Number(op)) : NaN
+  return {
+    text: tp.a.string!.replace(/\r\n?/g, '\n').trim(),
+    ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
+    ...(says('weight', /^\s*(bold|[6-9]00)/i) ? { b: true } : {}),
+    ...(says('style', /^\s*(italic|oblique)/i) ? { i: true } : {}),
+    ...(color ? { color } : {}),
+    ...(Number.isFinite(part) ? { opacity: Math.max(0, Math.min(1, part)) } : {}),
+    ...(rot ? { rot } : {}),
+  }
 }
 
 export class Converter {
@@ -1567,17 +1588,21 @@ export class Converter {
       return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
     }
     const picture = tb ? undefined : desc(el, 'imagedata')
+    // WordArt: a shape with a text of its own on its path. One in a group is drawn with the group, whose numbers its size is
+    // in (a group that holds a text box too is that text box)
+    const arts = this.target(picture?.a['r:id']) ? [] : vmlArt(elements)
+    const art = !tb && elements.includes(arts[0]) ? arts[0] : undefined
     // shapes and groups are read as their DrawingML would be; a `w:pict` that holds a picture is that picture's run
-    if (!this.target(picture?.a['r:id']) && !desc(el, 'textpath')) {
-      const drawn = vmlShape(el)
+    if (!this.target(picture?.a['r:id']) && !art && !(tb && arts.length)) {
+      const drawn = vmlShape(el, elements, arts.length > 0)
       const unseen = new Set(elements.filter(vmlHidden).flatMap((e) => descAll(e, 'txbxContent')))
       if (drawn) return this.vmlDrawn(drawn, desc(el, 'wrap') ?? desc(drawn.from, 'wrap'), tb ? descAll(el, 'txbxContent').filter((t) => !unseen.has(t)) : [], sink, src)
     }
-    const shape = desc(el, 'shape') ?? desc(el, 'rect')
+    const shape = art ?? desc(el, 'shape') ?? desc(el, 'rect')
     const style = shape?.a.style
     const w = cssLen(style, 'width') ?? 0
     const h = cssLen(style, 'height') ?? 0
-    const fl = vmlFloat(style, desc(el, 'wrap'))
+    const fl = vmlFloat(style, (art && desc(art, 'wrap')) ?? desc(el, 'wrap'))
     if (tb) {
       return this.textBox([tb], undefined, w, h, sink, src, fl)
     }
@@ -1595,29 +1620,16 @@ export class Converter {
       return Number.isFinite(n) ? Math.max(-1, Math.min(n, 1)) : 0
     }
     const crop = cropOf(['cropleft', 'croptop', 'cropright', 'cropbottom'].map((k) => cut(data?.a[k])) as Crop)
-    const tp = desc(el, 'textpath')
     if (target && w && h) {
-      const around = tp ? undefined : this.vmlAround(el, data!, target)
+      const around = desc(el, 'textpath') ? undefined : this.vmlAround(el, data!, target)
       // (turned and mirrored as its shape's style says; a picture of a group is drawn with the group)
       const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim())
       const flip = /(?:^|;)\s*flip\s*:\s*([^;]+)/i.exec(style ?? '')?.[1] ?? ''
       const look: PicLook = { ...(flip.includes('x') ? { flipH: true } : {}), ...(flip.includes('y') ? { flipV: true } : {}), ...(rot ? { rot } : {}) }
       const turned = !around?.group && Object.keys(look).length ? { look } : {}
       sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...turned, ...around })
-    } else if (tp?.a.string && shape) {
-      // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
-      const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
-      const rot = /rotation\s*:\s*(-?[\d.]+)/i.exec(style ?? '')
-      const fill = desc(el, 'fill')
-      const op = fill?.a.opacity
-      const wm: WordArt = {
-        text: tp.a.string,
-        ...(font ? { font: cssFont((font[1] ?? font[2]).trim()) } : {}),
-        ...(vmlColor(shape.a.fillcolor) ? { color: vmlColor(shape.a.fillcolor) } : {}),
-        ...(op ? { opacity: Math.max(0, Math.min(1, op.endsWith('f') ? Number(op.slice(0, -1)) / 65536 : Number(op))) || 1 } : {}),
-        ...(rot ? { rot: Number(rot[1]) } : {}),
-      }
-      sink.push({ t: 'shape', w, h, src, wm, ...(fl ? { fl } : {}) })
+    } else if (art) {
+      sink.push({ t: 'shape', w, h, src, wm: wordArt(art), ...(fl ? { fl } : {}) })
     } else sink.push({ t: 'shape', w: 0, h: 0, src })
   }
 
@@ -1629,9 +1641,23 @@ export class Converter {
     // (a text box whose width the file leaves out, or gives as a share: its text is shown over what room there is)
     if (contents.length && !w) return this.textBox(contents, undefined, w, h, sink, src, fl)
     const read = this.readDrawing(node, w, h)
+    const arts = this.artsOf(read)
     if (contents.length) return this.textBox(contents, read, w, h, sink, src, fl)
     const alt = from.a.alt || undefined
-    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length ? { diagram: read.drawing } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+    sink.push({ t: 'shape', w, h, src, ...(read?.drawing.els.length || arts.length ? { diagram: read!.drawing } : {}), ...(arts.length ? { arts } : {}), ...(alt ? { alt } : {}), ...(fl ? { fl } : {}) })
+  }
+
+  /** the WordArt of a group (see `vmlShape`): each where the group has it, turned as the group turns it; its frames are taken out of the drawing */
+  private artsOf(read: ReadDrawing | undefined): { wm: WordArt; box: Box }[] {
+    const out: { wm: WordArt; box: Box }[] = []
+    for (const [content, { box }] of read?.texts ?? []) {
+      const art = content.c.length === 1 && artPath(content.c[0]) ? content.c[0] : undefined
+      if (!art) continue
+      const { rot: _, ...wm } = wordArt(art)
+      if (box.w && box.h) out.push({ wm: { ...wm, ...(box.rot ? { rot: box.rot } : {}) }, box })
+    }
+    if (out.length) read!.drawing.els = read!.drawing.els.filter((e) => !(e.t === 'shape' && e.unseen))
+    return out
   }
 
   /** of a VML picture's run, the rest of its `w:pict`: the group it stands in, and the shapes beside it */

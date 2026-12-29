@@ -24,6 +24,7 @@ import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
 import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
+import { WordArtView } from './wordart'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
@@ -385,11 +386,26 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   )
 }
 
+/** what a shape draws: its shapes with the WordArt of their group over them, or its own WordArt */
+function ShapeView({ x, ctx }: { x: Extract<Inline, { t: 'shape' }>; ctx: RenderCtx }) {
+  if (!x.diagram) return x.wm ? <WordArtView wm={x.wm} w={x.w} h={x.h} /> : null
+  return (
+    <>
+      <DiagramView el={x.diagram} client={ctx.client} live />
+      {x.arts?.map(({ wm, box }, i) => (
+        <span key={i} style={{ position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h }}>
+          <WordArtView wm={wm} w={(box.w * 3) / 4} h={(box.h * 3) / 4} />
+        </span>
+      ))}
+    </>
+  )
+}
+
 /**
  * A shape that floats over or behind the text is shown where the PDF has it, and takes no room in the line. One the text
  * goes around or above and below is shown in the line, as a floating picture with that wrapping is.
  */
-const floating = (x: Extract<Inline, { t: 'shape' }>): x is Extract<Inline, { t: 'shape' }> & { fl: Float; diagram: DiagramModel } => !!x.diagram && !x.label && x.fl?.wrap === 'none'
+const floating = (x: Extract<Inline, { t: 'shape' }>): x is Extract<Inline, { t: 'shape' }> & { fl: Float } => !!(x.diagram || x.wm) && !x.label && x.fl?.wrap === 'none'
 
 /**
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
@@ -595,14 +611,14 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
           <span {...obj} />
         ) : (
           <FloatOnPage fl={x.fl} w={x.w} h={x.h} obj={obj} label={x.alt}>
-            <DiagramView el={x.diagram} client={ctx.client} live />
+            <ShapeView x={x} ctx={ctx} />
           </FloatOnPage>
         )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
-      if (x.diagram)
+      if (x.diagram || (x.wm && x.w && x.h))
         return (
           <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
-            {!ctx.measuring && <DiagramView el={x.diagram} client={ctx.client} live />}
+            {!ctx.measuring && <ShapeView x={x} ctx={ctx} />}
           </span>
         )
       return x.label ? (
@@ -671,7 +687,7 @@ function MarkerView({ m, ps, editable, exact }: { m: ListMarker; ps: ParaStyle; 
 function endsInBreak(p: Paragraph): boolean {
   for (let i = p.runs.length - 1; i >= 0; i--) {
     const x = p.runs[i]
-    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram) return x.t === 'text' && x.text.endsWith('\n')
+    if (x.t === 'text' ? x.text : x.t !== 'shape' || x.label || x.chart || x.diagram || x.wm) return x.t === 'text' && x.text.endsWith('\n')
   }
   return false
 }

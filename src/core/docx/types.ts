@@ -285,13 +285,14 @@ type InlineRun =
    */
   | { t: 'box'; w: number; h: number; blocks: Block[]; frames?: TextFrame[]; fill?: string; drawing?: DiagramModel; hidden?: boolean; alt?: string; alts?: (string | undefined)[]; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string; cm?: string[] }
   /**
-   * `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout;
+   * `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark);
+   * `arts`: the WordArt of a group, over the group's other shapes (`diagram`), each in its box (px of the group);
    * `diagram`: the shapes of a diagram (SmartArt), or a shape or group of the document that holds no text;
    * `rule`: a horizontal line across this share (0-1) of the text's width, `h` high, in this color.
    * `fc`: the run is a mark of a field whose result is text of its own, which of them it has: `b` begin, `s` separate,
    * `e` end
    */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; lk?: string; cm?: string[]; fc?: string }
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; arts?: { wm: WordArt; box: Box }[]; lk?: string; cm?: string[]; fc?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
@@ -380,9 +381,12 @@ export interface PicGroup {
 /** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring, its turn (degrees clockwise) */
 export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean; rot?: number }
 
-/** WordArt text drawn across a shape (a VML textpath: watermarks) */
+/** WordArt text drawn across a shape, as wide and as high as it (a VML textpath: watermarks) */
 export interface WordArt {
+  /** its lines, `\n` between them */
   text: string
+  b?: boolean
+  i?: boolean
   /** a CSS font list */
   font?: string
   /** '#rrggbb' */

@@ -85,6 +85,7 @@ In CI they run as ten jobs side by side (`.github/workflows/ci.yml`): `bun test 
 | `docx-hf.spec.ts`          | headers and footers: page numbers, text, different first page, saved and undone                                                          |
 | `docx-count-notes.spec.ts` | the words of text boxes, notes and the selection in the status line, the numbers of headings in the outline                              |
 | `docx-tall-header.spec.ts` | headers and footers taller than their margin: the text clears them, by page kind and section, after a change, exact margins              |
+| `docx-wordart.spec.ts`     | text watermarks and WordArt: place, turn, color, behind the text, by section, in the line, saved                                         |
 | `docx-table.spec.ts`       | table editing: cell selection, merges, colors, borders, alignment, column widths                                                         |
 | `docx-tabs.spec.ts`        | tab stops: left / center / right / decimal, leaders, stops of a style, absolute position tabs, typing, HTML export                       |
 | `docx-track.spec.ts`       | tracked changes: shown, accepted, rejected, typed while tracking                                                                         |
