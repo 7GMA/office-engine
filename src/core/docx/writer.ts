@@ -2203,6 +2203,40 @@ function placesIn(doc: DocxDocument, item: number): Place[] {
   return out
 }
 
+/** per document: for the paragraphs of a body item's cells, by their ord, the places of the cell they are in (see `cellPlaces`) */
+const cellCache = new WeakMap<DocxDocument, Map<number, Map<number, Place[]>>>()
+
+/** the places of the cell that place `at` is in, in order, as far as no table stands between them (none: it is in no cell) */
+function cellPlaces(doc: DocxDocument, at: Place): Place[] {
+  let items = cellCache.get(doc)
+  if (!items) cellCache.set(doc, (items = new Map()))
+  let of = items.get(at.item)
+  if (!of) {
+    const into = new Map<number, Place[]>()
+    items.set(at.item, (of = into))
+    const nodes = parseItem(doc, at.item)
+    const ords = new Map(collectParasRaw(nodes).map((p, ord) => [p.node, ord]))
+    /** the places since the start of the cell, or the last table in it */
+    let here: Place[] | undefined
+    const rec = (n: RNode) => {
+      const l = local(n.q)
+      if (l === 'p') {
+        const place = { item: at.item, ord: ords.get(n) ?? -1 }
+        // (what is in its text boxes is in no cell)
+        if (here && ownAt(doc, place) !== undefined) (here.push(place), into.set(place.ord, here))
+        return
+      }
+      const outer = here
+      if (l === 'tc') here = []
+      kidsOf(n).forEach(rec)
+      here = outer
+      if (l === 'tbl' && here) here = []
+    }
+    for (const n of nodes) if (isNode(n)) rec(n)
+  }
+  return of.get(at.ord) ?? []
+}
+
 /** where the file has the table that `id` names (`Table.item`); undefined when it has no such table */
 function homeOf(doc: DocxDocument, id: number): Place | undefined {
   const { item, nth } = placeOfTable(id)
@@ -2277,7 +2311,21 @@ function rising(xs: number[]): Set<number> {
  */
 export function settled(doc: DocxDocument, ranges = unsettled(doc)): Map<string, number[]> {
   const out = new Map(doc.groups)
-  for (const [from, to] of ranges) settleRange(doc, from, to, out)
+  for (const [from, to] of ranges) {
+    const places: Place[] = []
+    for (let item = from; item <= to; item++) places.push(...placesIn(doc, item))
+    settlePlaces(doc, places, out)
+  }
+  // (what a cell holds stays in it: each is looked at by itself)
+  const cells = new Set<Place[]>()
+  for (const [key, g] of doc.groups) {
+    const [item, ord] = key.split(':').map(Number)
+    const own = ownAt(doc, { item, ord })
+    if (own === undefined || !doc.origLoc.get(own)?.inner || (g.length === 1 && g[0] === own)) continue
+    const places = cellPlaces(doc, { item, ord })
+    if (places.length) cells.add(places)
+  }
+  for (const places of cells) settlePlaces(doc, places, out)
   return out
 }
 
@@ -2324,19 +2372,18 @@ function unsettled(doc: DocxDocument): [number, number][] {
   return out
 }
 
-/** `settled`, for the body items `from` to `to`: puts the groups of their places in `out` */
-function settleRange(doc: DocxDocument, from: number, to: number, out: Map<string, number[]>) {
+/** `settled`, for the places `all`, one after another: puts their groups in `out` */
+function settlePlaces(doc: DocxDocument, all: Place[], out: Map<string, number[]>) {
   const places: string[] = []
   const blocks: number[] = []
   /** the file's block → its place, by number */
   const homes = new Map<number, number>()
-  for (let item = from; item <= to; item++)
-    for (const p of placesIn(doc, item)) {
-      const own = ownAt(doc, p)!
-      homes.set(own, places.length)
-      places.push(keyOf(p))
-      for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
-    }
+  for (const p of all) {
+    const own = ownAt(doc, p)!
+    homes.set(own, places.length)
+    places.push(keyOf(p))
+    for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
+  }
   const next = places.map((): number[] => [])
   /** whether something may end with block `id` that what is new after it is not in */
   const ends = (id: number) => {
@@ -2817,6 +2864,8 @@ interface Unit {
   /** the one of the source it is; none: new */
   of?: RNode
   xml: RChild
+  /** a new paragraph of a cell: the one of the source it is made from */
+  by?: RNode
   /** a new row made like one that is an item of a repeating section: that item's control, for it to be an item too */
   item?: RNode
 }
@@ -2863,7 +2912,8 @@ async function numberNewControls(xml: string, others: () => Promise<string[]>): 
  * bookmarks and other marks, whatever the editor does not show). A unit of `next` stands where it did. One that is not
  * there any more leaves `left`, and a control (or the like) left with no block in it goes too: the marks in it stay,
  * without it. A new one goes beside its neighbour: `within` what that one is in, as a paragraph typed after another
- * does, or else outside what only that neighbour is in, as a new row or cell is no part of the control of the next one.
+ * does (or where the one it is made from was, if that is between its neighbours: as `settled` has it), or else outside
+ * what only that neighbour is in, as a new row or cell is no part of the control of the next one.
  */
 function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNode) => RChild[], within = false): RChild[] {
   const index = new Map(units.map((n, i) => [n, i]))
@@ -2913,12 +2963,24 @@ function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNo
   }
   const place = (following?: RNode) => {
     if (!within) asItems(following)
+    if (within) {
+      const [from, to] = [prev ? index.get(prev)! : -1, following ? index.get(following)! : units.length]
+      const made = news.filter((x) => x.by && index.has(x.by) && index.get(x.by)! >= from && index.get(x.by)! < to)
+      const stay = rising(made.map((x) => index.get(x.by!)!))
+      const known = new Set(made.filter((_, i) => stay.has(i)))
+      /** what they go after: what none is made from goes on where the last one is (the first ones: `prev`, else with the next) */
+      let at = prev ?? news.find((x) => known.has(x))?.by
+      if (at)
+        for (const x of news.splice(0)) {
+          if (known.has(x)) at = x.by!
+          put(after, at, [x.xml])
+        }
+    }
     const run = news.map((x) => x.xml)
     news = []
     if (!run.length) return
     if (within) {
-      if (prev) put(after, prev, run)
-      else if (following ?? units[0]) put(before, (following ?? units[0])!, run)
+      if (following ?? units[0]) put(before, (following ?? units[0])!, run)
       else for (const x of run) end.push(x)
     } else if (prev) {
       let at = prev
@@ -3402,7 +3464,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       keepPara(doc, p.pid, x)
       kept(k)
       const of = paraAt.get(p.pid)
-      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of) })
+      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of), by: of ? undefined : paraAt.get(p.from) })
       all.push(p.pid)
       for (const { id, of } of counted) {
         const inf = doc.info.get(of!)
@@ -3436,6 +3498,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       for (const n of inCell(tc).blocks) units.push(as.get(n) ?? n)
     }
     for (const x of next) {
+      if (x.by) x.by = as.get(x.by) ?? x.by
       if (!x.of) continue
       const here = as.get(x.of)
       if (!here) {
