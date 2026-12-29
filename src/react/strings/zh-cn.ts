@@ -36,6 +36,7 @@ export const zhCn: Strings = {
     toEdit: '编辑文档',
     saveTitle: '保存副本（Ctrl+S）',
     saving: '正在保存…',
+    notStored: '页面未保存该文件。',
     save: '保存',
     download: '下载',
     sourceStale: '文档中的更改未反映在源代码中：编辑源代码将根据源代码重新生成文档。',

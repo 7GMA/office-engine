@@ -39,6 +39,8 @@ export const en = {
     toEdit: 'Edit document',
     saveTitle: 'Save a copy (Ctrl+S)',
     saving: 'Saving…',
+    /** `<office-viewer save="host">`: the page that got the file did not store it, and gave no words of its own */
+    notStored: 'The page did not save the file.',
     save: 'Save',
     download: 'Download',
     sourceStale: 'Changes made in the document are not in this source: editing it builds the document again from the source.',

@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { DocViewer, type DocViewerProps } from './react/DocViewer'
 import type { Icons } from './react/edit/Toolbar'
-import type { StringsOverride } from './react/strings'
+import { resolveStrings, type StringsOverride } from './react/strings'
 import { createViewerController, type ViewerController } from './react/controller'
 import type { FontSource } from './core/fonts'
 import type { PdfJsSource } from './react/pdf/source'
@@ -115,10 +115,15 @@ export class OfficeViewerElement extends ElementBase {
     const detail: SaveEventDetail = { file, name, waitUntil }
     const taken = !this.dispatchEvent(new CustomEvent('save', { detail, cancelable: true })) || waits.length > 0
     handled = true
-    if (!taken) throw new Error('No listener of the save event took the file (preventDefault or detail.waitUntil)')
+    // the viewer shows an error's message: the page's own where it gives one
+    const notStored = (cause: unknown) => new Error(resolveStrings(this.getAttribute('locale') ?? undefined, this._strings).bar.notStored, { cause })
+    if (!taken) {
+      const why = 'No listener of the save event took the file (call preventDefault() or detail.waitUntil(promise) while it is handled)'
+      console.error(`[office-engine] ${why}`)
+      throw notStored(why)
+    }
     await Promise.all(waits).catch((e: unknown) => {
-      // (the viewer shows an error's message)
-      throw e instanceof Error ? e : new Error(String(e ?? 'The page did not save the file'))
+      throw e instanceof Error && e.message ? e : typeof e === 'string' && e ? new Error(e) : notStored(e)
     })
   }
   /** the viewer's state and commands, the same object for the element's whole life */
