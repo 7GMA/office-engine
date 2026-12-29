@@ -16,7 +16,7 @@ async function table(xml: string, cols: number, o: { merges?: Merge[]; colStyles
   const colAxis = new Axis(64)
   for (const c of o.hidden ?? []) colAxis.set(c, 0)
   const n = (xml.match(/<row/g) ?? []).length
-  const out = await sheetPrintable(client, () => 0, { rows: n, cols, rowAxis: new Axis(20), colAxis, merges: o.merges ?? [], colStyles: o.colStyles ?? [], gridLines: false, done: true }, { ...meta, styles: STYLES as never, formats: [], baseFont: {} }, en)
+  const out = await sheetPrintable(client, () => 0, { rows: n, cols, rowAxis: new Axis(20), colAxis, merges: o.merges ?? [], colStyles: o.colStyles ?? [], gridLines: false, done: true }, { ...meta, sheets: [], styles: STYLES as never, formats: [], baseFont: {} }, en)
   return [...renderToStaticMarkup(out.node as never).matchAll(/<tr[\s>].*?<\/tr>/g)].map(([tr]) =>
     [...tr.matchAll(/<td([^>]*)>(.*?)<\/td>/g)].map(([, a, html]) => ({ html, fill: /background:([^;"]+)/.exec(a)?.[1], fit: /data-de-fit="([^"]*)"/.exec(a)?.[1], over: /data-de-over="([^"]*)"/.exec(a)?.[1] })))
 }

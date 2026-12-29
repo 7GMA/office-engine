@@ -110,9 +110,9 @@ const CASES: Case[] = [
   { name: 'from an empty paragraph', body: para('') + THREE, a: ['0', 0], f: ['2', 3], want: ['đond line', 'Third part'] },
   { name: 'within one paragraph, across a bold run', body: `<w:p><w:r><w:t xml:space="preserve">plain </w:t></w:r>${BOLD}<w:r><w:t>rest</w:t></w:r></w:p>`, a: ['0', 3], f: ['0', 13], want: ['plađst'] },
   { name: 'across a table', body: TABLE, a: ['0', 6], f: ['2', 5], want: ['Befoređ table'], twoSteps: true },
-  { name: 'from a paragraph into a table cell', body: TABLE, a: ['0', 6], f: ['1.0.0.0', 4] },
-  { name: 'from a table cell to the next one', body: TABLE, a: ['1.0.0.0', 2], f: ['1.0.1.0', 4] },
-  { name: 'from a table cell to the paragraph after', body: TABLE, a: ['1.1.1.0', 2], f: ['2', 5] },
+  { name: 'from a paragraph into a table cell', body: TABLE, a: ['0', 6], f: ['1.0.0.0', 4], want: ['Befoređ', '', 'cell two'], twoSteps: true },
+  { name: 'from a table cell to the next one', body: TABLE, a: ['1.0.0.0', 2], f: ['1.0.1.0', 4], want: ['Before table', 'đ', '', 'cell three'], twoSteps: true },
+  { name: 'from a table cell to the paragraph after', body: TABLE, a: ['1.1.1.0', 2], f: ['2', 5], want: ['Before table', 'cell one', 'cell two', 'cell three', 'đ', ' table'], twoSteps: true },
   { name: 'across list items', body: LIST, a: ['1', 5], f: ['2', 6], want: ['Intro line', 'Firstđ item', 'Outro line'] },
   { name: 'over read-only paragraphs', body: FIELD, a: ['0', 5], f: ['4', 5], twoSteps: true },
 ]
@@ -135,8 +135,8 @@ describe('composing over a selection (#446)', () => {
         expect(await shown(v)).toEqual(byKey.shown)
         expect(await saved(v)).toEqual(byKey.saved)
         if (c.want) expect((await saved(v)).slice(0, c.want.length)).toEqual(c.want)
-        // one undo does what it does after a typed character: the old text back (where the edit also took out a table or
-        // read-only paragraphs, a typed character takes two steps to undo, and so does a composed one)
+        // one undo does what it does after a typed character: the old text back (where the edit also took out a table,
+        // the text of cells or read-only paragraphs, a typed character takes two steps to undo, and so does a composed one)
         if (JSON.stringify(byKey.saved) === JSON.stringify(before.saved)) return
         for (const w of [t, v]) {
           await select(w, ['0', 0], ['0', 0])
@@ -213,7 +213,7 @@ describe('composing over a selection (#446)', () => {
   // the mouse gives elsewhere: the model holding the range, or only a caret (#186) while the DOM holds the range.
   interface Margin {
     v: Viewer
-    /** the middle of "Third part", and the left margin beside the line above it */
+    /** in "Third part", before "part", and the left margin beside the line above it */
     text: { x: number; y: number }
     margin: { x: number; y: number }
   }
@@ -277,16 +277,21 @@ describe('composing over a selection (#446)', () => {
       const run = async (input: (v: Viewer) => Promise<unknown>) => {
         const v = await open(THREE)
         const page = (await v.page.locator('.de-page').first().boundingBox())!
-        const third = (await v.page.locator('.de-pages [data-pa="2"] [data-o]').boundingBox())!
+        // (between two letters: in the middle of one, what is nearer is a matter of a fraction of a pixel)
+        const third = await v.page.locator('.de-pages [data-pa="2"] [data-o]').evaluate((el) => {
+          const r = document.createRange()
+          r.setStart(document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!, 5)
+          return { x: r.getBoundingClientRect().x, y: el.getBoundingClientRect().y, height: el.getBoundingClientRect().height }
+        })
         const second = (await v.page.locator('.de-pages [data-pa="1"] [data-o]').boundingBox())!
-        await make({ v, text: { x: third.x + third.width / 2, y: third.y + third.height / 2 }, margin: { x: page.x + 20, y: second.y + second.height / 2 } })
+        await make({ v, text: { x: third.x, y: third.y + third.height / 2 }, margin: { x: page.x + 20, y: second.y + second.height / 2 } })
         await v.page.waitForTimeout(150)
-        // the case is what it says
+        // the case is what it says: what a program selects may end outside; what the mouse does ends in the text (#186)
         const outside = await v.page.evaluate(() => {
           const s = getSelection()!
           return !s.isCollapsed && [s.anchorNode!, s.focusNode!].some((n) => !(n instanceof Element ? n : n.parentElement!).closest('[data-pa]'))
         })
-        expect(outside).toBe(true)
+        expect(outside).toBe(name.startsWith('a range'))
         await input(v)
         return { v, saved: await saved(v), shown: await shown(v) }
       }

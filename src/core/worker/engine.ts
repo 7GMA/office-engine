@@ -23,6 +23,7 @@ import { readSparklines } from '../xlsx/sparkline-read'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
+import { nameOf, placeOfText } from '../xlsx/named'
 import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, PastedSheetCell, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -71,7 +72,7 @@ const WRITES = new Set<string>([
   'xlsx.copy', 'xlsx.formats',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -492,6 +493,8 @@ export class Engine {
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
+      case 'collab.xlsx.records':
+        return this.xc().records(args[0] as string[])
       case 'collab.xlsx.sequenced':
         return this.xc().sequenced(args[0] as number[])
       case 'fonts.set':
@@ -546,6 +549,12 @@ export class Engine {
         return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
         return this.need(this.xlsx).bookNames(args[0] as number)
+      case 'xlsx.nameOf':
+        return nameOf(this.need(this.xlsx), args[0] as number, args[1] as Range)
+      case 'xlsx.placeOf': {
+        const at = args[2] as { r: number; c: number }
+        return placeOfText(this.need(this.xlsx), args[0] as number, args[1] as string, at.r, at.c)
+      }
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':

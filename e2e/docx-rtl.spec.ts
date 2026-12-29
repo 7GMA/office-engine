@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Table } from '../src/core/docx/types'
 import { bareDocx, listParts, para, table } from '../test/docx-builder'
-import { docxBlocks, paraText, useBrowser, viewer, type Viewer } from './harness'
+import { docxBlocks, docxParas, paraText, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
 
@@ -125,4 +125,49 @@ describe('right to left on the page', () => {
     expect(rows).toEqual(['r', 'l'].map((name) => [after.map((t, i) => (i ? (t ? name + t : '') : `${name}${t}×2`)), [`${name}a`, `${name}b`, '', `${name}c`]]))
     expect(v.errors).toEqual([])
   })
+})
+
+test('the caret beside a tab of a right-to-left line goes up and down line by line, and types where it is (#184)', async () => {
+  const run = (x: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}${x}</w:r>`
+  const text = (t: string, rPr = '') => run(`<w:t xml:space="preserve">${t}</w:t>`, rPr)
+  const stops = '<w:tabs><w:tab w:val="left" w:pos="3000"/><w:tab w:val="right" w:pos="7000"/></w:tabs>'
+  const place = (a: string) => run(`<w:ptab w:relativeTo="margin" w:alignment="${a}" w:leader="none"/>`)
+  const v = await viewer({ editable: true, onSave: true }, { wait: false, viewport: { width: 1400, height: 1000 } })
+  for (const [pPr, tabs] of [[stops, [run('<w:tab/>'), run('<w:tab/>')]], ['', [place('center'), place('right')]], ['', [run('<w:tab/>'), place('right')]]] as const) {
+    // (an invoice: what, how many, how much)
+    const line = (i: number) => `<w:p><w:pPr>${pPr}<w:bidi/></w:pPr>${text('שירות', '<w:rtl/>')}${tabs[0]}${text(`Item ${i}`)}${tabs[1]}${text(`${i}00`, '<w:rtl/>')}</w:p>`
+    const doc = await bareDocx(Array.from({ length: 9 }, (_, i) => line(i + 1)).join('') + rtl('סוף'), { sectPr: '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>' })
+    await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: `${b.length}.docx` }), Buffer.from(await doc.arrayBuffer()).toString('base64'))
+    await v.ready('docx')
+    await v.page.waitForTimeout(300)
+    /** the line the caret is in, from 0 */
+    const line0 = () =>
+      v.page.evaluate(() => {
+        const n = getSelection()!.focusNode
+        const p = (n instanceof Element ? n : n?.parentElement)?.closest('.de-p')
+        return [...document.querySelectorAll('.de-page .de-p')].indexOf(p!)
+      })
+    const want = Array.from({ length: 9 }, (_, i) => `שירותItem ${i + 1}${i + 1}00`)
+    for (const [k, word] of ['Item 3', '300'].entries()) {
+      await v.page.evaluate((word) => {
+        const walk = document.createTreeWalker(document.querySelector('.de-page')!, NodeFilter.SHOW_TEXT)
+        while (walk.nextNode()?.textContent !== word);
+        walk.currentNode.parentElement!.closest<HTMLElement>('[contenteditable=true]')!.focus()
+        getSelection()!.collapse(walk.currentNode, 0)
+      }, word)
+      const lines: number[] = []
+      for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'ArrowUp', 'ArrowUp', 'ArrowUp', 'ArrowUp']) {
+        await v.page.keyboard.press(key)
+        lines.push(await line0())
+      }
+      expect(lines).toEqual([3, 4, 5, 4, 3, 2, 1])
+      await v.page.keyboard.type('x')
+      await v.page.waitForTimeout(100)
+      const got = (await docxParas((await v.save()).bytes)).map((p) => paraText(p).replaceAll('\t', ''))
+      expect(got[1].replaceAll('x', '')).toBe(want[1])
+      expect(got[1].split('x')).toHaveLength(k + 2)
+      expect(got.filter((_, i) => i !== 1)).toEqual([...want.filter((_, i) => i !== 1), 'סוף'])
+    }
+  }
+  expect(v.errors).toEqual([])
 })

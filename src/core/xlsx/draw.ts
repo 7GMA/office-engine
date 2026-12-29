@@ -339,6 +339,13 @@ export async function workbookPages(wb: XlsxWorkbook, sheets: number[], opts: Sh
 }
 
 /** a sheet's pages laid out (`plan`) and drawn one by one (`page`) */
+/** the left edge on paper of something `w` wide at `x` of the sheet, in a block `width` wide */
+type Mirror = (x: number, w?: number) => number
+const mirror =
+  (rtl: boolean, width: number): Mirror =>
+  (x, w = 0) =>
+    rtl ? width - x - w : x
+
 export class SheetDrawer {
   plan!: SheetPlan
   private styles: CellCss[]
@@ -920,7 +927,9 @@ export class SheetDrawer {
     // the page's cells: what is repeated, then its own, side by side (sheet px, before the scale)
     const W = headW + tcW + bodyW
     const roomW = pw - m.left - m.right
-    const ox = m.left + (setup.hCenter ? Math.max(0, (roomW - W * s) / 2) : 0)
+    // (a sheet whose columns run from the right starts at the right of the paper, its headings at the right of it)
+    const ox = setup.hCenter ? m.left + Math.max(0, (roomW - W * s) / 2) : this.d.rtl ? pw - m.right - W * s : m.left
+    const at = mirror(this.d.rtl, W)
     const oy = this.topOf(p)
 
     // rows the page reads: its own, the repeated ones, and the first rows of the merged cells over them
@@ -959,7 +968,7 @@ export class SheetDrawer {
       if (w <= 0 || h <= 0) return
       const inner = await this.region({ r0: rows[0], r1: rows[1], c0: cols[0], c1: cols[1] }, spill, setup.gridLines, room, near)
       if (body) inner.push(...(await this.drawingsIn({ r0: rows[0], r1: rows[1], c0: cols[0], c1: cols[1] })))
-      items.push({ t: 'group', transform: translate(x, y), clip: rectPath(0, 0, w, h), items: inner })
+      items.push({ t: 'group', transform: translate(at(x, w), y), clip: rectPath(0, 0, w, h), items: inner })
     }
     const bx = headW + tcW
     const by = headH + trH
@@ -967,7 +976,7 @@ export class SheetDrawer {
     if (tr) await block(tr, bodyCols, bx, headH, false)
     if (tc) await block(bodyRows, tc, headW, by, false)
     await block(bodyRows, bodyCols, bx, by, true)
-    if (setup.headings) items.push(...(await this.headings(p, headW, headH)))
+    if (setup.headings) items.push(...(await this.headings(p, headW, headH, at)))
 
     if (room.cut && !this.pageCut) {
       this.pageCut = true
@@ -975,11 +984,11 @@ export class SheetDrawer {
     }
     const page: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, pw, ph), fill: { t: 'color', color: { r: 255, g: 255, b: 255, a: 1 } } }]
     page.push({ t: 'group', transform: multiply(scaleM(s), translate(ox, oy)), items })
-    const at = page.length
+    const before = page.length
     this.usedTotal = false
     page.push(...(await this.headerFooter(num, pw, ph)))
     const written: Page = { w: pw, h: ph, items: page }
-    if (this.usedTotal) this.counting.set(written, { at, num })
+    if (this.usedTotal) this.counting.set(written, { at: before, num })
     return written
   }
 
@@ -992,11 +1001,12 @@ export class SheetDrawer {
   }
 
   /** the column letters over the page's cells and the row numbers left of them, in boxes */
-  private async headings(p: PagePlan, headW: number, headH: number): Promise<DrawItem[]> {
+  private async headings(p: PagePlan, headW: number, headH: number, at: Mirror): Promise<DrawItem[]> {
     const out: DrawItem[] = []
     const line = (x0: number, y0: number, x1: number, y1: number) => out.push({ t: 'path', d: [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }], stroke: { paint: { t: 'color', color: this.setup.blackAndWhite ? BLACK : GRID }, width: 0.75 } })
     const style = this.runStyle({}, undefined)
-    const label = async (text: string, x: number, y: number, w: number, h: number) => {
+    const label = async (text: string, from: number, y: number, w: number, h: number) => {
+      const x = at(from, w)
       const t = await textLine(this.opts.fonts, text, style, { onMissing: (f) => this.missing(f) })
       out.push({ t: 'group', transform: translate(x + (w - t.width) / 2, y + h / 2 + style.size * 0.35), items: t.items })
       line(x, y, x + w, y)
@@ -1031,6 +1041,8 @@ export class SheetDrawer {
     const x0 = this.colAxis.pos(b.c0)
     const y0 = this.rowAxis.pos(b.r0)
     const X = (c: number) => this.colAxis.pos(c) - x0
+    // everything is found in the sheet's x, and placed by `at`: a cell's box, a line, but not what is in a box
+    const at = mirror(this.d.rtl, this.colAxis.pos(b.c1 + 1) - x0)
     const Y = (r: number) => this.rowAxis.pos(r) - y0
     const fills: DrawItem[] = []
     const texts: DrawItem[] = []
@@ -1121,6 +1133,9 @@ export class SheetDrawer {
       return sharedBorder(own, other, step > 0)
     }
 
+    /** a border along an edge given in the sheet's x (the pen goes left to right all the same) */
+    const edge = (line: BorderLine | undefined, x0: number, y0: number, x1: number, y1: number) => this.edge(borders, line, Math.min(at(x0), at(x1)), y0, Math.max(at(x0), at(x1)), y1)
+
     /** a link over the cells [r0, r1] × [c0, c1], as far as they are in the region */
     const linkOver = (link: CellLink, r0: number, c0: number, r1: number, c1: number) => {
       const x = X(Math.max(c0, b.c0))
@@ -1131,13 +1146,13 @@ export class SheetDrawer {
       if (link.href !== undefined) {
         // (an address of its own only: a path beside the workbook leads nowhere from a PDF)
         const url = safeHref(link.href)
-        if (url && /^(https?|mailto|tel):/i.test(url.trim())) links.push({ t: 'link', x, y, w, h, url })
+        if (url && /^(https?|mailto|tel):/i.test(url.trim())) links.push({ t: 'link', x: at(x, w), y, w, h, url })
         return
       }
       const to = link.goto && this.placeOf?.(link.goto)
       if (!to) return
       this.linksPages = true
-      links.push({ t: 'link', x, y, w, h, url: '', dest: to })
+      links.push({ t: 'link', x: at(x, w), y, w, h, url: '', dest: to })
     }
     /** the link of a cell's HYPERLINK formula (the file's own links are over their ranges, below) */
     const formulaLinkAt = async (r: number, c: number, x1: Merge) => {
@@ -1176,9 +1191,10 @@ export class SheetDrawer {
       const w = X(m.c1 + 1) - x
       const h = Y(m.r1 + 1) - y
       if (w <= 0 || h <= 0) continue
-      fills.push(...this.fill(css, x, y, w, h))
-      const inset = await this.decorate(texts, key(m.r0, m.c0), css, x, y, w, h)
-      if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, x + inset, y, w - inset, h, null)).items)
+      const left = at(x, w)
+      fills.push(...this.fill(css, left, y, w, h))
+      const inset = await this.decorate(texts, key(m.r0, m.c0), css, left, y, w, h)
+      if (cell && (cell[1] !== '' || cell[7])) texts.push(...(await this.cellText(cell, css, left + inset, y, w - inset, h, null)).items)
       await formulaLinkAt(m.r0, m.c0, m)
       // the edges of a merged cell: each place along an edge gives its own border, the first cell's stands in for the others
       const sideOf = (r: number, c: number, side: Side) => {
@@ -1187,14 +1203,14 @@ export class SheetDrawer {
         return either(lineOf(css2, side), lineOf(css, side))
       }
       for (const c of this.colAxis.shown(Math.max(m.c0, b.c0 - 1), Math.min(m.c1, b.c1 + 1))) {
-        this.edge(borders, lineAt(sideOf(m.r0, c, 'borderTop'), m.r0, c, 'borderTop'), X(c), y, X(c + 1), y)
-        this.edge(borders, lineAt(sideOf(m.r1, c, 'borderBottom'), m.r1, c, 'borderBottom'), X(c), y + h, X(c + 1), y + h)
+        edge(lineAt(sideOf(m.r0, c, 'borderTop'), m.r0, c, 'borderTop'), X(c), y, X(c + 1), y)
+        edge(lineAt(sideOf(m.r1, c, 'borderBottom'), m.r1, c, 'borderBottom'), X(c), y + h, X(c + 1), y + h)
       }
       for (const r of this.rowAxis.shown(Math.max(m.r0, b.r0), Math.min(m.r1, b.r1))) {
-        this.edge(borders, lineAt(sideOf(r, m.c0, 'borderLeft'), r, m.c0, 'borderLeft'), x, Y(r), x, Y(r + 1))
-        this.edge(borders, lineAt(sideOf(r, m.c1, 'borderRight'), r, m.c1, 'borderRight'), x + w, Y(r), x + w, Y(r + 1))
+        edge(lineAt(sideOf(r, m.c0, 'borderLeft'), r, m.c0, 'borderLeft'), x, Y(r), x, Y(r + 1))
+        edge(lineAt(sideOf(r, m.c1, 'borderRight'), r, m.c1, 'borderRight'), x + w, Y(r), x + w, Y(r + 1))
       }
-      borders.push(...this.diagonals(css, x, y, w, h))
+      borders.push(...this.diagonals(css, left, y, w, h))
     }
 
     rows: for (const r of this.rowAxis.shown(b.r0, b.r1)) {
@@ -1209,13 +1225,13 @@ export class SheetDrawer {
         if (!css) continue
         const x = X(c)
         const w = this.colAxis.size(c)
-        fills.push(...this.fill(css, x, y, w, h))
-        await this.decorate(texts, key(r, c), css, x, y, w, h)
-        this.edge(borders, lineAt(lineOf(css, 'borderTop'), r, c, 'borderTop'), x, y, x + w, y)
-        this.edge(borders, lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
-        this.edge(borders, lineAt(lineOf(css, 'borderLeft'), r, c, 'borderLeft'), x, y, x, y + h)
-        this.edge(borders, lineAt(lineOf(css, 'borderRight'), r, c, 'borderRight'), x + w, y, x + w, y + h)
-        borders.push(...this.diagonals(css, x, y, w, h))
+        fills.push(...this.fill(css, at(x, w), y, w, h))
+        await this.decorate(texts, key(r, c), css, at(x, w), y, w, h)
+        edge(lineAt(lineOf(css, 'borderTop'), r, c, 'borderTop'), x, y, x + w, y)
+        edge(lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
+        edge(lineAt(lineOf(css, 'borderLeft'), r, c, 'borderLeft'), x, y, x, y + h)
+        edge(lineAt(lineOf(css, 'borderRight'), r, c, 'borderRight'), x + w, y, x + w, y + h)
+        borders.push(...this.diagonals(css, at(x, w), y, w, h))
       }
       // the row's text: its cells in the region, and those beside it that run over it
       // (the region's own cells always, those beside it within `spill`: repeated columns may lie outside the print area)
@@ -1246,7 +1262,10 @@ export class SheetDrawer {
             for (const cc of this.colAxis.shown(b.c0, b.c1)) if (this.styles[row.cells.get(cc)?.[2] ?? -1]?.background !== undefined && !covered.has(key(r, cc))) cols.push(cc)
             filledAt.set(r, cols)
           }
-          return cols.filter((cc) => cc > c).map((cc) => [X(cc), X(cc + 1)])
+          return cols.filter((cc) => cc > c).map((cc) => {
+            const size = X(cc + 1) - X(cc)
+            return [at(X(cc), size), at(X(cc), size) + size]
+          })
         }
         // centred across the selection: over this cell and the empty ones after it set the same way
         // (and one repeated over them: "Fill")
@@ -1254,12 +1273,15 @@ export class SheetDrawer {
         const span = across ? X(acrossEnd(c, right, (cc) => this.styles[styleAt(cc, row)], across) + 1) - X(c) : undefined
         // (text beside an icon stays in the room the icon leaves)
         const inset = own ? this.inset(key(r, c)) : 0
-        const { items, reach } = await this.cellText(cell, css, X(c) + inset, y, w - inset, h, inset ? null : { x0: X(left), x1: X(right + 1) }, covers, span)
+        // (the box of the text, and the room it may run over: a text centred across starts at the left of all of them)
+        const room0 = at(X(left), X(right + 1) - X(left))
+        const { items, reach } = await this.cellText(cell, css, at(X(c), Math.max(w, span ?? w)) + inset, y, w - inset, h, inset ? null : { x0: room0, x1: room0 + X(right + 1) - X(left) }, covers, span)
         texts.push(...items)
         if (grid && reach) {
           let set = hiddenLines.get(r)
           if (!set) hiddenLines.set(r, (set = new Set()))
-          for (const cc of crossedColumns(left, right, reach[0], reach[1], X)) set.add(cc)
+          const from = at(reach[0], reach[1] - reach[0])
+          for (const cc of crossedColumns(left, right, from, from + reach[1] - reach[0], X)) set.add(cc)
         }
       }
     }
@@ -1267,7 +1289,7 @@ export class SheetDrawer {
     // (a page cut at the room it has draws no gridlines: the cells they would run along are not drawn)
     if (grid && !room.cut) {
       const stroke: StrokeStyle = { paint: { t: 'color', color: this.setup.blackAndWhite ? BLACK : GRID }, width: 0.75 }
-      const seg = (x0: number, y0: number, x1: number, y1: number) => lines.push({ t: 'path', d: [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }], stroke })
+      const seg = (x0: number, y0: number, x1: number, y1: number) => lines.push({ t: 'path', d: [{ k: 'M', x: at(x0), y: y0 }, { k: 'L', x: at(x1), y: y1 }], stroke })
       // a gridline is drawn in as few pieces as it has runs: the pieces that meet end to end (the cells of a column
       // along it, as far as no merged cell or text running over it breaks it) are one line, not one a cell
       const down = new Map<number, [number, number]>()
@@ -1316,7 +1338,8 @@ export class SheetDrawer {
         const m = this.mergesOver(r, r).find((m) => m.c0 <= s.c && m.c1 >= s.c)
         // (of a merged cell, the sparkline is its first cell's, as on screen)
         if (m && (m.r0 !== r || m.c0 !== s.c)) continue
-        sparks.push(...this.sparkline(s, X(s.c), Y(r), (m ? X(m.c1 + 1) : X(s.c + 1)) - X(s.c), (m ? Y(m.r1 + 1) : Y(r + 1)) - Y(r)))
+        const w = (m ? X(m.c1 + 1) : X(s.c + 1)) - X(s.c)
+        sparks.push(...this.sparkline(s, at(X(s.c), w), Y(r), w, (m ? Y(m.r1 + 1) : Y(r + 1)) - Y(r)))
       }
     }
     room.left -= spent + links.length + sparks.length
@@ -1738,7 +1761,8 @@ export class SheetDrawer {
       let p = this.drawn.get(dr)
       if (!p) this.drawn.set(dr, (p = this.drawing(dr, box.w, box.h)))
       const items = await p
-      if (items.length) out.push({ t: 'group', transform: translate(box.x - x0, box.y - y0), items })
+      // (its place turns round with the sheet; a picture or a chart is not mirrored)
+      if (items.length) out.push({ t: 'group', transform: translate(mirror(this.d.rtl, x1 - x0)(box.x - x0, box.w), box.y - y0), items })
     }
     return out
   }

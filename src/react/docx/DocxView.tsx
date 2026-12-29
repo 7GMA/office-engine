@@ -1272,8 +1272,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const range = ds?.rangeCount ? ds.getRangeAt(0) : null
     const sc = scrollRef.current
     if (range && sc) {
-      const r = range.getBoundingClientRect()
+      let r = range.getBoundingClientRect()
       const box = sc.getBoundingClientRect()
+      // (of a selection higher than the view, or an empty line: where the caret is)
+      if (!r.height || r.height > box.height) r = editor.input.caretBox(sel.f) ?? r
       if (r.height && r.bottom > box.bottom - 24) scrollByY(r.bottom - box.bottom + 48)
       else if (r.height && r.top < box.top + 8) scrollByY(-(box.top - r.top + 48))
     }
@@ -1802,6 +1804,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
       )
     }
+    if (editor.restartable()) items.push({ label: str.docx.restartList, icon: 'numbers', sep: true, run: () => editor.restartList() })
     // the style takes the look of the selection; every paragraph of that style follows
     const match = (label: string, value: string) => () =>
       void editor

@@ -8,6 +8,7 @@ import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
 import type { XOp } from '../../collab/xlsx-ops'
+import type { XRec } from '../xlsx/editor'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
@@ -242,6 +243,10 @@ export interface Methods {
   'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
+  /** the name of exactly these cells: a defined name, or the table whose data they are */
+  'xlsx.nameOf'(sheet: number, range: Range): string | undefined
+  /** the cells a text names, read at `at`: an address (`B7`, `'Sheet 2'!A1:C9`, `A:A`), a defined name (of several areas: the first), a table */
+  'xlsx.placeOf'(sheet: number, text: string, at: { r: number; c: number }): (Range & { sheet: number }) | undefined
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
   /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
@@ -395,6 +400,8 @@ export interface Methods {
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
+  /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
+  'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
   /** collaboration: these ops (by `rec`) were sequenced by the hub, they are never taken back (see `Adapter.sequenced`) */
   'collab.xlsx.sequenced'(recs: number[]): void

@@ -4,6 +4,7 @@
  * It is drawn with the headers, so it scrolls, freezes and zooms as they do.
  * For the keyboard its buttons are one tab stop: the arrows, Home and End walk them, Escape goes back to the cells.
  */
+import type { Start } from './XlsxView'
 import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from 'react'
 import { foldGroup, foldLevel, groupsOf, type Fold, type OutlineGroup, type OutlineLine, type SheetOutline } from '../../core/xlsx/outline'
 import type { Strings } from '../strings'
@@ -58,11 +59,14 @@ function walk(e: KeyboardEvent<HTMLButtonElement>) {
   const at = e.currentTarget
   if (e.key === 'Escape') return void at.closest<HTMLElement>('.de-grid')!.focus({ preventScroll: true })
   // (in the order they are seen: down the margin's lanes, the level buttons with them)
+  // (a sheet that runs from the right has its margin the other way about)
+  const way = at.closest('[data-rtl]') ? -1 : 1
   const all = buttonsBy(at)
     .map((b) => ({ b, box: b.getBoundingClientRect() }))
-    .sort((a, b) => a.box.top - b.box.top || a.box.left - b.box.left)
+    .sort((a, b) => a.box.top - b.box.top || way * (a.box.left - b.box.left))
     .map((x) => x.b)
-  const to = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (all.indexOf(at) + step + all.length) % all.length
+  const along = e.key === 'ArrowLeft' || e.key === 'ArrowRight' ? way * step : step
+  const to = e.key === 'Home' ? 0 : e.key === 'End' ? all.length - 1 : (all.indexOf(at) + along + all.length) % all.length
   all[to]?.focus({ preventScroll: true })
 }
 
@@ -96,12 +100,12 @@ function foldAgain(o: OutlineSide, g: OutlineGroup, shut: boolean): Fold | undef
 }
 
 /** what of the margin lies beside the rows (above the columns) `from`..`to`, `origin`: the axis position at the region's edge */
-export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis, from: number, to: number, origin: number, onFold: (f: FoldAsked) => void, str: Strings): ReactNode[] {
+export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis, from: number, to: number, origin: number, onFold: (f: FoldAsked) => void, str: Strings, start: Start): ReactNode[] {
   if (!side.size) return []
   const rows = dir === 'rows'
   /** a box `across` into the margin and `along` the axis */
-  const box = (across: number, along: number, width: number, height: number): CSSProperties => (rows ? { left: across, top: along, width, height } : { top: across, left: along, height: width, width: height })
-  const out: ReactNode[] = [<div key="olm" className={rows ? 'de-ol-margin' : 'de-ol-margin de-ol-above'} style={rows ? { left: 0, top: 0, width: side.size, bottom: 0 } : { left: 0, top: 0, height: side.size, right: 0 }} onMouseDown={quiet} />]
+  const box = (across: number, along: number, width: number, height: number): CSSProperties => (rows ? { [start]: across, top: along, width, height } : { top: across, [start]: along, height: width, width: height })
+  const out: ReactNode[] = [<div key="olm" className={rows ? 'de-ol-margin' : 'de-ol-margin de-ol-above'} style={rows ? { [start]: 0, top: 0, width: side.size, bottom: 0 } : { left: 0, top: 0, height: side.size, right: 0 }} onMouseDown={quiet} />]
   for (let i = from; i <= to; i++) {
     const size = axis.size(i)
     if (!size) continue
@@ -121,14 +125,14 @@ export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis
 }
 
 /** the buttons of the levels, over the margin of their side: `1` shuts every group, the last one opens them all */
-export function outlineLevels(side: OutlineSide, dir: 'rows' | 'cols', beside: number, onFold: (f: FoldAsked) => void, str: Strings, first: boolean): ReactNode[] {
+export function outlineLevels(side: OutlineSide, dir: 'rows' | 'cols', beside: number, onFold: (f: FoldAsked) => void, str: Strings, first: boolean, start: Start): ReactNode[] {
   if (!side.size) return []
   return Array.from({ length: side.levels + 1 }, (_, n) => (
     <Button
       key={dir + n}
       stop={first && !n}
       label={str.xlsx.outlineLevel(n + 1)}
-      style={dir === 'rows' ? { left: n * LANE + 1, top: beside, width: BUTTON, height: BUTTON } : { top: n * LANE + 1, left: beside, width: BUTTON, height: BUTTON }}
+      style={dir === 'rows' ? { [start]: n * LANE + 1, top: beside, width: BUTTON, height: BUTTON } : { top: n * LANE + 1, [start]: beside, width: BUTTON, height: BUTTON }}
       onClick={() => onFold((o) => foldLevel(o.lines, o.groups, n + 1))}
     >
       {n + 1}
