@@ -220,8 +220,10 @@
  * - 104: "Clear formatting" of a document takes off all that is set on the text (`RunSet.clear`), and a numbered item
  *   begins a new list at 1 (`ParaDirty.restart`)
  * - 105: rows or columns deleted with the formula of a spilled array in them take along what it filled
+ * - 106: rows or columns deleted over the first cell of a conditional format or a validation: its formula is that of a
+ *   cell further in where the first one left loses what it reads (`A2<>A1`)
  */
-export const OPS_REV = 105
+export const OPS_REV = 106
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

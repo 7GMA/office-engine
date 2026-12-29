@@ -298,6 +298,17 @@ describe('xlsx data validation', () => {
     expect(rulesOf(await sheetXml(o))).toContain(`sqref="B2:B4"><formula1>INDIRECT("Lists!"&amp;A2)</formula1>`)
   })
 
+  test('a formula that compares a cell with the one above keeps comparing when the first row is deleted', async () => {
+    const tail = `<dataValidations count="1"><dataValidation type="custom" sqref="C2:C6"><formula1>C2&gt;C1</formula1></dataValidation></dataValidations>`
+    const o = await open(tail)
+    await op(o, { op: 'deleteRows', at: 1, n: 1 })
+    expect(rulesOf(await sheetXml(o))).toContain('sqref="C2:C5"><formula1>C2&gt;C1</formula1>')
+
+    const startsAtOne = await open(tail)
+    await op(startsAtOne, { op: 'deleteRows', at: 0, n: 1 })
+    expect(rulesOf(await sheetXml(startsAtOne))).toContain('sqref="C1:C5"><formula1>C1&gt;#REF!</formula1>')
+  })
+
   test('a named range as long as its column is filled is read, also when its sheet was never shown', async () => {
     const tail = `<dataValidations count="1"><dataValidation type="list" showErrorMessage="1" sqref="B2"><formula1>Woods</formula1></dataValidation></dataValidations>`
     const o = await open(tail, { names: `<definedName name="Woods">OFFSET(Lists!$A$1,0,0,COUNTA(Lists!$A:$A),1)</definedName>` }, [{ name: 'Lists', rows: rows([['Oak'], ['Pine'], ['Ash']]) }])
