@@ -434,7 +434,9 @@
    where the stop says. What follows the tab ends the spaces before it: they are not the spaces the line ends with. */
 .de-tabchar[data-on] { tab-size: 0; -moz-tab-size: 0; letter-spacing: 0; }
 .de-tabchar[data-on]::before { content: '\a0'; letter-spacing: var(--docx-gap, 0px); text-decoration-skip-spaces: none; }
-.de-tabchar[data-on]::after { content: '\200b'; }
+/* (and has the direction of the paragraph: between two words of the other one the gap would be a space of theirs) */
+.de-tabchar[data-on]::after { content: '\200e\200b'; }
+.de-tabchar[data-on="rtl"]::after { content: '\200f\200b'; }
 /* the text at a tab stop past the edge of its paragraph: on its line it takes no more room than there is (the tab's
    margin), and is moved to where it stands */
 .de-p [data-held] { position: relative; left: var(--docx-held); }

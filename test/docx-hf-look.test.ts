@@ -176,6 +176,10 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect((await (await header(lines)).apply(['one', 'two'], { align: 'right' })).xml).toBe(styled('<w:jc w:val="right"/>', run('one')) + styled('<w:jc w:val="right"/>', run('two')))
     const ends = await (await header(p(rangeStart(1), run('T')) + lines + p(run('Z'), rangeEnd(1)) + p(run('last')), 1)).apply(['T', 'one', 'two', 'last'])
     expect(ends.xml).toBe(p(rangeStart(1), run('T')) + p(run('one')) + p(run('two'), rangeEnd(1)) + p(run('last')))
+    // typed beside a link in a choice, it is of no link and in no choice
+    const link = alt('unknown', '', `<w:hyperlink w:anchor="top">${run('link')}</w:hyperlink>`)
+    expect((await (await header(p(link))).apply(['link!'])).xml).toBe(p(link, run('!')))
+    expect((await (await header(p(link))).apply(['!link'])).xml).toBe(p(run('!'), link))
     // what the branch declares goes along
     const own = `<w:r><mc:AlternateContent xmlns:a="urn:a"><mc:Choice Requires="x" xmlns:x="urn:x"/><mc:Fallback xmlns:b="urn:b"><w:t>text</w:t></mc:Fallback></mc:AlternateContent></w:r>`
     expect((await (await header(p(own))).apply(['tent'])).xml).toBe(p('<w:r><w:t xmlns:b="urn:b" xmlns:a="urn:a">tent</w:t></w:r>'))
@@ -216,6 +220,9 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     // (not behind one that is followed by a line, and not where the file has none)
     expect((await (await header(p(run('T')) + tbl + last + p(run('Z')))).apply(['T', 'Z'])).xml).toBe(p(run('T')) + tbl + p(run('Z')))
     expect((await (await header(p(run('T')) + tbl)).apply(['T!'])).xml).toBe(p(run('T!')) + tbl)
+    // (what was tracked on the line that is gone is not of the empty one)
+    const tracked = styled('<w:jc w:val="right"/><w:rPr><w:ins w:id="7" w:author="a"/></w:rPr><w:pPrChange w:id="8" w:author="a"><w:pPr/></w:pPrChange>', run('last'))
+    expect((await (await header(p(run('T')) + tbl + tracked)).apply(['T'])).xml).toMatch(/<\/w:tbl><w:p><w:pPr><w:jc w:val="right"\/>(<w:rPr\/>|<w:rPr><\/w:rPr>)?<\/w:pPr><\/w:p>$/)
   })
 
   test('a field over several paragraphs stays as it is until a line of it is another: then its result is text, with the fields in it', async () => {

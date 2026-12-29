@@ -4348,7 +4348,9 @@ function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string, sa
   // (the last paragraph taken from behind a table leaves an empty one: Word wants one there)
   if (!tableEnd && endsInTable()) {
     const last = node(old[n - 1])
-    root.c.push({ ...last, a: '', c: kidsOf(last, 'pPr').map((c) => unchanged(clone(c), PARA_CHANGES)), self: false })
+    const pPr = kidsOf(last, 'pPr').map(clone)
+    for (const pr of [...pPr, ...pPr.flatMap((c) => kidsOf(c, 'rPr'))]) unchanged(pr, PARA_CHANGES)
+    root.c.push({ ...last, a: '', c: pPr, self: false })
   }
   return serialize(nodes)
 }

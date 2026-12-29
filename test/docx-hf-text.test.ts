@@ -210,6 +210,9 @@ describe('the dialog, the page and the file agree on the text of a header (#184)
     const lines = h.blocks.flatMap((b) => (b.t === 'p' && b.line !== undefined ? [b.line] : []))
     expect([lines, h.raw]).toEqual([['T', 'ab', 'Z'], ['T', 'a', 'Z']])
     for (const now of [['T!', 'ab', 'Z'], ['new', 'T', 'ab', 'Z'], ['ab', 'Z']]) expect((await h.apply(now)).xml).toContain(line)
+    // (of two lines that show the same each is the one at its place)
+    const two = await header(p(run('ab')) + line + p(run('Z')))
+    expect((await two.apply(['ab', 'ab', 'Z!'])).xml).toBe(p(run('ab')) + line + p(run('Z!')))
   })
 
   test('a document with hidden text in its style, and a line that is hidden whole', async () => {

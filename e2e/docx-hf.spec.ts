@@ -199,16 +199,16 @@ describe('docx header of several looks (#184)', () => {
   const p = (jc: string, rPr: string, text: string) => `<w:p><w:pPr><w:jc w:val="${jc}"/></w:pPr><w:r><w:rPr>${rPr}</w:rPr><w:t>${text}</w:t></w:r></w:p>`
   const ACME = p('center', '<w:b/><w:sz w:val="28"/>', 'ACME draft')
   const INTERNAL = p('right', '<w:i/><w:color w:val="C00000"/>', 'Internal only')
-  const doc = (body: string) =>
+  const doc = (body: string, wide = 12240) =>
     bareDocx(para('one') + para('two', '<w:pageBreakBefore/>'), {
       // (two pages in view at once)
-      sectPr: '<w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="12240" w:h="5000"/>',
+      sectPr: `<w:headerReference w:type="default" r:id="h1"/><w:pgSz w:w="${wide}" w:h="5000"/>`,
       files: { 'word/h1.xml': wordPart('hdr', body) },
       rels: '<Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>',
     })
-  const openDoc = async (body = ACME + INTERNAL) => {
+  const openDoc = async (body = ACME + INTERNAL, wide?: number) => {
     const v = await viewer({ editable: true, onSave: true }, { wait: false })
-    const b64 = Buffer.from(await (await doc(body)).arrayBuffer()).toString('base64')
+    const b64 = Buffer.from(await (await doc(body, wide)).arrayBuffer()).toString('base64')
     await v.page.evaluate((b) => window.__setProps({ src: new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]), name: 'looks.docx' }), b64)
     await v.ready('docx')
     await v.page.locator('.de-page[data-page="1"] .de-hf').first().waitFor({ state: 'attached' })
@@ -337,16 +337,17 @@ describe('docx header of several looks (#184)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('the three columns of Word: tabs in the dialog, each text at its place of the page, after an edit too', async () => {
+  test.each([['Letter', 12240], ['A4', 11906]])('the three columns of Word on %s: tabs in the dialog, each text at its place of the page, after an edit too', async (_, wide) => {
     const col = (text: string) => `<w:sdt><w:sdtPr><w:temporary/><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>${text}</w:t></w:r></w:sdtContent></w:sdt>`
     const to = (side: string) => `<w:r><w:ptab w:relativeTo="margin" w:alignment="${side}" w:leader="none"/></w:r>`
-    const { v, dlg, part } = await openDoc(`<w:p>${col('Left')}${to('center')}${col('Center')}${to('right')}${col('Right')}</w:p>`)
-    /** how far each text is from its place: the left edge, the middle and the right edge of the header */
+    const { v, dlg, part } = await openDoc(`<w:p>${col('Left')}${to('center')}${col('Center')}${to('right')}${col('Page ')}<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>`, wide)
+    /** whether each text is at its place: the left edge, the middle and the right edge of the header, on one line */
     const off = (texts: string[]) =>
       v.page.locator('.de-page[data-page="1"] .de-hf').first().evaluate((hf, texts) => {
         const box = hf.querySelector('.de-p')!.getBoundingClientRect()
         const walk = document.createTreeWalker(hf, NodeFilter.SHOW_TEXT)
         const at: number[] = []
+        const tops: number[] = []
         for (let n = walk.nextNode(); n; n = walk.nextNode()) {
           const i = texts.indexOf(n.textContent!)
           if (i < 0) continue
@@ -354,21 +355,22 @@ describe('docx header of several looks (#184)', () => {
           r.selectNodeContents(n)
           const b = r.getBoundingClientRect()
           at[i] = Math.round([b.left - box.left, (b.left + b.right - box.left - box.right) / 2, b.right - box.right][i])
+          tops[i] = Math.round(b.top - box.top)
         }
-        return at.map((x) => (Math.abs(x) < 3 ? true : x))
+        return at.map((x, i) => (Math.abs(x) < 3 && tops[i] === tops[0] ? true : [x, tops[i]]))
       }, texts)
     await v.page.waitForTimeout(300)
-    expect(await off(['Left', 'Center', 'Right'])).toEqual([true, true, true])
+    expect(await off(['Left', 'Center', '1'])).toEqual([true, true, true])
     await v.btn('Header & footer').click()
     const area = dlg.locator('textarea')
-    expect(await area.inputValue()).toBe('Left\tCenter\tRight')
+    expect(await area.inputValue()).toBe('Left\tCenter\tPage {PAGE}')
     if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/columns-dialog.png` })
-    await area.fill('Left\tMiddle column\tRight')
+    await area.fill('Left\tMiddle column\tPage {PAGE}')
     await dlg.getByRole('button', { name: 'Apply' }).click()
     await v.page.waitForFunction(() => document.querySelector('.de-page .de-hf')?.textContent?.includes('Middle column'))
     await v.page.waitForTimeout(300)
     if (SHOTS) await v.page.screenshot({ path: `${SHOTS}/columns-page.png` })
-    expect(await off(['Left', 'Middle column', 'Right'])).toEqual([true, true, true])
+    expect(await off(['Left', 'Middle column', '1'])).toEqual([true, true, true])
     const xml = await part()
     expect([xml.split('<w:ptab ').length, xml.includes('<w:tab/>')]).toEqual([3, false])
     expect(v.errors).toEqual([])
