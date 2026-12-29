@@ -225,3 +225,18 @@ describe('what a review replaced', () => {
     }
   })
 })
+
+describe('collab docx: a format given while somebody accepts or rejects changes (#431)', () => {
+  for (const [who, late] of [['Ann', 1], ['Bob', 0]] as const)
+    for (const [accept, text] of [[true, 'One two three four six'], [false, 'One  five six']] as const)
+      test(`all ${accept ? 'accepted' : 'rejected'}, the paragraph made bold; ${who} first`, () =>
+        room(p(run('One '), ins('two three'), run(' '), accept ? ins('four') : gone('five'), run(' six')), async (ann, bob) => {
+          ;[ann, bob][late].wire.ms = 15
+          review(accept)(ann)
+          bob.ed.input.sel = () => at(0, 0, 0, 100)
+          bob.ed.format({ b: true }, { b: true })
+          await settle([ann, bob])
+          await same([ann, bob], [text])
+          for (const c of [ann, bob]) for (const r of (c.st.blocks[0] as Paragraph).runs) expect(r).toMatchObject({ s: { b: true } })
+        }))
+})

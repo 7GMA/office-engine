@@ -210,8 +210,10 @@
  *   shows its prompt, and the text is not in the prompt's style
  * - 99: in a table cell, a paragraph typed, joined, pasted or put back beside a content control or a bookmark has one
  *   place in the file, in or out of it, however the edits of two people met
+ * - 100: two formats given to the same text or paragraphs of a document at once are put together by attribute
+ *   (`given` of `text` and `paras`)
  */
-export const OPS_REV = 99
+export const OPS_REV = 100
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
