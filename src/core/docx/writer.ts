@@ -373,10 +373,13 @@ function dropLinkLook(rPr: RNode, set: RunSet, styleName: (id: string) => string
 }
 
 /** the run style of a prompt: named so in every language of Word (its id is not always) */
-function dropPromptStyle(rPr: RNode, styles: DocxDocument['styles']) {
+function hasPromptStyle(rPr: RNode | undefined, styles: DocxDocument['styles']): boolean {
   const style = kidOf(rPr, 'rStyle')
   const id = style && getAttr(style, 'val', true)
-  if (id && [id, styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))) removeKids(rPr, 'rStyle')
+  return !!id && [id, styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))
+}
+function dropPromptStyle(rPr: RNode, styles: DocxDocument['styles']) {
+  if (hasPromptStyle(rPr, styles)) removeKids(rPr, 'rStyle')
 }
 
 /**
@@ -1486,7 +1489,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
   // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
-  const answered = !!promptsAt(doc, spec.from).length && (spec.pid !== spec.from || specText(spec) !== (await promptText(doc, spec.from)))
+  // (all of it moved down by Enter before it: it is the prompt there)
+  const answered = !!promptsAt(doc, spec.from).length && specText(spec) !== (await promptText(doc, spec.from))
   if (answered && markRPr) dropPromptStyle(markRPr, doc.styles)
   const points = pointMarks(doc, spec)
   const here = tpl ? inside(scopeOf(doc, tpl), tpl.a) : bodyScope(doc)
@@ -1594,11 +1598,19 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     map.push(...marked(xml))
   }
   const runXml = (rPr: RNode | undefined, content: string) => `<${W}r>${rPr && rPr.c.length ? serialize(rPr) : ''}${content}</${W}r>`
-  /** whether the run `sr` of the file is of a prompt that does not stand here as it did (`empty`: no text does) */
-  const offPrompt = (src: SrcRef, sr: RNode, empty: boolean): boolean =>
-    ((answered || src[0] !== spec.pid) && !!promptsAt(doc, src[0]).length) || !!aroundRuns(origPara(doc, src[0])!).get(sr)?.some((n) => filled.has(n) || (empty && showsPrompt(n)))
+  /**
+   * whether the run `sr` of the file is of a prompt that does not stand here as it did (`empty`: no text does). `around`:
+   * what is around the text written from it
+   */
+  const offPrompt = (src: SrcRef, sr: RNode, empty: boolean, around?: Around[]): boolean => {
+    const inLine = aroundRuns(origPara(doc, src[0])!).get(sr)?.filter(showsPrompt) ?? []
+    if (inLine.some((n) => empty || filled.has(n))) return true
+    // (a prompt in the line that is as it was, be there another text around it)
+    if (around?.some((a) => a.k === 'wrap' && inLine.includes(a.node))) return false
+    return (answered || src[0] !== spec.from) && !!promptsAt(doc, src[0]).length
+  }
   /** `of`: what it is for (deleted text looks as it did) */
-  const baseRPr = (src: SrcRef | undefined, of?: 'gone' | 'mark') => {
+  const baseRPr = (src: SrcRef | undefined, of?: 'gone' | 'mark', around?: Around[]) => {
     const sr = origRun(doc, src)
     const own = kidOf(sr, 'rPr')
     // A run of the file with no properties of its own has none: the paragraph mark's (w:pPr/w:rPr) is how the mark itself
@@ -1610,7 +1622,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const c = clone(r)
     // a format change of the run's own properties is the file's (someone else's, to review); the paragraph mark's is not the run's
     removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
-    if (own && of !== 'gone' && offPrompt(src!, sr!, of === 'mark')) dropPromptStyle(c, doc.styles)
+    if (own && of !== 'gone' && offPrompt(src!, sr!, of === 'mark', around)) dropPromptStyle(c, doc.styles)
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
   /** the controls in the paragraph that showed their prompt and hold something else by now */
@@ -1774,7 +1786,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const from = pieces.length
       if (!('obj' in run)) {
         const out = piece(run, (around) => {
-          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined)
+          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined, around)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
           if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
           // (a document read from Markdown: the mark is the text's, whatever run of the file it is written from)
@@ -2845,11 +2857,23 @@ const isControl = (n: RNode | undefined, kind: string): boolean => !!n && local(
 /** whether the content control `n` shows its prompt: what the file has in it is that, not an answer */
 const showsPrompt = (n: RNode): boolean => isControl(n, 'showingPlcHdr')
 
-/** a content control around paragraphs (or cells, rows) that shows its prompt: which of its item's controls it is (see `heldControls`), and its paragraphs */
+/** a content control around paragraphs (or cells, rows) that shows its prompt */
 interface Prompt {
+  /** which of its item's controls it is (see `heldControls`) */
   control: number
+  id?: string
   pids: number[]
+  /** the paragraphs that are the prompt: those in its style, all of them where none is */
+  own: Set<number>
+  /** none is in the style */
+  plain: boolean
 }
+const controlId = (n: RNode): string | undefined => {
+  const id = kidOf(kidOf(n, 'sdtPr'), 'id')
+  return id && getAttr(id, 'val', true)
+}
+/** whether text in paragraph `p` is in the style of a prompt */
+const hasPromptText = (doc: DocxDocument, p: RNode): boolean => collectRunsRaw(p).some((r) => hasPromptStyle(kidOf(r, 'rPr'), doc.styles) && textIn(r) !== '')
 /** (of an item: all of them, and those around each paragraph) */
 const promptCache = new WeakMap<DocxDocument, { of: Map<number, { list: Prompt[]; at: Map<number, Prompt[]> }>; text: Map<number, string>; unasked: Map<number, number> }>()
 const promptsKept = (doc: DocxDocument) => {
@@ -2880,7 +2904,9 @@ function promptsOf(doc: DocxDocument, item: number): { list: Prompt[]; at: Map<n
   const pids = new Map(collectParasRaw(nodes).map((loc, ord) => [loc.node, doc.ordPid.get(`${item}:${ord}`)]))
   for (const [control, n] of [...heldControls(nodes)].entries())
     if (showsPrompt(n)) {
-      const prompt = { control, pids: collectParasRaw([n]).flatMap((loc) => pids.get(loc.node) ?? []) }
+      const paras = collectParasRaw([n]).flatMap(({ node }) => (pids.has(node) ? [{ node, pid: pids.get(node)! }] : []))
+      const own = paras.filter((x) => hasPromptText(doc, x.node))
+      const prompt: Prompt = { control, id: controlId(n), pids: paras.map((x) => x.pid), own: new Set((own.length ? own : paras).map((x) => x.pid)), plain: !own.length }
       out.list.push(prompt)
       for (const pid of prompt.pids) out.at.set(pid, [...(out.at.get(pid) ?? []), prompt])
     }
@@ -2906,16 +2932,61 @@ async function promptText(doc: DocxDocument, pid: number): Promise<string> {
   return out
 }
 
-/** whether the paragraphs `now` are still those of the prompt `was`, with the text they have in the file (an empty one put beside them is no answer) */
-function promptStands(doc: DocxDocument, was: Prompt, now: number[]): boolean {
-  let k = 0
-  for (const pid of now) {
-    const own = pid === was.pids[k]
-    const p = doc.genXml.has(pid) ? rootEl(parseRaw(doc.genXml.get(pid)!)) : undefined
-    if (own ? p && textIn(p) !== textIn(origPara(doc, pid)!) : !p || collectRunsRaw(p).length) return false
-    if (own) k++
+/** a paragraph in a control: by its id, or as it stands in XML that was not written again */
+type Held = number | RNode
+
+/**
+ * The paragraphs in `nodes`, those of each table cell on their own. `of`: what a node or a text stands for, paragraphs
+ * or other nodes in its place (undefined: what is in it)
+ */
+function flowsIn(nodes: RChild[], of: (x: RChild) => { held: Held[] } | { nodes: RChild[] } | undefined): Held[][] {
+  const first: Held[] = []
+  const out = [first]
+  const rec = (x: RChild, flow: Held[]) => {
+    const what = of(x)
+    if (what && 'held' in what) return void flow.push(...what.held)
+    if (!what && !isNode(x)) return
+    if (!what && local((x as RNode).q) === 'tc') out.push((flow = []))
+    for (const c of what ? what.nodes : (x as RNode).c) rec(c, flow)
   }
-  return k === was.pids.length
+  for (const x of nodes) rec(x, first)
+  return out
+}
+/** the same of a table written again, whose paragraphs are slots */
+const inSlots = (x: RChild) => (!isNode(x) ? { held: Array.from(x.matchAll(SLOT_RE), (m) => Number(m[1])) } : local(x.q) === 'p' ? { held: [x] } : undefined)
+
+/**
+ * Whether the prompt `was` still stands in its control, which has the paragraphs `flows` now: one of its own at least is
+ * there, and none of them says something else. What was put beside it in the same cell is an answer when there is text in
+ * it; what stands in other cells is none of the prompt's (a control around a row).
+ */
+function promptStands(doc: DocxDocument, was: Prompt | undefined, flows: Held[][]): boolean {
+  let stands = false
+  for (const flow of flows) {
+    const isOwn = (x: Held) => (typeof x === 'number' ? !!was?.own.has(x) : was?.plain || hasPromptText(doc, x))
+    if (!flow.some(isOwn)) continue
+    /** the paragraphs that are empty now and what each said, and the text of those that are not of the file */
+    const left: { text: string; own: boolean }[] = []
+    const put: string[] = []
+    for (const x of flow) {
+      const orig = typeof x === 'number' ? origPara(doc, x) : undefined
+      const said = orig && textIn(orig)
+      const p = typeof x !== 'number' ? undefined : doc.genXml.has(x) ? rootEl(parseRaw(doc.genXml.get(x)!)) : undefined
+      const text = p ? textIn(p) : said
+      if (text === said) stands ||= isOwn(x)
+      else if (text !== '' || collectRunsRaw(p!).length) {
+        if (isOwn(x)) return false
+        put.push(text!)
+      } else if (said !== undefined) left.push({ text: said, own: isOwn(x) })
+    }
+    // (moved down by Enter before it)
+    for (const text of put) {
+      const i = left.findIndex((x) => x.text === text)
+      if (i < 0) return false
+      stands ||= left.splice(i, 1)[0].own
+    }
+  }
+  return stands
 }
 
 /** the control `n` does not show its prompt any more */
@@ -4236,16 +4307,17 @@ function withoutEmptied(nodes: RChild[], controls: Set<RNode>): RChild[] {
 /** `xml`, a table written again (its paragraphs are slots yet), whose controls show their prompt only where it still stands */
 function answeredIn(doc: DocxDocument, xml: string): string {
   const nodes = parseRaw(xml)
-  const rec = (n: RChild): number[] => {
-    if (!isNode(n)) return Array.from(n.matchAll(SLOT_RE), (m) => Number(m[1]))
-    const pids = n.c.flatMap(rec)
-    if (pids.length && showsPrompt(n)) {
-      const was = promptsAt(doc, pids[0]).find((x) => x.pids.every((pid) => pids.includes(pid)))
-      if (!was || !promptStands(doc, was, pids)) noPrompt(n)
-    }
-    return pids
+  const visit = (n: RNode) => {
+    if (!showsPrompt(n)) return
+    const flows = flowsIn(n.c, inSlots)
+    const pids = flows.flat().filter((x) => typeof x === 'number')
+    if (!pids.length) return
+    const all = [...new Set(pids.flatMap((pid) => promptsAt(doc, pid)))]
+    const same = all.filter((x) => x.id === controlId(n))
+    const was = same.length ? same : all
+    if (!(was.length ? was.some((x) => promptStands(doc, x, flows)) : promptStands(doc, undefined, flows))) noPrompt(n)
   }
-  nodes.forEach(rec)
+  for (const n of nodes) if (isNode(n)) walkOoxml(n, visit)
   return serialize(nodes)
 }
 
@@ -4319,7 +4391,17 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
     const prompts = promptsOf(doc, i).list
     if (prompts.length) {
       const list = [...controls]
-      for (const x of prompts) if (!promptStands(doc, x, x.pids.flatMap((pid) => groups.get(`${i}:${doc.origLoc.get(pid)!.ord}`) ?? [pid]))) noPrompt(list[x.control])
+      const ords = new Map(paras.map((loc, o) => [loc.node, o]))
+      const places = new Map(locs.map((loc, nth) => [loc.node, nth]))
+      const now = (x: RChild) => {
+        if (!isNode(x)) return undefined
+        const o = ords.get(x)
+        if (o !== undefined) return { held: groups.get(`${i}:${o}`) ?? [doc.ordPid.get(`${i}:${o}`) ?? x] }
+        const nth = places.get(x)
+        const again = nth === undefined ? undefined : doc.itemXml.get(tables[nth].id)
+        return again === undefined ? undefined : { nodes: parseRaw(again) }
+      }
+      for (const x of prompts) if (!promptStands(doc, x, flowsIn(list[x.control].c, (n) => now(n) ?? (isNode(n) ? undefined : inSlots(n))))) noPrompt(list[x.control])
     }
     let next = 0
     for (let o = 0; o < paras.length; o++) {

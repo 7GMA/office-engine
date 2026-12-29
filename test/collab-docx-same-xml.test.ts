@@ -57,12 +57,13 @@ const FIELD_BODIES = [
 
 const GREY = '<w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr>'
 const ask = (id: number, inner: string) => `<w:sdt><w:sdtPr><w:id w:val="${id}"/><w:showingPlcHdr/><w:text/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
-/** controls that show their prompt (#297): a paragraph, two, in a line, around a cell and in one */
+/** controls that show their prompt (#297): a paragraph, two, in a line, around a cell and in one, around a row with others in it */
 const PROMPT_BODIES = [
   `<w:p>${t('ak')}</w:p>${ask(61, `<w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p>`)}<w:p>${t('cp')}</w:p>`,
   ask(62, `<w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p><w:p><w:r>${GREY}<w:t>town</w:t></w:r></w:p>`) + `<w:p>${t('cp')}</w:p>`,
   `<w:p>${t('ak')}${ask(63, `<w:r>${GREY}<w:t>Na</w:t><w:br w:type="page"/><w:t>me</w:t></w:r>`)}${t('dq')}</w:p><w:p>${ask(64, `<w:r>${GREY}<w:t>Name</w:t></w:r>`)}</w:p>`,
   `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${ask(65, `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p><w:r>${GREY}<w:t>Name</w:t></w:r></w:p></w:tc>`)}<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${ask(66, `<w:p><w:r>${GREY}<w:t>Town</w:t></w:r></w:p>`)}<w:p>${t('x')}</w:p></w:tc></w:tr></w:tbl><w:p>${t('cp')}</w:p>`,
+  `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${ask(67, `<w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr><w:p>${t('ak')}</w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${ask(68, `<w:p><w:r>${GREY}<w:t>Na</w:t></w:r>${ask(69, `<w:r>${GREY}<w:t>me</w:t></w:r>`)}</w:p>`)}<w:p>${t('x')}</w:p></w:tc></w:tr>`)}</w:tbl><w:p>${t('cp')}</w:p>`,
 ]
 
 async function open(hub: CollabHub, name: string, src: Blob, rnd: (n: number) => number) {
