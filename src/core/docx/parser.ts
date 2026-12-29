@@ -171,6 +171,8 @@ export interface ConvHooks {
      */
     asRead?: { open: readonly string[]; before: (id: string) => boolean }
   }
+  /** see `DocxDocument.decided` */
+  decided?: Set<string>
   /** registers a table of the body (not one in a cell or a text box); returns what names it */
   table?(el: XEl): number
   /** comment ranges in the body: the thread root of a w:id (undefined: not a known comment) */
@@ -1068,7 +1070,7 @@ export class Converter {
       sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(d ? { d } : {}), ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}), ...(tabs ? { tabs } : {}) })
       return
     }
-    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
+    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') + (src && this.hooks.decided?.has(`${src[0]}:${src[1]}`) ? `|c${src[0]}.${src[1]}` : '') || undefined
     const mk = this.hooks.markdown ? kid(rPr, 'mdMark')?.a.v : undefined
     // the words of a picture a Markdown file names by an address: one picture, not text (see `away` of `Inline`)
     const away = this.hooks.markdown && !this.fields.length ? kid(rPr, 'mdPic')?.a : undefined
@@ -1832,6 +1834,9 @@ export class DocxDocument {
   /** tracked changes were accepted or rejected in the XML the document is read from (see `settleChanges`) */
   settled = false
 
+  /** the runs of the file (`pid:run`) that had a change of format decided: not joined to others alike, or that could not be taken back */
+  decided = new Set<string>()
+
   /** relationship ids of the headers / footers shown (final section) */
   hfRefs?: Record<HFKind, string | undefined>
   /** every header / footer part a section of the body names */
@@ -2210,7 +2215,7 @@ export class DocxDocument {
   reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false, inBoxes: (number | undefined)[] = [], typed?: string): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker, ...(typed ? { typed: parseXml(typed, undefined, DOCX_UNDERSTOOD) } : {}) }
-    const hooks: ConvHooks = { markdown: this.markdown, forced, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
+    const hooks: ConvHooks = { markdown: this.markdown, forced, decided: this.decided, note: this.noteText, chart: (target) => this.charts.get(target), diagram: this.drawDiagrams(this.mainPath) }
     if (inBoxes.length) {
       const ords = collectParas([root])
       // (the first is the paragraph itself; a box in a box is read twice: an id is given once)
@@ -2243,6 +2248,7 @@ export class DocxDocument {
     let nth = 0
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, {
       markdown: this.markdown,
+      decided: this.decided,
       table: () => tableId(i, nth++),
       para: (el, rec) => {
         const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
