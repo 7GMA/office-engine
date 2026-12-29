@@ -5223,10 +5223,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       at = { x: e.clientX, y: e.clientY }
       if (!timer) step()
     }
-    window.addEventListener('mousemove', move)
-    stopOut.current = () => {
+    // (another window, a message of the browser: the button may be let go there; the next move tells)
+    const rest = () => {
       window.clearTimeout(timer)
+      timer = 0
+    }
+    window.addEventListener('mousemove', move)
+    window.addEventListener('blur', rest)
+    stopOut.current = () => {
+      rest()
       window.removeEventListener('mousemove', move)
+      window.removeEventListener('blur', rest)
       stopOut.current = null
     }
   }

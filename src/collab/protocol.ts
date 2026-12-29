@@ -204,8 +204,10 @@
  * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
  *   into a hidden row
  * - 96: a paragraph hidden whole takes no number in its list
+ * - 97: INDIRECT of an array of addresses gives a reference for each, and an error given to a function in place of a
+ *   range (`#REF!`) is its result
  */
-export const OPS_REV = 96
+export const OPS_REV = 97
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
