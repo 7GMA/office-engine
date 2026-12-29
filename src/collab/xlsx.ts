@@ -25,6 +25,7 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.names': 'read',
   'xlsx.fillTarget': 'read',
   'xlsx.totals': 'read',
+  'xlsx.noteBoxes': 'read',
   'xlsx.drawings': 'read',
   'xlsx.find': 'read',
   'xlsx.findPart': 'read',

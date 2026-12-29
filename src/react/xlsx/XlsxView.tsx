@@ -39,6 +39,7 @@ import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
 import { photoTurn } from '../edit/picture'
+import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
@@ -1277,6 +1278,9 @@ function openable(l: CellLink): string | undefined {
 
 /** the width of the card of a cell's links */
 const LINK_CARD_W = 340
+/** the card with the note of a cell, at most */
+const NOTE_CARD_W = 280
+const NOTE_CARD_H = 260
 
 /** height the list of a cell's values takes at most (px): past it, it scrolls */
 const LIST_CARD_H = 240
@@ -1672,12 +1676,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const m = mergeAt(r, c)
     return cmCells.get(m ? m.r0 * 16384 + m.c0 : r * 16384 + c)
   }
+  const resting = useResting()
+  // (a cell the keyboard came to shows its note as one the pointer rests on; a click shows the thread in the panel)
+  const byKey = useRef(false)
   const [resizing, setResizing] = useState<{ axis: 'col' | 'row'; i: number; start: number; size: number; dragged?: boolean } | null>(null)
 
   const { rowAxis, colAxis } = s
   const drawings = useSheetDrawings(client, sheet, store.edits)
   // the sheet reaches as far as its drawings, past its last filled cell
-  const drawn = drawingExtent(drawings, colAxis, rowAxis)
+  const boxes = useNoteBoxes(client, sheet, meta.sheets[sheet]?.path, cmState.rev)
+  const notes = useMemo(() => (boxes.length ? shownNotes(boxes, cm?.threads() ?? []) : []), [boxes, cm, cmState])
+  const drawn = drawingExtent([...drawings, ...notes], colAxis, rowAxis)
   const HW = Math.max(40, 12 + 7 * String(Math.max(s.rows, 1000)).length)
   const viewW = Math.max(0, size.w - HW)
   const viewH = Math.max(0, size.h - HH)
@@ -1848,6 +1857,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const top = pin.current?.top
     if (top != null && Math.abs(placeNow() - top) > 2) pin.current = null
   }
+  // the note of the active cell, which describes it to a screen reader
+  const noted = cmAt(act.r, act.c)
+  const notedThread = useMemo(() => (noted ? cm?.threads().find((t) => t.root.id === noted) : undefined), [cm, cmState, noted])
+  // (what is typed puts the note of the cell away, and it stays away after Escape, till the cell is come to again)
+  useEffect(() => void (edit && resting.hide()), [!edit]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (byKey.current) resting.rest(cmAt(act.r, act.c) ?? null)
+  }, [act.r, act.c]) // eslint-disable-line react-hooks/exhaustive-deps
   const selected = `${sel.ar} ${sel.ac} ${sel.fr} ${sel.fc}`
   useLayoutEffect(() => {
     const to = scrollTo.current
@@ -1998,6 +2015,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Frozen panes split a row between regions. Keep the painted cells where they are and let
   // the row next to its header own them in column order. The headers take index 1 on each axis.
   const gridId = useId()
+  const noteId = useId()
   const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
 
   /** the format of a place: its cell's, else its row's or column's own */
@@ -2344,6 +2362,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (!b || b.x > px1 || b.x + b.w < px0 || b.y > py1 || b.y + b.h < py0) return
       out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str, client))
     })
+    // the notes that stay visible (one on a hidden cell is hidden with it)
+    for (const n of notes) {
+      const b = rowAxis.size(n.r) && colAxis.size(n.c) ? drawingBox(n, colAxis, rowAxis) : null
+      const m = mergeAt(n.r, n.c)
+      const tip = { x: colAxis.pos((m ? m.c1 : n.c) + 1), y: rowAxis.pos(n.r) }
+      if (!b || Math.min(b.x, tip.x) > px1 || Math.max(b.x + b.w, tip.x) < px0 || Math.min(b.y, tip.y) > py1 || Math.max(b.y + b.h, tip.y) < py0) continue
+      out.push(<NoteOnSheet key={'note' + n.id} note={n} box={{ ...b, x: b.x - ox, y: b.y - oy }} tip={{ x: tip.x - ox, y: tip.y - oy }} />)
+    }
     // the cells copied or cut (as far as this pane goes: a border past it is not seen)
     const taken = store.clip?.from.pending?.at
     if (taken && taken.sheet === meta.sheets[sheet].path) {
@@ -3931,6 +3957,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return
     }
     if (e.key === 'Escape' && linkCard) setLinkOff(true)
+    if (e.key === 'Escape') resting.hide()
+    byKey.current = true
     const moves: Record<string, [number, number]> = {
       ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
       PageDown: [pageRows(1, e.shiftKey), 0], PageUp: [pageRows(-1, e.shiftKey), 0],
@@ -4138,6 +4166,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     const el = e.currentTarget as HTMLElement
     const { r, c } = cellAt(e.clientX, e.clientY, el)
+    byKey.current = false
+    resting.hide()
     if (edit && pointOk) {
       // formula: clicking / dragging cells inserts references, the input keeps focus
       e.preventDefault()
@@ -4751,7 +4781,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       return
     }
-    if (!dragging.current) return
+    if (!dragging.current) {
+      if (cmCells.size && !e.buttons) {
+        const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
+        resting.rest((r >= 0 && c >= 0 && cmAt(r, c)) || null)
+      }
+      return
+    }
     const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
     if (r >= 0 && c >= 0 && (r !== sel.fr || c !== sel.fc)) extendTo(r, c)
   }
@@ -4975,6 +5011,39 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** a note that stays visible can be read where it is: its whole box is on the screen (no column of it hidden, not scrolled away), and its text ends in it */
+  const readOnSheet = (n: ShownNote) => {
+    const b = drawingBox(n, colAxis, rowAxis)
+    // (the frozen part is seen always, the rest as far as it is scrolled to)
+    const seen = (at: number, size: number, held: number, scroll: number, view: number) =>
+      Math.max(0, Math.min(at + size, held) - at) + Math.max(0, Math.min(at + size, held + scroll + view) - Math.max(at, held + scroll))
+    return !!b && b.w > 0 && b.h > 0 && seen(b.x, b.w, fw, scrollX, mainW) > b.w - 1 && seen(b.y, b.h, fh, scrollY, mainH) > b.h - 1 && fitsItsBox(scrollRef.current, n.id)
+  }
+
+  // the note, or the thread, of the cell the pointer rests on: beside it, where there is more room
+  let noteCard: ReactNode = null
+  const drawnNote = resting.shown ? notes.find((n) => n.id === resting.shown) : undefined
+  const over = resting.shown && !edit && !ctx && !resizing && !fillTo && !(cmState.open && cmState.active === resting.shown) && !(drawnNote && readOnSheet(drawnNote)) ? cm?.threads().find((t) => t.root.id === resting.shown) : undefined
+  const overAt = over?.root.at
+  if (over && overAt && 'sheet' in overAt && cmAt(overAt.r, overAt.c) === over.root.id) {
+    const b = cellBox(overAt.r, overAt.c)
+    const inView = b.x + b.w > HW + (overAt.c >= fc ? fw : 0) && b.x < size.w && b.y + b.h > HH + (overAt.r >= fr ? fh : 0) && b.y < size.h
+    const [left, right] = [b.x - HW, size.w - b.x - b.w]
+    const w = Math.max(120, Math.min(NOTE_CARD_W, Math.max(left, right) - 12))
+    const down = size.h - Math.max(HH, b.y) - 8
+    const up = Math.min(size.h, b.y + b.h) - HH - 8
+    noteCard = inView && (
+      <NoteCard
+        thread={over}
+        style={{
+          ...(right >= Math.min(w + 12, left) ? { left: b.x + b.w + 6 } : { right: size.w - b.x + 6 }),
+          ...(down >= Math.min(NOTE_CARD_H, up) ? { top: Math.max(HH, b.y), maxHeight: Math.min(NOTE_CARD_H, down) } : { bottom: size.h - Math.min(size.h, b.y + b.h), maxHeight: Math.min(NOTE_CARD_H, up) }),
+          maxWidth: w,
+        }}
+      />
+    )
+  }
+
   // the list the selected cell takes (its data validation): a button at the cell, the values under it
   let listUi: ReactNode = null
   const listRule = editable && !edit && !resizing && !fillTo && detail?.validation?.type === 'list' ? detail.validation : undefined
@@ -5136,6 +5205,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
+        aria-describedby={!editable && notedThread ? noteId : undefined}
         onScroll={onScrolled}
         tabIndex={0}
         onKeyDown={onKeyDown}
@@ -5170,6 +5240,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             style={{ width: size.w, height: size.h, ...(meta.baseFont as CSSProperties) }}
             onMouseDown={onMouseDown}
             onMouseMove={onMouseMove}
+            onMouseLeave={() => resting.rest(null)}
             onContextMenu={(e) => {
               if (!editable) return
               e.preventDefault()
@@ -5236,6 +5307,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 autoComplete="off"
                 autoCapitalize="off"
                 aria-label={editing ? str.xlsx.cell : selectionLabel()}
+                aria-describedby={!edit && notedThread ? noteId : undefined}
                 aria-controls={gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
@@ -5272,6 +5344,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               </div>
             )}
             {linkCard}
+            {noteCard}
+            {notedThread && <NoteSaid id={noteId} thread={notedThread} />}
             {filterCard}
           </div>
         </div>

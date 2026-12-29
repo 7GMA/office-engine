@@ -49,6 +49,9 @@
   --de-cm-on: rgba(251, 188, 4, 0.6);
   --de-cm-line: #f29900;
   --de-cm-card: #ffffff;
+  --de-note-bg: #ffffe1;
+  --de-note-ink: #202124;
+  --de-note-line: #5f6368;
   --de-cm-quote: #f29900;
   --de-cm-line-on: #c26401;
   /* type and shape */
@@ -1388,6 +1391,29 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* XLSX: the addresses in a cell's text, and the card of the selected cell's links (under it) */
 .de-xlink { text-decoration: underline; color: var(--de-sheet-link); }
 .de-xlink-own { color: inherit; }
+.de-note-card {
+  position: absolute;
+  z-index: 29;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding: 8px 10px;
+  background: var(--de-pop);
+  border: 1px solid var(--de-border);
+  border-radius: 8px;
+  box-shadow: var(--de-pop-shadow);
+  font: 13px/1.4 var(--de-font);
+  color: var(--de-text);
+  text-align: start;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+/* (cut at its height: the text goes on) */
+.de-note-card[data-more]::after { content: '…'; position: absolute; inset: auto 0 0; padding: 16px 10px 2px; background: linear-gradient(transparent, var(--de-pop) 65%); font-weight: 700; }
+.de-note-card > div + div { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--de-border); }
+/* (a note set to stay visible: as the file has it, over the cells; a click goes to the cell under it) */
+.de-note { position: absolute; z-index: 5; box-sizing: border-box; overflow: hidden; padding: 2px 5px; background: var(--de-note-bg); border: 1px solid var(--de-note-line); color: var(--de-note-ink); font: 12px/1.35 var(--de-font); text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
+.de-note-line { position: absolute; left: 0; top: 0; z-index: 5; overflow: visible; stroke: var(--de-note-line); pointer-events: none; }
 .de-linkcard {
   position: absolute;
   z-index: 30;
