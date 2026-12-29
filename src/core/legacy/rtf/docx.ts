@@ -1,4 +1,5 @@
 /** The DOCX package of a read RTF document: document, styles, numbering, settings, headers / footers, notes, media. */
+import { addDocProps } from '../props'
 import { OoxmlPack, WML_CT as WML, WML_NS as NS, wmlDocumentXml, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import { rPrSet } from './props'
 import { COMMENTS_EX_REL, commentsXml, noteProps, settingsXml, withBackground } from '../word'
@@ -123,6 +124,7 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
   for (const [path, bytes] of r.media.files) pack.addMedia(path, bytes)
   const body = (wrap?.before ?? '') + (r.body.blocks.join('') || '<w:p/>') + (wrap?.after ?? '')
   pack.addMain(doc, background(wmlDocumentXml(marked(body), r.finalSect)))
+  addDocProps(pack, r.props)
   // (no clock in the package either: every conversion of a file gives the same bytes)
-  return pack.pack('', { undated: true })
+  return pack.pack({ undated: true })
 }
