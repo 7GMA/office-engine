@@ -14,6 +14,7 @@ import type {
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
+import { titleMarks } from '../../core/markdown/titles'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
@@ -2327,7 +2328,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const r = this.cellRange(sel)
     if (r && r.cells > 1) {
       const cells = tableOfCells(r.t, r.rect)
-      data.setData('text/html', docxBodyHtml([cells], undefined, 'clipboard'))
+      data.setData('text/html', docxBodyHtml(this.withTitles([cells]), undefined, 'clipboard'))
       data.setData('text/plain', docxToText([cells]).replace(/\n$/, ''))
       if (cut) this.emptyCells(r)
       return true
@@ -2350,13 +2351,27 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...r, own, data: pictureAddress(shown.get(own), own, room) }
       }),
     }))
-    const html = docxBodyHtml(keyed, undefined, 'clipboard')
+    const html = docxBodyHtml(this.withTitles(keyed), undefined, 'clipboard')
     // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
     const part = pas.length === 1 && (s.o > 0 || e.o < plen(this.para(s.pa)!.runs as RRun[]))
     data.setData('text/html', part ? html.replace(/<(h[1-6]|li)\b/, '<$1 data-oe-part') : html)
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true
+  }
+
+  /** what is copied from a Markdown file, with the titles of its links and pictures (see markdown/titles) */
+  private withTitles(blocks: Block[]): Block[] {
+    const titles = this.client.info?.titles
+    if (!titles) return blocks
+    const of = (r: Inline): Inline => {
+      if ((r.t !== 'text' && r.t !== 'img') || !r.mk) return r
+      const said = r.mk.split(' ').flatMap((id) => titles[id.split('~', 1)[0]] ?? [])
+      return said.length ? { ...r, mk: `${r.mk} ${said.join(' ')}` } : r
+    }
+    return blocks.map((b) =>
+      b.t === 'p' ? { ...b, runs: b.runs.map(of) } : b.t === 'tbl' ? { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: this.withTitles(c.blocks) })) })) } : b,
+    )
   }
 
   /** the pictures copied or cut from this document, by the key their `<img>` carries (see own-pictures.ts) */
@@ -3083,7 +3098,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     const paste = Math.random().toString(36).slice(2, 8)
     // (a tracked paste: its text is marked by what compares the paragraphs, which marks no picture)
     const inserted = this.tracking ? { tc: this.mark() } : {}
-    const again = (mk: string) => mk.split(' ').map((id) => `${id.split('~', 1)[0]}~${paste}`).join(' ')
+    // (a title goes along as it is: but not beside the mark it is the title of, which says it in this file)
+    const titles = this.client.info?.titles
+    const again = (mk: string) => {
+      const ids = mk.split(' ')
+      const said = titles ? ids.map((id) => titles[id.split('~', 1)[0]]) : []
+      return ids.filter((id) => !said.includes(id)).map((id) => (titleMarks(id).length ? id : `${id.split('~', 1)[0]}~${paste}`)).join(' ')
+    }
     for (const [p, room] of all) {
       for (const r of p.runs) if (r.t === 'text' && r.mk) r.mk = again(r.mk)
       const runs: Inline[] = []

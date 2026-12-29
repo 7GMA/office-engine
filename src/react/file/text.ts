@@ -1,6 +1,7 @@
 import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
+import { titleIn } from '../../core/markdown/titles'
 import { cssColor } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { formatNumber } from '../../core/docx/numbering'
@@ -783,6 +784,12 @@ function merged(runs: Inline[]): Inline[] {
   return out
 }
 
+/** on the clipboard, the title of a link or a picture of a Markdown file, for other programs (see markdown/titles) */
+const titled = (mk: string | undefined, kind: 'l' | 'p', address: string, clipboard: boolean) => {
+  const title = clipboard && titleIn(mk, kind, address)
+  return title ? ` title="${hEsc(title)}"` : ''
+}
+
 /** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
 const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
 
@@ -799,7 +806,7 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       const to = safeHref(r.href) ? r.href : webAddress(r.away)
       const words = hEsc(awayWords({ alt: r.alt, away: r.away }))
       const own = clipboard
-        ? `<span data-oe-pic="${hEsc(r.away)}" data-oe-alt="${hEsc(r.alt ?? '')}"${r.href ? ' data-oe-linked' : ''}${r.mk ? ` data-oe-mk="${hEsc(r.mk)}"` : ''}>${words}</span>`
+        ? `<span data-oe-pic="${hEsc(r.away)}" data-oe-alt="${hEsc(r.alt ?? '')}"${r.href ? ' data-oe-linked' : ''}${titled(r.mk, 'p', r.away, clipboard)}${r.mk ? ` data-oe-mk="${hEsc(r.mk)}"` : ''}>${words}</span>`
         : words
       out += to ? `<a href="${hEsc(to)}">${own}</a>` : own
       continue
@@ -830,7 +837,7 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
         const x = runs[i++] as Inline & { t: 'text' }
         if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true), x, clipboard)
       }
-      out += `<a href="${hEsc(href)}">${inner}</a>`
+      out += `<a href="${hEsc(href)}"${titled(r.mk, 'l', href, clipboard)}>${inner}</a>`
       continue
     }
     out += tagged(styled(r.text, r.s, heading, file), r, clipboard)

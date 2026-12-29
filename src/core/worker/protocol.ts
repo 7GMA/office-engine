@@ -123,6 +123,8 @@ export interface OpenResult {
   imported?: PlainFormat
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
+  /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
+  titles?: Record<string, string>
   /** a source file (`imported` 'code'): its language ("typescript", "python"…; a hint's own word when the language is not known) */
   language?: string
   /**

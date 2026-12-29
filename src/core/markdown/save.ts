@@ -20,6 +20,7 @@ import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, type Resolved, type Table } from './marks'
+import { quoted, titleIn } from './titles'
 import { findMath } from '../math/scan'
 
 /** what of the file or the document the saved text does not hold */
@@ -119,7 +120,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       let flag = 0
       let linked = false
       // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`)
-      const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href)
+      const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href) && !titleIn(r.mk, 'l', r.href)
       const angle = own && !link && !html && (r.angle || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
       if (angle) {
         out += `<${r.t}>`
@@ -128,7 +129,13 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       }
       if (!link && r.href && !(own && endsThere(runs, i + 1))) {
         let j = i
-        while (j < to && runs[j].href === r.href && runs[j].link === r.link) j++
+        // (a title it came with from another file; what was typed into the link says none)
+        let title: string | undefined
+        for (; j < to && runs[j].href === r.href && runs[j].link === r.link; j++) {
+          const of = titleIn(runs[j].mk, 'l', r.href)
+          if (of && title && of !== title) break
+          title ??= of
+        }
         const href = r.href
         const c = r.link
         end = j
@@ -138,7 +145,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
           // (its line breaks, where it stands in a block of HTML, are `SOFT` here)
           const as = (lit: string) => (s.includes(SOFT) ? lit.replace(/\n/g, SOFT) : lit)
           if (c && (as(c.lit).startsWith(`[${s}]`) || c.lit === `<${s}>`)) return as(c.lit)
-          return `[${s}](${destination(href, cell, html)})`
+          return `[${s}](${destination(href, cell, html)}${title && !html ? quoted(title, cell) : ''})`
         }
       }
       for (const [bit, mark, tag] of MARKS) {
@@ -169,7 +176,8 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       else if (r.math) out = `${out.replace(/(?<!\\)\$$/, '\\$')}${r.math.delim}${r.math.tex}${r.math.delim}`
       else if (r.pic !== undefined) {
         const p = pictures.get(r.pic)
-        if (p) out += `![${escape(r.alt ?? '', cell, undefined, html)}](${destination(p.src, cell, html)})`
+        const title = html ? undefined : titleIn(r.mk, 'p', r.at)
+        if (p) out += `![${escape(r.alt ?? '', cell, undefined, html)}](${destination(p.src, cell, html)}${title ? quoted(title, cell) : ''})`
       } else if (r.t === '\n') out += cell ? ' ' : '\\\n'
       else if (r.m & CODE) out += codeSpan(r.t, cell)
       else out += runs[i - 1]?.math && r.t.startsWith('$') ? text(r.t).replace(/^\$/, '\\$') : text(r.t)
