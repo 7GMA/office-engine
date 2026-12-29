@@ -3,10 +3,11 @@
  * takes out stays, marked deleted. What the author of the mark had inserted goes for good. (Text alone is `track.ts`;
  * accepting and rejecting rows is `rows.ts`.)
  */
+import { isHidden } from '../../core/docx/table-look'
 import type { Block, Inline, Paragraph, Table, TableRow, TrackMark } from '../../core/docx/types'
 import { normalize, splitRuns, staying, type RRun } from '../edit/rich'
 import { GOES, without } from './rows'
-import { gridOf, type NewPara } from './tables'
+import { gridOf, newRowAt, type NewPara } from './tables'
 import { deletion } from './track'
 
 type WithRuns = (p: Paragraph, runs: RRun[]) => Paragraph
@@ -71,8 +72,11 @@ export function insertedCells(t: Table, next: Table, mark: TrackMark): Table | u
 /** `next`, which is `t` grown at its end and its right side by a paste, with what it grew by marked inserted */
 export function grownBy(t: Table, next: Table, mark: TrackMark): Table {
   const { nCols } = gridOf(t)
-  const more = new Set(gridOf(next).cells.flatMap((c) => (c.g >= nCols && c.ri < t.rows.length ? [c.cell] : [])))
-  return insertedRows({ ...next, rows: next.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (more.has(c) ? { ...c, tc: mark } : c)) })) }, mark, t.rows.length)
+  // (hidden rows at the end may stand below the new ones)
+  const from = newRowAt(t, t.rows.map((r) => !isHidden(r)).lastIndexOf(true), true)
+  const to = from + next.rows.length - t.rows.length
+  const more = new Set(gridOf(next).cells.flatMap((c) => (c.g >= nCols && (c.ri < from || c.ri >= to) ? [c.cell] : [])))
+  return insertedRows({ ...next, rows: next.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (more.has(c) ? { ...c, tc: mark } : c)) })) }, mark, from, to)
 }
 
 /**

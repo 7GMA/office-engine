@@ -266,24 +266,19 @@ describe('the size of a file imported in a room', () => {
     expect(hub.rooms.get('x')!.log).toEqual([])
   }, 60_000)
 
-  test('a cell too large for a message is refused before a sheet is added; one just under it arrives', async () => {
+  test('a field longer than a cell holds is cut before it is sent, and arrives so in every copy', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A')
     const b = await open(hub, 'B')
-    const had = a.client.info.xlsx!.sheets.map((s) => s.name)
-    const file = (letter: string, n: number) => new Blob([`name,body\nfirst,ok\nsecond,${letter.repeat(n)}\nthird,last`])
-    // (letters of one byte and of three, and a character JSON writes as six)
-    for (const [letter, n] of [['x', 16 * MiB], ['\u1ec7', 3 * MiB], ['\u0001', 1.5 * MiB]] as const)
-      await expect(importInRoom(a.client, file(letter, n))).rejects.toThrow(`Cell B3 of the file holds ${n.toLocaleString('en-US')} characters`)
+    // (more than a message takes; letters of one byte and of three, and a character JSON writes as six)
+    const long = [16 * MiB, 3 * MiB, 1.5 * MiB]
+    await importInRoom(a.client, new Blob([`name,body\nfirst,ok\n${['x', '\u1ec7', '\u0001'].map((c, i) => `second,${c.repeat(long[i])}`).join('\n')}\nthird,last`]))
     await settle(a.collab, b.collab)
-    expect(a.client.info.xlsx!.sheets.map((s) => s.name)).toEqual(had)
-    expect(hub.rooms.get('x')!.log).toEqual([])
-    await importInRoom(a.client, file('x', 7.9 * MiB))
-    await settle(a.collab, b.collab)
+    expect(a.warnings.filter((w) => w.startsWith('Cell B3 of the file holds 16,777,216 characters'))).toHaveLength(1)
     for (const x of [a, b]) {
       const { cells } = await model(x.client)
-      expect((cells['2,1'][1] as string).length).toBe(Math.floor(7.9 * MiB))
-      expect(cells['3,1'][1]).toBe('last')
+      expect(['2,1', '3,1', '4,1'].map((k) => (cells[k][1] as string).length)).toEqual([32_767, 32_767, 32_767])
+      expect(cells['5,1'][1]).toBe('last')
     }
     expect(messages(hub).largest).toBeLessThan(9 * MiB)
   }, 60_000)

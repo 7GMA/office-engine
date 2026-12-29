@@ -191,10 +191,34 @@
  * - 87: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
  *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
  *   gets another layout (`layout`), and a new slide takes the layout of the one before it
- * - 95: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
+ * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
+ *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
+ * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
+ * - 90: a column break of a document cuts its paragraph in two parts, as a page break does (it was a character of it)
+ * - 91: a sheet is hidden or shown (`book` operation `hide`)
+ * - 92: groups of rows and columns are folded (`sheet` operation `outline`)
+ * - 93: a cell holds 32,767 characters at most: a formula that gives more is `#VALUE!`, and a longer field of a CSV file
+ *   is cut (each copy reads the upload itself); a Numbers sheet without a table is a sheet of the workbook too
+ * - 94: a formula typed into a cell without a format takes that of the amounts it computes with (`=A1*2`, `=SUM(…)`);
+ *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
+ * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
+ *   into a hidden row
+ * - 96: a paragraph hidden whole takes no number in its list
+ * - 97: INDIRECT of an array of addresses gives a reference for each, and an error given to a function in place of a
+ *   range (`#REF!`) is its result
+ * - 98: an answer typed over the prompt of a content control is saved as one: the control does not say any more that it
+ *   shows its prompt, and the text is not in the prompt's style
+ * - 99: in a table cell, a paragraph typed, joined, pasted or put back beside a content control or a bookmark has one
+ *   place in the file, in or out of it, however the edits of two people met
+ * - 100: two formats given to the same text or paragraphs of a document at once are put together by attribute
+ *   (`given` of `text` and `paras`)
+ * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
+ *   given for one
+ * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
+ * - 120: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
  *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`)
  */
-export const OPS_REV = 95
+export const OPS_REV = 120
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

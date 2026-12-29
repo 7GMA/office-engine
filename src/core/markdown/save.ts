@@ -20,7 +20,8 @@ import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
 import { TAG } from './inline'
 import type { Construct } from './tree'
-import { constructOf, idsOf, placesOf, resolve, runLists, type Resolved, type Table } from './marks'
+import { constructOf, idsOf, placesOf, resolve, runLists, titleOf, type Resolved, type Table } from './marks'
+import { quoted } from './titles'
 import { findMath } from '../math/scan'
 
 /** what of the file or the document the saved text does not hold */
@@ -125,8 +126,8 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       let flag = 0
       let linked = false
       // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`)
-      const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href)
-      const angle = own && !link && !html && (r.angle || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
+      const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href) && !titleOf(r, pictures.table)
+      const angle = own && !link && !html && (r.angle || !startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
       if (angle) {
         out += `<${r.t}>`
         i++
@@ -134,7 +135,17 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       }
       if (!link && r.href && !(own && endsThere(runs, i + 1))) {
         let j = i
-        while (j < to && runs[j].href === r.href && runs[j].link === r.link) j++
+        // (two links to one address are one only with one title; what was typed into a link says none)
+        let title: string | undefined
+        let copy: string | undefined
+        for (; j < to && runs[j].href === r.href && runs[j].link === r.link; j++) {
+          const of = titleOf(runs[j], pictures.table)
+          // (one of the file and a copy of it are two)
+          const id = r.link && idsOf(runs[j]).find((x) => constructOf(pictures.table, x) === r.link)
+          if ((of !== undefined && title !== undefined && of !== title) || (id && copy && id !== copy)) break
+          title ??= of
+          copy ??= id
+        }
         const href = r.href
         const c = r.link
         end = j
@@ -143,8 +154,14 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
           // (a reference stays one, a title stays: the link as it was, when its text and its address are)
           // (its line breaks, where it stands in a block of HTML, are `SOFT` here)
           const as = (lit: string) => (s.includes(SOFT) ? lit.replace(/\n/g, SOFT) : lit)
-          if (c && (as(c.lit).startsWith(`[${s}]`) || c.lit === `<${s}>`)) return as(c.lit)
-          return `[${s}](${destination(href, cell, html)})`
+          if (c && (as(c.lit).startsWith(`[${s}]`) || c.lit === `<${s}>`))
+            // (`[label]` alone would take a link or a bracket behind it for its address)
+            return as(c.lit) + (c.kind === 'reference' && c.lit === `[${s}]` && (runs[j]?.href || runs[j]?.t[0] === '(') ? '[]' : '')
+          if (c?.kind === 'reference') {
+            const label = /\]\[([^[\]]+)\]$/.exec(c.lit)?.[1] ?? c.shown
+            return `[${s}][${as(cell ? label.replace(/\|/g, '\\|') : label)}]`
+          }
+          return `[${s}](${destination(href, cell, html)}${title ? quoted(title, cell, html) : ''})`
         }
       }
       for (const [bit, mark, tag] of MARKS) {
@@ -175,10 +192,21 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       else if (r.math) out = `${out.replace(/(?<!\\)\$$/, '\\$')}${r.math.delim}${r.math.tex}${r.math.delim}`
       else if (r.pic !== undefined) {
         const p = pictures.get(r.pic)
-        if (p) out += `![${escape(r.alt ?? '', cell, undefined, html)}](${destination(p.src, cell, html)})`
+        const title = titleOf(r, pictures.table, 'p')
+        if (p) out += `![${escape(r.alt ?? '', cell, undefined, html)}](${destination(p.src, cell, html)}${title ? quoted(title, cell, html) : ''})`
       } else if (r.t === '\n') out += cell ? ' ' : '\\\n'
       else if (r.m & CODE) out += codeSpan(r.t, cell)
-      else out += runs[i - 1]?.math && r.t.startsWith('$') ? text(r.t).replace(/^\$/, '\\$') : text(r.t)
+      else {
+        let t = text(r.t)
+        if (runs[i - 1]?.math && r.t.startsWith('$')) t = t.replace(/^\$/, '\\$')
+        // (an address against the "[" of a link would take that into itself: it is text, and no address)
+        if (!html && !r.href && (runs[i + 1]?.href || runs[i + 1]?.pic !== undefined)) {
+          let word = t.length
+          while (word && !/[\s<`]/.test(t[word - 1])) word--
+          t = t.slice(0, word) + t.slice(word).replace(/https?(?=:\/\/)|www(?=\.)/i, '$&\\')
+        }
+        out += t
+      }
       i++
     }
     return out
@@ -191,6 +219,14 @@ function endsThere(runs: Run[], from: number): boolean {
   let next = ''
   for (let i = from; i < runs.length && !/\s/.test(next); i++) next += runs[i].math || runs[i].pic !== undefined ? '$' : runs[i].t
   return /^[?!.,:*_~'"]*(\s|<|$)/.test(next)
+}
+
+/** whether an address written bare behind the run `before` is read as one from its first character on */
+function startsThere(r: Run, before: Run | undefined): boolean {
+  if (!before) return true
+  if (before.math || before.pic !== undefined || before.href || before.m & CODE) return false
+  const last = before.t.at(-1) ?? ''
+  return r.href!.startsWith('mailto:') ? !/[\w.+/-]/.test(last) : /[\s*_~(]/.test(last)
 }
 
 /** text with addresses written bare: they are read as links of themselves, which is the text to the reader */
@@ -475,7 +511,8 @@ function linkGroups(runs: Run[], table: Table) {
     if (!href) continue
     const mark = addressMark(r, table)
     const last = groups[groups.length - 1]
-    if (last?.href === href && last.to === pos && (last.mark === mark || !mark)) last.to += t.length
+    // (what was typed into it has no mark at all; one from another file is a link of its own)
+    if (last?.href === href && last.to === pos && (last.mark === mark || !r.mk)) last.to += t.length
     else groups.push({ from: pos, to: pos + t.length, href, mark, text: '', left: '', right: '' })
   }
   for (const g of groups) {
@@ -1015,6 +1052,37 @@ const runsOfUnit = (u: Unit): Run[] => (u.k === 'text' ? u.runs : u.k === 'table
 /** the addresses a unit links to, an address written bare too */
 const links = (u: Unit): string[] => runsOfUnit(u).flatMap((r) => (r.href ? [r.href] : []))
 
+const KINDS = ['l', 'p'] as const
+
+/** whether each link and picture of `want` has the title it is to have, where the same text stands in `have` */
+function titled(want: Unit, table: Table, have: Unit, written: Table): boolean {
+  const there = runLists(have)
+  return runLists(want).every((runs, k) => {
+    if (!runs.some((r) => r.mk)) return true
+    // the run of what was read that the scan is in, where it ends, and its titles
+    let i = -1
+    let end = 0
+    let has: (string | undefined)[] = []
+    let at = 0
+    for (const r of runs) {
+      const titles = KINDS.map((kind) => titleOf(r, table, kind))
+      for (const to = at + size(r); at < to; at++) {
+        while (end <= at && i + 1 < there[k].length) {
+          const next = there[k][++i]
+          end += size(next)
+          has = KINDS.map((kind) => titleOf(next, written, kind))
+        }
+        // (a space between two links is of neither)
+        if (r.t[r.t.length - (to - at)] !== ' ' && titles.some((title, n) => title !== undefined && (has[n] ?? '') !== title)) return false
+      }
+    }
+    return true
+  })
+}
+
+/** how much of a unit's text a run is: a formula or a picture is one character */
+const size = (r: Run) => (r.math || r.pic !== undefined ? 1 : r.t.length)
+
 /**
  * Whether what was read is the unit wanted: the same, and each link of it there. (A bare address is the text to `same`,
  * which would pass `<http://a.com/p!>` for the link to `/p` with a `!` after it.)
@@ -1022,7 +1090,7 @@ const links = (u: Unit): string[] => runsOfUnit(u).flatMap((r) => (r.href ? [r.h
 function reads(want: Unit, have: Unit, written: Table, table: Table): boolean {
   if (!same(want, have)) return false
   const there = new Set(links(have))
-  if (!links(want).every((l) => there.has(l))) return false
+  if (!links(want).every((l) => there.has(l)) || !titled(want, table, have, written)) return false
   // (a tag, a picture, a footnote stands where it stood, not only among the same words)
   const places = new Set(placesOf(resolve(have, written).unit))
   return placesOf(resolve(want, table).unit).every((p) => places.has(p))
@@ -1125,8 +1193,8 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
     if (TAG.test(c.lit) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
     // (what the document itself asks for)
     if ((c.kind === 'link' || c.kind === 'reference' || c.kind === 'math' || c.kind === 'picture') && now(c)) {
-      // (the same link with other text: its address, its title, its reference stand)
-      const same_ = out.missing.findIndex((g) => g.kind === c.kind && g.target === c.target && tail(g.lit) === tail(c.lit))
+      // (the same link with other text: its address, its title stand)
+      const same_ = out.missing.findIndex((g) => g.kind === c.kind && g.target === c.target && (g.title ?? '') === (c.title ?? ''))
       if (same_ >= 0) out.missing.splice(same_, 1)
       continue
     }
@@ -1141,9 +1209,6 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
   }
   return out
 }
-
-/** of a link or a picture as written: what says where it leads */
-const tail = (lit: string) => lit.slice(Math.max(lit.lastIndexOf(']('), lit.lastIndexOf('][')))
 
 const KIND: Record<Construct['kind'], Loss> = { html: 'html', tag: 'html', link: 'link', reference: 'link', picture: 'picture', footnote: 'footnote', math: 'math', charref: 'charref' }
 

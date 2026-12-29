@@ -11,7 +11,7 @@ import type { Box, Fill, SlideEl } from '../pptx/types'
 import type { Theme } from '../theme'
 import { kid, num, path, type XEl } from '../xml'
 import type { ChartModel } from '../xlsx/chart'
-import type { DiagramModel, PicLook, TextFrame } from './types'
+import type { DiagramModel, TextFrame } from './types'
 
 /** a drawing holds no more shapes than this, and no groups deeper: a hostile file is left undrawn */
 const MAX_SHAPES = 2000
@@ -107,22 +107,3 @@ function textFrame({ shape, body, color }: HeldText, el: number, alone: boolean)
   return { el, box: shape.box, margins: frameOfText(shape) ?? [0, 0, 0, 0], ins, anchor, ...(vert ? { vert } : {}), ...(grow ? { grow } : {}), ...(fill ? { fill } : {}), ...(color ? { color } : {}) }
 }
 
-/** what more than its bitmap and its crop is drawn of a picture, or undefined: it is drawn as it is */
-export function lookOf(el: SlideEl | undefined): PicLook | undefined {
-  if (el?.t !== 'pic' && el?.t !== 'shape') return undefined
-  const { geom, adj, path: d, paths, stroke, shadow, effects } = el
-  const fx = el.t === 'pic' ? el.fx : el.fill?.t === 'img' ? el.fill.fx : undefined
-  const { flipH, flipV } = el.box
-  const rot = (el.box.rot ?? 0) % 360
-  const look: PicLook = {
-    ...(geom !== 'rect' ? { geom, ...(adj ? { adj } : {}), ...(d ? { path: d } : {}), ...(paths ? { paths } : {}) } : {}),
-    ...(stroke ? { stroke } : {}),
-    ...(shadow ? { shadow } : {}),
-    ...(effects ? { effects } : {}),
-    ...(fx ? { fx } : {}),
-    ...(flipH ? { flipH } : {}),
-    ...(flipV ? { flipV } : {}),
-    ...(rot ? { rot } : {}),
-  }
-  return Object.keys(look).length ? look : undefined
-}

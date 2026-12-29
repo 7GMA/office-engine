@@ -36,6 +36,7 @@ export const zhCn: Strings = {
     toEdit: '编辑文档',
     saveTitle: '保存副本（Ctrl+S）',
     saving: '正在保存…',
+    notStored: '页面未保存该文件。',
     save: '保存',
     download: '下载',
     sourceStale: '文档中的更改未反映在源代码中：编辑源代码将根据源代码重新生成文档。',
@@ -186,6 +187,7 @@ export const zhCn: Strings = {
   },
 
   toolbar: {
+    label: '工具栏',
     fontSize: '字号',
     fontSizeDown: '减小字号',
     fontSizeUp: '增大字号',
@@ -317,13 +319,17 @@ export const zhCn: Strings = {
   },
 
   docx: {
+    // the editable area and each of its pages, as screen readers name them
+    documentArea: '文档正文',
+    pageLabel: (n: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? n.toLocaleString(locale) : n} 页，共 ${locale ? count.toLocaleString(locale) : count} 页`,
     notReplaced: (n: number) => `有 ${n} 处匹配未替换：它们位于页眉、页脚、文本框、域或嵌套表格中。`,
     markdownLost: (what: string) => `Markdown 文件无法原样保留全部内容：${what}。`,
     htmlLost: (what: string) => `HTML 文件无法按显示内容保留全部：${what}。`,
     picturesLeft: (n: number) => `已略过 ${n} 张图片：剪贴板中只有其地址`,
     markdownLoss: { link: '链接的写法', picture: '图片', html: 'HTML', footnote: '脚注', math: '公式', charref: '字符引用', container: '外层的引用或列表', format: '格式', indent: '缩进', break: '换行', cells: '合并单元格', content: '部分内容' },
     markdownLossAt: (what: string, at: string) => (at ? `“${at}”中的${what}` : what),
-    status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages} 页 · ${words.toLocaleString(locale)} 字`,
+    /** `selected`: the words of the selection, when there is one */
+    status: (page: number, pages: number, words: number, locale: string | undefined = undefined, selected: number | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages} 页 · ${selected === undefined ? '' : `${selected.toLocaleString(locale)}/`}${words.toLocaleString(locale)} 字`,
     statusLoading: (page: number, pages: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? pages.toLocaleString(locale) : pages}+ 页 · 正在加载…`,
     pages: '页数',
     words: '字数',
@@ -362,6 +368,12 @@ export const zhCn: Strings = {
       h6: '标题 6',
     },
     spacing: '行距和段落间距',
+    addSpaceBefore: '增加段前间距',
+    addSpaceAfter: '增加段后间距',
+    removeSpaceBefore: '删除段前间距',
+    removeSpaceAfter: '删除段后间距',
+    customSpacing: '自定义…',
+    paragraphMenu: '段落…',
     pageSetup: '页面设置（大小、方向、页边距、分栏）',
     track: '修订（建议修改）',
     review: '审阅',
@@ -432,6 +444,26 @@ export const zhCn: Strings = {
     noRoom: '页边距未给正文留出空间。',
   },
 
+  paragraph: {
+    title: '段落',
+    note: '适用于所选段落。空白字段表示各段不同，将保持原样。',
+    indents: '缩进',
+    left: '左',
+    right: '右',
+    special: '首行',
+    specials: { none: '无缩进', first: '首行缩进', hanging: '悬挂缩进' },
+    by: '缩进值',
+    spacing: '间距',
+    before: '段前',
+    after: '段后',
+    lines: '行距',
+    rules: { auto: '多倍行距', atLeast: '最小值', exact: '固定值' },
+    lineValue: '行距值',
+    unit: (label: string, unit: string) => `${label}（${unit === 'cm' ? '厘米' : unit === 'pt' ? '磅' : unit}）`,
+    times: '倍',
+    bad: (size: string) => `请输入数字：缩进 0 至 ${size} 厘米，段落间距 0 至 1584 磅，行距大于 0 且不超过 132 倍或 1584 磅。`,
+  },
+
   headerFooter: {
     title: '页眉和页脚',
     label: '页眉和页脚',
@@ -480,6 +512,7 @@ export const zhCn: Strings = {
     pasteLate: '未粘贴：复制的单元格仍在读取时工作表已被编辑。请重新粘贴。',
     clipboardCopyBlocked: '浏览器阻止了剪贴板访问：请减少选取范围进行复制',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `仅粘贴了前 ${max.toLocaleString(locale)} 个单元格，共 ${total.toLocaleString(locale)} 个`,
+    mergeLimit: (max: number, locale: string | undefined = undefined) => `仅重新合并了表格中的前 ${max.toLocaleString(locale)} 个合并单元格`,
     circular: (cells: string) => `循环引用（${cells}）：公式引用了自身的结果。在解除循环之前，循环中的单元格显示 0。`,
     circularShared: (cells: string) => `在共享工作簿中不计算（${cells}）：读取时间或随机数的循环引用。`,
     staleTables: (cells: string) => `模拟运算表未在此处重新计算（${cells}）：显示的是更改前的结果。Excel 打开文件时会重新计算。`,
@@ -520,8 +553,10 @@ export const zhCn: Strings = {
     renameSheet: '重命名',
     sheetNameEmpty: '工作表名称不能为空',
     sheetNameTaken: (name: string) => `已存在名为“${name}”的工作表`,
-    sheetNameShortened: (name: string) => `工作表名称最多 31 个字符：已缩短为“${name}”。`,
-    sheetNameInvalidChars: '工作表名称不能包含 \\ / ? * [ ] : ——已替换为 _。',
+    sheetNameTooLong: '工作表名称最多 31 个字符',
+    sheetNameInvalidChars: '工作表名称不能包含 \\ / ? * [ ] :',
+    sheetNameQuote: '工作表名称不能以撇号开头或结尾',
+    sheetNameReserved: '“History”是保留名称，工作表不能使用',
     duplicateSheet: '复制工作表',
     notCopied: (what: string) => `工作表副本不包含：${what}。`,
     copyLarge: '此工作表太大，无法复制：内存不足以再容纳一份它的行。',
@@ -531,6 +566,11 @@ export const zhCn: Strings = {
     moveLeft: '向左移动',
     moveRight: '向右移动',
     deleteSheet: '删除工作表',
+    hideSheet: '隐藏',
+    unhideSheet: '取消隐藏',
+    outlineShow: '展开分组',
+    outlineHide: '折叠分组',
+    outlineLevel: (n: number) => `分级显示第 ${n} 级`,
     /** the question before a sheet is deleted (there is no undo of it), its note and its confirming button */
     deleteSheetTitle: (name: string) => `删除“${name}”？`,
     deleteSheetNote: '该工作表及其全部内容都将被删除。此操作无法撤销。',
@@ -607,6 +647,8 @@ export const zhCn: Strings = {
     listEmpty: '列表中没有值',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: '此单元格只接受其列表中的值。',
+    replaceTooLong: (cells: string, more: number) => `未替换（一个单元格最多容纳 32,767 个字符）：${cells}${more > 0 ? ` 等另外 ${more} 个` : ''}。`,
+    cellTooLong: '一个单元格最多容纳 32,767 个字符：未输入任何内容。',
     listCapped: (n: number, locale: string | undefined = undefined) => `仅列出前 ${n.toLocaleString(locale)} 个值`,
     paint: '格式刷（点击后选择单元格）',
     currency: '设置为货币格式',
@@ -681,6 +723,7 @@ export const zhCn: Strings = {
     drawings: {
       chart: '图表',
       picture: '图片',
+      sparkline: '迷你图',
       charts: {
         column: '柱形图',
         bar: '条形图',
@@ -787,6 +830,7 @@ export const zhCn: Strings = {
   },
 
   pptx: {
+    show: '幻灯片放映',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? slide.toLocaleString(locale) : slide} 张，共 ${locale ? count.toLocaleString(locale) : count} 张`,
     slides: '幻灯片',
     slideSize: '幻灯片大小',

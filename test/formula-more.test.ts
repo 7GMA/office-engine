@@ -706,6 +706,23 @@ describe('the order of day and month in the texts of a formula', () => {
   })
 })
 
+describe('range functions and errors', () => {
+  test('an error argument of a range function is the result, not a one-cell range', () => {
+    expect(ev('COUNTIF(#REF!,"x")')).toEqual(E('#REF!'))
+    expect(ev('COUNTIFS(#REF!,"x")')).toEqual(E('#REF!'))
+    expect(ev('SUMIF(#REF!,"x",C2:C5)')).toEqual(E('#REF!'))
+    expect(ev('SUMIFS(#REF!,#REF!,">150")')).toEqual(E('#REF!'))
+    expect(ev('AVERAGEIF(#REF!,"x",C2:C5)')).toEqual(E('#REF!'))
+    expect(ev('IFERROR(COUNTIF(#REF!,"x"),"gone")')).toBe('gone')
+    expect(ev('MATCH("x",#REF!,0)')).toEqual(E('#REF!'))
+    expect(ev('XMATCH("x",#REF!)')).toEqual(E('#REF!'))
+    expect(ev('XLOOKUP("x",#REF!,C2:C5,"none")')).toEqual(E('#REF!'))
+    expect(ev('IFNA(MATCH("x",#REF!,0),"not in the list")')).toEqual(E('#REF!'))
+    // An error inside a real range still just does not match.
+    expect(ev('COUNTIF(E1:E4,"x")')).toBe(0)
+  })
+})
+
 describe('array results', () => {
   test('evaluateArray repeats and pads as an array formula does', () => {
     expect(evaluateArray(parseFormula('SEQUENCE(2)'), { provider: P, sheet: 'Sheet1', r: 9, c: 9 }, 3, 1)).toEqual([[1], [2], [E('#N/A')]])

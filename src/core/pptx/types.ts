@@ -242,7 +242,7 @@ export type SlideEl = (
    * `path`: a custom geometry's outline (a preset's comes from `geom` and `adj`); `paths`: its paths one by one, where
    * they are not all one plain path: each is painted by itself, filled and outlined as it says
    */
-  | { t: 'shape'; box: Box; geom: string; adj?: Record<string, number>; /** a custom geometry's, for its text rectangle (see textframe.ts) */ frame?: GeomDef; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow; effects?: Effects
+  | { t: 'shape'; box: Box; geom: string; /** the slide's title placeholder */ isTitle?: true; adj?: Record<string, number>; /** a custom geometry's, for its text rectangle (see textframe.ts) */ frame?: GeomDef; fill?: Fill; stroke?: Stroke; text?: TextBody; path?: string; paths?: GeomPath[]; sid?: number; shadow?: Shadow; effects?: Effects
       /** it draws nothing and is kept for its action: there for a slide show's click only, not for the editor, the view or a picture of the slide */
       unseen?: boolean
       /** the frame of a picture that is linked and not embedded, and its address (see `linked.ts`) */
@@ -398,7 +398,8 @@ export interface PresentationMeta {
   count: number
   /** the number of the first slide, "Number slides from" (1 unless the file says otherwise; may be 0) */
   firstNumber: number
-  slides: { index: number; path: string; hidden: boolean }[]
+  /** `name`: the slide's own, where it has one that says more than its number */
+  slides: { index: number; path: string; hidden: boolean; name?: string }[]
 }
 
 export interface PRunSet {
