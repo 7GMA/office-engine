@@ -1348,6 +1348,14 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-slide-editable .de-el:has(> .de-hits) { pointer-events: none; }
 .de-slide-editable .de-hits > path { pointer-events: stroke; }
 .de-slide-editable [data-sid] { cursor: text; }
+.de-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .de-present {
   position: fixed;
   inset: 0;
@@ -1441,6 +1449,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-ctx {
   position: fixed;
   z-index: 50;
+  /* (higher than the window, it scrolls; a submenu, fixed, is not clipped by this) */
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   min-width: 240px;
   max-width: min(380px, calc(100vw - 8px));
   padding: 6px 0;
@@ -1473,7 +1485,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-ctx-hint { margin-left: 16px; color: var(--de-muted); font-size: 12px; }
 .de-ctx-more { display: inline-flex; margin: 0 -6px 0 8px; color: var(--de-muted); transform: rotate(-90deg); }
-.de-ctx-sub { min-width: 200px; max-height: calc(100vh - 8px); overflow-y: auto; }
+.de-ctx-sub { min-width: 200px; }
 .de-ctx-sep { height: 1px; margin: 6px 0; background: var(--de-sep); }
 .de-ctx-head { padding: 6px 16px 2px 38px; color: var(--de-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
 .de-tab-add { display: inline-flex; align-items: center; padding: 0 10px; }

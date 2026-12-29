@@ -187,6 +187,7 @@ export const zhCn: Strings = {
   },
 
   toolbar: {
+    label: '工具栏',
     fontSize: '字号',
     fontSizeDown: '减小字号',
     fontSizeUp: '增大字号',
@@ -826,6 +827,7 @@ export const zhCn: Strings = {
   },
 
   pptx: {
+    show: '幻灯片放映',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? slide.toLocaleString(locale) : slide} 张，共 ${locale ? count.toLocaleString(locale) : count} 张`,
     slides: '幻灯片',
     slideSize: '幻灯片大小',

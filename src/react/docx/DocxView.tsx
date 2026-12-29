@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, ListMarker, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
@@ -182,6 +182,7 @@ export interface DocxViewProps {
 export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProps) {
   const viewer = useViewer()
   const str = useStrings()
+  const names = useId()
   // (`measuredIn`: the section setup each block was measured in)
   const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection>; spaced: WeakMap<Block, Space>; framed: WeakMap<Block, string> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), framed: new WeakMap(), dirty: new Set(), frontier: 0 }).current
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
@@ -2179,7 +2180,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           // (what the editable area is, and its name: asked for by screen readers)
           role={isEditing ? 'textbox' : 'document'}
           aria-multiline={isEditing || undefined}
-          aria-label={str.docx.documentArea}
+          aria-labelledby={`${names}a`}
           lang={lang}
           data-drop={isEditing || undefined}
           // (capped: a page drawn past the end of the box's range must not lengthen it, and the box is scrolled by `ScrollMap` alone when pages move in it)
@@ -2231,6 +2232,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
               <PageView
                 key={i}
                 places={places}
+                names={names}
                 index={i}
                 count={pageCount}
                 slice={p}
@@ -2354,12 +2356,28 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       {toast && <Toast text={toast} onDone={() => setToast(null)} />}
       {cmMarks.length > 0 && <style>{markCss('.de-pages', cmMarks, cmState.active)}</style>}
       {!headless && <ZoomControl zoom={zoom} effective={z} onChange={setZoom} />}
+      {/* the names of the document's parts, in the language of the interface: said of a part itself it would pass to
+          the document's text in it. Outside the pages, so that they are no text of the document */}
+      <div hidden lang={langOf(str)}>
+        <span id={`${names}a`}>{str.docx.documentArea}</span>
+        <span id={`${names}h`}>{str.headerFooter.kinds.header}</span>
+        <span id={`${names}f`}>{str.headerFooter.kinds.footer}</span>
+        {pages.map((_, i) =>
+          (i < first || i > last) && !pinned.has(i) ? null : (
+            <span key={i} id={`${names}p${i}`}>
+              {str.docx.pageLabel(i + 1, pageCount, str.locale)}
+            </span>
+          ),
+        )}
+      </div>
       <Status text={status} onStatus={onStatus} />
     </div>
   )
 }
 
 interface PageViewProps {
+  /** the start of the ids of the hidden names (none: a page drawn for print or the web, which has no names here) */
+  names?: string
   index: number
   count: number
   slice: PageSlice
@@ -2404,7 +2422,7 @@ const unfloated = (blocks: Block[]): Block[] =>
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos, places }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos, places, names }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const avail = slice.area?.avail ?? section.avail
@@ -2489,12 +2507,12 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
   const pb = section.sx?.borders
   const half = (w: number | undefined) => (w ?? 0) / 2
   return (
-    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1} {...(web ? {} : { role: 'group', 'aria-label': str.docx.pageLabel(index + 1, count, str.locale) })}>
+    <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height, background: cssColor(meta?.back) }} data-page={index + 1} {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}p${index}` })}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, '--docx-past': `${own.mr}pt`, width: `${page.w}pt`, height: height / zoom, zoom } as CSSProperties}>
         {onHeader && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" lang={langOf(str)} contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.header })} contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
+          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}h` })} contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             <HFBlocks blocks={header} ctx={hfCtx} />
           </div>
         )}
@@ -2534,7 +2552,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.footer })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
+          <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-labelledby': `${names}f` })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             <HFBlocks blocks={footer} ctx={hfCtx} />
           </div>
         )}

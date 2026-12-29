@@ -11,7 +11,7 @@ import { DefaultDialog, useHostUI, type DialogAction } from '../ui'
  * The values of a cell's list. The keyboard stays with the grid (which moves `index` with the arrows and picks with
  * Enter): the card only shows where it is, and takes clicks.
  */
-export function ListCard(props: { style: CSSProperties; data?: ListValues; index: number; onPick: (i: number) => void }) {
+export function ListCard(props: { id: string; style: CSSProperties; data?: ListValues; index: number; onPick: (i: number) => void }) {
   const str = useStrings()
   const hi = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -21,6 +21,7 @@ export function ListCard(props: { style: CSSProperties; data?: ListValues; index
   const { data } = props
   return (
     <div
+      id={props.id}
       className="de-listcard"
       style={props.style}
       role="listbox"
@@ -34,7 +35,7 @@ export function ListCard(props: { style: CSSProperties; data?: ListValues; index
       onContextMenu={(e) => e.stopPropagation()}
     >
       {data?.values.map((v, i) => (
-        <div key={i} ref={i === props.index ? hi : undefined} role="option" aria-selected={i === props.index} className={'de-listcard-item' + (i === props.index ? ' on' : '')} title={v} onClick={() => props.onPick(i)}>
+        <div key={i} id={`${props.id}-${i}`} ref={i === props.index ? hi : undefined} role="option" aria-selected={i === props.index} className={'de-listcard-item' + (i === props.index ? ' on' : '')} title={v} onClick={() => props.onPick(i)}>
           {v}
         </div>
       ))}

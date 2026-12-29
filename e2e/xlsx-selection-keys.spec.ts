@@ -99,17 +99,19 @@ describe('Enter and Tab in a selected block (#203)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('a view that cannot edit goes round the block as well; one cell goes on as before', async () => {
+  test('a view that cannot edit goes round the block as well; from one cell Tab leaves the grid', async () => {
     const v = await serve([sheet([[1, 2, 3], [4, 5, 6]])], false)
     await v.selectRange('A1', 'B2')
     await keys(v, 'Tab', 'Tab')
     await active(v, 'A2')
     expect(await ref(v)).toBe('A1:B2')
     await v.clickCell('A1')
-    await keys(v, 'Tab', 'Tab')
-    expect(await ref(v)).toBe('C1')
     await keys(v, 'Enter')
     expect(await ref(v)).toBe('A2')
+    // (#370: nothing else gets the keyboard out of a read-only sheet)
+    await keys(v, 'Tab')
+    expect(await ref(v)).toBe('A2')
+    expect(await v.page.evaluate(() => !!document.activeElement?.closest('.de-grid'))).toBe(false)
   })
 })
 

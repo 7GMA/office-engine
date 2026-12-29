@@ -193,6 +193,7 @@ export const en = {
   },
 
   toolbar: {
+    label: 'Toolbar',
     fontSize: 'Font size',
     fontSizeDown: 'Decrease font size',
     fontSizeUp: 'Increase font size',
@@ -839,6 +840,7 @@ export const en = {
   },
 
   pptx: {
+    show: 'Slide show',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',
     slideSize: 'Slide size',

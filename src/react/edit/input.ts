@@ -5,6 +5,7 @@
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
 import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { WayOut } from '../common/focus'
 import { cmd, isApple, keyOf } from '../common/keys'
 
 export interface RichPara {
@@ -1067,6 +1068,7 @@ export function focusWithSelection(element: HTMLElement) {
 
 export class RichInput {
   root: HTMLElement | null = null
+  private out = new WayOut()
   private composing: Sel | null = null
   /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
   private takenBack = false
@@ -1625,10 +1627,14 @@ export class RichInput {
   private keyDown(e: KeyboardEvent) {
     if (e.isComposing || this.composing) return
     const k = keyOf(e)
+    // Tab after an Escape that nothing else used is the browser's: the keyboard's way out of the text
+    const leaves = e.key !== 'Escape' && this.out.takes(e)
     if (this.host.shortcut?.(e)) {
       e.preventDefault()
       return
     }
+    if (e.key === 'Escape') return this.out.arm(!e.defaultPrevented)
+    if (leaves) return
     if (cmd(e) && !e.altKey) {
       if (k === 'z') {
         e.preventDefault()
@@ -1884,6 +1890,7 @@ export class RichInput {
     // (not the press that opens a menu over the selection)
     if (!e?.button) this.whole = null
     this.acts++
+    this.out.arm(false)
     this.expected = null
     this.pressed = performance.now()
   }
@@ -1905,6 +1912,7 @@ export class RichInput {
    * lands there. Not when a press of the mouse brings the focus: the caret goes where it was pressed.
    */
   private onFocus = () => {
+    this.out.arm(false)
     if (performance.now() - this.pressed < 100 || this.composing || this.override || !this.lastSel || this.readSel()) return
     this.restore(this.lastSel, false)
   }
