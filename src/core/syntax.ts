@@ -451,7 +451,7 @@ function clike(L: CLike): Lexer {
         i++
         continue
       }
-      if (L.sql && ch === '$') {
+      if (L.sql && ch === '$' && stack[0] !== 'M') {
         // $$…$$, $tag$…$tag$: text, or a program (after AS or DO, on a line of its own…) in colors as before
         DOLLAR.lastIndex = i
         const tag = i && (isWord(cc(line, i - 1)) || line[i - 1] === '$') ? '' : (DOLLAR.exec(line)?.[0] ?? '')
@@ -885,8 +885,19 @@ const sqlCode = clike({
   line: ['--'], block: true, quotes: `'"\``, multi: `'`, names: '"`', doubled: true, sql: true, ci: true, vars: '@$', constCaps: false,
 })
 
-/** SQL, and the programs in $tag$…$tag$: what one opens and leaves open ends with it */
+/** a line of MySQL's client: what ends a statement from here on (not COPY's DELIMITER ',') */
+const DELIMITER = /^\s*delimiter\s+([^\s\w'"]+)(?=\s|$)/i
+
+/**
+ * SQL, and the programs in $tag$…$tag$: what one opens and leaves open ends with it. After "DELIMITER $$", $$ is a
+ * separator and opens nothing (M, the first of the state), up to the next "DELIMITER ;".
+ */
 const sql: Lexer = (line, st, out) => {
+  const own = st === '' || st === 'M' ? DELIMITER.exec(line) : null
+  if (own) {
+    sqlCode(line, 'M', out)
+    return own[1].includes('$') ? 'M' : ''
+  }
   let i = 0
   while (st.includes('D$')) {
     // the first tag in the line that closes a program open since an earlier line
@@ -1441,7 +1452,7 @@ const shell: Lexer = (line, st, out) => {
         i++
       } else if (line[i] === '$') {
         if (line[i + 1] === '(') open(line[i + 2] === '(' ? 'A2' : 'c1')
-        start = i = shVar(line, i, out)
+        start = i = shVar(line, i, out, true)
         cmd = false
       } else {
         put(out, 's', quote)
@@ -1549,25 +1560,39 @@ const shell: Lexer = (line, st, out) => {
   return stack.concat(docs.reverse()).join(S1)
 }
 
+/** ${name-…}, ${name:=…}, + and ?: in "…" the apostrophes of what follows are characters ("${v:-it's}"), not quotes ("${v#'{'}") */
+const WORD_OP = /[!#]?(?:\w{1,100}(?:\[[^\]]{0,100}\])?|[@*#?$!-]):?[-+=?]/y
+
 /**
- * Past the "}" of a ${…} whose text starts at `from`: not one in it (${a#"${b}"/}, ${a:-$(awk '{print $1}')}), nor a
- * quoted one (${a%'}'}, ${a//\}/}). When no other is left (${a#{}), or it is far: the first.
+ * Past the "}" of a ${…} whose text starts at `from` (`dq`: in "…"): not that of a ${…} or a command in it, nor one that
+ * is quoted. A "{" alone counts for nothing. When it is not found, or is far: the first "}".
  */
-function braceEnd(line: string, from: number): number {
+function braceEnd(line: string, from: number, dq: boolean): number {
   const end = Math.min(line.length, from + 1000)
-  let depth = 1
-  let quote = ''
+  const body = (at: number, inQ: boolean) => ((WORD_OP.lastIndex = at), inQ && WORD_OP.test(line) ? 'w' : 'b')
+  // what is open, the innermost last: b a ${…} (w: its apostrophes are characters), ( a command, ` " ' $
+  const open = [body(from, dq)]
   for (let j = from; j < end; j++) {
     const c = line[j]
-    if (c === '\\') j++
-    else if (c === '{') {
-      if (line[j - 1] === '$' || quote === "'") depth++
-    } else if (c === '}') {
-      if (!--depth) return j + 1
-    } else if (c === quote) quote = ''
-    else if (!quote && (c === "'" || c === '"')) {
-      if (line[j + 1] === '}' && line[j + 2] === c) j += 2
-      else quote = c
+    const top = open[open.length - 1]
+    if (top === "'") {
+      if (c === "'") open.pop()
+    } else if (c === '\\') j++
+    else if (top === '$') {
+      if (c === "'") open.pop()
+    } else if (c === "'") {
+      if (top !== '"' && top !== 'w') open.push(line[j - 1] === '$' ? '$' : c)
+    } else if (c === '"' || c === '`') {
+      if (top === c) open.pop()
+      else open.push(c)
+    } else if (c === '$' && line[j + 1] === '{') {
+      open.push(body(j + 2, top === '"' || top === 'w'))
+      j++
+    } else if (c === '(' && (top === '(' || line[j - 1] === '$')) open.push(c)
+    else if (c === ')' && top === '(') open.pop()
+    else if (c === '}' && (top === 'b' || top === 'w')) {
+      open.pop()
+      if (!open.length) return j + 1
     }
   }
   const e = line.indexOf('}', from)
@@ -1575,10 +1600,10 @@ function braceEnd(line: string, from: number): number {
 }
 
 /** $name, ${…}, $( / $(( , $1, $@ */
-function shVar(line: string, i: number, out: Token[]): number {
+function shVar(line: string, i: number, out: Token[], dq = false): number {
   const d = line[i + 1]
   if (d === '{') {
-    const e = braceEnd(line, i + 2)
+    const e = braceEnd(line, i + 2, dq)
     put(out, 'a', line.slice(i, e))
     return e
   }

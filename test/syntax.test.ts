@@ -363,6 +363,13 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('shell', 'find . -exec rm {} \\; -print', ['\\; -print', ''])
   })
 
+  test('shell: the end of ${…} is found past quoted braces, a lone "{", commands and apostrophes', () => {
+    const rest = `; [ -z "$v" ] && { echo empty; }`
+    for (const v of [`"\${v#'{'}"`, `\${v#'{'}`, `"\${v#"{"}"`, '"${v#\\{}"', '"${v#{}"', '"${v%\\}}"', `"\${v%'}'}"`, `\${v%$'\\'}'}`, '"${v:-`echo "}"`}"', `"\${v:-it's}"`, `"\${v//'{'/\${w:-'}'}}"`, `"\${v:-\${w:-it's}}"`, `"\${v:-$(awk '{print $1}' f)}"`, `\${v:-$(f; { echo '}'; })}`]) {
+      check('shell', `v=${v}${rest}`, ['[', 'f', v.split('[').length - 1], ['&&', 'o'], ['empty', ''])
+    }
+  })
+
   test('SQL: a backslash escapes a quote where the line says so', () => {
     check('sql', "INSERT INTO t VALUES ('O\\'Neil', 1);", ["'O\\'Neil'", 's'], ['1', 'n'])
     check('sql', "SELECT 'the boys\\' house', '\\'', '\\\\';", ["'the boys\\' house'", 's'], ["'\\''", 's'])
@@ -407,6 +414,17 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('sql', "SELECT arr[1], arr[n], ARRAY['a', 'b'], ['c'];", ['1', 'n'], ['[n], ARRAY[', ''], ["'a'", 's'], ["'c'", 's'])
     check('sql', "SELECT q'[it's]', nq'!don't!';", ["q'[it's]'", 's'], ["nq'!don't!'", 's'])
     check('sql', "# don't\nSELECT a # b, c #>> '{a}';", ["# don't", 'c'], ["'{a}'", 's'])
+  })
+
+  test('MySQL: after "DELIMITER $$", $$ opens nothing up to the next DELIMITER', () => {
+    const routine = "CREATE PROCEDURE p()\nBEGIN\n-- $$ isn't needed below\nSELECT CONCAT('$$', x), $$;\nEND $$"
+    check('sql', `DELIMITER $$\n${routine}`, ["-- $$ isn't needed below", 'c'], ["'$$'", 's'])
+    check('sql', `delimiter $$\n${routine}\n\n${routine}\nDELIMITER ;`, ["'$$'", 's', 1])
+    check('sql', `DELIMITER $\nCREATE TRIGGER t\n/* $$ isn't\n*/ SELECT = $$ $`, ["$$ isn't", 'c'])
+    // (other signs are those of the statements; the text of $$…$$ is one again after "DELIMITER ;", and with COPY's)
+    check('sql', "DELIMITER //\nSELECT 'a'//\nDELIMITER ;\nSELECT $$it's$$;", ["'a'", 's'], ["$$it's$$", 's'])
+    check('sql', "DELIMITER $$\nSELECT 1 $$\nDELIMITER ;;\nSELECT $$it's$$;;", ["$$it's$$", 's'])
+    check('sql', "COPY t FROM STDIN\n  DELIMITER ',' CSV;\nSELECT $$it's$$;", ["$$it's$$", 's'])
   })
 
   test('YAML: a block scalar ends at the next key of its item', () => {
@@ -550,7 +568,7 @@ describe('the lines of a text being edited (#458)', () => {
   })
 
   test('in the languages with a state of several parts too', () => {
-    const bits = ['a', ' ', '\n', '"', "'", '`', '$(', '((', ')', '<<E\n', '\nE\n', '$$', '$a$', ' as ', "\\'", '{', '}', '${', '<a b=', '<a b="', '/>', '>', '- a: |\n', '    ', '"""']
+    const bits = ['a', ' ', '\n', '"', "'", '`', '$(', '((', ')', '<<E\n', '\nE\n', '$$', '$a$', ' as ', "\\'", '{', '}', '${', '<a b=', '<a b="', '/>', '>', '- a: |\n', '    ', '"""', '\nDELIMITER $$\n', '\nDELIMITER ;\n']
     let seed = 5
     const rand = (n: number) => (seed = (seed * 48271) % 2147483647) % n
     for (const lang of ['shell', 'sql', 'yaml', 'html', 'tsx', 'csharp']) {
