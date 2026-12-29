@@ -960,8 +960,14 @@ export class DocxEditor implements RichHost<Paragraph> {
    * paragraph a page break cuts, the last part says.) `near`: where that part is, or a place before it
    */
   private specOf(list: Block[], parts: Paragraph[], near = 0): ParaSpec {
-    return { ...paraSpec(parts), keepSect: sectAfter(list, list.indexOf(parts[parts.length - 1], near)) }
+    const spec = paraSpec(parts)
+    // (a part of it alone, as the file has it: the undo of typing in it, after a collaborator put a table at its page break)
+    if (parts.length < (this.mostParts.get(spec.pid) ?? 0)) spec.pristine = false
+    return { ...spec, keepSect: sectAfter(list, list.indexOf(parts[parts.length - 1], near)) }
   }
+
+  /** the paragraphs a page break cuts that a change of blocks had to do with, and how many parts each had */
+  private mostParts = new Map<number, number>()
 
   /** the paragraphs that end in blocks [from, to), or before a table there: where, and what each is written to end with (see `sectAfter`) */
   private endsAt(from: number, to: number): Map<number, { at: number; sect: number | boolean }> {
@@ -1813,6 +1819,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
+  /**
+   * `list`, to take the place of the blocks `from`, with what others changed since in the text of the paragraphs that is
+   * moved between them (`now`: those blocks as they are), where that text goes; undefined: they changed none, or that is
+   * not known (collaboration hook)
+   */
+  withTheirs?: (from: Block[], list: Block[], now: Block[], moving: Moved) => Block[] | undefined
+
   /** the same for top-level blocks, those of `side` in place of the `n` at `bi` */
   private bringBlocks(e: Entry, side: 'before' | 'after', bi: number, n: number): Entry {
     const { [side]: list, [side === 'before' ? 'after' : 'before']: from } = e.blocks!
@@ -1824,8 +1837,21 @@ export class DocxEditor implements RichHost<Paragraph> {
     const cut = gone ? parts : []
     // (converted again, as a paragraph's undo is, and as a collaborator's copy converts what the undo brings: the
     // paragraphs the step held may never have been, a paste's runs as the clipboard gave them)
-    const next = this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
+    let theirs = this.moving && !back.held.length && !back.stayed.size ? this.withTheirs?.(from, list, now, this.moving) : undefined
+    // (an empty paragraph that came with a table, which has text of theirs by now: it stays when the table goes)
+    const filled = this.moving || back.held.length || back.stayed.size ? [] : now.filter((b) => b.t === 'p' && plen(b.runs as RRun[]) && !list.some((x) => sameBlock(x, b)) && from.some((x) => x.t === 'p' && sameBlock(x, b) && !plen(x.runs as RRun[])))
+    if (filled.length) {
+      theirs = this.keepCurrent(back.list, from, bi, n)
+      for (const b of filled) {
+        const i = now.slice(0, now.indexOf(b)).reduce((at, x) => Math.max(at, theirs!.findIndex((y) => sameBlock(x, y)) + 1), 0)
+        theirs.splice(i, 0, b)
+      }
+    }
+    if (theirs && notElsewhere(this.st.blocks, bi, n, theirs).length < theirs.length) theirs = undefined
+    const next = theirs ?? this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
     this.replaceBlocks(bi, n + cut.length, next, side === 'before' ? e.selBefore : e.selAfter, false, true)
+    // (the step with their text in it, on both sides; without the paragraphs that stay elsewhere, which may have a part of it)
+    if (theirs || (e.moved && back.stayed.size && !back.held.length)) return { ...(e.whole ?? e), blocks: { bi, before: next, after: next, [side === 'before' ? 'after' : 'before']: now }, at: ++this.tick }
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
@@ -2494,7 +2520,16 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** … the text of `from` cut at `at`, and what is made of it: paragraphs and their text */
   private movesText(from: Paragraph[], to: [pid: number, text: string][], at: number) {
-    const cut = textDiff(linesOf(from), to.map(([, text]) => text).join('\n'))
+    // (with the other parts of a paragraph a page break cuts, as the change is told: a break is like a new paragraph there)
+    const { blocks } = this.st
+    let [i, j] = [blocks.indexOf(from[0]), blocks.indexOf(from[from.length - 1])]
+    const [first, last] = [i, j]
+    while (i > 0 && sameBlock(blocks[i - 1], blocks[i])) i--
+    while (j >= 0 && j + 1 < blocks.length && sameBlock(blocks[j + 1], blocks[j])) j++
+    const [head, tail] = [blocks.slice(Math.max(i, 0), Math.max(first, 0)), blocks.slice(last + 1, j + 1)]
+    const whole = (text: string) => [...(head.length ? [linesOf(head)] : []), text, ...(tail.length ? [linesOf(tail)] : [])].join('\n')
+    if (head.length) at += linesOf(head).length + 1
+    const cut = textDiff(whole(linesOf(from)), whole(to.map(([, text]) => text).join('\n')))
     this.moving = { from: [...new Set(from.map((p) => p.pid!))], to: to.map(([pid]) => pid), slack: (cut?.at ?? at) - at }
   }
 
@@ -2554,18 +2589,39 @@ export class DocxEditor implements RichHost<Paragraph> {
     const removed = was.filter((b): b is Paragraph => b.t === 'p' && b.pid !== undefined && !nextKeys.has(key(b)))
     // (paragraphs new here are converted, as an edit's are: see `commit`)
     const convert = want || added.length > 0
+    for (const [pid, n] of was.reduce((m, b) => (b.t === 'p' && b.pid !== undefined ? m.set(b.pid, (m.get(b.pid) ?? 0) + 1) : m), new Map<number, number>()))
+      if (n > Math.max(1, this.mostParts.get(pid) ?? 0)) this.mostParts.set(pid, n)
     const hadPids = new Set(was.flatMap((b) => (b.t === 'p' ? (b.pid !== undefined ? [b.pid] : []) : pidsIn(b))))
     // paragraphs kept but replaced by another version (undo, collaborators) must reach the worker too
     const beforeObj = new Map(was.map((b) => [key(b), b]))
     const changed = now.some((b) => b.t === 'p' && b.pid !== undefined && beforeObj.has(key(b)) && beforeObj.get(key(b)) !== b)
     const whole = !!anchorP && (added.length > 0 || removed.length > 0 || changed)
     this.writeEnds(ends, bi - 1, whole ? bi : bi + next.length)
-    if (anchorP && whole) {
+    const stays = now.some((b) => b.t === 'tbl' && beforeKeys.has(key(b)))
+    if (stays ? whole || (!anchorP && (added.length || removed.length)) : anchorP && whole) {
       // (a paragraph a page break cuts is written whole: all its parts, as they stand now)
-      const pids = [...new Set(now.flatMap((b) => (b.t === 'p' && b.pid !== undefined ? [b.pid] : [])))]
+      // (a table that stays: the paragraphs on either side of it are written on their own, those after it would stand
+      // before it in the file otherwise)
+      const runs: { from: number; count: number; pids: number[]; here?: number }[] = [{ from: 0, count: 0, pids: [] }]
+      now.forEach((b, i) => {
+        if (b.t === 'tbl' && beforeKeys.has(key(b))) return void runs.push({ from: i + 1, count: 0, pids: [] })
+        const run = runs[runs.length - 1]
+        run.count++
+        if (b.t !== 'p' || b.pid === undefined || runs.some((r) => r.pids.includes(b.pid!))) return
+        run.pids.push(b.pid)
+        if (beforeKeys.has(key(b))) run.here ??= b.pid
+      })
       const at = new Map(now.map((b, i) => [b.t === 'p' ? b.pid : undefined, bi + i]))
-      const specs = pids.map((pid) => this.specOf(this.st.blocks, this.partsOf(this.st.blocks, pid, at.get(pid)!), at.get(pid)))
-      this.sendParas(anchorP.pid!, specs, removed.map((p) => p.pid!), convert)
+      const specs = (pids: number[]) => pids.map((pid) => this.specOf(this.st.blocks, this.partsOf(this.st.blocks, pid, at.get(pid)!), at.get(pid)))
+      let gone = [...new Set(removed.map((p) => p.pid!))]
+      const some = runs.filter((r) => r.pids.length).sort((x, y) => +(x.here === undefined) - +(y.here === undefined))
+      if (gone.length && some[0]?.here === undefined) this.sendParas(gone[0], [], gone.slice(1)), (gone = [])
+      for (const { from, count, pids, here } of some) {
+        const list = specs(pids)
+        if (here !== undefined) this.sendParas(here, list, gone, convert)
+        else this.sendParas(list[0].from, list, [], convert, this.placeAt(bi + from, count))
+        gone = []
+      }
     } else if (!anchorP && (added.length || removed.length)) {
       // no paragraph of the range stays (a table and the empty paragraph after it, taken away or brought back by a
       // collaborator's edit or the undo of it): those going are taken out on their own, those coming are written after
