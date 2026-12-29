@@ -22,6 +22,8 @@ export interface PastedPara {
   level?: number
   /** the first item of a numbered list: the number it has (`<ol start>`, else 1) */
   start?: number
+  /** of a paste: the list item the paragraph is a further one of (`<li><p>a</p><p>b</p></li>`): it stands under the item's text, and has no number */
+  under?: PastedPara
   /** the `<ul>` / `<ol>` the item is one of: the same object for every item of a list, so a numbered one goes on counting after what stands between two of them */
   listId?: object
   /** `rich` only: a table, in place of a paragraph (`runs` is empty) */
@@ -356,8 +358,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const hidden = read.hidden ?? (read.hidden = hiddenBy(styleSheets(root)))
   /** where the block being read stands */
   let place: Place = read.place ?? NOWHERE
+  /** of a paste: the list item being read, once its own paragraph is there */
+  let host: PastedPara | null = null
   const para = (props: Partial<PastedPara> = {}) => {
-    cur = { runs: [], ...(file && place !== NOWHERE ? { place } : {}), ...props }
+    cur = { runs: [], ...(file && place !== NOWHERE ? { place } : {}), ...(host && !props.list && !props.heading ? { under: host } : {}), ...props }
     out.push(cur)
     return cur
   }
@@ -501,7 +505,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           // (every one: two lists one after the other are two lists, the second counting from 1 again)
           olStart = { depth: nextDepth, n: Number.isInteger(n) && n >= 0 && n <= 32767 ? n : 1 }
         }
+        const around = host
+        if (c.paste && el.tagName === 'LI') host = made!
         walk(el, st, nextList, nextDepth, pre || el.tagName === 'PRE', isList ? {} : listId)
+        host = around
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
         const mso = made && !made.list && !made.heading ? msoLevel(css) : null
         if (made && mso) {
@@ -564,6 +571,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     if (listId && n !== undefined) counted.set(listId, Math.min(32767, n + 1))
   }
   out.splice(0, lead)
+  // (nothing stands under an item that is not there)
+  const there = new Set(out)
+  for (const p of out) if (p.under && !there.has(p.under)) delete p.under
   for (const p of out) {
     if (!counted.size) break
     const n = p.listId && counted.get(p.listId)

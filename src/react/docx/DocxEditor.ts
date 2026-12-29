@@ -2727,7 +2727,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   private pasteParas(sel: Sel, paras: PastedPara[]) {
     const lines = paras.map((p) => p.runs as RRun[])
     const headingOf = (p: PastedPara | undefined) => (p?.heading ? this.styles.find((s) => s.name.toLowerCase() === `heading ${p.heading}`)?.id : undefined)
-    const into = this.para(ordered(this, sel)[0].pa)?.sid
+    const at = this.para(ordered(this, sel)[0].pa)
+    const into = at?.sid
     const props = paras.map((p, i) => {
       // a paragraph after a list item is split from it and would stay an item
       const leaves = !p.list && i > 0 && !!paras[i - 1].list
@@ -2735,7 +2736,11 @@ export class DocxEditor implements RichHost<Paragraph> {
       // one after a heading is split from it too, and would be one: it has the style of the paragraph pasted into, unless
       // the heading's style says which one follows
       const over = h || i === 0 ? undefined : headingOf(paras[i - 1])
-      if (!h && !p.list && !leaves && !over) return undefined
+      // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
+      const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
+      // (what comes after one is split from it, and has the indent of the paragraph pasted into again)
+      const back = under === undefined && !!paras[i - 1]?.under
+      if (!h && !p.list && !leaves && !over && !back && under === undefined) return undefined
       return (q: Paragraph) => {
         const plain = over !== undefined && q.sid === over
         const pd: ParaDirty = h ? restyled(q, h) : plain ? { ...q.pd, style: into ?? '', pageBreak: false } : { ...q.pd }
@@ -2745,7 +2750,12 @@ export class DocxEditor implements RichHost<Paragraph> {
           pd.list = p.list
           if (p.level) pd.ilvl = p.level
           else delete pd.ilvl
-        } else if (leaves) pd.list = 'none'
+        } else if (leaves || under !== undefined) pd.list = 'none'
+        if (under !== undefined || back) {
+          pd.indL = under ?? at?.pd?.indL
+          if (pd.indL === undefined) delete pd.indL
+          q = { ...q, ps: { ...q.ps, indL: under ?? at?.ps.indL } }
+        }
         return { ...q, pd, sid: plain ? into : (h ?? q.sid), edited: true }
       }
     })
