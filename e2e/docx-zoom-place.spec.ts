@@ -138,3 +138,20 @@ test('the start of the document stays its start, and a narrower window that fits
   expect((await middle(v, 300)).text).toBe(from.text)
   expect(v.errors).toEqual([])
 })
+
+test('in a box the host shows at half its size the place stays too (#409)', async () => {
+  const v = await open(60)
+  await v.page.evaluate(() => Object.assign(document.querySelector<HTMLElement>('.de-root')!.style, { transform: 'scale(.5)', transformOrigin: '0 0' }))
+  await scrollTo(v, 1800)
+  const mid = () =>
+    v.page.evaluate(() => {
+      const b = document.querySelector('.de-scroll')!.getBoundingClientRect()
+      return document.caretRangeFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)!.startContainer.textContent!.slice(0, 5)
+    })
+  const from = await mid()
+  for (const z of [2, 0.75, 1]) {
+    await zoomTo(v, z)
+    expect(await mid()).toBe(from)
+  }
+  expect(v.errors).toEqual([])
+})

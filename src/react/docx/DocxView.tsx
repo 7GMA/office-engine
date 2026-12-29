@@ -1776,10 +1776,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     let y = at && (at.top + at.bottom) / 2
     if (jumpBi >= 0) at ??= seen(root.querySelector(`[data-pa="${jumpBi}"]`)?.getBoundingClientRect())
     // (a document at its start stays there, unless that takes the caret out of the view)
-    if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > sc.clientHeight)) return
+    if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > box.height)) return
     y ??= at?.top
     // else the middle of the view
-    return placeAt(root, sc, st.blocks, at?.left ?? box.left + sc.clientWidth / 2, y ?? box.top + sc.clientHeight / 2, of, !at)
+    return placeAt(root, sc, st.blocks, at?.left ?? (box.left + box.right) / 2, y ?? (box.top + box.bottom) / 2, of, !at)
   }
   if (zoomed.z !== z) {
     if (!returning.current) zoomed.place = zoomPlace(zoomed.place, z / zoomed.z)

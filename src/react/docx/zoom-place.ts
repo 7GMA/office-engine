@@ -78,7 +78,7 @@ export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: 
   }
 }
 
-/** how far the place is from where it was in the box, as drawn now; undefined when it is not drawn */
+/** how far the place is from where it was in the box, as drawn now (px the box scrolls by); undefined when it is not drawn */
 export function movedBy(root: HTMLElement, sc: HTMLElement, blocks: Block[], p: ZoomPlace): { x: number; y: number } | undefined {
   const page = `.de-page[data-page="${p.page}"]`
   const bi = p.b ? blocks.indexOf(p.b) : -1
@@ -87,8 +87,10 @@ export function movedBy(root: HTMLElement, sc: HTMLElement, blocks: Block[], p: 
   if (!el) return
   const r = el.getBoundingClientRect()
   const box = sc.getBoundingClientRect()
+  const k = (sc.offsetHeight && box.height / sc.offsetHeight) || 1
   let x = r.left + p.fx * r.width + p.left - box.left - p.dx
   if (p.start === 'left') x = Math.min(x, r.left - box.left - START)
-  else if (p.start) x = Math.max(x, r.right - box.left - sc.clientWidth + START)
-  return { x, y: r.top + p.fy * r.height + (bi < 0 ? p.over : 0) - box.top - p.dy }
+  else if (p.start) x = Math.max(x, r.right - box.left - sc.clientWidth * k + START)
+  // (in a box the host shows scaled a pixel scrolled is not one on screen)
+  return { x: x / k, y: (r.top + p.fy * r.height + (bi < 0 ? p.over : 0) - box.top - p.dy) / k }
 }
