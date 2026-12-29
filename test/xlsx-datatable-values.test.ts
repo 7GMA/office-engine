@@ -162,17 +162,60 @@ describe('#724 the results of a what-if data table', () => {
     expect(await show(o, 'B7:B9')).toEqual([['120'], ['80'], ['100']])
   })
 
-  test('a table over many values with a long model takes no more time than its bound', async () => {
+  /** a chain of `n` formulas down column H, from B1 (0.1) and with it at each step */
+  const chain = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`H${i + 1}`, { f: i ? `H${i}+$B$1` : 'B1', v: (i + 1) / 10 }])) as Record<string, CellSpec>
+  const values = (from: number, n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`A${from + i}`, i / 100])) as Record<string, CellSpec>
+
+  test('a table that is too much work keeps no other from being computed, before or behind it', async () => {
+    const o = await open({ B1: 0.1, B2: 1000, ...chain(3000), B6: { f: 'H3000*B2', v: 300000 }, ...values(7, 100), ...table('B7:B106', DOWN), B200: { f: 'B1*B2', v: 100 }, A201: 0.12, A202: 0.08, ...table('B201:B202', DOWN) })
+    const res = await set(o, 'B2', '2000')
+    expect(await show(o, 'B201:B202')).toEqual([['240'], ['160']])
+    expect(res.staleTables).toEqual([{ sheet: 0, r: 6, c: 1 }])
+    expect(await show(o, 'B7:B8')).toEqual([['0'], ['0']])
+    await set(o, 'B2', '3000')
+    expect(await show(o, 'B201:B202')).toEqual([['360'], ['240']])
+    // its model made short: it is computed from then on
+    await set(o, 'H2990', '=B1')
+    expect((await show(o, 'B7:B8')).map(([v]) => Number(v))).toEqual([0, 330])
+  })
+
+  test('all tables of a workbook have a bound together: those it leaves no room for keep their results, the small ones do not', async () => {
+    // (each of the first three is just within what one may take)
+    const tables = Array.from({ length: 3 }, (_, i) => ({ ...values(i * 200 + 10, 100), [`B${i * 200 + 9}`]: { f: 'H1500*B2', v: 0 }, ...table(`B${i * 200 + 10}:B${i * 200 + 109}`, DOWN) }))
+    const o = await open({ B1: 0.1, B2: 1000, ...chain(1500), ...Object.assign({}, ...tables), B700: { f: 'B1*B2', v: 100 }, A701: 0.12, ...table('B701:B701', DOWN) })
+    await set(o, 'B2', '2')
+    expect(await show(o, 'B11:B11')).toEqual([['30']])
+    expect(await show(o, 'B411:B411')).toEqual([['0']])
+    expect(await show(o, 'B701:B701')).toEqual([['0.24']])
+  })
+
+  test('an input cell past the last one used, read by a whole column', async () => {
+    const o = await open({ A3: 1, B6: { f: 'SUM(D:D)+A3', v: 1 }, A7: 1, A8: 2, A9: 3, ...table('B7:B9', 'dt2D="0" dtr="0" r1="D20"') })
+    await set(o, 'A3', '10')
+    expect(await show(o, 'B7:B9')).toEqual([['11'], ['12'], ['13']])
+  })
+
+  test('a table that comes back is of what it reads now', async () => {
+    const o = await open({ ...LOAN, ...table('B7:B9', DOWN) })
+    await set(o, 'B2', '1000')
+    await call(o, 'xlsx.set', 0, [6, 7, 8].map((r) => ({ r, c: 1, input: '' })))
+    await call(o, 'xlsx.undo')
+    expect(await show(o, 'B7:B9')).toEqual([['120'], ['80'], ['100']])
+    expect(await xml(o)).toContain('<f t="dataTable" ref="B7:B9"')
+  })
+
+  test('a table over many values with a long model takes no time at each change', async () => {
     const cells: Record<string, CellSpec> = { B1: 1, B2: 1 }
     cells.D1 = { f: 'B1', v: 1 }
     for (let r = 2; r <= 3000; r++) cells[`D${r}`] = { f: `D${r - 1}+$B$2`, v: r }
     cells.B6 = { f: 'D3000', v: 3000 }
     for (let r = 7; r <= 1006; r++) cells[`A${r}`] = r
     const o = await open({ ...cells, ...table('B7:B1006', DOWN) })
+    expect((await set(o, 'B2', '2')).staleTables).toEqual([{ sheet: 0, r: 6, c: 1 }])
+    // (seen before it is begun, from the formulas: 0.5 s at each change where it was begun and given up)
     const t = performance.now()
-    const res = await set(o, 'B2', '2')
-    expect(performance.now() - t).toBeLessThan(20_000)
-    expect(res.staleTables).toEqual([{ sheet: 0, r: 6, c: 1 }])
+    for (let i = 0; i < 10; i++) expect((await set(o, i % 2 ? 'B2' : 'A9', String(i + 3))).staleTables).toHaveLength(1)
+    expect(performance.now() - t).toBeLessThan(2000)
   }, 60_000)
 })
 
