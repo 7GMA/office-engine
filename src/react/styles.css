@@ -393,18 +393,9 @@
   animation: de-pulse 1.4s ease-in-out infinite;
 }
 @keyframes de-pulse { 50% { opacity: 0.45; } }
-/* a word of letters wider or narrower than their font's: set larger, drawn less high, its foot on the line (see `widened` in docx/render.tsx) */
-.de-wide {
-  display: inline-block;
-  margin-top: -0.3em;
-  line-height: 0;
-  text-indent: 0;
-  white-space: pre;
-  text-decoration: inherit;
-  transform-origin: 0 100%;
-}
-.de-wide::after { content: ''; display: inline-block; }
-/* letters with marks or guide text over them in a line of an exact height: a box of no height, whose foot is on the line */
+/* the guide text of a ruby is no text of the page: who copies, searches or walks through it has the base */
+.de-doc rt[data-guide]::before { content: attr(data-guide); }
+/* text with guide text over it in a line of an exact height: a box of no height, whose foot is on the line */
 .de-flat {
   display: inline-block;
   height: 0;
@@ -413,6 +404,21 @@
   text-indent: 0;
   text-decoration: inherit;
 }
+/* a letter with an emphasis mark in such a line: the mark takes no room of it (see `marked` in docx/render.tsx) */
+.de-em { position: relative; }
+.de-em::before {
+  content: attr(data-em);
+  position: absolute;
+  inset: auto 0 100%;
+  font-size: 0.5em;
+  line-height: 1;
+  letter-spacing: 0;
+  text-align: center;
+  text-indent: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.de-em[data-under]::before { inset: 100% 0 auto; }
 .de-doc {
   color: var(--de-page-ink, #000);
   font-kerning: normal;

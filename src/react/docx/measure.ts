@@ -165,15 +165,24 @@ export function lineStarts(el: HTMLElement, ys: number[]): number[] | undefined 
       runs.push({ o, n: 1, el: sp })
       continue
     }
-    for (let c = sp.firstChild; c; c = c.nextSibling) {
-      if (c.nodeType === 3) {
-        if ((c as Text).length) runs.push({ o, n: (c as Text).length, el: sp, text: c as Text })
+    const within = (el: HTMLElement): boolean => {
+      for (let c = el.firstChild; c; c = c.nextSibling) {
+        const n = c.textContent!.length
+        if (c.nodeType === 3) {
+          if (n) runs.push({ o, n, el: sp, text: c as Text })
+        } else if (c.nodeType !== 1) return false
+        // (the tab has no width of its own: it is where the gap before it is)
+        else if ((c as Element).classList.contains('de-tabchar') && c.textContent === '\t') runs.push({ o, n: 1, el: c as HTMLElement })
+        // (an element for a look of the text, see `letters` in render.tsx)
+        else if (c.nodeName === 'SPAN') {
+          if (!within(c as HTMLElement)) return false
+          continue
+        } else return false
+        o += n
       }
-      // (the tab has no width of its own: it is where the gap before it is)
-      else if (c.nodeType === 1 && (c as Element).classList.contains('de-tabchar') && c.textContent === '\t') runs.push({ o, n: 1, el: c as HTMLElement })
-      else return undefined
-      o += c.textContent!.length
+      return true
     }
+    if (!within(sp)) return undefined
   }
   if (!runs.length) return undefined
   const len = runs[runs.length - 1].o + runs[runs.length - 1].n

@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import { effectOf, hasRtl } from '../../core/docx/charlook'
+import { effectOf } from '../../core/docx/charlook'
 import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
@@ -174,35 +174,24 @@ const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'tex
 /** the style of a run with its box, `sides` of which its neighbours go on with */
 const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => (s.bdr ? { ...css, ...runBoxCss(s.bdr, sides.includes('l'), sides.includes('r')) } : css)
 
-/** the pieces a line can be broken between: spaces, each ideograph with the marks that stay beside it, words up to a hyphen or a slash (60 letters of one at the most) */
-const PIECES = new RegExp(
-  '[ \\u3000]+|[\\p{Ps}\\p{Pi}]*[HAN][\\p{M}\\p{Pe}\\p{Pf}、。，．・：；？！ー]*|[^ \\u3000HAN\\-\\u2010\\u2013\\u2014/]{1,60}[\\-\\u2010\\u2013\\u2014/]*|[\\-\\u2010\\u2013\\u2014/]+'.replaceAll('HAN', '\\u2e80-\\u2fff\\u3001-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef'),
-  'gu',
-)
+/** a letter, a number or a sign, with the marks that belong to it: what has an emphasis mark */
+const MARKED = /([\p{L}\p{N}\p{S}]\p{M}*)/u
+/** the marks of `text-emphasis`, half as large as the text */
+const MARK = { dot: '\u2022', underDot: '\u2022', circle: '\u25e6', comma: '\ufe45' } as const
 
 /**
- * Text with letters wider or narrower than their font's (w:w): each word set as many times larger, which makes it that
- * wide, and drawn that many times less high. (A transform needs a box, and a line is not broken in one: so each word is
- * one. Right-to-left words would then stand in the wrong order: that text keeps its width, in the PDF too.)
+ * Text with a mark at each letter that takes no room of its line, for lines of an exact height: `text-emphasis` makes a
+ * line higher. (Elements in the line, not boxes: a line is broken where it is without them.)
  */
-function widened(node: ReactNode, cw: number, flat?: CSSProperties): ReactNode {
-  const fontSize = `${cw}em`
-  return inPieces(node, (w, key) => {
-    if (/^[ \u3000]/.test(w)) return <span key={key} style={{ fontSize, lineHeight: 0 }}>{w}</span>
-    const word = <span key={key} className="de-wide" style={{ ...flat, fontSize, transform: `scaleY(${+(1 / cw).toFixed(4)})` }}>{w}</span>
-    return flat ? <span key={key} className="de-flat">{word}</span> : word
-  })
-}
-function inPieces(node: ReactNode, draw: (piece: string, key: string) => ReactNode): ReactNode {
-  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{inPieces(x as ReactNode, draw)}</Fragment>)
-  if (typeof node !== 'string' || !node || hasRtl(node)) return node
-  return node.split(/([\n\t])/).map((line, k) => (line === '\n' || line === '\t' ? line : (line.match(PIECES) ?? []).map((w, i) => draw(w, `${k}.${i}`))))
+function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{marked(x as ReactNode, em)}</Fragment>)
+  if (typeof node !== 'string' || !node) return node
+  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
 }
 
-/** the text of a run as it is drawn, where its look needs elements inside. `exact`: marks over the letters must not make the line higher (`.de-flat`) */
+/** the text of a run as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height */
 function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
-  const flat = exact && s.em ? emphasis(s.em) : undefined
-  const text = s.cw ? widened(node, s.cw, flat) : flat ? inPieces(node, (w, key) => (/^[ \u3000]/.test(w) ? w : <span key={key} className="de-flat"><span style={flat}>{w}</span></span>)) : node
+  const text = exact && s.em ? marked(node, s.em) : node
   return struckApart(s) ? <span style={{ textDecorationLine: 'line-through', textDecorationStyle: s.dstrike ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span> : text
 }
 
@@ -230,7 +219,7 @@ function exactFont(p: Paragraph): CSSProperties | undefined {
 }
 /** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
 const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
-/** (raised text is moved in it: what stands higher on a line makes it grow; marks are drawn by the elements inside, see `letters`) */
+/** (raised text is moved in it: what stands higher on a line makes it grow; emphasis marks are drawn by the elements inside, see `marked`) */
 const inExact = (css: CSSProperties, exact: boolean | undefined, s?: RunStyle): CSSProperties =>
   exact ? { ...EXACT, ...css, ...(s?.pos ? { verticalAlign: s.va && (s.va === 'sup' ? 'super' : 'sub'), position: 'relative', bottom: `${s.pos}pt` } : {}), ...(s?.em ? { textEmphasis: undefined } : {}) } : css
 /** (what has lines of its own in it: the font only) */
@@ -567,7 +556,8 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: R
             <span className={exact ? 'de-flat' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
                 {letters(x.s, x.text)}
-                <rt style={runCss(x.ruby.s)}>{x.ruby.text}</rt>
+                {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
+                <rt style={runCss(x.ruby.s)} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (

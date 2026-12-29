@@ -1,4 +1,4 @@
-/** Rarer character formats: colored underlines, boxes, raised text, letter width, emphasis marks, effects and ruby (#326) */
+/** Rarer character formats: colored underlines, boxes, raised text, emphasis marks, effects and ruby (#326) */
 import { expect, test } from 'bun:test'
 import { bareDocx, para } from '../test/docx-builder'
 import { OpcPackage } from '../src/core/opc'
@@ -33,6 +33,8 @@ const box = (v: Viewer, text: string) =>
       return { x: b.left, r: b.right, y: b.top, b: b.bottom, w: b.width }
     }
   }, text).then((b) => b!)
+/** the box of the guide text of the first ruby */
+const guideBox = (v: Viewer) => v.page.evaluate(() => { const b = document.querySelector('.de-page rt')!.getBoundingClientRect(); return { x: b.left, r: b.right, y: b.top, b: b.bottom, w: b.width } })
 const css = (v: Viewer, text: string, ...names: string[]) =>
   v.page.evaluate(([text, ...names]) => {
     const el = [...document.querySelectorAll('.de-page [data-o]')].find((e) => e.textContent === text)!
@@ -69,38 +71,17 @@ test('underline color, box, raised text, marks and effects are drawn, and the te
   expect(v.errors).toEqual([])
 })
 
-test('wider and narrower letters take their room, wrap at words, and are typed in and undone (#326)', async () => {
-  const v = await serve(p(run('measure ', '<w:w w:val="200"/>') + run('next')) + p(run('measure next')) + p(run('alpha beta gamma delta '.repeat(6), '<w:w w:val="150"/>')), { editable: true, onSave: true })
-  const width = async () => (await box(v, 'measure')).w
-  const plain = await v.page.evaluate(() => { const n = document.querySelectorAll('.de-page .de-p')[1].querySelector('[data-o]')!.firstChild!; const r = document.createRange(); r.setStart(n, 0); r.setEnd(n, 7); return r.getBoundingClientRect().width })
-  expect((await width()) / plain).toBeCloseTo(2, 1)
-  // (as high as other text, on the same line)
-  const [wide, next] = [await box(v, 'measure'), await box(v, 'next')]
-  expect(Math.abs(wide.b - next.b)).toBeLessThan(1.5)
-  expect(Math.abs(wide.b - wide.y - (next.b - next.y))).toBeLessThan(1.5)
-  // the long paragraph is of several lines, none past the margin
-  const tops = await v.page.evaluate(() => { const el = document.querySelectorAll('.de-page .de-p')[2]; const right = el.getBoundingClientRect().right; const rs = [...el.querySelectorAll('.de-wide')].map((e) => e.getBoundingClientRect()); return [new Set(rs.map((r) => Math.round(r.bottom))).size, rs.every((r) => r.right <= right + 1)] })
-  expect(tops[0]).toBeGreaterThan(1)
-  expect(tops[1]).toBe(true)
-  const before = await width()
-  await v.selectText('measure', 'end')
-  await v.page.keyboard.type('ment of')
-  await v.page.waitForTimeout(200)
-  expect(await v.page.locator('.de-page .de-p').first().innerText()).toBe('measurement of next')
-  expect(await v.page.locator('.de-page .de-wide').first().innerText()).toBe('measurement')
-  expect(await documentXml(v)).toContain('<w:w w:val="200"/>')
-  await v.page.keyboard.press('ControlOrMeta+z')
-  await v.page.waitForTimeout(200)
-  expect(await v.page.locator('.de-page .de-p').first().innerText()).toBe('measure next')
-  expect(await width()).toBeCloseTo(before, 0)
-  expect(v.errors).toEqual([])
-})
-
 test('ruby: the guide text is over its base, the two are one object, and the file keeps them (#326)', async () => {
   const v = await serve(p(run('one ') + RUBY + run(' two')) + para('next'), { editable: true, onSave: true })
-  const [base, guide] = [await box(v, 'BASE'), await box(v, 'kana guide')]
+  const [base, guide] = [await box(v, 'BASE'), await guideBox(v)]
   expect(guide.b).toBeLessThanOrEqual(base.y + 2)
   expect(Math.abs((guide.x + guide.r) / 2 - (base.x + base.r) / 2)).toBeLessThan(1.5)
+  expect(guide.w).toBeGreaterThan(15)
+  // the End key goes to the end of the line, not of the ruby
+  await v.selectText('one ', 'start')
+  await v.page.keyboard.press('Shift+End')
+  await v.page.waitForTimeout(150)
+  expect(await v.page.evaluate(() => getSelection()!.toString())).toBe('one BASE two')
   await v.selectText('one ', 'end')
   // (one step over it)
   await v.page.keyboard.press('ArrowRight')
@@ -115,20 +96,20 @@ test('ruby: the guide text is over its base, the two are one object, and the fil
   expect(await v.page.locator('.de-page ruby').count()).toBe(0)
   await v.page.keyboard.press('ControlOrMeta+z')
   await v.page.waitForTimeout(200)
-  expect(await v.page.locator('.de-page rt').innerText()).toBe('kana guide')
+  expect(await v.page.locator('.de-page rt').getAttribute('data-guide')).toBe('kana guide')
   expect(v.errors).toEqual([])
 })
 
 test('a line of an exact height keeps it, whatever is over or beside the letters in it (#326)', async () => {
-  const looks = ['', '<w:position w:val="24"/>', '<w:w w:val="150"/>', BOX, '<w:em w:val="dot"/>', '<w:em w:val="dot"/><w:w w:val="150"/>']
+  const looks = ['', '<w:position w:val="24"/>', BOX, '<w:em w:val="dot"/>', '<w:em w:val="underDot"/>']
   const exact = (runs: string) => `<w:p><w:pPr><w:spacing w:line="240" w:lineRule="exact"/></w:pPr>${run('text ')}${runs}</w:p>`
   const v = await serve([...looks.map((x) => exact(run('word', x))), exact(RUBY)].join(''))
   const lines = await v.page.evaluate(() => [...document.querySelectorAll('.de-page .de-p')].map((e) => Math.round(e.getBoundingClientRect().height)))
   expect(lines).toEqual(lines.map(() => lines[0]))
   // the guide text is over its base there too, and the letters with marks are on the line of the text before them
-  const [base, guide] = [await box(v, 'BASE'), await box(v, 'kana guide')]
+  const [base, guide] = [await box(v, 'BASE'), await guideBox(v)]
   expect(guide.b).toBeLessThanOrEqual(base.y + 6)
-  const feet = await v.page.evaluate(() => [4, 5].map((i) => {
+  const feet = await v.page.evaluate(() => [3, 4].map((i) => {
     const [a, b] = [...document.querySelectorAll('.de-page .de-p')[i].querySelectorAll('[data-o]')].map((e) => { const r = document.createRange(); let n: Node = e; while (n.firstChild) n = n.firstChild; r.selectNode(n); return r.getBoundingClientRect().bottom })
     return Math.abs(a - b)
   }))
@@ -144,4 +125,107 @@ test('in a right-to-left paragraph a box over two runs is open between them, and
   expect([edges[1][0], edges[1][edges[1].length - 1]]).toEqual(['l', 'r'])
   expect(edges[1].join('')).toBe('lr')
   expect(v.errors).toEqual([])
+})
+
+test('copied or dragged text has the base of a ruby, not the guide over it (#326)', async () => {
+  const cell = (runs: string) => `<w:tc><w:p>${runs}</w:p></w:tc>`
+  const v = await serve(p(run('a ') + RUBY + run(' b')) + para('end') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>${cell(run('left ') + RUBY)}${cell(run('right'))}</w:tr></w:tbl><w:p/>`, { editable: true, onSave: true })
+  await v.page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  const select = async (from: string, to: string) => {
+    await v.page.evaluate(([from, to]) => {
+      const root = document.querySelector<HTMLElement>('.de-pages')!
+      const at = (text: string) => { const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let n = w.nextNode(); while (n && n.nodeValue !== text) n = w.nextNode(); return n! }
+      root.focus()
+      const [r, end] = [document.createRange(), at(to)]
+      r.setStart(at(from), 0)
+      r.setEnd(end, end.nodeValue!.length)
+      getSelection()!.removeAllRanges()
+      getSelection()!.addRange(r)
+    }, [from, to])
+    await v.page.waitForTimeout(150)
+  }
+  const copied = async () => {
+    await v.page.keyboard.press('ControlOrMeta+c')
+    await v.page.waitForTimeout(150)
+    return v.page.evaluate(async () => {
+      const [it] = await navigator.clipboard.read()
+      const read = async (type: string) => (await it.getType(type)).text()
+      return [await read('text/plain'), new DOMParser().parseFromString(await read('text/html'), 'text/html').body.textContent!.replace(/\n/g, '')]
+    })
+  }
+  await select('a ', ' b')
+  expect(await copied()).toEqual(['a BASE b', 'a BASE b'])
+  await v.page.evaluate(() => document.addEventListener('dragstart', (e) => ((window as unknown as { dragged: string }).dragged = e.dataTransfer!.getData('text/plain')), { once: true }))
+  const from = await box(v, 'BASE')
+  await v.page.mouse.move((from.x + from.r) / 2, (from.y + from.b) / 2)
+  await v.page.mouse.down()
+  await v.page.mouse.move(from.x + 60, from.y + 40, { steps: 5 })
+  expect(await v.page.evaluate(() => (window as unknown as { dragged?: string }).dragged)).toBe('a BASE b')
+  await v.page.keyboard.press('Escape')
+  await v.page.mouse.up()
+  await v.selectText('end', 'end')
+  await v.page.keyboard.press('ControlOrMeta+v')
+  await v.page.waitForTimeout(300)
+  expect(await v.page.locator('.de-page .de-p').nth(1).innerText()).toBe('enda BASE b')
+  await select('left ', 'right')
+  expect(await copied()).toEqual(['left BASE\tright', 'left BASEright'])
+  expect(v.errors).toEqual([])
+})
+
+test('a line under and a line through the text are both drawn, and lines break where they do in plain text (#326)', async () => {
+  const BOTH = '<w:u w:val="single" w:color="FF0000"/><w:strike/>'
+  const EM = '<w:em w:val="dot"/>'
+  const words = (f: string, bold = '<w:b/>') => run('alpha beta Hel', f) + run('lo', f + bold) + run(' gamma-delta ', f) + run('漢字、漢字', f) + run(` ${'long'.repeat(30)} end`, f)
+  const at = (runs: string, exact: boolean, right: number) => `<w:p><w:pPr><w:keepLines/>${exact ? '<w:spacing w:line="300" w:lineRule="exact"/>' : ''}<w:ind w:right="${right}"/></w:pPr>${runs}</w:p>`
+  const rights = Array.from({ length: 14 }, (_, i) => 5200 + i * 130)
+  for (const [f, exact] of [[BOTH, false], [BOTH + EM, true], [EM, true]] as const) {
+    const v = await serve(rights.flatMap((right) => [at(words(''), exact, right), at(words(f), exact, right)]).join(''))
+    await v.page.setViewportSize({ width: 1200, height: 7000 })
+    await v.page.waitForFunction((n) => document.querySelectorAll('.de-page .de-p').length >= n, rights.length * 2)
+    /** the text of each line of each paragraph */
+    const lines = await v.page.evaluate(() => [...document.querySelectorAll('.de-page .de-p')].map((p) => {
+      const out: [number, string][] = []
+      const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT)
+      for (let n = w.nextNode(); n; n = w.nextNode()) for (let i = 0; i < n.nodeValue!.length; i++) {
+        const r = document.createRange()
+        r.setStart(n, i)
+        r.setEnd(n, i + 1)
+        const y = r.getBoundingClientRect().bottom
+        if (/\s/.test(n.nodeValue![i])) continue
+        if (!out.length || y - out[out.length - 1][0] > 8) out.push([y, ''])
+        out[out.length - 1][1] += n.nodeValue![i]
+      }
+      return out.map((l) => l[1])
+    }))
+    expect(lines.length).toBe(rights.length * 2)
+    rights.forEach((right, i) => expect([right, ...lines[i * 2 + 1]]).toEqual([right, ...lines[i * 2]]))
+    if (f === EM) continue
+    // both lines are on elements the text is in, with nothing between that keeps a line out
+    const drawn = await v.page.evaluate(() => [...document.querySelectorAll('.de-page [data-o]')].filter((e) => getComputedStyle(e).textDecorationLine === 'underline').slice(0, 400).map((e) => {
+      let n: Node = e
+      while (n.firstChild) n = n.firstChild
+      const lines: string[] = []
+      for (let x = n.parentElement!; ; x = x.parentElement!) {
+        const s = getComputedStyle(x)
+        if (s.display !== 'inline') lines.push(s.display)
+        if (s.textDecorationLine !== 'none') lines.push(`${s.textDecorationLine} ${s.textDecorationColor}`)
+        if (x === e) return lines.join(', ')
+      }
+    }))
+    expect([...new Set(drawn)]).toEqual(['line-through rgb(0, 0, 0), underline rgb(255, 0, 0)'])
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('a long paragraph with such text goes on on the next page as any other (#326)', async () => {
+  const words = (f: string) => Array.from({ length: 80 }, (_, i) => run(`word${i} and some more words `, i % 2 ? '' : f)).join('')
+  const first = async (f: string) => {
+    const v = await serve(para('above').repeat(30) + p(words(f)) + para('below'))
+    await v.page.setViewportSize({ width: 1200, height: 3000 })
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-page').length >= 2)
+    return v.page.evaluate(() => document.querySelector('.de-page')!.textContent!.trim().slice(-60))
+  }
+  const plain = await first('')
+  expect(plain).toMatch(/words$/)
+  expect(await first('<w:u w:val="single" w:color="FF0000"/><w:strike/>')).toBe(plain)
 })

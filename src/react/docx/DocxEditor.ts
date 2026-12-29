@@ -2326,7 +2326,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
     const r = this.cellRange(sel)
     if (r && r.cells > 1) {
-      const cells = tableOfCells(r.t, r.rect)
+      const cells = withoutGuides(tableOfCells(r.t, r.rect))
       data.setData('text/html', docxBodyHtml([cells], undefined, 'clipboard'))
       data.setData('text/plain', docxToText([cells]).replace(/\n$/, ''))
       if (cut) this.emptyCells(r)
@@ -4109,6 +4109,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!r || r.cells < 2) return
     for (const c of cellsIn(r.t, r.rect)) root.querySelector(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
   }
+}
+
+/** a block to be copied: of a ruby the text without the guide over it, as the browser copies it from the page */
+function withoutGuides<B extends Block>(b: B): B {
+  if (b.t === 'p') return b.runs.some((r) => r.t === 'ref' && r.ruby) ? { ...b, runs: b.runs.map((r) => (r.t === 'ref' && r.ruby ? { ...r, ruby: undefined } : r)) } : b
+  if (b.t !== 'tbl') return b
+  return { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(withoutGuides) })) })) }
 }
 
 /** whether the clipboard has all a paragraph holds: text, formulas, pictures that are an address */

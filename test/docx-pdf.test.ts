@@ -154,18 +154,15 @@ describe('rarer character formats (#326)', () => {
     expect(await at('0')).toEqual([0, 16])
     expect(await at('12')).toEqual([-8, 16])
     expect(await at('-12')).toEqual([8, 24])
+    // (not one of an exact height, whose text stands where it does without them: the same for marks)
+    const exact = async (rPr: string) => {
+      const p = (await layout(`<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr>${r('a')}${r('b', rPr)}</w:p>${para('next')}`))[0]
+      return ['a', 'next'].map((t) => texts(p.items).find((x) => x.text.startsWith(t))!.y)
+    }
+    const plain = await exact('<w:b/>')
+    for (const rPr of ['<w:position w:val="12"/>', '<w:position w:val="-12"/>', '<w:em w:val="dot"/>', '<w:em w:val="underDot"/>']) expect([rPr, ...(await exact(`<w:b/>${rPr}`))]).toEqual([rPr, ...plain])
     const p = await page(r('b', '<w:position w:val="12"/>'))
     expect(texts(p.items).find((x) => x.text === 'next')!.y - texts(p.items)[0].y).toBeCloseTo(24, 1)
-  })
-
-  test('letters of another width take that much of the line, and are stretched', async () => {
-    const wide = (p: Page) => p.items.flatMap((it) => (it.t === 'group' ? [it.transform] : []))
-    const p = await page(r('ab ', '<w:w w:val="200"/>') + r('c'))
-    expect(wide(p)).toEqual([[2, 0, 0, 1, 96, 0]])
-    expect(texts(p.items).find((x) => x.text === 'c')!.x).toBe(96 + 2 * 32 + 16)
-    // (38 characters of 16 px are a line of 624 px; half of that when they are twice as wide)
-    expect(lines(await page(r('a'.repeat(39), '<w:w w:val="200"/>'))).filter((l) => /^a/.test(l.text)).map((l) => l.text.length)).toEqual([19, 19, 1])
-    for (const v of ['0', '-5', '601', 'x', '100']) expect(wide(await page(r('ab', `<w:w w:val="${v}"/>`)))).toEqual([])
   })
 
   test('an emphasis mark over each letter, none over spaces and punctuation', async () => {
@@ -185,6 +182,24 @@ describe('rarer character formats (#326)', () => {
     expect(ts[2].fill).toMatchObject({ r: 255, g: 255, b: 255 })
     expect(texts((await page(r('ab', '<w:emboss/><w:color w:val="FF0000"/>'))).items)[2].fill).toMatchObject({ r: 255, g: 0, b: 0 })
   })
+
+  for (const [kind, font] of [['a font in the file', undefined], ['a standard font', []]] as const)
+    test(`who searches or copies the PDF finds text with an effect once: ${kind}`, async () => {
+      const { input } = await open(['shadow', 'emboss', 'imprint', 'outline'].map((fx) => `<w:p>${r(`Secret ${fx}`, `<w:${fx}/>`)}</w:p>`).join(''))
+      const pages = await docxPages(input, { fonts: font ? new FontBook([]) : fonts(), part: async () => null })
+      expect(texts(pages[0].items).filter((x) => x.echo).length).toBeGreaterThanOrEqual(5)
+      const pdf = await writePdf(pages)
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      const doc = await pdfjs.getDocument({ data: pdf, useSystemFonts: false, isEvalSupported: false }).promise
+      const page1 = await doc.getPage(1)
+      const read = (await page1.getTextContent()).items.map((x) => ('str' in x ? x.str + (x.hasEOL ? '\n' : '') : '')).join('')
+      // (what is under the letters is drawn all the same: a pattern each)
+      const { fnArray, argsArray } = await page1.getOperatorList()
+      const patterns = fnArray.filter((f, i) => f === pdfjs.OPS.setFillColorN && argsArray[i][0] === 'TilingPattern').length
+      await doc.destroy()
+      expect(read.split('\n').map((l) => l.trim())).toEqual(['Secret shadow', 'Secret emboss', 'Secret imprint', 'Secret outline'])
+      expect(patterns).toBe(texts(pages[0].items).filter((x) => x.echo).length)
+    })
 
   test('ruby: the guide text stands over the middle of its base, the wider one takes the room', async () => {
     const ruby = (base: string, rt: string) => `<w:r><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>${rt}</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>${base}</w:t></w:r></w:rubyBase></w:ruby></w:r>`

@@ -25,12 +25,3 @@ export function effectOf(s: RunStyle): Effect | undefined {
   if (!s.outline && !s.shadow) return undefined
   return { ...(s.outline ? { line: 0.03 } : {}), ...(s.shadow ? { under: [[0.07, 0.07, '#a6a6a6']] } : {}) }
 }
-
-/** letters this many times as wide as they are high at the most and at the least (w:w: 1 to 600 %) */
-export const widthOf = (v: string | undefined): number | undefined => {
-  const n = parseFloat(v ?? '')
-  return n >= 1 && n <= 600 ? n / 100 : undefined
-}
-
-/** the text has right-to-left letters: such text keeps the width of its letters (its words could not be set wider one by one) */
-export const hasRtl = (text: string) => /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u.test(text)

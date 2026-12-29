@@ -584,10 +584,10 @@ export function collectParas(roots: XEl[], into = new Map<XEl, number>()): Map<X
   return into
 }
 
-/** the look of a list marker: the paragraph mark's (`markRs`) with its level's, never underlined, highlighted, boxed or widened */
+/** the look of a list marker: the paragraph mark's (`markRs`) with its level's, never underlined, highlighted or boxed */
 export function markerLook(markRs: RunStyle, levelRs: RunStyle | undefined): RunStyle {
   const ms = merge<RunStyle>(markRs, levelRs)
-  for (const k of ['u', 'uc', 'hl', 'bdr', 'em', 'cw'] as const) delete ms[k]
+  for (const k of ['u', 'uc', 'hl', 'bdr', 'em'] as const) delete ms[k]
   return ms
 }
 

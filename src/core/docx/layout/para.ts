@@ -21,7 +21,7 @@ import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
-import { effectOf, hasRtl, type Effect } from '../charlook'
+import { effectOf, type Effect } from '../charlook'
 import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
@@ -68,10 +68,10 @@ export interface TextSeg {
   desc: number
   gap: number
   underline?: { kind: string; pos: number; th: number; color: Rgba }
+  /** how much of `rise` is asked for by itself (w:position), px */
+  pos?: number
   /** the box around it (w:bdr) */
   bdr?: Border
-  /** letters this many times as wide as their font has them (their advances are) */
-  wide?: number
   /** the marks over or under its letters: how large (px), and the room they take of the line above and below the text */
   marks?: { kind: NonNullable<RunStyle['em']>; size: number; up: number; down: number }
   fx?: Effect
@@ -330,7 +330,6 @@ type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; 
  */
 async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra & { dirs?: Uint8Array; base?: 0 | 1 }): Promise<TextSeg[]> {
   const { dirs: given, base = 0, around: outer, ...rest } = extra
-  if (s.cw && hasRtl(text)) s = { ...s, cw: undefined }
   const dirs = given && given.length === text.length ? given : base || RTL.test(text) ? resolveBidi(text, base) : undefined
   if (!dirs) return measureOne(env, text, s, rest, undefined, outer)
   const out: TextSeg[] = []
@@ -364,9 +363,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   // character spacing as Word allows it (-1584 to 1584 pt)
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  // (letters of another width: measured as they are, then all made wider with what is between them)
-  const wide = s.cw ?? 1
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing / wide, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -376,7 +373,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       const k = size / p.font.unitsPerEm
       const r = p.run
       const clusters = r.clusters.map((c) => c + p.from)
-      const advances = r.advances.map((a) => a * k * wide)
+      const advances = r.advances.map((a) => a * k)
       clusters.forEach((c, i) => ((adv[c] += advances[i]), (starts[c] = 1)))
       const synthetic = { bold: weight >= 600 && p.font.weight < 600, italic: !!s.i && !p.font.italic }
       pieces.push({
@@ -413,7 +410,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(lvl !== undefined && lvl & 1 ? mirrored(cp) : cp)
-        const w = ((stdAdvance(cp, code, !!s.b) * size) / 1000) * wide + (isHidden(cp) ? 0 : spacing)
+        const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)
@@ -447,8 +444,8 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     desc: metrics.desc,
     gap: metrics.gap,
     ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: tcColor ?? color(s.uc) ?? fg } } : {}),
+    ...(s.pos ? { pos: s.pos * PX } : {}),
     ...(s.bdr ? { bdr: s.bdr } : {}),
-    ...(s.cw ? { wide } : {}),
     ...(s.em ? { marks: { kind: s.em, size, up: s.em === 'underDot' ? 0 : (metrics.asc + metrics.desc) / 2, down: s.em === 'underDot' ? (metrics.asc + metrics.desc) / 2 : 0 } } : {}),
     ...(fx ? { fx } : {}),
     ...(s.strike || s.dstrike || tc?.k === 'del' ? { strike: { n: s.dstrike ? 2 : 1, pos: metrics.st[0], th: metrics.st[1] } } : {}),
@@ -968,14 +965,17 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   let desc = 0
   let gap = 0
   let obj = 0
+  const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
         if (s.text) [asc, desc, gap] = [Math.max(asc, s.text.asc), Math.max(desc, s.text.desc), Math.max(gap, s.text.gap)]
       } else if (b > a || s.text.length === 0) {
-        asc = Math.max(asc, s.asc + (s.marks?.up ?? 0) + Math.max(0, s.rise))
-        desc = Math.max(desc, s.desc + (s.marks?.down ?? 0) - Math.min(0, s.rise))
+        // (in a line of an exact height marks and raised or lowered text leave the other text where it is)
+        const rise = exact ? s.rise - (s.pos ?? 0) : s.rise
+        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise))
+        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) - Math.min(0, rise))
         gap = Math.max(gap, s.gap)
       }
     })
@@ -1465,25 +1465,21 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
       const endAt = clusterEnd(s, Math.max(first, last), to)
       const t = s.text.slice(Math.min(first, last), endAt)
       if (s.color.a > 0 && /\S/.test(text)) {
-        // (letters of another width are drawn as they are, and stretched together)
-        const wide = s.wide
         const item: Extract<DrawItem, { t: 'text' }> = {
           t: 'text',
-          x: wide ? 0 : px,
+          x: px,
           y,
           size: s.size,
           font: p.font,
           glyphs: [...glyphs],
-          advances: wide ? advances.map((v) => v / wide) : [...advances],
+          advances: [...advances],
           ...(p.dx ? { dx: [...dx], dy: [...dy] } : {}),
           text: t,
           clusters: clusters.map((c) => c - Math.min(first, last)),
           fill: s.color,
           ...(p.synthetic ? { synthetic: p.synthetic } : {}),
         }
-        const items = s.fx ? effectItems(item, s.fx) : [item]
-        if (wide) out.push({ t: 'group', transform: [wide, 0, 0, 1, px, 0], items })
-        else out.push(...items)
+        out.push(...(s.fx ? effectItems(item, s.fx) : [item]))
       }
       glyphs.length = advances.length = clusters.length = dx.length = dy.length = 0
     }

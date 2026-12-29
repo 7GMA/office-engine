@@ -25,8 +25,6 @@ export interface RunStyle {
   bdr?: Border
   /** pt the text stands above its line, below it when under 0 (w:position) */
   pos?: number
-  /** how wide the letters are, 1 as their font has them (w:w) */
-  cw?: number
   /** marks over each letter, or dots under it (w:em) */
   em?: 'dot' | 'comma' | 'circle' | 'underDot'
   outline?: boolean

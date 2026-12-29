@@ -432,7 +432,7 @@ class PdfWriter {
       case 'path':
         return this.path(it, ctx)
       case 'text':
-        return this.text(it, ctx)
+        return it.echo ? this.echo(it, ctx) : this.text(it, ctx)
       case 'image':
         return this.image(it, ctx)
       case 'link': {
@@ -558,6 +558,28 @@ class PdfWriter {
 
   private patterns = 0
 
+  /**
+   * Text that is only a look of other text (its shadow): a rectangle filled with a pattern that holds the glyphs. No
+   * reader takes what a pattern draws for text, so a search and a copy have it once. (An empty ActualText is not known
+   * to every reader, pdf.js among them.)
+   */
+  private async echo(item: Extract<DrawItem, { t: 'text' }>, ctx: Ctx) {
+    const back = invert(ctx.base)
+    if (!back) return
+    const inner: Ctx = { ops: [], m: ctx.m, base: ctx.m, page: ctx.page, links: [], res: new Set() }
+    this.text(item, inner)
+    if (!inner.ops.length) return
+    // (room for what hangs out of the letters' own boxes)
+    const room = item.size * 2
+    const w = item.advances.reduce((a, b) => a + b, 0) + room * 2
+    const [x, y, h] = [item.x - room, item.y - room, room * 2]
+    const ref = this.alloc()
+    const name = `P${++this.patterns}`
+    await this.stream(ref, `/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[${[x, y, x + w, y + h].map(n).join(' ')}]/XStep ${n(w)}/YStep ${n(h)}/Matrix[${multiply(ctx.m, back).map(nm).join(' ')}]/Resources ${this.resources(inner.res)}`, latin1(inner.ops.join('\n')))
+    ctx.res.add(`P ${name} ${ref}`)
+    ctx.ops.push('q', `/Pattern cs /${name} scn`, `${[x, y, w, h].map(n).join(' ')} re f`, 'Q')
+  }
+
   /** the gradient's alphas as a soft mask, made current: a mask of the same shading in gray */
   private async gradientMask(ctx: Ctx, p: Exclude<Paint, { t: 'color' }>, clip: string) {
     const inner: Ctx = { ops: [], m: ctx.m, base: ctx.m, page: ctx.page, links: [], res: new Set() }
@@ -640,8 +662,8 @@ class PdfWriter {
     const k = it.size / font.unitsPerEm
     // a glyph stands for one text in the whole file: where this text has it stand for another (a ligature of the font
     // and the one character U+FB01), the text is given as it is
-    const actual = item.echo || it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => !use.split.has(splitKey(g, texts[i])) && use.glyphs.get(g) !== texts[i])
-    if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(item.echo ? '' : it.text)}>>BDC`)
+    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => !use.split.has(splitKey(g, texts[i])) && use.glyphs.get(g) !== texts[i])
+    if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
     // (the split glyphs are numbers below zero from here on: each copy its own)
     const set = use.split.size ? parted(it, texts, use.split) : it
     this.glyphText(
