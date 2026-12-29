@@ -7,6 +7,9 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
+import { shownBlocks } from '../hidden'
+import { keepBreak, keptRows, repeatsHead } from '../keep-rows'
+import { withoutHidden } from '../table-look'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection } from '../sections'
@@ -157,7 +160,7 @@ export function held(items: DrawItem[]): number {
 
 /** Flows a document into pages of drawing commands. */
 export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): Promise<Page[]> {
-  const { input, marks } = await styledInput(given)
+  const { input, marks } = await styledInput(withoutGone(given))
   // the fields of the body that need what a whole pass finds: a second pass shows them (a third when pages moved)
   const late = input.blocks.some(function has(b: Block): boolean {
     if (b.t === 'p') return b.runs.some((x) => (x.t === 'field' && x.kind === 'NUMPAGES') || ((x.t === 'text' || x.t === 'ref') && !!x.fld && /^\s*PAGEREF/i.test(x.fld)) || (x.t === 'box' && x.blocks.some(has)))
@@ -191,6 +194,20 @@ export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): 
     if (renumbered && pass === 2) room = true
   }
   return pages
+}
+
+/** the input without the paragraphs and rows that are hidden whole (`goneParagraph`) */
+function withoutGone(input: FlowInput): FlowInput {
+  const notes = (m: Map<string, Block[]>) => new Map([...m].map(([id, blocks]) => [id, shownBlocks(blocks)]))
+  return {
+    ...input,
+    blocks: shownBlocks(input.blocks),
+    hf: async (id) => {
+      const blocks = await input.hf(id)
+      return blocks && shownBlocks(blocks)
+    },
+    notes: { foot: notes(input.notes.foot), end: notes(input.notes.end) },
+  }
 }
 
 /** the input with its notes, and what refers to them, showing these numbers */
@@ -315,7 +332,7 @@ class Flow {
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]
         if (b.t === 'p') i = await this.placeParas(blocks, i)
-        else if (b.t === 'tbl') await this.placeTable(b)
+        else if (b.t === 'tbl') await this.placeTable(blocks, i)
       }
     }
     await this.endnotes()
@@ -699,18 +716,89 @@ class Flow {
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
   private async firstPart(blocks: Block[], i: number): Promise<number> {
     const b = blocks[i]
-    if (b.t === 'tbl') {
-      const tb = await this.tableBox(b)
-      let h = 0
-      for (let r = 0; r <= Math.min(tb.head, tb.rows.length - 1); r++) h += tb.rows[r].h
-      return h
-    }
     if (b.t !== 'p') return 0
     const pb = await this.box(b, blocks, i, this.frame, null)
     const n = pb.lines.length
     if (b.ps.keepLines) return partH(pb, 0, n, false)
     const k = b.ps.widowControl !== false ? Math.min(n, n <= 3 ? n : 2) : 1
     return partH(pb, 0, k, false)
+  }
+
+  /**
+   * What keeping with next needs on one page from block `from` on: the paragraphs and rows that keep with the next one
+   * and the first part of what comes after them; `end`: the block it reaches. `kept`: the block they keep with (a page
+   * break before a later one ends the chain). `own`: block `from`, laid out already.
+   */
+  private async chainNeed(blocks: Block[], from: number, kept: number, own?: PBox): Promise<{ need: number; end: number }> {
+    const frame = this.frame
+    const page = this.page
+    let need = 0
+    let end = from
+    const limit = this.bottom - frame.top
+    // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
+    let memo = this.chain
+    if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
+    const seen: [number, number][] = []
+    let done = false
+    for (; end < blocks.length; end++) {
+      const b = blocks[end]
+      if (b.t === 'p' && end > kept && b.pb) {
+        done = true
+        break
+      }
+      const tail = end > kept ? memo.tail.get(end) : undefined
+      if (tail !== undefined && need + tail <= limit) {
+        need += tail
+        done = true
+        seen.length = 0
+        break
+      }
+      let h: number
+      /** nothing after this block is kept with it */
+      let last = false
+      if (b.t === 'tbl') ({ h, last } = await this.tableChain(b, limit))
+      else if (!(b.t === 'p' && b.ps.keepNext)) {
+        h = await this.firstPart(blocks, end)
+        last = true
+      } else {
+        const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
+        h = partH(bb, 0, bb.lines.length)
+      }
+      need += h
+      if (end > kept) seen.push([end, h])
+      if (last) {
+        done = true
+        break
+      }
+      if (need > limit) break
+    }
+    // (the chain ended within the page: each paragraph of it knows what follows it)
+    if ((done || end >= blocks.length) && need <= limit) {
+      let t = 0
+      for (let x = seen.length - 1; x >= 0; x--) memo.tail.set(seen[x][0], (t += seen[x][1]))
+    }
+    return { need, end }
+  }
+
+  private rowKeeps = new WeakMap<TBox, { limit: number; keeps: boolean[] }>()
+
+  /** `keptRows` of a table as laid out, once for each height of page (not again for each page of a long one) */
+  private keptOf(t: Table, tb: TBox, limit: number): boolean[] {
+    let c = this.rowKeeps.get(tb)
+    if (!c || c.limit !== limit) this.rowKeeps.set(tb, (c = { limit, keeps: keptRows(withoutHidden(t), (r) => tb.rows[r].h, limit) }))
+    return c.keeps
+  }
+
+  /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
+  private async tableChain(t: Table, limit: number): Promise<{ h: number; last: boolean }> {
+    const tb = await this.tableBox(t)
+    const keeps = this.keptOf(t, tb, limit)
+    let h = 0
+    for (let r = 0; r < tb.rows.length; r++) {
+      h += tb.rows[r].h
+      if (r >= tb.head && !keeps[r]) return { h, last: true }
+    }
+    return { h, last: !tb.rows.length }
   }
 
   /** blocks of `looseIn` up to `loose`, a chain of keep-with-next paragraphs too long for a page, are cut as any other */
@@ -786,48 +874,7 @@ class Flow {
         const whole = partH(pb, 0, n, false)
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
-          let need = 0
-          let end = i
-          const limit = this.bottom - frame.top
-          // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
-          let memo = this.chain
-          if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
-          const seen: [number, number][] = []
-          let done = false
-          for (; end < blocks.length; end++) {
-            const b = blocks[end]
-            if (b.t === 'p' && end > i && b.pb) {
-              done = true
-              break
-            }
-            const tail = end > i ? memo.tail.get(end) : undefined
-            if (tail !== undefined && need + tail <= limit) {
-              need += tail
-              done = true
-              seen.length = 0
-              break
-            }
-            if (end > i && !(b.t === 'p' && b.ps.keepNext)) {
-              const h = await this.firstPart(blocks, end)
-              need += h
-              seen.push([end, h])
-              done = true
-              break
-            }
-            let h: number
-            if (b.t === 'p') {
-              const bb = end === i ? pb : await this.box(b, blocks, end, frame, null)
-              h = partH(bb, 0, bb.lines.length)
-            } else h = await this.firstPart(blocks, end)
-            need += h
-            if (end > i) seen.push([end, h])
-            if (need > limit) break
-          }
-          // (the chain ended within the page: each paragraph of it knows what follows it)
-          if ((done || end >= blocks.length) && need <= limit) {
-            let t = 0
-            for (let x = seen.length - 1; x >= 0; x--) memo.tail.set(seen[x][0], (t += seen[x][1]))
-          }
+          const { need, end } = await this.chainNeed(blocks, i, i, pb)
           if (need > this.bottom - frame.top) (this.loose = end), (this.looseIn = blocks)
           else if (need > this.room + 0.01) {
             unplace()
@@ -1085,7 +1132,7 @@ class Flow {
     for (let i = 0; i < ends.length; i++) {
       const b = ends[i]
       if (b.t === 'p') await this.placeParas(ends, i)
-      else if (b.t === 'tbl') await this.placeTable(b)
+      else if (b.t === 'tbl') await this.placeTable(ends, i)
     }
   }
 
@@ -1132,7 +1179,8 @@ class Flow {
   /** the table rows whose notes are laid out */
   private notesLaid = new WeakSet<object>()
 
-  private async placeTable(t: Table) {
+  private async placeTable(blocks: Block[], i: number) {
+    const t = blocks[i] as Table
     let tb = await this.tableBox(t)
     const n = tb.rows.length
     /** where the rows placed so far end (a row cut by a page end) */
@@ -1147,7 +1195,7 @@ class Flow {
       const sink = this.sinkOf(page)
       // the header rows again at the top of each page the table goes on on (when they leave room for a row)
       let headed = false
-      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && headH < (this.bottom - frame.top) / 2 && this.atTop) {
+      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && repeatsHead(headH, this.bottom - frame.top) && this.atTop) {
         // (the repeated rows are read once, where the table begins)
         page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH))
         headed = true
@@ -1163,13 +1211,30 @@ class Flow {
         for (const c of tb.rows[r].cells) for (const x of c.content.notes) if (x.ref[0] === 'foot') await this.noteStack(x.ref)
         this.notesLaid.add(tb.rows[r])
       }
-      const part = tb.take(at, this.room, { force: atTop }, tb.head, this.tableNotes)
+      // rows that keep with the next are not parted from it: the part ends before the first of them that do not fit
+      const from = at?.ri ?? 0
+      const used = at?.used ?? 0
+      const limit = this.bottom - frame.top
+      // (a chain too long for a page, the table in it, is cut as any text)
+      const loose = this.looseIn === blocks && i <= this.loose
+      const keeps = loose ? [] : this.keptOf(t, tb, limit)
+      const left = (r: number) => (r === from ? tb.rows[r].h - used : tb.rows[r].h)
+      const after = keeps[n - 1] && i + 1 < blocks.length ? (await this.chainNeed(blocks, i + 1, i)).need : 0
+      const upto = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
+      if (upto === from) {
+        await this.advance()
+        continue
+      }
+      const part = tb.take(at, this.room, { force: atTop, upto }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
       const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0)
       if (!part.none && !headOnly) {
         // (in text columns, row by row for the balancing; the rows of a merged cell together)
         if (page.frames.length > 1)
-          for (const [a, b] of part.joined) page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+          for (const [a, b] of part.joined) {
+            page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+            this.keptNext = !!keeps[from + b - 1]
+          }
         else page.y += this.placed(() => (part.draw(frame.x, page.y, sink), part.h))
         // (the footnotes the lines call, at the foot of this page)
         for (const x of part.notes) await this.addNote(x.ref)

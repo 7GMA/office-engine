@@ -39,7 +39,7 @@ import { drawnKey, eachParagraph, headerFooters, noteStories, type Notes, type S
 import { notesList } from './NotesList'
 import { numbered as numberedBlocks, numberedNotes, type NoteNumbers } from '../../core/docx/note-numbers'
 import { pageObjects, styledOn, stylesShown, type PageAt, type StyledPages } from '../../core/docx/page-values'
-import { notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
+import { cellPage, notesOnPages, numberedBlock, pageBlocks, styledOnPages } from './page-values'
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
@@ -49,6 +49,7 @@ import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
+import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, PROBE_CSS, scaleIn, tableLines, unscaled, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
@@ -136,6 +137,32 @@ function outlineOf(blocks: Block[], titleId: string | undefined) {
     if (text) out.push({ bi, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text })
   })
   return out
+}
+/**
+ * Whether what reaches past the foot of page `p` is a picture or another object higher than a page's text (`avail`, px)
+ * and nothing else: it is in a paragraph of the body, the last on the page, which shows nothing else there. What has
+ * anything else in it (text beside the picture, a table around it) is never cut off.
+ */
+function onlyPicture(p: PageSlice, blocks: Block[], lines: WeakMap<Block, Lines>, avail: number): boolean {
+  if (p.cols) return false
+  let bi = p.end - 1
+  while (bi > p.start && gone(blocks, bi)) bi--
+  const b = blocks[bi]
+  if (b?.t !== 'p') return false
+  const at = lines.get(b)?.at
+  const from = bi === p.start && p.from ? (at?.[p.from] ?? 0) : 0
+  const to = bi === p.end - 1 && p.to !== undefined ? (at?.[p.to] ?? Infinity) : Infinity
+  let o = 0
+  let tall = false
+  for (const x of b.runs) {
+    const n = x.t === 'text' ? x.text.length : 1
+    if (o < to && o + n > from) {
+      if (!tall && (x.t === 'img' || x.t === 'box' || x.t === 'shape') && !('fl' in x && x.fl) && x.h * PX > avail + 0.5) tall = true
+      else if (x.t === 'text' ? x.text.replace(/\n/g, '') : !drawsNothing(x)) return false
+    }
+    o += n
+  }
+  return tall
 }
 const editable = (b: Block | undefined): b is Paragraph => !!b && b.t === 'p' && b.pid !== undefined && !b.ro
 
@@ -323,6 +350,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // (`w`: in this width, one of columns that are not equal; `from`: a paragraph from that character on)
   const queue: { b: Block; i: number; at: ViewSection; starts?: boolean; w?: number; from?: number }[] = []
   const queued = new Set<Block>()
+  /** of each table block, the rows the pages cut as they are: where their lines start is read with them */
+  const cutRows = useRef(new Map<number, Set<number>>()).current
+  /** of each table block, the first row a shown page cuts before where its lines start is read */
+  const unreadRow = new Map<number, number>()
   const enqueue = (b: Block, i: number, starts?: boolean) => {
     if (queued.has(b)) return
     queued.add(b)
@@ -431,7 +462,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // the numbers of footnotes and endnotes where sections or pages set them
   const noteNums = useMemo(() => notesOnPages(st.blocks, secs, meta?.notePr, pages, st.lines), [st.blocks, st.lines, secs, meta, pages, version])
   // (`pages` is another list when the document was laid out again; an edit that moves nothing changes `version`)
-  const styled = useMemo(() => styledOnPages(st.blocks, shownStyles, pages), [st.blocks, shownStyles, pages, version])
+  const styled = useMemo(() => styledOnPages(st.blocks, shownStyles, pages, st.lines), [st.blocks, shownStyles, st.lines, pages, version])
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
   const pageW = boxes.reduce((a, b) => Math.max(a, b.w * PX), 0)
   const pageH = boxes.reduce((a, b) => Math.max(a, b.h * PX), 0)
@@ -524,8 +555,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const b = st.blocks[bi]
     const h = st.heights.get(b) ?? 0
     const from = bi === pages[pi].start ? pages[pi].from : 0
-    const l = from ? st.lines.get(b) : undefined
-    return l ? h - l.ys[from] : h
+    const brk = bi === pages[pi].start ? pages[pi].fromRow : undefined
+    const l = from || brk ? st.lines.get(b) : undefined
+    return l ? h - l.ys[from] - (brk?.used ?? 0) : h
   }
   const blockTop = (pi: number, bi: number) => {
     let y = tops[pi] + boxes[pi].mt * PX * z
@@ -711,8 +743,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const [a, b] = pagesOf(pages, bi)
     if (a === b) return a
     if (ri === undefined) return pageAt(pages, bi, o, st.lines.get(st.blocks[bi]))
-    for (let pi = b; pi > a; pi--) if (ri >= pieceOf(pages[pi], bi).from) return pi
-    return a
+    const [, , ci, cp] = pa.split('.').map(Number)
+    return cellPage(pages, bi, ri, ci, cp, o, st.blocks[bi], st.lines.get(st.blocks[bi]))
   }
   // (an offset where a page cuts a paragraph is shown at the end of one page and the start of the next)
   for (const p of lastSel ? [lastSel.a, lastSel.f] : []) pinned.add(pageOfPos(p.pa, p.o)).add(pageOfPos(p.pa, Math.max(0, p.o - 1)))
@@ -724,7 +756,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         const [a, b] = pagesOf(cut, bi)
         const at = st.lines.get(st.blocks[bi])?.at
         let sig = ''
-        for (let pi = a; pi >= 0 && pi < b; pi++) sig += `:${cut[pi].to === undefined ? '' : at?.[cut[pi].to!]}`
+        for (let pi = a; pi >= 0 && pi < b; pi++) sig += `:${cut[pi].to === undefined ? '' : at?.[cut[pi].to!]}${cut[pi].toRow ? JSON.stringify(cut[pi].toRow!.cur) : ''}`
         return [bi, sig]
       }),
     )
@@ -738,13 +770,31 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     for (const c of pages[pi] ? columnsOf(pages[pi]) : []) {
       for (const bi of c.end - 1 > c.start ? [c.start, c.end - 1] : [c.start]) {
         const b = st.blocks[bi]
+        const { from, to, fromRow, toRow } = pieceOf(c, bi)
+        if (b?.t === 'tbl') {
+          const rows = st.lines.get(b)?.rows
+          for (const [brk, ri] of [[fromRow, from], [toRow, (to ?? 0) - 1]] as const) {
+            const unread = brk?.cur.some((x, ci) => x.l > 0 && rows?.[ri]?.cells[ci]?.blocks[x.b]?.text && !rows[ri]!.cells[ci].blocks[x.b].at)
+            if (unread) {
+              out.set(b, bi)
+              unreadRow.set(bi, Math.min(ri, unreadRow.get(bi) ?? ri))
+            }
+          }
+          continue
+        }
         if (b?.t !== 'p') continue
-        const { from, to } = pieceOf(c, bi)
         const at = st.lines.get(b)?.at
         if ((from && at?.[from] === undefined) || (to !== undefined && at?.[to] === undefined)) out.set(b, bi)
       }
     }
   }
+  cutRows.clear()
+  for (const p of pages)
+    for (const c of p.fromRow || p.toRow || p.cols ? columnsOf(p) : []) {
+      const add = (bi: number, ri: number) => (cutRows.get(bi) ?? cutRows.set(bi, new Set()).get(bi)!).add(ri)
+      if (c.fromRow) add(c.start, c.from)
+      if (c.toRow) add(c.end - 1, c.to! - 1)
+    }
   const shownUnread = new Map<Block, number>()
   for (let pi = first; pi <= last; pi++) unread(pi, shownUnread)
   for (const pi of pinned) unread(pi, shownUnread)
@@ -769,11 +819,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const fontsReady = !queue.length || !meta || fonts.ready(docxFonts(queue.map((q) => q.b), docxPageFonts(meta)))
   // An edited table is measured in the rows the edit changed: it is one block, and a long one (a price list) cost a
   // whole measure for a letter typed in a cell, or for one typed beside it
-  const parts = queue.map(({ b, at, w }) => {
-    const l = b.t === 'tbl' && w === undefined && st.dirty.has(b) ? st.lines.get(b) : undefined
+  // (a table of which only the lines of a cut row are to be read: that row is measured, as an edited one is)
+  const parts = queue.map(({ b, i, at, w }) => {
+    const read = b.t === 'tbl' && !st.dirty.has(b) ? unreadRow.get(i) : undefined
+    const l = b.t === 'tbl' && w === undefined && (st.dirty.has(b) || read !== undefined) ? st.lines.get(b) : undefined
     const was = l && tables.get(l)
     if (!was || was.width !== at.width || was.fonts !== fonts.gen) return undefined
-    const rows = changedRows(was.table, b as Table)
+    const now = b as Table
+    const rows = changedRows(was.table, read === undefined ? now : { ...now, rows: now.rows.map((r, k) => (k === read ? { ...r } : r)) })
     return rows && { rows, lines: l!, height: was.height }
   })
   const renderStart = performance.now()
@@ -814,11 +867,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       if (part) {
         const [a, b] = part.rows
         if (a === b) return { h: part.height, l: part.lines }
-        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1), k)
+        const rows = c && tableLines(c, q.b as Table, Math.max(0, a - 1), Math.min((q.b as Table).rows.length, b + 1), k, cutRows.get(q.i))
         if (rows) return joinRows(part.lines, part.height, { lines: rows, height: unscaled(c!.getBoundingClientRect().height, k) }, a, b)
       }
-      if (c && q.b.t === 'tbl') l = tableLines(c, q.b, 0, q.b.rows.length, k)
-      else if (c && q.b.t === 'p') {
+      if (c && q.b.t === 'tbl') l = tableLines(c, q.b, 0, q.b.rows.length, k, cutRows.get(q.i))
+      else if (c && q.b.t === 'p' && !c.classList.contains('de-gone')) {
         l = paraLines(c, k)
         // (one line starts where the paragraph does)
         if (q.w !== undefined && l.ys.length === 2) l.at = [q.from ?? 0]
@@ -919,6 +972,19 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       ? str.docx.status(cur, pages.length, words, str.locale)
       : str.docx.statusLoading(cur, pages.length, str.locale)
 
+  // A selection within one cell of a row cut by a page end goes, in the DOM, through the other cells of that row (the
+  // parts of the row stand one after the other): they are not part of it, and are not shown as selected
+  const unmarked = (root: HTMLElement, s: ReturnType<typeof selPoints>) => {
+    const cellOf = (n: Node | null | undefined) => (n && root.contains(n) ? (n instanceof Element ? n : n.parentElement)?.closest<HTMLTableCellElement>('tr[data-tr] > td[data-ci]') : null)
+    const a = cellOf(s?.anchorNode)
+    const b = cellOf(s?.focusNode)
+    const row = (td: HTMLTableCellElement) => (td.parentElement as HTMLElement).dataset.tr!
+    const across = !!a && !!b && a !== b && row(a) === row(b) && a.dataset.ci === b.dataset.ci
+    const out = across ? [...root.querySelectorAll(`tr[data-tr="${row(a)}"] > td`)].filter((td) => (td as HTMLElement).dataset.ci !== a.dataset.ci) : []
+    for (const td of root.querySelectorAll('td.de-unmarked')) if (!out.includes(td)) td.classList.remove('de-unmarked')
+    for (const td of out) td.classList.add('de-unmarked')
+  }
+
   // the pages holding the ends of a ranged DOM selection (viewing has no model selection to tell them)
   useEffect(() => {
     const pageOf = (root: HTMLElement, n: Node | null) => {
@@ -928,6 +994,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const onSel = () => {
       const root = pagesRef.current
       const s = root && selPoints(root)
+      if (root) unmarked(root, s)
       const ranged = !!s && (s.anchorNode !== s.focusNode || s.anchorOffset !== s.focusOffset)
       const next = root && ranged ? [pageOf(root, s.anchorNode), pageOf(root, s.focusNode)].filter((i) => i >= 0) : []
       setDomSel((cur) => (next.length === cur.length && next.every((x, i) => x === cur[i]) ? cur : next))
@@ -1284,8 +1351,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           const box = boxes[i]
           const paper = names.size > 1 ? names.get(sizes[i]) : undefined
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
-          // browser cuts it into sheets: nothing is clipped at the sheet's edge
-          const h = heightOf(p, box)
+          // browser cuts it into sheets: nothing is clipped at the sheet's edge. Not for a picture higher than the page,
+          // which is cut at the foot of its own, as in Word and in the PDF: the browser would move it to a sheet of its
+          // own and leave the one before empty
+          let h = heightOf(p, box)
+          if (h > box.h * PX && onlyPicture(p, st.blocks, st.lines, sectionAt(i).avail)) h = box.h * PX
           const tall = h > box.h * PX
           return [
             // (the sheet left empty for a section to begin on an odd or even page)
@@ -1344,6 +1414,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       let paras = 0
       const count = (b: Block) => {
         if (b.t === 'p') {
+          if (goneParagraph(b)) return
           const t = runsText(b.runs as RRun[])
           chars += t.length
           if (t.trim()) paras++
@@ -1947,6 +2018,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                       block={b}
                       ctx={measureCtx}
                       {...spaceIn(i)}
+                      gone={gone(st.blocks, i)}
                       frame={frameOf(st.blocks, i)}
                       from={from ?? (rows && Math.max(0, rows[0] - 1))}
                       to={rows && rows[1] + 1}
@@ -2208,10 +2280,13 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     const items = []
     for (let i = c.start; i < c.end; i++) {
       const b = blocks[i]
-      let { from, to }: { from?: number; to?: number } = pieceOf(c, i)
+      const piece = pieceOf(c, i)
+      let { from, to }: { from?: number; to?: number } = piece
+      const { fromRow, toRow } = piece
       let head: number | undefined
       let height: number | undefined
-      if (b.t === 'tbl' && (from || to !== undefined)) head = from ? headOf(lines.get(b), avail) : undefined
+      const cutAt = fromRow || toRow ? `:${fromRow ? JSON.stringify(fromRow.cur) : ''}:${toRow ? JSON.stringify(toRow.cur) : ''}` : ''
+      if (b.t === 'tbl' && (from || to !== undefined || fromRow)) head = from ? headOf(lines.get(b), avail) : undefined
       else if (b.t === 'p' && (from || to !== undefined)) {
         // lines [from, to): the characters they hold, the height they take
         const l = lines.get(b)
@@ -2229,15 +2304,19 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
       items.push(
         <BlockView
           // a part that starts or ends elsewhere is a new element (the caret is put back in it)
-          key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}`}
+          key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}${cutAt}`}
           block={noteNums ? numberedBlock(b, noteNums) : b}
           ctx={ctx}
           pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
+          gone={gone(blocks, i)}
           frame={frameOf(blocks, i)}
           from={from || undefined}
           to={to}
           head={head}
+          fromRow={fromRow}
+          toRow={toRow}
+          units={fromRow || toRow ? lines.get(b)?.rows : undefined}
           height={height}
           place={placeOf(places, b)}
         />,
@@ -2261,7 +2340,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {header && (
           <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.header })} contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, header[i - 1], header[i + 1], ctx.addSpace)} frame={frameOf(header, i)} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, beside(header, i, -1), beside(header, i, 1), ctx.addSpace)} frame={frameOf(header, i)} />
             ))}
           </div>
         )}
@@ -2303,7 +2382,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {footer && (
           <div className="de-hf" {...(web ? {} : { role: 'group', 'aria-label': str.headerFooter.kinds.footer })} contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, footer[i - 1], footer[i + 1], ctx.addSpace)} frame={frameOf(footer, i)} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, beside(footer, i, -1), beside(footer, i, 1), ctx.addSpace)} frame={frameOf(footer, i)} />
             ))}
           </div>
         )}

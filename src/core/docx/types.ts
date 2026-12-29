@@ -479,6 +479,8 @@ export interface Paragraph {
    * so it takes no line (`markOnly`; set in the body only, and not where the file asks for a line: w:splitPgBreakAndParaMark)
    */
   mark?: boolean
+  /** its mark and all its runs are hidden, as read: it takes no place (`goneParagraph`) */
+  gone?: boolean
   /**
    * The paragraph mark at its end is a tracked change: inserted (Enter), or deleted (joined to the paragraph after it,
    * once accepted). Of a paragraph a page break cuts, the last part has it

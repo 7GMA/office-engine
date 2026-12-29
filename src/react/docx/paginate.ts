@@ -1,5 +1,9 @@
+import { gone } from '../../core/docx/hidden'
+import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../../core/docx/keep-rows'
+import { withoutHidden } from '../../core/docx/table-look'
+import { cutRow, type RowBreak, type RowUnits } from './rowcut'
 import { columnsIn, countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section } from '../../core/docx/sections'
-import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph } from '../../core/docx/types'
+import { DEFAULT_PAGE, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
 
 /** a section as the view lays its pages out */
 export interface ViewSection extends Section {
@@ -159,6 +163,8 @@ export interface Lines {
   head?: number
   /** table: row boundaries it does not break at (a merged cell going on below them would not fit above) */
   keep?: number[]
+  /** table: where each row can be cut between lines of its cells */
+  rows?: (RowUnits | undefined)[]
 }
 
 /**
@@ -173,8 +179,11 @@ export interface PageSlice {
   from: number
   /** the line / row block `end - 1` stops before on this page; undefined: it ends here */
   to?: number
-  /** text columns: where each column after the first starts, as [block, line / row] */
-  cols?: [number, number][]
+  /** table rows cut by the page: row `from` goes on from this break, row `to - 1` ends at this one */
+  fromRow?: RowBreak
+  toRow?: RowBreak
+  /** text columns: where each column after the first starts, as [block, line / row, the break of a row cut there] */
+  cols?: [number, number, RowBreak?][]
   /** the section the page begins in, when pages are cut by sections */
   sec?: number
   /** the paper, margins and columns the page was cut with */
@@ -218,10 +227,46 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
   return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}) } }
 }
 
-/** the header rows a table repeats at the top of the pages it goes on on: none when they leave no room for a row */
+/** the header rows of a table (none when it has no other rows) */
+const headRows = (l: Lines | undefined): number => (l?.head && l.head < l.ys.length - 1 ? l.head : 0)
+
+/** those it repeats at the top of the pages it goes on on */
 export function headOf(l: Lines | undefined, avail: number): number {
-  const n = l ? l.ys.length - 1 : 0
-  return l?.head && l.head < n && l.ys[l.head] - l.ys[0] < avail ? l.head : 0
+  const head = headRows(l)
+  return head && repeatsHead(l!.ys[head] - l!.ys[0], avail) ? head : 0
+}
+
+/**
+ * A part of a table whose cells stand apart (`gap`, px) is drawn with the whole gap above its first row and below its
+ * last one, as the whole table has at its edges. As in the PDF, a part has there only what is of its rows: half a gap
+ * beside a row it shares a gap with, none beside a row cut through. This much of what is drawn takes no room. `from`,
+ * `to`: its rows of `n`; `head`: the header rows stand above it again (with them the table begins as it does).
+ */
+export function spacingTrim(gap: number, from: number, to: number, n: number, head: boolean, fromRow?: RowBreak, toRow?: RowBreak): { top: number; bottom: number } {
+  return {
+    top: head ? 0 : fromRow ? gap : from > 0 ? gap / 2 : 0,
+    bottom: toRow ? gap : to < n ? gap / 2 : 0,
+  }
+}
+
+/** the gap between the cells of a table that stand apart, px (0: they do not) */
+export const gapOf = (b: Block): number => (b.t === 'tbl' ? ((b.look?.gap ?? 0) * 4) / 3 : 0)
+
+/**
+ * The height the rows [k, j) of a table take on a page, the header rows above them included (`headH`), with `at` the
+ * break the first goes on from and `part` the one the last ends at. `ys` and `h` are those of the whole table: where
+ * each row begins, the foot of the last, and its height; `n` its rows.
+ */
+export function partHeight(gap: number, ys: number[], h: number, n: number, headH: number, k: number, j: number, at?: RowBreak, part?: RowBreak): number {
+  const trim = spacingTrim(gap, k, j, n, k > 0 && headH > 0, at, part)
+  /** what is above the first row's place, and below the last one's */
+  const above = k === 0 && !at ? ys[0] : (k > 0 ? headH : 0) + (gap ? ys[0] - trim.top : 0)
+  const below = j === n && !part ? h - ys[n] : gap ? h - ys[n] - trim.bottom : 0
+  const rowH = (r: number) => ys[r + 1] - ys[r] - (r + 1 < n ? gap : 0)
+  let rows = j > k ? ys[j] - ys[k] - (j < n ? gap : 0) : 0
+  if (j > k && at) rows -= rowH(k) - at.rest
+  if (j > k && part) rows -= (j - 1 === k && at ? at.rest : rowH(j - 1)) - part.h
+  return above + rows + below
 }
 
 /** the lines / rows a block is cut into: its measured lines, or one unit as tall as the block */
@@ -292,21 +337,21 @@ export function paginate(
     y = 0
     ink = 0
   }
-  const newPage = (start: number, from: number) => {
+  const newPage = (start: number, from: number, row?: RowBreak) => {
     colEnd()
     pages.push(cur)
     if (secs) ({ avail, cols } = setup = setupFor(start))
-    cur = { start, end: start, used: 0, from, ...(secs ? { sec, setup } : {}) }
+    cur = { start, end: start, used: 0, from, ...(row ? { fromRow: row } : {}), ...(secs ? { sec, setup } : {}) }
     col = own = 0
   }
   /** the rest of the page or column is left empty; what comes next starts at line / row `k` of block `bi` */
-  const advance = (bi: number, k: number) => {
+  const advance = (bi: number, k: number, row?: RowBreak) => {
     if (col + 1 < cols) {
       colEnd()
       col++
       if (ownCols() === cols) own++
-      ;(cur.cols ??= []).push([bi, k])
-    } else newPage(bi, k)
+      ;(cur.cols ??= []).push(row ? [bi, k, row] : [bi, k])
+    } else newPage(bi, k, row)
   }
   /**
    * A column break before block `bi`. Behind the last column of its section it starts a page, as in the PDF. Else it
@@ -338,8 +383,10 @@ export function paginate(
     const { ys, n } = unitsOf(h, l)
     const table = b.t === 'tbl'
     const head = table ? headOf(l, avail) : 0
+    // (header rows are not cut between lines, repeated or not)
+    const heads = table ? headRows(l) : 0
     // the last line of a paragraph ends before its space after; a table's bottom border is part of it
-    return { h, l, ys, n, head, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n], ps: b.t === 'p' ? b.ps : undefined }
+    return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n], ps: b.t === 'p' ? b.ps : undefined }
   }
   type Shape = ReturnType<typeof shape>
   /** a cut before line / row `j` the block allows: a table below its header rows, not inside a merged cell kept whole */
@@ -360,18 +407,30 @@ export function paginate(
    * the first part of the block after them; `end`: that block. Infinity when that would not fit a page either: such a
    * chain is let go, its paragraphs are cut like the others (no page is pushed on forever).
    */
-  const chain = (i: number): { need: number; end: number } => {
+  const chain = (i: number, kept = i): { need: number; end: number } => {
     let need = 0
     for (let m = i; m < count; m++) {
       const b = blocks[m]
+      // (what is not there is kept with nothing, and nothing is kept with it)
+      if (gone(blocks, m)) continue
       // a page break comes before the next block anyway
-      if (b.t === 'sect' || (m > i && b.t === 'p' && b.pb)) return { need: 0, end: m }
+      if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
       const s = shape(b)
-      if (m > i && !s.ps?.keepNext) {
+      /** nothing after this block is kept with it */
+      let last = false
+      if (b.t === 'tbl') {
+        // its rows down to the first that does not keep with the next, after the header rows
+        const keeps = keptOf(b, s)
+        let r = 0
+        while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
+        last = !keeps[r]
+        need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
+      } else if (s.ps?.keepNext) need += s.h
+      else {
         need += firstPart(s)
-        return { need: need > avail + EPS ? Infinity : need, end: m }
+        last = true
       }
-      need += s.h
+      if (last) return { need: need > avail + EPS ? Infinity : need, end: m }
       if (need > avail + EPS) {
         let end = m + 1
         while (end < count && blocks[end].t === 'p' && (blocks[end] as Paragraph).ps.keepNext) end++
@@ -381,29 +440,44 @@ export function paginate(
     // what comes next is not measured yet
     return { need: 0, end: count }
   }
+  /** of each row of a table, whether it keeps with what comes after it: worked out once for each table and page height */
+  const rowKeeps = new Map<Block, { avail: number; keeps: boolean[] }>()
+  const keptOf = (t: Table, s: Shape): boolean[] => {
+    let c = rowKeeps.get(t)
+    if (!c || c.avail !== avail) {
+      const h = (r: number) => (s.n === t.rows.length ? s.ys[r + 1] - s.ys[r] : 0)
+      rowKeeps.set(t, (c = { avail, keeps: keptRows(t, h, avail, (r) => !!s.keep?.has(r + 1)) }))
+    }
+    return c.keeps
+  }
   /** blocks before this one belong to a chain let go */
   let loose = 0
   for (let i = 0; i < count; i++) {
     const b = blocks[i]
     if (b.t === 'sect') {
       cur.end = i + 1
-      cur.to = undefined
+      cur.to = cur.toRow = undefined
       sec++
       own = 0
       if (secs ? (secs[sec]?.breaks ?? true) : breakAfter.get(i) !== 'continuous') newPage(i + 1, 0)
+      continue
+    }
+    if (gone(blocks, i)) {
+      cur.end = i + 1
+      cur.to = cur.toRow = undefined
       continue
     }
     if (b.t === 'p' && b.br?.col) breakColumn(i)
     else if (b.t === 'p' && b.pb && cur.end > cur.start) newPage(i, 0)
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)
-    const free = !(b.t === 'p' && b.ps.keepNext && i >= loose)
+    const free = !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
     // (its lines are looked at only when the space after it may not fit)
     const bys = free && bh > avail - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b))?.ys : undefined
     const bInk = !bys || bys.length < 2 ? bh : bys[bys.length - 1]
     if (free && bInk <= avail - y + EPS) {
       cur.end = i + 1
-      cur.to = undefined
+      cur.to = cur.toRow = undefined
       y += bh
       ink = y - (bh - bInk)
       if (colW() !== undefined) note(b, bh, bl)
@@ -411,6 +485,11 @@ export function paginate(
     }
     let s = shape(b)
     let { h, ys, n, headH, inkEnd } = s
+    const { heads } = s
+    // (not in columns of unequal widths: a part is set in another width than its lines were read in)
+    const rows = b.t === 'tbl' && n === b.rows.length && !setup?.widths ? s.l?.rows : undefined
+    /** the break row `k` goes on from, when a page cut it */
+    let at: RowBreak | undefined
     /** goes on in the next column or page, with line / row `k` (0: all of it there) */
     const next = (k: number) => {
       const was = colW()
@@ -434,13 +513,18 @@ export function paginate(
       }
       ;({ h, ys, n, headH, inkEnd } = s)
     }
-    const pieceH = (k: number, j: number) => (k > 0 ? headH - ys[k] : 0) + (j === n ? h : ys[j])
-    const pieceInk = (k: number, j: number) => (k > 0 ? headH - ys[k] : 0) + (j === n ? inkEnd : ys[j])
-    const place = (k: number, j: number) => {
+    const apart = gapOf(b)
+    const table = b.t === 'tbl'
+    const pieceH = (k: number, j: number, part?: RowBreak) =>
+      table ? partHeight(apart, ys, h, n, headH, k, j, at, part) : (k > 0 ? -ys[k] : 0) + (j === n ? h : ys[j])
+    const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : ys[j]))
+    /** rows [k, j) on the page; `part`: the last of them only down to the break */
+    const place = (k: number, j: number, part?: RowBreak) => {
       cur.end = i + 1
-      cur.to = j < n ? j : undefined
-      y += pieceH(k, j)
-      ink = y - (j === n ? h - inkEnd : 0)
+      cur.to = part ? j : j < n ? j : undefined
+      cur.toRow = part
+      y += pieceH(k, j, part)
+      ink = y - (j === n && !part ? h - inkEnd : 0)
     }
     /** the last cut where the part from `k` fits `room` and `ok` allows */
     const best = (k: number, room: number, ok: (j: number) => boolean) => {
@@ -459,12 +543,56 @@ export function paginate(
           continue
         }
       }
+      // rows that keep with the next are not parted from it (see `keep-rows.ts`)
+      if (b.t === 'tbl' && n === b.rows.length && i >= loose && !at) {
+        const keeps = keptOf(b, s)
+        let after = 0
+        if (keeps[n - 1]) {
+          const c = chain(i + 1, i)
+          if (c.need <= avail) after = c.need
+        }
+        // (rows one under the other have the gap between them; what ends a part has half of one)
+        const above = apart ? pieceH(k, k) - (h - ys[n]) + apart / 2 : k > 0 ? headH : 0
+        const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, y <= EPS, after)
+        // (not after the header rows alone)
+        if (upto !== undefined && (upto === k || (upto <= s.heads && y > EPS))) {
+          next(k)
+          continue
+        }
+        if (upto !== undefined && cuts(s, upto) && pieceInk(k, upto) <= room + EPS) {
+          place(k, upto)
+          next(upto)
+          k = upto
+          continue
+        }
+      }
       if (pieceInk(k, n) <= room + EPS) {
         place(k, n)
         break
       }
       // the most lines / rows that fit
       let j = best(k, room, (x) => cuts(s, x) && kept(s, k, x))
+      // the first row that does not fit, cut between lines of its cells into what is left
+      const first = k === 0 ? s.heads : k
+      const r = j < 0 ? first : j
+      const row = rows?.[r]
+      // (nor is that row the first after header rows not yet at the top of a page: they would stand alone with its start)
+      // (a header row is cut only when it is higher than the page it begins)
+      if (row && (r >= heads || (y <= EPS && row.h > avail)) && !(y > EPS && r === heads && r > k)) {
+        // (what the part takes beside the text of that row: everything of one that ends where the row's text begins)
+        const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 })
+        /** nothing but it, and header rows, on the page: what may not be cut is, when it is higher than a page */
+        const force = y <= EPS && r === first
+        const whole = row.exact || (row.cantSplit && !(force && row.h > avail - headH)) || (!force && i >= loose && !!keptOf(b as Table, s)[r])
+        const part = whole ? undefined : cutRow(row, r === k ? at : undefined, left, force)
+        if (part?.to) {
+          place(k, r + 1, part.to)
+          advance(i, r, part.to)
+          at = part.to
+          k = r
+          continue
+        }
+      }
       if (j < 0 && y > 0) {
         next(k)
         continue
@@ -479,6 +607,7 @@ export function paginate(
       place(k, j)
       if (j === n) break
       next(j)
+      at = undefined
       k = j
     }
     if (colW() !== undefined) note(b, h, s.l)
@@ -493,11 +622,13 @@ export function paginate(
 /** the slice of each column of a page (one: the page itself) */
 export function columnsOf(p: PageSlice): PageSlice[] {
   if (!p.cols?.length) return [p]
-  const cuts: [number, number][] = [[p.start, p.from], ...p.cols]
-  const last: [number, number] = p.to !== undefined ? [p.end - 1, p.to] : [p.end, 0]
-  return cuts.map(([bi, k], c) => {
-    const [eb, ek] = c + 1 < cuts.length ? cuts[c + 1] : last
-    return { start: bi, from: k, end: ek > 0 ? eb + 1 : eb, to: ek > 0 ? ek : undefined, used: p.used }
+  const cuts: [number, number, RowBreak?][] = [[p.start, p.from, p.fromRow], ...p.cols]
+  return cuts.map(([bi, k, from], c) => {
+    const col = { start: bi, from: k, used: p.used, ...(from ? { fromRow: from } : {}) }
+    if (c + 1 === cuts.length) return { ...col, end: p.end, to: p.to, ...(p.toRow ? { toRow: p.toRow } : {}) }
+    const [eb, ek, row] = cuts[c + 1]
+    if (row) return { ...col, end: eb + 1, to: ek + 1, toRow: row }
+    return { ...col, end: ek > 0 ? eb + 1 : eb, to: ek > 0 ? ek : undefined }
   })
 }
 
@@ -510,8 +641,10 @@ export function columnAt(pages: PageSlice[], bi: number): number {
 }
 
 /** the lines / rows [from, to) of block `bi` that a page (or column) holds; to undefined: to its end */
-export function pieceOf(p: PageSlice, bi: number): { from: number; to?: number } {
-  return { from: bi === p.start ? p.from : 0, to: bi === p.end - 1 ? p.to : undefined }
+export function pieceOf(p: PageSlice, bi: number): { from: number; to?: number; fromRow?: RowBreak; toRow?: RowBreak } {
+  const first = bi === p.start
+  const last = bi === p.end - 1
+  return { from: first ? p.from : 0, to: last ? p.to : undefined, ...(first && p.fromRow ? { fromRow: p.fromRow } : {}), ...(last && p.toRow ? { toRow: p.toRow } : {}) }
 }
 
 /** the first and last page holding a part of block `bi`; [-1, -1] when none does (not laid out yet) */
@@ -570,7 +703,7 @@ export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMa
         while (sec < secs.length - 1 && secs[sec].end < i) sec++
         const l = lines.get(b)
         const h = heights.get(b) ?? 0
-        const { from, to } = pieceOf(c, i)
+        const { from, to, fromRow } = pieceOf(c, i)
         const { ys, n } = unitsOf(h, l)
         const z = to ?? n
         const ln = secs[sec].sx?.lineNumbers
@@ -582,7 +715,9 @@ export function lineNumbers(pages: PageSlice[], blocks: Block[], heights: WeakMa
           }
         }
         const head = b.t === 'tbl' && from ? headOf(l, secs[sec].avail) : 0
-        y += (from ? (head ? ys[head] - ys[0] : 0) - ys[from] : 0) + (z === n ? h : ys[z])
+        // (a table that ends here: one that goes on is the last of its column)
+        if (b.t === 'tbl') y += partHeight(gapOf(b), ys, h, n, head ? ys[head] - ys[0] : 0, from, z, fromRow)
+        else y += (from ? -ys[from] : 0) + (z === n ? h : ys[z])
       }
     })
     return out

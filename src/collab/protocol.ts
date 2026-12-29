@@ -203,8 +203,9 @@
  *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
  * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
  *   into a hidden row
+ * - 96: a paragraph hidden whole takes no number in its list
  */
-export const OPS_REV = 95
+export const OPS_REV = 96
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
