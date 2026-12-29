@@ -7,12 +7,11 @@ import type { Block, Inline, Paragraph, Table, TableRow, TrackMark } from '../..
 import { normalize, splitRuns, staying, type RRun } from '../edit/rich'
 import { GOES, without } from './rows'
 import { gridOf, type NewPara } from './tables'
+import { deletion } from './track'
 
 type WithRuns = (p: Paragraph, runs: RRun[]) => Paragraph
 
 const mine = (tc: TrackMark | null | undefined, mark: TrackMark) => tc?.k === 'ins' && tc.author === mark.author
-/** `tc`, of something that is deleted under `mark`: a deletion stays whose it is, an insertion is kept in it */
-export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
 const editable = (b: Block): b is Paragraph => b.t === 'p' && b.pid !== undefined && !b.ro
 
 /** paragraph `p` with its text and objects from `a` to `b` deleted (not the marks of a field of which only a part is) */

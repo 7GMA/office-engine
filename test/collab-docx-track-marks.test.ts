@@ -13,6 +13,7 @@ import { ZipArchive } from '../src/core/zip'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
+import { Wire } from './collab-fuzz-lib'
 import { bareDocx, para } from './docx-builder'
 
 async function load(src: Blob) {
@@ -26,10 +27,10 @@ async function load(src: Blob) {
   return { client, st, ed }
 }
 
-async function join(hub: CollabHub, name: string, src: Blob, base = 0) {
+async function join(hub: CollabHub, name: string, src: Blob, base = 0, by?: Wire) {
   const x = await load(src)
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
-  const collab = startCollab(x.client, { transport: new MemoryTransport(hub, () => 1), room: 'd', user: { name }, base })
+  const collab = startCollab(x.client, { transport: by ?? new MemoryTransport(hub, () => 1), room: 'd', user: { name }, base })
   return { ...x, collab }
 }
 type Copy = Awaited<ReturnType<typeof join>>
@@ -85,6 +86,47 @@ describe('tracked paragraph marks in a room', () => {
         expect(said(late)).toEqual(want)
       })
     }
+
+  test('two delete the same paragraph mark, and one undoes it before the other is known there: it stays deleted, in the file too', async () => {
+    const src = await bareDocx(para('Alpha') + para('Beta'))
+    const hub = new CollabHub()
+    const wires = [new Wire(hub), new Wire(hub)]
+    const cs = [await join(hub, 'A', src, 0, wires[0]), await join(hub, 'B', src, 0, wires[1])]
+    const idle = async () => {
+      for (let i = 0; i < 4; i++) {
+        await Bun.sleep(1)
+        await Promise.all(cs.map((c) => c.collab.session.idle()))
+      }
+    }
+    const all = async () => {
+      for (let i = 0; i < 6; i++) {
+        for (const w of wires) while (w.deliverUp());
+        await idle()
+        for (const w of wires) while (w.deliverDown());
+        await idle()
+      }
+      expect(cs.map((c) => [c.collab.pending, c.collab.status])).toEqual([[0, 'live'], [0, 'live']])
+    }
+    await all()
+    for (const c of cs) {
+      c.ed.setTracking(true)
+      opBackspace(c.ed, at('1', 0))
+    }
+    await idle()
+    for (const w of wires) w.deliverUp()
+    // (A hears that its own is in, not yet of B's)
+    wires[0].deliverDown()
+    await idle()
+    cs[0].ed.undo()
+    await all()
+    expect(cs.map(said)).toEqual([['Alpha¶-', 'Beta'], ['Alpha¶-', 'Beta']])
+    for (const c of cs) {
+      const back = await load(await c.client.call('save'))
+      expect(said(back)).toEqual(['Alpha¶-', 'Beta'])
+      back.client.destroy()
+      c.client.destroy()
+    }
+  })
 
   test('Enter and a join, undone and redone, in every copy', async () => {
     const src = await bareDocx(para('Alpha') + para('Beta'))

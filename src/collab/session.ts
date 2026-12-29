@@ -62,6 +62,8 @@ export interface Adapter<Op> {
    * already, that come after them all the same.
    */
   prepare?(ops: Op[], later: Op[]): Promise<void> | void
+  /** ops are about to be applied one after the other: until what it returns is called */
+  hold?(): (() => void) | undefined
   /** applies `op` to the local document */
   apply(op: Op, kind: ApplyKind): Promise<ApplyResult> | ApplyResult
   /** exactly undoes a pending local op (given its `undo` token) */
@@ -1321,6 +1323,15 @@ export class CollabSession<Op = unknown> {
 
   private async remote(ops: Op[]) {
     await this.prepare(ops, [...(this.inflight?.items ?? []), ...this.buffer])
+    const done = this.adapter.hold?.()
+    try {
+      await this.merge(ops)
+    } finally {
+      done?.()
+    }
+  }
+
+  private async merge(ops: Op[]) {
     const pending = [...(this.inflight?.items ?? []), ...this.buffer]
     if (!pending.length) {
       for (const op of ops) await this.applyRemote(op)

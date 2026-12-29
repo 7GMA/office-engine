@@ -6,10 +6,39 @@ import { changeSpans, resolveRuns } from './track'
 
 /** the tracked changes of row `r` itself and of its cells (a column that was put in is one in each of them) */
 export const rowChanges = (r: TableRow): TrackMark[] => [r, ...r.cells].flatMap((x) => (x.tc ? [x.tc] : []))
-/** the rows of `t` with such changes */
-export const changedRows = (t: Table): number[] => t.rows.flatMap((r, ri) => (rowChanges(r).length ? [ri] : []))
 
-const like = (a: TrackMark, b: TrackMark) => a.k === b.k && a.author === b.author
+export const like = (a: TrackMark, b: TrackMark) => a.k === b.k && a.author === b.author
+
+/** what a review of a table decides of its own changes: rows, and cells (`row.cell`) */
+export interface Marked {
+  rows: Set<number>
+  cells: Set<string>
+}
+/** the cells of `t` that were put in, or deleted, by column: such a change is of the whole column, whoever made it in a row */
+export function changedCols(t: Table): { tc: TrackMark; cells: [ri: number, ci: number][] }[] {
+  const cols: { tc: TrackMark; cells: [number, number][]; from: number; to: number }[] = []
+  if (!t.rows.some((r) => r.cells.some((c) => c.tc))) return cols
+  for (const { ri, ci, g, cell } of gridOf(t).cells) {
+    if (!cell.tc) continue
+    const now = { tc: cell.tc, cells: [[ri, ci]] as [number, number][], from: g, to: g + cell.colSpan }
+    // (a cell over two of them makes them one)
+    for (let i = cols.length - 1; i >= 0; i--) {
+      const x = cols[i]
+      if (x.tc.k !== now.tc.k || x.from >= now.to || now.from >= x.to) continue
+      cols.splice(i, 1)
+      Object.assign(now, { tc: x.tc, cells: [...x.cells, ...now.cells], from: Math.min(x.from, now.from), to: Math.max(x.to, now.to) })
+    }
+    cols.push(now)
+  }
+  return cols
+}
+/** the changes of the rows `row`, and those of the columns all of whose changed cells are `cell` */
+export function markedIn(t: Table, row: (ri: number) => boolean, cell: (ri: number, ci: number) => boolean): Marked {
+  const cols = changedCols(t).filter((x) => x.cells.every(([ri, ci]) => cell(ri, ci)))
+  return { rows: new Set(t.rows.flatMap((r, ri) => (r.tc && row(ri) ? [ri] : []))), cells: new Set(cols.flatMap((x) => x.cells.map((at) => at.join('.')))) }
+}
+/** all of them */
+export const markedAll = (t: Table): Marked => markedIn(t, () => true, () => true)
 
 /** `p` with those of its changes decided that are what `tc`, its row's, is */
 function decidedWith(p: Paragraph, tc: TrackMark, accept: boolean): Paragraph {
@@ -52,29 +81,41 @@ export function without(t: Table, back: boolean, mk: NewPara): Table | null {
 }
 
 /**
- * `t` with the changes of `rows` and of their cells accepted or rejected; null when no row is left. `inside`: what was
- * done to a row that stays was done to what is in it too: its text put in, or deleted, with it is decided with it.
+ * What was done to a row or a cell that stays was done to what is in it too: its paragraphs whose text was put in, or
+ * deleted, with it (its changes `of` accepted or rejected), and what they are then. (Not where its row or its column is
+ * changed in the same way still: the text is that one's too.)
  */
-export function resolveRows(t: Table, rows: ReadonlySet<number>, accept: boolean, mk: NewPara, inside = false): Table | null {
+export function decidedText(t: Table, of: Marked, accept: boolean): Map<Paragraph, Paragraph> {
+  const out = new Map<Paragraph, Paragraph>()
+  t.rows.forEach((r, ri) =>
+    r.cells.forEach((c, ci) => {
+      const own = of.cells.has(`${ri}.${ci}`) ? c.tc : undefined
+      const [tc, other] = of.rows.has(ri) && r.tc ? [r.tc, own ? undefined : c.tc] : [own, r.tc]
+      if (!tc || goesWith(tc, accept) || other?.k === tc.k) return
+      for (const b of c.blocks) {
+        const p = b.t === 'p' ? decidedWith(b, tc, accept) : b
+        if (p !== b) out.set(b as Paragraph, p as Paragraph)
+      }
+    }),
+  )
+  return out
+}
+
+/** `t` with the changes `of` its rows and cells themselves accepted or rejected; null when no row is left */
+export function resolveRows(t: Table, of: Marked, accept: boolean, mk: NewPara): Table | null {
   const decided = (tc: TrackMark) => (goesWith(tc, accept) ? GOES : null)
-  const marked = t.rows.map((r, ri): TableRow => {
-    if (!rows.has(ri) || !rowChanges(r).length) return r
-    const { tc } = r
-    const cells = r.cells.map((c): TableCell => {
-      const blocks = inside && tc && !goesWith(tc, accept) ? c.blocks.map((b) => (b.t === 'p' ? decidedWith(b, tc, accept) : b)) : c.blocks
-      return { ...c, blocks, ...(c.tc ? { tc: decided(c.tc) } : {}) }
-    })
-    return { ...r, cells, ...(tc ? { tc: decided(tc) } : {}) }
+  const rows = t.rows.map((r, ri): TableRow => {
+    const cells = r.cells.map((c, ci) => (c.tc && of.cells.has(`${ri}.${ci}`) ? { ...c, tc: decided(c.tc) } : c))
+    return { ...r, cells, ...(r.tc && of.rows.has(ri) ? { tc: decided(r.tc) } : {}) }
   })
-  return without({ ...t, rows: marked }, !accept, mk)
+  return without({ ...t, rows }, !accept, mk)
 }
 
 /** `blocks` without the rows and cells that are deleted as a tracked change, and the tables with nothing else */
 export const live = (blocks: Block[]): Block[] =>
   blocks.flatMap((b): Block[] => {
     if (b.t !== 'tbl') return [b]
-    const rows = changedRows(b)
-    const t = rows.length ? resolveRows(b, new Set(rows), true, () => ({ t: 'p', ps: {}, runs: [] })) : b
+    const t = b.rows.some((r) => rowChanges(r).length) ? resolveRows(b, markedAll(b), true, () => ({ t: 'p', ps: {}, runs: [] })) : b
     return t ? [t] : []
   })
 

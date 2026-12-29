@@ -41,6 +41,9 @@ function flatten(paras: Paragraph[]): Tok[] {
   return out
 }
 
+/** `tc`, of something that is deleted under `mark`: a deletion stays whose it is, an insertion is kept in it */
+export const deletion = (tc: TrackMark | null | undefined, mark: TrackMark): TrackMark => (tc?.k === 'del' ? tc : { ...mark, k: 'del', ...(tc ? { ins: tc } : {}) })
+
 const alike = (a: Tok, b: Tok) => (a.b || b.b ? !!a.b && !!b.b : a.ch === b.ch)
 const same = (a: Tok, b: Tok) => alike(a, b) && (!!a.b || !(a as { obj?: boolean }).obj || (a as { run?: Inline }).run === (b as { run?: Inline }).run)
 /** the reference of a note whose mark is the text after it: it is deleted as that text is */
@@ -166,8 +169,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const del: TrackMark =
     (piece ? own(first > 0 ? chars[first - 1] : left, 'del') ?? own(last < chars.length - 1 ? chars[last + 1] : inserted.length ? undefined : right, 'del') : undefined) ??
     { ...mark, k: 'del' }
-  const struckOut = (t: Tok): TrackMark => (t.tc?.k === 'del' ? t.tc : t.tc?.k === 'ins' ? { ...del, ins: t.tc } : del)
-  const kept = stays.map((t) => ({ ...t, tc: struckOut(t) }))
+  const kept = stays.map((t) => ({ ...t, tc: deletion(t.tc, del) }))
   const ins: TrackMark =
     (inserted.length && inserted.every(text) ? own(stays.length && !leads ? stays[stays.length - 1] : left, 'ins') ?? own(right, 'ins') : undefined) ?? { ...mark, k: 'ins' }
 
@@ -252,7 +254,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     for (const t of removed) {
       if (!isText(t)) continue
       if (anchors.has(t.run)) between.push([])
-      else if (stays.includes(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
+      else if (stays.includes(t)) between[between.length - 1].push({ ...t, tc: deletion(t.tc, del) })
     }
   }
   let passed = 0

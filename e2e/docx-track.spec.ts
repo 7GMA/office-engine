@@ -278,6 +278,33 @@ describe('docx tracked changes', () => {
     expect(await rows()).toEqual(['|ItemPrice|false', '|Northten|false', '|Wide|false'])
     expect(v.errors).toEqual([])
   })
+  test('a deleted row rejected at the caret stays in the columns that are changes, a column is rejected whole (#667)', async () => {
+    const row = (...t: string[]) => `<w:tr>${t.map((x) => `<w:tc><w:tcPr/><w:p><w:r><w:t>${x}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`
+    const body = `<w:p><w:r><w:t>Fees</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${row('Item', 'Note')}${row('North', 'box')}${row('South', 'bag')}</w:tbl><w:p/>`
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')}`)
+    await v.btn('Track changes').click()
+    const cellOf = (t: string) => v.page.locator('.de-pages td', { hasText: t }).first()
+    const rows = () => v.page.evaluate(() => [...document.querySelectorAll('.de-pages tr')].map((r) => [r, ...r.querySelectorAll('td')].map((x) => x.getAttribute('data-tc') ?? '').join('|')))
+    for (const [t, item] of [['North', 'Delete row'], ['Item', 'Insert column right'], ['Note', 'Delete column']]) {
+      await cellOf(t).click({ button: 'right' })
+      await v.page.getByRole('menuitem', { name: item }).click()
+      await v.page.waitForTimeout(250)
+    }
+    expect((await rows()).map((r) => r[0])).toEqual(['|', 'd', '|'])
+    const columns = ['||ins|del', '||ins|del', '||ins|del']
+    await cellOf('North').click()
+    await v.pick('Review changes', 'Reject change')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(columns)
+    await cellOf('bag').click()
+    await v.pick('Review changes', 'Reject change')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(['||ins|', '||ins|', '||ins|'])
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForTimeout(250)
+    expect(await rows()).toEqual(columns)
+    expect(v.errors).toEqual([])
+  })
   test('a table in a cell of a deleted column is struck through with it (#667)', async () => {
     const tbl = (cells: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cells}</w:tr></w:tbl>`
     const cell = (x: string) => `<w:tc><w:tcPr/>${x}</w:tc>`

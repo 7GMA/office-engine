@@ -17,8 +17,8 @@ import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { changedRows, resolveRows, rowChanges, withNested } from './rows'
-import { deletion, grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
+import { changedCols, decidedText, like, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
+import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, PictureError } from '../edit/picture'
 import { holdsParas, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
@@ -26,7 +26,7 @@ import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
-import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
+import { changeSpans, deletion, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { eachParagraph, type Story } from './walk'
@@ -685,6 +685,22 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
+  /**
+   * Until what it returns is called, a change of paragraphs in a table does not write the table: ops of a collaborator
+   * that came together write it once (each on its own did, a table of hundreds of cells took seconds).
+   */
+  hold(): () => void {
+    const tables = (this.unwritten = new Map())
+    this.inflight++
+    return () => {
+      this.unwritten = undefined
+      this.inflight--
+      if (tables.size) this.st.blocks.forEach((b, bi) => b.t === 'tbl' && tables.has(b.tid!) && this.commitTable(bi, [...tables.get(b.tid!)!]))
+    }
+  }
+
+  private unwritten?: Map<number, Set<number>>
+
   /** `batched`, and what `fn` did is one step to undo */
   private together(fn: () => void) {
     const from = this.history.length
@@ -1052,8 +1068,15 @@ export class DocxEditor implements RichHost<Paragraph> {
       want ||
       next.some((p) => p.pd !== was(p)?.pd || !was(p) || (!texted(was(p)!) && texted(p))) ||
       before.some((b) => !next.some((p) => p.pid === b.pid))
-    if (c.cell && (this.st.blocks[c.cell[0]] as Table).tid !== undefined) {
-      this.commitTable(c.cell[0], structural ? [...before, ...next].map((p) => p.pid!) : [])
+    const tid = c.cell && (this.st.blocks[c.cell[0]] as Table).tid
+    if (c.cell && tid !== undefined) {
+      const want = structural ? [...before, ...next].map((p) => p.pid!) : []
+      if (!this.unwritten || this.batch) return this.commitTable(c.cell[0], want)
+      const all = this.unwritten.get(tid) ?? new Set<number>()
+      for (const pid of want) all.add(pid)
+      this.unwritten.set(tid, all)
+      // (the answer to an earlier write says nothing of them any more)
+      for (const p of next) this.writtenIn.set(p.pid!, this.writes + 1)
       return
     }
     const list = c.list
@@ -2449,18 +2472,57 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro && copied(b))) return
     const mark = this.tracking ? this.mark() : undefined
     const { r0, g0 } = r.rect
-    this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (c.blocks.every(blankPara) ? c : { ...c, blocks: this.refilled(c, [], mark) })), r0, g0)
+    const text = this.cellText(r.bi, mark)
+    const next = patchCells(r.t, r.rect, (c) => (c.blocks.every(blankPara) ? c : text.put(c, [])))
+    if (!mark) return this.putTable(r.bi, r.t, next, r0, g0)
+    this.together(text.write)
   }
 
-  /** what `cell` holds with the text of `blocks` in place of its own; with a `mark` that stays, as deleted */
-  private refilled(cell: TableCell, blocks: Block[], mark: TrackMark | undefined): Block[] {
+  /** `cell` with the text of `blocks` in place of its own */
+  private refilled(cell: TableCell, blocks: Block[]): TableCell {
     const paras = blocks.map((b) => ({ ...this.cellPara(cell), runs: (b as Paragraph).runs }))
-    const next = paras.length ? paras : [this.cellPara(cell)]
-    const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
-    if (!mark || !was.length) return next
-    // (all of what the cell held is replaced, whatever the two have in common)
-    const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
-    return trackEdit(was, next, '0', all, all, mark, [0, 0], !this.client.info?.imported).next
+    return { ...cell, blocks: paras.length ? paras : [this.cellPara(cell)] }
+  }
+
+  /**
+   * Text put in cells of table `bi`. With a `mark`, what a cell held stays, as deleted: `put` then adds only the
+   * paragraphs that are new to it, and `write` changes those it has, each as any edit of text does. (Written with the
+   * table, what somebody else types in them at the same moment would be lost.)
+   */
+  private cellText(bi: number, mark: TrackMark | undefined) {
+    const marks = !this.client.info?.imported
+    const own = (p: Paragraph) => p.end?.k === 'ins' && p.end.author === mark?.author
+    const edits: [was: Paragraph[], next: Paragraph[]][] = []
+    const text = {
+      /** whether `put` added paragraphs */
+      more: false,
+      put: (cell: TableCell, blocks: Block[]): TableCell => {
+        const full = this.refilled(cell, blocks)
+        const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
+        if (!mark || !was.length) return full
+        // (the text that stays is in the paragraph it was in: behind what comes in, where a mark stays as well)
+        const next = full.blocks as Paragraph[]
+        const k = marks && !was.slice(0, -1).every(own) ? next.length - 1 : 0
+        next[k] = { ...was.find((p, i) => i === was.length - 1 || !own(p))!, runs: next[k].runs, edited: true }
+        // (all of what the cell held is replaced, whatever the two have in common)
+        const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
+        const out = trackEdit(was, next, '0', all, all, mark, [0, 0], marks).next
+        const old = out.filter((p) => was.some((q) => q.pid === p.pid))
+        // (the author's own paragraphs go: one edit of them all)
+        if (old.length < was.length) return edits.push([was, out]), cell
+        was.forEach((p, i) => !sameContent(p, old[i]) && edits.push([[p], [old[i]]]))
+        if (out.length > was.length) text.more = true
+        return { ...cell, blocks: out.map((p) => was[old.indexOf(p)] ?? p) }
+      },
+      write: () => {
+        const at = new Map(this.parasIn(bi, bi).map((pa) => [this.para(pa)!, pa]))
+        for (const [was, next] of edits) {
+          const pas = was.map((p) => at.get(p)!)
+          this.replace(pas, next, { a: { pa: pas[0], o: 0 }, f: { pa: pas[0], o: 0 } }, { label: 'strike', want: true })
+        }
+      },
+    }
+    return text
   }
 
   /**
@@ -3179,18 +3241,18 @@ export class DocxEditor implements RichHost<Paragraph> {
       return pa === undefined ? null : { a: { pa, o: 0 }, f: { pa, o: 0 } }
     }
     /** the table with the cells in it; null: it cannot take them */
-    const fill = (r: { t: Table; rect: CellRect }, blocks: (paras: PastedPara[]) => Block[], put: (cell: TableCell, blocks: Block[]) => Block[]) => {
+    const fill = (r: { t: Table; rect: CellRect }, blocks: (paras: PastedPara[]) => Block[], put: (cell: TableCell, blocks: Block[]) => TableCell) => {
       let holds = false
       const seeds = item.table!.map((row) => row.map((c) => ({ blocks: blocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan })))
       const filled = fillCells(r.t, r.rect.r0, r.rect.g0, seeds, (c) => this.cellPara(c), (cell, now) => {
         holds ||= cell.blocks.some((b) => b.t !== 'p')
-        return holds ? cell.blocks : put(cell, now)
+        return holds ? cell.blocks : put(cell, now).blocks
       })
       return holds ? null : filled
     }
     const before = this.cellRange(caret())
     // (asked first: the paste as text takes the links and pictures itself)
-    if (!before || !fill(before, () => [], (cell) => cell.blocks)) return flat()
+    if (!before || !fill(before, () => [], (cell) => cell)) return flat()
     await this.resolvePasted(caret()!, [item])
     // (the links and pictures took a while: the table may stand elsewhere, or be gone)
     const at = caret()
@@ -3201,13 +3263,27 @@ export class DocxEditor implements RichHost<Paragraph> {
       return out.every(blankPara) ? [] : out
     }
     const mark = this.tracking ? this.mark() : undefined
-    const filled = fill(now, lines, (cell, blocks) => this.refilled(cell, blocks, mark))
+    const text = this.cellText(now.bi, mark)
+    const filled = fill(now, lines, text.put)
     if (!filled) return flat()
     const [ri, ci] = filled.at
-    const { blocks } = filled.t.rows[ri].cells[ci]
-    const end = { pa: `${now.bi}.${ri}.${ci}.${blocks.length - 1}`, o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) }
-    const grown = mark ? grownBy(now.t, filled.t, mark) : filled.t
-    this.replaceBlocks(now.bi, 1, [{ ...grown, tid: now.t.tid ?? this.nextPid++ }], { a: end, f: end })
+    const put = (next: Table, sel: Sel | null) => this.replaceBlocks(now.bi, 1, [{ ...next, tid: now.t.tid ?? this.nextPid++ }], sel)
+    const end = ({ blocks }: TableCell): Sel => {
+      const at = { pa: `${now.bi}.${ri}.${ci}.${blocks.length - 1}`, o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) }
+      return { a: at, f: at }
+    }
+    if (!mark) return put(filled.t, end(filled.t.rows[ri].cells[ci]))
+    const last = this.history[this.history.length - 1]
+    this.together(() => {
+      if (text.more || filled.t.rows.length > now.t.rows.length || gridOf(filled.t).nCols > gridOf(now.t).nCols) put(grownBy(now.t, filled.t, mark), end(filled.t.rows[ri].cells[ci]))
+      text.write()
+    })
+    const sel = end(this.tableAt(now.bi)!.rows[ri].cells[ci])
+    const done = this.history[this.history.length - 1]
+    // (nothing, over what is deleted already)
+    if (done !== last) done.selAfter = sel
+    this.pendingSel = sel
+    this.emitState(sel)
   }
 
   /** links the document takes and pictures it stores, for every run of the pasted paragraphs (cells too) */
@@ -3576,18 +3652,15 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
-   * The rows with tracked changes of their own that `review` is about, by their table. `one`: the row the caret is in,
-   * which was put in, or deleted: it is decided with what is in it.
+   * The rows and columns with tracked changes of their own that `review` is about, by their table. `one`: the row, or
+   * else the column, the caret is in, which was put in, or deleted: it is decided with what is in it.
    */
-  private rowsChosen(all: boolean, sel: Sel | null): { rows: Map<Table, Set<number>>; one: boolean } {
-    const rows = new Map<Table, Set<number>>()
-    const add = (t: Table, chosen: (ri: number) => boolean) => {
-      const some = changedRows(t).filter(chosen)
-      if (some.length) rows.set(t, new Set(some))
-    }
+  private rowsChosen(all: boolean, sel: Sel | null): { rows: Map<Table, Marked>; one: boolean } {
+    const rows = new Map<Table, Marked>()
+    const add = (t: Table, of: Marked) => void ((of.rows.size || of.cells.size) && rows.set(t, of))
     const { blocks } = this.st
     const [s, e] = sel ? ordered(this, sel) : []
-    if (all || (s && e && this.wholeRange(s, e))) for (const b of blocks) b.t === 'tbl' && add(b, () => true)
+    if (all || (s && e && this.wholeRange(s, e))) for (const b of blocks) b.t === 'tbl' && add(b, markedAll(b))
     else if (s && e && s.pa.includes('.') && s.pa === e.pa) {
       const [bi, ri, ci] = path(s.pa)
       const t = blocks[bi] as Table
@@ -3596,32 +3669,43 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(s.pa)
       const at = p && changeSpans(p).find((x) => !x.brk && x.a <= s.o && s.o <= x.b)
       // (or the change of its text a step through the changes selected: the same one, to who sees it)
-      if (s.o === e.o || (at?.a === s.o && at.b === e.o)) if (at ? !!tc && at.tc.k === tc.k && at.tc.author === tc.author : s.o === e.o) add(t, (i) => i === ri)
+      const is = (x: TrackMark | null | undefined) => !!x && (at ? like(x, at.tc) && (s.o === e.o || (at.a === s.o && at.b === e.o)) : s.o === e.o)
+      if (is(tc)) add(t, { rows: new Set([ri]), cells: new Set() })
+      else if (is(cells[ci].tc)) add(t, { rows: new Set(), cells: new Set(changedCols(t).find((x) => x.cells.some((c) => c[0] === ri && c[1] === ci))!.cells.map((c) => c.join('.'))) })
       return { rows, one: true }
     } else if (s && e) {
       const cells = this.cellRange(sel)
-      // (all of a row, to be a selection of it)
-      if (cells) cells.rect.g0 === 0 && cells.rect.g1 >= gridOf(cells.t).nCols - 1 && add(blocks[cells.bi] as Table, (ri) => ri >= cells.rect.r0 && ri <= cells.rect.r1)
-      else for (const b of blocks.slice(path(s.pa)[0] + 1, path(e.pa)[0])) b.t === 'tbl' && add(b, () => true)
+      if (cells) add(blocks[cells.bi] as Table, this.markedAt(cells))
+      else for (const b of blocks.slice(path(s.pa)[0] + 1, path(e.pa)[0])) b.t === 'tbl' && add(b, markedAll(b))
     }
     return { rows, one: false }
   }
 
-  /** accepts or rejects the changes of `rows` themselves in table `t` (as it was before the command) */
-  private reviewRows(t: Table, rows: Set<number>, accept: boolean, inside: boolean): number {
+  /** the rows and columns of a table a selection of cells is about: those all of which it has */
+  private markedAt({ t, rect }: { t: Table; rect: CellRect }): Marked {
+    const has = new Set(cellsIn(t, rect).map((c) => `${c.ri}.${c.ci}`))
+    const wide = rect.g0 === 0 && rect.g1 >= gridOf(t).nCols - 1
+    return markedIn(t, (ri) => wide && ri >= rect.r0 && ri <= rect.r1, (ri, ci) => has.has(`${ri}.${ci}`))
+  }
+
+  /** accepts or rejects the changes `of` rows and columns themselves in table `t` (as it was before the command) */
+  private reviewRows(t: Table, of: Marked, accept: boolean, inside: boolean): number {
     const bi = this.st.blocks.findIndex((b) => b === t || sameBlock(b, t))
-    const cur = this.tableAt(bi)
-    if (!cur) return 0
-    const done = [...rows].reduce((n, ri) => n + rowChanges(cur.rows[ri]).length, 0)
-    const next = resolveRows(cur, rows, accept, (tpl) => this.cellPara(tpl), inside)
-    const first = Math.min(...rows)
+    const now = () => this.tableAt(bi)
+    if (!now()) return 0
+    // (the text as edits of its own, as any: what somebody else types there at the same moment stays)
+    const text = inside ? decidedText(now()!, of, accept) : undefined
+    if (text?.size) for (const { pa, p } of this.allParas()) if (text.has(p)) this.reviewed([pa], [text.get(p)!], { pa, o: 0 }, accept ? 'accept' : 'reject')
+    const cur = now()!
+    const next = resolveRows(cur, of, accept, (tpl) => this.cellPara(tpl))
+    const first = Math.min(...of.rows, ...[...of.cells].map((at) => parseInt(at)))
     if (!next) this.takeTable(bi)
     else {
       const gc = gridOf(next).at(Math.min(first, next.rows.length - 1), 0)
       const pa = this.firstIn(next, bi, gc?.ri ?? 0, gc?.ci ?? 0)
       this.replaceBlocks(bi, 1, [{ ...next, tid: cur.tid ?? this.nextPid++ }], { a: { pa, o: 0 }, f: { pa, o: 0 } })
     }
-    return done
+    return of.rows.size + of.cells.size
   }
 
   /** the address of the first paragraph of a cell of `t`, a table to stand at `bi` (a cell may start with a table) */
@@ -3790,7 +3874,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const cells = whole ? undefined : this.cellRange(sel)
       if (whole) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true)
       if (cells && cells.cells > 1) {
-        const inside = new Set(cellsIn(cells.t, cells.rect).map((c) => `${cells.bi}.${c.ri}.${c.ci}`))
+        // (what is in a cell of a changed column, or of a deleted row, of which this is only a part, waits for all of it)
+        const of = this.markedAt(cells)
+        const waits = (c: { ri: number; ci: number; cell: TableCell }) => (c.cell.tc && !of.cells.has(`${c.ri}.${c.ci}`)) || (cells.t.rows[c.ri].tc?.k === 'del' && !of.rows.has(c.ri))
+        const inside = new Set(cellsIn(cells.t, cells.rect).flatMap((c) => (waits(c) ? [] : [`${cells.bi}.${c.ri}.${c.ci}`])))
         const chosen = this.allParas().filter((x) => inside.has(x.pa.slice(0, x.pa.lastIndexOf('.'))))
         return this.reviewMany(accept, chosen, () => [0, Infinity], () => true)
       }
@@ -3967,16 +4054,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
-  /** the first paragraph of each table row that is a tracked change, or holds a cell that is, by its address */
+  /** the first paragraph of each table row and column that is a tracked change, by its address */
   private rowStarts(): Map<string, TrackMark> {
     const out = new Map<string, TrackMark>()
     this.st.blocks.forEach((b, bi) => {
       if (b.t !== 'tbl') return
-      for (const ri of changedRows(b)) {
-        const ci = b.rows[ri].tc ? 0 : b.rows[ri].cells.findIndex((c) => c.tc)
+      const start = (ri: number, ci: number, tc: TrackMark) => {
         const pi = b.rows[ri].cells[ci]?.blocks.findIndex((_, k) => this.para(`${bi}.${ri}.${ci}.${k}`)) ?? -1
-        if (pi >= 0) out.set(`${bi}.${ri}.${ci}.${pi}`, rowChanges(b.rows[ri])[0])
+        if (pi >= 0) out.set(`${bi}.${ri}.${ci}.${pi}`, tc)
       }
+      // (a column at its first cell in a row that is no change: there the caret means the row)
+      for (const { tc, cells } of changedCols(b)) start(...(cells.find(([ri]) => !b.rows[ri].tc) ?? cells[0]), tc)
+      b.rows.forEach((r, ri) => r.tc && start(ri, 0, r.tc))
     })
     return out
   }

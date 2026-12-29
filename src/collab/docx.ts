@@ -28,7 +28,7 @@ import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, 
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
-import { keepCells, mergedInto } from '../react/docx/cells'
+import { keepCells, mergedInto, type Into } from '../react/docx/cells'
 import { dict } from '../core/dict'
 
 export interface DocxHost {
@@ -61,10 +61,11 @@ export type DocxOp =
    * `moved`: where the text of the paragraphs it took apart or joined went: typing in them finds its place by that.
    * `cells`: what the cells of its tables hold is not of the op: the paragraphs in them stay as each editor has them (not
    * those of `set`), without it they come as `next` has them. `into`: those of `gone` that were empty and left out when
-   * their cell was merged into another, with the paragraph of it they would follow: text put in one goes there.
+   * their cell was merged into another, with the paragraph of it they would follow: text put in one goes there. Those an
+   * Undo takes out of a merged cell too, with the text they have: one that has another by now is put there.
    * `put`: those it put in the cells: an editor that has none of that id takes it from `next`
    */
-  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: [number, number][]; put?: number[] }
+  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: Into[]; put?: number[] }
   /**
    * An edit of these paragraphs that changed nothing, or of which nothing was left to do by the time it was sent: the
    * others are only told of it, see `arrived`
@@ -491,7 +492,7 @@ function without(op: Paras, pid: number): Paras | null {
 
 /** `op`, an edit of paragraph `pid`, after a merge of cells that left it out: see `into` of `DocxOp` */
 function intoMerged<T extends Extract<DocxOp, { t: 'text' | 'paras' }>>(op: T, pid: number, prior: Extract<DocxOp, { t: 'blocks' }>): T {
-  const to = toldBy(prior).into.get(pid)
+  const to = toldBy(prior).into.get(pid)?.[1]
   return to === undefined ? op : { ...op, into: to }
 }
 
@@ -887,10 +888,10 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   /** what a change of tables says of their cells: see `cells`, `into`, `put` and `set` of `DocxOp` */
-  private toldOfCells(before: Block[], next: Block[]): { set: number[]; op: { cells?: boolean; into?: [number, number][]; put?: number[] } } {
+  private toldOfCells(before: Block[], next: Block[]): { set: number[]; op: { cells?: boolean; into?: Into[]; put?: number[] } } {
     const set: number[] = []
     const put: number[] = []
-    const into: [number, number][] = []
+    const into: Into[] = []
     let cells = false
     for (const t of next) {
       const was = t.t === 'tbl' && before.find((b): b is Table => b.t === 'tbl' && matches(b, bkey(t)!))
@@ -941,14 +942,17 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   private touched(op: DocxOp): string[] {
+    // (what goes after a paragraph of a cell is in the table)
+    const at = op.t === 'text' || op.t === 'paras' ? goesInto(op) : undefined
+    const into = at === undefined ? [] : ['p' + at]
     switch (op.t) {
       case 'text':
-        return ['p' + op.pid]
+        return into.concat('p' + op.pid)
       case 'none':
         // (its revert puts the paragraphs back as they were)
         return Array.isArray(op.pids) ? op.pids.map((pid) => 'p' + pid) : []
       case 'paras':
-        return [...op.before, ...op.next.map((p) => p.pid!)].map((p) => 'p' + p)
+        return into.concat([...op.before, ...op.next.map((p) => p.pid!)].map((p) => 'p' + p))
       case 'comment':
         return ['c' + op.cid]
       case 'blocks': {
@@ -1006,6 +1010,10 @@ export class DocxCollab implements Adapter<DocxOp> {
     while (this.host?.editor.input.isComposing) await new Promise((r) => setTimeout(r, 50))
     await this.inTurn(() => this.runCalls(ops, later))
     this.capture()
+  }
+
+  hold() {
+    return this.host?.editor.hold()
   }
 
   async apply(op: DocxOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
@@ -1190,7 +1198,7 @@ export class DocxCollab implements Adapter<DocxOp> {
         next = next.map((b) => {
           const k = b.t === 'tbl' && bkey(b)
           const cur = k && op.before.some((x) => matches(b, x)) ? before.find((x): x is Table => x.t === 'tbl' && matches(x, k)) : undefined
-          return cur && b.t === 'tbl' ? keepCells(b, cur, had, set, into, put) : b
+          return cur && b.t === 'tbl' ? keepCells(b, cur, had, set, into.values(), put) : b
         })
       }
       // paragraphs around a table keep their current text: the op is about the blocks, not their content. One that a

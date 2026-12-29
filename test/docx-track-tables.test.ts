@@ -309,6 +309,35 @@ describe('the commands of the table menu', () => {
     d.close()
   })
 
+  test('what is deleted already in a table that goes with its row keeps who deleted it', async () => {
+    const inner = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid>${row([cell(`<w:p><w:pPr><w:rPr><w:del w:id="5" ${BY}/></w:rPr></w:pPr><w:r><w:t>in</w:t></w:r><w:del w:id="6" ${BY}><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>` + para('q'))])}${row(['r2'], `<w:del w:id="7" ${BY}/>`)}</w:tbl>`
+    const d = await open(para('a') + table(1, row([cell(inner + para('under'))]), row(['z1'])) + para('z'))
+    at(d, '1.0.0.1')
+    d.ed.tableOp('delRow')
+    const xml = await d.xml()
+    expect(problems(xml)).toEqual([])
+    const nested = xml.slice(xml.indexOf('<w:tbl>', xml.indexOf('<w:tbl>') + 1), xml.indexOf('</w:tbl>'))
+    const part = (x: string) => nested.slice(nested.lastIndexOf('<w:del ', nested.indexOf(x)), nested.indexOf(x)).match(/w:author="(\w+)"/)![1]
+    expect([part('>in<'), part('>gone<')]).toEqual(['Bob', 'Ann'])
+    expect(nested).not.toMatch(/<w:del [^>]*><w:del /)
+    expect(nested.match(/<w:rPr><w:del [^>]*w:author="Ann"[^>]*\/><\/w:rPr>/g)).toHaveLength(1)
+    expect(nested.match(/<w:trPr>.*?<\/w:trPr>/g)!.map((x) => x.match(/w:author="(\w+)"/g)!.join())).toEqual(['w:author="Bob"', 'w:author="Ann"'])
+    d.close()
+  })
+
+  test('a table inserted after a paragraph whose end is a change, another table right after it: the change is of the end after the new one', async () => {
+    const d = await open(`<w:p><w:pPr><w:rPr><w:ins w:id="1" ${BY}/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>` + table(1, row(['x'])) + para('z'))
+    at(d, '0', 1)
+    d.ed.insertTable(1, 1)
+    await d.settle()
+    const ends = (blocks: Block[]) => blocks.flatMap((b) => (b.t === 'p' ? [b.end?.author] : []))
+    expect(ends(d.blocks)).toEqual(['Bob', 'Ann', undefined])
+    const back = await d.reopen()
+    expect(ends(back.blocks)).toEqual(['Bob', 'Ann', undefined])
+    back.close()
+    d.close()
+  })
+
   test('a table inserted before another one, after a page break, and in a paragraph that ends with a change: nothing stays when it is rejected', async () => {
     const broken = '<w:p><w:r><w:t>u</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>v</w:t></w:r></w:p>'
     for (const [body, pa, back] of [
@@ -363,6 +392,59 @@ describe('the commands of the table menu', () => {
       expect(docxToText(d.blocks)).not.toContain(op === 'delCol' ? 'Item' : 'North')
       d.close()
     }
+  })
+
+  /** pastes rows of cells, the paragraphs of each */
+  const paste = async (d: Doc, pa: string, rows: string[][][]) => {
+    d.ed.input.sel = () => d.ed.input.lastSel
+    const html = `<table>${rows.map((r) => `<tr>${r.map((c) => `<td>${c.map((p) => `<p>${p}</p>`).join('')}</td>`).join('')}</tr>`).join('')}</table>`
+    ;(d.ed as any).pasteRich(at(d, pa), { files: [], getData: (t: string) => (t === 'text/html' ? html : '') })
+    await Bun.sleep(20)
+    await d.settle()
+  }
+
+  test('cells pasted over cells: the text of each stays in its paragraph, as deleted, with its look', async () => {
+    const look = (align: string, x: string) => `<w:p><w:pPr><w:jc w:val="${align}"/></w:pPr><w:r><w:t>${x}</w:t></w:r></w:p>`
+    const d = await open(para('One') + table(2, row([cell(look('center', 'a') + look('right', 'b')), cell(look('right', 'c'))])) + para('End'))
+    /** the paragraph each letter is in */
+    const held = () => (d.blocks[1] as Table).rows[0].cells.flatMap((c) => (c.blocks as Paragraph[]).flatMap((p) => p.runs.flatMap((r) => (r.t === 'text' && /[a-z]/.test(r.text) ? [[r.text, p.pid, p.ps.align]] : []))))
+    const was = held()
+    await paste(d, '1.0.0.0', [[['1', '2'], ['3', '4']]])
+    expect(shown(d.blocks)[1]).toEqual(['[+1]¶+/[+2][-a]¶-/[-b]|[-c][+3]¶+/[+4]'])
+    expect(was).toHaveLength(3)
+    expect(held()).toEqual(was)
+    // (the caret is after what was pasted)
+    expect(d.ed.pendingSel?.f).toEqual({ pa: '1.0.1.1', o: 1 })
+    expect(await decided(d, false)).toEqual(['One', ['a/b|c'], 'End'])
+    expect(await decided(d, true)).toEqual(['One', ['1/2|3/4'], 'End'])
+    d.ed.undo()
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['a/b|c'])
+    d.ed.redo()
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['[+1]¶+/[+2][-a]¶-/[-b]|[-c][+3]¶+/[+4]'])
+    expect(d.ed.pendingSel?.f).toEqual({ pa: '1.0.1.1', o: 1 })
+    expect(await file(d)).toEqual(shown(d.blocks))
+    d.close()
+  })
+
+  test("cells pasted over a cell with paragraphs of the author's own: those go, the others' text stays; over one that is deleted already, nothing changes", async () => {
+    const mark = (k: string, who: string) => `<w:${k} w:id="7" w:author="${who}" w:date="2024-01-01T00:00:00Z"`
+    const own = `<w:p><w:pPr><w:rPr>${mark('ins', 'Bob')}/></w:rPr></w:pPr>${mark('ins', 'Bob')}><w:r><w:t>mine</w:t></w:r></w:ins></w:p>`
+    const gone = `<w:p>${mark('del', 'Ann')}><w:r><w:delText>old</w:delText></w:r></w:del></w:p>`
+    const d = await open(para('One') + table(2, row([cell(own + para('b')), cell(gone)]), row([cell(gone), cell(gone)])) + para('End'))
+    const before = shown(d.blocks)
+    await paste(d, '1.1.0.0', [[[''], ['']]])
+    expect(shown(d.blocks)).toEqual(before)
+    expect(d.ed.pendingSel?.f).toEqual({ pa: '1.1.1.0', o: 3 })
+    await paste(d, '1.0.0.0', [[['1'], ['']]])
+    expect(shown(d.blocks)[1]).toEqual(['[-b][+1]|[-old]', '[-old]|[-old]'])
+    await paste(d, '1.1.0.0', [[[''], ['']]])
+    expect(shown(d.blocks)[1]).toEqual(['[-b][+1]|[-old]', '[-old]|[-old]'])
+    d.ed.undo()
+    await d.settle()
+    expect(shown(d.blocks)[1]).toEqual(['[+mine]¶+/b|[-old]', '[-old]|[-old]'])
+    d.close()
   })
 
   test('cells pasted into a table that is too small: the rows and columns it grows by', async () => {
@@ -658,6 +740,132 @@ describe('a selection over a table', () => {
     for (const part of ['<w:drawing', 'oMath', 'DATE', 'F0FC', '>see', '>link<']) expect(restored.split(part)).toHaveLength(plain.split(part).length)
     back.close()
     expect(await decided(d, true)).toEqual(['tow'])
+    d.close()
+  })
+})
+
+describe('one change of a table accepted or rejected', () => {
+  const prices = [['Item', 'Net', 'Note'], ['Apples', '1', 'kilo'], ['Pears', '2', 'box'], ['Plums', '3', 'bag']]
+  /** a column put in after `Net`, `Pears` deleted, `Note` deleted: each goes over the others */
+  const crossed = async () => {
+    const d = await open(para('a') + table(3, ...prices.map((r) => row(r))) + para('z'))
+    for (const [pa, op] of [['1.0.1.0', 'colRight'], ['1.2.0.0', 'delRow'], ['1.0.3.0', 'delCol']] as const) {
+      at(d, pa)
+      d.ed.tableOp(op)
+      await d.settle()
+    }
+    expect(rows(d)).toEqual(['Item|Net|+|-[-Note]', 'Apples|1|+|-[-kilo]', '-[-Pears]|[-2]|+|-[-box]', 'Plums|3|+|-[-bag]'])
+    return d
+  }
+  const rows = (d: Doc) => shown(d.blocks)[1]
+  const decide = async (d: Doc, accept: boolean, from: string, to = from) => {
+    d.ed.input.lastSel = { a: { pa: from, o: 0 }, f: { pa: to, o: from === to ? 0 : 1 } }
+    const n = d.ed.review(accept)
+    await d.settle()
+    expect((await file(d))[1]).toEqual(rows(d))
+    return n
+  }
+
+  for (const [how, from, to] of [['with the caret in it', '1.2.0.0', undefined], ['with the caret in a cell of a changed column', '1.2.3.0', undefined], ['all of it selected', '1.2.0.0', '1.2.3.0']] as const)
+    test(`a row, ${how}: its own mark, not those of the columns`, async () => {
+      const d = await crossed()
+      const was = await d.xml()
+      expect(await decide(d, false, from, to)).toBeGreaterThan(0)
+      expect(rows(d)).toEqual(['Item|Net|+|-[-Note]', 'Apples|1|+|-[-kilo]', 'Pears|2|+|-[-box]', 'Plums|3|+|-[-bag]'])
+      expect(await decided(d, false)).toEqual(['a', prices.map((r) => r.join('|')), 'z'])
+      expect(await decided(d, true)).toEqual(['a', ['Item|Net|', 'Apples|1|', 'Pears|2|', 'Plums|3|'], 'z'])
+      d.ed.undo()
+      expect(await d.xml()).toBe(was)
+      await decide(d, true, from, to)
+      expect(rows(d)).toEqual(['Item|Net|+|-[-Note]', 'Apples|1|+|-[-kilo]', 'Plums|3|+|-[-bag]'])
+      d.close()
+    })
+
+  for (const [how, from, to] of [['with the caret in it', '1.1.3.0', undefined], ['all of it selected', '1.0.3.0', '1.3.3.0']] as const)
+    test(`a column, ${how}: all of it, and the text of a row that is deleted as well stays so`, async () => {
+      const d = await crossed()
+      const was = await d.xml()
+      await decide(d, false, from, to)
+      expect(rows(d)).toEqual(['Item|Net|+|Note', 'Apples|1|+|kilo', '-[-Pears]|[-2]|+|[-box]', 'Plums|3|+|bag'])
+      d.ed.undo()
+      expect(await d.xml()).toBe(was)
+      await decide(d, true, from, to)
+      expect(rows(d)).toEqual(['Item|Net|+', 'Apples|1|+', '-[-Pears]|[-2]|+', 'Plums|3|+'])
+      d.close()
+    })
+
+  test('a selection of a part of a column, or of a row, decides neither, nor what is deleted with it', async () => {
+    const d = await crossed()
+    const was = await d.xml()
+    expect(await decide(d, false, '1.0.3.0', '1.2.3.0')).toBe(0)
+    expect(await decide(d, true, '1.2.0.0', '1.2.1.0')).toBe(0)
+    expect(await d.xml()).toBe(was)
+    d.close()
+  })
+
+  test('a row put in in a deleted column: accepted, the column stays deleted in it', async () => {
+    const d = await open(para('a') + table(3, ...prices.map((r) => row(r))) + para('z'))
+    at(d, '1.0.2.0')
+    d.ed.tableOp('delCol')
+    at(d, '1.1.0.0')
+    d.ed.tableOp('rowBelow')
+    await d.settle()
+    const now = ['Item|Net|-[-Note]', 'Apples|1|-[-kilo]', '||-', 'Pears|2|-[-box]', 'Plums|3|-[-bag]']
+    expect(rows(d)).toEqual(now.map((r, i) => (i === 2 ? '+' : '') + r))
+    await decide(d, true, '1.2.0.0')
+    expect(rows(d)).toEqual(now)
+    expect(await decided(d, true)).toEqual(['a', ['Item|Net', 'Apples|1', '|', 'Pears|2', 'Plums|3'], 'z'])
+    d.close()
+  })
+
+  test('a column two people put in cell by cell is one; one deleted beside it, or in another row of it, is another', async () => {
+    const by = (who: string) => `<w:cellIns w:id="9" w:author="${who}" w:date="2024-01-01T00:00:00Z"/>`
+    const d = await open(para('a') + table(3, row(['1', cell('x', by('Ann')), cell('o', `<w:cellDel w:id="8" ${BY}/>`)]), row(['2', cell('y', by('Eve')), 'p']), row(['3', cell('w', `<w:cellDel w:id="7" ${BY}/>`), 'q'])) + para('z'))
+    await decide(d, true, '1.0.1.0')
+    expect(rows(d)).toEqual(['1|x|-o', '2|y|p', '3|-w|q'])
+    d.close()
+  })
+
+  test('the caret in what somebody else put in in a deleted row: that is decided, and the row waits', async () => {
+    const d = await open(para('a') + table(2, row([cell(`<w:p><w:ins w:id="5" w:author="Eve" w:date="2024-01-01T00:00:00Z"><w:r><w:t>new</w:t></w:r></w:ins></w:p>`), 'b'], `<w:del w:id="6" ${BY}/>`), row(['c', 'd'])) + para('z'))
+    expect(await decide(d, true, '1.0.0.0')).toBe(1)
+    expect(rows(d)).toEqual(['-new|b', 'c|d'])
+    d.close()
+  })
+
+  test('Next change stops at a changed column in a row that is no change: there it is the column that is meant', async () => {
+    const d = await open(para('a') + table(2, row(['1', 'x']), row(['2', 'y'])) + para('z'))
+    at(d, '1.0.0.0')
+    d.ed.tableOp('rowAbove')
+    await d.settle()
+    at(d, '1.1.0.0')
+    d.ed.tableOp('colRight')
+    await d.settle()
+    at(d, '0')
+    const stops: string[] = []
+    while (d.ed.gotoChange(1)) stops.push((d.ed.input.lastSel = d.ed.pendingSel!).f.pa)
+    expect(stops).toEqual(['1.0.0.0', '1.1.1.0'])
+    await decide(d, false, stops[1])
+    expect(rows(d)).toEqual(['+|', '1|x', '2|y'])
+    d.close()
+  })
+
+  test('Next change stops once at a row and once at a column, and what is decided there is that one', async () => {
+    const d = await open(para('a') + table(3, ...prices.map((r) => row(r))) + para('z'))
+    for (const [pa, op] of [['1.1.0.0', 'rowBelow'], ['1.0.1.0', 'colRight']] as const) {
+      at(d, pa)
+      d.ed.tableOp(op)
+      await d.settle()
+    }
+    expect(rows(d)).toEqual(['Item|Net|+|Note', 'Apples|1|+|kilo', '+||+|', 'Pears|2|+|box', 'Plums|3|+|bag'])
+    at(d, '0')
+    const stops: string[] = []
+    while (d.ed.gotoChange(1)) stops.push((d.ed.input.lastSel = d.ed.pendingSel!).f.pa)
+    expect(stops).toEqual(['1.0.2.0', '1.2.0.0'])
+    await decide(d, true, stops[0])
+    expect(rows(d)).toEqual(['Item|Net||Note', 'Apples|1||kilo', '+|||', 'Pears|2||box', 'Plums|3||bag'])
+    await decide(d, true, stops[1])
+    expect(await d.xml()).not.toMatch(/<w:(ins|cellIns) /)
     d.close()
   })
 })

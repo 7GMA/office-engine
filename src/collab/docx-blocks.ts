@@ -8,6 +8,7 @@
 import type { Block, Inline, Paragraph } from '../core/docx/types'
 import { normalize, plen, runsText, sliceRuns, splitRuns, textDiff, type RRun } from '../react/edit/rich'
 import type { Moved } from '../react/docx/DocxEditor'
+import type { Into } from '../react/docx/cells'
 import { paraEdit, type Cut, type ParaEdit } from '../react/docx/merge'
 import type { DocxOp } from './docx'
 import { asOne, largest, parts as partsOf } from './docx-text'
@@ -33,8 +34,8 @@ interface Told {
   put: Set<number>
   gone: Set<number>
   cells: boolean
-  /** from a paragraph taken away to one in a cell of the op's tables */
-  into: Map<number, number>
+  /** a paragraph taken away, one in a cell of the op's tables, and the text the first had: by the first */
+  into: Map<number, Into>
   /** from paragraphs the op replaces to ones it puts, each inside the text there, in order; else none at all */
   moved: Span[]
 }
@@ -53,7 +54,7 @@ export function toldBy(op: BlocksOp): Told {
   const inCells = new Set<number>()
   for (const t of op.next) if (t.t === 'tbl') for (const r of t.rows) for (const c of r.cells) for (const b of c.blocks) if (isPara(b) && b.pid !== undefined) inCells.add(b.pid)
   // (none leads to another: a paragraph is taken away or in a cell, not both)
-  for (const p of pairs) if (Array.isArray(p) && p.length === 2 && told.gone.has(p[0]) && !inCells.has(p[0]) && inCells.has(p[1]) && !told.into.has(p[0])) told.into.set(p[0], p[1])
+  for (const p of pairs) if (Array.isArray(p) && (p.length === 2 || (p.length === 3 && typeof p[2] === 'string')) && told.gone.has(p[0]) && !inCells.has(p[0]) && inCells.has(p[1]) && !told.into.has(p[0])) told.into.set(p[0], p as Into)
   return told
 }
 
