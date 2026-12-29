@@ -687,8 +687,9 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, t ? undefined : (held ?? null), gone)
     return
   }
-  const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
-  opInsertRuns(host, chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
+  const base = (style || (plan.applied && kept) ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (what a selection over a table held is out already: asked for again, it would be other text)
+  opInsertRuns(host, plan.applied ? caret(plan.at) : chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
@@ -709,7 +710,8 @@ export function opEnter(host: RichHost, sel: Sel) {
     if (collapsed(sel) && o === text.length && text.endsWith('\n') && host.leaveLines?.(sel.a.pa, p)) return
     const start = text.lastIndexOf('\n', o - 1) + 1
     const indent = collapsed(sel) ? /^[ \t]*/.exec(text.slice(start, o))![0] : ''
-    opInsert(host, sel, '\n' + indent, { label: 'linebreak' })
+    // (what a selection over a table held is out already, as in `opInsert`)
+    opInsert(host, plan.applied ? caret(plan.at) : sel, '\n' + indent, { label: 'linebreak' })
     return
   }
   if (boxed) {
