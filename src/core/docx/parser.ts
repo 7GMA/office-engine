@@ -1,4 +1,5 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { linkedFrame } from '../pptx/linked'
 import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
 import { diagramElements } from '../pptx/parser'
@@ -13,7 +14,7 @@ import { parseTheme, type Theme } from '../theme'
 import { emuToPt } from '../units'
 import { lookOf, PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
-import { vmlColor, vmlElements, vmlHidden, vmlShape, type VmlShape } from './vml'
+import { vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
@@ -26,7 +27,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
+  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
@@ -589,7 +590,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }), list: num.numId },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -1361,7 +1362,8 @@ export class Converter {
     // a shape, a group or a canvas of shapes: what a slide would draw of them
     const node = kid(gd, 'wsp') ?? kid(gd, 'wgp') ?? kid(gd, 'wpc')
     const read = (n: XEl) => this.readDrawing(n, w, h)
-    const alt = docPr?.a.descr || docPr?.a.title || undefined
+    // (a decorative picture has none, whatever a program left there)
+    const alt = desc(docPr, 'decorative')?.a.val === '1' ? undefined : docPr?.a.descr || docPr?.a.title || undefined
     // hidden: the run is kept, and nothing of it is drawn (ECMA-376 `docPr/@hidden`)
     const hidden = saysTrue(docPr?.a.hidden) || isHidden(node ?? kid(gd, 'pic'))
     let txbx = descAll(gd, 'txbxContent')
@@ -1389,13 +1391,20 @@ export class Converter {
       return
     }
     if (hidden) return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
+    // a linked picture: its frame (see `linkedFrame`), which says the address; nothing is fetched
+    const linked = !node && kid(gd, 'pic') ? read(kid(gd, 'pic')!)?.drawing : undefined
+    const at = linked?.els[0]
+    if (linked && at?.t === 'shape' && at.linked) {
+      const frame = linkedFrame(at.box, at.linked, alt)
+      return void sink.push({ t: 'shape', w, h, diagram: { ...linked, els: [frame] }, alt: frame.alt, src, ...(fl ? { fl } : {}) })
+    }
     const chart = desc(gd, 'chart')
     // (a chart or a diagram of a group or canvas is drawn in its frame there; one with no frame to draw it in is shown
     // as the drawing, as it was)
     const framed = !!node && !!(chart || desc(gd, 'relIds')) && !!read(node)?.drawing.els.some((e) => e.t === 'chart' || e.t === 'diagram' || e.t === 'placeholder')
     if (chart && !framed) {
       const model = this.hooks.chart?.(this.target(chart.a['r:id']) ?? '')
-      sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), src, ...(fl ? { fl } : {}) })
+      sink.push({ t: 'shape', w, h, label: 'Chart', ...(model ? { chart: model } : {}), ...(alt ? { alt } : {}), src, ...(fl ? { fl } : {}) })
     }
     else if (desc(gd, 'relIds') && !framed) {
       const els = w && h ? this.hooks.diagram?.(this.target(desc(gd, 'relIds')!.a['r:dm']) ?? '', this.target(desc(gd, 'relIds')!.a['r:cs']) ?? '') : undefined
@@ -1433,7 +1442,7 @@ export class Converter {
     }
     // (-1 where the picture itself is a hidden member of its group: the others are drawn, it is not)
     const first = els.findIndex(shows)
-    return { group: { drawing: read.drawing, first, alts: els.map((e) => read.alts.get(e)) } }
+    return { group: { drawing: read.drawing, first, alts: els.map((e) => e.alt) } }
   }
 
   /** a text box, or a group with text boxes: the blocks of each `txbxContent`, and where on the drawing they stand */
@@ -1453,7 +1462,7 @@ export class Converter {
     }
     const fill = frames[0]?.fill
     // (the pictures a group holds beside its texts: their alternative texts go with what is downloaded)
-    const alts = read.drawing.els.map((e) => read.alts.get(e))
+    const alts = read.drawing.els.map((e) => e.alt)
     sink.push({ t: 'box', w, h, blocks, frames, ...(fill ? { fill } : {}), drawing: read.drawing, ...(alt ? { alt } : {}), ...(alts.some(Boolean) ? { alts } : {}), src, ...(fl ? { fl } : {}) })
   }
 
@@ -1487,6 +1496,12 @@ export class Converter {
     }
     const data = desc(el, 'imagedata')
     const target = this.target(data?.a['r:id'])
+    const link = !target ? this.rels.get(data?.a['r:href'] ?? data?.a['r:id'] ?? '') : undefined
+    if (link?.external && w && h) {
+      const box = { x: 0, y: 0, w: (w * 4) / 3, h: (h * 4) / 3 }
+      const frame = linkedFrame(box, link.target, shape?.a.alt)
+      return void sink.push({ t: 'shape', w, h, diagram: { t: 'diagram', box, w: box.w, h: box.h, els: [frame] }, alt: frame.alt, src, ...(fl ? { fl } : {}) })
+    }
     // (a fraction, or with `f` in 65536ths)
     const cut = (v: string | undefined) => {
       const n = v?.endsWith('f') ? Number(v.slice(0, -1)) / 65536 : Number(v ?? 0)
@@ -1496,7 +1511,12 @@ export class Converter {
     const tp = desc(el, 'textpath')
     if (target && w && h) {
       const around = tp ? undefined : this.vmlAround(el, data!, target)
-      sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...around })
+      // (turned and mirrored as its shape's style says; a picture of a group is drawn with the group)
+      const rot = vmlRotation(/(?:^|;)\s*rotation\s*:\s*([^;]+)/i.exec(style ?? '')?.[1]?.trim())
+      const flip = /(?:^|;)\s*flip\s*:\s*([^;]+)/i.exec(style ?? '')?.[1] ?? ''
+      const look: PicLook = { ...(flip.includes('x') ? { flipH: true } : {}), ...(flip.includes('y') ? { flipV: true } : {}), ...(rot ? { rot } : {}) }
+      const turned = !around?.group && Object.keys(look).length ? { look } : {}
+      sink.push({ t: 'img', target, w, h, alt: shape?.a.alt || undefined, href, src, rid: data?.a['r:id'], ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...turned, ...around })
     } else if (tp?.a.string && shape) {
       // WordArt (a watermark): its text across the shape, for the PDF layout; the view shows nothing of it
       const font = /font-family\s*:\s*&quot;([^&;]+)&quot;|font-family\s*:\s*"?([^";]+)"?/i.exec(tp.a.style ?? '')
@@ -1664,8 +1684,10 @@ export class Converter {
       return row
     })
     const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
+    const alt = kid(tblPr, 'tblDescription')?.a.val || kid(tblPr, 'tblCaption')?.a.val
     return dressTable({
       t: 'tbl',
+      ...(alt ? { alt } : {}),
       cols,
       ...(fit ? { fit } : {}),
       look,
@@ -1964,6 +1986,7 @@ export class DocxDocument {
       // (one character, and a mark: a damaged value says nothing)
       const decimal = kid(settings, 'decimalSymbol')?.a.val
       if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
+      doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
@@ -2005,6 +2028,8 @@ export class DocxDocument {
   decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
+  /** the file has the spaces of two paragraphs added up (w:doNotUseHTMLParagraphAutoSpacing) */
+  addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2118,7 +2143,7 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const root = await this.pkg.xml(rel.target, true, DOCX_UNDERSTOOD)
+    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2155,7 +2180,7 @@ export class DocxDocument {
   async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
-    const root = await this.pkg.xml(rel.target)
+    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return new Map()
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2272,6 +2297,7 @@ export class DocxDocument {
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
+      ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }

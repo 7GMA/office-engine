@@ -157,6 +157,19 @@
  * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
  *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
  *   written into the shape
+ * - 69: a number entered with a format of its own (`fmt` with `value`: today's date by a key) gives its cell that format
+ * - 70: a document converted from DOC, RTF or ODT says in its settings whether the spaces of two paragraphs are added up
+ * - 71: a classic PowerPoint comment that answers another is a reply in its thread (deleted with it); the text of a Word
+ *   comment has its hyphens and symbols
+ * - 72: `<sup>` and `<sub>` in a Markdown file are raised and lowered text, not text, so the places in its paragraphs are
+ *   others (each copy reads the upload itself; see `MARKDOWN_REV`)
+ * - 73: what a reader does not implement in `mc:AlternateContent` is read from its Fallback: ink of a document is a
+ *   picture, whose new size or words go to the ink too; on a slide ink is moved with its picture
+ * - 74: a fill or an outline of a slide's object shown from its `mc:Fallback` goes to the Fallback's shape too
+ * - 75: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
+ *   a LAMBDA written without any reads as the formula that calls it
+ * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
+ *   upload itself; see `MARKDOWN_REV`)
  * - 90: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
  *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  */
@@ -166,7 +179,7 @@ export const OPS_REV = 90
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 10
+export const MARKDOWN_REV = 76
 
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 49

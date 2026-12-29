@@ -2,7 +2,7 @@ import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAtt
 import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
 import { crc32, rebuildZip, type PartData } from './zipwrite'
-import { decodeXml, kids, parseXml, utf8Declaration, type XEl } from './xml'
+import { decodeXml, kids, parseXml, SLIDE_UNDERSTOOD, utf8Declaration, type XEl } from './xml'
 import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
 
@@ -285,7 +285,6 @@ export class OpcPackage {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
     this.xmlCache.delete(path)
-    this.xmlCache.delete(path + '\n')
     this.relsCache.clear()
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
   }
@@ -716,19 +715,22 @@ export class OpcPackage {
   }
 
   /** Parsed XML part (cached). Missing parts resolve to undefined. */
-  xml(path: string, cache = true, understood?: ReadonlySet<string>): Promise<XEl | undefined> {
-    const load = async () => (this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined)
+  xml(path: string, cache = true): Promise<XEl | undefined> {
+    const load = async () => (this.has(path) ? parseXml(await this.text(path), SKIP_EXT) : undefined)
     if (!cache) return load()
-    // (one tree for each way to read the choices)
-    const key = understood ? path + '\n' : path
-    let p = this.xmlCache.get(key)
-    if (!p) this.xmlCache.set(key, (p = load()))
+    let p = this.xmlCache.get(path)
+    if (!p) this.xmlCache.set(path, (p = load()))
     return p
+  }
+
+  /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
+  async xmlFor(path: string, understood: ReadonlySet<string>): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined
   }
 
   /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */
   async slideXml(path: string): Promise<XEl | undefined> {
-    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, undefined, true) : undefined
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, SLIDE_UNDERSTOOD, true) : undefined
   }
 
   rels(part: string): Promise<Rels> {

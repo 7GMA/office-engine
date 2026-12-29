@@ -9,6 +9,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { writeZip } from '../src/core/zipwrite'
+import { odtFile } from './odt-builder'
 
 const fixture = (name: string) => new Uint8Array(readFileSync(new URL(`./fixtures/legacy/${name}`, import.meta.url)))
 
@@ -250,6 +251,16 @@ describe('OpenDocument text fixtures', () => {
 // ---------------------------------------------------------------- features
 
 describe('OpenDocument text → DOCX', () => {
+  test('the spaces of two paragraphs are added up unless the document says otherwise (#665)', async () => {
+    const add = async (value?: string) => {
+      const item = value === undefined ? '' : `<office:settings><config:config-item-set config:name="ooo:configuration-settings"><config:config-item config:name="AddParaTableSpacing" config:type="boolean">${value}</config:config-item></config:config-item-set></office:settings>`
+      const files = { 'settings.xml': `<office:document-settings xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:config="urn:oasis:names:tc:opendocument:xmlns:config:1.0">${item}</office:document-settings>` }
+      const file = await odtFile({ body: '<text:p>text</text:p>', files })
+      return (await (await docxParts(new Uint8Array(await file.arrayBuffer())))('word/settings.xml')).includes('<w:doNotUseHTMLParagraphAutoSpacing/>')
+    }
+    expect([await add(), await add('true'), await add('false')]).toEqual([true, true, false])
+  })
+
   test('white space collapses; text:s, text:tab and text:line-break keep theirs', async () => {
     const { paras } = await open(
       await odt({

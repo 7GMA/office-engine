@@ -4,6 +4,7 @@ import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
+import { spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
 import { shownCell, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
@@ -15,7 +16,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
-import { framesOf, groupElement, grown, pictureElement } from '../../core/docx/shapes'
+import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -32,6 +33,8 @@ export interface RenderCtx {
   field?: (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) => string
   measuring: boolean
   editable: boolean
+  /** the spaces of two paragraphs are added up (see `DocxMeta`) */
+  addSpace?: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
   web?: boolean
   /** shown again (a header row on a later page): no id and no heading element a second time */
@@ -149,25 +152,32 @@ const inExact = (css: CSSProperties, exact: boolean | undefined): CSSProperties 
 /** (what has lines of its own in it: the font only) */
 const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
 
-/** contextual spacing flags: 'b' drop space before, 'a' drop space after */
-export type Spacing = '' | 'b' | 'a' | 'ba'
-
-export function contextual(p: Block | undefined, prev: Block | undefined, next: Block | undefined): Spacing {
-  if (!p || p.t !== 'p' || !p.ps.contextual) return ''
-  const b = prev?.t === 'p' && prev.sid === p.sid ? 'b' : ''
-  const a = next?.t === 'p' && next.sid === p.sid ? 'a' : ''
-  return (b + a) as Spacing
+/** the space above and below a paragraph (pt), numbers of their own: a block is drawn again only when one of them changes */
+export interface Space {
+  above?: number
+  below?: number
 }
 
-function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
+/** The space around `b` between its neighbours, as `spaceOf` says it (`cell`: they are those of a table cell). */
+export function spaceAround(b: Block | undefined, prev: Block | undefined, next: Block | undefined, add: boolean | undefined, cell?: boolean): Space {
+  if (b?.t !== 'p') return {}
+  const { before, after } = spaceOf(b, prev, next, add, cell)
+  return { above: before, below: after }
+}
+
+function paraCss(ps: ParaStyle, { above, below }: Space): CSSProperties {
   // 'distribute': justified, and the last line is stretched as well (text-align-last does it where the browser knows it)
   const dist = ps.align === 'distribute'
+  // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right.) One
+  // below zero takes the paragraph out past the margin: a margin of the element, as there is no padding below zero
+  const [left, right] = (ps.bidi ? [ps.indR, ps.indL] : [ps.indL, ps.indR]).map((v) => v ?? 0)
   const css: CSSProperties = {
-    paddingTop: sp.includes('b') ? undefined : pt(ps.before),
-    paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
-    // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right)
-    paddingLeft: pt(ps.bidi ? ps.indR : ps.indL),
-    paddingRight: pt(ps.bidi ? ps.indL : ps.indR),
+    paddingTop: pt(above),
+    paddingBottom: pt(below),
+    paddingLeft: pt(Math.max(0, left)),
+    paddingRight: pt(Math.max(0, right)),
+    ...(left < 0 ? { marginLeft: pt(left) } : {}),
+    ...(right < 0 ? { marginRight: pt(right) } : {}),
     textIndent: pt(ps.indFirst),
     // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
     textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
@@ -222,12 +232,15 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
   const group = ctx.measuring ? undefined : groupElement(x)
   const el = ctx.measuring || x.group ? undefined : pictureElement(x)
   const own = pictureKey(ctx.client, x)
-  const boxed = !!(el || x.group || x.beside)
+  const rot = x.group ? undefined : x.look?.rot
+  const room = turnedSize(x.w, x.h, rot)
+  const boxed = !!(el || x.group || x.beside || rot)
   const shown = x.hidden ? null : !boxed ? (
     <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
   ) : (
-    <span className="de-pic" style={{ width: `${x.w}pt`, height: `${x.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
-      {el ? (
+    <span className="de-pic" style={{ width: `${room.w}pt`, height: `${room.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
+      {/* (while measuring, a turned picture is the room it takes) */}
+      {rot && ctx.measuring ? null : el ? (
         <PicView el={el} client={ctx.client} live own={own} />
       ) : group ? (
         <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
@@ -294,8 +307,8 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         at += f.n
         return (
           <span key={k} className="de-tframe" style={style}>
-            {x.blocks.slice(from, at).map((b, i) => (
-              <BlockView key={from + i} block={b} ctx={ctx} />
+            {x.blocks.slice(from, at).map((b, i, all) => (
+              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, all[i - 1], all[i + 1], ctx.addSpace)} />
             ))}
           </span>
         )
@@ -503,7 +516,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
       if (floating(x))
         return ctx.measuring ? (
           <span {...obj} />
@@ -594,9 +607,9 @@ function endsInBreak(p: Paragraph): boolean {
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
+function ParaView({ p, ctx, pa, space, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; from?: number; to?: number; height?: number }) {
   const visible = p.runs.length > 0
-  const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
+  const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
@@ -768,7 +781,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
             block={b}
             ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-            sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
+            {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
             nested
           />
         ))}
@@ -847,7 +860,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     : null
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
-    <table className="de-tbl" dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
+    <table className="de-tbl" aria-label={t.alt} dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (
@@ -876,7 +889,8 @@ export interface BlockViewProps {
   ctx: RenderCtx
   /** editable address (top-level: block index; table: block index used as prefix) */
   pa?: string
-  sp?: Spacing
+  above?: number
+  below?: number
   nested?: boolean
   /**
    * A part of a block split across pages: the characters [from, to) of a paragraph, the rows [from, to) of a table;
@@ -890,10 +904,10 @@ export interface BlockViewProps {
   height?: number
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, sp = '', nested, from, to, head, height }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, nested, from, to, head, height }: BlockViewProps) {
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} sp={sp} from={from} to={to} height={height} />
+      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} from={from} to={to} height={height} />
     case 'tbl':
       return (
         <div style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>

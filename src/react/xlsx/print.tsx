@@ -53,6 +53,32 @@ async function sheetRows(client: DocumentClient, sheet: () => number, rows: numb
 }
 
 
+/**
+ * A sheet on paper, as the engine lays it out (print area, paper, scaling, titles, breaks, header and footer, charts
+ * and pictures): the PDF file when `pdf` is asked and the engine can write it, else its pages to print. `signal` gives
+ * the pages up.
+ */
+export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boolean, title: string, t: Strings, signs?: ShownSigns, signal?: AbortSignal): Promise<Printable | Blob> {
+  signal?.throwIfAborted()
+  // (the sheet on screen is printed, also one of a file whose sheets are all hidden)
+  const pages = client.call('pages.svg', { sheets: [sheet], hidden: true, pdf, title, shown: signs, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  const given = new Promise<never>((_, reject) => {
+    signal?.addEventListener('abort', () => (client.call('pages.cancel').catch(() => {}), reject(signal.reason)), { once: true })
+  })
+  const out = await Promise.race([pages, given])
+  if ('pdf' in out) return out.pdf
+  // (one sheet, one paper: its pages' size is the paper's, and they hold their own margins)
+  const { w, h } = out.pages[0]
+  return {
+    node: null,
+    paper: out.pages,
+    size: `${w}px ${h}px`,
+    margin: '0',
+    fonts: out.fonts,
+    notice: out.total > out.pages.length ? t.xlsx.printOnlyFirstPages(out.pages.length, out.total, t.locale) : undefined,
+  }
+}
+
 const MAX_ROW = 1_048_575
 const MAX_COL = 16_383
 const SIDES: Side[] = ['borderTop', 'borderBottom', 'borderLeft', 'borderRight']

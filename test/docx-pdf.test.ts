@@ -266,6 +266,16 @@ describe('line breaking', () => {
     expect(ls[1].x).toBe(16)
     expect(ls[0].w).toBe(200 - 8 - 32)
   })
+
+  test('an indent below zero takes the lines out past the margin on its side (#784)', async () => {
+    const at = async (ps: object) => (await broken(p0([run('aaaa bbbb cccc dddd eeee')], ps), 200)).lines.map((l) => [l.x, l.w])
+    // 30 pt = 40 px: from 40 px before the left margin; to 40 px after the right one, on every line
+    expect(await at({ indL: -30 })).toEqual([[-40, 240], [-40, 240]])
+    expect(await at({ indR: -30 })).toEqual([[0, 240], [0, 240]])
+    // (its start is at the right in a right-to-left paragraph)
+    expect(await at({ indL: -30, bidi: true })).toEqual([[0, 240], [0, 240]])
+    expect(await at({ indR: -30, bidi: true })).toEqual([[-40, 240], [-40, 240]])
+  })
 })
 
 describe('lines on the page', () => {
@@ -689,14 +699,104 @@ describe('lines on the page', () => {
     expect(await pitch('w:line="480" w:lineRule="atLeast"')).toBeCloseTo(32)
   })
 
-  test('spacing before and after add up between paragraphs; contextual spacing drops it between paragraphs of one style', async () => {
-    const [page] = await layout(para('a', '<w:spacing w:after="240"/>') + para('b', '<w:spacing w:before="120"/>'))
-    const ls = lines(page)
-    expect(ls[1].y - ls[0].y).toBeCloseTo(16 + 16 + 8)
+  test('contextual spacing drops the space between paragraphs of one style', async () => {
     const styles = '<w:style w:type="paragraph" w:styleId="L"><w:name w:val="L"/><w:pPr><w:spacing w:after="240"/><w:contextualSpacing/></w:pPr></w:style>'
-    const [p2] = await layout(para('a', '<w:pStyle w:val="L"/>') + para('b', '<w:pStyle w:val="L"/>'), { styles })
-    const l2 = lines(p2)
-    expect(l2[1].y - l2[0].y).toBeCloseTo(16)
+    const [page] = await layout(para('a', '<w:pStyle w:val="L"/>') + para('b', '<w:pStyle w:val="L"/>'), { styles })
+    const l = lines(page)
+    expect(l[1].y - l[0].y).toBeCloseTo(16)
+  })
+
+  describe('the space between two paragraphs (#665)', () => {
+    const ADD = '<w:compat><w:doNotUseHTMLParagraphAutoSpacing/></w:compat>'
+    const space = (before: number | undefined, after?: number, more = '') => `<w:spacing${before === undefined ? '' : ` w:before="${before * 20}"`}${after === undefined ? '' : ` w:after="${after * 20}"`}/>${more}`
+    const AUTO = '<w:spacing w:beforeAutospacing="1" w:afterAutospacing="1"/>'
+    const lines0 = 96 + 16 * 0.8
+    /** the room above each line under the one before it (the first: under the top margin), pt; a line is 12 pt high */
+    const gaps = async (body: string, parts: Parameters<typeof layout>[1] = {}) =>
+      (await layout(body, parts)).map((page) => lines(page).map((l, i, all) => Math.round(((l.y - (i ? all[i - 1].y + 16 : lines0)) * 72) / 96)))
+    const two = para('a', space(10, 15)) + para('b', space(20, 0))
+
+    test('is the larger of the two, and both only where the document says so', async () => {
+      expect(await gaps(two)).toEqual([[10, 20]])
+      expect(await gaps(two, { settings: '' })).toEqual([[10, 20]])
+      expect(await gaps(two, { settings: ADD })).toEqual([[10, 35]])
+      expect(await gaps(two, { settings: ADD.replace('/></w:c', ' w:val="0"/></w:c') })).toEqual([[10, 20]])
+      expect(await gaps(para('a', space(0, 15)) + para('b', space(6)) + para('c', space(15)))).toEqual([[0, 15, 15]])
+    })
+
+    test('a paragraph that starts a page or a section gives up what the one before it has; one after a table does not', async () => {
+      expect(await gaps(para('a', space(0, 15)) + para('b', `<w:pageBreakBefore/>${space(20)}`))).toEqual([[0], [5]])
+      expect(await gaps(para('a', space(0, 15)) + para('b', `<w:pageBreakBefore/>${space(20)}`), { settings: ADD })).toEqual([[0], [20]])
+      const end = `<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`
+      expect(await gaps(para('a', space(0, 15) + end) + para('b', space(20)))).toEqual([[0], [5]])
+      const [after] = await gaps(para('a', space(0, 15)) + table([['t']]) + para('b', space(20)))
+      expect(after[2]).toBeGreaterThanOrEqual(20)
+    })
+
+    test('contextual spacing: a paragraph that leaves its space out has none to give or to take', async () => {
+      const styles = '<w:style w:type="paragraph" w:styleId="L"><w:name w:val="L"/></w:style>'
+      const L = '<w:pStyle w:val="L"/>'
+      const ctx = '<w:contextualSpacing/>'
+      expect(await gaps(para('a', L + space(0, 15, ctx)) + para('b', L + space(20)), { styles })).toEqual([[0, 20]])
+      expect(await gaps(para('a', L + space(0, 15)) + para('b', L + space(20, 0, ctx)), { styles })).toEqual([[0, 15]])
+      expect(await gaps(para('a', L + space(0, 15, ctx)) + para('b', space(20, 0, ctx)), { styles })).toEqual([[0, 20]])
+    })
+
+    test('automatic spacing: 14 pt as in HTML, none above the first paragraph and between the items of one list', async () => {
+      expect(await gaps(para('a', AUTO) + para('b', AUTO) + para('c', space(20)))).toEqual([[0, 14, 20]])
+      const parts = listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>', '<w:numFmt w:val="decimal"/><w:lvlText w:val="%2)"/>')
+      const files = { 'word/numbering.xml': String(parts.files!['word/numbering.xml']).replace('</w:numbering>', '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num></w:numbering>') }
+      const list = para('a', AUTO) + item('b', 0, AUTO) + item('c', 1, AUTO) + item('d', 0, AUTO)
+      const other = item('e', 0, AUTO).replace('numId w:val="1"', 'numId w:val="2"')
+      expect(await gaps(list + other + para('f', AUTO), { ...parts, files })).toEqual([[0, 14, 0, 0, 14, 14]])
+      // (a space of its own is not automatic)
+      expect(await gaps(item('b', 0, space(0, 6)) + item('c', 0, space(8)), parts)).toEqual([[0, 8]])
+    })
+
+    test('automatic spacing: 5 and 10 pt where the spaces are added up', async () => {
+      expect(await gaps(para('a', AUTO) + para('b', AUTO), { settings: ADD })).toEqual([[5, 15]])
+    })
+
+    test('automatic spacing of a style switched off: the space is the paragraph\'s, else the style\'s own', async () => {
+      const web = (own: string) => ({ styles: `<w:style w:type="paragraph" w:styleId="Web"><w:name w:val="Web"/><w:pPr><w:spacing ${own} w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr></w:style>` })
+      const p = (text: string, attrs: string) => para(text, `<w:pStyle w:val="Web"/><w:spacing ${attrs}/>`)
+      const OFF = 'w:beforeAutospacing="0" w:afterAutospacing="false"'
+      // (Word writes both: 5 pt is what it is without the automatic one)
+      const both = web('w:before="100" w:after="140"')
+      expect(await gaps(p('a', OFF) + p('b', OFF) + p('c', OFF), both)).toEqual([[5, 7, 7]])
+      expect(await gaps(p('a', OFF) + p('b', OFF), web(''))).toEqual([[0, 0]])
+      expect(await gaps(p('a', '') + p('b', '') + p('c', 'w:beforeAutospacing="0"'), both)).toEqual([[0, 14, 14]])
+      expect(await gaps(p('a', 'w:afterAutospacing="off"') + p('b', 'w:beforeAutospacing="off"'), both)).toEqual([[0, 7]])
+      expect(await gaps(p('a', OFF) + p('b', `w:before="600" ${OFF}`), both)).toEqual([[5, 30]])
+      // (a space alone leaves it automatic: the two are inherited each by itself)
+      expect(await gaps(p('a', '') + p('b', 'w:before="600"'), both)).toEqual([[0, 14]])
+      expect(await gaps(p('a', OFF) + p('b', OFF), { ...both, settings: ADD })).toEqual([[5, 12]])
+    })
+
+    test('a page break inside a paragraph: no space above or below it', async () => {
+      const cut = (...texts: string[]) => `<w:p><w:pPr>${space(24, 8)}</w:pPr>${texts.map((t) => `<w:r><w:t>${t}</w:t></w:r>`).join('<w:r><w:br w:type="page"/></w:r>')}</w:p>`
+      for (const settings of ['', ADD]) {
+        expect(await gaps(cut('a', 'b') + para('c', space(24)), { settings })).toEqual([[24], [0, settings ? 32 : 24]])
+        expect(await gaps(para('x', space(0, 30)) + cut('a', 'b', 'c'), { settings })).toEqual([[0, settings ? 54 : 30], [0], [0]])
+      }
+      // (two paragraphs of one look are not one)
+      expect(await gaps(para('a', space(24, 8)) + para('b', `<w:pageBreakBefore/>${space(24, 8)}`))).toEqual([[24], [16]])
+    })
+
+    test('in a table cell and in a header; an automatic space is left out at the top and the end of a cell', async () => {
+      const cell = (inside: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr>${inside}</w:tc></w:tr></w:tbl>`
+      expect(await gaps(cell(two) + para('c'))).toEqual([[10, 20, 0]])
+      expect(await gaps(cell(two) + para('c'), { settings: ADD })).toEqual([[10, 35, 0]])
+      expect(await gaps(cell(para('a', AUTO) + para('b', AUTO)) + para('c'))).toEqual([[0, 14, 0]])
+      const [page] = await layout(para('body'), {
+        files: { 'word/header1.xml': wordPart('hdr', two) },
+        rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`,
+        types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+        sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}`,
+      })
+      const [a, b] = lines(page)
+      expect(((b.y - a.y) * 72) / 96 - 12).toBeCloseTo(20)
+    })
   })
 })
 
@@ -2072,6 +2172,16 @@ describe('notes, floats, pictures', () => {
     // top and bottom: no text beside it
     const [tb] = await layout(`<w:p>${anchor('<wp:wrapTopAndBottom/>', pos)}<w:r><w:t>${words}</w:t></w:r></w:p>`, img)
     expect(lines(tb)[0].y).toBeGreaterThan(96 + 96)
+  })
+
+  test('lines that go out past the right margin go around a picture that stands there (#784)', async () => {
+    // (in the margin, half an inch past the text: lines 1 to 6 are beside it)
+    const pos = '<wp:positionH relativeFrom="rightMargin"><wp:posOffset>457200</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>'
+    const [page] = await layout(`<w:p><w:pPr><w:ind w:right="-1200"/></w:pPr>${anchor('<wp:wrapSquare wrapText="bothSides"/>', pos, 457200)}<w:r><w:t>${'a '.repeat(260)}</w:t></w:r></w:p>`, img)
+    const ends = lines(page).map((l) => l.end)
+    expect(Math.max(...ends.slice(0, 6))).toBeLessThanOrEqual(96 + 624 + 48 + 8)
+    expect(Math.max(...ends.slice(0, 6))).toBeGreaterThan(96 + 624 + 8)
+    expect(Math.max(...ends.slice(6))).toBeGreaterThan(96 + 624 + 48 + 8)
   })
 
   test('a picture in line stands on the baseline and makes its line as high', async () => {

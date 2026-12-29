@@ -9,7 +9,6 @@ import { svgItems } from '../draw/svg-in'
 import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
-import { dict } from '../dict'
 import { openHref } from '../url'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
@@ -17,6 +16,7 @@ import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts, subpaths } from './ge
 import { compoundLines, isCompound } from './lines'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
 import { pictureShadow, png, type PictureShadow } from './shadow'
+import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { frameOfText, heightFor, type Margins } from './textframe'
 import { underlineOf } from './underline'
@@ -176,7 +176,8 @@ class SlideDrawer {
       if (!file) return []
       const image = fill.fx ? await this.recolored(file, fill.fx) : file
       const tiles = fill.tile ? this.tiles(image, fill.tiling, clip, box) : null
-      const item: DrawItem = { t: 'group', clip, ...(rule ? { clipRule: rule } : {}), items: tiles ?? [await this.picItem(image, box.x, box.y, box.w, box.h)] }
+      const at = fill.at ?? [0, 0, 1, 1]
+      const item: DrawItem = { t: 'group', clip, ...(rule ? { clipRule: rule } : {}), items: tiles ?? [await this.picItem(image, box.x + at[0] * box.w, box.y + at[1] * box.h, at[2] * box.w, at[3] * box.h)] }
       // (the picture alone is see-through, not what is drawn over it)
       return [fill.fx?.alpha === undefined ? item : { t: 'group', opacity: fill.fx.alpha, items: [item] }]
     }
@@ -189,11 +190,10 @@ class SlideDrawer {
    * copies would be too many
    */
   private tiles(image: ImageData, t: Tiling | undefined, clip: Seg[], box: { x: number; y: number; w: number; h: number }): DrawItem[] | null {
-    const size = pixelSize(image.bytes)
+    const size = tileSize(image.bytes, t)
     const b = bounds(clip) ?? [box.x, box.y, box.x + box.w, box.y + box.h]
     if (!size) return null
-    const tw = size[0] * Math.abs(t?.sx ?? 1)
-    const th = size[1] * Math.abs(t?.sy ?? 1)
+    const [tw, th] = size
     if (!(tw >= 0.5 && th >= 0.5)) return null
     const [ax, ay] = ALIGN[t?.algn ?? 'tl'] ?? [0, 0]
     const fx = t?.flip === 'x' || t?.flip === 'xy'
@@ -915,8 +915,6 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   return { items, height: laid.height }
 }
 
-/** where a shadow is scaled about, as fractions of the box */
-const ALIGN: Record<string, [number, number]> = dict({ tl: [0, 0], t: [0.5, 0], tr: [1, 0], l: [0, 0.5], ctr: [0.5, 0.5], r: [1, 0.5], bl: [0, 1], b: [0.5, 1], br: [1, 1] })
 
 /** tiles of a tiled picture past which it is stretched */
 const MAX_TILES = 4096
@@ -1025,18 +1023,6 @@ function opaque(img: ImageData): boolean {
     at += 12 + len
   }
   return true
-}
-
-/** a picture's size in pixels from its header: JPEG, PNG, GIF */
-function pixelSize(b: Uint8Array): [number, number] | null {
-  const kind = sniffImage(b)
-  if (kind === 'png' && b.length >= 24) return [((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19]) >>> 0, ((b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]) >>> 0]
-  if (kind === 'gif' && b.length >= 10) return [b[6] | (b[7] << 8), b[8] | (b[9] << 8)]
-  if (kind === 'jpeg') {
-    const info = jpegInfo(b)
-    return info ? [info.w, info.h] : null
-  }
-  return null
 }
 
 export interface NotesPageOptions {

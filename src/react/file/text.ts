@@ -116,7 +116,7 @@ type Item =
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
   | { t: 'code'; lang: string; paras: Paragraph[] }
-  | { t: 'tbl'; rows: Cell[][] }
+  | { t: 'tbl'; rows: Cell[][]; alt?: string }
 
 interface Cell {
   colSpan: number
@@ -156,7 +156,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false): Item[] {
   for (const b of joined(blocks)) {
     if (b.t === 'tbl') {
       const rows = liveRows(b).map((r) => r.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true), of: c })))
-      if (rows.length) out.push({ t: 'tbl', rows })
+      if (rows.length) out.push({ t: 'tbl', rows, ...(b.alt ? { alt: b.alt } : {}) })
     }
     if (b.t !== 'p') {
       code = null
@@ -402,7 +402,7 @@ function codeSpan(text: string): string {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string; note?: boolean }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
 function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited): Seg[] {
   const out: Seg[] = []
@@ -440,10 +440,10 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     let text = r.t === 'field' ? (r.result ?? '') : r.text
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
-    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
+    const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
-    if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.href === seg.href) last.text += seg.text
+    if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
     else out.push(seg)
   }
   return out
@@ -501,13 +501,15 @@ class Out {
 
 /**
  * One run's text between its marks, the spaces around the words outside them. Where `**`, `*` or `~~` would not be
- * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used.
+ * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used,
+ * as they are for raised and lowered text, which has no marks.
  */
 function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined): string {
   const core = text.trim()
   if (!core) return text
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
+  if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<')}</${x.va}>${trail}`
   const body = x.code ? codeSpan(core) : mdEsc(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
@@ -535,7 +537,7 @@ function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: s
 function following(segs: Seg[], k: number): string | undefined {
   const n = segs[k + 1]
   if (!n) return undefined
-  return n.t === 'text' && !n.b && !n.i && !n.s && !n.code && !n.href ? n.text[0] : '.'
+  return n.t === 'text' && !n.b && !n.i && !n.s && !n.code && !n.va && !n.href ? n.text[0] : '.'
 }
 
 /** segments as Markdown; `before`: the character they stand after */
@@ -837,6 +839,14 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       out += safeHref(r.href) ? `<a href="${hEsc(r.href!)}">${img}</a>` : img
       continue
     }
+    // a linked picture: its frame, as the page shows it, a link where it is of the web; nothing is fetched by it
+    const frame = r.t === 'shape' ? r.diagram?.els[0] : undefined
+    if (r.t === 'shape' && frame?.t === 'shape' && frame.linked && !file) {
+      const box = `<span style="display:inline-block;box-sizing:border-box;width:${Math.round((r.w * 96) / 72)}px;min-height:${Math.round((r.h * 96) / 72)}px;border:1px dashed #b8bec6;color:#6a737d;overflow-wrap:anywhere">${hEsc(frame.alt ?? '')}</span>`
+      const to = webAddress(frame.linked)
+      out += to ? `<a href="${hEsc(to)}">${box}</a>` : box
+      continue
+    }
     // a TeX formula: MathML, the TeX in an annotation
     if (r.t === 'ref' && r.math) {
       out += texMathml(r.math.tex, r.math.delim === '$$')
@@ -890,10 +900,10 @@ const HTML_CSS =
  * links and the places they go to, code, colors, tables, pictures (as data URLs when given). The text reads with its
  * tracked changes accepted. `lang`: the language the document says its text is in.
  */
-export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string } = {}): string {
+export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; asStored?: boolean } = {}): string {
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${docxBodyHtml(blocks, opts.images)}\n</body></html>\n`
   )
 }
 
@@ -1017,7 +1027,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         if (code.endsWith('\n')) code += '\n'
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(`${at}<pre><code${i.lang ? ` class="language-${hEsc(i.lang)}"` : ''}>${hEsc(code)}</code></pre>`)
-      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
+      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r) => `<tr>${r.map((c) => htmlCell(c, ctx)).join('')}</tr>`).join('\n')}\n</table>`)
       continue
     }
     const b = i.p
@@ -1122,7 +1132,8 @@ const bodyText = (t: TextBody | undefined) =>
 /** the text of a slide's elements: shapes, tables, a diagram's shapes */
 function elementsText(els: SlideEl[], out: string[]) {
   for (const el of els) {
-    if (el.t === 'shape') {
+    // (the frame of a linked picture says its description and address: no text of the slide)
+    if (el.t === 'shape' && !el.linked) {
       const t = bodyText(el.text)
       if (t) out.push(t, '')
     } else if (el.t === 'table') {

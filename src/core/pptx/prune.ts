@@ -10,8 +10,8 @@
  * (a relationship a file came with and does not use) stays.
  */
 import { dirOf, type OpcPackage, type Rels } from '../opc'
-import { escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode } from '../raw'
-import { parseXml } from '../xml'
+import { escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, removeKids, rootEl, serialize, setAttr, type RNode, takenBranch } from '../raw'
+import { parseXml, SLIDE_UNDERSTOOD } from '../xml'
 
 /**
  * By slide part, what was deleted from it: `#<shape id>`, `@<relationship id> <its target>`, and `vml <spid>` (the
@@ -72,7 +72,8 @@ export function takeFallbacks(n: RNode, shape: RNode): RNode[] {
     if (x === shape) return true
     let found = false
     for (const c of x.c) if (isNode(c) && local(c.q) !== 'Fallback' && holds(c)) found = true
-    if (found && local(x.q) === 'AlternateContent') {
+    // (not where the Fallback is what is shown here: the Choice is not read, and the edit was made to the Fallback's)
+    if (found && local(x.q) === 'AlternateContent' && local(takenBranch(x, SLIDE_UNDERSTOOD)?.q ?? '') !== 'Fallback') {
       out.push(...kidsOf(x, 'Fallback'))
       removeKids(x, 'Fallback')
     }

@@ -10,7 +10,7 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, branchRead, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
@@ -26,6 +26,7 @@ import { farFields, partFieldList, partLines, type FarField, type PartLine } fro
 import { FIELD_TOKEN, likeness, lineEdits, pairLines } from './hf-lines'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
+import { saidSpace } from './spacing'
 import type {
   SectSetups,
   Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
@@ -532,10 +533,11 @@ type LookKey = (typeof LOOK_KEYS)[number]
 
 /** a resolved style as a look: every property has a value (the font as the CSS stack it renders with) */
 function resolvedLook({ rs, ps }: { rs: RunStyle; ps: ParaStyle }): StyleLook {
+  const said = saidSpace(ps)
   return {
     b: !!rs.b, i: !!rs.i, u: rs.u ?? 'none', strike: !!rs.strike, color: rs.color ?? 'auto', sz: rs.sz ?? 10, font: rs.font ?? null,
     align: ps.align ?? 'left', line: ps.line ?? 1, lineRule: ps.lineRule === 'exact' || ps.lineRule === 'atLeast' ? ps.lineRule : undefined,
-    before: ps.before ?? 0, after: ps.after ?? 0,
+    before: said.before ?? 0, after: said.after ?? 0,
   }
 }
 
@@ -556,8 +558,9 @@ function ownLook(s: XEl, theme: Theme): StyleLook {
   const pPr = kid(s, 'pPr')
   const ps = readPPr(pPr).ps
   if (kid(pPr, 'jc')) out.align = ps.align
-  if (ps.before !== undefined) out.before = ps.before
-  if (ps.after !== undefined) out.after = ps.after
+  const { before, after } = saidSpace(ps)
+  if (before !== undefined) out.before = before
+  if (after !== undefined) out.after = after
   if (ps.line !== undefined) {
     out.line = ps.line
     if (ps.lineRule === 'exact' || ps.lineRule === 'atLeast') out.lineRule = ps.lineRule
@@ -1870,9 +1873,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 else if (l === 'pic' || l === 'wsp' || l === 'graphicFrame') members++
               }, DOCX_UNDERSTOOD)
               const several = !!canvas && members > 1
+              // (a Choice that is not read, ink, is what Word shows: it takes the new size and words with its Fallback,
+              // and gives way to it where the picture is another one)
+              const unread = unreadChoices(own, DOCX_UNDERSTOOD)
+              if (run.rid) for (const u of unread) u.parent.c.splice(u.parent.c.indexOf(u.alt), 1, ...u.fallback.c)
               // (the one picture of the group a new one takes the place of: the first, which is the run's)
               let replaced = false
-              walkOoxml(own, (n, parent) => {
+              const patch = (n: RNode, parent: RNode) => {
                 const l = local(n.q)
                 if (l === 'imagedata' && vml) {
                   vml = false
@@ -1889,7 +1896,9 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
                   replaced = !!group || several
                 }
-              }, DOCX_UNDERSTOOD)
+              }
+              walkOoxml(own, patch, DOCX_UNDERSTOOD)
+              if (!run.rid) for (const u of unread) walkOoxml(u.choice, patch)
               const frame = group && kidOf(kidOf(group, 'grpSpPr'), 'xfrm')
               const ext = frame && kidOf(frame, 'ext')
               if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
@@ -2622,6 +2631,18 @@ async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promi
     from = m.index + m[0].length
   }
   return out + xml.slice(from)
+}
+
+/** the `mc:AlternateContent` below `n` of which a reader that understands `understood` takes the Fallback */
+function unreadChoices(n: RNode, understood: ReadonlySet<string>, out: { parent: RNode; alt: RNode; choice: RNode; fallback: RNode }[] = []) {
+  for (const c of n.c) {
+    if (!isNode(c)) continue
+    const taken = local(c.q) === 'AlternateContent' ? takenBranch(c, understood) : undefined
+    const choice = taken && local(taken.q) === 'Fallback' ? kidOf(c, 'Choice') : undefined
+    if (choice) out.push({ parent: n, alt: c, choice, fallback: taken! })
+    else unreadChoices(c, understood, out)
+  }
+  return out
 }
 
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */
@@ -3879,7 +3900,7 @@ function altOf(n: RNode, up: Map<RNode, RNode>, top: RNode): RNode | undefined {
 /** puts what is read of `alt` in its place: an edit of that alone would not be seen by who reads another branch */
 function settleAlt(alt: RNode, up: Map<RNode, RNode>): void {
   const list = up.get(alt)!
-  const branch = branchRead(alt, DOCX_UNDERSTOOD)
+  const branch = takenBranch(alt, DOCX_UNDERSTOOD)
   const now = branch?.c ?? []
   // (the namespaces declared on what goes)
   const spaces = [alt, branch].flatMap((n) => [...(n?.a.matchAll(/\s(xmlns(?::[\w.-]+)?)\s*=\s*("[^"]*"|'[^']*')/g) ?? [])])

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import type { ColInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, TextRun, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
-import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, MAX_JOINED, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
@@ -38,9 +38,10 @@ import { ListCard, ValidationDialog } from './Validation'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
+import { photoTurn } from '../edit/picture'
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
-import { indentOf, tiltsOut } from '../../core/xlsx/fit'
+import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow } from '../../core/xlsx/filtered'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills, fillTimes, firstFrom, mayRunOver, mergedSpans, readsRtl, spreadPitch, textRoom, textStart } from '../../core/xlsx/textrun'
@@ -51,7 +52,7 @@ import { useDocFonts } from '../common/fonts'
 import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, writeCopy, type CopyOnClipboard } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
-import { sheetPrintable } from './print'
+import { sheetPaper, sheetPrintable } from './print'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -541,6 +542,8 @@ class XlsxStore {
   /** applies an edit result: new styles, layout, sheet list + refetch of touched rows */
   applied(res: XlsxEditResult | null, meta: WorkbookMeta) {
     if (!res) return
+    // (several operations made as one: each moves what the one before left)
+    for (const one of res.earlier ?? []) this.applied(one, meta)
     // (circular references: said to the one whose action it was, not for what others did or for an edit made again)
     if ((res.circular || res.uncomputed || res.staleTables) && !res.remote && !res.rebased) this.onCircles?.(res)
     // cells copied or cut go through what someone else changed in a room, and what changed no cell (the list of sheets,
@@ -811,6 +814,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   useFileOps({
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
+    paper: (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
     printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs),
     text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
     stats: () => {
@@ -1083,7 +1087,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   }
 
   return (
-    <div className="de-xlsx">
+    <div className="de-xlsx" style={{ imageOrientation: photoTurn(client.info) }}>
       <Status text={status} onStatus={onStatus} />
       <SheetGrid
         key={curId}
@@ -1762,8 +1766,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const key = `${fontsKey} ${f.fit}`
       let text = measured.current.get(key)
       if (text === undefined) measured.current.set(key, (text = Math.ceil(textWidth(f.fit!, {}, meta.baseFont as Record<string, string>, basePx))))
-      // (6 px are the cell's padding: a text the guess holds leaves the width as it is)
-      const px = text + 6 > f.w ? text + 12 : f.w
+      const px = widenedColumn(text, f.w)
       for (let c = f.min; c <= f.max; c++) {
         const now = s.colAxis.own(c)
         // (only a width that is still the file's guess, or what was given here before: not one a drag is setting)
@@ -2327,7 +2330,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     drawings.forEach((d, i) => {
       const b = drawingBox(d, colAxis, rowAxis)
       if (!b || b.x > px1 || b.x + b.w < px0 || b.y > py1 || b.y + b.h < py0) return
-      out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str))
+      out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str, client))
     })
     // the cells copied or cut (as far as this pane goes: a border past it is not seen)
     const taken = store.clip?.from.pending?.at
@@ -3959,12 +3962,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const numFmt = time ? 'hh:mm' : locale ? 'm/d/yyyy' : 'yyyy-mm-dd'
     // the value goes in as it is; a cell formatted as Text takes it as the text shown here, and stays one
     const input = formatValue(serial, (!time && store.signs?.date) || numFmt, !!meta.date1904).text
-    const text = meta.formats[styleOf(act.r, act.c)] === '@'
-    lastRun.current = (async () => {
-      // (a date that is refused gives the cell no date format: what it holds would read as a day)
-      if (!(await run(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input, value: serial }], typed))) || text) return
-      await runWide(client.call('xlsx.format', place(), at, { numFmt }), at)
-    })()
+    lastRun.current = runWide(client.call('xlsx.set', place(), [{ r: act.r, c: act.c, input, value: serial, fmt: numFmt }], typed), at)
   }
 
   /** the cells the handle would fill if let go over `to`: down or right of the selection, whichever it is further along */
@@ -4407,18 +4405,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if (last && last[1] === r - 1) last[1] = r
       else runs.push([r, r])
     }
-    // (each is a step of Undo, which keeps 200)
-    if (runs.length > 100) return setToast(str.xlsx.filterDelete)
+    if (runs.length > MAX_JOINED) return setToast(str.xlsx.filterDelete)
     const ops = runs.reverse().map(([a, b]): SheetOp => ({ op: 'deleteRows', at: a, n: b - a + 1 }))
-    // (no hidden row among them: sent at once, as any other)
-    if (runs.length === 1 && runs[0][0] === rect.r0 && runs[0][1] === rect.r1) return void (await sheetOp(ops[0]))
-    // (one deletion to the reader: where one of its runs is refused, no row goes)
-    try {
-      await client.call('xlsx.vet', place(), ops)
-    } catch (e) {
-      return sayRefused(e)
-    }
-    for (const op of ops) if (!(await sheetOp(op))) return
+    // (one deletion to the reader: one step to undo, and where one of its runs is refused, no row goes)
+    if (ops.length) await run(client.call('xlsx.sheetOps', place(), ops), 'edit', 'carries')
   }
   const rowsOp = (k: string) => {
     // (a command on columns names no row, one on rows no column)
@@ -5314,6 +5304,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           tick={find.tick}
           onQuery={(q) => setFind((f) => ({ ...f, q, idx: 0 }))}
           onNav={(d) => found?.total && gotoMatch((Math.min(find.idx, found.total - 1) + d + found.total) % found.total)}
+          onFirst={() => gotoMatch(0)}
           onClose={() => {
             setFind((f) => ({ ...f, open: false }))
             focusGrid()
