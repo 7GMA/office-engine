@@ -19,7 +19,7 @@ import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
 import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
 import { readSparklines } from '../xlsx/sparkline-read'
-import { loadDelimited, readFields } from '../xlsx/import'
+import { loadDelimited, readAnew, readFields } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
 import { nameOf, placeOfText } from '../xlsx/named'
@@ -278,8 +278,11 @@ export class Engine {
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
+    const imp = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) } : null
+    // (an encoding nobody knows is said when the sheet is loaded)
+    const anew = !!imp && (await readAnew(imp).catch(() => false))
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(anew ? { readAnew: true as const } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -297,8 +300,7 @@ export class Engine {
     else if (main.kind === 'xlsx') {
       const wb = (this.xlsx = await XlsxWorkbook.open(pkg, main.path))
       wb.onValues = (p) => this.emit('xlsx:progress', p)
-      if (tabular) {
-        const imp = { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) }
+      if (imp) {
         wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report).then(() => void (wb.form = d.form)))
       }
       res.xlsx = wb.meta()

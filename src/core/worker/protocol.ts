@@ -154,6 +154,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
+  readAnew?: true
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
