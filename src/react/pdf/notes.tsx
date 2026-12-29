@@ -1,0 +1,215 @@
+/**
+ * The notes of a PDF file: sticky notes, and what was written to a highlight, a drawing, a stamp… (the text of
+ * annotations, which pdf.js does not draw). Each has a mark on its page, which opens a card with the text, who wrote it
+ * and when, and the replies to it.
+ */
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from 'react'
+import type { PDFPageProxy } from 'pdfjs-dist'
+import { Icon } from '../edit/Toolbar'
+import { useStrings, type Strings } from '../strings'
+import type { PdfJs } from './pdfjs'
+
+/** a box on the page, in percent of its width and height: left, top, width, height */
+type Box = [number, number, number, number]
+
+export interface NoteText {
+  text: string
+  author: string
+  /** when it was last changed */
+  at?: Date
+}
+
+export interface PdfNote {
+  id: string
+  /** how it is marked: as a note (nothing of it is drawn on the page), over the picture the file gives of one, or beside what it is about */
+  mark: 'note' | 'drawn' | 'beside'
+  box: Box
+  /** the lines of text it marks: a click on one of them opens it */
+  lines: Box[]
+  /** a note's own color, `rgb(…)` */
+  color?: string
+  /** the note, and the replies to it */
+  texts: NoteText[]
+}
+
+/** the annotations people write notes with (links, form fields and media have a text for other purposes) */
+const KINDS = new Set(['Text', 'FreeText', 'Line', 'Square', 'Circle', 'Polygon', 'PolyLine', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'Stamp', 'Ink', 'FileAttachment', 'Redact'])
+/** the flag of an annotation that is not shown */
+const HIDDEN = 2
+const LINES = new Set(['Highlight', 'Underline', 'Squiggly', 'StrikeOut'])
+
+type Annotation = Record<string, unknown> & { id: string; subtype: string; rect: number[] }
+
+const strOf = (v: unknown) => {
+  const s = (v as { str?: unknown } | null | undefined)?.str
+  return typeof s === 'string' ? s.replace(/\r\n?/g, '\n').trim() : ''
+}
+
+/** the notes among a page's annotations, in the order of the file */
+export function notesOf(annotations: Record<string, unknown>[], page: PDFPageProxy, lib: PdfJs): PdfNote[] {
+  const all = new Map<string, Annotation>()
+  for (const a of annotations) if (KINDS.has(String(a.subtype)) && Array.isArray(a.rect) && typeof a.id === 'string') all.set(a.id, a as Annotation)
+  /** the annotation a reply, or a part of a group, belongs to in the end */
+  const rootOf = (a: Annotation): Annotation => {
+    const seen = new Set<Annotation>()
+    for (let up: Annotation | undefined = a; up && !seen.has(up); up = all.get(String(up.inReplyTo))) {
+      seen.add(up)
+      a = up
+    }
+    return a
+  }
+  const threads = new Map<Annotation, Annotation[]>()
+  for (const a of all.values()) {
+    const root = rootOf(a)
+    const list = threads.get(root)
+    if (list) list.push(a)
+    else threads.set(root, [a])
+  }
+
+  const vp = page.getViewport({ scale: 1 })
+  const boxOf = (r: ArrayLike<number>): Box => {
+    const [x1, y1, x2, y2] = vp.convertToViewportRectangle(Array.from(r))
+    return [(Math.min(x1, x2) / vp.width) * 100, (Math.min(y1, y2) / vp.height) * 100, (Math.abs(x2 - x1) / vp.width) * 100, (Math.abs(y2 - y1) / vp.height) * 100]
+  }
+  /** the lines of text an annotation marks: four corners each */
+  const linesOf = (a: Annotation): Box[] => {
+    const q = a.quadPoints as ArrayLike<number> | undefined
+    if (!LINES.has(a.subtype) || !q || typeof q[0] !== 'number') return []
+    const out: Box[] = []
+    for (let i = 0; i + 8 <= q.length; i += 8) {
+      const xs = [q[i], q[i + 2], q[i + 4], q[i + 6]]
+      const ys = [q[i + 1], q[i + 3], q[i + 5], q[i + 7]]
+      out.push(boxOf([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]))
+    }
+    return out
+  }
+  const dateOf = (v: unknown) => {
+    const d = typeof v === 'string' ? lib.PDFDateString?.toDateObject(v) : null
+    return d && !isNaN(d.getTime()) ? d : undefined
+  }
+
+  const out: PdfNote[] = []
+  for (const [root, members] of threads) {
+    // (a reply is often hidden itself, as Acrobat writes them: it is read with what it answers)
+    if (Number(root.annotationFlags) & HIDDEN) continue
+    // (part of a group: it has the words of what it belongs to; "accepted", "marked": a state somebody gave it, no words)
+    const said = members.filter((a) => a !== root && a.replyType !== 'Group' && !a.stateModel)
+    const read = (a: Annotation): NoteText => ({ text: strOf(a.contentsObj) || strOf(a.richText), author: strOf(a.titleObj), at: dateOf(a.modificationDate) ?? dateOf(a.creationDate) })
+    const own = read(root)
+    const replies = said.map(read).filter((x) => x.text)
+    // (by their time; in the order of the file while one has none)
+    if (replies.every((x) => x.at)) replies.sort((x, y) => +x.at! - +y.at!)
+    const sticky = root.subtype === 'Text'
+    // (a text box: its words are on the page)
+    if (!replies.length && (root.subtype === 'FreeText' || (!own.text && !sticky))) continue
+    const c = root.color as ArrayLike<number> | null | undefined
+    out.push({
+      id: root.id,
+      mark: !sticky ? 'beside' : root.hasAppearance ? 'drawn' : 'note',
+      box: boxOf(root.rect),
+      lines: members.flatMap(linesOf),
+      color: sticky && c && c.length === 3 ? `rgb(${c[0]}, ${c[1]}, ${c[2]})` : undefined,
+      texts: [own, ...replies],
+    })
+  }
+  return out
+}
+
+/** the note whose marked text is at a point of the page (in percent) */
+export const noteAt = (notes: readonly PdfNote[], x: number, y: number) => notes.find((n) => n.lines.some(([l, t, w, h]) => x >= l && x <= l + w && y >= t && y <= t + h))
+
+/** what a note is called: who wrote it */
+const nameOf = (n: PdfNote, t: Strings) => (n.texts[0].author ? t.pdf.noteBy(n.texts[0].author) : t.pdf.note)
+
+/** a note of a page and where its page is (CSS pixels in the box that scrolls) */
+export interface OpenNote {
+  page: number
+  note: PdfNote
+}
+
+/** a note that names no color: the yellow of paper ones, as other readers draw it */
+const PAPER_NOTE = '#ffd43b'
+
+/** the marks of a page's notes */
+export const NoteMarks = memo(function NoteMarks({ notes, open, onOpen }: { notes: PdfNote[]; open?: string; onOpen: (n: PdfNote) => void }) {
+  const t = useStrings()
+  return (
+    <div className="de-pdf-notes">
+      {notes.map((n) => {
+        const [l, top, w, h] = n.box
+        // (its size does not follow the zoom, so that it can be seen and hit in a small page: it is placed by its middle)
+        const style: CSSProperties = n.mark === 'drawn' ? { left: `${l}%`, top: `${top}%`, width: `${w}%`, height: `${h}%` } : { ['--x' as string]: `${n.mark === 'note' ? l + w / 2 : l + w}%`, ['--y' as string]: `${n.mark === 'note' ? top + h / 2 : top}%`, ['--note' as string]: n.color ?? PAPER_NOTE }
+        return (
+          <button key={n.id} type="button" className={`de-pdf-note de-pdf-note-${n.mark}`} style={style} data-note={n.id} aria-haspopup="dialog" aria-expanded={open === n.id} aria-label={[nameOf(n, t), n.texts[0].text.slice(0, 200)].filter(Boolean).join(': ')} onClick={() => onOpen(n)}>
+            {n.mark !== 'drawn' && <Icon name="comment" size={n.mark === 'note' ? 18 : 12} />}
+          </button>
+        )
+      })}
+    </div>
+  )
+})
+
+const EDGE = 8
+
+/**
+ * The text of a note, under its mark or over it. It has the keyboard while it is open (a long one is scrolled with it)
+ * and gives it back: Escape, a press elsewhere. `at`: the mark's box, in the pixels of `scroller`.
+ */
+export function NoteCard({ open, at, scroller, onClose }: { open: OpenNote; at: Box; scroller: HTMLElement; onClose: (back: boolean) => void }) {
+  const t = useStrings()
+  const ref = useRef<HTMLDivElement>(null)
+  const { note } = open
+  const [x, y, w, h] = at
+  const { clientWidth: vw, clientHeight: vh } = scroller
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.maxWidth = `${vw - EDGE * 2}px`
+    el.style.maxHeight = `${Math.min(360, vh - EDGE * 2)}px`
+    const [cw, ch] = [el.offsetWidth, el.offsetHeight]
+    const [sx, sy] = [scroller.scrollLeft, scroller.scrollTop]
+    el.style.left = `${Math.max(sx + EDGE, Math.min(x, sx + vw - cw - EDGE))}px`
+    const under = y + h + 6
+    const over = y - 6 - ch
+    // (the mark in view, and room for the card neither under it nor over it: beside, as far down as it goes)
+    el.style.top = `${under + ch <= sy + vh - EDGE || over < sy + EDGE ? Math.max(sy + EDGE, Math.min(under, sy + vh - ch - EDGE)) : over}px`
+  }, [note, x, y, w, h, vw, vh, scroller])
+
+  useEffect(() => ref.current?.focus({ preventScroll: true }), [note])
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    const win = scroller.ownerDocument.defaultView
+    const away = (e: MouseEvent) => {
+      // (its own mark closes it by the click)
+      if (!e.composedPath().some((el) => el === ref.current || (el as HTMLElement).dataset?.note === note.id)) closeRef.current(false)
+    }
+    win?.addEventListener('mousedown', away, true)
+    return () => win?.removeEventListener('mousedown', away, true)
+  }, [note, scroller])
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      onClose(true)
+    } else if (e.key === 'Tab') onClose(true) // (on from its mark, to the next one)
+    else if (e.key === 'Home' || e.key === 'End') e.stopPropagation() // (of the card, not of the file)
+  }
+  return (
+    <div ref={ref} className="de-pdf-card" role="dialog" aria-label={nameOf(note, t)} tabIndex={-1} onKeyDown={onKeyDown}>
+      {note.texts.map((x, i) => (
+        <div key={i} className="de-pdf-card-part">
+          <div className="de-pdf-card-by">
+            <strong dir="auto">{x.author || t.pdf.note}</strong>
+            {x.at && <time dateTime={x.at.toISOString()}>{x.at.toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' })}</time>}
+          </div>
+          <div className="de-pdf-card-text" dir="auto">
+            {x.text || <em>{t.pdf.noteEmpty}</em>}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}

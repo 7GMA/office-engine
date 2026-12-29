@@ -894,6 +894,32 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-pdf-links a:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 14%, transparent); }
 /* a selection dragged across a link does not follow it */
 .de-pdf .textLayer.selecting ~ .de-pdf-links { display: none; }
+/* the marks of a page's notes, and the card with the text of one. The marks are of the page, which is paper in every theme */
+.de-pdf-notes { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.de-pdf-note { appearance: none; position: absolute; box-sizing: border-box; margin: 0; padding: 0; border: 0; background: none; color: var(--de-page-ink, #000); cursor: pointer; pointer-events: auto; user-select: none; }
+.de-pdf-note-drawn { min-width: 18px; min-height: 18px; border-radius: 3px; }
+.de-pdf-note-note,
+.de-pdf-note-beside {
+  --size: 24px;
+  display: flex; align-items: center; justify-content: center; width: var(--size); height: var(--size);
+  /* (all of it on the page, which cuts off what is not) */
+  left: clamp(0px, var(--x) - var(--size) / 2, 100% - var(--size)); top: clamp(0px, var(--y) - var(--size) / 2, 100% - var(--size));
+}
+.de-pdf-note-beside { --size: 18px; }
+.de-pdf-note svg { fill: var(--note); }
+.de-pdf-note:hover, .de-pdf-note[aria-expanded='true'] { background: color-mix(in srgb, var(--de-accent) 22%, transparent); border-radius: 4px; }
+.de-pdf-note:focus-visible { outline: 2px solid var(--de-accent); outline-offset: 1px; border-radius: 4px; }
+.de-pdf .textLayer.selecting ~ .de-pdf-notes > * { pointer-events: none; }
+.de-pdf-card {
+  position: absolute; z-index: 30; box-sizing: border-box; width: 300px; overflow: auto; padding: 4px 0; background: var(--de-pop); color: var(--de-text);
+  border: 1px solid var(--de-border); border-radius: 10px; box-shadow: var(--de-pop-shadow); font: 13px/1.45 var(--de-font); text-align: start; outline: none; cursor: default;
+}
+.de-pdf-card-part { padding: 8px 14px; }
+.de-pdf-card-part + .de-pdf-card-part { border-top: 1px solid var(--de-border); }
+.de-pdf-card-by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
+.de-pdf-card-by time { color: var(--de-muted); font-size: 12px; }
+.de-pdf-card-text { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; cursor: text; }
+.de-pdf-card-text em { color: var(--de-muted); }
 
 /* ---------------------------------------------------------------- editing */
 .de-mode {

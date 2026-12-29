@@ -561,10 +561,11 @@ const pdfjs = async () => {
 - **Reading**: the file is read in blocks of 256 KB as pdf.js asks for them (in the worker, also from a URL with HTTP Range), so a large file shows its first page before it is read through. Only the pages near the view are drawn; a page's picture is drawn again for a new zoom once the zoom has stopped changing, at most 4096 × 4096 pixels.
 - **Text**: each page has its text laid over its picture: it is selected with the mouse (across lines and pages, also from the gaps between lines), copied, and found by the browser's find (`Ctrl+F`) in the pages near the view. `Ctrl+A` selects the pages.
 - **Links and bookmarks**: links to `http(s)`, `mailto` and `tel` open in a new tab (others are not links); links to a place in the file go there. The file's bookmarks are the controller's `outline` (kind `'headings'`, the one in view `current`), and `goto(id)` goes to one.
+- **Notes**: the notes of the file's annotations have marks on the page that open them, read only; `comments={false}` hides the marks. They are not in the comments panel, and the host is not told of them.
 - **Zoom and pages**: `'fit'` fits the page width (up to 125 %), the zoom control, `setZoom`, `zoomIn` / `zoomOut`, `gotoPage(n)`; `page` and the status line follow the page in view.
 - **Password**: a protected file asks for its password (a wrong one asks again); cancelled, it says so.
 - **File menu**: Download as gives the file itself (`.pdf`, byte for byte) and its text (`.txt`, page after page); Document details its title, author, subject, pages, page size, PDF version, application and producer; Print (`Ctrl+P`) prints the file itself (the browser's PDF viewer in a hidden frame; where that cannot print, the file opens in a new tab). Save, Edit, comments and collaboration are off, and `onSave` is not called.
-- **Not yet**: a find bar over the whole file, page thumbnails, forms and annotations other than links (drawn as part of the page, not filled in), rotating pages. `@p10node/convert` refuses a PDF file (`code: 'unsupported'`).
+- **Not yet**: a find bar over the whole file, page thumbnails, filling forms, writing notes, rotating pages. `@p10node/convert` refuses a PDF file (`code: 'unsupported'`).
 - **CSP**: pdf.js runs in its own worker (`worker-src` must allow its URL) and is given `isEvalSupported: false`, so it needs no `unsafe-eval`.
 
 ## Password-protected files

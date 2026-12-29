@@ -704,6 +704,9 @@ export const de: Strings = {
     version: 'PDF-Version',
     producer: 'PDF-Erzeuger',
     application: 'Anwendung',
+    note: 'Notiz',
+    noteBy: (author: string) => `Notiz von ${author}`,
+    noteEmpty: 'Kein Text',
   },
 
   pptx: {

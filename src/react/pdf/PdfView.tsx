@@ -1,6 +1,6 @@
 /**
  * A PDF file, shown as it is: its pages drawn by pdf.js (the host's, see `pdfjs`) on canvases, its text in a layer of
- * its own over each page (selected, copied and found as text), its links followed. View only. The file's bytes are
+ * its own over each page (selected, copied and found as text), its links followed, its notes read (`notes.tsx`). View only. The file's bytes are
  * read from the worker as pdf.js asks for them, so a large file on a server that serves ranges is not downloaded
  * whole before its first page shows. Only the pages near the view are drawn; the others are boxes of their size.
  */
@@ -16,6 +16,7 @@ import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
 import { formatNumber, useStrings, type Strings } from '../strings'
 import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
+import { NoteCard, noteAt, NoteMarks, notesOf, type OpenNote, type PdfNote } from './notes'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
 import { printPdf } from './print'
 import { Ranges, type Fault } from './ranges'
@@ -105,6 +106,8 @@ export interface PdfViewProps {
   /** pdf.js, which reads and draws the file: without it the view says it cannot show PDF files */
   pdfjs?: PdfJsSource
   initialZoom?: Zoom
+  /** the notes of its annotations are marked and can be read (default true) */
+  notes?: boolean
   onStatus?: (s: string) => void
 }
 
@@ -136,7 +139,7 @@ function linksOf(annotations: Record<string, unknown>[], page: PDFPageProxy): Li
   return out
 }
 
-export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfViewProps) {
+export function PdfView({ client, pdfjs, initialZoom = 'fit', notes = true, onStatus }: PdfViewProps) {
   const t = useStrings()
   const [open, setOpen] = useState<Open | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -251,10 +254,10 @@ export function PdfView({ client, pdfjs, initialZoom = 'fit', onStatus }: PdfVie
         {prompt && <PromptDialog spec={prompt} onClose={() => setPrompt(null)} />}
       </div>
     )
-  return <PdfPages key={open.doc.fingerprints[0] ?? ''} open={open} client={client} initialZoom={initialZoom} onStatus={onStatus} />
+  return <PdfPages key={open.doc.fingerprints[0] ?? ''} open={open} client={client} initialZoom={initialZoom} notes={notes} onStatus={onStatus} />
 }
 
-function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client: DocumentClient; initialZoom: Zoom; onStatus?: (s: string) => void }) {
+function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; client: DocumentClient; initialZoom: Zoom; notes: boolean; onStatus?: (s: string) => void }) {
   const t = useStrings()
   const viewer = useViewer()
   const { ctl, headless } = viewer
@@ -586,15 +589,24 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
     }
   }, [copyRef])
 
+  // ---- the note that is open ----
+  const [note, setNote] = useState<OpenNote | null>(null)
+  const onNote = useCallback((page: number, n: PdfNote) => setNote((was) => (was?.page === page && was.note.id === n.id ? null : { page, note: n })), [])
+  const closeNote = (back: boolean) => {
+    const el = scrollRef.current
+    if (back) (el?.querySelector<HTMLElement>(`[data-page="${(note?.page ?? 0) + 1}"] [data-note="${note?.note.id}"]`) ?? el)?.focus({ preventScroll: true })
+    setNote(null)
+  }
+
   const shown = new Set(held)
   if (size.h > 0) for (let i = from; i <= to && i < count; i++) shown.add(i)
   // (in the file's order, which a selection across them follows)
   const mounted = [...shown].sort((a, b) => a - b)
+  const leftOf = (i: number) => Math.max(PAD, (contentW - sizeOf(i).w * s) / 2)
   const pages: React.ReactNode[] = []
   if (size.h > 0)
     for (const i of mounted) {
       const sz = sizeOf(i)
-      const w = sz.w * s
       pages.push(
         <PdfPage
           key={i}
@@ -607,12 +619,15 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
           onWaiting={onWaiting}
           s={s}
           top={layout.tops[i]}
-          left={Math.max(PAD, (contentW - w) / 2)}
+          left={leftOf(i)}
           size={sz}
           label={t.pdf.page(i + 1, t.locale)}
           onSize={onSize}
           onDest={goDest}
           onAction={runAction}
+          notes={notes}
+          openNote={note?.page === i ? note.note.id : undefined}
+          onNote={onNote}
         />,
       )
     }
@@ -630,6 +645,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
             {'\u00a0'}
           </span>
         </div>
+        {notes && note && scrollRef.current && <NoteCard open={note} at={noteBox(note, layout.tops[note.page], leftOf(note.page), sizeOf(note.page), s)} scroller={scrollRef.current} onClose={closeNote} />}
       </div>
       <div className="de-pdf-said" role="status">
         {waiting > 0 && fault ? t.pdf.fault[fault] : ''}
@@ -639,6 +655,14 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
       {said && <Toast text={said.text} ms={said.ms} onDone={unsay} />}
     </div>
   )
+}
+
+/** where an open note's mark is, in the pixels of the pages' box */
+function noteBox({ note }: OpenNote, top: number, left: number, size: Size, s: number): [number, number, number, number] {
+  const [l, t, w, h] = note.box
+  const [pw, ph] = [(size.w * s) / 100, (size.h * s) / 100]
+  // (beside: the corner its mark stands on)
+  return note.mark === 'beside' ? [left + (l + w) * pw - 9, top + t * ph - 9, 18, 18] : [left + l * pw, top + t * ph, w * pw, h * ph]
 }
 
 interface PdfPageProps {
@@ -659,13 +683,18 @@ interface PdfPageProps {
   onSize: (i: number, w: number, h: number) => void
   onDest: (d: Dest) => void
   onAction: (a: string) => void
+  notes: boolean
+  openNote?: string
+  onNote: (page: number, n: PdfNote) => void
 }
 
-function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, top, left, size, label, onSize, onDest, onAction }: PdfPageProps) {
+function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, top, left, size, label, onSize, onDest, onAction, notes, openNote, onNote }: PdfPageProps) {
   const boxRef = useRef<HTMLDivElement>(null)
   const textRef = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState<PDFPageProxy | null>(null)
   const [links, setLinks] = useState<Link[]>([])
+  const [pageNotes, setPageNotes] = useState<PdfNote[]>([])
+  const openHere = useCallback((n: PdfNote) => onNote(index, n), [onNote, index])
   const drawn = useRef(false)
   /** a picture of the page is shown: while none is, a part of the file that did not come is said on the page */
   const [painted, setPainted] = useState(false)
@@ -696,7 +725,11 @@ function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, to
         onSize(index, vp.width, vp.height)
         setPage(p)
         p.getAnnotations({ intent: 'display' }).then(
-          (a) => live && setLinks(linksOf(a as Record<string, unknown>[], p)),
+          (a) => {
+            if (!live) return
+            setLinks(linksOf(a as Record<string, unknown>[], p))
+            setPageNotes(notesOf(a as Record<string, unknown>[], p, lib))
+          },
           () => {},
         )
       },
@@ -705,7 +738,16 @@ function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, to
     return () => {
       live = false
     }
-  }, [doc, index, onSize])
+  }, [doc, lib, index, onSize])
+
+  /** a click on marked text opens the note of the mark (one that ends a selection is of the text) */
+  const onClick = (e: React.MouseEvent) => {
+    const box = boxRef.current
+    if (!box || !notes || !pageNotes.length || (e.target as Element).closest('a, button') || !(selectedRange(box)?.collapsed ?? true)) return
+    const b = box.getBoundingClientRect()
+    const n = noteAt(pageNotes, ((e.clientX - b.left) / b.width) * 100, ((e.clientY - b.top) / b.height) * 100)
+    if (n) openHere(n)
+  }
 
   // ---- the picture: drawn again once a new zoom stops changing (stretched until then) ----
   useEffect(() => {
@@ -797,6 +839,7 @@ function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, to
       role="region"
       aria-label={label}
       data-page={index + 1}
+      onClick={onClick}
       style={{ top, left, width: size.w * s, height: size.h * s, ['--scale-factor' as string]: s, ['--user-unit' as string]: page?.userUnit ?? 1 }}
     >
       <div ref={textRef} className="textLayer" />
@@ -825,6 +868,7 @@ function PdfPage({ doc, lib, index, ranges, fault, drawnBefore, onWaiting, s, to
           ))}
         </div>
       )}
+      {notes && pageNotes.length > 0 && <NoteMarks notes={pageNotes} open={openNote} onOpen={openHere} />}
     </div>
   )
 }
