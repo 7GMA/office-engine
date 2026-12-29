@@ -774,6 +774,15 @@ interface SelPoints {
   focusOffset: number
 }
 
+/** the selection in pages that are not edited (no input is attached to them) */
+export function selIn(root: HTMLElement): Sel | null {
+  const s = selPoints(root)
+  if (!s?.anchorNode || !s.focusNode || !root.contains(s.anchorNode) || !root.contains(s.focusNode)) return null
+  const a = posFromDom(root, s.anchorNode, s.anchorOffset)
+  const f = posFromDom(root, s.focusNode, s.focusOffset)
+  return a && f ? { a, f } : null
+}
+
 /** both ends of the selection, as nodes inside the shadow root containing `root` when there is one */
 export function selPoints(root: HTMLElement): SelPoints | null {
   const rn = root.getRootNode()

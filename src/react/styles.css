@@ -1857,6 +1857,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-dark .de-src-btn { color: var(--de-text); }
 .de-src-btn:hover { background: var(--de-hover); }
 .de-src-notice { flex: none; padding: 6px 12px; font-size: 12px; line-height: 1.4; color: var(--de-muted); background: var(--de-head); border-bottom: 1px solid var(--de-border); }
+.de-protected .de-btn { margin-inline-start: 8px; padding: 1px 8px; border: 1px solid var(--de-border); background: var(--de-pop); color: var(--de-text); }
 .de-src-scroll { flex: 1; min-height: 0; overflow: auto; display: flex; align-items: stretch; background: var(--de-src-bg); }
 .de-src-gutter, .de-src-hl, .de-src-input { margin: 0; font: 13px/20px var(--de-src-font); letter-spacing: 0; tab-size: 4; white-space: pre; word-wrap: normal; overflow-wrap: normal; }
 .de-src-gutter {

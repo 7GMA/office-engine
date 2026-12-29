@@ -26,7 +26,7 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
+  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands,
 } from './types'
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
@@ -268,6 +268,16 @@ function cssLen(style: string | undefined, prop: string): number | undefined {
     case 'mm': return (v * 72) / 25.4
     default: return v * 0.75
   }
+}
+
+const PROTECTS = new Set<string | undefined>(['readOnly', 'comments', 'trackedChanges', 'forms'])
+
+/** what w:documentProtection asks for: nothing unless it is enforced */
+function protectionOf(e: XEl | undefined): Protection | undefined {
+  const by = e?.a.enforcement
+  if (!e || !PROTECTS.has(e.a.edit) || !(by === '1' || by === 'true' || by === 'on')) return undefined
+  // (Word 2007 writes w:hash, the standard w:hashValue)
+  return { edit: e.a.edit as Protection['edit'], ...(e.a.hash || e.a.hashValue ? { password: true as const } : {}) }
 }
 
 /** what the document's settings say about the margins of every section */
@@ -1898,6 +1908,8 @@ export class DocxDocument {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
+      doc.trackRevisions = on(kid(settings, 'trackRevisions'))
+      doc.protection = protectionOf(kid(settings, 'documentProtection'))
       doc.margins = { mirror: on(kid(settings, 'mirrorMargins')), gutterAtTop: on(kid(settings, 'gutterAtTop')) }
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
@@ -1989,6 +2001,9 @@ export class DocxDocument {
   hfNew = new Map<HFKind, string>()
   /** "different first page" as set by the editor (undefined: as in the file) */
   titlePgSet?: boolean
+  /** changes are to be tracked (w:trackRevisions) */
+  trackRevisions = false
+  protection?: Protection
   /** "different first page" in the file */
   titlePg = false
   /** page setup or header / footer references were changed in this session (sections rebuilt on save) */

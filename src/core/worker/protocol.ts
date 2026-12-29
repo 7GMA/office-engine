@@ -11,7 +11,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, Protection, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
@@ -139,6 +139,12 @@ export interface OpenResult {
    * OpenDocument file it is (`OpenParams.nativeOdf`).
    */
   ext?: string
+  /** a Word document that says how it may be changed: the viewer follows it */
+  protection?: Protection
+  /** a Word document whose changes are to be tracked: the editor opens with tracking on */
+  trackRevisions?: true
+  /** the file is digitally signed (not checked): a save after a change takes the signatures out */
+  signed?: true
   xlsx?: WorkbookMeta
   pptx?: PresentationMeta
 }

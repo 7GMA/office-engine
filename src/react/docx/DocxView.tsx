@@ -13,7 +13,7 @@ import { useViewCommands, useControllerObserved } from '../controller'
 import { applyDocx, docxFormat } from '../edit/format'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
-import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, rangesIn, selPoints } from '../edit/input'
+import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, rangesIn, selIn, selPoints } from '../edit/input'
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
@@ -139,14 +139,17 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const [domSel, setDomSel] = useState<number[]>([])
   // (the comments controller, for the editor to tell of each change as it is made)
   const cmRef = useRef<CommentsCtl | null>(null)
-  const editor = useMemo(
-    () =>
-      new DocxEditor(client, st, () => {
-        cmRef.current?.changed()
-        bump()
-      }),
-    [client, st, bump],
-  )
+  /** the document takes tracked changes only */
+  const tracksOnly = client.info?.protection?.edit === 'trackedChanges' && !nativeOdt
+  const editor = useMemo(() => {
+    const ed = new DocxEditor(client, st, () => {
+      cmRef.current?.changed()
+      bump()
+    })
+    // (a document that says so opens with its changes tracked)
+    ed.tracking = tracksOnly || !!client.info?.trackRevisions
+    return ed
+  }, [client, st, bump, tracksOnly])
   /**
    * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
    * where the box was scrolled to on the way there
@@ -178,6 +181,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   scrolledTo.current = scroll.now
   const colResize = useCallback((bi: number, cols: number[]) => editor.setColumnWidths(bi, cols), [editor])
   const isEditing = viewer.editable && !!done && !done.error
+  const editingRef = useRef(isEditing)
+  editingRef.current = isEditing
+  const takesComments = client.info?.protection?.edit === 'comments'
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; tick: number; page?: number }>({ open: false, q: '', idx: 0, tick: 0 })
   const openFind = () => setFind((f) => ({ ...f, open: true, tick: f.tick + 1 }))
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
@@ -787,8 +793,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // Host callback updates must not detach the input and cancel a queued selection update.
   const setDirty = viewer.setDirty
   useEffect(() => {
-    if (isEditing) editor.onDirty = () => setDirty(true)
-  }, [editor, isEditing, setDirty])
+    // (comments are made where they are all that is allowed, too)
+    if (isEditing || takesComments) editor.onDirty = () => setDirty(true)
+  }, [editor, isEditing, takesComments, setDirty])
 
   // Ctrl/⌘+A: every paragraph when editing, the rendered pages' text when viewing (not the viewer around them)
   useSelectAll(() => {
@@ -1460,7 +1467,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       kind: 'docx',
       hint: () => cm.t.docx.commentHint,
       pending: () => {
-        const r = editor.commentRange()
+        const r = editor.commentRange(editingRef.current || !pagesRef.current ? undefined : selIn(pagesRef.current))
         return r ? { quote: r.quote, range: r } : null
       },
       attach: (id, p) => editor.markComment(id, p.range as CommentRange),
@@ -1830,6 +1837,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           onPageSetup={done && !nativeOdt ? () => setPageDlg(true) : undefined}
           onHeaderFooter={done && !nativeOdt ? () => setHfDlg('header') : undefined}
           noTracking={nativeOdt}
+          tracksOnly={tracksOnly}
           onNotice={setToast}
         />
       )}

@@ -4284,7 +4284,10 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
  * edits made it and whatever they saved before; copies that differ in anything the file would hold do not.
  */
 export async function docxDigest(doc: DocxDocument): Promise<string> {
-  const keys = await (await savedPackage(doc)).partKeys()
+  const pkg = await savedPackage(doc)
+  // (one copy has a signature still, another was opened from a save that took it out)
+  await pkg.unsign(true)
+  const keys = await pkg.partKeys()
   const list = [...keys].map(([p, k]) => `${p.toLowerCase()}\u0000${k}`).sort()
   return hexOf(hash128(list.join('\n')), 32)
 }

@@ -199,7 +199,31 @@ export class OpcPackage {
     // (the keys of the parts as the file has them: the same archive)
     f.origKeys = this.origKeys
     f.ownOrder = this.ownOrder
+    f.onUnsigned = this.onUnsigned
     return f
+  }
+
+  /** told by a save that took the digital signatures out */
+  onUnsigned?: () => void
+  private unsigned = false
+
+  /** the parts of the digital signatures of the package */
+  private async signatures(): Promise<string[]> {
+    const origins = [...(await this.rels('').catch(() => new Map() as Rels)).values()].filter((r) => !r.external && r.type.endsWith('/digital-signature/origin') && this.has(r.target)).map((r) => r.target)
+    return [...new Set([...origins, ...this.paths().filter((p) => /^_xmlsignatures\/(?!_rels\/)/i.test(p))])]
+  }
+
+  async signed(): Promise<boolean> {
+    return (await this.signatures()).length > 0
+  }
+
+  /** Takes the digital signatures out of a package that was changed: they were for the parts as they were. `always`: of any */
+  async unsign(always = false): Promise<void> {
+    if (!always && !this.dirty) return
+    const parts = await this.signatures()
+    if (!parts.length) return
+    await this.removeParts(parts)
+    this.unsigned = true
   }
 
   /**
@@ -319,6 +343,8 @@ export class OpcPackage {
   /** Builds the edited package; unchanged entries are copied without recompression. `type`: of a plain document of its kind. */
   async save(type: string): Promise<Blob> {
     type = (await this.flavor())?.mime ?? type
+    await this.unsign()
+    if (this.unsigned) this.onUnsigned?.()
     await this.ensureContentTypes()
     const m = new Map<string, PartData | null>()
     for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)

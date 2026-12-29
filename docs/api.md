@@ -638,6 +638,9 @@ doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'o
 // open(src, { password }): a .docx / .xlsx / .pptx / .doc / .xls / .ppt encrypted with one; without the right one the error has a `code` (see Password-protected files)
 doc.info.encrypted                         // true: it was opened with a password. What 'save' gives has none
 doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx); 'odt': an .odt that is saved as one
+doc.info.protection                        // a Word document that is protected: { edit: 'readOnly' | 'comments' | 'trackedChanges' | 'forms', password?: true }
+doc.info.trackRevisions                    // true: a Word document whose changes are to be tracked
+doc.info.signed                            // true: the file has a digital signature (not checked). 'save' after a change leaves it out
 // open(src, { nativeOdf: true }): an .odt is saved as .odt, what was not edited kept as it is in the file (default: saved as .docx)
 doc.on('docx:blocks', (blocks) => {})      // docx: streamed blocks
 await doc.call('docx.start')

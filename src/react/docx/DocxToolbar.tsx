@@ -112,6 +112,8 @@ export function DocxToolbar(props: {
   onHeaderFooter?: () => void
   /** changes cannot be tracked (the file could not hold them) */
   noTracking?: boolean
+  /** the document takes tracked changes only: they are neither turned off nor accepted here */
+  tracksOnly?: boolean
   /** a short message for the user (toast) */
   onNotice?: (text: string) => void
 }) {
@@ -244,7 +246,7 @@ export function DocxToolbar(props: {
         {(close) => <GridPicker onPick={(r, c) => (close(), editor.insertTable(r, c))} />}
       </Pop>
       <Btn icon="pageSetup" title={t.docx.pageSetup} disabled={!props.onPageSetup} onClick={() => props.onPageSetup?.()} />
-      <Btn icon="track" title={t.docx.track} active={!!st?.tracking} disabled={dis || props.noTracking} onClick={() => editor.setTracking(!editor.tracking)} />
+      <Btn icon="track" title={t.docx.track} active={!!st?.tracking} disabled={dis || props.noTracking || props.tracksOnly} onClick={() => editor.setTracking(!editor.tracking)} />
       <Menu
         title={t.docx.reviewTitle}
         label={t.docx.review}
@@ -252,10 +254,10 @@ export function DocxToolbar(props: {
         items={[
           { value: 'next', label: t.docx.nextChange, icon: 'down' },
           { value: 'prev', label: t.docx.prevChange, icon: 'up' },
-          { value: 'accept', label: t.docx.accept, icon: 'check', sep: true, disabled: !st?.inChange },
-          { value: 'reject', label: t.docx.reject, icon: 'close', disabled: !st?.inChange },
-          { value: 'acceptAll', label: t.docx.acceptAll, icon: 'check', sep: true },
-          { value: 'rejectAll', label: t.docx.rejectAll, icon: 'close' },
+          { value: 'accept', label: t.docx.accept, icon: 'check', sep: true, disabled: props.tracksOnly || !st?.inChange },
+          { value: 'reject', label: t.docx.reject, icon: 'close', disabled: props.tracksOnly || !st?.inChange },
+          { value: 'acceptAll', label: t.docx.acceptAll, icon: 'check', sep: true, disabled: props.tracksOnly },
+          { value: 'rejectAll', label: t.docx.rejectAll, icon: 'close', disabled: props.tracksOnly },
         ]}
         onPick={(v) => {
           if (v === 'next' || v === 'prev') {
