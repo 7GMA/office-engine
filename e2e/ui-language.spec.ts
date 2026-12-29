@@ -87,7 +87,7 @@ const pageLang = (v: Viewer, lang: string) => v.page.evaluate((l) => (l ? void (
  * the one of the page. A label on an element that holds text of the document has the language of that text: `LABELS`,
  * all there are.
  */
-const LABELS = ['aside.de-cm-panel aria-label', 'nav.de-outline aria-label', 'textarea.de-cm-compose aria-label', 'textarea.de-cm-compose placeholder', 'textarea.de-fx-val aria-label', 'textarea.de-cell-sink aria-label', 'textarea.de-cell-edit aria-label', 'div.de-pdf-page aria-label', 'div.de-listcard aria-label', 'div.de-filtercard aria-label']
+const LABELS = ['aside.de-cm-panel aria-label', 'nav.de-outline aria-label', 'textarea.de-cm-compose aria-label', 'textarea.de-cm-compose placeholder', 'textarea.de-fx-val aria-label', 'textarea.de-cell-sink aria-label', 'textarea.de-cell-edit aria-label', 'div.de-pdf-page aria-label', 'div.de-listcard aria-label', 'div.de-filtercard aria-label', 'div.de-thumbs aria-label', 'div.de-thumb aria-label']
 const wrong = (v: Viewer, page = 'fr') =>
   v.page.evaluate(
     ([mark, page, labels]) => {
