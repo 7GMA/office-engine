@@ -437,6 +437,8 @@ export class SheetData implements MarkHolder {
   summaryRight = true
   zeros = true
   headings = true
+  /** the columns run from the right: column A is at the right (`rightToLeft`) */
+  rtl = false
   /** the file's sheet says its tab is selected (taken from it when the sheet is hidden) */
   tabSelected?: boolean
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
@@ -757,6 +759,7 @@ class SheetHandler implements SaxHandler {
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
         if (a.showZeros === '0' || a.showZeros === 'false') this.d.zeros = false
         if (a.showRowColHeaders === '0' || a.showRowColHeaders === 'false') this.d.headings = false
+        if (a.rightToLeft === '1' || a.rightToLeft === 'true') this.d.rtl = true
         // (Excel's zooms are 10% to 400%)
         this.d.zoom = (ooxmlInt(a.zoomScale, 10, 400) ?? 100) / 100
         this.topLeft = a.topLeftCell
@@ -1852,6 +1855,7 @@ export class XlsxWorkbook {
       p.gridLines = d.gridLines
       p.zoom = d.zoom
       p.headings = d.headings
+      p.rtl = d.rtl
       // (a sheet that is read says its tab's color itself)
       const tab = d.tabColor && sheetColor({ a: d.tabColor } as unknown as XEl, this.theme, this.indexedColors)
       if (tab && this.sheets[sheet]) this.sheets[sheet].tabColor = tab

@@ -12,6 +12,8 @@ export interface Printable {
   node: ReactNode
   /** what a web page has after it and paper does not (a document's footnotes and endnotes) */
   after?: ReactNode
+  /** what a web page opens from: 'rtl' for a sheet whose columns run from the right, so that column A is in view */
+  dir?: 'rtl'
   /** CSS `@page` size: '612pt 792pt', 'landscape', 'auto' */
   size: string
   /** named `@page` sizes, for pages that set `page: <name>` (paper of several sizes) */
@@ -61,6 +63,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
 @media screen {
   .de-print-paper { content-visibility: auto; }
 }
+.de-print-sheet[dir='rtl'] td { direction: ltr; }
 /* position: own paint layer, so clipping cells after layout (fitText) stays cheap */
 .de-print-table { position: relative; border-collapse: collapse; table-layout: fixed; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
@@ -74,6 +77,8 @@ html, body { margin: 0; padding: 0; background: #fff; }
   --de-text: #1f2328; --de-muted: #656d76; --de-border: #d0d7de; --de-chrome: #f6f8fa; --de-accent: #2563eb; pointer-events: none; }
 .de-print-text { display: block; padding-bottom: 1px; }
 .de-print-mark { position: absolute; top: 0; inset-inline-end: 0; width: 0; height: 0; border-top: 8px solid #f29900; border-inline-start: 8px solid transparent; }
+/* (its sides are its own direction's: the corner towards the sheet's last column, whatever the cell reads) */
+.de-print-sheet[dir='rtl'] .de-print-mark { direction: rtl; }
 .de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
 .de-print-note { display: flex; gap: 8px; margin-top: 8px; }
 .de-print-note > div { flex: 1; min-width: 0; }
@@ -468,7 +473,7 @@ export async function exportHtml(p: Printable, title: string, strings: Strings):
       }
     }
     const html =
-      `<!doctype html>\n<html${p.lang ? ` lang="${esc(p.lang).replace(/"/g, '&quot;')}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+      `<!doctype html>\n<html${p.lang ? ` lang="${esc(p.lang).replace(/"/g, '&quot;')}"` : ''}${p.dir ? ` dir="${p.dir}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
       `<title>${esc(title)}</title><style>${cssFor(p)}${shared}</style></head><body>${body}</body></html>\n`
     return new Blob([html], { type: 'text/html;charset=utf-8' })
   } finally {

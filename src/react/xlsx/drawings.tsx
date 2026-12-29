@@ -91,8 +91,13 @@ const Shapes = memo(
       </div>
     )
   },
-  (a, b) => a.d === b.d && a.client === b.client && a.style.left === b.style.left && a.style.top === b.style.top && a.style.width === b.style.width && a.style.height === b.style.height,
+  (a, b) => a.d === b.d && a.client === b.client && samePlace(a.style, b.style),
 )
+
+/** whether two places are one: every side either of them names is compared */
+function samePlace(a: CSSProperties, b: CSSProperties): boolean {
+  return Object.keys({ ...a, ...b }).every((k) => a[k as keyof CSSProperties] === b[k as keyof CSSProperties])
+}
 
 /** where something lies on a sheet */
 export type Placed = Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size' | 'flat'>

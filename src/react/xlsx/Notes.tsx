@@ -4,6 +4,7 @@ import { useIsoLayoutEffect } from '../common/hooks'
 import type { CommentThread } from '../../core/comments'
 import type { DocumentClient } from '../../core/worker/client'
 import type { NoteBox } from '../../core/xlsx/comments'
+import type { Start } from './XlsxView'
 
 /** the pointer rests this long on a cell before its note is shown: moving over a sheet shows none */
 const REST_MS = 350
@@ -47,14 +48,14 @@ export function shownNotes(boxes: NoteBox[], threads: readonly CommentThread[]):
 }
 
 /** a note that stays visible, and the line from the corner of its cell (`tip`) to it; px of the pane */
-export function NoteOnSheet({ note, box, tip }: { note: ShownNote; box: { x: number; y: number; w: number; h: number }; tip: { x: number; y: number } }) {
+export function NoteOnSheet({ note, box, tip, start }: { note: ShownNote; box: { x: number; y: number; w: number; h: number }; tip: { x: number; y: number }; start: Start }) {
   const to = { x: tip.x <= box.x + box.w / 2 ? box.x : box.x + box.w, y: Math.max(box.y, Math.min(tip.y, box.y + box.h)) }
   return (
     <>
       <svg className="de-note-line" width="1" height="1" aria-hidden>
         <line x1={tip.x} y1={tip.y} x2={to.x} y2={to.y} />
       </svg>
-      <div className="de-note" role="note" data-note={note.id} dir="auto" style={{ left: box.x, top: box.y, width: box.w, height: box.h, background: note.fill }}>
+      <div className="de-note" role="note" data-note={note.id} dir="auto" style={{ [start]: box.x, top: box.y, width: box.w, height: box.h, background: note.fill }}>
         {note.author && <b dir="auto">{note.author}:{'\n'}</b>}
         {note.text}
       </div>
