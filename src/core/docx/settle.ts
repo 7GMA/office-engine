@@ -3,13 +3,13 @@
  * document was read from, as if the file had always been so, in the body and in the parts beside it. The editor does the
  * others itself, on top of it. What it was is kept under the name the editor gives, to undo it.
  */
-import { clone, isNode, kidOf, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../raw'
+import { clone, isNode, kidOf, local, parseRaw, rootEl, serialize, walkOoxml, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD, parseXml } from '../xml'
-import { ChangeSettler, countChanges, holdsMark, MAY_CHANGE } from './changes'
+import { ChangeSettler, countChanges, holdsMark, MAY_CHANGE, POINTS, RUNS } from './changes'
 import { commentText } from './comments'
 import { pageSetup, type DocxDocument } from './parser'
 import type { Block, ChangesLeft, DocxSettled, Table } from './types'
-import { collectParasRaw, collectRunsRaw, editResult, forgetItems, savedParts, sectionSetups } from './writer'
+import { collectParasRaw, collectRunsRaw, editResult, forgetItems, RUN_LIKE, RUN_STOP, savedParts, sectionSetups } from './writer'
 
 /** what something was, and what it is since */
 type Turn = [was: string, now: string]
@@ -25,7 +25,7 @@ interface Step {
   drop: number[]
   /** it was taken back: kept to be done again exactly */
   off?: boolean
-  /** the runs a change of format is decided of (see `DocxDocument.decided`) */
+  /** the runs a change of format is decided of, or that stand after a mark a change may take away (see `DocxDocument.decided`) */
   looks: string[]
   /** what the editor had written then: paragraphs and new tables, tables of the file */
   wrote: { paras: Map<number, string>; items: Map<number, string> }
@@ -40,6 +40,23 @@ const TEXT_PART = /\/(header|footer|footnotes|endnotes|comments)$/
 
 const holder = (c: RChild[]): RNode => ({ q: '', a: '', c, self: false })
 const partsOf = (doc: DocxDocument) => new Set([...doc.rels.values()].filter((r) => !r.external && TEXT_PART.test(r.type) && doc.pkg.has(r.target)).map((r) => r.target))
+
+/** the runs of paragraph `p` that come next after a change with a bookmark or a comment in it: it may go with the change */
+function afterMarks(p: RNode): number[] {
+  const out: number[] = []
+  let run = 0
+  const walk = (n: RNode, change: boolean): void =>
+    walkOoxml(n, (c) => {
+      const l = local(c.q)
+      if (RUN_LIKE.has(l)) run++
+      if (change && POINTS.has(l)) out.push(run)
+      if (change || !RUNS.has(l)) return RUN_STOP.has(l)
+      walk(c, true)
+      return true
+    }, DOCX_UNDERSTOOD)
+  walk(p, false)
+  return [...new Set(out)]
+}
 
 async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
   const step: Step = { accept, count: 0, items: new Map(), parts: new Map(), comments: new Map(), pids: [], drop: [], looks: [], wrote: { paras: new Map(), items: new Map() } }
@@ -66,6 +83,7 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
 
   const nodes = new Map<number, { list: RChild[]; n: number }>()
   const pidOf = new Map<RNode, number>()
+  const held = new Set<RNode>()
   const was = new Map<number, string>()
   const present = new Set(doc.order())
   const read = (i: number): RChild[] => {
@@ -78,6 +96,9 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
         pidOf.set(node, pid)
         const xml = serialize(node)
         was.set(pid, xml)
+        const own = doc.origLoc.get(pid)?.read.held
+        if (own) for (const [k, r] of collectRunsRaw(node).entries()) if (own.includes(k)) held.add(r)
+        for (const k of afterMarks(node)) step.looks.push(`${pid}:${k}`)
         if (/rPrChange[\s>]/.test(xml)) collectRunsRaw(node).forEach((r, k) => kidOf(kidOf(r, 'rPr'), 'rPrChange') && step.looks.push(`${pid}:${k}`))
         return [pid]
       })
@@ -88,7 +109,7 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     return x.list
   }
   const readOnly = (p: RNode) => !!doc.origLoc.get(pidOf.get(p) ?? -1)?.read.ro
-  const settler = new ChangeSettler(accept, { places: true, readOnly, emptied: (p) => step.drop.push(pidOf.get(p)!) })
+  const settler = new ChangeSettler(accept, { places: true, readOnly, emptied: (p) => step.drop.push(pidOf.get(p)!), held: (r) => held.has(r) })
   const may = doc.items.flatMap((xml, i) => (MAY_CHANGE.test(xml) ? [i] : []))
   for (const i of may) {
     const all = holder(read(i))

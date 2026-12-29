@@ -57,9 +57,9 @@ const START_MARKS = new Set(['bookmarkStart', 'commentRangeStart', 'permStart', 
 const END_MARKS = new Set(['bookmarkEnd', 'commentRangeEnd', 'permEnd', 'moveFromRangeEnd', 'moveToRangeEnd'])
 /** inline elements around runs that the model does not hold: kept around the runs they held, from the source paragraph */
 const WRAPPERS = new Set(['sdt', 'smartTag', 'customXml', 'bdo', 'dir'])
-const RUN_STOP = new Set(['p', 'oMath', 'oMathPara', 'pPr', 'rPr', 'r', 'fldSimple'])
+export const RUN_STOP = new Set(['p', 'oMath', 'oMathPara', 'pPr', 'rPr', 'r', 'fldSimple'])
 // what counts as a run for the ordinals (as the converter's collectRuns): equations and simple fields are kept whole
-const RUN_LIKE = new Set(['r', 'oMath', 'oMathPara', 'fldSimple'])
+export const RUN_LIKE = new Set(['r', 'oMath', 'oMathPara', 'fldSimple'])
 const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(HIGHLIGHT).map(([k, v]) => [v, k])))
 
 interface ParaLoc {

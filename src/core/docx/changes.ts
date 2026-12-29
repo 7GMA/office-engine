@@ -2,8 +2,8 @@
  * The tracked changes of WordprocessingML accepted or rejected in the XML itself: what the editor's model does not hold.
  * The model has the changes of the text, the paragraph marks, the rows and the cells one can edit (see `resolveRuns`,
  * `resolveMarks`, `resolveTable`): `shallow` leaves those alone, and takes what is inside them that the model does not
- * have: changes of format, text boxes, equations. `deep` takes everything: headers, notes, comments, a table in a cell,
- * a paragraph inside a field over several.
+ * have: changes of format, text boxes, equations, changes with nothing to see in them. `deep` takes everything: headers,
+ * notes, comments, a table in a cell, a paragraph inside a field over several.
  */
 import { clone, el, getAttr, isNode, kidOf, kidsOf, local, prefixOf, removeKids, setAttr, setOrdered, walkOoxml, type RChild, type RNode } from '../raw'
 import { DOCX_UNDERSTOOD } from '../xml'
@@ -11,7 +11,7 @@ import { DOCX_UNDERSTOOD } from '../xml'
 /** whether there can be a change in a part, or a body item, at all */
 export const MAY_CHANGE = /<(?:[\w.-]+:)?(?:ins|del|moveFrom|moveTo|cellIns|cellDel|cellMerge|numberingChange|(?:r|p|sect|tbl|tblPrEx|tr|tc)Pr(?:Ex)?Change|tblGridChange|(?:moveFrom|moveTo|customXml\w+)Range(?:Start|End))[\s/>]/
 
-const RUNS = new Set(['ins', 'del', 'moveFrom', 'moveTo'])
+export const RUNS = new Set(['ins', 'del', 'moveFrom', 'moveTo'])
 /** what a change of format is of → what of it stays as it is now, where the format before is put back */
 const FORMATS: Record<string, ((l: string) => boolean) | undefined> = {
   rPr: (l) => RUNS.has(l),
@@ -29,9 +29,13 @@ export const TCPR_ORDER = ['cnfStyle', 'tcW', 'gridSpan', 'hMerge', 'vMerge', 't
 /** the ends of moved text, and of changes of custom XML: they say nothing once the change is decided */
 const MOVE_RANGE = /^(moveFrom|moveTo|customXml(Ins|Del|MoveFrom|MoveTo))Range(Start|End)$/
 /** marks between runs that are of no change: they stay where text they stand in goes */
-const POINTS = new Set(['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd', 'permStart', 'permEnd'])
+export const POINTS = new Set(['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd', 'permStart', 'permEnd'])
 /** what shows nothing: a run of these alone leaves a paragraph empty */
 const UNSEEN = new Set(['rPr', 'fldChar', 'instrText', 'delInstrText', 'lastRenderedPageBreak'])
+/** what a run may hold for the model to have nothing of it */
+const SILENT = new Set(['rPr', 'lastRenderedPageBreak', 'commentReference', 'annotationRef', 'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator', 'contentPart'])
+/** what the model has something of, whatever is in it */
+const HELD = new Set(['p', 'tbl', 'tr', 'tc', 'fldSimple', 'oMath', 'oMathPara', 'AlternateContent'])
 /** what is around blocks, or around runs, and shows nothing of its own */
 const WRAPS = new Set(['sdt', 'sdtContent', 'customXml', 'smartTag'])
 const HOLDERS = new Set([...WRAPS, 'r', 'hyperlink', 'fldSimple', 'ins', 'del', 'moveFrom', 'moveTo'])
@@ -168,6 +172,8 @@ export interface SettleOpts {
   readOnly?: (p: RNode) => boolean
   /** one of those of which nothing is left (it stays, empty: the editor takes it out) */
   emptied?: (p: RNode) => void
+  /** a run with nothing to see in it that the model has all the same (see `ParaRecord.held`) */
+  held?: (r: RNode) => boolean
 }
 
 export class ChangeSettler {
@@ -249,6 +255,34 @@ export class ChangeSettler {
     return [...points, ...this.placesOf(n)]
   }
 
+  /** whether `n`, in a change, has nothing the model knows of: no text and no object, only marks and empty runs */
+  private bare(n: RNode): boolean {
+    return kidsOf(n).every((c) => (local(c.q) === 'r' ? kidsOf(c).every((x) => SILENT.has(local(x.q))) && !this.o.held?.(c) : !HELD.has(local(c.q)) && this.bare(c)))
+  }
+
+  /**
+   * What stays of the change `n` when it goes and is `bare`: it is then a change of the marks in it. A bookmark or a
+   * comment that is in it whole goes with it. One with an end outside stays: half of it would be left. `runs`: the runs
+   * of the paragraph are told by their number, so one that goes leaves an empty one in its place, which is not saved.
+   */
+  private leftOfBare(n: RNode, runs: boolean): RChild[] {
+    this.changed = true
+    const said = (l: string, c: RNode) => `${l} ${getAttr(c, 'id', true)}`
+    const inside = new Set<string>()
+    const each = (visit: (c: RNode, l: string) => void) => walkOoxml(n, (c) => visit(c, local(c.q)), DOCX_UNDERSTOOD)
+    const isMark = (l: string) => POINTS.has(l) || l === 'commentReference'
+    each((c, l) => void (isMark(l) && inside.add(said(l, c))))
+    const whole = (c: RNode, l: string) => (l.startsWith('comment') ? ['commentRangeStart', 'commentRangeEnd', 'commentReference'] : ['Start', 'End'].map((end) => l.replace(/Start$|End$/, end))).every((x) => inside.has(said(x, c)))
+    const out: RChild[] = []
+    each((c, l) => {
+      if (POINTS.has(l) && !whole(c, l)) out.push(c)
+      if (l !== 'r') return
+      if (kidsOf(c, 'commentReference').some((x) => !whole(x, 'commentReference'))) out.push(c)
+      else if (runs) out.push(el(GONE, {}, [el(c.q)]))
+    })
+    return out
+  }
+
   private placesOf(n: RNode): RChild[] {
     const k = this.o.places ? parasIn(n) : 0
     const W = prefixOf(n.q)
@@ -274,11 +308,12 @@ export class ChangeSettler {
         moved = this.changed = true
         continue
       }
-      if (RUNS.has(k) && deep) {
+      const bare = RUNS.has(k) && this.bare(c)
+      if (RUNS.has(k) && (deep || bare)) {
         moved = this.changed = true
-        if (this.goes(c)) out.push(...this.left(c))
+        if (this.goes(c)) out.push(...(bare ? this.leftOfBare(c, !deep) : this.left(c)))
         else {
-          this.walk(c, true)
+          this.walk(c, deep)
           out.push(...textFor(c, false).c)
         }
         continue

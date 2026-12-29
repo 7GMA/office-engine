@@ -356,12 +356,112 @@ describe('rows and cells', () => {
       expect(xml.match(/<w:vMerge[^>]*>/g)).toEqual(one ? ['<w:vMerge w:val="restart"/>', '<w:vMerge/>'] : null)
       expect((blocks[0] as Table).rows.map((r) => r.cells.map((c) => [textOf(c.blocks[0]), c.rowSpan]))).toEqual(one ? [[['a', 1], ['b', 2]], [['c', 1]]] : [[['a', 1], ['b', 1]], [['c', 1], ['d', 1]]])
     }
+    // (a file that says how the cell is merged now beside the change)
+    const both = (now: string, change: string) => cell(para('x'), `<w:vMerge${now && ` w:val="${now}"`}/><w:cellMerge ${by()} ${change}/>`)
+    const mixed = tbl(cell(para('a')) + both('restart', 'w:vMerge="rest"'), cell(para('c')) + both('', 'w:vMerge="cont"')) + para('z')
+    for (const [body, accept, one] of [[mixed, true, true], [mixed, false, false]] as const)
+      expect((await decided(accept, body)).xml.match(/<w:vMerge[^>]*>/g)).toEqual(one ? ['<w:vMerge w:val="restart"/>', '<w:vMerge/>'] : null)
     // the table written again: what the cell merged into another holds is still there to be brought back
     const d = await load(await bareDocx(merged))
     d.ed.input.lastSel = caret('0.0.0.0')
     d.ed.tableOp('colLeft')
     await d.settle()
     expect(await d.xml()).toMatch(/w:vMerge="cont"\/>(?:(?!<w:tc>)[^])*>d</)
+    d.close()
+  })
+})
+
+describe('a change with nothing to see in it', () => {
+  const bm = ['<w:bookmarkStart w:id="7" w:name="here"/>', '<w:bookmarkEnd w:id="7"/>']
+  const cm = ['<w:commentRangeStart w:id="1"/>', '<w:commentRangeEnd w:id="1"/>', '<w:r><w:commentReference w:id="1"/></w:r>']
+  const empty = '<w:r><w:rPr><w:b/></w:rPr></w:r>'
+  const note = beside({ comments: ['comments', `<w:comment w:id="1" w:author="Ann">${para('See')}</w:comment>`] })
+  const wrap = (k: string, inside: string) => `<w:${k} ${by()}>${inside}</w:${k}>`
+  /** `inside` a change between two words, in the body and in a cell: what stands between the words once it is decided */
+  const between = async (k: string, accept: boolean, inside: string, after = '') => {
+    const at = p(run('one') + wrap(k, inside) + after + run('two'))
+    const get: string[] = []
+    for (const body of [at + para('z'), tbl(cell(at) + cell(para('x'))) + para('z')]) {
+      const d = await load(await bareDocx(body, note))
+      const was = await d.xml()
+      expect(await d.ed.reviewAll(accept)).toEqual({ done: 1, left: 0 })
+      const xml = await d.xml()
+      expect(xml).not.toMatch(MAY_CHANGE)
+      expect(xml).not.toContain('oeGone')
+      get.push(/one<\/w:t><\/w:r>([^]*?)<w:r><w:t[^>]*>two/.exec(xml)![1])
+      expect(await d.ed.reviewAll(accept)).toEqual({ done: 0, left: 0 })
+      d.ed.undo()
+      await d.settle()
+      expect(await d.xml()).toBe(was)
+      d.ed.redo()
+      await d.settle()
+      expect(await d.xml()).toBe(xml)
+      d.close()
+    }
+    expect(get[1]).toBe(get[0])
+    return get[0]
+  }
+
+  test('is decided: an empty run, nothing at all, a mark of the spelling or of the pages', async () => {
+    for (const inside of [empty, '', '<w:proofErr w:type="spellStart"/>', '<w:r><w:lastRenderedPageBreak/></w:r>', wrap('del', empty)])
+      for (const k of ['ins', 'moveTo', 'del', 'moveFrom']) {
+        if (inside.includes('w:del')) continue
+        const goes = k === 'del' || k === 'moveFrom'
+        expect(await between(k, goes, inside)).toBe('')
+        expect(await between(k, !goes, inside)).toBe(inside)
+      }
+  })
+
+  test('a bookmark in it stays, or goes whole; one that ends outside stays', async () => {
+    expect(await between('ins', true, bm.join(''))).toBe(bm.join(''))
+    expect(await between('del', false, bm.join(''))).toBe(bm.join(''))
+    expect(await between('ins', false, bm.join(empty))).toBe('')
+    expect(await between('del', true, bm.join(''))).toBe('')
+    for (const accept of [true, false]) expect(await between('ins', accept, bm[0], bm[1])).toBe(bm.join(''))
+  })
+
+  test('a comment in it stays, or goes whole', async () => {
+    expect(await between('ins', true, cm.join(''))).toBe(cm.join(''))
+    expect(await between('ins', false, cm.join(''))).toBe('')
+    expect(await between('ins', false, cm[0] + cm[1], cm[2])).toBe(cm.join(''))
+    expect(await between('ins', false, cm[0], cm[1] + cm[2])).toBe(cm.join(''))
+    expect(await between('ins', false, cm[2], cm[0] + cm[1])).toBe(cm[2] + cm[0] + cm[1])
+  })
+
+  test('the text after it is still that of its own run', async () => {
+    const d = await load(await bareDocx(p(run('one') + wrap('del', empty + empty) + wrap('ins', wrap('del', empty)) + run('two', '<w:lang w:val="fr-FR"/>') + run('three', '<w:lang w:val="de-DE"/>')) + para('z')))
+    // (also in a paragraph typed in before)
+    opInsert(d.ed, caret('0', 0), 'X')
+    await d.settle()
+    await d.ed.reviewAll(true)
+    opInsert(d.ed, caret('0', 12), 'X')
+    expect(await d.xml()).toMatch(/Xone<\/w:t><\/w:r><w:r><w:rPr><w:lang w:val="fr-FR"\/><\/w:rPr><w:t[^>]*>two<\/w:t><\/w:r><w:r><w:rPr><w:lang w:val="de-DE"\/><\/w:rPr><w:t[^>]*>threeX</)
+    d.close()
+  })
+
+  test('hidden, or in a page number, it is counted once', async () => {
+    const hidden = '<w:r><w:rPr><w:vanish/></w:rPr></w:r>'
+    const page = fld('begin') + '<w:r><w:instrText>PAGE</w:instrText></w:r>' + fld('separate') + wrap('ins', empty) + run('1') + fld('end')
+    // (a field and an equation are there, whatever is in them)
+    const field = wrap('ins', '<w:fldSimple w:instr=" PAGE "><w:r/></w:fldSimple>')
+    const math = wrap('ins', '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r/></m:oMath>')
+    for (const inside of [wrap('ins', hidden), page, field, math]) {
+      const d = await load(await bareDocx(p(run('one') + inside + run('two')) + para('z')))
+      expect(await d.ed.reviewAll(true)).toEqual({ done: 1, left: 0 })
+      expect(await d.xml()).not.toMatch(MAY_CHANGE)
+      d.close()
+    }
+  })
+
+  test('in a paragraph typed in since, Undo leaves the bookmark where it was', async () => {
+    const d = await load(await bareDocx(p(run('one') + wrap('ins', bm.join('')) + run('two')) + para('z')))
+    opInsert(d.ed, caret('0', 0), 'X')
+    const was = await d.xml()
+    await d.ed.reviewAll(false)
+    expect(await d.xml()).not.toContain('bookmark')
+    d.ed.undo()
+    await d.settle()
+    expect(await d.xml()).toBe(was)
     d.close()
   })
 })

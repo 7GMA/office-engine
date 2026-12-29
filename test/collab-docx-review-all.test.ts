@@ -30,7 +30,7 @@ const src = () =>
       `<w:p>${fld('begin')}<w:r><w:instrText>TOC</w:instrText></w:r>${fld('separate')}${ins(1, 'One')}</w:p><w:p><w:pPr><w:rPr><w:del ${by(2)}/></w:rPr></w:pPr>${del(3, 'Two')}</w:p><w:p>${fld('end')}</w:p>` +
       `<w:p><w:r><w:rPr><w:b/><w:rPrChange ${by(4)}><w:rPr/></w:rPrChange></w:rPr><w:t>Look</w:t></w:r>${ins(5, 'new')}</w:p>` +
       `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(`<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr>${cell(`<w:p>${ins(6, 'in')}${del(7, 'out')}</w:p>`)}</w:tr></w:tbl>${para('cell')}`)}</w:tr><w:tr><w:trPr><w:del ${by(8)}/></w:trPr>${cell(para('row'))}</w:tr></w:tbl>` +
-      para('Omega'),
+      `<w:p><w:r><w:t>Ome</w:t></w:r><w:ins ${by(9)}><w:bookmarkStart w:id="1" w:name="here"/><w:bookmarkEnd w:id="1"/></w:ins><w:del ${by(10)}><w:r/></w:del><w:r><w:t>ga</w:t></w:r></w:p>`,
     {
       files: { 'word/header1.xml': wordPart('hdr', `<w:p>${ins(1, 'Head')}</w:p>`) },
       rels: `<Relationship Id="rIdH" Type="${REL}/header" Target="header1.xml"/>`,

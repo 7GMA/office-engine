@@ -146,6 +146,8 @@ export interface ParaRecord {
   markRs?: RunStyle
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
+  /** the runs in a tracked change that show nothing, or may, and that something is made of: hidden ones, those of a page number */
+  held?: number[]
 }
 
 /** a reference to a note, and the mark it has instead of a number (`own`) */
@@ -1132,6 +1134,7 @@ export class Converter {
       const fc = r.c.map((c) => (c.n === 'fldChar' ? (c.a.fldCharType?.[0] ?? '') : '')).join('')
       sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
     }
+    if (tc && src && (s.vanish || this.inField.has(r))) (this.cur!.rec.held ??= []).push(src[1])
     if (s.vanish) return keep()
     if (r.c.some((c) => c.n === 'ruby')) {
       // ruby: the base text is shown, the run with its annotation stays whole
