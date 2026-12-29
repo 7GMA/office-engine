@@ -2169,6 +2169,12 @@ export class Calc {
     this.computed = []
   }
 
+  /** whether any formula reads sheets by their order (a 3-D reference, `SHEET`, `SHEETS`) */
+  readsSheetOrder(): boolean {
+    this.index()
+    return this.ordered.size > 0
+  }
+
   /**
    * The sheets were added, copied, moved or renamed: what reads them by their order is computed again, with what is
    * volatile (`INDIRECT` of a name of a sheet). Returns the sheets computed in. `copy`: the sheet that is a copy of

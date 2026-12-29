@@ -1839,10 +1839,7 @@ export class XlsxWorkbook {
       // what computing them built (a parsed formula per cell) is not kept for a document that may only be read
       this.calc.invalidate(true)
       // the sheets shown meanwhile show the values as they are now
-      for (const i of sheets) {
-        const d = this.sheetsData.get(i)
-        if (d?.done) this.onValues?.({ ...this.snapshot(i, d, [], false), recalc: true })
-      }
+      this.valuesChanged(sheets)
     }
     // one at a time; a sheet read after a pass (added, imported) gets the next
     const next = (this.stale ?? Promise.resolve()).then(run, run)
@@ -1851,6 +1848,14 @@ export class XlsxWorkbook {
       if (this.stale === next) this.stale = undefined
     })
     return next
+  }
+
+  /** tells the views that formulas of `sheets` were computed outside an edit */
+  valuesChanged(sheets: Iterable<number>) {
+    for (const i of sheets) {
+      const d = this.sheetsData.get(i)
+      if (d?.done) this.onValues?.({ ...this.snapshot(i, d, [], false), recalc: true })
+    }
   }
 
   /** resolves once the values being computed after reading sheets are in (`computeStale`) */

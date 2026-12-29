@@ -6392,8 +6392,22 @@ export class XlsxEditor {
     const res = await this.bookOp({ op: 'add', name: base, after }, async (d, report) => {
       await loadDelimited(d, { ...imp, styles, styleOf }, report)
       restyle()
+      await this.computeImported()
     })
+    // (formulas that read the new sheet by its place wait for its rows: brought in now, shown or not)
+    const at = this.wb.sheets.findIndex((s) => s.path === res.added)
+    if (at >= 0 && this.wb.calc.readsSheetOrder()) void this.wb.loadSheet(at, () => {})
     return added.length ? { ...res, styles: [...added, ...(res.styles ?? [])] } : res
+  }
+
+  /**
+   * The rows of an imported file are in: the formulas that read sheets by their order (a 3-D reference over the new
+   * one) were computed when it was added, without them.
+   */
+  private async computeImported(): Promise<void> {
+    if (!this.wb.calc.readsSheetOrder()) return
+    const { recalc } = await this.recompute({ recalc: [...this.wb.calc.resorted()] } as Partial<XlsxEditResult> as XlsxEditResult)
+    this.wb.valuesChanged(recalc ?? [])
   }
 
   // ---------------------------------------------------------------- save
