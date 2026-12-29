@@ -16,9 +16,9 @@
  */
 import { cssColor } from '../core/color'
 import { encode } from './codec'
-import { OPS_REV, PART, PARTS_LOST, PEER_COLORS, REFUSED_OPS, SMALLEST_PART, TOO_LARGE, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
+import { OPS_REV, PART, PARTS_LOST, PEER_COLORS, REFUSED_OPS, SMALLEST_PART, TOO_LARGE, pieceId, pieceOf, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
 import type { Transport } from './transport'
-import { arrived, Keeper, moveUp, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
+import { arrived, Keeper, moveUp, placesOf, patient, refusal, unsentText, userKey, UNSENT_TRIES, type UnsentHead, type UnsentReason, type UnsentState, type UnsentStore } from './unsent'
 
 export interface ApplyResult {
   /** whatever `revert` needs to undo the op exactly (local ops only) */
@@ -139,8 +139,9 @@ export interface Item<Op> {
    * that id by this page or the next, the hub takes it once.
    */
   batch?: string
-  /** how many ops, from this one, the record last named as that batch (see `named`) */
-  held?: number
+  /** the batch it was first named in, and which of its ops it is: they stay, however that batch is cut (see `pieceOf`) */
+  root?: string
+  place?: number
   /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
   tied?: true
 }
@@ -472,7 +473,7 @@ export class CollabSession<Op = unknown> {
    */
   handoff(): SessionState<Op> {
     if (this.held) return this.held
-    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch, held: it.held })
+    const copy = (it: Item<Op>): Item<Op> => ({ op: it.op, applied: it.applied, undo: it.undo, ...(it.done ? { done: () => {} } : {}), ...(it.taken ? { taken: true } : {}), ...(it.tied ? { tied: true } : {}), batch: it.batch, root: it.root, place: it.place })
     return {
       room: this.opts.room,
       user: this.opts.user,
@@ -776,14 +777,17 @@ export class CollabSession<Op = unknown> {
   }
 
   /**
-   * The id of the batch of the `n` ops from `it`. A new one where more were in it before (the hub takes no parts now, or
-   * they grew): the record on the device may still say so, and with a part of them sequenced under that id the next page
-   * would take them all for sequenced. Should it find that record, it sends all of them again: twice rather than never.
+   * The id of the batch of `items`, `next` the op after them. Where they were one batch with that one (the hub takes no
+   * parts now, or they grew), it says which part of it they are: the record on the device may still name the whole, and
+   * the next page takes out of it what arrived, no more and no less.
    */
-  private named(it: Item<Op>, n: number): string {
-    if (it.batch === undefined || n < (it.held ?? 0)) it.batch = this.batchId()
-    it.held = n
-    return it.batch
+  private named(items: Item<Op>[], next: Item<Op> | undefined): string {
+    const first = items[0]
+    first.batch ??= first.root === undefined ? this.batchId() : pieceId({ root: first.root, from: first.place!, to: Infinity })
+    const { root, from } = pieceOf(first.batch)
+    items.forEach((it, i) => it.root === undefined && Object.assign(it, { root, place: i ? items[i - 1].place! + 1 : from }))
+    if (next?.root === root) first.batch = pieceId({ root, from, to: next.place! })
+    return first.batch
   }
 
   /**
@@ -805,19 +809,21 @@ export class CollabSession<Op = unknown> {
     const items: UnsentState['items'] = []
     const batches: UnsentState['head']['batches'] = []
     const add = (id: string, list: Item<Op>[]) => {
-      let n = 0
+      const at: number[] = []
       for (const it of list) {
         if (it.op === null || this.adapter.transient?.(it.op)) continue
         items.push({ op: it.op, ...(it.applied ? {} : { wait: true as const }) })
-        n++
+        at.push(it.place!)
       }
-      if (n) batches.push({ id, n })
+      const { from } = pieceOf(id)
+      if (at.length) batches.push({ id, n: at.length, ...(at.some((p, i) => p !== from + i) ? { at } : {}) })
     }
     if (this.inflight) add(this.inflight.id, this.inflight.items)
     for (let from = 0, i = 1, bytes = 0; i <= this.buffer.length; i++) {
       bytes += wireSize(this.buffer[i - 1].op)
       if (i < this.buffer.length && (this.together(this.buffer[i - 1], this.buffer[i]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
-      add(this.named(this.buffer[from], i - from), this.buffer.slice(from, i))
+      const list = this.buffer.slice(from, i)
+      add(this.named(list, this.buffer[i]), list)
       from = i
       bytes = 0
     }
@@ -858,7 +864,7 @@ export class CollabSession<Op = unknown> {
 
   /**
    * Sends the batch in flight, at once: nothing waits for the device (see `record` for what keeps it from being sent
-   * twice after a reload).
+   * twice after a reload), but for a part of a batch (see `flush`).
    */
   private send() {
     const batch = this.inflight!
@@ -973,7 +979,7 @@ export class CollabSession<Op = unknown> {
           try {
             moved = moveUp(
               record,
-              this.log.filter((e) => e.seq > head.rev),
+              this.log,
               (ops, prior) => this.over(ops, prior, true),
               (op, prior) => this.adapter.transform(op, prior),
               (op) => this.adapter.nothing?.(op) ?? null,
@@ -989,8 +995,10 @@ export class CollabSession<Op = unknown> {
           // (an operation the others' left nothing of keeps its place: it is where a batch starts, and counts in it)
           // and it is sent as the batch it was, whole
           for (let at = 0, b = 0; b < moved.batches.length; at += moved.batches[b++].n) {
+            const { root } = pieceOf(moved.batches[b].id)
+            const places = placesOf(moved.batches[b])
             if (items[at]) items[at].batch = moved.batches[b].id
-            for (const it of items.slice(at, at + moved.batches[b].n - 1)) it.tied = true
+            items.slice(at, at + places.length).forEach((it, i) => Object.assign(it, { root, place: places[i] }, i < places.length - 1 && { tied: true }))
           }
           const live = items.some((it) => it.op !== null) ? items : []
           // (counted before it is tried: what takes the page down with it is set aside in the end)
@@ -1293,9 +1301,17 @@ export class CollabSession<Op = unknown> {
   private async onBatch(b: Batch) {
     if (b.seq <= this.rev) return
     if (b.seq !== this.rev + 1) return this.fail(`Missed operations (${this.rev + 1}…${b.seq - 1})`)
-    // (a batch a page before had sent, sequenced only now: ours by its id, taken up and not sent from here yet)
-    const first = this.buffer[0]
-    if (!this.inflight && first?.taken && first.batch === b.id) this.inflight = { id: b.id, base: this.rev, items: this.buffer.splice(0, first.held) }
+    // (a batch a page before had sent, sequenced only now: ours by its id, taken up, and not sent from here yet or cut)
+    const waiting = [...(this.inflight?.items ?? []), ...this.buffer]
+    if (b.id !== undefined && b.id !== this.inflight?.id && waiting[0]?.taken) {
+      const sent = pieceOf(b.id)
+      const past = waiting.findIndex((it) => it.root !== sent.root || it.place! < sent.from || it.place! >= sent.to)
+      const n = past < 0 ? waiting.length : past
+      if (n > 0 && n >= waiting.length - this.buffer.length) {
+        this.inflight = { id: b.id, base: this.rev, items: waiting.slice(0, n) }
+        this.buffer = waiting.slice(n)
+      }
+    }
     if (this.inflight && b.id === this.inflight.id) {
       // that page may have put more into it than its record heard of: applied as anyone's
       let more: Op[] = []
@@ -1595,8 +1611,15 @@ export class CollabSession<Op = unknown> {
     // are moved past it (`ack`) before they are sent — sent in its batch, they went to the room as made, wrong
     // (nor does it go past where the record on the device says another batch starts)
     const items = this.buffer.splice(0, this.cut())
-    const id = this.named(items[0], items.length)
+    const id = this.named(items, this.buffer[0])
     this.inflight = { id, base: this.rev, items }
+    // (a part of a batch goes once the record names it so, or the store does not answer: an editor from before parts of
+    // batches would take the whole it finds there for not sent)
+    if (this.keeping && pieceOf(id).root !== id) {
+      await this.keeping.keeper.keep(this.record())
+      // (closed or connected again meanwhile: the welcome has it sent)
+      if (this.closed || !this.online || this.behind) return
+    }
     this.send()
   }
 }

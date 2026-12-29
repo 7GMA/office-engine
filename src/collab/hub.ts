@@ -11,7 +11,7 @@
  */
 import { cssColor } from '../core/color'
 import { decode } from './codec'
-import { checkClientMsg, MALFORMED, MAX_PARTS, PART_WAIT, PARTS_LOST, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type OpsPart, type PeerInfo, type Snapshot } from './protocol'
+import { ALREADY, checkClientMsg, MALFORMED, MAX_PARTS, PART_WAIT, PARTS_LOST, HTML_REV, OPS_REV, PEER_COLORS, pieceOf, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type OpsPart, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -299,7 +299,7 @@ export class CollabHub {
     let rev = 0
     let closed = false
     /** the batch that comes in parts, and what is here of it */
-    let coming: { id: string; got: string[]; size: number } | null = null
+    let coming: { id: string; of: number; got: string[]; size: number } | null = null
     /** the batch whose parts were let go: the rest of them, still on their way, are nothing */
     let lost: string | undefined
     let late: ReturnType<typeof setTimeout> | undefined
@@ -372,12 +372,12 @@ export class CollabHub {
     }
     /** puts a part of batch `id` with those before it: the operations, once all of them are here */
     const gather = (id: string, { at, of, s }: OpsPart): unknown[] | undefined => {
-      if (at === 0) [coming, lost] = [{ id, got: [], size: 0 }, undefined]
+      if (at === 0) [coming, lost] = [{ id, of, got: [], size: 0 }, undefined]
       else if (id === lost) return
       clearTimeout(late)
       const c = coming
       coming = null
-      if (c?.id === id && c.got.length === at && (c.size += s.length) <= MAX_PARTS) {
+      if (c?.id === id && c.of === of && c.got.length === at && (c.size += s.length) <= MAX_PARTS) {
         c.got.push(s)
         if (c.got.length < of) {
           coming = c
@@ -424,7 +424,14 @@ export class CollabHub {
       }
       if (!room) return send({ t: 'error', message: 'Not joined' })
       if (msg.t === 'ops') {
-        if (room.ids.has(msg.id)) return
+        // (a batch cut in two since its page sent it whole: that one is here, and tells its sender)
+        const { root } = pieceOf(msg.id)
+        const had = room.ids.has(msg.id) ? msg.id : room.ids.has(root) ? root : undefined
+        if (had !== undefined) {
+          // (its sender has seen it and did not know it for its own: left without a word, it would wait for ever)
+          if (room.log.some((b) => b.id === had && b.seq <= msg.base)) send({ t: 'error', message: ALREADY })
+          return
+        }
         // a room that was reset is gone: what is sent to it would be numbered after the old history and stored with the new
         if (this.rooms.get(room.id) !== room) return send({ t: 'error', message: 'Room was reset' })
         if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })

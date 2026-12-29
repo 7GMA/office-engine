@@ -7,7 +7,7 @@ import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
-import { officePicture, PictureError } from '../edit/picture'
+import { officePicture, refusedFormat } from '../edit/picture'
 import { Toast } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
@@ -22,7 +22,6 @@ import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
 import { takes } from '../../core/pptx/targets'
 import { publishLocal, registerHost } from '../../collab/hosts'
-import { TOO_LARGE } from '../../collab/protocol'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
@@ -715,8 +714,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         },
       ).catch((e) => {
         console.warn('[office-engine] picture not inserted', e)
-        // (too large for the room, which has been said: nothing is wrong with its format)
-        if ((e as Error).message !== TOO_LARGE) setToast(str.edit.pictureRefused(e instanceof PictureError ? e.format : (f.type.split('/')[1] || 'unknown').toUpperCase()))
+        const format = refusedFormat(e, f)
+        if (format) setToast(str.edit.pictureRefused(format))
         return null
       })
       if (!picture) return

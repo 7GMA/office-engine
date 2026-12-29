@@ -304,6 +304,26 @@ export const PART_WAIT = 5 * 60_000
 /** what it says then: the batch in flight is sent again, from its first part */
 export const PARTS_LOST = 'The rest of a change did not come; send it again'
 
+/**
+ * A batch that was named (on the device, see unsent.ts) and then cut goes in pieces, whose ids say which: `X/0+2` the
+ * first two operations of `X`, `X/2` those from there to its end, which is where what is typed next still goes. So a
+ * page that finds `X` in a record, and pieces of it in the room, knows what of it arrived.
+ */
+export interface Piece {
+  root: string
+  /** its operations: from this number of the root to before that */
+  from: number
+  to: number
+}
+export function pieceOf(id: string): Piece {
+  const m = /^(.+)\/(\d+)(?:\+(\d+))?$/.exec(id)
+  if (!m) return { root: id, from: 0, to: Infinity }
+  return { root: m[1], from: +m[2], to: m[3] === undefined ? Infinity : +m[2] + +m[3] }
+}
+export function pieceId({ root, from, to }: Piece): string {
+  return to === Infinity ? (from ? `${root}/${from}` : root) : `${root}/${from}+${to - from}`
+}
+
 /** why an edit larger than that is not made: said where it was asked for */
 export const TOO_LARGE = 'This change is too large for a shared document, so it was not made.'
 
@@ -375,6 +395,8 @@ export type HubMsg =
 export const PEER_COLORS = ['#1a73e8', '#e8710a', '#188038', '#d93025', '#9334e6', '#c5221f', '#007b83', '#b06000', '#3f51b5', '#e52592']
 
 /** what a hub says to a sender whose operations it refuses for what they are: sent again, they are refused again */
+/** a batch came once more from a client that had it from the room already, and did not see that it is its own */
+export const ALREADY = 'This change is in the shared document already; reopen the document'
 export const TOO_OLD = 'Operation is too old to merge; reopen the document'
 export const MALFORMED = 'Malformed message'
 export const REFUSED_OPS: readonly string[] = [TOO_OLD, MALFORMED]

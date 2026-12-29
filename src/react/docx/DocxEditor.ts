@@ -17,8 +17,7 @@ import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { TOO_LARGE } from '../../collab/protocol'
-import { officePicture, PictureError } from '../edit/picture'
+import { officePicture, refusedFormat } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
@@ -2811,8 +2810,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       return { ...(await this.client.call('docx.image', bytes, ext, svg)), dims: size ?? (await imageSize(file)) }
     } catch (e) {
       console.warn('[office-engine] picture not inserted', e)
-      // (too large for the room, which has been said: nothing is wrong with its format)
-      if ((e as Error).message !== TOO_LARGE) refused.push(e instanceof PictureError ? e.format : (file.type.split('/')[1] || 'unknown').toUpperCase())
+      const format = refusedFormat(e, file)
+      if (format) refused.push(format)
       return undefined
     }
   }

@@ -2,7 +2,7 @@ import { describe, expect, jest, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
 import { MemoryTransport, WebSocketTransport, type Transport } from '../src/collab/transport'
-import { MALFORMED, MAX_PARTS, OPS_REV, PART, PART_WAIT, PARTS_LOST, PEER_COLORS, type Batch, type ClientMsg, type HubMsg } from '../src/collab/protocol'
+import { ALREADY, MALFORMED, MAX_PARTS, OPS_REV, PART, PART_WAIT, PARTS_LOST, PEER_COLORS, type Batch, type ClientMsg, type HubMsg } from '../src/collab/protocol'
 import { decode, encode } from '../src/collab/codec'
 
 type TOp = { t: 'ins'; at: number; s: string } | { t: 'del'; at: number; n: number } | { t: 'set'; k: string; v: number } | { t: 'clear' }
@@ -632,6 +632,35 @@ describe('a session or a room that stops', () => {
     await settle([s])
     expect(stored.length).toBe(1)
     s.close()
+  })
+
+  test('a part that says another number of parts than those before it is refused, with them', async () => {
+    const got: HubMsg[] = []
+    const hub = new CollabHub()
+    const c = hub.connect((m) => got.push(m))
+    c.receive({ t: 'hello', room: 'r', user: { name: 'a' }, rev: OPS_REV })
+    await sleep(5)
+    c.receive({ t: 'ops', id: 'x', base: 0, ops: { at: 0, of: 3, s: '["' } })
+    c.receive({ t: 'ops', id: 'x', base: 0, ops: { at: 1, of: 2, s: 'a"]' } })
+    await sleep(5)
+    expect([got.at(-1), hub.rooms.get('r')!.log.length]).toEqual([{ t: 'error', message: MALFORMED }, 0])
+  })
+
+  test('a batch that is there already is not taken again, whole or a part of it; one who had seen it is told', async () => {
+    const got: HubMsg[] = []
+    const hub = new CollabHub()
+    const c = hub.connect((m) => got.push(m))
+    c.receive({ t: 'hello', room: 'r', user: { name: 'a' }, rev: OPS_REV })
+    await sleep(5)
+    const ids = () => hub.rooms.get('r')!.log.map((b) => b.id)
+    c.receive({ t: 'ops', id: 'x', base: 0, ops: ['one', 'two'] })
+    for (const id of ['x', 'x/0+1', 'x/1']) c.receive({ t: 'ops', id, base: 0, ops: ['one'] })
+    await sleep(5)
+    // (sent again before it heard of it: the batch itself is the answer)
+    expect([ids(), got.filter((m) => m.t === 'error')]).toEqual([['x'], []])
+    for (const id of ['x', 'x/1']) c.receive({ t: 'ops', id, base: 1, ops: ['one'] })
+    await sleep(5)
+    expect([ids(), got.filter((m) => m.t === 'error')]).toEqual([['x'], [{ t: 'error', message: ALREADY }, { t: 'error', message: ALREADY }]])
   })
 
   test('a batch left unfinished keeps no process alive', async () => {
