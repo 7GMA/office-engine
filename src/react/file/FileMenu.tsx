@@ -42,7 +42,7 @@ export interface FileActionsOptions {
   /** file name without extension */
   base: string
   /** of a file saved in its own format (Markdown, HTML): the *Download as* entry of that format, which gives what Save writes */
-  source?: { action: string; download: () => Promise<void> }
+  source?: { action: string; ext: string; download: () => Promise<void> }
   /** New / Open (replace the document) */
   canOpen: boolean
   /** Import into the document (spreadsheets) */
@@ -122,8 +122,8 @@ export function useFileActions(o: FileActionsOptions): FileActions {
       ...(o.picture
         ? [{ value: 'picture', label: o.picture.label, icon: 'image', hint: o.picture.ext } as const]
         : [
-            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: '.html' } as const]),
-            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: f.ext }) as const),
+            ...(kind === 'pdf' ? [] : [{ value: 'html', label: t.file.html, icon: 'html', hint: o.source?.action === 'html' ? o.source.ext : '.html' } as const]),
+            ...TEXT_FORMATS[kind].map((f) => ({ value: 'text:' + f.id, label: t.file[f.id], icon: 'doc', hint: o.source?.action === 'text:' + f.id ? o.source.ext : f.ext }) as const),
           ]),
     ])
   }

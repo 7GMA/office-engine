@@ -1197,7 +1197,8 @@ class OdtWriter implements InlineHost, BlockHost, TableWriteHost {
     if (start && a && a.text === b.text && a.author.name === b.author.name) return `${tag}${inner}</office:annotation>`
     const old = start && children(start).find((k) => k.name === 'text:p')
     const open = old?.attrs['text:style-name'] ? `<text:p text:style-name="${escAttr(old.attrs['text:style-name'])}">` : '<text:p>'
-    const date = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(b.time)?.[0]
+    // (the time its author's clock said, as OpenDocument has it: the w:date of the comment, not its moment)
+    const date = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.exec(this.now.comments.orig.get(b.id)?.date ?? '')?.[0]
     const text = (s: string) => escText(s).replace(/\t/g, '<text:tab/>').replace(/^ | $| (?= )/g, '<text:s/>')
     return (
       `${tag}<dc:creator>${escText(b.author.name)}</dc:creator>${date ? `<dc:date>${date}</dc:date>` : ''}` +

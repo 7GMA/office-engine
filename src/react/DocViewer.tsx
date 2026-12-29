@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { DocSource } from '../core/source'
+import { SourceError, type DocSource } from '../core/source'
 import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
-import { langAround, ViewerContext, type DropPictures, type FileOps, type ViewerApi } from './common/Slots'
+import { langAround, ViewerContext, type DropPictures, type FileOps, type KeptView, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
-import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
+import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
@@ -15,7 +15,7 @@ import { importFile, type Imported } from './file/importFile'
 import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
-import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
+import { extOf, fileNameAs, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
 import { writeText } from '../core/textfile'
 import type { TextFile } from '../core/worker/protocol'
 import { injectStyles } from './injectStyles'
@@ -213,6 +213,13 @@ function codeDocx(text: string, language: string): Promise<Blob> {
 /** `name`, with the extension of `fmt` where it says another format: what a preview of the edited source is opened as */
 const asFormat = (name: string, fmt: PlainFormat) => (PLAIN_EXT[extOf(unpackedName(name) ?? name)] === fmt ? name : `${name}.${PLAIN_FILE[fmt].ext}`)
 
+/** `blob` gzip-compressed where `name` says the file is (`.svgz`, `.md.gz`) */
+async function packedAs(blob: Blob, name: string): Promise<Blob> {
+  if (unpackedName(name) === null) return blob
+  const packed = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob()
+  return new Blob([packed], { type: /\.svgz$/i.test(name) ? 'image/svg+xml' : 'application/gzip' })
+}
+
 /** a key per opened client: a view is built again for each (the edited source's previews have one name) */
 const clientIds = new WeakMap<object, number>()
 let nextClientId = 0
@@ -255,12 +262,18 @@ function Viewer(props: DocViewerProps) {
     if (inject) injectStyles(styleTarget)
   }, [styleTarget, inject])
   // File → New / Open: a local file shown instead of `src` until the host passes another `src`
-  const [opened, setOpened] = useState<Imported | null>(null)
-  const [renamed, setRenamed] = useState<string | null>(null)
-  useEffect(() => {
+  const [openedOver, setOpened] = useState<Imported | null>(null)
+  const [renamedOver, setRenamed] = useState<string | null>(null)
+  // both belong to the `src` they were set over. Another `src` takes them in the render that brings it, not after it:
+  // nothing then reads or writes the new document through what was the old one's (the name below, what Save writes)
+  const [over, setOver] = useState(src)
+  if (over !== src) {
+    setOver(src)
     setOpened(null)
     setRenamed(null)
-  }, [src])
+  }
+  const opened = over === src ? openedOver : null
+  const renamed = over === src ? renamedOver : null
   const loadName = opened ? opened.name : name
   // the name is a label, of the document open too; a new one from the host takes the place of File → Rename's
   // (a preview of the edited source is the same document: the host's name goes on to it)
@@ -268,10 +281,11 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (hostName.current === name) return
     hostName.current = name
-    if (opened && !opened.live) return
+    // (a file opened from the File menu has its own name, as its preview has)
+    if (opened && (!opened.live || opened.picked)) return
     setRenamed(null)
     const fmt = opened && PLAIN_EXT[extOf(unpackedName(opened.name) ?? opened.name)]
-    if (opened && fmt && name) setOpened({ ...opened, name: asFormat(name, fmt) })
+    if (opened && fmt && name) setOpened({ ...opened, name: asFormat(name, fmt), label: name })
   }, [name, opened])
   // a preview of the edited source keeps the one shown until it is ready
   // (the host's language hint is for its own file, not one opened from the File menu)
@@ -306,11 +320,15 @@ function Viewer(props: DocViewerProps) {
     [tRef],
   )
   /** an error as the user reads it: a protected file's in the viewer's language (`onError` gets the error itself) */
-  const errorText = (e: Error) => (e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e.message)
+  const errorText = (e: Error) =>
+    e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e instanceof SourceError ? t.pdf.fault[e.fault] : e.message
   const hint = opened ? undefined : props.language
   // an open file is read again for another language only if it was never edited (see `useDocument`)
   const untouched = useRef((): boolean => true)
-  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, !!opened?.live, askPassword, () => untouched.current())
+  const [codeOpen, setCodeOpen] = useState(false)
+  // (a preview of the edited source keeps the picture it has, while its pane is there to say why)
+  const keep = !opened?.live ? false : codeOpen ? true : 'all'
+  const { client, error, loading, progress, retry, held } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, keep, askPassword, () => untouched.current())
   // Save ownership follows the document, including a source change before its client is ready. A preview of the edited
   // source replaces the client, not the document: what was edited and saved of it stays, a save under way goes on.
   const owned = useRef({ client, src, opened })
@@ -343,8 +361,8 @@ function Viewer(props: DocViewerProps) {
     }
   }, [saveSession])
   const viewCtl = useMemo(() => ctl.createView(), [ctl, client])
-  const docName = renamed ?? loadName
-  const clientName = loadName || client?.name
+  // what the file is called: of a preview of the edited source, the one it is a preview of
+  const clientName = (opened?.live ? opened.label : loadName) || client?.name
   // a PDF file: shown as it is, view only (nothing in it is edited, commented on or shared live)
   const isPdf = client?.kind === 'pdf'
   // an OpenDocument text file that is saved as one (a room joined with it open reports that it cannot be shared)
@@ -367,7 +385,6 @@ function Viewer(props: DocViewerProps) {
   // ---- source (Markdown, HTML, SVG, diagrams): edited side by side with the document built from it ----
   // (a source file's code is the view itself; an HTML table opened as a workbook saves as .xlsx)
   const hasSource = !!srcFormat && HAS_SOURCE.has(srcFormat) && !isCode && client?.kind !== 'xlsx'
-  const [codeOpen, setCodeOpen] = useState(false)
   const codeShown = codeOpen && hasSource
   // Markdown / HTML / SVG files are saved in their own format; Markdown and HTML are built again from an edited document
   const saveFormat = client?.kind !== 'xlsx' && srcFormat && SAVES_SOURCE.has(srcFormat) ? srcFormat : null
@@ -398,7 +415,8 @@ function Viewer(props: DocViewerProps) {
   const [whole] = useState(() => new WeakSet<DocumentClient>())
   useEffect(() => client?.on('docx:done', (d) => !d.error && whole.add(client)), [client, whole])
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(reloadTimer.current), [])
+  // a preview still to be built is of the document that is there now: with another `src` it goes, before its time can come
+  useIsoLayoutEffect(() => () => clearTimeout(reloadTimer.current), [src])
   // another document (not a preview of the edited source): its own source
   useEffect(() => {
     if (opened?.live) return
@@ -444,32 +462,21 @@ function Viewer(props: DocViewerProps) {
   const mainRef = useRef<HTMLDivElement>(null)
   const stacked = bodySize.w > 0 && bodySize.w < 720
   const [split, setSplit] = useState(0.45)
-  // the preview's scroll position, kept across rebuilds
-  const restoreScroll = useRef<number | null>(null)
-  useEffect(() => {
-    const ratio = restoreScroll.current
-    if (ratio === null || !client) return
-    restoreScroll.current = null
-    let raf = 0
-    let frames = 0
-    let lastH = -1
-    const tick = () => {
-      const sc = mainRef.current?.querySelector<HTMLElement>('.de-scroll')
-      if (sc && sc.scrollHeight > sc.clientHeight + 1) {
-        sc.scrollTop = ratio * (sc.scrollHeight - sc.clientHeight)
-        if (sc.scrollHeight === lastH) return
-        lastH = sc.scrollHeight
-      }
-      if (++frames < 40) raf = requestAnimationFrame(tick)
-    }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
-  }, [client])
-
   // ---- comments ----
   // (a Markdown or HTML file is saved as itself, which holds no comment: none is offered that Save would drop)
   const cmOn = props.comments !== false && !isPicture && !isCode && !isPdf && !rebuilds
-  const cmCtl = useMemo(() => (client && cmOn ? new CommentsCtl(client) : null), [client, cmOn])
+  /** what the document shown is: one built again from its edited source (see `KeptView`) */
+  const rebuilt = !!client && builtFrom.has(openedFrom.get(client) as object)
+  const lastCm = useRef<CommentsCtl | null>(null)
+  const cmCtl = useMemo(() => {
+    if (!client || !cmOn) return null
+    const ctl = new CommentsCtl(client)
+    // (the panel stays as the reader had it)
+    const was = rebuilt ? lastCm.current?.state : undefined
+    if (was) ctl.state = { ...ctl.state, open: was.open, showResolved: was.showResolved }
+    return ctl
+  }, [client, cmOn]) // eslint-disable-line react-hooks/exhaustive-deps
+  lastCm.current = cmCtl ?? lastCm.current
   useEffect(() => {
     cmCtl?.attach()
     return () => cmCtl?.dispose()
@@ -484,7 +491,7 @@ function Viewer(props: DocViewerProps) {
   const cmState = useCommentsState(cmCtl)
   const cmOpenAtLoad = !!cmOpts.open
   useEffect(() => {
-    if (cmCtl && cmOpenAtLoad) cmCtl.toggle(true)
+    if (cmCtl && cmOpenAtLoad && !rebuilt) cmCtl.toggle(true)
   }, [cmCtl]) // eslint-disable-line react-hooks/exhaustive-deps
   const cmCount = cmCtl ? cmCtl.visible().length : 0
   // comments.focus: the thread shown once it is in the document (DOCX threads appear as the text loads)
@@ -512,6 +519,9 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (error) onErrorRef.current?.(error)
   }, [error, onErrorRef])
+  useEffect(() => {
+    if (held?.error) onErrorRef.current?.(held.error)
+  }, [held, onErrorRef])
 
   /** the room's session, while the document is in one */
   const room = useRef(collab.collab?.session)
@@ -576,14 +586,27 @@ function Viewer(props: DocViewerProps) {
   const codeFile = isCode ? cleanName(unpackedName(clientName ?? '') ?? clientName ?? '') : ''
   // (`Dockerfile` has no extension, nor has `.gitignore`: it is all its name, and what is typed for it is too)
   const bareName = isCode && (/(?:^|[/\\])\.[^./\\]+$/.test(codeFile) || (!extOf(codeFile) && !!languageOfName(codeFile)))
-  const baseName = bareName && renamed === null ? codeFile : cleanName(renamed ?? (clientName || docName || 'document')).replace(/\.[^.]+$/, '')
   // the Office file as it is saved: a workbook with macros stays an .xlsm, a template an .xltx (named otherwise, Excel refuses it)
   const officeExt = client ? (client.info?.ext ? `.${client.info.ext}` : EXT[client.kind]) : ''
-  const fileName = baseName + officeExt
   // what Save writes: the Office file, or a Markdown / HTML / SVG / source file in its own format (a source file keeps its extension)
   const codeLanguage = LANGUAGE_NAME[languageOf(codeLang) ?? codeLang] ?? codeLang
   const codeExt = isCode ? extOf(codeFile) || LANGUAGE_EXT[languageOf(codeLang) ?? ''] || 'txt' : ''
-  const saveExt = isCode ? (bareName ? '' : `.${codeExt}`) : saveFormat ? `.${PLAIN_FILE[saveFormat].ext}` : officeExt
+  // the name as it is now (File → Rename's is one Save writes: the file's base and extension)
+  const given = cleanName(renamed ?? (clientName || 'document'))
+  const named = saveFormat && !isCode ? fileNameAs(given, saveFormat) : null
+  // a gzip-compressed source file is saved as one (`main.py.gz`), its own extension as it is written
+  const codeZip = isCode ? (clientName ?? '').slice((unpackedName(clientName ?? '') ?? clientName ?? '').length) : ''
+  const codeSaved = !isCode || bareName ? '' : extOf(codeFile) ? codeFile.slice(-codeExt.length - 1) : `.${codeExt}`
+  const saveExt = isCode ? codeSaved + codeZip : named ? named.ext : officeExt
+  const baseName = named
+    ? named.base
+    : bareName
+      ? renamed === null
+        ? codeFile
+        : codeZip && given.endsWith(codeZip) ? given.slice(0, -codeZip.length) : given
+      : // (of a source file or a diagram that came compressed, the name inside: `flow.mmd.gz` is "flow")
+        (isCode || srcFormat ? unpackedName(given) ?? given : given).replace(/\.[^.]+$/, '')
+  const fileName = baseName + officeExt
   const saveName = baseName + saveExt
   /**
    * The text of a file saved in its own format: the source as edited, or built from the edited document; `reading`:
@@ -627,9 +650,9 @@ function Viewer(props: DocViewerProps) {
    * `said` tells of one that could not stay in its encoding, once the file is where it goes.
    */
   const textBlob = useCallback(
-    async (text: string, mime: string): Promise<{ blob: Blob; said?: () => void }> => {
+    async (text: string, mime: string, name: string): Promise<{ blob: Blob; said?: () => void }> => {
       const file = await textFile.current
-      if (!file) return { blob: new Blob([text], { type: `${mime};charset=utf-8` }) }
+      if (!file) return { blob: await packedAs(new Blob([text], { type: `${mime};charset=utf-8` }), name) }
       const { bytes, encoding, unfit } = writeText(new Uint8Array(await file.bytes.arrayBuffer()), file.form, text)
       // when it happens, not with every save of a host that saves after every change
       const said = () => {
@@ -638,12 +661,12 @@ function Viewer(props: DocViewerProps) {
       }
       // a source file keeps the type it came with (`application/json`…)
       const type = (isCode && file.bytes.type.replace(/\s*;\s*charset=[^;]*/i, '')) || mime
-      return { blob: new Blob([bytes as BlobPart], { type: `${type};charset=${encoding}` }), said }
+      return { blob: await packedAs(new Blob([bytes as BlobPart], { type: `${type};charset=${encoding}` }), name), said }
     },
     [tRef, isCode],
   )
   const downloadText = async (text: string, mime: string, name: string) => {
-    const { blob, said } = await textBlob(text, mime)
+    const { blob, said } = await textBlob(text, mime, name)
     download(blob, name)
     said?.()
   }
@@ -671,7 +694,7 @@ function Viewer(props: DocViewerProps) {
         original && isCode
           ? { blob: await codeDocx(await sourceText(reading), codeLang) }
           : !original && saveFormat
-            ? await textBlob(await sourceText(reading), PLAIN_FILE[saveFormat].mime)
+            ? await textBlob(await sourceText(reading), PLAIN_FILE[saveFormat].mime, saveName)
             : { blob: await (saveSession.source && (previewStale() || !whole.has(client!)) ? fromSource() : client!.call('save')) }
       if (!saveSession.live) throw closed()
       if (!original && onSave) await onSave(blob, saveName)
@@ -690,7 +713,7 @@ function Viewer(props: DocViewerProps) {
       if (saveSession.live) {
         onError?.(e as Error)
         console.error('[office-engine] save failed', e)
-        setToast((e as Error).message)
+        setToast(errorText(e as Error))
       }
       throw e
     }
@@ -760,9 +783,10 @@ function Viewer(props: DocViewerProps) {
   useIsoLayoutEffect(() => {
     if (rootRef.current) setPageLang(langAround(rootRef.current))
   }, [t.lang])
+  const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, pageLang }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, pageLang],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept, pageLang }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt, pageLang],
   )
 
   const editSource = (text: string) => {
@@ -773,19 +797,23 @@ function Viewer(props: DocViewerProps) {
     // (each time: saved since the last one, the source is unsaved again. Last: a host may save as it is told)
     setDirty(true)
     clearTimeout(reloadTimer.current)
-    const fmt = srcFormat
-    if (!fmt) return
-    reloadTimer.current = setTimeout(() => {
-      const sc = mainRef.current?.querySelector<HTMLElement>('.de-scroll')
-      restoreScroll.current = sc && sc.scrollHeight > sc.clientHeight ? sc.scrollTop / (sc.scrollHeight - sc.clientHeight) : null
-      // the same name: the same format, title and saved name
-      const n = asFormat(clientName || `document.${PLAIN_FILE[fmt].ext}`, fmt)
-      const preview = new Blob([text], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` })
-      // (the same document, shown anew: neither an edit of it nor a save)
-      builtFrom.set(preview, saveSession.source)
-      setOpened({ src: preview, name: n, converted: true, live: true })
-    }, 350)
+    if (srcFormat) reloadTimer.current = setTimeout(() => showPreview(text), 350)
   }
+  /** the document built from the source as it is now takes the place of the one shown, once it is built */
+  const showPreview = (text: string) => {
+    const fmt = srcFormat!
+    // opened as what it is, whatever its name says
+    const n = asFormat(clientName || `document.${PLAIN_FILE[fmt].ext}`, fmt)
+    const preview = new Blob([text], { type: `${PLAIN_FILE[fmt].mime};charset=utf-8` })
+    // (the same document, shown anew: neither an edit of it nor a save)
+    builtFrom.set(preview, saveSession.source)
+    setOpened({ src: preview, name: n, label: clientName, picked: !!opened && (!opened.live || opened.picked), converted: true, live: true })
+  }
+  // the pane closed while the page was held at an earlier text: the text as it is, whatever it shows. What cannot be
+  // opened at all stays held, and the page says so (see below)
+  useEffect(() => {
+    if (!codeOpen && held && !held.error) showPreview(codeNow.current!)
+  }, [codeOpen]) // eslint-disable-line react-hooks/exhaustive-deps
   // a source file's code as shown and edited: in LF, as a textarea holds it (saved in the file's own line breaks)
   const shownCode = useMemo(() => (isCode && code !== null ? code.replace(/\r\n?/g, '\n') : null), [isCode, code])
   /** an edit of a source file's code: what is saved (nothing is built from it) */
@@ -793,7 +821,8 @@ function Viewer(props: DocViewerProps) {
     setSource(text)
     setDirty(true)
   }
-  const sourceName = () => `${(renamed ?? clientName ?? docName ?? 'document').replace(/\.[^.]+$/, '')}.${PLAIN_FILE[srcFormat ?? 'text'].ext}`
+  // the source as a file of its own: what Save writes, or (a diagram) with the extension the file came with
+  const sourceName = () => (saveFormat ? saveName : baseName + fileNameAs(clientName || 'document', srcFormat ?? 'text').ext)
   const dragSplit = (e: React.PointerEvent<HTMLDivElement>) => {
     const body = bodyRef.current
     if (!body) return
@@ -973,6 +1002,31 @@ function Viewer(props: DocViewerProps) {
         })
         .catch((e: Error) => setToast(errorText(e)))
     })
+  // while the page is held at an earlier text, what is made of the page is made of the text as typed, under the
+  // reason it is not drawn. (An edit whose build is still to come is not held: until then, the 350 ms after the last
+  // key and the build, print and downloads that go through the view give the page before it.)
+  const heldOps = held && {
+    get current(): FileOps | null {
+      const ops = fileOps.current
+      return (
+        ops && {
+          ...ops,
+          print: undefined,
+          printable: async () => ({
+            size: 'auto',
+            margin: '2cm',
+            node: (
+              <>
+                <p style={{ color: '#9c2a2a', fontStyle: 'italic' }}>{held.why}</p>
+                <pre style={{ whiteSpace: 'pre-wrap', fontFamily: "'Courier New', monospace" }}>{codeNow.current}</pre>
+              </>
+            ),
+          }),
+          text: async () => `${held.why}\n\n${codeNow.current}`,
+        }
+      )
+    },
+  }
   const fileActions = useFileActions({
     kind: client?.kind,
     ext: officeExt,
@@ -981,9 +1035,9 @@ function Viewer(props: DocViewerProps) {
     canImport: allowEdit && canEdit,
     canSave,
     canDownload: allowDownload && !!client,
-    ops: fileOps,
+    ops: heldOps || fileOps,
     source: rebuilds
-      ? { action: saveFormat === 'html' ? 'html' : 'text:md', download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
+      ? { action: saveFormat === 'html' ? 'html' : 'text:md', ext: saveExt, download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
       : undefined,
     create: (kind: DocKind) =>
       replace(t.bar.replaceNew(t.newWhat[kind]), () => {
@@ -1002,7 +1056,7 @@ function Viewer(props: DocViewerProps) {
     picture: isPicture
       ? {
           label: t.file.picture,
-          ext: '.svg',
+          ext: saveExt,
           download: async () => downloadText(await sourceText(), 'image/svg+xml', saveName),
         }
       : undefined,
@@ -1120,7 +1174,7 @@ function Viewer(props: DocViewerProps) {
   const pct = progress && progress.total > 0 ? Math.min(100, (progress.loaded / progress.total) * 100) : 0
   const busy = loading || (!!progress && pct < 100)
   // (a source file is shown as a document: it is not called one)
-  const title = isCode && renamed !== null ? saveName : cleanName(renamed ?? clientName ?? docName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
+  const title = cleanName(renamed ?? clientName ?? (typeof src === 'string' ? decodeURIComponent(src.split(/[?#]/)[0].split('/').pop() ?? '') : (src as File | undefined)?.name) ?? '')
 
   // ---- controller: the viewer's part of the state, and its commands ----
   const editAllowed = !readOnly && !codeShown
@@ -1148,6 +1202,9 @@ function Viewer(props: DocViewerProps) {
         <div className="de-error" role="alert">
           <strong>{t.bar.cannotOpen}</strong>
           <div>{errorText(error)}</div>
+          {error instanceof PasswordError && (
+            <PasswordButton onClick={retry} />
+          )}
         </div>
       </div>
     )
@@ -1210,7 +1267,12 @@ function Viewer(props: DocViewerProps) {
             <button
               type="button"
               className={'de-mode' + (codeShown ? ' de-mode-on' : '')}
-              onClick={() => setCodeOpen((v) => !v)}
+              onClick={() => {
+                // (a text older than the document is not offered for typing: what is typed into it would take the
+                // document's edits away. The pane waits for the text built from the document)
+                if (!codeShown && rebuilds && (lastEdit.current === 'doc' || (!!props.collab && lastEdit.current !== 'source'))) setSource(null)
+                setCodeOpen((v) => !v)
+              }}
               aria-pressed={codeShown}
               title={codeShown ? t.bar.codeHide : t.bar.codeShow}
               data-testid="de-code-toggle"
@@ -1259,6 +1321,13 @@ function Viewer(props: DocViewerProps) {
         </div>
       )}
       {(toolbar || headless) && client && docEditable && <div className="de-ebar-host" ref={setBarEl} />}
+      {/* with the pane closed, for as long as the page is not of the text there is: why, when that is the text which failed
+          to open (not one since corrected, whose document is still to come) */}
+      {!codeShown && held?.error && builtFrom.get(held.of as object) === saveSession.source && (
+        <div className="de-src-notice" role="status">
+          {t.bar.pageHeld(held.why)}
+        </div>
+      )}
       <div className={'de-body' + (codeShown && stacked ? ' de-body-stacked' : '')} ref={bodyRef}>
         {codeShown && (
           <div className="de-src-pane" style={stacked ? { height: `${split * 100}%` } : { width: `${split * 100}%` }}>
@@ -1274,9 +1343,10 @@ function Viewer(props: DocViewerProps) {
                 onChange={editSource}
                 readOnly={!allowEdit || !!props.collab}
                 notice={
-                  dirty && !sourceEdited.current && !rebuilds
+                  held?.why ??
+                  (dirty && !sourceEdited.current && !rebuilds
                     ? t.bar.sourceStale
-                    : undefined
+                    : undefined)
                 }
                 onCopy={() =>
                   navigator.clipboard?.writeText(code).then(
@@ -1332,10 +1402,15 @@ function Viewer(props: DocViewerProps) {
             ok: t.bar.renameOk,
             onOk: (v) => {
               const typed = v.trim().replace(/[\\/:*?"<>|]+/g, ' ')
-              const next = bareName ? typed : typed.replace(new RegExp(`(\\${officeExt}|\\${saveExt})$`, 'i'), '')
-              if (!next) return
-              setRenamed(next + officeExt)
-              props.onRename?.(next + saveExt)
+              // (the extension typed along is not doubled; one that is another of the file's format is the one meant)
+              const own = saveFormat && !isCode ? fileNameAs(typed, saveFormat) : null
+              const meant = own && own.base && own.base + own.ext === typed
+              const ends = [officeExt, saveExt].find((e) => e && typed.toLowerCase().endsWith(e.toLowerCase()))
+              const base = bareName || meant || !ends ? typed : typed.slice(0, -ends.length)
+              if (!base) return
+              const next = meant || bareName ? base : base + saveExt
+              setRenamed(next)
+              props.onRename?.(next)
             },
           }}
           onClose={() => setRenaming(false)}

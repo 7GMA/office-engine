@@ -65,6 +65,11 @@ function texts(items: DrawItem[]): Text[] {
   return out
 }
 
+/** the path commands of a page (groups looked into) */
+function paths(items: DrawItem[]): Extract<DrawItem, { t: 'path' }>[] {
+  return items.flatMap((it) => (it.t === 'path' ? [it] : it.t === 'group' ? paths(it.items) : []))
+}
+
 /** the page's text in lines (by baseline), each line's pieces joined left to right */
 function lines(p: Page): { y: number; x: number; text: string; end: number }[] {
   // (a superscript is on its line: a few px above its baseline)
@@ -117,6 +122,26 @@ describe('line breaking', () => {
 
   test('a word longer than the line is cut where the line ends', async () => {
     expect((await broken(p0([run('abcdefghij')]), 80)).text).toEqual(['abcde', 'fghij'])
+  })
+
+  test('a word longer than a line begins beside the number of its list item; one that has room below the number goes there (#861)', async () => {
+    const marker = { text: '1.', tab: true, s: { font: '"Test Em"', sz: 12 } }
+    // (the number 32 px wide, the text of the lines after it from 48 px of 208 on: 10 characters a line)
+    const listed = async (runs: string[], ps: Paragraph['ps'], width = 208, m: Paragraph['marker'] = marker) => (await broken({ ...p0(runs.map(run), ps), marker: m }, width)).text
+    const hang = { indL: 36, indFirst: -36 }
+    expect(await listed(['abcdefghijklmnop qr'], hang)).toEqual(['1.\tabcdefghij', 'klmnop qr'])
+    // in runs, and with a space after the number instead of a tab
+    expect(await listed(['abcdefg', 'hijklmnop'], hang)).toEqual(['1.\tabcdefghij', 'klmnop'])
+    expect(await listed(['abcdefghijklmnop'], hang, 208, { ...marker, text: '1. ', tab: false })).toEqual(['1. abcdefghij', 'klmnop'])
+    // beside another word a long one is not: it goes to the next line, as in a paragraph without a number
+    expect(await listed(['ab cdefghijklmno'], hang)).toEqual(['1.\tab ', 'cdefghijkl', 'mno'])
+    // the first line has less room than the others: a word with room on the next one goes there whole
+    expect(await listed(['abcdefghijk'], { indL: 0, indFirst: 0 })).toEqual(['1.\t', 'abcdefghijk'])
+    expect(await listed(['abcdefghijklmn'], { indL: 0, indFirst: 0 })).toEqual(['1.\tabcdefghij', 'klmn'])
+    // a hyphen ends a word
+    expect(await listed(['abcdefghijk-lmnopqrstuvw'], { indL: 0, indFirst: 0 })).toEqual(['1.\t', 'abcdefghijk-', 'lmnopqrstuvw'])
+    // a number wider than the line is broken at its own space, as before
+    expect(await listed(['abcdefghijklmnop'], { indL: 0, indFirst: 0 }, 80, { ...marker, text: 'No 12.' })).toEqual(['No ', '12.\t', 'abcde', 'fghij', 'klmno', 'p'])
   })
 
   test('runs of other styles in one word are not broken apart; a hyphen is a break', async () => {
@@ -844,6 +869,138 @@ describe('pagination', () => {
     // the second column from 96 + (624 - 48) / 2 + 48, at the top
     expect(right.x).toBeCloseTo(96 + 288 + 48)
     expect(right.y).toBeCloseTo(first.y)
+  })
+})
+
+describe('gutter and facing pages (#752)', () => {
+  /** left and right margin 1 in, gutter 1000 twips (50 pt), as in the issue; `mar` overrides */
+  const setup = (mar: Record<string, number | string> = {}, more = '') => {
+    const m = { top: 1440, right: 1440, bottom: 1440, left: 1440, header: 720, footer: 720, gutter: 1000, ...mar }
+    return `<w:pgSz w:w="12240" w:h="15840"/><w:pgMar ${Object.entries(m).map(([k, v]) => `w:${k}="${v}"`).join(' ')}/>${more}`
+  }
+  const three = para('one') + para('two', '<w:pageBreakBefore/>') + para('three', '<w:pageBreakBefore/>')
+  /** where the text of each page starts, pt */
+  const starts = (pages: Page[]) => pages.map((p) => +(lines(p)[0].x * 0.75).toFixed(1))
+  const at = async (parts: DocxParts, body = three) => starts(await layout(body, parts))
+
+  test('the gutter is part of the left margin of every page, the right one with rtlGutter', async () => {
+    expect(await at({ sectPr: setup() })).toEqual([122, 122, 122])
+    expect(await at({ sectPr: setup({}, '<w:rtlGutter/>') })).toEqual([72, 72, 72])
+    const wide = async (sectPr: string) => lines((await layout(para('a '.repeat(100)), { sectPr }))[0])[0].end * 0.75
+    expect(await wide(setup())).toBeGreaterThan(540 - 18)
+    expect(await wide(setup({}, '<w:rtlGutter/>'))).toBeLessThanOrEqual(490 + 6)
+  })
+
+  test('mirrored margins: left and right are exchanged on even pages, the gutter stays inside', async () => {
+    const mirror = { settings: '<w:mirrorMargins/>' }
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }) })).toEqual([122, 36, 122])
+    expect(await at({ ...mirror, sectPr: setup({ right: 720, gutter: 0 }) })).toEqual([72, 36, 72])
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }, '<w:rtlGutter/>') })).toEqual([72, 86, 72])
+    // (even is the page's number, not its place)
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }, '<w:pgNumType w:start="2"/>') })).toEqual([36, 122, 36])
+    expect(await at({ settings: '<w:mirrorMargins w:val="0"/>', sectPr: setup({ right: 720 }) })).toEqual([122, 122, 122])
+  })
+
+  test('a gutter at the top is part of the top margin; facing pages have it between them', async () => {
+    const top = async (settings: string) => {
+      const [p] = await layout(three, { settings, sectPr: setup() })
+      const [plain] = await layout(three, { sectPr: setup({ gutter: 0 }) })
+      return [+(lines(p)[0].x * 0.75).toFixed(1), +((lines(p)[0].y - lines(plain)[0].y) * 0.75).toFixed(1)]
+    }
+    expect(await top('<w:gutterAtTop/>')).toEqual([72, 50])
+    expect(await top('<w:mirrorMargins/><w:gutterAtTop/>')).toEqual([122, 0])
+  })
+
+  test('footer, text columns, a continuous section and one with a gutter of its own', async () => {
+    const pages = await layout(three, { ...withFooter('<w:r><w:t>foot</w:t></w:r>'), settings: '<w:mirrorMargins/>', sectPr: `<w:footerReference w:type="default" r:id="rF1"/>${setup({ right: 720, gutter: 1000 }, '<w:cols w:num="2" w:space="720"/>')}` })
+    expect(footers(pages)).toEqual(['foot', 'foot', 'foot'])
+    expect(starts(pages)).toEqual([122, 36, 122])
+    expect(pages.map((p) => +(lines(p).pop()!.x * 0.75).toFixed(1))).toEqual([122, 36, 122])
+    const cont = para('one', `<w:sectPr>${setup()}</w:sectPr>`) + para('two')
+    const [p] = await layout(cont, { sectPr: `<w:type w:val="continuous"/>${setup({ gutter: 0 })}` })
+    expect(lines(p).map((l) => +(l.x * 0.75).toFixed(1))).toEqual([122, 72])
+    const next = para('one', `<w:sectPr>${setup({ gutter: 200 })}</w:sectPr>`) + para('two')
+    expect(await at({ sectPr: setup() }, next)).toEqual([82, 122])
+  })
+
+  test('a header keeps the gutter and the side its page began with when a continuous section starts on it', async () => {
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/>'
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', para('HEAD')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`,
+      settings: '<w:mirrorMargins/>',
+      sectPr: `<w:type w:val="continuous"/>${setup({ left: 2880, right: 720, gutter: 0 })}`,
+    }
+    const pages = await layout(para('one') + para('two', `<w:pageBreakBefore/><w:sectPr>${refs}${setup({ right: 720 })}</w:sectPr>`) + para('three') + para('four', '<w:pageBreakBefore/>'), parts)
+    const at = (p: Page, text: string) => Math.round(texts(p.items).find((x) => x.text === text)!.x * 0.75)
+    // page 2 is an even one: its outside margin (36 pt) is on the left; page 3 has the second section's inside one
+    expect(pages.map((p) => at(p, 'HEAD'))).toEqual([122, 36, 144])
+    expect([at(pages[0], 'one'), at(pages[1], 'two'), at(pages[1], 'three'), at(pages[2], 'four')]).toEqual([122, 36, 36, 144])
+  })
+
+  test('damaged gutters: none, or as wide as leaves room for text', async () => {
+    for (const g of ['-1000', 'x', '', 'Infinity']) expect([g, await at({ sectPr: setup({ gutter: g }) })]).toEqual([g, [72, 72, 72]])
+    // (an inch is left)
+    expect(await at({ sectPr: setup({ gutter: 99999 }) }, para('a'))).toEqual([612 - 72 - 72])
+    expect(await at({ sectPr: setup({ gutter: 9000, left: 6000, right: 6000 }) }, para('a'))).toEqual([300])
+  })
+})
+
+describe('tab stops past the end of the line (#768)', () => {
+  const stops = (...t: [string, number][]) => `<w:tabs>${t.map(([a, pos]) => `<w:tab w:val="${a}" w:pos="${pos * 20}"/>`).join('')}</w:tabs>`
+  const tabbed = (pPr: string, ...parts: string[]) => `<w:p><w:pPr>${pPr}</w:pPr><w:r>${parts.map((t, i) => `${i ? '<w:tab/>' : ''}<w:t xml:space="preserve">${t}</w:t>`).join('')}</w:r></w:p>`
+  /** the lines of the page: their text, and where the last piece of it ends (pt from the text margin) */
+  const ends = async (body: string, parts: DocxParts = {}) => lines((await layout(body, parts))[0]).map((l) => [l.text, Math.round((l.end - 96) * 0.75)])
+  const right = (pos: number) => stops(['right', pos])
+  const indR = (pt: number) => `<w:ind w:right="${pt * 20}"/>`
+
+  test('the text at a right stop past the right indent, or in the margin, stays on its line and ends there', async () => {
+    const line = (pos: number, pt = 0) => tabbed(right(pos) + indR(pt), 'Chapter 1', '15')
+    expect(await ends(line(468) + line(468, 36) + line(470) + line(500))).toEqual([['Chapter 115', 468], ['Chapter 115', 468], ['Chapter 115', 470], ['Chapter 115', 500]])
+    // with a space in it, and in runs
+    expect(await ends(tabbed(right(468) + indR(36), 'Chapter', 'page 15'))).toEqual([['Chapterpage 15', 468]])
+    // a title longer than a line still ends at the indent: only its last line has the number
+    const long = await ends(tabbed(right(468) + indR(60), 'aaaaaaaaa '.repeat(6).trim(), '15'))
+    expect(long.length).toBe(2)
+    expect(long[0][1]).toBeLessThanOrEqual(408)
+    expect(long[1]).toEqual(['aaaaaaaaa aaaaaaaaa aaaaaaaaa15', 468])
+  })
+
+  test('a tab after such text that has no room ends the line: the text at the stop stays, what follows starts the next line', async () => {
+    expect(await ends(tabbed(stops(['center', 490], ['right', 500]) + indR(36), 'a', 'b', 'c'))).toEqual([['ab', 496], ['c', 12]])
+    expect(await ends(tabbed(right(468) + indR(36), 'a', 'bb', 'c'))).toEqual([['abb', 468], ['c', 12]])
+  })
+
+  test('a line full to its end, with a space before the tab: the tab on the next line goes to its stop, as without such text', async () => {
+    const full = 'b'.repeat(39) + ' '
+    expect(await ends(tabbed(right(468), full, '15'))).toEqual([[full, 474], ['15', 468]])
+    expect(await ends(tabbed(stops(['left', 72]), full, '15'))).toEqual([[full, 474], ['15', 96]])
+    expect(await ends(tabbed('', full, '15'))).toEqual([[full, 474], ['15', 60]])
+  })
+
+  test('centre and decimal stops, and several stops after another', async () => {
+    expect(await ends(tabbed(stops(['center', 440]) + indR(36), 'a', 'wxyz'))).toEqual([['awxyz', 464]])
+    expect(await ends(tabbed(stops(['decimal', 432]) + indR(36), 'a', '1.25'))).toEqual([['a1.25', 468]])
+    expect(await ends(tabbed(stops(['right', 440], ['right', 490]) + indR(36), 'a', '1', '2'))).toEqual([['a12', 490]])
+  })
+
+  test('as before: no room at the stop, a stop off the page, in a cell or beside a text column', async () => {
+    // (the title reaches so far that the number has no room before the stop: it goes to the next line)
+    expect((await ends(tabbed(right(440) + indR(36), 'a'.repeat(35), '12345'))).length).toBe(2)
+    expect((await ends(tabbed(right(600), 'a', '15'))).length).toBe(2)
+    expect((await ends(table([['x']], { widths: [4000] }).replace(para('x'), tabbed(right(230), 'a', '15')))).length).toBe(2)
+    const cols = { sectPr: sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>') }
+    expect((await ends(tabbed(right(230), 'a', '15'), cols)).length).toBe(2)
+    // past the indent of the cell or column only: on the line
+    expect((await ends(tabbed(right(200) + indR(36), 'a', '15'), cols))).toEqual([['a15', 200]])
+    // a left stop past the end: its text goes to the next line
+    expect((await ends(tabbed(stops(['left', 460]) + indR(36), 'a', '15'))).length).toBe(2)
+  })
+
+  test('in a header, with the margin of its page', async () => {
+    const header = `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${tabbed(right(500), 'left', '7')}</w:hdr>`
+    const parts: DocxParts = { files: { 'word/header1.xml': header }, rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`, sectPr: `<w:headerReference w:type="default" r:id="rH1"/>${sect()}` }
+    expect((await ends(para('body'), parts))[0]).toEqual(['left7', 500])
   })
 })
 
@@ -1935,18 +2092,18 @@ describe('notes, floats, pictures', () => {
     const [page] = await layout(`<w:p>${shape}</w:p>`)
     const g = page.items.find((i) => i.t === 'group') as Extract<DrawItem, { t: 'group' }>
     expect(g.transform).toEqual([1, 0, 0, 1, 96, 96])
-    const path = g.items[0] as Extract<DrawItem, { t: 'path' }>
-    expect(path.fill).toEqual({ t: 'color', color: { r: 0, g: 255, b: 0, a: 1 } })
-    expect(path.stroke?.width).toBeCloseTo((2 * 96) / 72)
-    expect(path.d.filter((s) => s.k === 'C').length).toBe(4)
+    const [filled, outline] = paths(g.items)
+    expect(filled.fill).toEqual({ t: 'color', color: { r: 0, g: 255, b: 0, a: 1 } })
+    expect(outline.stroke?.width).toBeCloseTo((2 * 96) / 72)
+    expect(filled.d.filter((s) => s.k === 'C').length).toBe(4)
   })
 
   test('a drawing shape has the outline of its preset, with its adjust values and its lighter and darker faces (#225)', async () => {
     const shape = (prst: string, av = '') => `<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/><wp:docPr id="2" name="S"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:prstGeom prst="${prst}"><a:avLst>${av}</a:avLst></a:prstGeom><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
     const [page] = await layout(`<w:p>${shape('cube', '<a:gd name="adj" fmla="val 40000"/>')}</w:p>`)
     const g = page.items.find((i) => i.t === 'group') as Extract<DrawItem, { t: 'group' }>
-    const faces = g.items as Extract<DrawItem, { t: 'path' }>[]
-    expect(faces.map((p) => (p.fill?.t === 'color' ? p.fill.color.g : null))).toEqual([255, 204, 255, null])
+    const faces = paths(g.items)
+    expect(faces.map((p) => (p.fill?.t === 'color' ? p.fill.color.g : null))).toEqual([255, 204, 255])
     expect(faces[2].fill).toEqual({ t: 'color', color: { r: 51, g: 255, b: 51, a: 1 } })
     // the front face starts 40 px of the 100 down
     expect(faces[0].d[0]).toEqual({ k: 'M', x: 0, y: 40 })

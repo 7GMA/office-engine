@@ -192,3 +192,16 @@ function shareLines(all: Worked[], cols: number) {
     }
   }
 }
+
+/**
+ * The lines and margins of a cell by the sides of the page. A right-to-left table is said as if it were not one and shown
+ * mirrored: the left of a cell is on its right. Screen and PDF both take them from here.
+ */
+export function shownCell(t: Table, c: TableCell): Pick<TableCell, 'borders' | 'pad'> {
+  if (!t.bidi) return c
+  const [top, right, bottom, left] = c.pad
+  return { borders: { t: c.borders.t, r: c.borders.l, b: c.borders.b, l: c.borders.r }, pad: [top, left, bottom, right] }
+}
+
+/** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
+export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')

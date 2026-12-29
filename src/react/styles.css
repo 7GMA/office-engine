@@ -435,6 +435,9 @@
 .de-tabchar[data-on] { tab-size: 0; -moz-tab-size: 0; letter-spacing: 0; }
 .de-tabchar[data-on]::before { content: '\a0'; letter-spacing: var(--docx-gap, 0px); text-decoration-skip-spaces: none; }
 .de-tabchar[data-on]::after { content: '\200b'; }
+/* the text at a tab stop past the edge of its paragraph: on its line it takes no more room than there is (the tab's
+   margin), and is moved to where it stands */
+.de-p [data-held] { position: relative; left: var(--docx-held); }
 .de-tabchar[data-on][data-ld="dot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left bottom 0.22em / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="middleDot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left center / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="hyphen"] { background: linear-gradient(90deg, currentColor 60%, transparent 60%) left bottom 0.42em / 5px 1px repeat-x; }
@@ -442,7 +445,11 @@
 /* a justified paragraph going on on the next page: its last line here is not its last, it is justified (an empty
    line after it takes the place of the last; the part's height is set, that line is outside it) */
 .de-p.de-just::after { content: ''; display: inline-block; width: 100%; }
-.de-marker { display: inline-block; text-indent: 0; white-space: pre; }
+.de-marker-box { display: inline-block; text-indent: 0; white-space: pre; }
+/* a line may end after such a box, and does before a word it has no room for. Not where that word is longer than a
+   line (docx/tabs.ts): it begins beside the number, as in a paragraph without one */
+.de-marker[data-keep] { white-space: nowrap; }
+.de-marker[data-keep]::after { content: '\2060'; font-size: 0; }
 /* a number that ends at the place it stands (centred: its half is past it, see layoutMarkers) */
 .de-marker-num { display: inline-flex; justify-content: flex-end; width: 0; white-space: pre; }
 .de-tbl {
@@ -455,6 +462,8 @@
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
 .de-tbl .de-pic { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: bottom; }
+/* shapes likewise; what reaches just past their frame (a line of no height, an arrow head) stays within the padding */
+.de-tbl .de-cut { max-width: 100%; clip-path: inset(-6px); }
 .de-tbl-wrap > .de-tbl { margin: 0 !important; }
 .de-col-resize { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; touch-action: none; }
 .de-col-resize:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 35%, transparent); }
@@ -498,13 +507,28 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   vertical-align: bottom;
   overflow: hidden;
 }
+/* a text box: its shapes, drawn under the text; the text stands in a frame of its own on each shape */
 .de-tbox {
   display: inline-block;
+  position: relative;
   vertical-align: top;
   text-indent: 0;
-  padding: 3.6pt 7.2pt;
-  overflow: hidden;
 }
+.de-tframe {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+.de-pic {
+  display: inline-block;
+  position: relative;
+  vertical-align: bottom;
+}
+/* (the line around a picture is over it: a click there is a click on the picture) */
+.de-pic svg { pointer-events: none; }
+/* (what stands behind the text is over the page's paper, not under it) */
+.de-page-inner { isolation: isolate; }
+.de-rule { display: inline-block; vertical-align: bottom; }
 /* a diagram: its shapes' text is its own, not the paragraph's around it */
 .de-ddgm {
   display: inline-block;
@@ -519,6 +543,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   text-transform: none;
   color: var(--de-page-ink, #000);
 }
+/* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
+.de-draw, .de-float { position: absolute; pointer-events: none; }
+.de-draw { left: 0; top: 0; }
 /* TeX math ($…$, $$…$$ in Markdown): MathML drawn by the browser */
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }
@@ -630,7 +657,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cf-axis { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed; }
 .de-cf-icon { position: absolute; }
 .de-cf-bars ~ span, .de-cf-icon ~ span { position: relative; }
-.de-cf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.de-cf-said, .de-pdf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .de-head-c,
 .de-head-r {
   position: absolute;
@@ -794,6 +821,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   pointer-events: none;
 }
 .de-bul { display: inline-block; text-indent: 0; white-space: pre; }
+/* the same mark of a paragraph that is being edited (see EditPara) */
+.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-width: var(--bul-w, 0); padding-inline-end: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); }
+/* (a picture as the mark: as large as `BulletPicture` shows it) */
+.de-txt-edit [data-bul-img]::before { height: 0.7em; min-width: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {
   border-collapse: collapse;
   table-layout: fixed;
@@ -804,6 +835,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   padding: 0;
   vertical-align: top;
 }
+.de-stbl .de-diag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .de-hidden-slide { opacity: 0.55; }
 
 /* ---------------------------------------------------------------- pdf */
@@ -846,6 +878,17 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* behind the runs: fills the page while text is selected in it, so the selection follows the pointer over the gaps */
 .de-pdf .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .de-pdf .textLayer.selecting .endOfContent { top: 0; }
+.de-error .de-btn { margin-top: 10px; border: 1px solid var(--de-border); background: var(--de-pop); color: var(--de-text); }
+/* a page whose part of the file did not come */
+.de-pdf-lost { position: absolute; inset: 0; z-index: 3; display: flex; align-items: flex-start; justify-content: center; padding: 48px 12px; text-align: center; user-select: none; pointer-events: none; }
+/* (it stays in view while any of its page is, a page often taller than the view: a box that hides its overflow would
+   be what it stuck to, one that clips it is not) */
+.de-pdf-page:has(> .de-pdf-lost) { overflow: clip; }
+.de-pdf-lost > * { position: sticky; top: 48px; pointer-events: auto; }
+/* what "select all" ends in: far to the side, or a press in a margin near the file's start or end would land in one */
+.de-pdf-edge { position: absolute; top: 0; inset-inline-start: -10000px; width: 1px; height: 1px; overflow: hidden; font-size: 1px; line-height: 1px; color: transparent; }
+.de-pdf-edge:last-child { top: auto; bottom: 0; }
+.de-pdf-edge::selection { background: transparent; }
 .de-pdf-links { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .de-pdf-links a { position: absolute; display: block; pointer-events: auto; border-radius: 2px; }
 .de-pdf-links a:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 14%, transparent); }
@@ -1336,10 +1379,14 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   text-align: left;
   white-space: normal;
 }
-/* offered before anything is asked for, over cells that may be clicked next: no wider than the names and short signatures need */
 .de-fbegin { max-width: 300px; }
+/* offered before anything is asked for: in the formula bar beside the "=", over no cell. The names that fit in one line (the
+   others wrap out of sight); between them the bar is clicked */
+.de-foffer { position: absolute; z-index: 1; left: 124px; right: 8px; top: 0; bottom: 1px; display: flex; flex-wrap: wrap; overflow: hidden; font-family: var(--de-font); color: var(--de-muted); pointer-events: none; }
+.de-foffer .de-fsug { padding: 0 8px; pointer-events: auto; }
+.de-foffer .de-fsug-name { font-weight: 400; }
 .de-fsug { padding: 3px 10px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.de-fsug.on, .de-fidle .de-fsug:hover { background: var(--de-hover-soft); }
+.de-fsug.on, .de-foffer .de-fsug:hover { background: var(--de-hover-soft); }
 .de-fsug-name { font-weight: 600; }
 .de-fsug-args { margin-left: 2px; color: var(--de-muted); }
 .de-fsug-desc { margin-top: 2px; color: var(--de-muted); font-size: 11.5px; white-space: normal; }
@@ -1754,6 +1801,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cm-at { color: var(--de-accent); font-weight: 600; }
 .de-cm-count { margin: 8px 0 0 36px; padding-top: 8px; border-top: 1px solid var(--de-sep); color: var(--de-accent); font-size: 12px; }
 .de-cm-unplaced { display: block; margin-top: 8px; color: var(--de-muted); font-size: 12px; }
+.de-cm-where { margin: 0 0 8px; color: var(--de-muted); font-size: 12px; }
 .de-cm-unsent { display: block; margin-top: 8px; color: var(--de-accent); font-size: 12px; font-style: italic; }
 .de-cm-kept { display: block; width: 100%; text-align: left; font: inherit; color: inherit; }
 .de-cm-kept > span { display: block; }
