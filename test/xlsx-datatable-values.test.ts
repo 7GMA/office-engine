@@ -183,12 +183,12 @@ function numbers(seed: number) {
 }
 
 test('#724 random models: the results are what the formula gives with each value typed into the input cells', async () => {
-  let kept = 0
-  for (let seed = 1; seed <= 60; seed++) {
+  let computed = 0
+  for (let seed = 1; seed <= 90; seed++) {
     const rnd = numbers(seed)
     const pick = <T,>(list: readonly T[]) => list[rnd(list.length)]
     // D1:D12 the model, each row reading the inputs, constants (F1:F6) and rows above; the edge reads some of them
-    const operand = (row: number) => (row > 1 && rnd(2) ? `D${1 + rnd(row - 1)}` : pick(['B1', '$B$2', 'F1', 'F2', 'F3', String(1 + rnd(9))]))
+    const operand = (row: number) => (row > 1 && rnd(2) ? `D${1 + rnd(row - 1)}` : pick(['B1', '$B$2', 'B1', '$B$2', 'F1', 'F2', 'F3', String(1 + rnd(9))]))
     const formula = (row: number): string => {
       const [a, b] = [operand(row), operand(row)]
       return pick([`${a}+${b}`, `${a}*2-${b}`, `IF(${a}>${b},${b},${a}+1)`, `SUM(F1:F6)+${a}`, `SUM(D1:D${Math.max(1, row - 1)},${a})`.replace(row === 1 ? 'D1:D1,' : '\0', ''), `IFERROR(${a}/(${b}-3),7)`, `SUMIF(F1:F6,">"&${a})`, `INDEX(F1:F6,1+MOD(INT(ABS(${a})),6))`, `ROUND(${a}/7,2)&""`, `VLOOKUP(${a},F1:G6,2,TRUE)`, `COUNTIF(D1:D${Math.max(1, row - 1)},${b})`.replace(row === 1 ? 'D1:D1' : '\0', 'F1:F6'), `OFFSET(F1,MOD(INT(ABS(${a})),6),0)`, `MAX(${a},${b},F4)`])
@@ -234,10 +234,18 @@ test('#724 random models: the results are what the formula gives with each value
       await set(plain, 'Z1', `=${last[both ? 0 : across ? i : j]}`)
       want[i][j] = (await show(plain, 'Z1:Z1'))[0][0]
     }
-    // (a formula that does not read the input cell: every value there gives the same, and the table keeps what the file has)
-    const alike = want.every((row) => row.every((v) => v === row[0])) || want.every((row) => row.join() === want[0].join())
-    if (alike && got.flat().every((v) => v === '0')) kept++
-    else expect({ seed, got }).toEqual({ seed, got: want })
+    /** whether a formula of the model follows from `cell` */
+    const reads = (f: string, cell: string): boolean => {
+      const m = f.replace(/\$/g, '')
+      const rows = [...m.matchAll(/D(\d+)(?::D(\d+))?/g)].flatMap(([, x, y]) => Array.from({ length: +(y ?? x) - +x + 1 }, (_, i) => +x + i))
+      return m.includes(cell) || rows.some((r) => reads((model[`D${r}`] as { f: string }).f, cell))
+    }
+    // (an input cell that no formula of the table follows from: it keeps what the file has)
+    const asked = both ? last.slice(0, 1) : last
+    if ((both ? ['B1', 'B2'] : [across ? 'B2' : 'B1']).every((cell) => asked.some((f) => reads(f, cell)))) {
+      computed++
+      expect({ seed, got }).toEqual({ seed, got: want })
+    } else expect({ seed, got }).toEqual({ seed, got: want.map((row) => row.map(() => '0')) })
   }
-  expect(kept).toBeLessThan(15)
+  expect(computed).toBeGreaterThan(25)
 }, 120_000)
