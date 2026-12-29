@@ -40,7 +40,8 @@ export type XOp = Operation & { renamed?: HeaderRename[]; did?: Did }
  * What a change of the sheet list or of rows / columns found where it was applied, and does not say itself: the name the
  * sheet went by (`to`: a rename, the one it has now; `order` and `tables`: a sheet deleted, the sheets' names before and
  * the tables it held; `rows`: rows moved in a sheet longer than Excel's, its `rowLimit`). Written on the operation by
- * every copy that applies it (see `changeOf`).
+ * every copy that applies it (see `changeOf`). `kept`: rows were deleted but for the first, which a table emptied
+ * keeps (see `XlsxEditResult.keptRow`).
  */
 export interface Did {
   name: string
@@ -48,6 +49,13 @@ export interface Did {
   order?: string[]
   tables?: string[]
   rows?: number
+  kept?: boolean
+}
+
+/** the rows / columns an insert or delete made come or go: where, and how many */
+export function shiftOf(op: Extract<XOp, { t: 'sheet' }>): { at: number; n: number } {
+  const o = op.op as { at: number; n: number }
+  return op.did?.kept === true ? { at: o.at + 1, n: o.n - 1 } : o
 }
 
 type Operation =
@@ -303,7 +311,7 @@ function relocationOf(o: XOp): Relocation | undefined {
   if (o.t !== 'sheet') return undefined
   const op = o.op
   if (STRUCTURAL.has(op.op)) {
-    const p = op as { op: string; at: number; n: number }
+    const p = { op: op.op, ...shiftOf(o) }
     return { kind: 'shift', sheet: o.sheet, axis: p.op.endsWith('Rows') ? 'row' : 'col', at: p.at, n: p.op.startsWith('insert') ? p.n : -p.n }
   }
   if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
@@ -371,7 +379,7 @@ export function changeOf(op: XOp): SheetChange | undefined {
   // (every copy writes it on the operation it applies; what a peer sent in its place is not that)
   if (!did || typeof did.name !== 'string') return undefined
   if (op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
-    const o = op.op as { op: string; at: number; n: number }
+    const o = { op: op.op.op, ...shiftOf(op) }
     if (!Number.isInteger(o.at) || !Number.isInteger(o.n)) return undefined
     return { kind: 'shift', path: op.sheet, name: did.name, axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n, renames: renamesOf(op), ...(did.rows === MAX_TEXT_ROWS ? { rows: MAX_TEXT_ROWS } : {}) }
   }
@@ -433,7 +441,7 @@ export function transformX(op: XOp, prior: XOp, seen?: boolean): XOp | null {
     return op
   }
   if (prior.t !== 'sheet' || !STRUCTURAL.has(prior.op.op) || !('sheet' in op)) return op
-  const p = prior.op as { op: string; at: number; n: number }
+  const p = { op: prior.op.op, ...shiftOf(prior) }
   const axis = p.op.endsWith('Rows') ? 'row' : 'col'
   const n = p.op.startsWith('insert') ? p.n : -p.n
   if (op.sheet !== prior.sheet) {
@@ -516,7 +524,7 @@ function transformComment(op: Extract<XOp, { t: 'comment' }>, prior: XOp): XOp |
     return r === at.r ? op : { ...op, c: { ...op.c!, at: { ...at, r } } }
   }
   if (prior.t !== 'sheet' || !STRUCTURAL.has(prior.op.op) || prior.sheet !== at.sheet) return op
-  const p = prior.op as { op: string; at: number; n: number }
+  const p = { op: prior.op.op, ...shiftOf(prior) }
   const row = p.op.endsWith('Rows')
   const x = shiftIdx(row ? at.r : at.c, p.at, p.op.startsWith('insert') ? p.n : -p.n)
   if (x === null) return null

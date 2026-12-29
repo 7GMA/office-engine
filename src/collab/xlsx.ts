@@ -11,7 +11,7 @@ import { clearedClip, cutFrom, withCleared } from '../core/xlsx/clip'
 import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
-import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
+import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 
 const CAPTURED = new Set<keyof Methods>(['comments.set', 'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.addRow', 'xlsx.replace', 'xlsx.bookOp', 'xlsx.undo', 'xlsx.redo', 'xlsx.import'])
@@ -615,7 +615,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // the view follows a collaborator's rows / columns with its selection and the cell being typed in
     let seen = res
     if (kind === 'remote' && res && op.t === 'sheet' && STRUCTURAL.has(op.op.op)) {
-      const o = op.op as { op: string; at: number; n: number }
+      const o = { op: op.op.op, ...shiftOf(op) }
       seen = { ...res, moved: { axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n } }
     } else if (kind !== 'remote' && res?.sorted) seen = { ...res, sorted: undefined }
     if (isStructural(op)) {
@@ -636,7 +636,8 @@ export class XlsxCollab implements Adapter<XOp> {
           return true
         }
         // (rows undone, too: where they would come back)
-        return shiftEntry(e, opSheet, s!.op.endsWith('Rows') ? 'row' : 'col', s!.at, s!.op.startsWith('insert') ? s!.n : -s!.n)
+        const made = shiftOf(op as Extract<XOp, { t: 'sheet' }>)
+        return shiftEntry(e, opSheet, s!.op.endsWith('Rows') ? 'row' : 'col', made.at, s!.op.startsWith('insert') ? made.n : -made.n)
       }
       // (a step just asked for may be in no stack any more: something was typed since)
       const lost = new Set([...new Set([...this.undoStack, ...this.redoStack, ...this.steps.values()])].filter((e) => !keep(e)))

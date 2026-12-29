@@ -390,6 +390,19 @@ export function columnRenamer(renames: ColumnRename[]): (text: string, here?: st
   }
 }
 
+/** formulas with the tables of `names` (by their names in lower case) called what it says: `SUM(Old)`, `Old[Qty]` */
+export function tableRenamer(names: Map<string, string>): (text: string) => string {
+  return (text) =>
+    !names.size
+      ? text
+      : rewrite(text, (t) => {
+          if (t.t !== 'name' || t.sheet !== undefined) return undefined
+          const open = t.v.indexOf('[')
+          const to = open === 0 ? undefined : names.get((open < 0 ? t.v : t.v.slice(0, open)).toLowerCase())
+          return to === undefined ? undefined : to + (open < 0 ? '' : t.v.slice(open))
+        })
+}
+
 /** the sheet qualifier a reference has once `oldName` is called `newName` (undefined: not of it) */
 function renamedSheet(q: string, oldName: string, newName: string): string | undefined {
   if (sameSheet(q, oldName)) return newName

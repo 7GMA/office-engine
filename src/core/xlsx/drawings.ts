@@ -13,8 +13,9 @@ import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } 
 import { parseFormula, references } from './formula'
 import { isoToSerial } from './formula/dates'
 import { pointBudget, readChart, type ChartModel, type PointBudget, type RangeReader, type RangeValues } from './chart'
+import { measureOf, type Measure } from './anchors'
+import { T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, type SheetData, type XlsxWorkbook } from './workbook'
 import { chartTheme } from './chart-theme'
-import { T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, type XlsxWorkbook } from './workbook'
 
 /** A cell corner: 0-based column and row, and the offset into that cell in CSS pixels */
 export interface DrawingCorner {
@@ -92,6 +93,25 @@ function placement(anchor: XEl): Pick<SheetDrawing, 'from' | 'to' | 'at' | 'size
   const x = emu(pos?.a.x, MAX_SHEET_WIDTH_PX, true)
   const y = emu(pos?.a.y, MAX_SHEET_HEIGHT_PX, true)
   return x !== undefined && y !== undefined ? { at: { x, y }, size } : undefined
+}
+
+/**
+ * Where an anchor that keeps its size or place is, when the rows and columns under it have other sizes than it was
+ * written for (see `anchors.ts`): by that size from its first cell, or at that place from the start of the sheet.
+ */
+function kept(anchor: XEl, place: NonNullable<ReturnType<typeof placement>>, d: SheetData | undefined, current: () => Measure): NonNullable<ReturnType<typeof placement>> {
+  const as = anchor.a.editAs
+  const { from, to } = place
+  if (!d?.measure || !from || !to || (as !== 'oneCell' && as !== 'absolute')) return place
+  const was = d.measure
+  const now = current()
+  const at = (m: Measure, c: DrawingCorner, axis: 'row' | 'col') => m[axis].pos(axis === 'row' ? c.r : c.c, Math.round((axis === 'row' ? c.dy : c.dx) * EMU_PER_PX))
+  const same = (['row', 'col'] as const).every((axis) =>
+    as === 'oneCell' ? at(now, to, axis) - at(now, from, axis) === at(was, to, axis) - at(was, from, axis) : at(now, from, axis) === at(was, from, axis) && at(now, to, axis) === at(was, to, axis),
+  )
+  if (same) return place
+  const size = { w: (at(was, to, 'col') - at(was, from, 'col')) / EMU_PER_PX, h: (at(was, to, 'row') - at(was, from, 'row')) / EMU_PER_PX }
+  return as === 'oneCell' ? { from, size } : { at: { x: at(was, from, 'col') / EMU_PER_PX, y: at(was, from, 'row') / EMU_PER_PX }, size }
 }
 
 /** a chart's kind, title and model (null where it is a kind chart.ts does not draw), from its chart part */
@@ -203,6 +223,9 @@ export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promis
   // a chart part is read once, however many anchors show it; the sheet's charts share a budget of points
   const charts = new Map<string, ReturnType<typeof chartOf>>()
   const budget = pointBudget()
+  // the sizes the sheet has now: every row and column that has one of its own, gathered once, and only when an anchor asks
+  let measure: Measure | undefined
+  const current = () => (measure ??= measureOf(wb.sheetsData.get(sheet)!))
   const chartFor = (part: string) => {
     let c = charts.get(part)
     if (!c) charts.set(part, (c = chartOf(wb, sheet, part, budget)))
@@ -214,8 +237,9 @@ export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promis
     const rels = await pkg.rels(rel.target)
     for (const anchor of root?.c ?? []) {
       if (anchor.n !== 'twoCellAnchor' && anchor.n !== 'oneCellAnchor' && anchor.n !== 'absoluteAnchor') continue
-      const place = placement(anchor)
-      if (!place) continue
+      const read = placement(anchor)
+      if (!read) continue
+      const place = kept(anchor, read, wb.sheetsData.get(sheet), current)
       const chartRef = desc(anchor, 'chart')
       const blip = desc(anchor, 'blip')
       if (chartRef) {

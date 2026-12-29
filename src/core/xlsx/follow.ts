@@ -21,10 +21,12 @@
  * or a shape of ANOTHER sheet (it names the sheet; only the references a sheet's own controls make are followed when
  * cells move; a sheet renamed or deleted is named by all of them).
  */
+import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
 import { relsPathFor, type OpcPackage } from '../opc'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { quoteSheet } from './formula/refs'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -204,7 +206,7 @@ export function outside(g: Range, cut: Range): Range[] {
 }
 
 /** the ranges of a list; undefined when one of them is not one (what cannot be read is left as it is) */
-function areasOf(text: string): Range[] | undefined {
+export function areasOf(text: string): Range[] | undefined {
   const out: Range[] = []
   for (const part of text.trim().split(/\s+/)) {
     const m = RANGE.exec(part)
@@ -1264,6 +1266,32 @@ function cacheSources(xml: string, rw: Rewrite): string {
   return changed ? serialize(nodes) : xml
 }
 
+/** the formulas of the columns of a table part (calculated, totals), by `formula` */
+export function rewriteTable(xml: string, formula: (text: string) => string): string {
+  return followTable(xml, undefined, formula, { parts: [], headers: [], gone: [], removed: [] })!
+}
+
+/**
+ * The formulas of a drawing and what it shows, copied with their sheet: the cells its charts draw and the cells its
+ * shapes are linked to, by `formula`. `names`: the defined names; a chart of the newer kind names its cells by hidden
+ * ones, whose formulas the copy says itself. A pivot chart of a pivot table of the sheet is the copy's one.
+ */
+export async function rewriteDrawn(pkg: OpcPackage, parts: { path: string; type: string }[], formula: (text: string) => string, names: Map<string, string>, sheet: { from: string; to: string }): Promise<void> {
+  const of = (test: (type: string) => boolean) => parts.filter((p) => test(p.type)).map((p) => p.path)
+  const cells = (f: string) => {
+    const named = /^_xlchart\./i.test(f) ? names.get(f.toLowerCase()) : undefined
+    if (named === undefined) return formula(f)
+    const next = formula(named)
+    return next === named ? f : next
+  }
+  const pivot = (xml: string) =>
+    xml.replace(/(<(?:[\w.-]+:)?pivotSource>\s*<(?:[\w.-]+:)?name>(?:\[\d+\])?)([^<]*)!/, (all, open: string, name: string) =>
+      textContent(name).replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase() === sheet.from.toLowerCase() ? `${open}${escText(quoteSheet(sheet.to))}!` : all,
+    )
+  await editParts(pkg, of((t) => t === 'chart' || t === 'chartEx'), (xml) => pivot(chartFormulas(xml, cells)))
+  await editParts(pkg, of((t) => t === 'drawing' || t === 'chartUserShapes'), links(formula))
+}
+
 /** `fn` over the text of each part of `paths` that the package has: the parts it changed */
 async function editParts(pkg: OpcPackage, paths: Iterable<string>, fn: (xml: string, path: string) => string): Promise<PartEdit[]> {
   const out: PartEdit[] = []
@@ -1349,7 +1377,7 @@ export async function renameTableColumns(pkg: OpcPackage, part: string, names: M
  * the sheet itself, which are on cells (`own`). The formulas of the tables of every sheet of `book` follow as those of
  * cells do, and a table with none of its cells left is taken out of the package.
  */
-export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own): Promise<FollowedParts> {
+export async function followParts(pkg: OpcPackage, t: Transform, own: { path: string; name: string }[], mainPath?: string, book = own, measures?: { was: Measure; now: Measure }): Promise<FollowedParts> {
   const parts: PartEdit[] = []
   const found: FollowedParts = { parts, headers: [], gone: [], removed: [] }
   // (a sort moves cells within a range: nothing outside the sheet refers to their places)
@@ -1362,7 +1390,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   const rels = await Promise.all(own.map(async (s) => ({ name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
   const of = (type: string) => rels.flatMap((s) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target))
   if (t.kind === 'shift') {
-    parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift))))
+    parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift, measures))))
     // the pivot tables of the sheet (where they are)
     parts.push(...(await editParts(pkg, of('pivotTable'), (xml) => followPivotLocation(xml, t.shift))))
   }
@@ -1571,8 +1599,12 @@ function followPivotLocation(xml: string, s: Shift): string {
   return serialize(nodes)
 }
 
-/** A drawing after the shift: the cells its pictures and charts are anchored to moved. */
-function followDrawing(xml: string, s: Shift): string {
+/**
+ * A drawing after the shift: the cells its pictures and charts are anchored to moved. One that is to keep its size or
+ * its place (`editAs`) gets the cells that keep it, by the sizes before and after (`measures`, see `anchors.ts`).
+ */
+function followDrawing(xml: string, s: Shift, measures?: { was: Measure; now: Measure }): string {
+  if (measures) return fitDrawing(xml, measures.was, measures.now, s, (piece) => followDrawing(piece, s))
   const tag = s.axis === 'row' ? 'row' : 'col'
   const max = lastOf(s)
   // <xdr:row>12</xdr:row> inside <xdr:from> / <xdr:to>: a corner in a deleted row / column lands on the first one after

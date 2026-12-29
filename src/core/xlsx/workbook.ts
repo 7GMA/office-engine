@@ -3,7 +3,8 @@ import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
-import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra } from './cellxtra'
+import { measureOf, type Measure } from './anchors'
+import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
 import { comparable } from '../find'
@@ -27,6 +28,7 @@ import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
+import { watchDataTables } from './datatable'
 import { joinCols } from './layout'
 import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { fontRowHeight, rowKeepsHeight } from './rowfit'
@@ -228,7 +230,9 @@ export class SheetData implements MarkHolder {
   /** edited cell keys (r * MAX_COL + c) */
   edited = new MarkSet(this)
   /** what cells of the file hold that the model has no place for (rich value metadata, runs of inline text, data tables…), by cell key: see `CellXtra` */
-  xtra = new Map<number, CellXtra>()
+  xtra: Map<number, CellXtra> = new XtraMap()
+  /** of a sheet with a drawing: the sizes the corners of its anchors are written for (see `anchors.ts`) */
+  measure?: Measure
   /** row heights in pt / hidden flags (from the file or the editor) */
   rowAttrs = new RowAttrMap()
   /**
@@ -1409,6 +1413,9 @@ export class XlsxWorkbook {
         }
         // (one form of the columns, whatever runs the file cut them in: see `joinCols`)
         d.colInfo = joinCols(d.colInfo)
+        const rels = await this.pkg.rels(info.path).catch(() => undefined)
+        if ([...(rels?.values() ?? [])].some((r) => !r.external && r.type.endsWith('/drawing'))) d.measure = measureOf(d)
+        watchDataTables(d)
         d.done = true
         tell({ ...this.snapshot(index, d, sizes, !sentHeader), merges: d.merges, ...(stale ? { recalc: true } : {}) })
         d.hearing = []
