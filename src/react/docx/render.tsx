@@ -295,6 +295,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
     'data-o': o,
     'data-obj': '',
     contentEditable: ctx.editable ? false : undefined,
+    ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
   switch (x.t) {
@@ -340,7 +341,7 @@ function InlineView({ x, ctx, o, pieces, tabs }: { x: Inline; ctx: RenderCtx; o:
           <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={pictureKey(ctx.client, x)} />
         )
       return (
-        <span {...obj} data-cm={x.cm?.join(' ')}>
+        <span {...obj}>
           {linked(ctx, x.href, img)}
         </span>
       )

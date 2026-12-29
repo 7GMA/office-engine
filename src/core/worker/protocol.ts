@@ -13,7 +13,7 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
@@ -184,7 +184,9 @@ export interface Methods {
   'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
   /** count and sum of the cells in a range, for the sheet's status bar */
-  'xlsx.stats'(sheet: number, range: Range): RangeStats
+  'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
+  /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */
+  'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
@@ -193,8 +195,10 @@ export interface Methods {
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
-  /** cells whose shown value (or formula) contains the text */
+  /** cells whose shown value (or formula) contains the text, in row order: the first 20,000 */
   'xlsx.find'(sheet: number, query: string, opts?: FindOptions): FindMatch[]
+  /** as `xlsx.find`, with how many there are: those from `part.from` on among the matches of the rows from `part.r0` on */
+  'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
   /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front), after a byte order mark: `sep` a comma, a semicolon or a tab */
   'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */
@@ -229,6 +233,8 @@ export interface Methods {
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns): XlsxClip
   'xlsx.format'(sheet: number, range: Range, patch: FmtPatch): XlsxEditResult
+  /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
+  'xlsx.formats'(sheet: number, range: Range): FmtBlock
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
