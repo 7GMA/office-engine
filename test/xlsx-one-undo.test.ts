@@ -133,6 +133,28 @@ describe('operations made as one', () => {
     expect(await shown(call, 120)).toEqual(after)
   }, 30_000)
 
+  test('refused with a full history, no older step of Undo is lost; made, the oldest go', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: '<row r="1"><c r="A1"><v>1</v></c></row><row r="2"><c r="A2"><v>2</v></c></row><row r="5"><c r="A5"><f t="array" ref="A5:A6">A1:A2</f><v>1</v></c></row><row r="6"><c r="A6"><v>2</v></c></row><row r="8"><c r="A8"><v>8</v></c></row>' }] }))
+    const call = callOf(o)
+    for (let i = 0; i < 200; i++) await call('xlsx.set', 0, [{ r: 0, c: 3, input: String(i) }])
+    await call('xlsx.undo')
+    const start = [await shown(call, 12), await shown(call, 12, 3)]
+    const history = () => call('xlsx.undo').then(() => call('xlsx.redo')).then((x) => x.history)
+    expect(await history()).toEqual({ undo: 199, redo: 1 })
+    await call('xlsx.redo')
+    // (row 6 is a part of the array of A5:A6)
+    for (const ops of [[del(9), del(8), del(7), del(5)], [...Array.from({ length: 99 }, () => del(9)), del(5)]]) await expect(call('xlsx.sheetOps', 0, ops)).rejects.toThrow()
+    // (cells cut are cleared before their paste, which the array refuses)
+    const clip = await call('xlsx.copy', 0, { r0: 0, c0: 0, r1: 0, c1: 0 }, true)
+    const paste = { op: 'paste', range: { r0: 5, c0: 0, r1: 5, c1: 0 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 0, c0: 0 }, moved: true, clears: true }
+    await expect(call('xlsx.sheetOp', 0, paste)).rejects.toThrow()
+    expect(await history()).toEqual({ undo: 200, redo: 0 })
+    await call('xlsx.undo')
+    expect([await shown(call, 12), await shown(call, 12, 3)]).toEqual(start)
+    await call('xlsx.redo')
+    expect((await call('xlsx.sheetOps', 0, [del(9), del(8), del(7)])).history).toEqual({ undo: 198, redo: 0 })
+  }, 30_000)
+
   test('cells cut and pasted among them go with them', async () => {
     const o = await openBook(await list(8))
     const call = callOf(o)

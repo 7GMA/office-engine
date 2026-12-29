@@ -1524,13 +1524,31 @@ export class XlsxEditor {
     // (the list goes on filling while the action computes; only a room rolls a change back)
     if (this.wb.calc.shared) ch.circles = this.wb.calc.computed
     this.undoStack.push(ch)
-    if (this.undoStack.length > 200) {
-      let gone = this.undoStack.shift()!
-      // (cells cut go with their paste: taken back alone, it would leave them nowhere. So do operations made as one)
-      while (gone.step !== undefined && (this.undoStack[0].with === gone.step || this.undoStack[0].joins === gone.step)) gone = this.undoStack.shift()!
-    }
+    if (!this.keeping) this.dropOldest()
     this.redoStack = []
     return sized
+  }
+
+  private dropOldest() {
+    while (this.undoStack.length > 200) {
+      let gone = this.undoStack.shift()!
+      // (cells cut go with their paste: taken back alone, it would leave them nowhere. So do operations made as one)
+      while (gone.step !== undefined && (this.undoStack[0]?.with === gone.step || this.undoStack[0]?.joins === gone.step)) gone = this.undoStack.shift()!
+    }
+  }
+
+  /** what is made in several steps and taken back where one is refused is being made: the oldest steps go once it is done */
+  private keeping = false
+
+  private async keepSteps<T>(make: () => Promise<T>): Promise<T> {
+    const outer = this.keeping
+    this.keeping = true
+    try {
+      return await make()
+    } finally {
+      this.keeping = outer
+      if (!outer) this.dropOldest()
+    }
   }
 
   /**
@@ -3632,6 +3650,10 @@ export class XlsxEditor {
    */
   async sheetOps(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
     if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
+    return this.keepSteps(() => this.makeAll(ops, make))
+  }
+
+  private async makeAll(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
     await this.ready()
     const [before, redo] = [this.steps, this.redoStack]
     const made = (x: Change | undefined) => x?.step !== undefined && x.step > before
@@ -4283,7 +4305,11 @@ export class XlsxEditor {
    * Pastes cells that are still where they were cut (`clears`): they are cleared there first, and the two are one step
    * of undo. A paste that is refused leaves everything as it was. `cut` is called between the two.
    */
-  async pasteCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
+  pasteCut(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
+    return this.keepSteps(() => this.clearAndPaste(sheet, op, cut))
+  }
+
+  private async clearAndPaste(sheet: number, op: Extract<SheetOp, { op: 'paste' }>, cut?: () => Promise<void>): Promise<XlsxEditResult> {
     await this.ready()
     const { from } = op
     const at = this.wb.sheets.findIndex((x) => x.path === from.sheet)

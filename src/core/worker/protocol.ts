@@ -238,7 +238,8 @@ export interface Methods {
   'xlsx.sheetOp'(sheet: number, op: SheetOp): XlsxEditResult
   /**
    * operations made one after the other as one step of undo, 100 at most (`earlier` of the result: what those before the
-   * last did); one that is refused refuses them all. In a room each is an operation of its own
+   * last did); one that is refused refuses them all. In a room each is an operation of its own, checked against the
+   * sheet as it was before the first: one that only those before it make impossible is left out, and those are made
    */
   'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
   /**
