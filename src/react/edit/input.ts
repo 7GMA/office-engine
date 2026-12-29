@@ -1068,6 +1068,11 @@ export class RichInput {
     return !!root && (active === root || !!active && root.contains(active))
   }
 
+  /** whether it is on the page */
+  get attached() {
+    return !!this.root
+  }
+
   get isComposing() {
     return !!this.composing
   }

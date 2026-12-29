@@ -3098,12 +3098,10 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** the text of `p` up to `o`, with a sign for each character that is not plain text of its author (see autoformat.ts) */
   private plainText(p: Paragraph, o: number): string {
-    // (code in the text of a Markdown or HTML file is its font)
-    const coded = this.client.info?.imported === 'markdown' || this.client.info?.imported === 'html'
     return sliceRuns(p.runs as RRun[], 0, o).map((r) => {
       if (r.t !== 'text') return OBJECT.repeat(rlen(r))
       const is = r as Inline & { t: 'text' }
-      return is.tc?.k === 'del' ? GONE.repeat(is.text.length) : linkOf(r) !== undefined || (coded && CODE_FONT.test(is.s?.font ?? '')) ? TAKEN.repeat(is.text.length) : is.text
+      return is.tc?.k === 'del' ? GONE.repeat(is.text.length) : linkOf(r) !== undefined || CODE_FONT.test(is.s?.font ?? '') ? TAKEN.repeat(is.text.length) : is.text
     }).join('')
   }
 
@@ -3115,7 +3113,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const p = to && this.para(to.pa)
     if (!to || !p || p.ro || p.pid === undefined || p.code !== undefined) return
     const before = this.plainText(p, to.o) + (entered ? '\n' : '')
-    const found = links && /\s/.test(end) ? typedLinks(before) : []
+    const markdown = this.client.info?.imported === 'markdown'
+    const found = links && /\s/.test(end) ? typedLinks(before, markdown) : []
     if (found.length) return void this.linkTyped(to.pa, p, found, this.history[this.history.length - 1]).catch((e) => console.error('[office-engine] link failed', e))
     const r = typography ? retyped(before, lang) : null
     if (!r) return
@@ -3127,6 +3126,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     const moved = (x: Pos): Pos => (x.pa === to.pa && x.o >= r.end ? { ...x, o: x.o + by } : x)
     const now = this.input.caret ?? { a: to, f: to }
     this.replace([to.pa], [this.withRuns(p, normalize([...left, ...ins, ...right]))], { a: moved(now.a), f: moved(now.f) }, r.sup ? { label: 'format' } : { label: 'autoformat', keep: [r.at, plen(right)] })
+    // (French: the space inside the closing quote ends the address before it)
+    const quoted = links && r.text?.startsWith('\u00A0') ? typedLinks(before.slice(0, r.at) + '\u00A0', markdown) : []
+    const next = quoted.length ? this.para(to.pa) : undefined
+    if (next) void this.linkTyped(to.pa, next, quoted, this.history[this.history.length - 1]).catch((e) => console.error('[office-engine] link failed', e))
+  }
+
+  /** once no word is composed: the paragraph under one is not built anew. The editor taken away meanwhile, none is any more */
+  private async composedAll() {
+    while (this.input.isComposing && this.input.attached) await new Promise((r) => setTimeout(r, 50))
   }
 
   /**
@@ -3137,7 +3145,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const at = this.paraPos({ pa, o: 0 })
     const text = runsText(p.runs as RRun[])
     const lks = await Promise.all(links.map((l) => this.client.call('docx.link', l.href).catch(() => undefined)))
-    while (this.input.isComposing) await new Promise((r) => setTimeout(r, 50))
+    await this.composedAll()
     const to = at && this.posOf(at)
     const now = to && this.para(to.pa)
     const caret = this.input.caret
@@ -4428,7 +4436,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (!batch.length) return
         const res = await this.client.call('docx.convert', batch.map((g) => paraSpec(g.parts)))
         // never rebuild paragraphs under an active IME composition
-        while (this.input.isComposing) await new Promise((r) => setTimeout(r, 50))
+        await this.composedAll()
         // a style changed again meanwhile: what came back may be the look before that
         if (gen !== this.styleGen) {
           tries.clear()

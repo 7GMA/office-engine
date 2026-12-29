@@ -50,6 +50,11 @@ describe('typography as it is typed', () => {
     ['-- x', '-- x'],
     [`https://e.example/a--b...?q="x"&y=(c) `, `https://e.example/a--b...?q="x"&y=(c) `],
     ['a--b@e.example ', 'a--b@e.example '],
+    // (a quote right behind an address closes the one before it)
+    ['"www.e.example" ("https://e.example/a/"), "e@e.example" ', '“www.e.example” (“https://e.example/a/”), “e@e.example” '],
+    [`"see 'www.e.example'?" 'it's www.e.example' `, '“see ‘www.e.example’?” ‘it’s www.e.example’ '],
+    ['"https://e.example/?q="x"" "y" ', '“https://e.example/?q="x"” “y” '],
+    ['www.e.example" "a" https://e.example/"b" ', 'www.e.example" “a” https://e.example/"b" '],
     ['www.e.example/it\'s ', "www.e.example/it's "],
   ] as const)
     test(`${typed} → ${want}`, () => expect(typeset(typed, 'en-US')).toBe(want))
@@ -69,6 +74,26 @@ describe('typography as it is typed', () => {
     [undefined, '“Er sagt ‘gut’ und geht’s”'],
   ] as const)
     test(`the quotes of ${lang}`, () => expect(typeset(`"Er sagt 'gut' und geht's"`, lang)).toBe(want))
+
+  for (const [lang, want] of [
+    ['de-DE', '(„www.e.example“, ‚www.e.example‘)'],
+    ['fr-FR', '(«\u00a0www.e.example\u00a0», ‘www.e.example’)'],
+    ['sv-SE', '(”www.e.example”, ’www.e.example’)'],
+    ['hu-HU', '(„www.e.example”, »www.e.example«)'],
+    ['ja-JP', `("www.e.example", 'www.e.example')`],
+  ])
+    test(`the quotes of ${lang} around an address`, () => expect(typeset(`("www.e.example", 'www.e.example')`, lang)).toBe(want))
+
+  test('the time for a quote behind struck-out text grows with its length only', () => {
+    const time = (n: number) => {
+      const text = 'a' + '\uE001'.repeat(n) + 'b"'
+      const from = performance.now()
+      for (let i = 0; i < 5; i++) retyped(text, 'en')
+      return performance.now() - from
+    }
+    time(1000)
+    expect(time(40_000)).toBeLessThan(Math.max(20, 40 * time(4000)))
+  })
 
   test('French typed with its spaces has one inside the closing quote; ordinals are English', () => {
     expect(typeset('un "mot " la', 'fr')).toBe('un «\u00a0mot\u00a0» la')
@@ -118,6 +143,49 @@ async function editor(body: string, auto = { links: true, typography: true, lang
   const doc = (blocks = d.blocks): string[] => blocks.flatMap((b) => (b.t === 'p' ? [runs(b)] : b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => doc(c.blocks))) : []))
   return { ...d, select, type, settle, text, doc, now }
 }
+
+describe('the punctuation of other scripts', () => {
+  const links = (text: string, markdown = false) => typedLinks(text + ' ', markdown).map((l) => text.slice(l.start, l.end))
+  for (const [text, want] of [
+    ['https://e.example。', 'https://e.example'],
+    ['“www.e.example”', 'www.e.example'],
+    ['„www.e.example“,', 'www.e.example'],
+    ['«www.e.example».', 'www.e.example'],
+    ['‘e@e.example’', 'e@e.example'],
+    ['「https://e.example」を見て', 'https://e.example'],
+    ['（https://e.example/東京（駅））', 'https://e.example/東京（駅）'],
+    ['https://e.example/東京（駅）', 'https://e.example/東京（駅）'],
+    ['https://e.example（公式）', 'https://e.example'],
+    ['https://e.example/a？！', 'https://e.example/a'],
+    ['https://e.example/a、https://f.example/b。次', 'https://e.example/a https://f.example/b'],
+    ['https://e.example/a).”', 'https://e.example/a'],
+    ['https://e.example/a،', 'https://e.example/a'],
+    ['https://e.example।', 'https://e.example'],
+    ['www.e.example–www.f.example', 'www.e.example www.f.example'],
+    // (a sentence goes on behind the host; a host and a path have letters of any script)
+    ['詳細はhttps://e.exampleを見て。', 'https://e.example'],
+    ['http://www.例え・テスト.jp/あ', 'http://www.例え・テスト.jp/あ'],
+    ['www.e東京.example', 'www.e東京.example'],
+    ['https://e.example/it’s', 'https://e.example/it’s'],
+    ['https://e.example/col·lecció', 'https://e.example/col·lecció'],
+  ])
+    test(text, () => expect(links(text).join(' ')).toBe(want))
+
+  test('the link goes where its text says', () => {
+    expect(typedLinks('“www.e.example” ')).toEqual([{ start: 1, end: 14, href: 'https://www.e.example' }])
+    expect(typedLinks('「e@e.example」 ')).toEqual([{ start: 1, end: 12, href: 'mailto:e@e.example' }])
+  })
+
+  test('in a Markdown file, only where the file can hold a link', () => {
+    for (const no of ['=https://e.example', 'URL:http://e.example', '詳細はhttps://e.example', '“www.e.example”', '\uFFFChttps://e.example']) {
+      expect(links(no)).toHaveLength(1)
+      expect(links(no, true)).toEqual([])
+    }
+    expect(links('(https://e.example)', true)).toEqual(['https://e.example'])
+    expect(links('*www.e.example', true)).toEqual(['www.e.example'])
+    expect(links('to:e@e.example', true)).toEqual(['e@e.example'])
+  })
+})
 
 describe('a typed address', () => {
   test('is a link after the space; one Undo gives the plain text back, Redo the link; in the saved file too', async () => {
@@ -213,6 +281,47 @@ describe('a typed address', () => {
     expect(e.doc()[0].match(/\]\(/g)?.length).toBe(1)
   })
 
+  test('is left alone in a monospace font, given by the text or by its style; not beside it', async () => {
+    const mono = '<w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr>'
+    const styles = `<w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/>${mono}</w:style>`
+    const e = await editor(`<w:p><w:r>${mono}<w:t>x</w:t></w:r></w:p>` + para('x', '<w:pStyle w:val="Code"/>') + para('x'), undefined, new File([await bareDocx(`<w:p><w:r>${mono}<w:t>x</w:t></w:r></w:p>` + para('x', '<w:pStyle w:val="Code"/>') + para('x'), { styles })], 'a.docx'))
+    for (const pa of ['0', '1', '2']) {
+      e.select(pa, 1)
+      e.type(' https://e.example ')
+    }
+    await e.settle()
+    expect(e.doc()).toEqual(['x https://e.example ', 'x https://e.example ', 'x [https://e.example](https://e.example) '])
+  })
+
+  test('is one also when French puts a space inside the quote behind it', async () => {
+    const e = await editor(para(''), { links: true, typography: true, lang: 'fr' })
+    e.type('"www.e.example" ')
+    await e.settle()
+    expect(e.doc()).toEqual(['«\u00a0[www.e.example](https://www.e.example)\u00a0» '])
+    e.ed.undo()
+    expect(e.doc()).toEqual(['«\u00a0www.e.example\u00a0» '])
+  })
+
+  test('waits for the end of a composition, not for that of an editor taken away while composing', async () => {
+    const e = await editor(para(''))
+    const input = e.ed.input as unknown as { composing: unknown; root: unknown }
+    input.root = {}
+    e.type('https://e.example ')
+    input.composing = {}
+    await new Promise((r) => setTimeout(r, 200))
+    expect(e.doc()).toEqual(['https://e.example '])
+    const timers = setTimeout
+    let asked = 0
+    globalThis.setTimeout = ((f: () => void, ms?: number) => (ms === 50 && asked++, timers(f, ms))) as typeof setTimeout
+    try {
+      input.root = null
+      await new Promise((r) => timers(r, 200))
+      expect(asked).toBeLessThan(2)
+    } finally {
+      globalThis.setTimeout = timers
+    }
+  })
+
   test('suggesting: the text is inserted, and the link is on it', async () => {
     const e = await editor(para('old'))
     e.ed.setTracking(true)
@@ -273,6 +382,19 @@ describe('text files', () => {
       e.type(' "https://g.example ')
     })
     expect(out).toBe('one `co "https://f.example  de` two https://e.example/a_b_c and “a” ann@e.example\n\n```\nx "https://g.example \n```\n')
+  })
+
+  test('Markdown: no word that the file cannot hold, whatever stands beside the address', async () => {
+    const typed = ['=https://e.example', 'URL:http://e.example', '詳細はhttps://e.example', 'https://e.example。', 'https://e.example/a、https://f.example', '「www.e.example」', '(https://e.example)', '"www.e.example"', "'e@e.example'", 'はe@e.example。', 'https://e.exampleを見て', '*www.e.example*', 'x/e@e.example', 'https://e.example/（a）', '|https://e.example|', '![https://e.example]', 'www.e.example…']
+    for (const word of typed) for (const body of ['', '# h ', '- i ', '| a |\n| - |\n| b |\n', 'x **b**', '> q'])
+      await save(body || 'p', 'a.md', (e) => {
+        const pas = e.blocks.flatMap((b, i) => (b.t === 'tbl' ? [`${i}.1.0.0`] : [String(i)]))
+        const pa = pas.at(-1)!
+        const p = e.ed.para(pa)!
+        e.select(pa, runsText(p.runs as RRun[]).length)
+        e.type(word + ' x ')
+        e.type(word + ' ')
+      })
   })
 
   test('HTML: a typed address is a link of the page', async () => {
