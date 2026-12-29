@@ -477,6 +477,8 @@ export interface TreeBuilderOptions {
    * to any other its content would be missing. What comes from a Fallback is marked (`#fb`).
    */
   items?: boolean
+  /** of what a Choice held: whether the reader cannot draw it after all, so that the Fallback is taken in its place */
+  undrawn?: (held: XEl[]) => boolean
 }
 
 /** What a docx reader models of the markup Word 365 hides in mc:Choice: drawings, shapes, groups, newer drawing / run extensions. */
@@ -512,6 +514,8 @@ export class TreeBuilder implements SaxHandler {
   private fallbacks = 0
   /** (`items`) for each open `mc:AlternateContent` directly in a paragraph: the paragraph, and where its content starts */
   private inPara: ([XEl, number] | undefined)[] = []
+  /** (`undrawn`) for each open Choice taken: the element it is in, and where its content starts */
+  private choices: ([XEl, number] | undefined)[] = []
 
   constructor(private o: TreeBuilderOptions = {}) {}
 
@@ -541,6 +545,8 @@ export class TreeBuilder implements SaxHandler {
       const top = this.alt.length - 1
       if (this.alt[top] || (this.o.understood && !choiceUnderstood(a.Requires, this.o.understood))) return true
       this.alt[top] = true
+      const holder = this.parents[this.parents.length - 1]
+      this.choices.push(this.o.undrawn && holder ? [holder, holder.c.length] : undefined)
       this.stack.push(TRANSPARENT)
       return
     }
@@ -562,6 +568,13 @@ export class TreeBuilder implements SaxHandler {
     const top = this.stack.pop()
     if (top === TRANSPARENT) {
       if (name === 'Fallback') this.fallbacks--
+      else if (name === 'Choice') {
+        const at = this.choices.pop()
+        if (at && this.o.undrawn!(at[0].c.slice(at[1]))) {
+          at[0].c.length = at[1]
+          this.alt[this.alt.length - 1] = false
+        }
+      }
       else if (name === 'AlternateContent') {
         this.alt.pop()
         const at = this.inPara.pop()
@@ -588,8 +601,8 @@ export class TreeBuilder implements SaxHandler {
   }
 }
 
-export function parseXml(xml: string, skip?: Set<string>, understood?: ReadonlySet<string>, items?: boolean): XEl {
-  const tb = new TreeBuilder({ skip, understood, items })
+export function parseXml(xml: string, skip?: Set<string>, understood?: ReadonlySet<string>, items?: boolean, undrawn?: TreeBuilderOptions['undrawn']): XEl {
+  const tb = new TreeBuilder({ skip, understood, items, undrawn })
   const p = new SaxParser(tb)
   p.write(xml)
   p.end()

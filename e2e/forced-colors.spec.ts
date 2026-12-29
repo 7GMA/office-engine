@@ -40,7 +40,9 @@ test('a document: pressed and disabled buttons, the focus, menus, colors to pick
   // the size box, then a button, reached by the keyboard
   await page.locator('.de-size-input').focus()
   expect(await line(v, '.de-size-input')).toBe(`solid ${hi}`)
-  await page.keyboard.press('Tab')
+  // (one stop of Tab: the arrows go on in the toolbar, the first one ends the selection of the box's text)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
   expect(await line(v, '.de-tb:focus')).toBe(`dashed ${hi}`)
   await page.locator('.de-tb[title^="Bold"]').focus()
   expect(await line(v, '.de-tb[title^="Bold"]')).toBe(`double ${hi}`)

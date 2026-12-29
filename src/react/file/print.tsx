@@ -22,6 +22,8 @@ export interface Printable {
   notice?: string
   /** the language of the text, when the document says it */
   lang?: string
+  /** the title the document gives itself: the web page's, in place of the file's name */
+  title?: string
   /** font files the content names by family, which the page printed from does not have */
   fonts?: SvgPages['fonts']
   /** pages that are SVG pictures, in place of `node`: added a few at a time, so that the tab answers */
@@ -43,6 +45,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print :where(h1, h2, h3, h4, h5, h6) { margin: 0; font-size: inherit; font-weight: inherit; }
 .de-print *, .de-print *::before, .de-print *::after { box-sizing: border-box; }
 .de-print img { max-width: none; }
+/* the items of a list are in list elements (see listElements), and look as their paragraphs do */
+.de-print-list, .de-print-list :where(ul, ol) { list-style: none; margin: 0; padding: 0; }
+.de-print-list li { display: block; }
 .de-print-page { position: relative; overflow: hidden; background: #fff; break-after: page; }
 .de-print-page:last-child { break-after: auto; }
 /* a page of a document taller than the sheet runs over several: the box shows all of it */
@@ -236,6 +241,50 @@ interface Mounted {
   dispose(): void
 }
 
+/**
+ * The list items of a document (`data-li`: level and kind) that stand one after another, each in a list element of its
+ * own around its paragraph, which keeps its look; a deeper level is a list in the item above it. (On the screen, where
+ * the text is edited, no element can be added: a screen reader is told by roles there.)
+ */
+function listElements(host: HTMLElement) {
+  const doc = host.ownerDocument
+  const items = [...host.querySelectorAll<HTMLElement>('[data-li]')]
+  let open: { level: number; kind: string; list: HTMLElement }[] = []
+  let next: Element | null = null
+  for (const el of items) {
+    const [level, kind] = el.dataset.li!.split(' ')
+    const depth = Number(level)
+    // (an item that does not follow the one before it starts lists of its own)
+    if (el !== next) open = []
+    next = el.nextElementSibling
+    while (open.length && open[open.length - 1].level > depth) open.pop()
+    if (open.length && open[open.length - 1].level === depth && open[open.length - 1].kind !== kind) open.pop()
+    const li = doc.createElement('li')
+    if (!open.length || open[open.length - 1].level < depth) {
+      const list = doc.createElement(kind)
+      const above = open[open.length - 1]?.list.lastElementChild
+      if (above) above.append(list)
+      else {
+        list.className = 'de-print-list'
+        el.before(list)
+      }
+      open.push({ level: depth, kind, list })
+    }
+    open[open.length - 1].list.append(li)
+    li.append(el)
+    el.removeAttribute('data-li')
+  }
+}
+
+/** an id is once in a page: of a bookmark the file has twice, the first */
+function oneOfEach(host: HTMLElement) {
+  const seen = new Set<string>()
+  for (const el of host.querySelectorAll('a[id]:empty')) {
+    if (seen.has(el.id)) el.remove()
+    else seen.add(el.id)
+  }
+}
+
 /** adds the content's own font files to the frame, and reads them before it is laid out */
 async function addFonts(doc: Document, fonts: NonNullable<Printable['fonts']>) {
   const { FontFace: Face } = doc.defaultView as Window & typeof globalThis
@@ -295,6 +344,8 @@ async function mount(p: Printable, title: string, strings: Strings, { signal, fi
     fitText(host, file)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
+    listElements(host)
+    oneOfEach(host)
     signal?.throwIfAborted()
   } catch (e) {
     dispose()
@@ -362,6 +413,7 @@ function linkNotes(host: HTMLElement) {
 
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
+  title = p.title ?? title
   const m = await mount(p.after ? { ...p, node: [p.node, <Fragment key="after">{p.after}</Fragment>] } : p, title, strings, { file: true })
   try {
     linkNotes(m.host)

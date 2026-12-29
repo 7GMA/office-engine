@@ -3,9 +3,10 @@
  * where. A construct is found by its mark, never by what it looks like: two of the same words, address or title are
  * told apart, and text that only looks like one is text.
  */
-import { cleanAddress } from '../docx/away'
+import { cleanAddress, cleanAlt } from '../docx/away'
 import { safeHref } from '../url'
 import { CODE, type Run, type Unit } from './held'
+import { titleIn } from './titles'
 import type { Construct } from './tree'
 
 /** the constructs of a reading, by their `id` */
@@ -79,7 +80,7 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
     for (const id of idsOf(r)) {
       const c = constructOf(table, id)
       // (code shows what it holds: nothing is written into it; a link is a link only with its address)
-      if (!c || (isLink(c) ? safeHref(c.target) !== r.href : r.m & CODE || r.pic !== undefined)) continue
+      if (!c || (isLink(c) ? safeHref(c.target) !== r.href || !titledAs(r, c) : r.m & CODE || r.pic !== undefined)) continue
       const list = stretches.get(id) ?? stretches.set(id, []).get(id)!
       const last = list[list.length - 1]
       if (last && last[1] === from) last[1] = from + n
@@ -113,7 +114,7 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
   const pictured = new Map<Run, Construct>()
   for (const r of runs) {
     if (r.at === undefined) continue
-    const c = idsOf(r).map((id) => constructOf(table, id)).find((c) => c?.kind === 'picture' && cleanAddress(c.target ?? '') === r.at && c.alt === (r.alt ?? ''))
+    const c = idsOf(r).map((id) => constructOf(table, id)).find((c) => c?.kind === 'picture' && cleanAddress(c.target ?? '') === r.at && c.alt === (r.alt ?? '') && titledAs(r, c))
     if (c) pictured.set(r, c), out.shown.push(c)
   }
   places.sort((a, b) => b.c.lit.length - a.c.lit.length)
@@ -166,6 +167,30 @@ export function resolve<U extends Unit>(u: U, table: Table): Resolved<U> {
   const of = (runs: Run[]) => resolveRuns(runs, table, out)
   out.unit = (u.k === 'text' ? { ...u, runs: of(u.runs) } : u.k === 'table' ? { ...u, rows: u.rows.map((r) => r.map(of)) } : u) as U
   return out
+}
+
+/** whether the title a run was copied with, if it was with one, is that of the construct: another file may have one written alike */
+function titledAs(r: Run, c: Construct): boolean {
+  const kind = c.kind === 'picture' ? 'p' : 'l'
+  const came = titleIn(r.mk, kind, kind === 'p' ? r.at : r.href)
+  return !came || came === cleanAlt(c.title ?? '')
+}
+
+/**
+ * The title a link ('l') or a picture ('p') of a unit has to have where it is written: the one it was copied with, else
+ * that of the construct of this file it is (a part of it, or its text edited). '': none. Undefined: nothing says it, as
+ * of what was typed into a link, which is of the link around it.
+ */
+export function titleOf(r: Run, table: Table, kind: 'l' | 'p' = 'l'): string | undefined {
+  const address = kind === 'p' ? r.at : r.href
+  if (address === undefined || !r.mk) return undefined
+  const came = titleIn(r.mk, kind, address)
+  if (came) return came
+  for (const id of idsOf(r)) {
+    const c = constructOf(table, id)
+    if (c && (kind === 'p' ? c.kind === 'picture' && cleanAddress(c.target ?? '') === address : isLink(c) && safeHref(c.target) === address)) return cleanAlt(c.title ?? '')
+  }
+  return ''
 }
 
 /** where each construct written as it was stands: what two readings must have at the same place */

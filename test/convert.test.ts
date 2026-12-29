@@ -81,7 +81,9 @@ describe('csv', () => {
     const row = block.rows.find((x: any) => x.r === 1).cells
     expect(row[0][1]).toBe('12.5')
     expect(row[0][3]).toBe(1)
-    expect(row[1][3]).toBe(0) // thousands separators stay text
+    // a point between groups of three is a thousands separator (#232)
+    expect(row[1][1]).toBe('1,234.5')
+    expect(row[1][3]).toBe(1)
   })
 })
 

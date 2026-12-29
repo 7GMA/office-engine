@@ -273,6 +273,8 @@ export function opt(a: Value[], i: number, def: number): number {
 /** 2-D values of a range/array/scalar; unions throw #VALUE!. */
 export function grid(v: Val, ev: Ev): Value[][] {
   if (v instanceof UnionV) throw ERR.VALUE
+  // An argument that is itself an error (a deleted range, `#REF!`) is the result, not a one-cell range holding it.
+  if (v instanceof FormulaError) throw v
   return ev.toArray(v)
 }
 

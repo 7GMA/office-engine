@@ -31,7 +31,8 @@ test('row 20 is frozen, the sheet goes on under it; the rows above are back once
   await v.clickCell('B42')
   await v.page.waitForFunction(() => (document.querySelector('.de-fx-input') as HTMLTextAreaElement).value === '42')
   await v.page.keyboard.press('ControlOrMeta+Home')
-  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
+  // the first cell that scrolls, under the frozen row
+  await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A21')
   await v.page.keyboard.press('ArrowUp')
   await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
   await v.clickCell('B20')

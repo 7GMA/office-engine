@@ -256,3 +256,19 @@ test('a long paragraph with such text goes on on the next page as any other (#32
   expect(plain).toMatch(/words$/)
   expect(await first('<w:u w:val="single" w:color="FF0000"/><w:strike/>')).toBe(plain)
 })
+
+test('in a cell with turned text the box has its four sides, and marks and guide text stand over the letters (#326)', async () => {
+  const cell = (turn: string) => `<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:textDirection w:val="${turn}"/></w:tcPr><w:p>${run('x ')}${run('boxed', BOX)}${run(' dots', '<w:em w:val="dot"/>')}${RUBY}</w:p></w:tc>`
+  const v = await serve(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell('btLr')}${cell('tbRl')}</w:tr></w:tbl><w:p/>`)
+  const seen = await v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-page td')].map((td) => {
+    const of = (t: string) => [...td.querySelectorAll<HTMLElement>('[data-o]')].find((e) => e.textContent!.includes(t))!
+    const box = getComputedStyle(of('boxed'))
+    const [base, guide] = [of('BASE').querySelector('ruby')!.getBoundingClientRect(), of('BASE').querySelector('rt')!.getBoundingClientRect()]
+    return { sides: [box.borderTopStyle, box.borderRightStyle, box.borderBottomStyle, box.borderLeftStyle], marks: getComputedStyle(of('dots')).textEmphasisPosition, guide: guide.x < base.x ? 'left' : 'right' }
+  }))
+  const sides = ['solid', 'solid', 'solid', 'solid']
+  expect(seen.map((x) => x.sides)).toEqual([sides, sides])
+  // (upwards the top of the letters is at the left, downwards at the right, which is what `over` alone means)
+  expect(seen.map((x) => [x.guide, x.marks.includes('left')])).toEqual([['left', true], ['right', false]])
+  expect(v.errors).toEqual([])
+})

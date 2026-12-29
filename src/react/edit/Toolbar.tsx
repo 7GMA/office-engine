@@ -5,6 +5,7 @@ import {
   isValidElement,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,6 +26,8 @@ import { useHostUI, type ButtonProps, type SelectProps } from '../ui'
 import { inputLocale, numberText, parseNumber } from '../../core/number-input'
 import { useLocale } from '../common/locale'
 import { cleanName } from '../../core/names'
+import { activeIn, focusDocument, watchInput } from '../common/focus'
+import { useRoving } from '../common/roving'
 
 export { useDismiss }
 
@@ -364,15 +367,29 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
   const check = props.value !== undefined
   const sel = check ? options.findIndex((o) => o.value === props.value) : -1
   const current = sel >= 0 ? options[sel] : undefined
-  const onMouseDownCapture = useDismiss(ref, open, () => setOpen(false))
-  useOnlyPopup(ref, open, () => setOpen(false))
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  /** the button and its value, where the value is a name of the document's, in a language of its own */
+  const id = useId()
+  const theirs = props.label === undefined && !!props.title && !!(current?.own || current?.file)
+  /** the list was opened by the keyboard: its options have the focus, and give it back */
+  const [keyed, setKeyed] = useState(false)
+  // (before the list goes: a focused option taken away would leave the focus on the page)
+  const shut = () => {
+    const list = listRef.current
+    if (list?.contains(activeIn(list))) triggerRef.current?.focus({ preventScroll: true })
+    setOpen(false)
+  }
+  const onMouseDownCapture = useDismiss(ref, open, shut)
+  useOnlyPopup(ref, open, shut)
 
   const pick = (o: DropOption<T> | undefined) => {
     if (!o || o.disabled) return
-    setOpen(false)
+    // (first: what is picked may put the focus somewhere itself, as a dialog does)
+    shut()
     props.onChange(o.value)
   }
-  const show = () => {
+  const show = (byKeys: boolean) => {
+    setKeyed(byKeys)
     setHi(sel >= 0 ? sel : options.findIndex((o) => !o.disabled))
     setShift(0)
     setOpen(true)
@@ -396,8 +413,9 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
       else if (e.key === 'Home') setHi(step(-1, 1))
       else if (e.key === 'End') setHi(step(0, -1))
       else if (e.key === 'Enter' || (e.key === ' ' && !typed.current.text)) pick(options[hi])
-      else if (e.key === 'Escape') setOpen(false)
-      else if (e.key === 'Tab') return setOpen(false)
+      else if (e.key === 'Escape') shut()
+      // (from the button the browser goes on to what is next to it)
+      else if (e.key === 'Tab') return shut()
       else if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
         // type-ahead on labels
         const t = typed.current
@@ -439,31 +457,45 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
     const top = at.offsetTop
     if (top < el.scrollTop) el.scrollTop = top
     else if (top + at.offsetHeight > el.scrollTop + el.clientHeight) el.scrollTop = top + at.offsetHeight - el.clientHeight
-  }, [open, hi])
+    if (keyed) at.focus({ preventScroll: true })
+  }, [open, hi, keyed])
 
   const label = props.label !== undefined ? props.label : (current?.label ?? props.placeholder ?? '')
   return (
-    <span ref={ref} className="de-dd-wrap" lang={lang} onMouseDownCapture={onMouseDownCapture}>
+    <span
+      ref={ref}
+      className="de-dd-wrap"
+      lang={lang}
+      onMouseDownCapture={onMouseDownCapture}
+      // the keyboard taken elsewhere (F6) closes the list it was in
+      onBlur={(e) => open && keyed && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget) && setOpen(false)}
+    >
       <button
+        ref={triggerRef}
         type="button"
         className={(open ? 'de-dd de-dd-open' : 'de-dd') + (props.className ? ' ' + props.className : '')}
         style={{ width: props.width }}
         title={props.title}
-        aria-label={props.title}
+        // (the name says what is chosen, "Font: Arial", where the title does not say it itself)
+        aria-label={props.title && props.label === undefined && current && !theirs && !/[:：]/.test(props.title) ? `${props.title}: ${current.label}` : props.title}
+        // (a name of the document's is read from the label, which says its language is not known)
+        id={theirs ? `${id}b` : undefined}
+        aria-labelledby={theirs ? `${id}b ${id}v` : undefined}
         aria-haspopup="listbox"
         aria-expanded={open}
         disabled={props.disabled}
         onMouseDown={keep}
-        onClick={() => (open ? setOpen(false) : show())}
+        // (a click without a button of the pointer: a screen reader's, or a script's)
+        onClick={(e) => (open ? shut() : show(e.detail === 0))}
         onKeyDown={(e) => {
           if (!open && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
             e.preventDefault()
-            show()
+            show(true)
           }
         }}
       >
         {props.icon && <Icon name={props.icon} />}
-        {label !== null && <span className={current || props.label !== undefined ? 'de-dd-label' : 'de-dd-label de-dd-ph'} lang={props.label === undefined && current?.own ? '' : undefined}>{label}</span>}
+        {label !== null && <span id={theirs ? `${id}v` : undefined} className={current || props.label !== undefined ? 'de-dd-label' : 'de-dd-label de-dd-ph'} lang={props.label === undefined && current?.own ? '' : undefined}>{label}</span>}
         <Icon name="chevron" size={14} />
       </button>
       {open && (
@@ -485,6 +517,7 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
               )}
               <div
                 data-i={i}
+                tabIndex={-1}
                 role="option"
                 aria-selected={i === sel}
                 aria-disabled={o.disabled || undefined}
@@ -568,8 +601,10 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
   const leave = (restoreSelection: boolean) => {
     const to = back.current
     back.current = null
-    if (!to?.isConnected) inputRef.current?.blur()
-    else if (restoreSelection) focusWithSelection(to)
+    const root = inputRef.current?.closest('.de-root')
+    if (!to?.isConnected) {
+      if (!root || !focusDocument(root)) inputRef.current?.blur()
+    } else if (restoreSelection) focusWithSelection(to)
     else to.focus({ preventScroll: true })
   }
   // a size that is not one (12pt, 1.2.5, 12,5 in en-US): the box shows the size it had again
@@ -593,7 +628,8 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
         value={text ?? shown(props.value)}
         placeholder={shown(props.placeholder)}
         onFocus={(e) => {
-          back.current = e.relatedTarget instanceof HTMLElement ? e.relatedTarget : null
+          // (reached by the arrows of the toolbar, or by Tab: the way back is to the document, not to a button)
+          back.current = e.relatedTarget instanceof HTMLElement && !e.relatedTarget.closest('.de-root [role="toolbar"]') ? e.relatedTarget : null
           e.currentTarget.select()
           setOpen(true)
         }}
@@ -666,6 +702,10 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   const rowRef = useRef<HTMLDivElement>(null)
   const widths = useRef<number[]>([])
   const [fit, setFit] = useState<{ measurement: object | null; cut: number; w: number }>({ measurement: null, cut: items.length, w: 0 })
+  const onKeyDown = useRoving(rowRef)
+  useEffect(() => {
+    if (rowRef.current) watchInput(rowRef.current)
+  }, [])
   const [more, setMore] = useState(false)
   const moreRef = useRef<HTMLSpanElement>(null)
   const moreWidth = useRef(0)
@@ -719,7 +759,7 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   while (end > 0 && isSep(items[end - 1]) && end < items.length) end--
   const rest = items.slice(cut).filter((el, i, all) => !(isSep(el) && (i === 0 || i === all.length - 1)))
   return (
-    <div ref={rowRef} className="de-ebar" role="toolbar" lang={langOf(t)}>
+    <div ref={rowRef} className="de-ebar" role="toolbar" lang={langOf(t)} aria-label={t.toolbar.label} onKeyDown={onKeyDown}>
       {items.slice(0, end).map((el, i) => (
         <span key={i} data-i={i} className="de-ebar-it">
           {el}

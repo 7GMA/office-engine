@@ -76,11 +76,11 @@ describe('a CSV that was opened, downloaded as CSV', () => {
   })
 
   test('two cells with the same number, each with its own decimal mark', async () => {
-    // (a zero at the end of a number is not kept)
+    // (a zero at the end of a number is kept by its format, with the mark of its cell)
     for (const [file, out = file] of [
-      ['a;b\n1.500;x\n1,5;y\n3,5;z\n', 'a;b\n1.5;x\n1,5;y\n3,5;z\n'],
-      ['id;section;price\n1;2.10;5,5\n2;3.1;2,1\n3;4;3,2\n', 'id;section;price\n1;2.1;5,5\n2;3.1;2,1\n3;4;3,2\n'],
-      ['v;amount\n1.5;x\n2.0;1,5\n3.1;2,5\n4.2;3,5\n', 'v;amount\n1.5;x\n2;1,5\n3.1;2,5\n4.2;3,5\n'],
+      ['a;b\n1.500;x\n1,5;y\n3,5;z\n'],
+      ['id;section;price\n1;2.10;5,5\n2;3.1;2,1\n3;4;3,2\n'],
+      ['v;amount\n1.5;x\n2.0;1,5\n3.1;2,5\n4.2;3,5\n'],
     ])
       expect(await (await open(file)).text()).toBe(out)
   })
@@ -95,9 +95,9 @@ describe('a CSV that was opened, downloaded as CSV', () => {
   test('what is typed has the mark of the file, the same number too; Undo and Redo', async () => {
     const o = await open('artikel;preis;version\nA;12,5;2.5\nB;3,75;1.0\n')
     await o.set(1, 1, '2.5')
-    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2.5\nB;3,75;1\n')
+    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2.5\nB;3,75;1.0\n')
     await o.set(1, 2, '2.5')
-    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2,5\nB;3,75;1\n')
+    expect(await o.text()).toBe('artikel;preis;version\nA;2,5;2,5\nB;3,75;1.0\n')
     await o.engine.call('xlsx.undo', [])
     expect((await o.text()).split('\n')[1]).toBe('A;2,5;2.5')
     await o.engine.call('xlsx.redo', [])
@@ -150,7 +150,7 @@ describe('a CSV that was opened, downloaded as CSV', () => {
     expect(await o.text('csv', 1)).toBe(file)
     // nothing of it is in the workbook that is saved
     const saved = await open((await o.engine.call('save', [])) as Blob, 'a.xlsx')
-    expect(await saved.text(';')).toBe('\uFEFF' + file.replace(/,/g, '.').replace(/\n/g, '\r\n'))
+    expect(await saved.text(';')).toBe('\uFEFF' + file.replace(/\./g, ',').replace(/\n/g, '\r\n'))
   })
 
   test('a sheet read by pages: the form does not depend on what was looked at; a mark is there again when its rows are', async () => {
@@ -220,7 +220,7 @@ describe('a CSV that was opened, downloaded as CSV', () => {
     const o = await open('a;b\n1,5;2\n')
     expect(await o.text('tsv')).toBe('\uFEFFa\tb\r\n1.5\t2\r\n')
     expect(await o.text(',')).toBe('\uFEFFa,b\r\n1.5,2\r\n')
-    expect(await o.text(';')).toBe('\uFEFFa;b\r\n1.5;2\r\n')
+    expect(await o.text(';')).toBe('\uFEFFa;b\r\n1,5;2\r\n')
     expect(await (await open('a\tb\n1.5\t2\n', 'a.tsv')).text()).toBe('\uFEFFa,b\r\n1.5,2\r\n')
   })
 
