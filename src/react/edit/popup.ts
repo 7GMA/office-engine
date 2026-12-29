@@ -143,13 +143,19 @@ export function usePopup(ref: RefObject<HTMLElement | null>, open: boolean, setC
 
     const on = (e: KeyboardEvent) => {
       const box = pop()
-      if (!box || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return
+      if (!box || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || (e.shiftKey && e.key !== 'Tab')) return
       const target = e.composedPath()[0] as HTMLElement
       // (the keys of the host page, and of a list that is open in the popup)
       const root = box.closest('.de-root')
       if ((root && target !== document.body && !root.contains(target)) || box.querySelector(INNER)) return
       const inside = box.contains(target)
-      if (e.key === 'Escape') close()
+      if (e.key === 'Tab') {
+        // within the popup Tab is the browser's; past its last stop (Shift: its first) it closes it, and the focus is
+        // back where it came from
+        const beyond = e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING
+        if (!inside || choices().some((x) => x !== target && x.tabIndex >= 0 && target.compareDocumentPosition(x) & beyond)) return
+        close()
+      } else if (e.key === 'Escape') close()
       else if (e.key === 'Enter' && e.repeat && inside && !isTextEntry(target)) {
         // (the Enter that opened it, held down: not a choice)
       } else if (ARROWS.includes(e.key)) {

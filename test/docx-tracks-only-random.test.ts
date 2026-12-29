@@ -44,7 +44,7 @@ type Command = (t: Turn) => unknown
 type Method = NonNullable<{ [K in keyof DocxEditor]: DocxEditor[K] extends (...a: never[]) => unknown ? K : never }[keyof DocxEditor]>
 /** what is no command: it asks something, or is a step of one, or what a room and the view call when something was done */
 type NoCommand =
-  | 'all' | 'allSelected' | 'arrow' | 'author' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed'
+  | 'all' | 'allSelected' | 'arrow' | 'author' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'onTyped' | 'paraShape' | 'seen' | 'unseen'
   | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'heightAt' | 'hfed' | 'inHistory' | 'join' | 'keepsLines' | 'leaveLines' | 'linkPast'
   | 'moved' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace'
   | 'replaceBlocks' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
@@ -75,6 +75,11 @@ const COMMANDS: Record<Exclude<Method, NoCommand>, Command> = {
   setPara: (t) => t.ed.setPara(...t.rng.pick([[{ align: 'center' }, { align: 'center' }], [{ line: 2 }, { line: 2, lineRule: 'auto' }], [{ before: 20 }, { before: 20 }], [{ pageBreak: true }]] as Parameters<DocxEditor['setPara']>[])),
   setList: (t) => t.ed.setList(t.rng.pick(['bullet', 'number', null] as const)),
   toggleList: (t) => t.ed.toggleList(t.rng.pick(['bullet', 'number'] as const)),
+  setShape: (t) => {
+    const at = t.ed.paraShape(t.sel)
+    if (at) t.ed.setShape(at.paras, t.rng.pick([{ before: 7 }, { left: 30, first: -12 }, { line: 20, rule: 'exact' }]))
+  },
+  toggleSpace: (t) => t.ed.toggleSpace(t.rng.pick(['before', 'after'] as const)),
   indent: (t) => t.ed.indent(t.rng.pick([1, -1] as const)),
   applyCanon: (t) => t.ed.applyCanon(t.rng.pick(['h1', 'h3', 'title', 'normal'] as const)),
   updateStyle: (t) => t.ed.updateStyle(t.rng.pick(['@h1', 'Heading1', 'Normal'])),
@@ -104,6 +109,7 @@ const COMMANDS: Record<Exclude<Method, NoCommand>, Command> = {
   deleteSelection: (t) => t.ed.deleteSelection(),
   insertText: (t) => t.ed.insertText(t.rng.pick(['new', ' ', '\u00a0', '\u2011', 'two\nlines'])),
   replaceText: (t) => t.sel.a.pa === t.sel.f.pa && t.ed.replaceText(t.sel.a.pa, Math.min(t.sel.a.o, t.sel.f.o), Math.max(t.sel.a.o, t.sel.f.o), t.rng.pick(['found', ''])),
+  replaceAll: (t) => t.sel.a.pa === t.sel.f.pa && t.ed.replaceAll([{ pa: t.sel.a.pa, a: Math.min(t.sel.a.o, t.sel.f.o), b: Math.max(t.sel.a.o, t.sel.f.o) }], t.rng.pick(['all', ''])),
   undo: (t) => t.ed.undo(),
   redo: (t) => t.ed.redo(),
   copy: (t) => t.ed.copy(t.sel, (t.clipboard = new Data()) as unknown as DataTransfer, t.rng.chance(0.5)),
@@ -125,6 +131,17 @@ const COMMANDS: Record<Exclude<Method, NoCommand>, Command> = {
 /** what the keyboard and the mouse do to text, beside the methods */
 const HANDS: Record<string, Command> = {
   typed: (t) => opInsert(t.ed, t.sel, t.rng.pick(['x', 'word', ' ']), { label: 'type' }),
+  // (as the keyboard types it: an address becomes a link, quotes and dashes those of the language)
+  asYouType: (t) => {
+    t.ed.autoFormat = { links: true, typography: true, lang: 'en' }
+    let at: Sel = t.sel
+    for (const c of t.rng.pick(['www.a.example ', '"q" ', 'a--b ', '1/2 ', ' 1st ', '.example/x ', '(c) ', 'st ', '2 '])) {
+      opInsert(t.ed, at, c)
+      at = t.ed.input.caret ?? at
+      t.ed.onTyped(at.a, c)
+      at = t.ed.input.caret ?? at
+    }
+  },
   lineBreak: (t) => opInsert(t.ed, t.sel, '\n', { label: 'linebreak' }),
   enter: (t) => opEnter(t.ed, t.sel),
   backspace: (t) => opBackspace(t.ed, t.sel, t.rng.chance(0.2)),
@@ -231,5 +248,5 @@ test('whatever is done to a document that takes tracked changes only, rejecting 
   // (what is put in, taken out and carried did happen, in documents that have what may be in the way)
   for (const name of ['typed', 'enter', 'deleted', 'dragged', 'pasteRich', 'insertText', 'insertImages', 'undo']) expect([name, seen.has(`did ${name}`)]).toEqual([name, true])
   // (what is refused is refused: nothing of these was ever done)
-  for (const name of ['setPara', 'setList', 'indent', 'applyCanon', 'tableOp', 'mergeCells', 'insertTable', 'insertPageBreak', 'setPage']) expect([name, seen.has(`did ${name}`)]).toEqual([name, false])
+  for (const name of ['setPara', 'setShape', 'toggleSpace', 'setList', 'indent', 'applyCanon', 'tableOp', 'mergeCells', 'insertTable', 'insertPageBreak', 'setPage']) expect([name, seen.has(`did ${name}`)]).toEqual([name, false])
 }, 3_600_000)

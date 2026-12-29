@@ -6,7 +6,7 @@ import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
 import type { OpenResult } from '../src/core/worker/protocol'
-import type { Block, Inline } from '../src/core/docx/types'
+import type { Block, Inline, Paragraph } from '../src/core/docx/types'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert, opInsertRuns } from '../src/react/edit/input'
 import type { RRun, Sel } from '../src/react/edit/rich'
 import { bareDocx, para, table, wordPart } from './docx-builder'
@@ -150,6 +150,15 @@ describe('a document that takes tracked changes only (#296)', () => {
     d.ed.pasteRich(to, data)
     await d.settle()
   }
+  /** `text` typed at `at`, a letter at a time */
+  const typed = async (d: Doc, at: Sel, text: string) => {
+    for (const c of text) {
+      opInsert(d.ed, at, c)
+      d.ed.onTyped((d.ed.input.caret ?? at).a, c)
+      await d.settle()
+      at = d.ed.input.caret ?? at
+    }
+  }
   const dragged = (d: Doc, from: Sel, to: Sel['a']) => {
     // (a drag makes its own, which the browser has)
     const own = globalThis.DataTransfer
@@ -189,11 +198,21 @@ describe('a document that takes tracked changes only (#296)', () => {
     'text dragged': (d) => dragged(d, span('0', 1, '0', 4), { pa: '7', o: 2 }),
     'text dragged into a cell': (d) => dragged(d, span('0', 1, '0', 4), { pa: '2.0.0.0', o: 1 }),
     'paragraphs dragged': (d) => dragged(d, span('3', 0, '4', 2), { pa: '0', o: 3 }),
-    'text dragged over a table: copied': (d) => dragged(d, span('1', 2, '3', 2), { pa: '7', o: 1 }),
+    'a table deleted with the text around it': (d) => opDelete(d.ed, span('1', 2, '3', 2)),
+    'the same typed over': (d) => opInsert(d.ed, span('1', 2, '3', 2), 'x'),
+    'text with a table in it dragged': (d) => dragged(d, span('1', 2, '3', 2), { pa: '7', o: 1 }),
     'a table of a page pasted, with fills, a list and widths': (d) => {
       const data = clipboard()
       data.setData('text/html', '<table><colgroup><col width="50"><col width="200"></colgroup><tr><td bgcolor="#ff0000">e</td><td><ul><li>f</li></ul></td></tr></table>')
       d.ed.pasteRich(caret('0', 3), data)
+    },
+    'an address, quotes and signs changed as they are typed': async (d) => {
+      d.ed.autoFormat = { links: true, typography: true, lang: 'en' }
+      await typed(d, caret('0', 3), ' www.a.example "q" 1/2 1st ')
+      const runs = (d.blocks[0] as Paragraph).runs as Extract<Inline, { t: 'text' }>[]
+      expect(runs.filter((r) => r.href).map((r) => [r.text, r.tc?.k])).toEqual([['www.a.example', 'ins']])
+      expect(runs.map((r) => r.text).join('')).toContain('“q” ½ 1st ')
+      expect(runs.find((r) => r.s?.va)?.text).toBe('st')
     },
     'lines typed into deleted text, with a font of their own': (d) => {
       opDelete(d.ed, span('0', 0, '0', 6))
@@ -230,8 +249,6 @@ describe('a document that takes tracked changes only (#296)', () => {
     'columns alike': [cells, (d) => d.ed.distributeColumns()],
     'a column edge dragged': [caret('0'), (d) => d.ed.setColumnWidths(2, [100, 200])],
     'a table put in': [caret('0', 3), (d) => d.ed.insertTable(2, 2)],
-    'a table deleted with the text around it': [span('1', 2, '3', 2), (d) => opDelete(d.ed, span('1', 2, '3', 2))],
-    'the same typed over': [span('1', 2, '3', 2), (d) => opInsert(d.ed, span('1', 2, '3', 2), 'x')],
     'a page break': [caret('0', 3), (d) => d.ed.insertPageBreak()],
     'bold': [span('0', 0, '0', 3), (d) => d.ed.toggle('b')],
     'a size': [span('0', 0, '0', 3), (d) => d.ed.setSize(20)],
@@ -251,6 +268,9 @@ describe('a document that takes tracked changes only (#296)', () => {
         d.ed.pasteKeyFormat()
       },
     ],
+    'what the Paragraph dialog sets': [caret('0', 3), (d) => d.ed.setShape(d.ed.paraShape()!.paras, { before: 7, left: 30, first: -12 })],
+    'space added before a paragraph': [caret('0', 3), (d) => d.ed.toggleSpace('before')],
+    'space added after one': [caret('0', 3), (d) => d.ed.toggleSpace('after')],
     'an indent': [caret('0', 3), (d) => d.ed.indent(1)],
     'a link on text': [span('0', 0, '0', 3), (d) => d.ed.setLink('https://example.com')],
     'a picture resized': [span('0', 8, '0', 9), (d) => d.ed.resizeImage(0.5)],

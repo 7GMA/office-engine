@@ -12,7 +12,8 @@ import {
 } from '../raw'
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
-import { applyPPr, applyPRunSet, findCell, slideHidden, throughGroup, type PartPatch, type PptxPresentation } from './parser'
+import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
+import { throughGroup } from './group'
 import { rawItems } from './paras'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
@@ -1042,7 +1043,7 @@ async function refreshMeta(pres: PptxPresentation): Promise<PresentationMeta> {
     const rel = rels.get(getAttr(s, 'r:id') ?? getAttr(s, 'id', true) ?? '')
     if (rel && pres.pkg.has(rel.target)) slides.push({ index: slides.length, path: rel.target, hidden: false })
   }
-  for (const s of slides) s.hidden = await slideHidden(pres.pkg, s.path)
+  for (const s of slides) Object.assign(s, await slideHead(pres.pkg, s.path))
   pres.meta.slides = slides
   pres.meta.count = slides.length
   return pres.meta

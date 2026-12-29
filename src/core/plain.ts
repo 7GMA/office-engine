@@ -20,6 +20,7 @@ import { describeBinary, isZip, pageInstead, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
+import { titlesOf } from './markdown/titles'
 import { BOLD, CODE, ITALIC, STRIKE, SUB, SUP, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -347,9 +348,12 @@ function markdownDocument({ units }: SourceUnits): ImportPara[] {
   })
 }
 
-/** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
-export function markdownParas(md: string): ImportPara[] {
-  return markdownDocument(unitsOfSource(heldText(md).text))
+/** Markdown: the document of the blocks the Markdown reader finds (`titles` is told those of its links and pictures, see markdown/titles); the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
+export function markdownParas(md: string, titles?: (of: Record<string, string>) => void): ImportPara[] {
+  const read = unitsOfSource(heldText(md).text)
+  const of = titles && titlesOf(read.marked)
+  if (of) titles(of)
+  return markdownDocument(read)
 }
 
 const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
@@ -414,7 +418,7 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
@@ -425,7 +429,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
       return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
-      return parasToDocx(markdownParas(text))
+      return parasToDocx(markdownParas(text, titles))
     case 'html':
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)

@@ -151,6 +151,7 @@ export function tableSpec(t: Table): TableSpec {
       src: r.src,
       ...(r.made ? { made: true } : {}),
       ...(r.before !== undefined ? { before: r.before } : {}),
+      ...(r.hidden === false ? { hidden: false as const } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,

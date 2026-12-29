@@ -104,6 +104,8 @@ export function DocxToolbar(props: {
   painter: boolean
   onLink: () => void
   image: ImageActions
+  /** opens the dialog with the indents and spacing of the paragraph */
+  onParagraph: () => void
   /** opens the page setup dialog */
   onPageSetup?: () => void
   /** opens the header / footer dialog */
@@ -289,15 +291,24 @@ export function DocxToolbar(props: {
       <Btn icon="alignRight" title={t.edit.alignRight} active={st?.align === 'right'} disabled={off} onClick={() => editor.setPara({ align: 'right' }, { align: 'right' })} />
       <Btn icon="justify" title={t.edit.justify} active={st?.align === 'justify'} disabled={off} onClick={() => editor.setPara({ align: 'justify' }, { align: 'justify' })} />
       <Btn icon="alignDistribute" title={t.edit.alignDistribute} active={st?.align === 'distribute'} disabled={off} onClick={() => editor.setPara({ align: 'distribute' }, { align: 'distribute' })} />
-      <Dropdown
+      <Dropdown<number | string>
         title={t.docx.spacing}
         icon="lineSpacing"
         label={null}
-        menuWidth={150}
+        menuWidth={210}
         disabled={off}
         value={line}
-        options={LINE_SPACING.map((x) => ({ value: x.value, label: x.k ? t.format.spacings[x.k] : formatNumber(t, x.value) }))}
-        onChange={(v) => editor.setPara({ line: v }, { line: v, lineRule: 'auto' })}
+        options={[
+          ...LINE_SPACING.map((x) => ({ value: x.value, label: x.k ? t.format.spacings[x.k] : formatNumber(t, x.value) })),
+          { value: 'before', label: st?.before ? t.docx.removeSpaceBefore : t.docx.addSpaceBefore, sep: true },
+          { value: 'after', label: st?.after ? t.docx.removeSpaceAfter : t.docx.addSpaceAfter },
+          { value: 'custom', label: t.docx.customSpacing, sep: true },
+        ]}
+        onChange={(v) => {
+          if (v === 'before' || v === 'after') editor.toggleSpace(v)
+          else if (typeof v === 'number') editor.setPara({ line: v }, { line: v, lineRule: 'auto' })
+          else props.onParagraph()
+        }}
       />
       <Sep />
       <Btn icon="bullets" title={t.edit.bullets} active={st?.lst === 'bullet'} disabled={off} onClick={() => editor.toggleList('bullet')} />

@@ -24,6 +24,7 @@ import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
 import type { Block, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
+import { Tagger, type ParaTags } from './tags'
 
 export const PX = 96 / 72
 const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 }
@@ -78,6 +79,8 @@ export interface TextSeg {
   leaders?: Partial<Record<TabLeader, { glyph: number; adv: number; font: Font | StdFont }>>
   /** the list marker */
   marker?: boolean
+  /** its language, where that is not the document's (a tagged PDF says it) */
+  lang?: string
   /** right-to-left text (Hebrew, Arabic…): its glyphs are drawn from right to left (an odd `lvl`) */
   rtl?: boolean
   /** the embedding level of text of a paragraph with right-to-left text: 0 and 2 run left to right, 1 right to left */
@@ -130,6 +133,8 @@ export interface ObjSeg {
   /** `room`: the width of the line it stands on */
   draw(x: number, baseline: number, out: DrawItem[], room?: number): void
   href?: string
+  /** a picture or chart, with its description (a tagged PDF's Figure) */
+  figure?: { alt?: string }
   /** its embedding level where the paragraph's directions were resolved (as a text's `lvl`): it stands with the text around it */
   lvl?: number
 }
@@ -423,6 +428,8 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     ...(extra.note ? { note: extra.note } : {}),
     ...(extra.ptab ? { ptab: extra.ptab } : {}),
     ...(extra.marker ? { marker: true } : {}),
+    // (a marker's style is the numbering's, not a run's read for its language)
+    ...(s.lang && !extra.marker ? { lang: s.lang } : {}),
     ...(lvl !== undefined ? { lvl, ...(lvl & 1 ? { rtl: true } : {}) } : {}),
   }
   if (shown.includes('\t')) seg.leaders = await leaders(env, s, size)
@@ -852,7 +859,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           const sz = env.size * 0.85
           const measure = (t: string) => measureText(env, t, { sz, color: AWAY_INK }, { tc: x.tc })
           const href = linkOf(x.href)
-          segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
+          segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), figure: { alt: x.alt }, ...(href ? { href } : {}) })
           break
         }
         let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
@@ -867,7 +874,9 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
           const d = dirs.get(ri)?.[0]
-          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
+          // (a text box is read as part of its paragraph; a horizontal rule is decoration)
+          const figure = x.t === 'img' || (x.t === 'shape' && !x.rule) ? { figure: { alt: x.alt } } : {}
+          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...figure, ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
         }
         break
       }
@@ -1259,7 +1268,7 @@ const cmp = (a: Pos, b: Pos) => a.s - b.s || a.i - b.i
  * line (not the paragraph's last, nor one before a line break where the document says so) gives the room left to its
  * spaces after its last tab, not to those that end it.
  */
-export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[]) {
+export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[], tags?: ParaTags) {
   const rtl = !!m.p.ps.bidi
   // (one of no alignment of its own begins at its start: in a right-to-left paragraph that is the right)
   const align = m.p.ps.align ?? (rtl ? 'right' : 'left')
@@ -1321,15 +1330,18 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     if (rtl) x -= trail
   }
   for (const [s, a, b, si] of parts) {
+    const from = out.length
     if (s.k === 'obj') {
       s.draw(x, baseline, out, ln.w)
       const w = Math.min(s.w, ln.w)
       if (s.href) out.push({ t: 'link', x, y: baseline - s.asc, w, h: s.asc, url: s.href })
+      if (tags) Tagger.mark(tags, out, from, s, [x, baseline - s.asc, w, s.asc])
       x += w
       continue
     }
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
     x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si, si < inkEnd.s || si < lastTab.s)
+    if (tags) Tagger.mark(tags, out, from, s)
   }
 }
 

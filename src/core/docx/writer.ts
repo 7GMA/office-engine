@@ -6,6 +6,7 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
+import { markBound } from './bound'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
@@ -24,6 +25,7 @@ import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { partFieldList } from './hf-fields'
 import { FORM_FIELD } from './form'
+import { textContentXml } from './run-text'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
@@ -373,6 +375,16 @@ function dropLinkLook(rPr: RNode, set: RunSet, styleName: (id: string) => string
   }
 }
 
+/** the run style of a prompt: named so in every language of Word (its id is not always) */
+function hasPromptStyle(rPr: RNode | undefined, styles: DocxDocument['styles']): boolean {
+  const style = kidOf(rPr, 'rStyle')
+  const id = style && getAttr(style, 'val', true)
+  return !!id && [id, styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))
+}
+function dropPromptStyle(rPr: RNode, styles: DocxDocument['styles']) {
+  if (hasPromptStyle(rPr, styles)) removeKids(rPr, 'rStyle')
+}
+
 /**
  * A length of w:ind or w:spacing can be said a second way (in characters, in lines, "auto"), which counts before the
  * one in twips: the names of those attributes, by the length the editor sets.
@@ -381,6 +393,8 @@ const SECOND_FORMS = {
   before: ['beforeLines', 'beforeAutospacing'],
   after: ['afterLines', 'afterAutospacing'],
   left: ['leftChars', 'startChars'],
+  right: ['rightChars', 'endChars'],
+  first: ['firstLineChars', 'hangingChars'],
 } as const
 
 /**
@@ -426,21 +440,6 @@ function rightToLeft(doc: DocxDocument, pPr: RNode): boolean {
   const [id, ilvl] = [kidOf(numPr, 'numId'), kidOf(numPr, 'ilvl')]
   const num = id ? { numId: getAttr(id, 'val', true)!, ilvl: Number((ilvl && getAttr(ilvl, 'val', true)) ?? 0) } : style.numPr
   return !!(num && doc.numbering.level(num.numId, num.ilvl)?.ps.bidi) || !!(style.ps.bidi ?? doc.styles.docPs.bidi)
-}
-
-function textContentXml(text: string, W: string): string {
-  let out = ''
-  // (the non-breaking and the optional hyphen are elements of their own in a run, as Word writes them: the parser reads
-  // them as U+2011 and U+00AD, which as characters of a w:t are not the same to Word: a font may lack them)
-  for (const piece of text.split(/(\t|\n|\u2011|\u00AD)/)) {
-    if (!piece) continue
-    if (piece === '\t') out += `<${W}tab/>`
-    else if (piece === '\n') out += `<${W}br/>`
-    else if (piece === '\u2011') out += `<${W}noBreakHyphen/>`
-    else if (piece === '\u00AD') out += `<${W}softHyphen/>`
-    else out += `<${W}t xml:space="preserve">${escText(piece)}</${W}t>`
-  }
-  return out
 }
 
 function abstractXml(W: string, id: number, kind: 'bullet' | 'number'): string {
@@ -766,17 +765,33 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
   // (the side of the page that was asked for)
   if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, mirrored(pd.align, rightToLeft(doc, pPr))) : undefined)
-  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara)
+  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara, pd.lineRule === 'exact' || pd.lineRule === 'atLeast' ? pd.lineRule : 'auto')
   if (pd.pageBreak !== undefined) {
     // (turned off in so many words only where the style would turn it on)
     const off = pd.pageBreak === false && doc.styles.para(readStyle(pPr)).ps.pageBreakBefore
     put('pageBreakBefore', pd.pageBreak ? el(W + 'pageBreakBefore') : off ? el(W + 'pageBreakBefore', { [val]: '0' }) : undefined)
   }
-  if (pd.indL !== undefined) {
+  if (pd.indL !== undefined || pd.indR !== undefined || pd.indFirst !== undefined) {
     const ind = clone(kidOf(pPr, 'ind') ?? el(W + 'ind'))
-    setAttr(ind, W + 'start', undefined)
-    oneForm(doc, ind, 'left', true, readStyle(pPr) ?? doc.styles.defaultPara, W)
-    setAttr(ind, W + 'left', String(Math.max(0, Math.round(pd.indL * 20))))
+    const style = readStyle(pPr) ?? doc.styles.defaultPara
+    const twips = (pt: number) => String(Math.round(pt * 20))
+    if (pd.indL !== undefined) {
+      setAttr(ind, W + 'start', undefined)
+      oneForm(doc, ind, 'left', true, style, W)
+      setAttr(ind, W + 'left', twips(pd.indL))
+    }
+    if (pd.indR !== undefined) {
+      setAttr(ind, W + 'end', undefined)
+      oneForm(doc, ind, 'right', true, style, W)
+      setAttr(ind, W + 'right', twips(pd.indR))
+    }
+    if (pd.indFirst !== undefined) {
+      // (one of the two only: a hanging indent beside it would count; none is a first line of 0, over that of a style)
+      const hangs = pd.indFirst < 0
+      setAttr(ind, W + (hangs ? 'firstLine' : 'hanging'), undefined)
+      oneForm(doc, ind, 'first', true, style, W)
+      setAttr(ind, W + (hangs ? 'hanging' : 'firstLine'), twips(Math.abs(pd.indFirst)))
+    }
     put('ind', ind)
   }
   const styleNum = doc.styles.para(readStyle(pPr)).numPr
@@ -1432,6 +1447,8 @@ interface Written {
   xml: string
   map: GenRun[]
   typed?: string
+  /** the prompts of content controls in it that do not show any more: their style went (see `offPrompt`) */
+  unasked?: number
 }
 
 /** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
@@ -1477,6 +1494,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }, DOCX_UNDERSTOOD)
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
+  // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
+  // (all of it moved down by Enter before it: it is the prompt there)
+  const answered = !!promptsAt(doc, spec.from).length && specText(spec) !== (await promptText(doc, spec.from))
+  if (answered && markRPr) dropPromptStyle(markRPr, doc.styles)
   const points = pointMarks(doc, spec)
   const here = tpl ? inside(scopeOf(doc, tpl), tpl.a) : bodyScope(doc)
   const from = sectFrom(doc, spec)
@@ -1512,6 +1533,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const id = isNode(own) ? kidOf(own, 'id') : undefined
           const val = id && getAttr(id, 'val', true)
           if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
+          const binding = doc.bound && isNode(own) ? kidOf(own, 'dataBinding') : undefined
+          if (binding) markBound(binding, name)
           return own
         })
       // (a control whose content is another than in the file no longer shows its prompt)
@@ -1583,7 +1606,19 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     map.push(...marked(xml))
   }
   const runXml = (rPr: RNode | undefined, content: string) => `<${W}r>${rPr && rPr.c.length ? serialize(rPr) : ''}${content}</${W}r>`
-  const baseRPr = (src: SrcRef | undefined) => {
+  /**
+   * whether the run `sr` of the file is of a prompt that does not stand here as it did (`empty`: no text does). `around`:
+   * what is around the text written from it
+   */
+  const offPrompt = (src: SrcRef, sr: RNode, empty: boolean, around?: Around[]): boolean => {
+    const inLine = aroundRuns(origPara(doc, src[0])!).get(sr)?.filter(showsPrompt) ?? []
+    if (inLine.some((n) => empty || filled.has(n))) return true
+    // (a prompt in the line that is as it was, be there another text around it)
+    if (around?.some((a) => a.k === 'wrap' && inLine.includes(a.node))) return false
+    return (answered || src[0] !== spec.from) && !!promptsAt(doc, src[0]).length
+  }
+  /** `of`: what it is for (deleted text looks as it did) */
+  const baseRPr = (src: SrcRef | undefined, of?: 'gone' | 'mark', around?: Around[]) => {
     const sr = origRun(doc, src)
     const own = kidOf(sr, 'rPr')
     // A run of the file with no properties of its own has none: the paragraph mark's (w:pPr/w:rPr) is how the mark itself
@@ -1595,12 +1630,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const c = clone(r)
     // a format change of the run's own properties is the file's (someone else's, to review); the paragraph mark's is not the run's
     removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
+    if (own && of !== 'gone' && offPrompt(src!, sr!, of === 'mark', around)) dropPromptStyle(c, doc.styles)
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
+  /** the controls in the paragraph that showed their prompt and hold something else by now */
+  const filled = new Set<RNode>()
   const mark = spec.pd?.mark
   let typed: string | undefined
   if (mark) {
-    const own = baseRPr(mark.src) ?? el(W + 'rPr')
+    const own = baseRPr(mark.src, 'mark') ?? el(W + 'rPr')
     if (mark.set?.link === null) dropLinkLook(own, mark.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
     if (mark.set) applyRunSet(own, mark.set, W)
     removeKids(own, (l) => l === 'rPrChange' || l === 'mdMark' || l === 'src')
@@ -1641,7 +1679,6 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   })
 
   const pieces: Piece[] = []
-  const filled = new Set<RNode>()
   /**
    * A run of the model, written from the run `src` of the file: it stands where that one did, or where the one it names
    * does (`in`), with the link and the change the model gives it
@@ -1748,7 +1785,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       piece(br ?? {}, () => {
         const rPr = br?.src ? baseRPr(br.src) : undefined
         ownFormatChange(rPr, br?.src)
-        body += runXml(rPr, `<${W}br ${W}type="page"/>`)
+        body += runXml(rPr, `<${W}br ${W}type="${br?.col ? 'column' : 'page'}"/>`)
         map.push(br?.src ? { src: br.src, cm: br.cm } : { cm: br?.cm })
       })
       if (br) ranges(br, pieces.length - 1)
@@ -1758,7 +1795,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const from = pieces.length
       if (!('obj' in run)) {
         const out = piece(run, (around) => {
-          let rPr = baseRPr(run.src)
+          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined, around)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
           if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
           // (a document read from Markdown: the mark is the text's, whatever run of the file it is written from)
@@ -1944,7 +1981,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   const inPrompt = new Map<RNode, string>()
   for (const x of pieces)
     for (const a of x.around)
-      if (a.k === 'wrap' && kidOf(kidOf(a.node, 'sdtPr'), 'showingPlcHdr')) inPrompt.set(a.node, (inPrompt.get(a.node) ?? '') + (x.text ?? ''))
+      if (a.k === 'wrap' && showsPrompt(a.node)) inPrompt.set(a.node, (inPrompt.get(a.node) ?? '') + (x.text ?? ''))
   for (const [node, text] of inPrompt) if (textIn(node) !== text) filled.add(node)
 
   // the one rule: an element stays open while the next run is in it, and is closed when it is not
@@ -1999,7 +2036,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   let attrs = tpl?.a ?? ''
   if (spec.pid !== spec.from) attrs = attrs.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
   const ppr = pPr.c.length ? serialize(pPr) : ''
-  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(typed ? { typed } : {}) }
+  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(typed ? { typed } : {}), ...(answered || filled.size ? { unasked: filled.size + (answered ? 1 : 0) } : {}) }
 }
 
 /**
@@ -2207,6 +2244,40 @@ function placesIn(doc: DocxDocument, item: number): Place[] {
   return out
 }
 
+/** per document: for the paragraphs of a body item's cells, by their ord, the places of the cell they are in (see `cellPlaces`) */
+const cellCache = new WeakMap<DocxDocument, Map<number, Map<number, Place[]>>>()
+
+/** the places of the cell that place `at` is in, in order, as far as no table stands between them (none: it is in no cell) */
+function cellPlaces(doc: DocxDocument, at: Place): Place[] {
+  let items = cellCache.get(doc)
+  if (!items) cellCache.set(doc, (items = new Map()))
+  let of = items.get(at.item)
+  if (!of) {
+    const into = new Map<number, Place[]>()
+    items.set(at.item, (of = into))
+    const nodes = parseItem(doc, at.item)
+    const ords = new Map(collectParasRaw(nodes).map((p, ord) => [p.node, ord]))
+    /** the places since the start of the cell, or the last table in it */
+    let here: Place[] | undefined
+    const rec = (n: RNode) => {
+      const l = local(n.q)
+      if (l === 'p') {
+        const ord = ords.get(n)
+        // (what is in its text boxes is in no cell, and a branch that is not taken holds no paragraph)
+        if (here && ord !== undefined && ownAt(doc, { item: at.item, ord }) !== undefined) (here.push({ item: at.item, ord }), into.set(ord, here))
+        return
+      }
+      const outer = here
+      if (l === 'tc') here = []
+      kidsOf(n).forEach(rec)
+      here = outer
+      if (l === 'tbl' && here) here = []
+    }
+    for (const n of nodes) if (isNode(n)) rec(n)
+  }
+  return of.get(at.ord) ?? []
+}
+
 /** where the file has the table that `id` names (`Table.item`); undefined when it has no such table */
 function homeOf(doc: DocxDocument, id: number): Place | undefined {
   const { item, nth } = placeOfTable(id)
@@ -2281,7 +2352,21 @@ function rising(xs: number[]): Set<number> {
  */
 export function settled(doc: DocxDocument, ranges = unsettled(doc)): Map<string, number[]> {
   const out = new Map(doc.groups)
-  for (const [from, to] of ranges) settleRange(doc, from, to, out)
+  for (const [from, to] of ranges) {
+    const places: Place[] = []
+    for (let item = from; item <= to; item++) places.push(...placesIn(doc, item))
+    settlePlaces(doc, places, out)
+  }
+  // (what a cell holds stays in it: each is looked at by itself)
+  const cells = new Set<Place[]>()
+  for (const [key, g] of doc.groups) {
+    const [item, ord] = key.split(':').map(Number)
+    const own = ownAt(doc, { item, ord })
+    if (own === undefined || !doc.origLoc.get(own)?.inner || (g.length === 1 && g[0] === own)) continue
+    const places = cellPlaces(doc, { item, ord })
+    if (places.length) cells.add(places)
+  }
+  for (const places of cells) settlePlaces(doc, places, out)
   return out
 }
 
@@ -2328,19 +2413,18 @@ function unsettled(doc: DocxDocument): [number, number][] {
   return out
 }
 
-/** `settled`, for the body items `from` to `to`: puts the groups of their places in `out` */
-function settleRange(doc: DocxDocument, from: number, to: number, out: Map<string, number[]>) {
+/** `settled`, for the places `all`, one after another: puts their groups in `out` */
+function settlePlaces(doc: DocxDocument, all: Place[], out: Map<string, number[]>) {
   const places: string[] = []
   const blocks: number[] = []
   /** the file's block → its place, by number */
   const homes = new Map<number, number>()
-  for (let item = from; item <= to; item++)
-    for (const p of placesIn(doc, item)) {
-      const own = ownAt(doc, p)!
-      homes.set(own, places.length)
-      places.push(keyOf(p))
-      for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
-    }
+  for (const p of all) {
+    const own = ownAt(doc, p)!
+    homes.set(own, places.length)
+    places.push(keyOf(p))
+    for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
+  }
   const next = places.map((): number[] => [])
   /** whether something may end with block `id` that what is new after it is not in */
   const ends = (id: number) => {
@@ -2461,7 +2545,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
-    if (op.want) blocks[spec.pid] = bl
+    if (turnsPrompt(doc, spec.pid, x.unasked) || op.want) blocks[spec.pid] = bl
   }
   // (text typed beside a reference does not move it)
   const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
@@ -2821,12 +2905,152 @@ interface Unit {
   /** the one of the source it is; none: new */
   of?: RNode
   xml: RChild
+  /** a new paragraph of a cell: the one of the source it is made from */
+  by?: RNode
   /** a new row made like one that is an item of a repeating section: that item's control, for it to be an item too */
   item?: RNode
 }
 
 /** whether `n` is a content control of the kind `kind`, as its properties say */
 const isControl = (n: RNode | undefined, kind: string): boolean => !!n && local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), kind)
+
+/** whether the content control `n` shows its prompt: what the file has in it is that, not an answer */
+const showsPrompt = (n: RNode): boolean => isControl(n, 'showingPlcHdr')
+
+/** a content control around paragraphs (or cells, rows) that shows its prompt */
+interface Prompt {
+  /** which of its item's controls it is (see `heldControls`) */
+  control: number
+  id?: string
+  pids: number[]
+  /** the paragraphs that are the prompt: those in its style, all of them where none is */
+  own: Set<number>
+  /** none is in the style */
+  plain: boolean
+}
+const controlId = (n: RNode): string | undefined => {
+  const id = kidOf(kidOf(n, 'sdtPr'), 'id')
+  return id && getAttr(id, 'val', true)
+}
+/** whether text in paragraph `p` is in the style of a prompt */
+const hasPromptText = (doc: DocxDocument, p: RNode): boolean => collectRunsRaw(p).some((r) => hasPromptStyle(kidOf(r, 'rPr'), doc.styles) && textIn(r) !== '')
+/** (of an item: all of them, and those around each paragraph) */
+const promptCache = new WeakMap<DocxDocument, { of: Map<number, { list: Prompt[]; at: Map<number, Prompt[]> }>; text: Map<number, string>; unasked: Map<number, number> }>()
+const promptsKept = (doc: DocxDocument) => {
+  let m = promptCache.get(doc)
+  if (!m) promptCache.set(doc, (m = { of: new Map(), text: new Map(), unasked: new Map() }))
+  return m
+}
+
+/**
+ * Whether paragraph `pid` is converted for the editor because a prompt in it came or went: the look of its text is
+ * another one then, which only the worker knows (once: an answer written over since is asked for again, see `overtaken`)
+ */
+function turnsPrompt(doc: DocxDocument, pid: number, unasked = 0): boolean {
+  const kept = promptsKept(doc).unasked
+  if ((kept.get(pid) ?? 0) === unasked) return false
+  kept.set(pid, unasked)
+  return true
+}
+
+/** the prompts of item `item` of the file that are whole paragraphs */
+function promptsOf(doc: DocxDocument, item: number): { list: Prompt[]; at: Map<number, Prompt[]> } {
+  const { of } = promptsKept(doc)
+  let out = of.get(item)
+  if (out) return out
+  of.set(item, (out = { list: [], at: new Map() }))
+  if (!/showingPlcHdr/.test(doc.items[item] ?? '')) return out
+  const nodes = parseItem(doc, item)
+  const pids = new Map(collectParasRaw(nodes).map((loc, ord) => [loc.node, doc.ordPid.get(`${item}:${ord}`)]))
+  for (const [control, n] of [...heldControls(nodes)].entries())
+    if (showsPrompt(n)) {
+      const paras = collectParasRaw([n]).flatMap(({ node }) => (pids.has(node) ? [{ node, pid: pids.get(node)! }] : []))
+      const own = paras.filter((x) => hasPromptText(doc, x.node))
+      const prompt: Prompt = { control, id: controlId(n), pids: paras.map((x) => x.pid), own: new Set((own.length ? own : paras).map((x) => x.pid)), plain: !own.length }
+      out.list.push(prompt)
+      for (const pid of prompt.pids) out.at.set(pid, [...(out.at.get(pid) ?? []), prompt])
+    }
+  return out
+}
+const promptsAt = (doc: DocxDocument, pid: number): Prompt[] => {
+  const at = doc.origLoc.get(pid)
+  return (at && promptsOf(doc, at.item).at.get(pid)) ?? []
+}
+
+/** the text of a paragraph as an edit says it */
+const specText = (spec: ParaSpec): string => spec.parts.map((part) => (part as SpecRun[]).map((run) => ('obj' in run ? '' : run.text)).join('')).join('')
+
+/** the text of paragraph `pid` of the file, as an edit that changes nothing says it */
+async function promptText(doc: DocxDocument, pid: number): Promise<string> {
+  const { text } = promptsKept(doc)
+  let out = text.get(pid)
+  if (out === undefined) {
+    const orig = origPara(doc, pid)!
+    const parts = doc.reconvert(pid, serialize(orig), srcMap(pid, orig), doc.info.get(pid)?.layer, undefined, true).blocks.filter((b): b is Paragraph => b.t === 'p')
+    text.set(pid, (out = parts.length ? specText(paraSpec(parts)) : ''))
+  }
+  return out
+}
+
+/** a paragraph in a control: by its id, or as it stands in XML that was not written again */
+type Held = number | RNode
+
+/**
+ * The paragraphs in `nodes`, those of each table cell on their own. `of`: what a node or a text stands for, paragraphs
+ * or other nodes in its place (undefined: what is in it)
+ */
+function flowsIn(nodes: RChild[], of: (x: RChild) => { held: Held[] } | { nodes: RChild[] } | undefined): Held[][] {
+  const first: Held[] = []
+  const out = [first]
+  const rec = (x: RChild, flow: Held[]) => {
+    const what = of(x)
+    if (what && 'held' in what) return void flow.push(...what.held)
+    if (!what && !isNode(x)) return
+    if (!what && local((x as RNode).q) === 'tc') out.push((flow = []))
+    for (const c of what ? what.nodes : (x as RNode).c) rec(c, flow)
+  }
+  for (const x of nodes) rec(x, first)
+  return out
+}
+/** the same of a table written again, whose paragraphs are slots */
+const inSlots = (x: RChild) => (!isNode(x) ? { held: Array.from(x.matchAll(SLOT_RE), (m) => Number(m[1])) } : local(x.q) === 'p' ? { held: [x] } : undefined)
+
+/**
+ * Whether the prompt `was` still stands in its control, which has the paragraphs `flows` now: one of its own at least is
+ * there, and none of them says something else. What was put beside it in the same cell is an answer when there is text in
+ * it; what stands in other cells is none of the prompt's (a control around a row).
+ */
+function promptStands(doc: DocxDocument, was: Prompt | undefined, flows: Held[][]): boolean {
+  let stands = false
+  for (const flow of flows) {
+    const isOwn = (x: Held) => (typeof x === 'number' ? !!was?.own.has(x) : was?.plain || hasPromptText(doc, x))
+    if (!flow.some(isOwn)) continue
+    /** the paragraphs that are empty now and what each said, and the text of those that are not of the file */
+    const left: { text: string; own: boolean }[] = []
+    const put: string[] = []
+    for (const x of flow) {
+      const orig = typeof x === 'number' ? origPara(doc, x) : undefined
+      const said = orig && textIn(orig)
+      const p = typeof x !== 'number' ? undefined : doc.genXml.has(x) ? rootEl(parseRaw(doc.genXml.get(x)!)) : undefined
+      const text = p ? textIn(p) : said
+      if (text === said) stands ||= isOwn(x)
+      else if (text !== '' || collectRunsRaw(p!).length) {
+        if (isOwn(x)) return false
+        put.push(text!)
+      } else if (said !== undefined) left.push({ text: said, own: isOwn(x) })
+    }
+    // (moved down by Enter before it)
+    for (const text of put) {
+      const i = left.findIndex((x) => x.text === text)
+      if (i < 0) return false
+      stands ||= left.splice(i, 1)[0].own
+    }
+  }
+  return stands
+}
+
+/** the control `n` does not show its prompt any more */
+const noPrompt = (n: RNode) => removeKids(kidOf(n, 'sdtPr')!, 'showingPlcHdr')
 
 /** the id a content control the editor made is written with until the save numbers it (see `numberNewControls`) */
 const CONTROL_SLOT = 'sdt:new'
@@ -2867,7 +3091,8 @@ async function numberNewControls(xml: string, others: () => Promise<string[]>): 
  * bookmarks and other marks, whatever the editor does not show). A unit of `next` stands where it did. One that is not
  * there any more leaves `left`, and a control (or the like) left with no block in it goes too: the marks in it stay,
  * without it. A new one goes beside its neighbour: `within` what that one is in, as a paragraph typed after another
- * does, or else outside what only that neighbour is in, as a new row or cell is no part of the control of the next one.
+ * does (or where the one it is made from was, if that is between its neighbours: as `settled` has it), or else outside
+ * what only that neighbour is in, as a new row or cell is no part of the control of the next one.
  */
 function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNode) => RChild[], within = false): RChild[] {
   const index = new Map(units.map((n, i) => [n, i]))
@@ -2917,12 +3142,24 @@ function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNo
   }
   const place = (following?: RNode) => {
     if (!within) asItems(following)
+    if (within) {
+      const [from, to] = [prev ? index.get(prev)! : -1, following ? index.get(following)! : units.length]
+      const made = news.filter((x) => x.by && index.has(x.by) && index.get(x.by)! >= from && index.get(x.by)! < to)
+      const stay = rising(made.map((x) => index.get(x.by!)!))
+      const known = new Set(made.filter((_, i) => stay.has(i)))
+      /** what they go after: what none is made from goes on where the last one is (the first ones: `prev`, else with the next) */
+      let at = prev ?? news.find((x) => known.has(x))?.by
+      if (at)
+        for (const x of news.splice(0)) {
+          if (known.has(x)) at = x.by!
+          put(after, at, [x.xml])
+        }
+    }
     const run = news.map((x) => x.xml)
     news = []
     if (!run.length) return
     if (within) {
-      if (prev) put(after, prev, run)
-      else if (following ?? units[0]) put(before, (following ?? units[0])!, run)
+      if (following ?? units[0]) put(before, (following ?? units[0])!, run)
       else for (const x of run) end.push(x)
     } else if (prev) {
       let at = prev
@@ -3359,7 +3596,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
       const lines = (['t', 'l', 'b', 'r'] as const).map((k) => [{ t: 'top', l: 'left', b: 'bottom', r: 'right' }[k], cell.borders![k]] as const)
-      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('')
+      // (the lines across the cell are none of those: they stay as the file has them)
+      const across = kidsOf(kidOf(pr, 'tcBorders')).filter((c) => /^t[lr]2b[lr]$/.test(local(c.q))).map(serialize)
+      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('') + across.join('')
       setOrdered(pr, xml ? (parseRaw(`<${W}tcBorders>${xml}</${W}tcBorders>`)[0] as RNode) : undefined, 'tcBorders', TCPR_ORDER)
     }
     const mark = cell.made || !cell.src ? kidOf(pr, 'src') : undefined
@@ -3406,7 +3645,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       keepPara(doc, p.pid, x)
       kept(k)
       const of = paraAt.get(p.pid)
-      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of) })
+      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of), by: of ? undefined : paraAt.get(p.from) })
       all.push(p.pid)
       for (const { id, of } of counted) {
         const inf = doc.info.get(of!)
@@ -3440,6 +3679,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       for (const n of inCell(tc).blocks) units.push(as.get(n) ?? n)
     }
     for (const x of next) {
+      if (x.by) x.by = as.get(x.by) ?? x.by
       if (!x.of) continue
       const here = as.get(x.of)
       if (!here) {
@@ -3480,6 +3720,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     const trPr = kidOf(tr, 'trPr')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
+    if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
@@ -3690,8 +3931,9 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   }
   const want = new Set(op.want)
   const blocks: Record<number, Block[]> = {}
-  for (const { spec, xml, map, file, typed } of paras) {
+  for (const { spec, xml, map, file, typed, unasked } of paras) {
     made(doc, spec)
+    if (turnsPrompt(doc, spec.pid, unasked)) want.add(spec.pid)
     const prev = doc.info.get(spec.pid)
     const tpl = doc.info.get(spec.from) ?? prev
     const inBoxes = boxes.get(spec.pid)!
@@ -3742,6 +3984,8 @@ export async function setPage(doc: DocxDocument, asked: PageSet): Promise<PageSe
   if (!page.cols || page.cols <= 1) delete page.cols
   if (page.cols && page.colGap === undefined) page.colGap = 36
   if (!page.cols) delete page.colGap
+  // (columns set here are equal: see `applyPageSet`)
+  if (!page.cols || doc.pageSet?.cols !== undefined || doc.pageSet?.colGap !== undefined) delete page.colOwn
   return { page, undo }
 }
 
@@ -3966,7 +4210,9 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
     if (was !== undefined) (undo.raw ??= {})[k] = was
     else (undo.parts ??= {})[k] = []
     const raw = set.raw?.[k]
-    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, was)
+    // (what the lines were changed from is what the part shows, with the values its bound controls have)
+    const shown = rel && (await doc.bound?.part(doc.pkg, rel.target))
+    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, shown ?? was)
     if (rel) {
       doc.pkg.setPart(rel.target, xml)
       continue
@@ -4139,6 +4385,23 @@ function withoutEmptied(nodes: RChild[], controls: Set<RNode>): RChild[] {
   })
 }
 
+/** `xml`, a table written again (its paragraphs are slots yet), whose controls show their prompt only where it still stands */
+function answeredIn(doc: DocxDocument, xml: string): string {
+  const nodes = parseRaw(xml)
+  const visit = (n: RNode) => {
+    if (!showsPrompt(n)) return
+    const flows = flowsIn(n.c, inSlots)
+    const pids = flows.flat().filter((x) => typeof x === 'number')
+    if (!pids.length) return
+    const all = [...new Set(pids.flatMap((pid) => promptsAt(doc, pid)))]
+    const same = all.filter((x) => x.id === controlId(n))
+    const was = same.length ? same : all
+    if (!(was.length ? was.some((x) => promptStands(doc, x, flows)) : promptStands(doc, undefined, flows))) noPrompt(n)
+  }
+  for (const n of nodes) if (isNode(n)) walkOoxml(n, visit)
+  return serialize(nodes)
+}
+
 async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   if (!doc.groups.size && !doc.itemXml.size) return undefined
   const regen = await remarked(doc, bodyOrder(doc))
@@ -4166,6 +4429,7 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   /** a regenerated table that stands in the scope `at`, with its paragraphs */
   const fill = async (xml: string, at: Scope): Promise<string> => {
     if (!xml.includes('\u0001')) return xml
+    if (xml.includes('showingPlcHdr')) xml = answeredIn(doc, xml)
     if (xml.includes('xmlns')) {
       const nodes = parseRaw(xml)
       const rec = async (list: RChild[], s: Scope) => {
@@ -4205,6 +4469,21 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
     // (the paragraphs of a regenerated table are written with it)
     const skipped = only === undefined ? tables.filter((t) => doc.itemXml.has(t.id)) : [{ from: 0, to: tables[only].from }, { from: tables[only].to, to: Infinity }]
     const paras = collectParasRaw(nodes)
+    const prompts = promptsOf(doc, i).list
+    if (prompts.length) {
+      const list = [...controls]
+      const ords = new Map(paras.map((loc, o) => [loc.node, o]))
+      const places = new Map(locs.map((loc, nth) => [loc.node, nth]))
+      const now = (x: RChild) => {
+        if (!isNode(x)) return undefined
+        const o = ords.get(x)
+        if (o !== undefined) return { held: groups.get(`${i}:${o}`) ?? [doc.ordPid.get(`${i}:${o}`) ?? x] }
+        const nth = places.get(x)
+        const again = nth === undefined ? undefined : doc.itemXml.get(tables[nth].id)
+        return again === undefined ? undefined : { nodes: parseRaw(again) }
+      }
+      for (const x of prompts) if (!promptStands(doc, x, flowsIn(list[x.control].c, (n) => now(n) ?? (isNode(n) ? undefined : inSlots(n))))) noPrompt(list[x.control])
+    }
     let next = 0
     for (let o = 0; o < paras.length; o++) {
       while (next < skipped.length && o >= skipped[next].to) next++
@@ -4334,6 +4613,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
   if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
+  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges')
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

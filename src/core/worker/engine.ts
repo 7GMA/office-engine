@@ -1,4 +1,6 @@
 import { DocxDocument } from '../docx/parser'
+import { coreProps } from '../coreprops'
+import { cleanLang } from '../docx/structure'
 import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
@@ -15,10 +17,12 @@ import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
-import { readSheetDrawings } from '../xlsx/drawings'
+import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
+import { readSparklines } from '../xlsx/sparkline-read'
 import { loadDelimited, readFields } from '../xlsx/import'
+import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
-import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
+import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, PastedSheetCell, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
 import { addSlideImage, shapeOps, copyShapes, layoutsOf, slideOp, undoShapes } from '../pptx/edit'
@@ -59,7 +63,7 @@ const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
-  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
+  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.pasteTable', 'xlsx.tableOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
@@ -242,12 +246,13 @@ export class Engine {
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let undrawn: string | undefined
+    let titles: Record<string, string> | undefined
     let zip = mail
       ? await ZipArchive.open(new BlobSource(mail.docx))
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why))))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of))))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -265,6 +270,7 @@ export class Engine {
     let pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     this.turnPhotos = !drawsStored({ imported, from, converted: converted?.format })
+    this.builtHere = !!(imported || from)
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
     this.kind = main.kind
@@ -272,7 +278,7 @@ export class Engine {
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -327,6 +333,8 @@ export class Engine {
         return this.open(args[0] as DocSource, args[1] as OpenParams)
       case 'part':
         return this.need(this.pkg).blob(args[0] as string)
+      case 'props':
+        return this.pkg ? coreProps(this.pkg) : {}
       case 'plain.source':
         return this.plainText
       case 'text.reread':
@@ -450,6 +458,10 @@ export class Engine {
         return this.withHistory(this.sheetOp(args[0] as number, args[1] as SheetOp))
       case 'xlsx.sheetOps':
         return this.withHistory(this.xed().sheetOps(args[1] as SheetOp[], (op) => this.sheetOp(args[0] as number, op)))
+      case 'xlsx.tableOps':
+        return this.xed().tableOps(args[0] as number, args[1] as { r: number; c: number }, args[2] as (PastedSheetCell | null)[][], args[3] as SetOptions)
+      case 'xlsx.pasteTable':
+        return this.withHistory(this.xed().tableOps(args[0] as number, args[1] as { r: number; c: number }, args[2] as (PastedSheetCell | null)[][], args[3] as SetOptions).then((ops) => this.xed().sheetOps(ops, (op) => this.sheetOp(args[0] as number, op), (op) => op.op === 'merge')))
       case 'xlsx.tableRow':
         return this.xed().tableRow(args[0] as number, args[1] as string)
       case 'xlsx.addRow':
@@ -457,6 +469,7 @@ export class Engine {
       case 'xlsx.replace':
         return this.withHistory(this.xed().replace(args[0] as number, args[1] as string, args[2] as string, args[3] as FindOptions, args[4] as { r: number; c: number } | undefined))
       case 'xlsx.bookOp':
+        checkSheetName(args[0] as BookOp)
         return this.withHistory(this.xed().bookOp(args[0] as BookOp))
       case 'xlsx.import': {
         const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }
@@ -543,8 +556,16 @@ export class Engine {
         const at = wb.sheets[args[0] as number]
         return at ? noteBoxes(wb.pkg, wb.comments, at.path) : []
       }
+      case 'xlsx.sparklines':
+        return readSparklines(this.need(this.xlsx), args[0] as number)
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
+      case 'xlsx.tabColors':
+        return this.need(this.xlsx).tabColors(args[0] as string[])
+      case 'xlsx.outline':
+        return this.need(this.xlsx).outline(args[0] as number)
+      case 'xlsx.chartSheet':
+        return readChartSheet(this.need(this.xlsx), args[0] as string)
       case 'xlsx.find':
         return (await this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, { first: true })).matches
       case 'xlsx.findPart':
@@ -626,6 +647,8 @@ export class Engine {
   }
 
   private warned = new Set<string>()
+  /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
+  private builtHere = false
   /** the name the open file was given (`&F` of a sheet's header or footer) */
   private fileName?: string
 
@@ -680,10 +703,10 @@ export class Engine {
    * the pages of `pdf`: a document's pages (`documentPages`), a workbook's (`sheetPages`), or the slides asked for,
    * their notes pages, links between slides as links between pages
    */
-  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint): Promise<Page[]> {
+  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint, tagged = false): Promise<Page[]> {
     // (a zone the runtime does not know is the request's mistake, whatever the file is)
     if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
-    if (this.docx) return this.documentPages(opts, fonts)
+    if (this.docx) return this.documentPages(opts, fonts, tagged)
     if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts, paint)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
@@ -713,12 +736,30 @@ export class Engine {
     return [...slides, ...notes]
   }
 
+  /** what the PDF says of itself: what the call names, else what the file says (`docProps/core.xml`, a document's language) */
+  private async pdfProps(opts: PdfExport): Promise<PdfOptions> {
+    const own = this.pkg ? await coreProps(this.pkg) : {}
+    const said = {
+      title: opts.title || own.title || opts.fallbackTitle,
+      author: opts.author || own.author,
+      subject: opts.subject || own.subject,
+      keywords: opts.keywords || own.keywords,
+      lang: cleanLang(opts.lang) || own.lang || (this.docx && !this.builtHere ? cleanLang(this.docx.styles.lang) : undefined),
+    }
+    return Object.fromEntries(Object.entries(said).filter(([, v]) => v))
+  }
+
   private async pdf(opts: PdfExport): Promise<Blob> {
-    return this.pdfFileOf(await this.pages(opts), opts)
+    return this.pdfFileOf(await this.pages(opts, this.fonts, undefined, this.tags(opts)), opts)
+  }
+
+  /** whether a document's PDF says its structure: not for a backend of the host's, which takes plain pages (it may copy or serialize them) */
+  private tags(opts: PdfExport): boolean {
+    return opts.tagged !== false && !this.pdfBackend
   }
 
   private async pdfFileOf(pages: Page[], opts: PdfExport, onRefused?: () => void): Promise<Blob> {
-    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
+    const info: PdfOptions = { ...(await this.pdfProps(opts)), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
     const bytes = this.pdfBackend ? await this.pdfBackend(pages, info) : await writePdf(pages, info)
     return bytes instanceof Blob ? (bytes.type ? bytes : new Blob([bytes], { type: 'application/pdf' })) : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
   }
@@ -754,7 +795,9 @@ export class Engine {
         check()
       },
     }
-    let pages = await this.pages(opts, fonts, paint)
+    // (a PDF file asked for says its structure as `pdf`'s does; the pictures of the pages have no use for it)
+    const tagged = !!opts.pdf && this.tags(opts)
+    let pages = await this.pages(opts, fonts, paint, tagged)
     if (opts.pdf) {
       const exact = (text: PagesText) =>
         // (text a shaper is needed for reads wrong from the glyphs of a file, as marks without one do: the browser
@@ -763,7 +806,7 @@ export class Engine {
       let file = exact(pagesText(pages))
       // (the platform measured text that is on no page: the pages left out are drawn after all)
       if (file && pages.length < paint.total) {
-        pages = await this.pages(opts, fonts, { ...paint, take: () => true })
+        pages = await this.pages(opts, fonts, { ...paint, take: () => true }, tagged)
         file = exact(pagesText(pages))
       }
       if (file) {
@@ -787,7 +830,7 @@ export class Engine {
    * A document's pages for its PDF (#48): laid out by the library, its text in the font files of `fonts.set`. Read
    * again from the file as it would be saved, so the view's own state is not touched.
    */
-  private async documentPages(opts: PdfExport, fonts: FontBook): Promise<Page[]> {
+  private async documentPages(opts: PdfExport, fonts: FontBook, tagged: boolean): Promise<Page[]> {
     const doc = this.need(this.docx)
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
@@ -797,6 +840,7 @@ export class Engine {
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+      tagged,
     })
     // (pages the document does not have are the request's mistake: a RangeError)
     for (const i of opts.pages ?? []) if (!all[i]) throw new RangeError(`No page ${i + 1}: the document has ${all.length}`)

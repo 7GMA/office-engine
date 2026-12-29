@@ -18,6 +18,8 @@ const textBox = `<w:r><w:drawing><wp:inline ${WP}><wp:extent cx="1270000" cy="63
 const equation = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x+1</m:t></m:r></m:oMath>'
 const ann = 'w:author="Ann" w:date="2026-11-01T10:00:00Z"'
 
+const bound = (inner: string) => sdt(`<w:dataBinding w:prefixMappings="xmlns:c='http://schemas.openxmlformats.org/package/2006/metadata/core-properties' xmlns:d='http://purl.org/dc/elements/1.1/'" w:xpath="/c:coreProperties[1]/d:title[1]" w:storeItemID="{6C3C8BC8-F283-45AE-878A-BAB7291924A1}"/><w:text/>`, inner)
+
 /** what can stand in a paragraph beside its text */
 const PIECES: Record<string, (word: string, id: number) => string> = {
   picture: () => picture,
@@ -32,6 +34,10 @@ const PIECES: Record<string, (word: string, id: number) => string> = {
   markedNote: () => '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:customMarkFollows="1" w:id="3"/><w:t>*</w:t></w:r>',
   prompt: () => sdt('<w:id w:val="77"/><w:showingPlcHdr/><w:text/>', run('Click here', '<w:color w:val="808080"/>')),
   control: (w) => sdt('<w:id w:val="78"/><w:text/>', run(w)),
+  // (two of one value: what is typed in one is shown by the other)
+  title: (w) => bound(run(w)) + run(' ') + bound(run(w, '<w:b/>')),
+  address: () => run('www.site.example'),
+  half: () => run('1/'),
   checkBox: () => `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="C"/><w:enabled/><w:checkBox><w:sizeAuto/><w:default w:val="1"/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText xml:space="preserve"> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`,
   symbol: () => '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>',
   pageBreak: () => '<w:r><w:br w:type="page"/></w:r>',
@@ -57,6 +63,8 @@ const LOOKS: Record<string, (id: number) => string> = {
   ownPage: () => '<w:pageBreakBefore/>',
   section: () => '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>',
   bigMark: () => '<w:rPr><w:b/><w:sz w:val="48"/></w:rPr>',
+  hiddenMark: () => '<w:rPr><w:vanish/></w:rPr>',
+  autoSpace: () => '<w:spacing w:before="100" w:beforeAutospacing="1"/>',
   insertedMark: (id) => `<w:rPr><w:ins w:id="${id}" ${ann}/></w:rPr>`,
   deletedMark: (id) => `<w:rPr><w:del w:id="${id}" ${ann}/></w:rPr>`,
 }
@@ -82,7 +90,7 @@ export function madeUp(rng: Rng, seen: Seen = new Map()): Promise<Blob> {
     for (let i = rng.int(4); i; i--) {
       const kind = rng.pick(Object.keys(PIECES))
       // (a note, a control and a comment are one thing of the document)
-      if (['note', 'markedNote', 'prompt', 'control', 'comment'].includes(kind) && once.has(kind)) continue
+      if (['note', 'markedNote', 'prompt', 'control', 'title', 'comment'].includes(kind) && once.has(kind)) continue
       once.add(kind)
       saw(kind)
       inner += PIECES[kind](word(), id++) + (rng.chance(0.6) ? run(` ${word()} `) : '')
@@ -108,13 +116,15 @@ export function madeUp(rng: Rng, seen: Seen = new Map()): Promise<Blob> {
     settings: '<w:documentProtection w:edit="trackedChanges" w:enforcement="1"/>',
     styles: '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style>',
     files: {
+      '_rels/.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rel('rId1', 'officeDocument', 'word/document.xml')}<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>`,
+      'docProps/core.xml': '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Plan</dc:title></cp:coreProperties>',
       'word/media/p.png': PNG,
       'word/footnotes.xml': wordPart('footnotes', [2, 3].map((i) => `<w:footnote w:id="${i}">${p(run(`note ${i}`))}</w:footnote>`).join('')),
       'word/comments.xml': wordPart('comments', `<w:comment w:id="1" ${ann}>${para('remark')}</w:comment>`),
       'word/numbering.xml': wordPart('numbering', `<w:abstractNum w:abstractNumId="0">${level(0, '%1.', 4)}${level(1, '%1.%2.')}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`),
     },
     rels: rel('rIdP', 'image', 'media/p.png') + rel('rIdL', 'hyperlink', 'https://example.org/', ' TargetMode="External"') + rel('rIdF', 'footnotes', 'footnotes.xml') + rel('rIdC', 'comments', 'comments.xml') + rel('rIdN', 'numbering', 'numbering.xml'),
-    types: `<Default Extension="png" ContentType="image/png"/>${part('footnotes')}${part('comments')}${part('numbering')}`,
+    types: `<Default Extension="png" ContentType="image/png"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>${part('footnotes')}${part('comments')}${part('numbering')}`,
   })
 }
 

@@ -426,7 +426,7 @@ test('a character style with bold off, one with bold, and the run itself over a 
 const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
 
 test('a run does not say whether a mark is on when it does not take that mark, or shows no glyph', async () => {
-  const e = await open(wp('', run('1st', '<w:vertAlign w:val="superscript"/><w:i/>'), math) + wp('', run('bold', '<w:b/>'), '<w:r><w:br w:type="column"/></w:r>', run('bold', '<w:b/>')) + wp('', math) + wp('', '<w:r><w:br w:type="column"/></w:r>'))
+  const e = await open(wp('', run('1st', '<w:vertAlign w:val="superscript"/><w:i/>'), math) + wp('', run('bold', '<w:b/>'), '<w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>', run('bold', '<w:b/>')) + wp('', math) + wp('', '<w:r><w:br w:type="textWrapping" w:clear="all"/></w:r>'))
   e.select('0', 0, 100)
   expect(e.ed.state()).toMatchObject({ va: 'sup', i: true })
   e.ed.toggleScript('sup')
@@ -442,11 +442,11 @@ test('a run does not say whether a mark is on when it does not take that mark, o
   expect([e.ed.state()!.i, e.ed.state()!.va]).toEqual([false, undefined])
   e.select('3', 0, 1)
   expect([e.ed.state()!.b, e.ed.state()!.i]).toEqual([false, false])
-  // the column break is formatted with the text around it all the same
+  // the line break is formatted with the text around it all the same
   e.select('1', 0, 100)
   e.ed.toggle('i')
   await e.settle()
-  expect((await e.saved()).xml).toContain('<w:rPr><w:i/><w:iCs/></w:rPr><w:br w:type="column"/>')
+  expect((await e.saved()).xml).toContain('<w:rPr><w:i/><w:iCs/></w:rPr><w:br w:type="textWrapping" w:clear="all"/>')
 })
 
 test('paint format of plain text onto a link writes no automatic color on the link', async () => {

@@ -38,7 +38,8 @@ import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
-import { cmd, keyOf, shortcut } from './common/keys'
+import { cmd, isApple, keyOf, shortcut } from './common/keys'
+import { activeIn, cycleRegion, focusDocument, focusToolbar, noteFocus, toolbarKey, watchInput } from './common/focus'
 import { cleanName } from '../core/names'
 
 export interface DocViewerProps {
@@ -111,6 +112,13 @@ export interface DocViewerProps {
    * Default false.
    */
   nativeOdf?: boolean
+  /**
+   * What a document changes as it is typed, each change a step of Undo of its own. `links` (default true): a web or mail
+   * address becomes a link at the space or Enter after it. `typography` (default false): quotes are those of the
+   * document's language, `--` is a dash, `...` one sign, `(c)` `(r)` `(tm)` `1/2` `1/4` `3/4` their signs, `1st` has its
+   * letters raised. false: neither.
+   */
+  autoFormat?: { links?: boolean; typography?: boolean } | false
   /** Extra File menu entries (Share, Version history…), shown before Close. */
   fileMenuItems?: FileMenuItem[]
   /** File → Rename: called with the new name (extension included). Rename is shown when `fileMenu` is on. */
@@ -589,6 +597,7 @@ function Viewer(props: DocViewerProps) {
   // a cell being typed in is not an edit of the document yet, and is lost like one; so is a slide's text not yet written
   const [, setTypingState] = useState(false)
   const typingNow = useRef(false)
+  const [noText, setNoText] = useState(false)
   const setTyping = useCallback((typing: boolean) => setTypingState((typingNow.current = typing)), [])
   /** renders again as the room's operations are acknowledged, or wait */
   const [, setUnsent] = useState(0)
@@ -795,17 +804,19 @@ function Viewer(props: DocViewerProps) {
     },
     [setDirty],
   )
-  const selectAll = useRef<(() => void) | null>(null)
+  const selectAll = useRef<((fromPage: boolean) => void) | null>(null)
   const find = useRef<(() => void) | null>(null)
   // next to its source, the document is a preview: it is edited through the source (a source file's code is edited as text)
   // (and not while the document shown is older than the source: the preview to come would take the edit away)
   const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
+  const autoLinks = props.autoFormat !== false && props.autoFormat?.links !== false
+  const typography = props.autoFormat !== false && !!props.autoFormat?.typography
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, setNoText, pictures, currency: props.currency, autoLinks, typography, rebuilt, kept }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, autoLinks, typography, rebuilt],
   )
 
   const editSource = (text: string) => {
@@ -903,7 +914,8 @@ function Viewer(props: DocViewerProps) {
       const target = (e.composedPath()[0] ?? e.target) as Node | null
       if ((target && root.contains(target)) || isTextEntry(target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      // from the page: selected, but the focus stays where it is (a host button, say)
+      selectAll.current(true)
     }
     const doc = root.ownerDocument
     doc.addEventListener('keydown', on)
@@ -1062,6 +1074,7 @@ function Viewer(props: DocViewerProps) {
     canSave,
     canDownload: allowDownload && !!client,
     ops: heldOps || fileOps,
+    noText,
     source: rebuilds
       ? { action: saveFormat === 'html' ? 'html' : 'text:md', ext: saveExt, download: async () => downloadText(await sourceText(undefined, true), PLAIN_FILE[saveFormat].mime, saveName) }
       : undefined,
@@ -1164,7 +1177,40 @@ function Viewer(props: DocViewerProps) {
     }
   }, [fileDrag])
 
+  useEffect(() => {
+    if (rootRef.current) watchInput(rootRef.current)
+  }, [])
+  /** whether `el` is in something of the viewer that `selector` names (a dialog of the host around the viewer is none) */
+  const inside = (root: Element, el: Element, selector: string) => root.contains(el.closest(selector))
+  // from one part of the viewer to another: in capture, before the view's or a field's own keys
+  const onKeyDownCapture = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    const target = e.target as HTMLElement
+    // (an input method has its own use for F6 and the like)
+    if (e.nativeEvent.isComposing) return
+    // (a dialog of the viewer keeps the keyboard, and so does the show)
+    if (!root?.contains(target) || inside(root, target, '.de-dialog-back, [role="dialog"], [role="alertdialog"], .de-present')) return
+    const cycle = e.key === 'F6' && !e.altKey && !e.metaKey
+    if (!cycle && !toolbarKey(e, isApple())) return
+    if (cycle ? cycleRegion(root, e.shiftKey, undefined, true) : focusToolbar(root)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    // Escape on a bar or a panel: back to the document. (A popup open from a control there has the key first.)
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && root) {
+      const at = e.target as HTMLElement
+      const beside = at.closest('.de-bar, .de-ebar-host, .de-cm-panel, .de-tab-bar, .de-zoom, .de-outline')
+      if (beside && !inside(root, at, '[role="dialog"], .de-tb-pop') && !at.closest('.de-tb-color')?.querySelector('[aria-expanded="true"]') && focusDocument(root) && activeIn(at) !== at) {
+        // (used up only where it moved the keyboard: else it is a dialog's around the viewer)
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
+    }
     if (e.defaultPrevented || !cmd(e) || e.altKey || e.shiftKey) return
     const k = keyOf(e)
     // Ctrl/⌘+S in the source: the viewer's Save. And anywhere else in the viewer while a document is edited, where the
@@ -1185,7 +1231,7 @@ function Viewer(props: DocViewerProps) {
       // from the viewer's own chrome: the document, not the whole page (text fields keep their own select-all)
       if (isTextEntry(e.target) || !selectAll.current) return
       e.preventDefault()
-      selectAll.current()
+      selectAll.current(false)
     } else if (k === 'f') {
       // not from a dialog (it keeps the keyboard), nor from the source beside the document (it is not what the bar searches)
       if (!find.current || (e.target as HTMLElement).closest?.('[role=dialog], .de-src')) return
@@ -1280,7 +1326,7 @@ function Viewer(props: DocViewerProps) {
   return (
     <IconsProvider icons={props.icons}>
     <UIComponentsProvider components={props.components}>
-    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture} onFocus={(e) => noteFocus(e.currentTarget, e.target)}>
       {toolbar && (
         <div className="de-bar">
           {client && (

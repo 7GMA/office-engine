@@ -30,7 +30,7 @@ office-convert serve -p 3000                    # the HTTP service
 | Option              | Default                                                                                                         |
 | ------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `-t, --to`          | the Office format the file opens as (.doc → .docx, .csv → .xlsx)                                                |
-| `-o, --out`         | next to each input; a file (one input, `-` for stdout) or a directory                                           |
+| `-o, --out`         | next to each input; a file (one input, `-` for stdout) or a directory: one that exists, or a path ending in `/`  |
 | `--sheet`           | CSV / TSV: the sheet the file was saved on; PDF: every sheet but the hidden ones. Its name, or its index from 0 |
 | `--encoding`        | text files: a guess (UTF-8, UTF-16, Windows-1252…)                                                              |
 | `--password-file`   | protected .docx, .xlsx, .pptx, .doc, .xls, .ppt: a file whose first line is their password (not an option of its own: a command line is seen by others and kept in the shell's history) |
@@ -45,6 +45,8 @@ office-convert serve -p 3000                    # the HTTP service
 | `--time-zone`       | PDF: the IANA time zone dates are written in (`Europe/Berlin`): DATE and TIME fields, `&D` and `&T` of a header, automatic dates on slides |
 | `--fonts`           | PDF: a font file or folder to set text in, before the system's (again for more)                                 |
 | `--no-system-fonts` | PDF: the system's fonts are used                                                                                |
+
+An output's extension that cannot be written (`result.doc`, `.odt`, `.rtf`) is refused, with the formats that can be, also where it is the second of two names and no file is there; with `--to` the name may have any extension. Folders of an output that are not there are made.
 
 The exit status is 1 when a file failed (the others are still written), 2 for a wrong command line.
 

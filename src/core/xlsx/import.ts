@@ -8,18 +8,24 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { detectSeparator, fieldValue } from '../convert'
+import { FIELD_FORMATS, SIGNS_SAMPLE, detectSeparator, fieldForm, fieldSigns, type FieldSigns } from '../convert'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import { fileBase } from '../names'
 import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols, saysNothing } from './layout'
-import { DEFAULT_COL_W } from './limits'
+import { DEFAULT_COL_W, MAX_CELL_TEXT } from './limits'
 import type { CellXtra } from './cellxtra'
 import { FormReader } from './dialect'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
 export interface DelimitedImport {
+  /** the workbook's style of each of `FIELD_FORMATS`; left out in a workbook made for the file, which has them in that order */
+  styles?: number[]
+  /** makes the style of one of `FIELD_FORMATS` not in `styles` yet, as the first cell takes it */
+  styleOf?: (format: number) => number
+  /** only to tell which of `FIELD_FORMATS` (from 1) the file's cells take, in the order they first do: no rows are kept */
+  formats?: Set<number>
   /** the text's bytes (a File, a buffer, a URL) */
   source: ByteSource
   /** field separator: a tab, a semicolon or a comma; detected from the first line when missing */
@@ -115,6 +121,8 @@ export interface RowSink {
   rows: (unknown[] | undefined)[]
   maxRow: number
   maxCol: number
+  /** how the fields are read; `styles`: the workbook's style of each of `FIELD_FORMATS` (left out: its place + 1); `used`: told which of them cells take */
+  read?: FieldSigns & { styles?: number[]; styleOf?: (format: number) => number; used?: Set<number> }
 }
 
 /** Streams a delimited text file into `d`; the rows are reported as they come. */
@@ -122,9 +130,10 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
   const src = imp.source
   d.fromText = true
   let enc = encodingOf(src.size ? await src.read(0, Math.min(src.size, 3)) : new Uint8Array(0), src.type, imp.encoding)
+  const notes: string[] = []
   for (;;) {
     try {
-      await parseStream(d, imp, enc, report)
+      await parseStream(d, imp, enc, report, notes)
       return
     } catch (e) {
       if (!(e instanceof BadEncoding)) throw e
@@ -134,6 +143,7 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
       d.maxCol = -1
       d.colInfo = []
       d.pages = undefined
+      d.read = undefined
       d.xtra.clear()
       report.reset()
       const size = Math.min(src.size, 1 << 22)
@@ -146,6 +156,7 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
         }
       }
       if (isMostlyUtf8(sample)) {
+        notes.push(UTF8_REPLACEMENT_WARNING)
         imp.onWarning?.(UTF8_REPLACEMENT_WARNING)
         enc = { label: 'utf-8', skip: 0, strict: false, unit: 1, le: true }
       } else {
@@ -155,6 +166,9 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
     }
   }
 }
+
+/** what a cell holds of a longer text (never half a character) */
+const cellText = (v: string) => v.slice(0, /[\ud800-\udbff]/.test(v[MAX_CELL_TEXT - 1]) ? MAX_CELL_TEXT - 1 : MAX_CELL_TEXT)
 
 /** where the text ends: the Ctrl+Z an old DOS program ends a file with, or fills up its last block with, is no row */
 async function textEnd(src: ByteSource, enc: Encoding): Promise<number> {
@@ -184,8 +198,6 @@ export interface FileFields {
 
 /** what the cells of a part take up in a message, at most about (a hub refuses messages past 16 MiB, or less) */
 const PART_BYTES = 4 << 20
-/** what one cell may take up in it, which cannot be cut in two (Excel holds 32,767 characters in one) */
-const CELL_BYTES = 8 << 20
 
 /**
  * The cells `loadDelimited` makes of a file, for a shared session: the others have no file to stream, they are sent
@@ -202,15 +214,13 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
     const row = d.rows[r]
     if (!row) continue
     for (let k = 0; k < row.length; k += 4) {
-      const [c, t, v] = [row[k] as number, row[k + 1], row[k + 2]]
+      const [c, t, v, st] = [row[k] as number, row[k + 1], row[k + 2], row[k + 3] as number]
       // (-0 is 0 to everybody, as it is once sent)
       const cell: CellInput =
-        t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
+        // (read into a sheet of its own here, a cell's style is the place of its format in `FIELD_FORMATS`)
+        t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, st ? FIELD_FORMATS[st - 1] : ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
       // (its keys and numbers, and three bytes for a letter)
       const bytes = 64 + cell.input.length * 3
-      // (a control character is written as six)
-      if (bytes > CELL_BYTES / 2 && new TextEncoder().encode(JSON.stringify(cell.input)).length > CELL_BYTES)
-        throw new Error(`Cell ${colName(c)}${r + 1} of the file holds ${cell.input.length.toLocaleString('en-US')} characters: too many to import it in a shared document. Nothing was added.`)
       if (size + bytes > PART_BYTES) {
         parts.push([])
         size = 0
@@ -223,10 +233,12 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
   return { name: importName(imp.source, name), parts, cols: d.colInfo.filter((c) => !saysNothing(c)).map(({ fit: _, ...c }) => c) }
 }
 
-async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport): Promise<void> {
+async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport, notes: string[]): Promise<void> {
   const src = imp.source
   const total = await textEnd(src, enc)
-  const budget = imp.budget ?? RESIDENT_CELLS
+  // (the start of the file says which decimal mark a `;` file has: read ahead, the same for every page of it)
+  const sample = new TextDecoder(enc.label).decode(await src.read(enc.skip, Math.min(total - enc.skip, SIGNS_SAMPLE)))
+  const budget = imp.formats ? Infinity : (imp.budget ?? RESIDENT_CELLS)
   const page = imp.pageRows ?? PAGE_ROWS
   const decoder = new TextDecoder(enc.label, { fatal: enc.strict })
   const decode = (b: Uint8Array, offset: number): string => {
@@ -254,6 +266,16 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     }
   }
   const pool = new Map<string, string>()
+  /** said once, whenever the row is read: the rows that stay in the file are cut as they are read */
+  let toldCut = false
+  const noteCut = (cut: Parser['cut'], first = 0): boolean => {
+    if (!cut || toldCut) return false
+    toldCut = true
+    notes.push(cutWarning(colName(cut.c) + (first + cut.r + 1), cut.length))
+    return true
+  }
+  /** everything said of the file so far, in one message: a view shows the last one it was given */
+  const tell = () => imp.onWarning?.(notes.join(' '))
   let form: FormReader | undefined
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
   const queue = new ByteQueue(enc.skip)
@@ -268,12 +290,13 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const readPage = async (p: number): Promise<PageRows> => {
     const a = scanner!.starts[p]
     const b = scanner!.starts[p + 1]
-    const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1 }
+    const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1, read: d.read }
     const xtra = new Map<number, CellXtra>()
     const ps = new Parser(sink, sep, pool, false, form!.again(xtra))
     const t = new TextDecoder(enc.label).decode(await src.read(a, b - a))
     ps.push(enc.compose ? t.normalize('NFC') : t)
     ps.end()
+    if (noteCut(ps.cut, p * page)) tell()
     return { rows: sink.rows, xtra }
   }
   let head: Uint8Array[] = []
@@ -293,8 +316,9 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       const bytes = concat(head)
       head = []
       sep = imp.sep ?? detectSeparator(new TextDecoder(enc.label).decode(bytes))
+      d.read = { ...fieldSigns(sep, sample, total - enc.skip > SIGNS_SAMPLE), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
       scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, enc.skip)
-      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra)
+      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra, d.read.pointGroups ? ',' : '.')
       parser = new Parser(d, sep, pool, true, form)
       scanner.scan(bytes, enc.skip)
       queue.push(bytes)
@@ -329,6 +353,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       if (scanner.lastContent > d.maxRow) d.maxRow = scanner.lastContent
       if (Math.min(scanner.maxFields, MAX_COL) - 1 > d.maxCol) d.maxCol = Math.min(scanner.maxFields, MAX_COL) - 1
     }
+    if (imp.formats) d.rows = []
     if (done) break
     report.bytes?.(loaded, total)
     if (header || parser!.r >= HEADER_ROWS) {
@@ -342,10 +367,12 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   // (a character the file ends in the middle of)
   if (d.pages) check(new Uint8Array(0), total, false)
   parser!.end()
-  form!.settle()
-  if (scanner!.unclosed) imp.onWarning?.(quoteWarning(scanner!.unclosed))
-  if (parser!.widest) imp.onWarning?.(columnsWarning(parser!.widest))
-  else if (d.pages && scanner!.maxFields > MAX_COL) imp.onWarning?.(columnsWarning(scanner!.maxFields))
+  const before = notes.length
+  if (scanner!.unclosed) notes.push(quoteWarning(scanner!.unclosed))
+  if (parser!.widest) notes.push(columnsWarning(parser!.widest))
+  else if (d.pages && scanner!.maxFields > MAX_COL) notes.push(columnsWarning(scanner!.maxFields))
+  noteCut(parser!.cut)
+  if (notes.length > before) tell()
   if (!header) d.colInfo = joinCols(parser!.header())
   d.pages?.finish()
   // no XML to patch: saving writes every row (and the column widths) from the model
@@ -356,6 +383,10 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
 /** said when the text ends inside quotes: everything from the quote on is one field, and that row is the one to correct */
 const quoteWarning = (row: number) =>
   `A quote in row ${row.toLocaleString('en-US')} of the file is never closed: everything after it is in one cell. Correct that row and open the file again.`
+
+/** said when a field holds more than a cell does */
+const cutWarning = (cell: string, length: number) =>
+  `Cell ${cell} of the file holds ${length.toLocaleString('en-US')} characters: a cell holds at most ${MAX_CELL_TEXT.toLocaleString('en-US')}, so it was cut, as is every longer one. What is saved from here holds the cut text; the file itself is unchanged.`
 
 /** said when a file has more columns than a sheet can hold: the rest are not in the document (and not in what is saved) */
 const columnsWarning = (n: number) =>
@@ -577,6 +608,8 @@ class Parser {
   private longest: string[] = []
   /** columns of the widest row that had text past the last column a sheet has (0: none did) */
   widest = 0
+  /** the first field that was cut to what a cell holds: where it is in the text parsed, and how long it was */
+  cut?: { r: number; c: number; length: number }
 
   constructor(
     private sink: RowSink,
@@ -672,9 +705,13 @@ class Parser {
       if (c + 1 > this.widest) this.widest = c + 1
       return
     }
-    const k = fieldValue(v, this.decimalComma)
+    const { k, fmt } = fieldForm(v, this.sink.read ?? { decimalComma: this.decimalComma, pointGroups: this.decimalComma })
     if (k === null) {
       let text = v
+      if (v.length > MAX_CELL_TEXT) {
+        this.cut ??= { r: this.r, c, length: v.length }
+        text = cellText(v)
+      }
       if (v.length <= INTERN_MAX) {
         const shared = this.pool.get(v)
         if (shared !== undefined) text = shared
@@ -684,9 +721,11 @@ class Parser {
       this.row.push(c, T_STR, text, 0)
     } else if (typeof k === 'boolean') this.row.push(c, T_BOOL, k ? 1 : 0, 0)
     else {
+      const read = this.sink.read
+      if (fmt) read?.used?.add(fmt)
       this.form.field('numbers', quoted, v)
-      if (this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v)
-      this.row.push(c, T_NUM, k, 0)
+      if (this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v, fmt ? FIELD_FORMATS[fmt - 1] : undefined)
+      this.row.push(c, T_NUM, k, fmt && (read?.styles ? (read.styles[fmt - 1] ??= read.styleOf?.(fmt) ?? 0) : fmt))
     }
     this.cells++
     if (c > this.sink.maxCol) this.sink.maxCol = c

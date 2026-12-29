@@ -40,6 +40,8 @@ export const en = {
     toComment: 'Comment on the document',
     saveTitle: 'Save a copy (Ctrl+S)',
     saving: 'Saving…',
+    /** `<office-viewer save="host">`: the page that got the file did not store it, and gave no words of its own */
+    notStored: 'The page did not save the file.',
     save: 'Save',
     download: 'Download',
     sourceStale: 'Changes made in the document are not in this source: editing it builds the document again from the source.',
@@ -200,6 +202,7 @@ export const en = {
   },
 
   toolbar: {
+    label: 'Toolbar',
     fontSize: 'Font size',
     fontSizeDown: 'Decrease font size',
     fontSizeUp: 'Increase font size',
@@ -333,13 +336,17 @@ export const en = {
   },
 
   docx: {
+    // the editable area and each of its pages, as screen readers name them
+    documentArea: 'Document text',
+    pageLabel: (n: number, count: number, locale: string | undefined = undefined) => `Page ${locale ? n.toLocaleString(locale) : n} of ${locale ? count.toLocaleString(locale) : count}`,
     notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, text boxes, fields or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
     picturesLeft: (n: number) => (n === 1 ? 'A picture was left out: the clipboard has only its address' : `${n} pictures were left out: the clipboard has only their addresses`),
     markdownLoss: { link: 'how a link was written', picture: 'a picture', html: 'HTML', footnote: 'a footnote', math: 'a formula', charref: 'a character reference', container: 'a quote or list around it', format: 'formatting', indent: 'an indent', break: 'a line break', cells: 'merged cells', content: 'part of the content' },
     markdownLossAt: (what: string, at: string) => (at ? `${what} in “${at}”` : what),
-    status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages} · ${words.toLocaleString(locale)} ${words === 1 ? 'word' : 'words'}`,
+    /** `selected`: the words of the selection, when there is one */
+    status: (page: number, pages: number, words: number, locale: string | undefined = undefined, selected: number | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages} · ${selected === undefined ? '' : `${selected.toLocaleString(locale)} of `}${words.toLocaleString(locale)} ${words === 1 ? 'word' : 'words'}`,
     statusLoading: (page: number, pages: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? pages.toLocaleString(locale) : pages}+ · loading…`,
     pages: 'Pages',
     words: 'Words',
@@ -379,6 +386,12 @@ export const en = {
       h6: 'Heading 6',
     },
     spacing: 'Line & paragraph spacing',
+    addSpaceBefore: 'Add space before',
+    addSpaceAfter: 'Add space after',
+    removeSpaceBefore: 'Remove space before',
+    removeSpaceAfter: 'Remove space after',
+    customSpacing: 'Custom…',
+    paragraphMenu: 'Paragraph…',
     pageSetup: 'Page setup (size, orientation, margins, columns)',
     track: 'Track changes (suggest edits)',
     review: 'Review',
@@ -446,6 +459,26 @@ export const en = {
     noRoom: 'The margins leave no room for text.',
   },
 
+  paragraph: {
+    title: 'Paragraph',
+    note: 'For the selected paragraphs. An empty field: they differ, and stay as they are.',
+    indents: 'Indents',
+    left: 'Left',
+    right: 'Right',
+    special: 'First line',
+    specials: { none: 'No indent', first: 'Indented', hanging: 'Hanging' },
+    by: 'By',
+    spacing: 'Spacing',
+    before: 'Before',
+    after: 'After',
+    lines: 'Lines',
+    rules: { auto: 'Multiple', atLeast: 'At least', exact: 'Exactly' },
+    lineValue: 'Line spacing',
+    unit: (label: string, unit: string) => `${label} (${unit})`,
+    times: 'lines',
+    bad: (size: string) => `Give numbers: indents from 0 to ${size} cm, spaces from 0 to 1584 pt, lines above 0 and up to 132, or 1584 pt.`,
+  },
+
   headerFooter: {
     title: 'Header & footer',
     label: 'Header and footer',
@@ -494,6 +527,7 @@ export const en = {
     pasteLate: 'Not pasted: the sheet was edited while the copied cells were still being read. Paste again.',
     clipboardCopyBlocked: 'The browser blocked clipboard access: select fewer rows to copy them',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} of the ${total.toLocaleString(locale)} cells were pasted`,
+    mergeLimit: (max: number, locale: string | undefined = undefined) => `Only the first ${max.toLocaleString(locale)} merged cells of the table were merged again`,
     /** an edit made a circular reference; `cells` as `B2, B3` */
     circular: (cells: string) => `Circular reference (${cells}): a formula reads its own result. The cells of the circle show 0 until it is broken.`,
     circularShared: (cells: string) => `Not computed in a shared workbook (${cells}): a circular reference that reads the time or a random number.`,
@@ -536,8 +570,10 @@ export const en = {
     renameSheet: 'Rename',
     sheetNameEmpty: 'A sheet name cannot be empty',
     sheetNameTaken: (name: string) => `A sheet named “${name}” already exists`,
-    sheetNameShortened: (name: string) => `Sheet names have at most 31 characters: shortened to “${name}”.`,
-    sheetNameInvalidChars: 'Sheet names cannot contain \\ / ? * [ ] : — they were replaced by _.',
+    sheetNameTooLong: 'A sheet name has at most 31 characters',
+    sheetNameInvalidChars: 'A sheet name cannot contain \\ / ? * [ ] :',
+    sheetNameQuote: 'A sheet name cannot begin or end with an apostrophe',
+    sheetNameReserved: '“History” is reserved: a sheet cannot have that name',
     duplicateSheet: 'Duplicate sheet',
     notCopied: (what: string) => `The copy of the sheet has no ${what}.`,
     copyLarge: 'This sheet is too large to be duplicated: there is not enough memory for its rows twice.',
@@ -547,6 +583,11 @@ export const en = {
     moveLeft: 'Move left',
     moveRight: 'Move right',
     deleteSheet: 'Delete sheet',
+    hideSheet: 'Hide',
+    unhideSheet: 'Unhide',
+    outlineShow: 'Show group',
+    outlineHide: 'Hide group',
+    outlineLevel: (n: number) => `Outline level ${n}`,
     /** the question before a sheet is deleted (there is no undo of it), its note and its confirming button */
     deleteSheetTitle: (name: string) => `Delete “${name}”?`,
     deleteSheetNote: 'The sheet and everything on it are removed. This cannot be undone.',
@@ -624,6 +665,8 @@ export const en = {
     listEmpty: 'The list has no values',
     /** a value typed that the list does not take, where the file has no message for it */
     listRefused: 'This cell takes a value of its list only.',
+    replaceTooLong: (cells: string, more: number) => `Not replaced, a cell holds at most 32,767 characters: ${cells}${more > 0 ? ` and ${more} more` : ''}.`,
+    cellTooLong: 'A cell holds at most 32,767 characters: nothing was entered.',
     listCapped: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} values are listed`,
     paint: 'Paint format (click, then select cells)',
     currency: 'Format as currency',
@@ -698,6 +741,7 @@ export const en = {
     drawings: {
       chart: 'Chart',
       picture: 'Picture',
+      sparkline: 'Sparkline',
       charts: {
         column: 'Column chart',
         bar: 'Bar chart',
@@ -806,6 +850,7 @@ export const en = {
   },
 
   pptx: {
+    show: 'Slide show',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',
     slideSize: 'Slide size',

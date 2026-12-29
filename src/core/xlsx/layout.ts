@@ -65,9 +65,15 @@ export function colKey(p: ColProps | null): string {
   return p ? JSON.stringify([p.w, p.prevW, p.fit, stable(p.x)]) : ''
 }
 
-/** a key that is the same for two rows that say the same (also of what hides them, which no file says: `kept`) */
+/**
+ * A key that is the same for two rows that say the same (also of what hides them, which no file says: `kept`). Not of
+ * what folding found (`fold`): only the copy that saw the fold has it, so nothing that every copy does may turn on it.
+ */
 export function rowKey(a: RowAttrs | null | undefined): string {
-  return a ? JSON.stringify([a.ht, a.auto, a.hidden, a.kept, stable(a.x)]) : ''
+  if (!a) return ''
+  const x = stable(a.x)
+  // (a row that says nothing is as no row: one read from a file has an entry where a copy that edited it may have none)
+  return a.ht === undefined && !a.auto && !a.hidden && !a.kept && !x?.length ? '' : JSON.stringify([a.ht, a.auto, a.hidden, a.kept, x])
 }
 
 const withKept = ({ kept: _k, ...a }: RowAttrs, kept?: boolean): RowAttrs => (kept ? { ...a, kept } : a)
@@ -139,7 +145,7 @@ export function layoutDelta(before: LayoutState, after: LayoutState): LayoutDelt
     const rows: NonNullable<LayoutDelta['rows']> = []
     for (const [r, a] of was) {
       const b = is.get(r)
-      if (rowKey(a) !== rowKey(b)) rows.push({ r, before: cloneRow(a), after: cloneRow(b ?? null) })
+      if (rowKey(a) !== rowKey(b) || a?.fold !== b?.fold) rows.push({ r, before: cloneRow(a), after: cloneRow(b ?? null) })
     }
     for (const [r, b] of is) if (!was.has(r)) rows.push({ r, before: null, after: cloneRow(b) })
     if (rows.length) out.rows = rows
@@ -267,7 +273,8 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
         left = withKept(left, cur?.kept)
         to = to && withKept(to, to.hidden && cur?.kept)
       }
-      if (rowKey(cur) === rowKey(left) && rowKey(cur) !== rowKey(to)) rows.push({ r, before: cloneRow(cur), after: cloneRow(to) })
+      // (what folding found goes back and forth with its row, without a say in whether the row does)
+      if (rowKey(cur) === rowKey(left) && (rowKey(cur) !== rowKey(to) || cur?.fold !== to?.fold)) rows.push({ r, before: cloneRow(cur), after: cloneRow(to) })
     }
     if (rows.length) out.rows = rows
   }
