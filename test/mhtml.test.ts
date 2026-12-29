@@ -605,7 +605,7 @@ describe('a room of an MHTML page', () => {
     await sleep(5)
     const now = await join(hub, 'now')
     expect(now.collab.status).toBe('error')
-    expect(String(now.collab.session.error)).toContain('cannot be applied to this HTML file as it is read now')
+    expect(String(now.collab.session.error)).toContain('cannot be applied to this file as it is read now')
     expect([hub.rooms.get('r')!.rev, hub.rooms.get('r')!.seq]).toEqual([HTML_REV - 1, 1])
     now.close()
   })
