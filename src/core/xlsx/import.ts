@@ -13,7 +13,8 @@ import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_
 import { fileBase } from '../names'
 import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
-import { joinCols } from './layout'
+import { joinCols, saysNothing } from './layout'
+import { DEFAULT_COL_W } from './limits'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
 export interface DelimitedImport {
@@ -51,6 +52,8 @@ export const PAGE_ROWS = 1024
 const FREE_PAGES = 4
 /** rows read before the header (column widths) is reported, when the file has that many */
 const HEADER_ROWS = 5000
+/** the widest a column is made for its text, in characters */
+const MAX_WIDTH_CHARS = 60
 /** texts this short are shared between the cells holding the same one */
 const INTERN_MAX = 40
 const POOL_MAX = 100_000
@@ -207,7 +210,8 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
       size += bytes
     }
   }
-  return { name: importName(imp.source, name), parts, cols: d.colInfo }
+  // (the widths are sent as set ones: what is there for a view to measure only is none, and nothing of it goes along)
+  return { name: importName(imp.source, name), parts, cols: d.colInfo.filter((c) => !saysNothing(c)).map(({ fit: _, ...c }) => c) }
 }
 
 async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport): Promise<void> {
@@ -540,6 +544,8 @@ class Parser {
   cells = 0
   /** longest text per column, until the header is reported */
   private widths: number[] | null
+  /** the longest text of each column so far, for a view to measure (`ColInfo.fit`) */
+  private longest: string[] = []
   /** columns of the widest row that had text past the last column a sheet has (0: none did) */
   widest = 0
 
@@ -645,7 +651,11 @@ class Parser {
     if (w && v.length > (w[c] ?? 0)) {
       // a multi-line text is as wide as its longest line
       const len = v.includes('\n') ? longestLine(v) : v.length
-      if (len > (w[c] ?? 0)) w[c] = len
+      if (len > (w[c] ?? 0)) {
+        w[c] = len
+        // (of a multi-line text, the longest line)
+        if (len <= MAX_WIDTH_CHARS - 2) this.longest[c] = v.length === len ? v : v.split('\n').find((l) => l.length >= len)!
+      }
     }
   }
 
@@ -675,8 +685,11 @@ class Parser {
     this.widths = null
     const info: ColInfo[] = []
     w?.forEach((len, c) => {
-      if (len > 9) info.push({ min: c, max: c, w: Math.round(Math.min(60, len + 2) * 7) })
+      // (the width is a guess from the digits of Calibri: the view measures the text in the font it draws with. A column
+      // of 8 or 9 characters keeps the default width here, and may want more there. One cut off at the cap stays.)
+      if (len > 7) info.push({ min: c, max: c, w: len > 9 ? Math.round(Math.min(MAX_WIDTH_CHARS, len + 2) * 7) : DEFAULT_COL_W, ...(len <= MAX_WIDTH_CHARS - 2 ? { fit: this.longest[c] } : {}) })
     })
+    this.longest = []
     return info
   }
 }

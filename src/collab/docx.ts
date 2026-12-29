@@ -24,7 +24,7 @@ import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
-import { normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
+import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
@@ -259,6 +259,44 @@ function editedAt(before: Paragraph, next: Paragraph, keep?: [head: number, tail
   const [at, del, n] = cut
   const ins = sliceRuns(next.runs as RRun[], at, at + n) as Inline[]
   return diffRuns(spliceRuns(before.runs, at, del, ins), next.runs) ? d : { at, del, ins }
+}
+
+/**
+ * The field marks (and instructions) of `before` that the edit `d` leaves where they were, though its one range is over
+ * them: an edit made at the same time is not to take them for deleted and put in anew, which would give a field two of one
+ */
+function keptMarks(before: Inline[], d: { at: number; del: number; ins: Inline[] }): Kept[] {
+  if (!d.del || !d.ins.length) return []
+  const marks = fieldUnits(before as RRun[])
+  if (!marks.size) return []
+  const out: Kept[] = []
+  /** where each shape of the new text stands, and how many of those places are behind the last one kept */
+  const put = new Map<string, { at: number[]; next: number }>()
+  let o = 0
+  for (const r of d.ins) {
+    if (r.t === 'shape') {
+      const key = atomKey(r)
+      let places = put.get(key)
+      if (!places) put.set(key, (places = { at: [], next: 0 }))
+      places.at.push(o)
+    }
+    o += plen([r as RRun])
+  }
+  let from = 0
+  let to = 0
+  for (const r of sliceRuns(before as RRun[], d.at, d.at + d.del) as Inline[]) {
+    const places = marks.has(d.at + from) ? put.get(atomKey(r)) : undefined
+    while (places && places.next < places.at.length && places.at[places.next] < to) places.next++
+    const at = places?.at[places.next]
+    if (at !== undefined) {
+      const last = out[out.length - 1]
+      if (last && last[0] + last[2] === from && last[1] + last[2] === at) last[2]++
+      else out.push([from, at, 1])
+      to = at + 1
+    }
+    from += plen([r as RRun])
+  }
+  return out
 }
 
 export function spliceRuns(runs: Inline[], at: number, del: number, ins: Inline[]): Inline[] {
@@ -742,7 +780,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         const d = editedAt(b[0], n[0], c.keep)
         if (!d) return
         const look = !c.over && runsText(d.ins as RRun[]) === runsText(sliceRuns(b[0].runs as RRun[], d.at, d.at + d.del))
-        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}), ...(look ? { look } : {}) }, [{ t: 'paras', before: b, next: n }])
+        const kept = keptMarks(b[0].runs, d)
+        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}), ...(look ? { look } : {}), ...(kept.length ? { kept } : {}) }, [{ t: 'paras', before: b, next: n }])
         return
       }
       const said = replacedBy(b, n, c)
