@@ -22,7 +22,7 @@ import { APART, TCPR_ORDER, textFor, vMergeOf, withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
-import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
+import { columnsBefore, fileTable, goneWith, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { partFieldList } from './hf-fields'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
@@ -3397,7 +3397,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     return { ...tc, c: [...tc.c.slice(0, Math.max(0, at)), ...(none ? [] : [pr]), ...(rest ?? tc.c.slice(at + 1))] }
   }
 
-  /** what a cell holds: its paragraphs and the tables of the file, in the source of the cells of the file they are from. `gone`: it was deleted here, as a change: those tables with it */
+  /** what a cell holds: its paragraphs and the tables of the file, in the source of the cells of the file they are from. `gone`: the change it is deleted by, those tables with it */
   const contentOf = async (cell: CellSpec, inRow: Scope, mine: RNode | undefined, gone: TrackMark | undefined): Promise<RChild[]> => {
     const fresh = cell.made || !cell.src
     const next: (Unit & { from?: RNode })[] = []
@@ -3499,7 +3499,6 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     } else tr = { q: W + 'tr', a: '', c: [], self: false }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     let trPr = kidOf(tr, 'trPr')
-    const rowGone = row.tc?.k === 'del' && !kidOf(trPr, 'del') ? row.tc : undefined
     if (row.tc && !trPr) tr.c.splice(kidOf(tr, 'tblPrEx') ? tr.c.indexOf(kidOf(tr, 'tblPrEx')!) + 1 : 0, 0, (trPr = el(W + 'trPr')))
     if (trPr) setChange(trPr, row.tc, ['ins', 'del'], 'trPrChange')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
@@ -3594,8 +3593,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const vm = cell.rowSpan > 1 ? 'restart' : undefined
       // (the element of a cell that stays: what it declares, its content need not)
       const element = mine && moved(mine, scopeOf(doc, mine), inRow)
-      const cellGone = cell.tc?.k === 'del' && !kidOf(kidOf(mine, 'tcPr'), 'cellDel') ? cell.tc : undefined
-      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, rowGone ?? cellGone)
+      const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, goneWith(spec.rows, ri, cell))
       const home = mine && rows[source.get(mine)!.row]
       // (else a merged cell that moved down a row, or a new one: in the place of the one that went on from it)
       const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))

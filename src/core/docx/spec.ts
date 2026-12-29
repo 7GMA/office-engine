@@ -70,9 +70,16 @@ export const CHANGED_FILL = { ins: 'rgba(26, 115, 232, 0.12)', del: 'rgba(217, 4
 // (a deletion of someone's insertion goes either way: accepted, the deletion takes it out; rejected, so does the insertion)
 export const goesWith = (tc: TrackMark, accept: boolean): boolean => (accept ? tc.k === 'del' : tc.k === 'ins' || !!tc.ins)
 
-/** what cell `c` of row `r` holds as it is shown: a table in a cell that is deleted is not edited, and is deleted with it */
-export function shownIn(c: TableCell, r: TableRow): Block[] {
-  const tc = [c.tc, r.tc].find((x) => x?.k === 'del')
+/** the deletion that takes cell `c`, which starts in row `ri`: its own, or that of its row (a merged cell goes with the last of its rows) */
+export function goneWith(rows: { tc?: TrackMark | null }[], ri: number, c: { tc?: TrackMark | null; rowSpan: number }): TrackMark | undefined {
+  if (c.tc?.k === 'del') return c.tc
+  if (rows[ri].tc?.k !== 'del') return undefined
+  return rows.slice(ri, ri + Math.max(1, c.rowSpan)).every((r) => r.tc?.k === 'del') ? rows[ri].tc! : undefined
+}
+
+/** what cell `c`, which starts in row `ri` of `rows`, holds as it is shown: a table in a cell that is deleted is not edited, and is deleted with it */
+export function shownIn(rows: TableRow[], ri: number, c: TableCell): Block[] {
+  const tc = goneWith(rows, ri, c)
   if (!tc || !c.blocks.some((b) => b.t === 'tbl')) return c.blocks
   const gone = (b: Block): Block =>
     b.t === 'p'

@@ -2684,7 +2684,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const instead = prev?.t !== 'tbl' && this.isEmptyPara(bi)
     const after: Block[] = instead ? [t, p] : [p, t]
     const nextBlock = this.st.blocks[bi + 1]
-    if (!instead && (!nextBlock || nextBlock.t !== 'p')) after.splice(0, 2, this.endsNew(p), t, this.emptyPara(p))
+    if (!instead && (!nextBlock || nextBlock.t !== 'p')) {
+      const [a, b] = this.parted(p, this.emptyPara(p))
+      after.splice(0, 2, a, t, b)
+    }
     const at = { pa: `${instead ? bi : bi + 1}.0.0.0`, o: 0 }
     this.replaceBlocks(bi, 1, after, { a: at, f: at })
   }
@@ -2694,9 +2697,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     return this.tracking ? insertedTable(t, this.mark(), !this.client.info?.imported) : t
   }
 
-  /** `p`, which ends anew: suggesting, that is inserted, and what comes after the table put in goes on from it when it is rejected */
-  private endsNew(p: Paragraph): Paragraph {
-    return this.tracking && !this.client.info?.imported && !p.end ? { ...p, end: this.mark(), edited: true } : p
+  /** `a` and `b`, one paragraph until a table was put in between: suggesting, `a` ends anew, and is one with `b` again when that is rejected */
+  private parted(a: Paragraph, b: Paragraph): [Paragraph, Paragraph] {
+    return this.tracking && !this.client.info?.imported ? [{ ...a, end: this.mark(), edited: true }, { ...b, end: a.end ?? b.end }] : [a, b]
   }
 
   /** an empty paragraph for a cell like `tpl` */
@@ -3334,7 +3337,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     } else {
       const [a, b] = this.split(p, l, r, false)
       this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), o)
-      next = [this.endsNew(a), t, b]
+      const [before, rest] = this.parted(a, b)
+      next = [before, t, rest]
       caret = String(bi + 2)
     }
     const to = { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } }

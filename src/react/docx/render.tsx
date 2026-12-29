@@ -737,7 +737,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       }}
     >
       {!rest &&
-        shownIn(c, t.rows[ri]).map((b, i) => (
+        shownIn(t.rows, ri, c).map((b, i) => (
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}

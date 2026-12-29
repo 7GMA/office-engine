@@ -44,7 +44,7 @@ export function without(t: Table, back: boolean, mk: NewPara): Table | null {
   const rows = out.rows.map((r, ri): TableRow => {
     const left = r.cells.filter((c) => c.tc !== GOES)
     const before = r.before && r.before - goes.slice(0, r.before).filter(Boolean).length
-    return { ...r, ...(r.before === undefined ? {} : { before }), cells: left, ...(left.length || (under.has(ri) && (back || !r.cells.length)) ? {} : { tc: GOES }) }
+    return { ...r, ...(r.before === undefined ? {} : { before }), cells: left, ...(left.length || (under.has(ri) && (back || (!r.cells.length && !goes.includes(true)))) ? {} : { tc: GOES }) }
   })
   const total = out.cols.reduce((a, b) => a + b, 0)
   const cols = out.cols.filter((_, g) => !goes[g])

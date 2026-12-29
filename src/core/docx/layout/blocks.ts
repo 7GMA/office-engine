@@ -469,7 +469,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
       const cw = edges[Math.min(g + span, cols.length)] - cx
       const pad = cell.pad.map((v) => v * PX) as [number, number, number, number]
       const inner = Math.max(1, cw - pad[1] - pad[3])
-      const content = await stack(over(inCell(env, inner), cell.shd), shownIn(cell, row), inner, f, depth)
+      const content = await stack(over(inCell(env, inner), cell.shd), shownIn(t.rows, ri, cell), inner, f, depth)
       const tc = cell.tc ?? row.tc
       cells.push({ cell, ri, g, x: cx, w: cw, content, pad, ...(color(cell.shd) ? { shd: color(cell.shd) } : {}), ...(tc ? { tint: color(CHANGED_FILL[tc.k]) } : {}) })
       g += span

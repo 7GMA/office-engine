@@ -200,13 +200,43 @@ describe('the commands of the table menu', () => {
     expect(xml).toContain('>in</w:delText>')
     expect(xml.match(/<w:trPr><w:del /g)).toHaveLength(2)
     const { rows } = d.blocks[1] as Table
-    const inner = shownIn(rows[0].cells[0], rows[0])[0]
+    const inner = shownIn(rows, 0, rows[0].cells[0])[0]
     expect(shown([inner])).toEqual([['-[-in]']])
-    expect(shownIn(rows[1].cells[0], rows[1])).toBe(rows[1].cells[0].blocks)
+    expect(shownIn(rows, 1, rows[1].cells[0])).toBe(rows[1].cells[0].blocks)
     expect(await decided(d, false)).toEqual(['a', ['in/under', 'z1'], 'z'])
     expect(await decided(d, true)).toEqual(['a', ['z1'], 'z'])
     d.ed.undo()
     expect(await d.xml()).toBe(before)
+    d.close()
+  })
+
+  test('a table in a merged cell goes with the last row of the cell; one deleted already stays as it is', async () => {
+    const inner = table(1, row(['in']))
+    const d = await open(para('a') + table(2, row([cell(inner + para('under'), '<w:vMerge w:val="restart"/>'), 'b1']), row([cell('', '<w:vMerge/>'), 'b2']), row(['c', 'b3'])) + para('z'))
+    const nested = () => shown([shownIn((d.blocks[1] as Table).rows, 0, (d.blocks[1] as Table).rows[0].cells[0])[0]])
+    at(d, '1.0.1.0')
+    d.ed.tableOp('delRow')
+    expect(await d.xml()).toContain('>in</w:t>')
+    expect(nested()).toEqual([['in']])
+    expect(await decided(d, true)).toEqual(['a', ['in/under|b2', 'c|b3'], 'z'])
+    at(d, '1.1.0.0')
+    d.ed.tableOp('delRow')
+    const xml = await d.xml()
+    expect(xml).toContain('>in</w:delText>')
+    expect(nested()).toEqual([['-[-in]']])
+    expect(await decided(d, true)).toEqual(['a', ['c|b3'], 'z'])
+    expect(await decided(d, false)).toEqual(['a', ['in/under|b1', 'b2', 'c|b3'], 'z'])
+    // (written again from that file: nothing is marked twice)
+    const again = await d.reopen()
+    again.ed.author = () => 'Eve'
+    again.ed.setTracking(true)
+    again.ed.input.lastSel = caret('1.2.0.0')
+    again.ed.tableOp('delRow')
+    const twice = await again.xml()
+    expect(problems(twice)).toEqual([])
+    const part = (x: string) => x.slice(x.indexOf('<w:tbl>', x.indexOf('<w:tbl>') + 1), x.indexOf('</w:tbl>')).replace(/w:id="\d+"/g, '')
+    expect(part(twice)).toBe(part(xml))
+    again.close()
     d.close()
   })
 
@@ -244,6 +274,7 @@ describe('the commands of the table menu', () => {
       [para('one') + table(1, row(['x'])) + para('z'), '0', ['one', ['x'], 'z']],
       [broken + table(1, row(['x'])) + para('z'), '0', ['u', 'v', ['x'], 'z']],
       [para('one') + para('last'), '1', ['one', 'last']],
+      [`<w:p><w:pPr><w:rPr><w:del w:id="1" ${BY}/></w:rPr></w:pPr><w:r><w:t>one</w:t></w:r></w:p>` + table(1, row(['x'])) + para('z'), '0', ['one', ['x'], 'z']],
     ] as const) {
       const d = await open(body)
       at(d, pa, 1)
@@ -251,7 +282,7 @@ describe('the commands of the table menu', () => {
       expect(await decided(d, false)).toEqual([...back])
       expect((await decided(d, true)).filter((x) => JSON.stringify(x) === '[""]')).toHaveLength(1)
       d.ed.undo()
-      expect(await file(d)).toEqual([...back])
+      expect((await file(d)).map((x) => (x === 'one¶-' ? 'one' : x))).toEqual([...back])
       d.close()
     }
   })
