@@ -577,6 +577,7 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
     items.pop()
     const { href, title, def } = target
     const c = note(open.image ? 'picture' : def ? 'reference' : 'link', open.from - (open.image ? 2 : 1), target.end, s.slice(open.from, i) || href, href)
+    if (c && title) c.title = title
     items.push(open.image ? { t: 'image', src: href, title, def, children, ...(c ? { made: c } : {}) } : { t: 'link', href, title, def, children, ...(c ? { made: c } : {}) })
     if (!open.image) inactive = brackets.length
     return target.end
@@ -702,7 +703,7 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
             continue
           }
           // (nothing makes a link of it: it is one piece of the text)
-          if (c && s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          if (c && s[end] !== '(' && s[end] !== '[' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue

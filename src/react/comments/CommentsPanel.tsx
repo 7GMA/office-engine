@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { initialsOf, timeText, type CommentUser, type DocComment } from '../../core/comments'
 import { PEER_COLORS } from '../../collab/protocol'
+import { deepActive, focusDocument, returnToDocument } from '../common/focus'
 import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { ConfirmDialog } from '../common/Dialog'
 import { Icon } from '../edit/Toolbar'
@@ -186,8 +187,13 @@ export function Composer(props: {
           }
           if (e.key === 'Escape') {
             e.preventDefault()
+            const root = e.currentTarget.closest('.de-root')
             if (pop) setPop(null)
-            else props.onCancel?.()
+            else if (props.onCancel) {
+              // (the box goes with what it held: the keyboard is not left on the page)
+              returnToDocument(e.currentTarget)
+              props.onCancel()
+            } else if (root) focusDocument(root)
             return
           }
           if (e.key === 'Enter' && !e.shiftKey) {
@@ -389,6 +395,14 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
   const [confirm, setConfirm] = useState<DocComment | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const listRef = useRef<HTMLDivElement>(null)
+  // closed with the keyboard in it: back to the document
+  const panelRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const el = panelRef.current
+    return () => {
+      if (el?.contains(deepActive(el.ownerDocument))) returnToDocument(el)
+    }
+  }, [])
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 60_000)
     return () => clearInterval(id)
@@ -423,7 +437,7 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
     ...(fixed(c) ? [] : [{ label: c.parent ? str.common.delete : str.comments.deleteThread, icon: 'trash' as const, run: () => setConfirm(c) }]),
   ]
   return (
-    <aside className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && !st.draft.text.trim() && ctl.cancelDraft()}>
+    <aside ref={panelRef} className="de-cm-panel" aria-label={str.comments.panel} onKeyDown={(e) => e.key === 'Escape' && st.draft && !st.draft.text.trim() && ctl.cancelDraft()}>
       <div className="de-cm-bar" lang={langOf(str)}>
         <span className="de-cm-title">
           {str.comments.panel}

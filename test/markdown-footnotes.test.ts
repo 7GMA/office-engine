@@ -239,3 +239,24 @@ test('text with marks copied, cut or dragged within the document keeps them, as 
       d.client.destroy()
     }
 })
+
+test('what comes to stand against a mark does not take it in: the space deleted before a bracket, a colon, behind a link by its label', async () => {
+  const defs = '\n\n[^1]: Note.\n\n[r]: https://e.org "T"\n'
+  for (const [md, at, want] of [['a[^1] (x) b', 2, 'a[^1]\\(x) b'], ['[^1] : b', 1, '[^1]\\: b'], ['a [r] [^1] b', 3, 'a [r][][^1] b'], ['a [li](https://e.org "T") [^1] b', 4, 'a [li](https://e.org "T")[^1] b']] as const) {
+    expect(await edited(md + defs, (d) => opDelete(d.ed, { a: { pa: '0', o: at }, f: { pa: '0', o: at + 1 } }))).toEqual({ text: want + defs, lost: [] })
+    expect((await read(want + defs)).notes).toEqual([['1', 'Note.']])
+  }
+})
+
+test('a link with a title and a mark in its text pasted into another file keeps the title; the mark stays behind', async () => {
+  const d = await open('a [li[^1]nk](https://e.org "T") b\n\n[^1]: Note.\n')
+  const other = await open('Z\n')
+  const data = new Map<string, string>()
+  const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+  d.ed.copy({ a: { pa: '0', o: 2 }, f: { pa: '0', o: 7 } }, dt, false)
+  other.ed.pasteRich(caret({ pa: '0', o: 1 }), dt)
+  for (let i = 0; i < 300 && (i < 4 || other.ed.busy); i++) await new Promise<void>((r) => setImmediate(r))
+  expect(await other.save()).toEqual({ text: 'Z[link](https://e.org "T")\n', lost: [] })
+  d.client.destroy()
+  other.client.destroy()
+})

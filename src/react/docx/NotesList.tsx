@@ -4,9 +4,11 @@
  */
 import { memo, type CSSProperties, type Ref } from 'react'
 import { cssColor } from '../../core/color'
+import { listPlaces } from '../../core/docx/structure'
 import type { Block } from '../../core/docx/types'
+import { beside } from '../../core/docx/spacing'
 import { langOf, useStrings } from '../strings'
-import { BlockView, frameOf, spaceAround, type RenderCtx } from './render'
+import { BlockView, frameOf, placeOf, spaceAround, type RenderCtx } from './render'
 import { eachParagraph, type Notes } from './walk'
 
 /** each note referred to in `blocks`, in the order of the references, with the mark its reference shows */
@@ -30,16 +32,19 @@ export function notesList(blocks: Block[], notes: Notes, ctx: RenderCtx, docStyl
   return (
     <div className="de-print-notes de-doc" style={{ ...docStyle, background: cssColor(back) }}>
       <hr />
-      {[...cited].map(([key, note]) => (
-        <div key={key} id={`note-${key}`} className="de-print-note">
-          <a href={`#noteref-${key}`}>{note.label} ↩</a>
-          <div>
-            {note.blocks.map((b, i) => (
-              <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} frame={frameOf(note.blocks, i)} />
-            ))}
+      {[...cited].map(([key, note]) => {
+        const places = listPlaces(note.blocks)
+        return (
+          <div key={key} id={`note-${key}`} className="de-print-note">
+            <a href={`#noteref-${key}`}>{note.label} ↩</a>
+            <div>
+              {note.blocks.map((b, i) => (
+                <BlockView key={i} block={b} ctx={ctx} place={placeOf(places, b)} {...spaceAround(b, beside(note.blocks, i, -1), beside(note.blocks, i, 1), ctx.addSpace)} frame={frameOf(note.blocks, i)} />
+              ))}
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -88,6 +93,7 @@ export const NotesBelow = memo(function NotesBelow({ root, cited, notes, ctx, to
       <div className="de-doc" style={{ ...docStyle, zoom, padding: `24px ${sides[1]}pt 24px ${sides[0]}pt` } as CSSProperties}>
         {(JSON.parse(cited) as [string, string][]).map(([id, mark]) => {
           const blocks = notes.foot.get(id) ?? []
+          const places = listPlaces(blocks)
           return (
             <div key={id} className="de-footnote" data-footnote={id}>
               <button type="button" lang={langOf(str)} title={str.docx.backToMark(mark)} aria-label={str.docx.backToMark(mark)} onClick={() => onBack(id)}>
@@ -95,7 +101,7 @@ export const NotesBelow = memo(function NotesBelow({ root, cited, notes, ctx, to
               </button>
               <div>
                 {blocks.map((b, i) => (
-                  <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, blocks[i - 1], blocks[i + 1], ctx.addSpace)} frame={frameOf(blocks, i)} />
+                  <BlockView key={i} block={b} ctx={ctx} place={placeOf(places, b)} {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)} frame={frameOf(blocks, i)} />
                 ))}
               </div>
             </div>

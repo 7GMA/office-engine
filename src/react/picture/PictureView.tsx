@@ -77,7 +77,7 @@ export function PictureView({ client }: { client: DocumentClient }) {
       </div>
     )
   return (
-    <div className="de-scroll de-picture" data-testid="de-picture">
+    <div className="de-scroll de-picture" data-testid="de-picture" tabIndex={0}>
       <img src={pic.url} alt={pic.alt} draggable={false} onError={() => setPic({ error: t.picture.notRead })} style={{ width: `${pic.w}px`, height: `${pic.h}px` }} />
     </div>
   )

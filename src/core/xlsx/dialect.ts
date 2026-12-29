@@ -34,11 +34,8 @@ export function plainDialect(format: 'csv' | 'tsv', signs?: ShownSigns): TextDia
   return signs?.decimal === ',' ? { ...PLAIN, sep: ';', decimal: ',' } : PLAIN
 }
 
-/** a table with this separator, as it was always written */
-export const separated = (sep: string): TextDialect => ({ ...PLAIN, sep })
-
-/** the decimal mark of a file is that of most of its first numbers with one: this many */
-const FIRST = 10_000
+/** a table with this separator. Between semicolons the decimal mark is the comma: so a `;` file is read (`fieldSigns`) */
+export const separated = (sep: string): TextDialect => ({ ...PLAIN, sep, ...(sep === ';' ? { decimal: ',' as const } : {}) })
 
 /** What a file shows of its form while its fields are read. */
 export class FormReader {
@@ -51,10 +48,6 @@ export class FormReader {
   private blanks = { quoted: 0, bare: 0 }
   /** a text was in quotes that did not need them */
   private wanton = false
-  /** the decimal mark of the file, once it is settled */
-  private decimal?: '.' | ','
-  /** the first numbers written with a comma, and with a point, until then */
-  private first: [key: number, value: number, mark: '.' | ','][] = []
 
   constructor(
     readonly sep: string,
@@ -62,15 +55,13 @@ export class FormReader {
     private readonly bom: boolean,
     /** where a number written with the other mark than the file's says so (`CellXtra.mark`) */
     private readonly xtra: Map<number, CellXtra>,
-  ) {
-    if (sep !== ';') this.decimal = '.'
-  }
+    /** the decimal mark of the file, as its numbers are read (`fieldSigns`) */
+    private readonly decimal: '.' | ',' = '.',
+  ) {}
 
   /** for rows that are read from the file again: they say nothing new of its form, only of their own numbers (put in `xtra`) */
   again(xtra: Map<number, CellXtra>): FormReader {
-    const form = new FormReader(this.sep, this.encoding, this.bom, xtra)
-    form.decimal = this.settle()
-    return form
+    return new FormReader(this.sep, this.encoding, this.bom, xtra, this.decimal)
   }
 
   field(kind: 'texts' | 'numbers' | 'blanks', quoted: boolean, text: string): void {
@@ -83,27 +74,11 @@ export class FormReader {
    * decimal commas is read as a number a bit over one, and means another one to whoever wrote it: as `1,234` it would
    * be wrong for both. So a cell with the other mark than the file's keeps it.
    */
-  number(key: number, value: number, text: string): void {
+  number(key: number, value: number, text: string, format?: string): void {
     const mark = text.includes(',') ? ',' : text.includes('.') ? '.' : undefined
-    if (!mark) return
-    if (this.decimal) this.keep(key, value, mark)
-    else if (this.first.push([key, value, mark]) === FIRST) this.settle()
-  }
-
-  private keep(key: number, value: number, mark: '.' | ','): void {
-    // (a whole number is written without a mark)
-    if (mark !== this.decimal && !Number.isInteger(value)) this.xtra.set(key, { t: T_NUM, v: value, mark })
-  }
-
-  /** the decimal mark of the file, from the numbers read so far when it was not known yet */
-  settle(): '.' | ',' {
-    if (!this.decimal) {
-      const points = this.first.filter((x) => x[2] === '.').length
-      this.decimal = points * 2 > this.first.length ? '.' : ','
-      for (const x of this.first) this.keep(...x)
-      this.first = []
-    }
-    return this.decimal
+    // (grouped, the mark it has is the other one by its grouping: `1.000` among decimal commas. A whole number without
+    // a format is written without a mark.)
+    if (mark && mark !== this.decimal && !format?.includes('#') && (format || !Number.isInteger(value))) this.xtra.set(key, { t: T_NUM, v: value, mark })
   }
 
   /** the form, as far as the file was read */
@@ -112,7 +87,7 @@ export class FormReader {
     const all = wanton && !texts.bare && !numbers.bare
     return {
       sep: this.sep,
-      decimal: this.settle(),
+      decimal: this.decimal,
       quotes: all ? 'all' : wanton && !texts.bare ? 'texts' : 'needed',
       ...(blanks.quoted && !blanks.bare ? { quotedBlanks: true } : {}),
       eol: this.eol ?? PLAIN.eol,
@@ -123,6 +98,22 @@ export class FormReader {
       ...(this.ascii && !this.bom && this.encoding === 'utf-8' ? { ascii: true } : {}),
     }
   }
+}
+
+/** the formats a field of a text file, or an amount typed into one, takes: a sign or a currency, decimals, `%` */
+const AMOUNT = /^\+?(?:"?[$€£¥]"?)?(?:#,##0|0)(?:\.0+)?(?:%| ?"?[€₫]"?)?(?:;-(?:#,##0|0)(?:\.0+)?)?$/
+
+/**
+ * `format` with the decimals `v` needs, where it has fewer: what is downloaded of a text file loses no digit (`$5`
+ * typed over with `$5.50` is not `$6`). Undefined: the format shows all of it, or is none of a text file's.
+ */
+export function everyDigit(v: number, format: string): string | undefined {
+  if (!AMOUNT.test(format)) return undefined
+  // (15 digits: all a computed number is sure of)
+  const [, decimals = '', exponent = '0'] = /^-?\d+(?:\.(\d+))?(?:e([-+]\d+))?$/.exec(String(Number((format.includes('%') ? v * 100 : v).toPrecision(15)))) ?? []
+  const need = Math.min(30, decimals.length - Number(exponent))
+  if (need <= (/\.(0+)/.exec(format)?.[1].length ?? 0)) return undefined
+  return format.replace(/(#,##0|0)(\.0+)?/g, `$1.${'0'.repeat(need)}`)
 }
 
 /** a field as it is written; `text`: it is no number and no boolean */

@@ -7,15 +7,19 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
+import { shownBlocks } from '../hidden'
+import { keepBreak, keptRows, repeatsHead } from '../keep-rows'
+import { withoutHidden } from '../table-look'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
-import { borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection } from '../sections'
+import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
+import { Tagger, type ParaTags } from './tags'
 import { blocksKey, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
 
 export interface FlowInput {
@@ -32,6 +36,8 @@ export interface FlowOptions {
   now?: Date
   /** what the pages may hold, in units (default LIMIT_HELD) */
   limit?: number
+  /** name on every drawing command what it is content of, for a tagged PDF */
+  tagged?: boolean
 }
 
 type Section = DocSection & { blocks: Block[] }
@@ -67,7 +73,7 @@ interface PageState extends PageNumbering {
   used: number[]
   floats: Placed[]
   /** the footnotes at its foot, a long one in part: each at the text column it was put under */
-  notes: { part: Part; x: number; w: number }[]
+  notes: { part: Part; x: number; w: number; key: string }[]
   notesH: number
   /** notes of the pages before go on on it: they take room from the text, and nothing is forced past them */
   carried: boolean
@@ -84,6 +90,10 @@ interface PageState extends PageNumbering {
   units: Unit[]
   /** the first unit of the columns of the section on the page */
   region: number
+  /** a column break is in them: they are as long as it makes them */
+  broken?: boolean
+  /** lines stand between them */
+  sep?: boolean
   /** the sections whose text is on the page */
   secs: Set<number>
   /** the header's and the footer's heights the text was placed by */
@@ -150,7 +160,7 @@ export function held(items: DrawItem[]): number {
 
 /** Flows a document into pages of drawing commands. */
 export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): Promise<Page[]> {
-  const { input, marks } = await styledInput(given)
+  const { input, marks } = await styledInput(withoutGone(given))
   // the fields of the body that need what a whole pass finds: a second pass shows them (a third when pages moved)
   const late = input.blocks.some(function has(b: Block): boolean {
     if (b.t === 'p') return b.runs.some((x) => (x.t === 'field' && x.kind === 'NUMPAGES') || ((x.t === 'text' || x.t === 'ref') && !!x.fld && /^\s*PAGEREF/i.test(x.fld)) || (x.t === 'box' && x.blocks.some(has)))
@@ -184,6 +194,20 @@ export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): 
     if (renumbered && pass === 2) room = true
   }
   return pages
+}
+
+/** the input without the paragraphs and rows that are hidden whole (`goneParagraph`) */
+function withoutGone(input: FlowInput): FlowInput {
+  const notes = (m: Map<string, Block[]>) => new Map([...m].map(([id, blocks]) => [id, shownBlocks(blocks)]))
+  return {
+    ...input,
+    blocks: shownBlocks(input.blocks),
+    hf: async (id) => {
+      const blocks = await input.hf(id)
+      return blocks && shownBlocks(blocks)
+    },
+    notes: { foot: notes(input.notes.foot), end: notes(input.notes.end) },
+  }
 }
 
 /** the input with its notes, and what refers to them, showing these numbers */
@@ -249,6 +273,7 @@ class Flow {
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
+    if (opts.tagged) this.tagger = new Tagger()
     input.blocks.forEach((b, i) => this.bodyAt.set(b, i))
   }
 
@@ -283,6 +308,9 @@ class Flow {
     }
   }
 
+  /** the structure of this pass's pages, when they are tagged */
+  private tagger?: Tagger
+
   /** a header or footer drawn with the pages known is not as high as when the text was placed */
   hfMoved = false
 
@@ -304,7 +332,7 @@ class Flow {
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i]
         if (b.t === 'p') i = await this.placeParas(blocks, i)
-        else if (b.t === 'tbl') await this.placeTable(b)
+        else if (b.t === 'tbl') await this.placeTable(blocks, i)
       }
     }
     await this.endnotes()
@@ -394,9 +422,10 @@ class Flow {
     this.holdHf(fb.key, foot)
     page.hfKeys = [hb.key, fb.key]
     page.hfH = [head?.h ?? 0, foot?.h ?? 0]
-    page.top = Math.max(setup.mt * PX, head ? setup.header * PX + head.h : 0)
-    page.bottom = Math.min((setup.h - setup.mb) * PX, foot ? (setup.h - setup.footer) * PX - foot.h : Infinity)
-    if (page.bottom - page.top < 24) page.bottom = page.top + 24
+    const { mt, mb } = textArea(setup, (head?.h ?? 0) / PX, (foot?.h ?? 0) / PX)
+    page.top = mt * PX
+    page.bottom = (setup.h - mb) * PX
+    if (page.bottom - page.top < LEAST_TEXT) page.bottom = page.top + LEAST_TEXT
     this.frames(page, page.top)
     this.pages.push(page)
     this.page = page
@@ -417,11 +446,27 @@ class Flow {
     const gap = n > 1 ? (s.colGap ?? 36) * PX : 0
     const width = (s.w - s.ml - s.mr) * PX
     const w = Math.max(1, (width - gap * (n - 1)) / n)
-    page.frames = Array.from({ length: n }, (_, k) => ({ x: s.ml * PX + k * (w + gap), w, top }))
+    this.separate(page)
+    page.frames = s.colOwn ? columnsIn(s).map((c) => ({ x: (s.ml + c.x) * PX, w: Math.max(1, c.w * PX), top })) : Array.from({ length: n }, (_, k) => ({ x: s.ml * PX + k * (w + gap), w, top }))
+    page.sep = s.colSep
     page.col = 0
     page.y = top
     page.used = page.frames.map(() => top)
     page.region = page.units.length
+    page.broken = false
+  }
+
+  /** the lines between the columns the text of a section reached on the page, as long as the longest of them */
+  private separate(page: PageState) {
+    if (!page.sep || !page.col) return
+    const top = page.frames[0].top
+    const bottom = Math.max(page.y, ...page.used)
+    if (bottom <= top) return
+    for (let k = 1; k <= page.col; k++) {
+      const a = page.frames[k - 1]
+      const x = (a.x + a.w + page.frames[k].x) / 2
+      page.body.push({ t: 'path', d: [{ k: 'M', x, y: top }, { k: 'L', x, y: bottom }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.5 * PX } })
+    }
   }
 
   /** something of the text is on the page: the page is one of its section's (SECTIONPAGES) */
@@ -454,7 +499,8 @@ class Flow {
     const n = page.frames.length
     const units = page.units.slice(page.region).filter((u) => u.h > 0 || u.items[1] > u.items[0])
     this.keptNext = false
-    if (n < 2 || units.length < 2) return
+    // (lines cannot be moved between columns of different widths)
+    if (n < 2 || units.length < 2 || page.broken || page.setup.colOwn) return
     const top = page.frames[0].top
     /** the height of what stays together from each unit on (0: it goes with the one before), and the columns' height */
     let runs: number[] = []
@@ -498,6 +544,7 @@ class Flow {
       y += u.h
       bottom = Math.max(bottom, top + y)
     }
+    page.col = col
     page.y = bottom
     page.used = page.used.map(() => bottom)
   }
@@ -599,10 +646,11 @@ class Flow {
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
-  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true): Placed {
+  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true, tags?: ParaTags): Placed {
     const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
+    if (tags) Tagger.float(tags, out, fo.inl.t === 'box' ? undefined : { alt: fo.inl.alt }, [box.x, box.y, box.w, box.h])
     for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
     if (wraps && box.fl.wrap !== 'none') page.floats.push(box)
     return box
@@ -669,18 +717,89 @@ class Flow {
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
   private async firstPart(blocks: Block[], i: number): Promise<number> {
     const b = blocks[i]
-    if (b.t === 'tbl') {
-      const tb = await this.tableBox(b)
-      let h = 0
-      for (let r = 0; r <= Math.min(tb.head, tb.rows.length - 1); r++) h += tb.rows[r].h
-      return h
-    }
     if (b.t !== 'p') return 0
     const pb = await this.box(b, blocks, i, this.frame, null)
     const n = pb.lines.length
     if (b.ps.keepLines) return partH(pb, 0, n, false)
     const k = b.ps.widowControl !== false ? Math.min(n, n <= 3 ? n : 2) : 1
     return partH(pb, 0, k, false)
+  }
+
+  /**
+   * What keeping with next needs on one page from block `from` on: the paragraphs and rows that keep with the next one
+   * and the first part of what comes after them; `end`: the block it reaches. `kept`: the block they keep with (a page
+   * break before a later one ends the chain). `own`: block `from`, laid out already.
+   */
+  private async chainNeed(blocks: Block[], from: number, kept: number, own?: PBox): Promise<{ need: number; end: number }> {
+    const frame = this.frame
+    const page = this.page
+    let need = 0
+    let end = from
+    const limit = this.bottom - frame.top
+    // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
+    let memo = this.chain
+    if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
+    const seen: [number, number][] = []
+    let done = false
+    for (; end < blocks.length; end++) {
+      const b = blocks[end]
+      if (b.t === 'p' && end > kept && b.pb) {
+        done = true
+        break
+      }
+      const tail = end > kept ? memo.tail.get(end) : undefined
+      if (tail !== undefined && need + tail <= limit) {
+        need += tail
+        done = true
+        seen.length = 0
+        break
+      }
+      let h: number
+      /** nothing after this block is kept with it */
+      let last = false
+      if (b.t === 'tbl') ({ h, last } = await this.tableChain(b, limit))
+      else if (!(b.t === 'p' && b.ps.keepNext)) {
+        h = await this.firstPart(blocks, end)
+        last = true
+      } else {
+        const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
+        h = partH(bb, 0, bb.lines.length)
+      }
+      need += h
+      if (end > kept) seen.push([end, h])
+      if (last) {
+        done = true
+        break
+      }
+      if (need > limit) break
+    }
+    // (the chain ended within the page: each paragraph of it knows what follows it)
+    if ((done || end >= blocks.length) && need <= limit) {
+      let t = 0
+      for (let x = seen.length - 1; x >= 0; x--) memo.tail.set(seen[x][0], (t += seen[x][1]))
+    }
+    return { need, end }
+  }
+
+  private rowKeeps = new WeakMap<TBox, { limit: number; keeps: boolean[] }>()
+
+  /** `keptRows` of a table as laid out, once for each height of page (not again for each page of a long one) */
+  private keptOf(t: Table, tb: TBox, limit: number): boolean[] {
+    let c = this.rowKeeps.get(tb)
+    if (!c || c.limit !== limit) this.rowKeeps.set(tb, (c = { limit, keeps: keptRows(withoutHidden(t), (r) => tb.rows[r].h, limit) }))
+    return c.keeps
+  }
+
+  /** the rows of a table a chain takes in: down to the first that does not keep with the next (`last`), after the header rows */
+  private async tableChain(t: Table, limit: number): Promise<{ h: number; last: boolean }> {
+    const tb = await this.tableBox(t)
+    const keeps = this.keptOf(t, tb, limit)
+    let h = 0
+    for (let r = 0; r < tb.rows.length; r++) {
+      h += tb.rows[r].h
+      if (r >= tb.head && !keeps[r]) return { h, last: true }
+    }
+    return { h, last: !tb.rows.length }
   }
 
   /** blocks of `looseIn` up to `loose`, a chain of keep-with-next paragraphs too long for a page, are cut as any other */
@@ -691,7 +810,10 @@ class Flow {
   /** Places paragraph `i` of a section (and returns the index placed last). */
   private async placeParas(blocks: Block[], i: number): Promise<number> {
     const p = blocks[i] as Paragraph
-    if (p.pb && this.page.content) await this.newPage(this.curSec())
+    if (p.br?.col) {
+      this.page.broken = true
+      await this.advance()
+    } else if (p.pb && this.page.content) await this.newPage(this.curSec())
     // the mark left behind a page break takes no line of the new page (a number of its own would be drawn there)
     if (markOnly(p)) {
       for (const name of p.bm ?? []) this.sinkOf(this.page).anchor(name, this.page.y)
@@ -729,6 +851,12 @@ class Flow {
           pb = { ...old, m, lines: [...old.lines.slice(0, k), ...rest.map((l) => ({ ...l, top: l.top + base }))] }
         }
       }
+      // the rest of it in a column of another width: its lines are broken again from there
+      if (k > 0 && pb && Math.abs(pb.width - frame.w) > 0.01) {
+        const old: PBox = pb
+        const base: number = old.lines[k].top
+        pb = { ...old, width: frame.w, lines: [...old.lines.slice(0, k), ...breakPara(old.m, frame.w, undefined, old.lines[k].from, this.past).map((l) => ({ ...l, top: l.top + base }))] }
+      }
       if (k === 0) {
         // its floats first: they stand by the paragraph's top, and its own lines go around them
         const n0 = page.floats.length
@@ -740,54 +868,14 @@ class Flow {
           page.back.length = nb
         }
         const free = await this.box(p, blocks, i, frame, null)
-        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page)
+        const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
+        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page, true, tags)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = partH(pb, 0, n, false)
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
-          let need = 0
-          let end = i
-          const limit = this.bottom - frame.top
-          // (what the rest of a chain that fits needs, worked out once for the page: not again by each paragraph of it)
-          let memo = this.chain
-          if (!memo || memo.blocks !== blocks || memo.page !== page || memo.w !== frame.w || memo.top !== frame.top) this.chain = memo = { blocks, page, w: frame.w, top: frame.top, tail: new Map() }
-          const seen: [number, number][] = []
-          let done = false
-          for (; end < blocks.length; end++) {
-            const b = blocks[end]
-            if (b.t === 'p' && end > i && b.pb) {
-              done = true
-              break
-            }
-            const tail = end > i ? memo.tail.get(end) : undefined
-            if (tail !== undefined && need + tail <= limit) {
-              need += tail
-              done = true
-              seen.length = 0
-              break
-            }
-            if (end > i && !(b.t === 'p' && b.ps.keepNext)) {
-              const h = await this.firstPart(blocks, end)
-              need += h
-              seen.push([end, h])
-              done = true
-              break
-            }
-            let h: number
-            if (b.t === 'p') {
-              const bb = end === i ? pb : await this.box(b, blocks, end, frame, null)
-              h = partH(bb, 0, bb.lines.length)
-            } else h = await this.firstPart(blocks, end)
-            need += h
-            if (end > i) seen.push([end, h])
-            if (need > limit) break
-          }
-          // (the chain ended within the page: each paragraph of it knows what follows it)
-          if ((done || end >= blocks.length) && need <= limit) {
-            let t = 0
-            for (let x = seen.length - 1; x >= 0; x--) memo.tail.set(seen[x][0], (t += seen[x][1]))
-          }
+          const { need, end } = await this.chainNeed(blocks, i, i, pb)
           if (need > this.bottom - frame.top) (this.loose = end), (this.looseIn = blocks)
           else if (need > this.room + 0.01) {
             unplace()
@@ -907,7 +995,8 @@ class Flow {
         if (!this.bookmarks.has(name)) this.bookmarks.set(name, [page.sec, page.number])
       },
       heading: (title, level, y) => page.outline.push({ title, level, y }),
-      float: (fo, x, y) => void this.putFloat(fo, x, this.frame.w, y, page, false),
+      float: (fo, x, y, tags) => void this.putFloat(fo, x, this.frame.w, y, page, false, tags),
+      ...(this.tagger ? { tag: { tagger: this.tagger, in: this.tagger.root } } : {}),
     }
   }
 
@@ -986,10 +1075,10 @@ class Flow {
   }
 
   /** the notes (and where in them) that the pages before had no room for */
-  private carry: { st: Stack; from?: Cursor }[] = []
+  private carry: { st: Stack; from?: Cursor; key: string }[] = []
 
   /** puts what of a note goes above `end` at the foot of the page, the rest waits for the next one */
-  private putNote(note: { st: Stack; from?: Cursor }, end: number, force = false) {
+  private putNote(note: { st: Stack; from?: Cursor; key: string }, end: number, force = false) {
     const page = this.page
     const sep = page.notes.length ? 0 : this.sepH
     const room = page.bottom - page.notesH - sep - end
@@ -1000,11 +1089,11 @@ class Flow {
       if (squeezed.next === undefined) part = squeezed
     }
     if (!part.none) {
-      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w })
+      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w, key: note.key })
       page.notesH += sep + part.h
     }
     if (part.next !== undefined) {
-      this.carry.push({ st: note.st, from: part.next })
+      this.carry.push({ st: note.st, from: part.next, key: note.key })
       page.full = true
     }
   }
@@ -1025,13 +1114,16 @@ class Flow {
   /** a note called by a line placed: at the foot of the page, under `end`, where the text reaches */
   private async addNote(r: NoteRef, end = this.page.y) {
     if (r[0] !== 'foot') return
+    const key = noteKey(r)
     // (called again: it is on the page of its first mark, or goes on from there)
-    if (this.notePages.has(noteKey(r))) return
-    this.notePages.set(noteKey(r), this.page.index)
+    if (this.notePages.has(key)) return
+    this.notePages.set(key, this.page.index)
     const st = await this.noteStack(r)
     if (!st) return
-    if (this.carry.length) this.carry.push({ st })
-    else this.putNote({ st }, end)
+    // (read after the paragraph or table that calls it)
+    this.tagger?.note(key)
+    if (this.carry.length) this.carry.push({ st, key })
+    else this.putNote({ st, key }, end)
   }
 
   /** endnotes after the body, below a separator */
@@ -1048,7 +1140,7 @@ class Flow {
     for (let i = 0; i < ends.length; i++) {
       const b = ends[i]
       if (b.t === 'p') await this.placeParas(ends, i)
-      else if (b.t === 'tbl') await this.placeTable(b)
+      else if (b.t === 'tbl') await this.placeTable(ends, i)
     }
   }
 
@@ -1095,7 +1187,8 @@ class Flow {
   /** the table rows whose notes are laid out */
   private notesLaid = new WeakSet<object>()
 
-  private async placeTable(t: Table) {
+  private async placeTable(blocks: Block[], i: number) {
+    const t = blocks[i] as Table
     let tb = await this.tableBox(t)
     const n = tb.rows.length
     /** where the rows placed so far end (a row cut by a page end) */
@@ -1110,8 +1203,9 @@ class Flow {
       const sink = this.sinkOf(page)
       // the header rows again at the top of each page the table goes on on (when they leave room for a row)
       let headed = false
-      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && headH < (this.bottom - frame.top) / 2 && this.atTop) {
-        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, sink), headH))
+      if (continued && tb.head && (at?.ri ?? 0) >= tb.head && repeatsHead(headH, this.bottom - frame.top) && this.atTop) {
+        // (the repeated rows are read once, where the table begins)
+        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH))
         headed = true
       }
       // (a page holding only the repeated header rows is a page the table starts on: what does not fit goes on it)
@@ -1125,13 +1219,30 @@ class Flow {
         for (const c of tb.rows[r].cells) for (const x of c.content.notes) if (x.ref[0] === 'foot') await this.noteStack(x.ref)
         this.notesLaid.add(tb.rows[r])
       }
-      const part = tb.take(at, this.room, { force: atTop }, tb.head, this.tableNotes)
+      // rows that keep with the next are not parted from it: the part ends before the first of them that do not fit
+      const from = at?.ri ?? 0
+      const used = at?.used ?? 0
+      const limit = this.bottom - frame.top
+      // (a chain too long for a page, the table in it, is cut as any text)
+      const loose = this.looseIn === blocks && i <= this.loose
+      const keeps = loose ? [] : this.keptOf(t, tb, limit)
+      const left = (r: number) => (r === from ? tb.rows[r].h - used : tb.rows[r].h)
+      const after = keeps[n - 1] && i + 1 < blocks.length ? (await this.chainNeed(blocks, i + 1, i)).need : 0
+      const upto = keepBreak(keeps, left, from, this.room, atTop, after <= limit ? after : 0)
+      if (upto === from) {
+        await this.advance()
+        continue
+      }
+      const part = tb.take(at, this.room, { force: atTop, upto }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
       const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0)
       if (!part.none && !headOnly) {
         // (in text columns, row by row for the balancing; the rows of a merged cell together)
         if (page.frames.length > 1)
-          for (const [a, b] of part.joined) page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+          for (const [a, b] of part.joined) {
+            page.y += this.placed(() => (part.drawRows(a, b, frame.x, page.y, sink), part.rows.slice(a, b).reduce((h, v) => h + v, 0)))
+            this.keptNext = !!keeps[from + b - 1]
+          }
         else page.y += this.placed(() => (part.draw(frame.x, page.y, sink), part.h))
         // (the footnotes the lines call, at the foot of this page)
         for (const x of part.notes) await this.addNote(x.ref)
@@ -1198,11 +1309,12 @@ class Flow {
       y += this.sepH
       const sink: Sink = { items: notes, back: hfBack, anchor: () => {}, heading: () => {}, float: () => {} }
       for (const n of p.notes) {
-        n.part.draw(n.x, y, sink)
+        n.part.draw(n.x, y, this.tagger ? { ...sink, tag: { tagger: this.tagger, in: this.tagger.note(n.key) } } : sink)
         y += n.part.h
       }
     }
     // the text between the margins of a section that centers it (or puts it at the bottom)
+    this.separate(p)
     let body: DrawItem[] = p.body
     const dy = dropOf(sec.sx, p.bottom - p.notesH - Math.max(p.y, ...p.used))
     if (dy > 0) {

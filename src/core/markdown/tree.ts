@@ -42,6 +42,8 @@ export interface Construct {
   shown: string
   /** the address of a link or a picture, the TeX of a formula */
   target?: string
+  /** the title of a link or a picture */
+  title?: string
   /** a picture that is not in the document: its alt text as the document has it */
   alt?: string
   /** an address written bare: the text is the link */
