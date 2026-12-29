@@ -486,6 +486,7 @@ The viewer's `locale` ([API](api.md#numbers-typed-in-a-locale)) sets how typed n
 - **PPTX**: a slide's threads stay with it (not copied by Duplicate slide, deleted with the slide)
 - **Shared rooms**: comments are shared operations like edits — every editor sees them live, newcomers get them from the file or the history
 - **Read-only** while viewing (default: comments can be written while editing, `comments.canComment` overrides)
+- **Characters of a Word comment**: non-breaking and optional hyphens and inserted symbols (an arrow of Wingdings) are in its text, and are still there when the comment is edited
 - **A comment without a date** (a note of a workbook, a classic PowerPoint comment): in a workbook it is saved without one; in a presentation, where the file has to say one, it reads as of when the file was last saved (where the file does not say, it is saved as 1 January 1970 and shown without a date)
 
 Stored the Office way, so Word, Excel and PowerPoint show them:
@@ -494,7 +495,7 @@ Stored the Office way, so Word, Excel and PowerPoint show them:
 |--------|-----------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
 | DOCX   | `comments.xml`, `commentsExtended.xml` (threads, resolved), `commentsIds.xml`, `commentsExtensible.xml`, `people.xml` | ranges as `commentRangeStart` / `commentRangeEnd` + reference; untouched comments keep their XML (rich text); comments in headers / footnotes are read and kept |
 | XLSX   | `threadedComments/*.xml`, `persons/person.xml`, plus the legacy `comments*.xml` + VML Excel keeps next to them        | notes (legacy comments) are read as one-comment threads; a note nobody answered or changed stays a note                                                |
-| PPTX   | modern comments `comments/modernComment_*.xml`, `authors.xml`                                                         | legacy comments are read as one-comment threads and written back as modern comments                                                                    |
+| PPTX   | modern comments `comments/modernComment_*.xml`, `authors.xml`                                                         | legacy comments are read with the replies PowerPoint 2013 to 2019 write (one without is a thread of one comment) and written back as modern comments |
 
 **Times** of comments and tracked changes in a DOCX file are written as Word writes them: in `w:date` what the clock of their author said, and beside it the moment in UTC (`w16cex:dateUtc`, `w16du:dateUtc`). A moment is shown in the zone of the reader. Where a file has only `w:date` (Word before it wrote the other), the time is shown as it stands, whatever its `Z` says; so are tracked changes saved by 0.23.1 and earlier of this editor, which wrote UTC there. Those versions also saved the time of Word's comments as if it were UTC, once any comment was changed: such a comment is shown off by its author's distance from UTC. In a room both times come with the change, so every copy writes the same.
 
