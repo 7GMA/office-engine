@@ -109,3 +109,16 @@ test('the focus stays in a field outside that is typed in next', async () => {
   await until(v, ['[https://e.example] ', 'last'])
   expect(await v.page.locator('#host').inputValue()).toBe('host')
 })
+
+test('the punctuation of other scripts, and a quote behind an address', async () => {
+  const v = await open({ autoFormat: 'links typography' })
+  const cdp = await v.ctx.newCDPSession(v.page)
+  await v.page.keyboard.type('"www.e.example" ("https://e.example") ')
+  // (as an input method commits it)
+  await cdp.send('Input.insertText', { text: '「https://f.example」' })
+  await cdp.send('Input.insertText', { text: 'www.g.example。' })
+  await v.page.keyboard.press('Enter')
+  await until(v, ['“[www.e.example]” (“[https://e.example]”) 「[https://f.example]」[www.g.example]。', '', 'last'])
+  expect((await saved(v))[0]).toBe('“[www.e.example](https://www.e.example)” (“[https://e.example](https://e.example)”) 「[https://f.example](https://f.example)」[www.g.example](https://www.g.example)。')
+  expect(v.errors).toEqual([])
+})
