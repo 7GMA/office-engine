@@ -676,11 +676,24 @@ describe('a selection over a table', () => {
     d.close()
   }, 30000)
 
-  test('from a paragraph into a table, or out of one: as with tracking off, nothing goes', async () => {
-    for (const sel of [{ a: { pa: '0', o: 6 }, f: { pa: '1.1.0.0', o: 2 } }, { a: { pa: '1.0.1.0', o: 1 }, f: { pa: '2', o: 3 } }]) {
+  test('from a paragraph into a table, or out of one: the text and the cells it takes are marked, the cells stay', async () => {
+    const cases: [Parameters<typeof opDelete>[1], unknown[], unknown[]][] = [
+      [{ a: { pa: '0', o: 6 }, f: { pa: '1.1.0.0', o: 2 } }, ['Fees, [-VAT included.]', ['[-Item]|[-Price]', '[-North]|10'], 'Deposit is 30 percent.'], ['Fees, ', ['|', '|10'], 'Deposit is 30 percent.']],
+      [{ a: { pa: '1.0.1.0', o: 1 }, f: { pa: '2', o: 3 } }, ['Fees, VAT included.', ['Item|[-Price]', '[-North]|[-10]'], '[-Dep]osit is 30 percent.'], ['Fees, VAT included.', ['Item|', '|'], 'osit is 30 percent.']],
+    ]
+    for (const [sel, marked, accepted] of cases) {
       const d = await open(fees)
       opDelete(d.ed, sel)
+      await d.settle()
+      expect(await file(d)).toEqual(marked)
+      expect(await decided(d, true)).toEqual(accepted)
+      expect(await decided(d, false)).toEqual(ORIGINAL)
+      // (once more over the same: nothing new)
+      const n = d.ed.changeCount()
       opBackspace(d.ed, sel)
+      await d.settle()
+      expect(d.ed.changeCount()).toBe(n)
+      d.ed.undo()
       expect(await file(d)).toEqual(ORIGINAL)
       d.close()
     }
