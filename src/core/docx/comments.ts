@@ -11,6 +11,7 @@
 import { CommentStore, initialsOf, mentionsIn, paraIdFrom, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
 import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
+import { isSymbolFont, symbolChar } from '../symbol'
 import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'
@@ -63,13 +64,25 @@ export class DocxComments extends CommentStore<DocxCommentOrig> {
   }
 }
 
+/** what a w:sym shows as (as the body reads one): '' for a code that is no character */
+function symText(font: string | undefined, char: string | undefined): string {
+  const code = parseInt(char ?? '', 16)
+  const c = isSymbolFont(font) || !(code >= 0xf000 && code <= 0xf0ff) ? code : code - 0xf000
+  // (a control character, half of a pair, a number past the last character)
+  if (!(c >= 0x20 && c <= 0x10ffff) || (c >= 0xd800 && c <= 0xdfff)) return ''
+  return isSymbolFont(font) && c <= 0xffff ? symbolChar(font!, c) : String.fromCodePoint(c)
+}
+
 const paraText = (p: XEl): string => {
   let s = ''
   const rec = (n: XEl) => {
     for (const c of n.c) {
       if (c.n === 't') s += c.t
-      else if (c.n === 'tab') s += '\t'
+      else if (c.n === 'tab' || c.n === 'ptab') s += '\t'
       else if (c.n === 'br' || c.n === 'cr') s += '\n'
+      else if (c.n === 'noBreakHyphen') s += '\u2011'
+      else if (c.n === 'softHyphen') s += '\u00AD'
+      else if (c.n === 'sym') s += symText(c.a.font, c.a.char)
       else if (c.n !== 'rPr' && c.n !== 'pPr' && c.n !== 'del' && c.n !== 'instrText') rec(c)
     }
   }
@@ -395,17 +408,39 @@ export function numbering(store: DocxComments): (id: string) => number {
   }
 }
 
-function commentXml(c: DocComment, n: number, paraIds: string[]): string {
+/** the fonts of the symbols in a comment as read that only their font has a picture for (U+F0xx in its text), by that character */
+function symFonts(xml: string | undefined): Map<string, string> {
+  const out = new Map<string, string>()
+  if (xml?.includes('sym'))
+    each(parseRaw(xml), (n, l) => {
+      const font = l === 'sym' ? getAttr(n, 'font', true) : undefined
+      const c = font && symText(font, getAttr(n, 'char', true))
+      if (c && /^[\uF000-\uF0FF]$/.test(c) && !out.has(c)) out.set(c, font)
+    })
+  return out
+}
+
+/** the runs of a line of a comment: what Word has an element for is written as that, a symbol of `syms` with its font */
+const lineRuns = (line: string, syms: Map<string, string>): string =>
+  line
+    .split(/([\t\u2011\u00AD\uF000-\uF0FF])/)
+    .map((s, k) => {
+      if (!s) return ''
+      const font = k % 2 ? syms.get(s) : undefined
+      const el = s === '\t' ? '<w:tab/>' : s === '\u2011' ? '<w:noBreakHyphen/>' : s === '\u00AD' ? '<w:softHyphen/>' : font && `<w:sym w:font="${escAttr(font)}" w:char="${s.charCodeAt(0).toString(16).toUpperCase()}"/>`
+      return `<w:r>${el || `<w:t xml:space="preserve">${escText(s)}</w:t>`}</w:r>`
+    })
+    .join('')
+
+/** `was`: the comment as read, when it is one the file had */
+function commentXml(c: DocComment, n: number, paraIds: string[], was?: string): string {
   const lines = c.text.split('\n')
   const ini = c.author.initials ?? initialsOf(c.author.name)
   const date = c.time ? ` w:date="${escAttr(c.time)}"` : ''
+  const syms = symFonts(was)
   let body = ''
   lines.forEach((line, i) => {
-    const runs = line
-      .split('\t')
-      .map((s, k) => (k ? '<w:r><w:tab/></w:r>' : '') + (s ? `<w:r><w:t xml:space="preserve">${escText(s)}</w:t></w:r>` : ''))
-      .join('')
-    body += `<w:p w14:paraId="${paraIds[i]}" w14:textId="77777777">${i === 0 ? '<w:r><w:annotationRef/></w:r>' : ''}${runs}</w:p>`
+    body += `<w:p w14:paraId="${paraIds[i]}" w14:textId="77777777">${i === 0 ? '<w:r><w:annotationRef/></w:r>' : ''}${lineRuns(line, syms)}</w:p>`
   })
   return `<w:comment w:id="${n}" w:author="${escAttr(c.author.name)}"${date} w:initials="${escAttr(ini)}">${body}</w:comment>`
 }
@@ -464,7 +499,7 @@ export function docxCommentFiles(store: DocxComments, num: (id: string) => numbe
     } else {
       const ids = c.text.split('\n').map((_, k) => paraIdOf(c.id, k))
       paraOf.set(c.id, ids[ids.length - 1])
-      comments += commentXml(c, n, ids)
+      comments += commentXml(c, n, ids, o?.xml)
     }
   }
   const decl = (keys: (keyof typeof NS)[]) => keys.map((k) => ` xmlns:${k}="${NS[k]}"`).join('')

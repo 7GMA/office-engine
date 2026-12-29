@@ -148,8 +148,10 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 69: a classic PowerPoint comment that answers another is a reply in its thread (deleted with it); the text of a Word
+ *   comment has its hyphens and symbols
  */
-export const OPS_REV = 64
+export const OPS_REV = 69
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
