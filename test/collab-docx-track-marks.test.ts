@@ -64,6 +64,34 @@ const CASES: [string, Act, Act, string[]][] = [
 ]
 
 describe('tracked paragraph marks in a room', () => {
+  test('a page break pasted, and the paragraphs behind it joined: the files of the copies are the same (#667)', async () => {
+    const src = await bareDocx('<w:p><w:r><w:t>one</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>two</w:t></w:r></w:p>' + para('mid') + para('end'))
+    const hub = new CollabHub()
+    const cs = [await join(hub, 'A', src), await join(hub, 'B', src)]
+    await settle(cs)
+    const [a] = cs
+    a.ed.setTracking(true)
+    const kept: Record<string, string> = {}
+    const clip = { files: [], setData: (k: string, v: string) => (kept[k] = v), getData: (k: string) => kept[k] ?? '' } as unknown as DataTransfer
+    a.ed.copy((a.ed.input.lastSel = { a: { pa: '0', o: 0 }, f: { pa: '2', o: 1 } }), clip, false)
+    a.ed.pasteRich((a.ed.input.lastSel = at('3', 3)), clip)
+    await settle(cs)
+    opBackspace(a.ed, (a.ed.input.lastSel = at('5', 0)))
+    await settle(cs)
+    const files: string[] = []
+    for (const c of cs) {
+      expect(said(c)).toEqual(['one', 'two', 'mid', 'end[+one]', '[+twom]'])
+      const file = await c.client.call('save')
+      const again = await load(file)
+      expect(said(again)).toEqual(said(c))
+      expect(again.st.blocks.filter((b) => b.t === 'p' && b.br).length).toBe(2)
+      again.client.destroy()
+      files.push(await (await ZipArchive.open(new BlobSource(file))).text('word/document.xml'))
+    }
+    expect(files[1]).toBe(files[0])
+    for (const c of cs) c.client.destroy()
+  })
+
   for (const [name, mine, theirs, want] of CASES)
     for (const first of [0, 1]) {
       test(`${name}, ${first ? 'the other' : 'the mark'} first`, async () => {

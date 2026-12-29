@@ -207,8 +207,9 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   /** the paragraph that says how one ending in the mark of `before[k]` looks, the marks from `from` on having gone */
   const owner = (k: number): Paragraph => {
     const ended = before[k]
-    // (a part after a page break is of the paragraph of the part before it)
-    const first = before.slice(from, k).find((q) => !added(q) && q.pid !== ended.pid)
+    // (a part after a page break is of the paragraph of the part before it: one whose break stays, all of it inserted
+    // or not, has the start of its paragraph before it)
+    const first = before.slice(from, k).find((q, i) => (!added(q) || (!i && !!q.br)) && q.pid !== ended.pid)
     // (what came in may be written as that paragraph already)
     let was = first && !out.some((q) => q.pid === first.pid) ? { ...first, orig: [...origOf(first), ...origOf(ended)] } : ended
     // (whether a page starts there is said by the first: Enter at the start of a paragraph leaves the break above)
