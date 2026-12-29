@@ -1572,11 +1572,12 @@ function halfOpen(t: MemoryTransport) {
 }
 
 describe('a connection that closes on a large batch', () => {
-  /** Ann with a change of 1.5 MB that the hub takes and does not send on */
+  /** Ann with a change of 1.5 MB that the hub (one from before parts) takes and does not send on */
   async function sending(keep: boolean) {
     const slow = slowHub()
     const disk = new Disk()
     const a = await open('docx', slow.hub, 'Ann', keep ? { disk } : {})
+    takes(a.transport, 0)
     await live(a)
     slow.hold()
     a.transport.drop()
