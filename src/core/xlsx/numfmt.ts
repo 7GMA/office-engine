@@ -431,6 +431,24 @@ export function signsOf(x: unknown): ShownSigns | undefined {
 /** `text` as it is searched and matched where thousands are set apart by a space: the no-break spaces count as the one that is typed (same length) */
 export const spaced = (text: string, signs: ShownSigns | undefined): string => (signs?.group === '\u00a0' ? text.replace(/[\u00a0\u202f]/g, ' ') : text)
 
+/**
+ * What came of replacing in a number shown with the signs of `s`, as `parseInput` reads it without a locale. Null: it
+ * has a separator and is no number written with these signs ("1.5" or "1,500 €" where a comma is the decimal
+ * sign), so it could be read as another number: it stays the text. By the signs alone, not by a locale's data: every
+ * copy of a room replaces alike.
+ */
+export function replacedNumber(text: string, s: ShownSigns): string | null {
+  // (a space is typed for the no-break one between thousands, and either apostrophe for the other)
+  const group = s.group === '\u00a0' ? ' ' : s.group
+  const t = spaced(text, s).replace(/\u2019/g, "'").trim()
+  // (without any of these signs nothing is read in two ways; a formula has its own)
+  if (t.startsWith('=') || !(/[.,]/.test(t) || t.includes(s.decimal) || (group && t.includes(group)))) return text
+  const lit = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+  const whole = group ? `(?:\\d{1,3}(?:${lit(group)}\\d{3})+|\\d+)` : '\\d+'
+  const m = new RegExp(`^([-+]?)(${whole})?(?:${lit(s.decimal)}(\\d*))?((?:[eE][-+]?\\d+)?%?)$`).exec(t)
+  return m && (m[2] || m[3]) ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
+}
+
 function group(intStr: string, sign: string): string {
   return intStr.replace(/\B(?=(\d{3})+(?!\d))/g, sign)
 }
@@ -716,6 +734,138 @@ function civil(n: number, date1904: boolean): { Y: number; M: number; D: number;
   return { Y: d.getUTCFullYear(), M: d.getUTCMonth(), D: d.getUTCDate(), dow }
 }
 
+/** whether the `m` at `idx` is the minutes, not the month: it is beside the hours or the seconds */
+function isMinute(toks: Tok[], idx: number): boolean {
+  for (let j = idx - 1; j >= 0; j--) {
+    const t = toks[j]
+    if (t.k === 'date') return t.v[0] === 'h'
+    if (t.k === 'elapsed') return t.v === 'h'
+  }
+  for (let j = idx + 1; j < toks.length; j++) {
+    const t = toks[j]
+    if (t.k === 'date') return t.v[0] === 's'
+    if (t.k === 'elapsed') return t.v === 's'
+  }
+  return false
+}
+
+/** one field of a date in a text: how it is written, what it says, and whether digits beside it could be taken for its own */
+interface ShownField {
+  kind: 'year' | 'short year' | 'month' | 'day' | 'weekday' | 'hour' | 'minute' | 'second' | 'half'
+  source: string
+  read: (said: string) => number
+  open?: boolean
+}
+
+interface ShownDate {
+  fields: ShownField[]
+  pattern: RegExp
+}
+
+const shownDates = new WeakMap<Section, ShownDate | null>()
+/** the fields of a date that section `sec` writes and the pattern of such a text; null for one that is not read back */
+function shownDate(sec: Section): ShownDate | null {
+  let of = shownDates.get(sec)
+  if (of === undefined) shownDates.set(sec, (of = readShownDate(sec)))
+  return of
+}
+
+function readShownDate(sec: Section): ShownDate | null {
+  const names = namesOf(sec.lcid)
+  const lit = (t: string) => t.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&').replace(/\s+/g, '\\s+')
+  const named = (kind: ShownField['kind'], ...lists: string[][]): ShownField => {
+    const at = (said: string) => lists.map((l) => l.findIndex((x) => x.toLowerCase() === said.toLowerCase())).find((i) => i >= 0) ?? -1
+    return { kind, source: lists.flat().sort((x, y) => y.length - x.length).map(lit).join('|'), read: at, open: /\d/.test(lists.flat().join('')) }
+  }
+  const digits = (kind: ShownField['kind'], n: number): ShownField => ({ kind, source: n > 1 ? `\\d{${n}}` : '\\d{1,2}', read: Number, open: n < 2 })
+  const fields: ShownField[] = []
+  let pattern = ''
+  // (12/1 and 1/21 are the same text where nothing is between a day and a month of one digit or two)
+  let [open, digit] = [false, false]
+  const write = (source: string, first: boolean, last: boolean, opens = false): boolean => {
+    if ((open && first) || (opens && digit)) return false
+    pattern += source
+    if (source) [open, digit] = [opens, last]
+    return true
+  }
+  for (const [i, t] of sec.toks.entries()) {
+    const text = t.k === 'lit' ? t.v : t.k === 'comma' ? ',' : t.k === 'dot' ? '.' : undefined
+    if (text !== undefined) {
+      if (!write(lit(text), /^\d/.test(text), /\d$/.test(text))) return null
+      continue
+    }
+    if (t.k !== 'date') return null
+    const [c, n] = [t.v[0], t.v.length]
+    let f: ShownField
+    if (/^(am\/pm|a\/p)$/i.test(t.v)) f = { kind: 'half', source: n > 3 ? '[ap]m' : '[ap]', read: (said) => (/^p/i.test(said) ? 1 : 0) }
+    else if (c === 'y') f = n > 2 ? digits('year', 4) : digits('short year', 2)
+    // (a name may be written in full where the format cuts it, not the other way round)
+    else if (c === 'm' && n > 2 && n !== 5) f = n === 3 ? named('month', names.monthsShort, names.months) : named('month', names.months)
+    else if (c === 'd' && n > 2) f = n === 3 ? named('weekday', names.daysShort, names.days) : named('weekday', names.days)
+    else if ('mdhs'.includes(c) && n <= 2) f = digits(c === 'd' ? 'day' : c === 'h' ? 'hour' : c === 's' ? 'second' : isMinute(sec.toks, i) ? 'minute' : 'month', n)
+    else return null
+    const number = f.source.startsWith('\\d') || !!f.open
+    if (!write(`(${f.source})`, number, number, f.open)) return null
+    fields.push(f)
+  }
+  return { fields, pattern: new RegExp(`^\\s*${pattern.trim()}\\s*$`, 'iu') }
+}
+
+/**
+ * The date `v` with what `text` says of it: `text` is what the format `fmt` writes for `v`, or that with something in it
+ * changed. What the format does not write (the time of a day, the year of "9 Dec", the century of "9-Dec-25") stays as
+ * `v` has it, and the weekday goes with the day. Read by the format alone, not by a locale's data: every copy of a room
+ * reads alike. Undefined: a text the format would not write, with a digit or a letter less than it writes too (it would
+ * be another date, and nobody would see it), and any text of a format that counts hours on (`[h]`), names an era or
+ * parts a second.
+ */
+export function readAsShown(text: string, v: number, fmt: string, date1904 = false): number | undefined {
+  const sec = compile(fmt)[0]
+  if (!sec.isDate || v < 0 || v > 2958465) return undefined
+  const shown = shownDate(sec)
+  const said = shown?.pattern.exec(text)
+  if (!shown || !said) return undefined
+  // (rounded to the second, as it is shown)
+  let day = Math.floor(v)
+  let secs = Math.round((v - day) * 86400)
+  if (secs >= 86400) [day, secs] = [day + 1, 0]
+  const { Y, M, D } = civil(day, date1904)
+  let [y, mo, d, h, mi, s] = [Y, M + 1, D, Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60]
+  let half: number | undefined
+  for (const [i, f] of shown.fields.entries()) {
+    const n = f.read(said[i + 1])
+    if (f.kind === 'year') y = n
+    else if (f.kind === 'short year') y = Y - (Y % 100) + n
+    else if (f.kind === 'month') mo = f.read === Number ? n : n + 1
+    else if (f.kind === 'day') d = n
+    else if (f.kind === 'hour') h = n
+    else if (f.kind === 'minute') mi = n
+    else if (f.kind === 'second') s = n
+    else if (f.kind === 'half') half = n
+  }
+  if (half !== undefined) {
+    if (shown.fields.some((f) => f.kind === 'hour') && (h < 1 || h > 12)) return undefined
+    h = (h % 12) + half * 12
+  }
+  if (h > 23 || mi > 59 || s > 59) return undefined
+  const now = h * 3600 + mi * 60 + s
+  // (a part of the day finer than is shown stays, where the time does)
+  const time = now === secs ? (day === Math.floor(v) ? v - day : 0) : now / 86400
+  let next = now === secs ? v : day + time
+  if (y !== Y || mo !== M + 1 || d !== D) {
+    if (y < (date1904 ? 1904 : 1900) || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > new Date(Date.UTC(y, mo, 0)).getUTCDate()) return undefined
+    const serial = Date.UTC(y, mo - 1, d) / 86400000 + 25569 - (date1904 ? 1462 : 0)
+    // (Excel counts a 29 February 1900: its days before March of that year are not those of the calendar)
+    if (!date1904 && serial < 61) return undefined
+    next = serial + time
+  }
+  // What is shown then is to say the same, field by field: not a year written twice of which one was changed, nor
+  // another weekday (the one of before goes with its day).
+  const [was, then] = [v, next].map((x) => shown.pattern.exec(formatValue(x, fmt, date1904).text))
+  const same = (f: ShownField, x: string, z: string | undefined) => z !== undefined && f.read(x) === f.read(z)
+  return shown.fields.every((f, i) => same(f, said[i + 1], then?.[i + 1]) || (f.kind === 'weekday' && same(f, said[i + 1], was?.[i + 1]))) ? next : undefined
+}
+
 function formatDate(v: number, sec: Section, date1904: boolean, decimal: string): string {
   const toks = sec.toks
   const hasAmPm = toks.some((t) => t.k === 'date' && /^(am\/pm|a\/p)$/i.test(t.v ?? ''))
@@ -739,20 +889,6 @@ function formatDate(v: number, sec: Section, date1904: boolean, decimal: string)
   const frac = ticks % unit
   const pad = (n: number, w = 2) => String(n).padStart(w, '0')
   let out = ''
-  // decide month vs minute for 'm'/'mm'
-  const isMinute = (idx: number) => {
-    for (let j = idx - 1; j >= 0; j--) {
-      const t = toks[j]
-      if (t.k === 'date') return t.v[0] === 'h'
-      if (t.k === 'elapsed') return t.v === 'h'
-    }
-    for (let j = idx + 1; j < toks.length; j++) {
-      const t = toks[j]
-      if (t.k === 'date') return t.v[0] === 's'
-      if (t.k === 'elapsed') return t.v === 's'
-    }
-    return false
-  }
   toks.forEach((t, idx) => {
     out += mark(t)
     if (t.k === 'lit') return (out += t.v)
@@ -790,7 +926,7 @@ function formatDate(v: number, sec: Section, date1904: boolean, decimal: string)
         out += tv.length <= 2 ? pad(Y % 100) : String(Y)
         break
       case 'm':
-        if (tv.length <= 2 && isMinute(idx)) out += tv.length === 2 ? pad(Mi) : String(Mi)
+        if (tv.length <= 2 && isMinute(toks, idx)) out += tv.length === 2 ? pad(Mi) : String(Mi)
         else if (tv.length === 1) out += M + 1
         else if (tv.length === 2) out += pad(M + 1)
         else if (tv.length === 3) out += names.monthsShort[M]

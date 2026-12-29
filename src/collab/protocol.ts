@@ -184,8 +184,10 @@
  *   when its cell is cut and pasted on a sheet that is not protected
  * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
  * - 84: a sort takes the conditional formats of its cells with them
+ * - 85: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
+ *   `*`, `?` and `~` as wildcards
  */
-export const OPS_REV = 84
+export const OPS_REV = 85
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

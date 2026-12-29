@@ -13,7 +13,7 @@ import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
   type RChild, type RNode,
 } from '../raw'
-import { comparable, findAll } from '../find'
+import { comparable, searcher } from '../find'
 import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
@@ -23,7 +23,7 @@ import { dateSyntax, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied } from './types'
+import type { CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
@@ -623,24 +623,6 @@ function written(x: CellInput, style: number, fmt: string): Parsed | undefined {
   return typeof x.value === 'number' && Number.isFinite(x.value) && fmt !== '@' ? { e: [T_NUM, x.value, style], want: x.fmt || undefined } : undefined
 }
 
-/**
- * What came of replacing in a number shown with the signs of `s`, as `parseInput` reads it without a locale. Null: it
- * has a separator and is no number written with these signs ("1.5" or "1,500 €" where a comma is the decimal
- * sign), so it could be read as another number: it stays the text. By the signs alone, not by a locale's data: every
- * copy of a room replaces alike.
- */
-function replacedNumber(text: string, s: ShownSigns): string | null {
-  // (a space is typed for the no-break one between thousands, and either apostrophe for the other)
-  const group = s.group === '\u00a0' ? ' ' : s.group
-  const t = spaced(text, s).replace(/\u2019/g, "'").trim()
-  // (without any of these signs nothing is read in two ways; a formula has its own)
-  if (t.startsWith('=') || !(/[.,]/.test(t) || t.includes(s.decimal) || (group && t.includes(group)))) return text
-  const lit = (c: string) => c.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
-  const whole = group ? `(?:\\d{1,3}(?:${lit(group)}\\d{3})+|\\d+)` : '\\d+'
-  const m = new RegExp(`^([-+]?)(${whole})?(?:${lit(s.decimal)}(\\d*))?((?:[eE][-+]?\\d+)?%?)$`).exec(t)
-  return m && (m[2] || m[3]) ? `${m[1]}${(m[2] ?? '0').replace(/\D/g, '')}${m[3] ? '.' + m[3] : ''}${m[4]}` : null
-}
-
 /** whether whoever types formula `f` reads dates with the day first; undefined: it has none that leave it open, or was not typed (`SetOptions.year`) */
 function orderTyped(f: string | undefined, opts: SetOptions, from1904: boolean): boolean | undefined {
   return f !== undefined && opts.year !== 0 && dateOrderOpen(f, from1904) ? dateSyntax(opts.locale).dayFirst : undefined
@@ -987,6 +969,9 @@ class StyleEditor {
 }
 
 // ---------------------------------------------------------------- editor
+
+/** a text of digits and what parts them: a number, a date or a time as it is typed, with no word */
+const digitsOnly = (text: string): boolean => /\d/.test(text) && !/\p{L}/u.test(text.replace(/[ap]m?\s*$/i, ''))
 
 export class XlsxEditor {
   private undoStack: Change[] = []
@@ -4610,38 +4595,44 @@ export class XlsxEditor {
     /** cells that say what they are to say already */
     const same = new Set<number>()
     const found = at ? [] : (await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches
-    // (a number is replaced in as the reader types it, with their decimal sign, and what comes out is read the same)
     const signs = signsOf(opts.shown)
     // (matched as `find` matches: the same spaces count as one)
-    const q = comparable(spaced(query, signs), opts.matchCase)
+    const q = searcher(spaced(query, signs), opts.matchCase)
     for (const { r, c } of at ? [at] : found) {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
       // (a formula the sheet hides is not searched, nor changed)
       if (f && this.wb.hides(d, r * MAX_COL + c)) continue
-      const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
-      // (a percentage is replaced in as one, 150%, which is how it is found and what is typed for it: 1.5 is held)
-      const percent = held?.type === 'number' && isPercentFormat(this.wb.styles.xfs[getEntry(d, r, c)?.[2] ?? 0]?.numFmt ?? '')
-      let raw = opts.formulas && f ? '=' + stripFunctionPrefixes(f) : ((percent && percentText(Number(held.value))) || held?.value)
-      const theirs = !!signs && (signs.decimal !== '.' || signs.group !== ',') && held?.type === 'number' && !(opts.formulas && f)
-      if (theirs) raw = raw?.replace('.', signs!.decimal)
-      if (raw === undefined || (f && !opts.formulas)) continue
-      let next = raw
-      let met = false
-      if (opts.whole) {
-        if ((met = comparable(spaced(raw, signs), opts.matchCase) === q)) next = by
-      } else {
-        // from the last match on, so that the positions of the others stay
-        for (const [from, to] of findAll(spaced(raw, signs), spaced(query, signs), Infinity, opts.matchCase).reverse()) [next, met] = [next.slice(0, from) + by + next.slice(to), true]
+      if (f && !opts.formulas) continue
+      const texts: Iterable<CellText> = f ? [{ text: '=' + stripFunctionPrefixes(f), read: (input) => ({ input }) }] : await this.wb.cellTexts(sheet, r, c, signs)
+      for (const { text, read } of texts) {
+        const t = spaced(text, signs)
+        let next = text
+        let all = false
+        if (opts.whole) {
+          if (!q.has(comparable(t, opts.matchCase), true)) continue
+          next = by
+          all = true
+        } else {
+          // from the last match on, so that the positions of the others stay
+          const places = q.all(t)
+          if (!places.length) continue
+          for (const [from, to] of places.reverse()) next = next.slice(0, from) + by + next.slice(to)
+          all = places.length === 1 && places[0][0] === 0 && places[0][1] === t.length
+        }
+        if (next === text) {
+          same.add(r * MAX_COL + c)
+          break
+        }
+        // (typed for the whole of a date, another one may be written as that reader writes one)
+        const now = read(next) ?? (all ? [...(await this.wb.cellTexts(sheet, r, c, signs))].map((x) => x.read(next)).find((x) => x) : null)
+        if (now && 'value' in now) inputs.push({ r, c, input: next, value: now.value })
+        // (a date replaced as a whole gives what is typed for it, unless that is digits its format does not read: they
+        // would be another date, or a text no sum counts; one of which a part is no date any more stays)
+        else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
+        if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
+        break
       }
-      if (next === raw) {
-        if (met) same.add(r * MAX_COL + c)
-        continue
-      }
-      const read = theirs ? replacedNumber(next, signs!) : next
-      inputs.push({ r, c, input: read ?? next })
-      // (what reads as no number to them, yet would as one with a point, stays the text it is)
-      if (held?.quoted || read === null) asText.add(r * MAX_COL + c)
     }
     // The results of an array formula and the cells of a pivot table are not typed in: they are passed over, as the
     // cells of formulas are, and so is what would make the formula of an array into anything but a formula. A formula
@@ -4653,12 +4644,16 @@ export class XlsxEditor {
     this.asked.add(typed)
     // (read as before there were more forms to type: a text in which something is replaced does not turn into a time)
     if (!typed.length) return null
+    /** the numbers the cells hold: one may change with nothing of it shown (1.234 as 1.2) */
+    const numbers = () => typed.map(({ r, c }) => [getEntry(d, r, c)].map((e) => (e?.[0] === T_NUM ? e[1] : undefined))[0])
+    const were = numbers()
     const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
     if (at) return res
     // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
     // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
     const now = new Map((await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches.map(({ r, c, text }) => [r * MAX_COL + c, text]))
-    const stayed = new Set(found.filter(({ r, c, text }) => now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
+    const other = new Set(numbers().flatMap((n, i) => (n !== were[i] ? [typed[i].r * MAX_COL + typed[i].c] : [])))
+    const stayed = new Set(found.filter(({ r, c, text }) => !other.has(r * MAX_COL + c) && now.get(r * MAX_COL + c) === text).map(({ r, c }) => r * MAX_COL + c))
     const changed = typed.filter(({ r, c }) => !stayed.has(r * MAX_COL + c)).length
     for (const key of same) stayed.delete(key)
     return { ...res, replaced: { cells: changed, left: stayed.size } }

@@ -734,8 +734,18 @@ export interface FindOptions {
 export interface FindMatch {
   r: number
   c: number
-  /** text the match was found in (value or formula) */
+  /** the text of the cell the match was found in (value or formula), as the cell shows it */
   text: string
+}
+
+/** a text a cell is searched and replaced in */
+export interface CellText {
+  text: string
+  /**
+   * What the cell gets when a replacement made this text of it: the number, or what is typed. Null: it says nothing the
+   * cell could hold (no date any more), and the cell stays as it is.
+   */
+  read(next: string): { value: number } | { input: string; text?: boolean } | null
 }
 
 /** which of the matches of a search are asked for */
