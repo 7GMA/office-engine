@@ -587,7 +587,10 @@ class Flow {
   private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
     // (facing pages: the inside of an even one is on its right)
-    const { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
+    let { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
+    // (an offset says where the unturned frame is: a turned picture keeps its centre)
+    if (!fl.hAlign) x -= fo.lean?.[0] ?? 0
+    if (!fl.vAlign) y -= fo.lean?.[1] ?? 0
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 

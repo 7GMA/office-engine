@@ -4,7 +4,10 @@ import { rowsToXlsx } from '../src/core/convert'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
-import type { SheetDrawing } from '../src/core/xlsx/drawings'
+import { sheetPicture, type SheetDrawing } from '../src/core/xlsx/drawings'
+import { workbookPages } from '../src/core/xlsx/draw'
+import type { DrawItem } from '../src/core/draw/types'
+import { png } from './picture-bytes'
 import { drawingBox, drawingExtent } from '../src/react/xlsx/drawings'
 import { Axis } from '../src/react/xlsx/axis'
 import { MAX_COL, MAX_ROWS, MAX_SHEET_HEIGHT_PX, MAX_SHEET_WIDTH_PX } from '../src/core/xlsx/limits'
@@ -21,7 +24,7 @@ const pic = (rid: string, descr: string) =>
   `<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="Picture 1" descr="${descr}"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="${rid}"/></xdr:blipFill><xdr:spPr/></xdr:pic>`
 
 /** a workbook whose sheet has a picture between two cells, a column chart by one cell and a size, an EMF picture at a position, and a text box */
-async function withDrawings(anchors?: string, parts: Record<string, string> = {}): Promise<Blob> {
+async function withDrawings(anchors?: string, parts: Record<string, string | Uint8Array> = {}): Promise<Blob> {
   const base = await rowsToXlsx([['a', 'b'], ['c', 'd']], 'Data')
   const zip = await ZipArchive.open(new BlobSource(base))
   const files = new Map<string, string | Uint8Array>()
@@ -292,3 +295,59 @@ test('anchors that keep their size are read in time that grows with rows and anc
   // (four times as much of both: about 4 when each is done once, 16 when the rows are gathered for every anchor)
   expect(large / small).toBeLessThan(9)
 }, 60000)
+
+// A picture's turn, mirroring and crop (#254): read with it, drawn on the pages, and left as they are by the rows and
+// columns that move its anchor.
+
+/** a picture of 80 × 40 px whose frame says `xfrm`, at x (px), in an anchor of w × h */
+const turned = (n: number, x: number, w: number, h: number, xfrm = '', src = '', nv = '') =>
+  `<xdr:absoluteAnchor><xdr:pos x="${x * EMU}" y="${40 * EMU}"/><xdr:ext cx="${w * EMU}" cy="${h * EMU}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${n}" name="p${n}" descr="p${n}"${nv}/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/>${src}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm ${xfrm}/></xdr:spPr></xdr:pic><xdr:clientData/></xdr:absoluteAnchor>`
+
+test('a turned, mirrored or cut picture is read and drawn on the page as the screen shows it; a hidden one is neither (#254)', async () => {
+  const anchors =
+    turned(1, 20, 80, 40) +
+    turned(2, 140, 40, 80, 'rot="5400000"') +
+    turned(3, 220, 80, 40, 'flipH="1"') +
+    turned(4, 340, 80, 40, '', '<a:srcRect r="50000"/>') +
+    turned(5, 460, 80, 40, 'rot="-10800000"') +
+    turned(6, 560, 80, 40, '', '', ' hidden="1"')
+  const { engine } = await openThree(await withDrawings(anchors, { 'xl/media/image1.png': png(80, 40) }))
+  const list = (await engine.call('xlsx.drawings', [0])) as SheetDrawing[]
+  expect(list.map((d) => d.title)).toEqual(['p1', 'p2', 'p3', 'p4', 'p5'])
+  expect(list.map((d) => d.look)).toEqual([undefined, { rot: 90 }, { flipH: true }, { crop: [0, 0, 0.5, 0] }, { rot: -180 }])
+  // where the stored picture's top edge runs on the page: from its left corner to its right one
+  const runs: number[][] = []
+  const walk = (items: DrawItem[], m: number[]) => {
+    for (const it of items) {
+      if (it.t === 'image') runs.push([m[0] * it.w, m[1] * it.w].map((v) => Math.round(v) || 0))
+      if (it.t !== 'group') continue
+      const t = it.transform ?? [1, 0, 0, 1, 0, 0]
+      walk(it.items, [m[0] * t[0] + m[2] * t[1], m[1] * t[0] + m[3] * t[1], m[0] * t[2] + m[2] * t[3], m[1] * t[2] + m[3] * t[3]])
+    }
+  }
+  const inner = engine as unknown as { xlsx: Parameters<typeof workbookPages>[0]; sheetDrawOptions(): Parameters<typeof workbookPages>[2] }
+  walk((await workbookPages(inner.xlsx, [0], inner.sheetDrawOptions())).pages[0].items, [1, 0, 0, 1])
+  // (the cut one is drawn twice as wide, and clipped to its box)
+  expect(runs).toEqual([[80, 0], [0, 80], [-80, 0], [160, 0], [-80, 0]])
+})
+
+test('the box of a turned picture is its anchor\'s, the sides exchanged from 45° to under 135° and from 225° to under 315° (#254)', () => {
+  const box = (rot: number) => {
+    const b = sheetPicture({ kind: 'picture', title: '', look: { rot } }, 100, 20).box
+    return [b.x, b.y, b.w, b.h]
+  }
+  for (const rot of [0, 44, 135, 180, 224, 315]) expect(box(rot)).toEqual([0, 0, 100, 20])
+  for (const rot of [45, 90, 134, 225, 270, 314, -90, -270]) expect(box(rot)).toEqual([40, -40, 20, 100])
+})
+
+test('rows put in above a turned picture move its anchor and leave its turn; undo (#254)', async () => {
+  const anchors = `<xdr:twoCellAnchor>${corner('from', 1, 2)}${corner('to', 3, 8)}<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="p"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill><xdr:spPr><a:xfrm rot="5400000" flipV="1"/></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>`
+  const o = await openThree(await withDrawings(anchors))
+  const read = async () => (await o.engine.call('xlsx.drawings', [0])) as SheetDrawing[]
+  const written = async () => (await (await ZipArchive.open(new BlobSource(await o.save()))).text('xl/drawings/drawing1.xml'))
+  await o.op({ op: 'insertRows', at: 0, n: 2 })
+  expect((await read())[0]).toMatchObject({ from: { r: 4 }, to: { r: 10 }, look: { rot: 90, flipV: true } })
+  expect(await written()).toContain('<a:xfrm rot="5400000" flipV="1"/>')
+  await o.engine.call('xlsx.undo', [])
+  expect((await read())[0]).toMatchObject({ from: { r: 2 }, to: { r: 8 }, look: { rot: 90, flipV: true } })
+})

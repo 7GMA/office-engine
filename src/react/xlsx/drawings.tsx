@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl, releaseChart } from '../common/chart'
-import type { SheetDrawing } from '../../core/xlsx/drawings'
+import { sheetPicture, type SheetDrawing } from '../../core/xlsx/drawings'
+import { PicView } from '../pptx/Slide'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import { Icon } from '../edit/Toolbar'
 import type { Strings } from '../strings'
@@ -99,11 +100,18 @@ export function drawingExtent(list: SheetDrawing[], cols: Axis, rows: Axis): { r
  * A drawing as shown: the picture itself, a chart drawn at its size, or a box of its size saying what is there (a chart
  * of a kind not drawn or that could not be drawn, a picture the browser cannot draw).
  */
-export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & { width: number; height: number }, strings: Strings): ReactNode {
+export function drawingEl(key: string, d: ShownDrawing, style: CSSProperties & { width: number; height: number }, strings: Strings, client?: DocumentClient): ReactNode {
+  // (turned, mirrored or cut: as a slide draws such a picture)
+  if (d.url && d.look && client)
+    return (
+      <div key={key} className="de-xl-pic" style={style}>
+        <PicView el={sheetPicture(d, style.width, style.height)} client={client} live />
+      </div>
+    )
   if (d.url) return <img key={key} className="de-xl-pic" src={d.url} alt={d.title} style={style} draggable={false} />
   const t = strings.xlsx.drawings
   const drawn = d.model && chartUrl(d.model, style.width, style.height)
-  if (drawn) return <img key={key} className="de-xl-pic de-xl-chart" src={drawn} alt={d.title || t.chart} style={style} draggable={false} />
+  if (drawn) return <img key={key} className="de-xl-pic de-xl-chart" src={drawn} alt={d.alt || d.title || t.chart} style={style} draggable={false} />
   const chart = d.chart ?? ''
   const what = d.kind === 'chart' ? (Object.hasOwn(t.charts, chart) ? t.charts[chart as keyof typeof t.charts] : t.chart) : t.picture
   return (

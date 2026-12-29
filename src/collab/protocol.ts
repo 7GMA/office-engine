@@ -157,8 +157,11 @@
  * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
  *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
  *   written into the shape
+ * - 69: what a reader does not implement in `mc:AlternateContent` is read from its Fallback: ink of a document is a
+ *   picture, whose new size or words go to the ink too; on a slide ink is moved with its picture
+ * - 70: a fill or an outline of a slide's object shown from its `mc:Fallback` goes to the Fallback's shape too
  */
-export const OPS_REV = 68
+export const OPS_REV = 70
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

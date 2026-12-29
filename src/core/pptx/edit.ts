@@ -8,8 +8,9 @@ import { svgBlipExt } from '../ooxml'
 import { dirOf, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
   clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
-  escAttr, escText, type RChild, type RNode,
+  escAttr, escText, takenBranch, type RChild, type RNode,
 } from '../raw'
+import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
 import { findCell, slideHidden, type PartPatch, type PptxPresentation } from './parser'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -155,7 +156,8 @@ function aPrefix(nodes: RChild[]): string {
 function setXfrm(node: RNode, box: Box, A: string, P: string) {
   const l = local(node.q)
   let host: RNode
-  if (l === 'graphicFrame') host = node
+  // (a graphic frame and ink have their place as a child of their own)
+  if (l === 'graphicFrame' || l === 'contentPart') host = node
   else {
     const prName = l === 'grpSp' ? 'grpSpPr' : 'spPr'
     let pr = kidOf(node, prName)
@@ -409,13 +411,17 @@ async function lined(pres: PptxPresentation, index: number, node: RNode, top: nu
 
 /**
  * The shapes a fill or an outline of `node` is given to: itself, or every shape a group holds. A graphic frame (a table,
- * a chart, a diagram) has none. Of a wrapped shape the choice (see `targets.ts`, which says the same of the model).
+ * a chart, a diagram) has none. Of a wrapped shape what the choice says, and, where another branch is the one shown (the
+ * Fallback of what is not implemented here, which the model is of: see `targets.ts`), what that one holds as well.
  */
 function lookShapes(node: RNode): RNode[] {
-  const shape = branches(node)[0]
-  const l = shape && local(shape.q)
-  if (l === 'sp' || l === 'cxnSp' || l === 'pic') return [shape]
-  return l === 'grpSp' ? kidsOf(shape).flatMap(lookShapes) : []
+  if (local(node.q) === 'AlternateContent') {
+    const drawn = takenBranch(node, SLIDE_UNDERSTOOD)?.c.filter(isNode) ?? []
+    return [...new Set([...branches(node).slice(0, 1), ...drawn].flatMap(lookShapes))]
+  }
+  const l = local(node.q)
+  if (l === 'sp' || l === 'cxnSp' || l === 'pic') return [node]
+  return l === 'grpSp' ? kidsOf(node).flatMap(lookShapes) : []
 }
 
 /** gives `shape` the fill or the outline of `op` */
@@ -477,7 +483,8 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
     let prefixes: Set<string> | undefined
     const taken = () => deletedIds(pres.deleted.get(path))
     const find = (top: number) => {
-      const i = tree.c.findIndex((c) => isNode(c) && idOf(c) === top)
+      // (an operation that names no shape names nothing: not the group's header, which has no id of its own either)
+      const i = typeof top === 'number' ? tree.c.findIndex((c) => isNode(c) && idOf(c) === top) : -1
       return i >= 0 ? { node: tree.c[i] as RNode, i } : undefined
     }
     for (const op of ops) {
@@ -517,7 +524,7 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
         case 'xfrm':
           // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
           for (const b of branches(node)) {
-            if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame)$/.test(local(b.q))) continue
+            if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame|contentPart)$/.test(local(b.q))) continue
             let box = op.box
             if (local(b.q) === 'graphicFrame') {
               box = sizeTable(b, box, op.rows)
@@ -589,7 +596,7 @@ export function shapeOps(pres: PptxPresentation, index: number, ops: ShapeOpId[]
         }
         case 'fill':
         case 'line':
-          // (a wrapped group or shape: the choice is written, and the fallback goes)
+          // (a wrapped group or shape: the choice is written, and a fallback that is not the one shown goes)
           for (const shape of lookShapes(node)) await setLook(pres, index, nodes, shape, op, A, P)
           break
       }

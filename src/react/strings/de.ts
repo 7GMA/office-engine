@@ -224,6 +224,7 @@ export const de: Strings = {
     removeLink: 'Link entfernen',
     image: 'Bild einfügen',
     imageMenu: 'Bild einfügen…',
+    pictureRefused: (formats: string) => `Dieses Bild kann nicht eingefügt werden (${formats}). Möglich sind PNG, JPEG, GIF, BMP, SVG und WebP.`,
     altText: 'Alternativtext',
     altTextMenu: 'Alternativtext…',
     altLabel: 'Bild für Bildschirmleseprogramme beschreiben',

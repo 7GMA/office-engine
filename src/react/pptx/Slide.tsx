@@ -1,7 +1,8 @@
-import { memo, useId, useMemo, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, pathData } from '../../core/pptx/lines'
-import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { Bullet, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
+import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { frameOfText, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parsePath } from '../../core/draw/path'
@@ -18,6 +19,7 @@ import { fitDiagram, gradStops, LUMA, pathFill, patternMix, pictureSteps, rectGr
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
 import { getSel } from '../edit/input'
+import { photoTurn } from '../edit/picture'
 
 /**
  * A click on a field or an equation (one thing, not editable) puts the caret beside it, on the side clicked: inside it
@@ -39,10 +41,37 @@ function boxStyle(b: Box): CSSProperties {
 }
 
 /**
+ * A stretched picture where `stretched` puts it. A CSS position in percent puts that point of the picture on the same
+ * point of the box, so the offset is divided by the room between the two; a picture as wide as the box and moved has
+ * none, and is made a hair narrower.
+ */
+function placed(at: [number, number, number, number] | undefined): CSSProperties {
+  if (!at) return { backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' }
+  const [x, y, w, h] = at
+  const side = (from: number, size: number) => {
+    const s = Math.abs(1 - size) < 1e-4 && Math.abs(from) > 1e-6 ? 1 - 1e-4 : size
+    return { size: `${s * 100}%`, at: s === 1 ? '0%' : `${(from / (1 - s)) * 100}%` }
+  }
+  const across = side(x, w)
+  const down = side(y, h)
+  return { backgroundSize: `${across.size} ${down.size}`, backgroundPosition: `${across.at} ${down.at}`, backgroundRepeat: 'no-repeat' }
+}
+
+/** tiles of the size `tileSize` says, from the corner `algn` names moved by the offset (mirrored tiles are not) */
+function tiled(t: Tiling | undefined, size: [number, number] | null | undefined): CSSProperties {
+  const [ax, ay] = ALIGN[t?.algn ?? 'tl'] ?? [0, 0]
+  return {
+    backgroundSize: size ? `${size[0]}px ${size[1]}px` : 'auto',
+    backgroundPosition: `calc(${ax * 100}% + ${t?.tx ?? 0}px) calc(${ay * 100}% + ${t?.ty ?? 0}px)`,
+    backgroundRepeat: 'repeat',
+  }
+}
+
+/**
  * A fill as CSS. `background` loads what a url() in it names, so a color or gradient of the model (read from the
  * file, or sent by a peer) is only used when it is exactly that: see `cssColor`.
  */
-function fillCss(fill: Fill | undefined, url: string | null | undefined): CSSProperties | undefined {
+function fillCss(fill: Fill | undefined, url: string | null | undefined, tile?: [number, number] | null): CSSProperties | undefined {
   if (!fill) return undefined
   switch (fill.t) {
     case 'solid': {
@@ -70,9 +99,7 @@ function fillCss(fill: Fill | undefined, url: string | null | undefined): CSSPro
       return { backgroundImage: stops.every((s) => s.color.a >= 1) ? `${sides}, ${css}` : sides, backgroundSize: '100% 100%', backgroundRepeat: 'no-repeat' }
     }
     case 'img':
-      return url && url !== 'unsupported'
-        ? { backgroundImage: `url("${url}")`, backgroundSize: fill.tile ? 'auto' : '100% 100%', backgroundRepeat: fill.tile ? 'repeat' : 'no-repeat' }
-        : undefined
+      return url && url !== 'unsupported' ? { backgroundImage: `url("${url}")`, ...(fill.tile ? tiled(fill.tiling, tile) : placed(fill.at)) } : undefined
     default:
       return undefined
   }
@@ -85,7 +112,25 @@ function fillCss(fill: Fill | undefined, url: string | null | undefined): CSSPro
 function useFillUrl(client: DocumentClient, fill: Fill | undefined, enabled: boolean) {
   const file = useMediaUrl(client, fill?.t === 'img' ? fill.target : undefined, enabled)
   const url = usePaintedUrl(file, fill?.t === 'img' ? fill.fx : undefined, true)
-  return { url, painting: (!!file && !url) || undefined }
+  return { url, painting: (!!file && !url) || undefined, tile: useTileSize(client, fill, enabled) }
+}
+
+/** the size of a tile of a tiled fill, read from the picture's own bytes (its resolution says how large it is) */
+function useTileSize(client: DocumentClient, fill: Fill | undefined, enabled: boolean): [number, number] | null {
+  const tiled = enabled && fill?.t === 'img' && fill.tile ? fill : undefined
+  const key = tiled ? `${tiled.target}\n${tiled.tiling?.sx}\n${tiled.tiling?.sy}` : ''
+  const [done, setDone] = useState<{ key: string; size: [number, number] | null }>()
+  useEffect(() => {
+    if (!tiled) return
+    let live = true
+    void (client.call('part', tiled.target) as Promise<Blob>)
+      .then(async (blob) => live && setDone({ key, size: tileSize(new Uint8Array(await blob.arrayBuffer()), tiled.tiling) }))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [client, key])
+  return done && done.key === key ? done.size : null
 }
 
 /** an underline that CSS cannot put on the same element as a line through: the line through goes inside */
@@ -561,7 +606,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const id = useId().replace(/:/g, '')
   const { box, fill } = el
   const isLine = LINE_GEOMS.has(el.geom)
-  const { url, painting } = useFillUrl(client, fill, live)
+  const { url, painting, tile } = useFillUrl(client, fill, live)
   // (worked out from guides: not again while the shape is as it was, as when something else on its slide is dragged)
   const parts = useMemo(() => shapeParts(el, box.w, box.h), [el, box.w, box.h])
   const flip = flipPath(box)
@@ -569,7 +614,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   // one color is painted by the SVG (which can name a url() too); what is more than a color, by a box of CSS under it
   const plain = !isLine && fill?.t === 'solid' && !fill.patt
   const solid = plain ? cssColor(fill.c) : undefined
-  const css = !isLine && !plain ? fillCss(fill, url) : undefined
+  const css = !isLine && !plain ? fillCss(fill, url, tile) : undefined
   const s = el.stroke
   const w = Math.max(box.w, 1)
   const h = Math.max(box.h, 1)
@@ -584,7 +629,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   // (of the box as it is now: also while its text is typed, and as another person sizes it)
   const frame = useMemo(() => frameOfText(el), [el])
   return (
-    <div className="de-el" data-de-painting={painting} style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined}>
+    <div className="de-el" data-de-painting={painting} style={{ ...boxStyle(box), ...(boxed ? {} : shadowCss(el.shadow)) }} data-sid={el.sid !== undefined && el.text ? el.sid : undefined} data-top={el.top} data-unseen={el.unseen || undefined} {...(el.alt && !el.text ? { role: 'img', 'aria-label': el.alt } : {})}>
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
       {el.effects && <EffectsFilter id={`fx${id}`} fx={el.effects} w={w} h={h} />}
       {((outline) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#fx${id})` }}>{outline}</div> : outline))(
@@ -595,7 +640,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
             {css &&
               parts.map((p, i) =>
                 p.fill === 'none' ? null : (
-                  <div key={i} style={{ position: 'absolute', inset: 0, ...(p.fill ? fillCss(pathFill(fill!, p.fill), url) : css), clipPath: isRect ? undefined : clipPathOf(p.d), transform: flipCss(box) }} />
+                  <div key={i} style={{ position: 'absolute', inset: 0, ...(p.fill ? fillCss(pathFill(fill!, p.fill), url, tile) : css), clipPath: isRect ? undefined : clipPathOf(p.d), transform: flipCss(box) }} />
                 ),
               )}
             {(solid || s) && (
@@ -651,7 +696,7 @@ function ChartView({ el }: { el: Extract<SlideEl, { t: 'chart' }> }) {
   const url = chartUrl(el.model, el.box.w, el.box.h)
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), ...(url ? {} : { display: 'flex' }) }} data-top={el.top}>
-      {url ? <img src={url} alt={str.xlsx.drawings.chart} style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} draggable={false} /> : <div className="de-ph" style={{ width: '100%', height: '100%' }}>{str.xlsx.drawings.chart}</div>}
+      {url ? <img src={url} alt={el.alt ?? str.xlsx.drawings.chart} style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} draggable={false} /> : <div className="de-ph" style={{ width: '100%', height: '100%' }}>{str.xlsx.drawings.chart}</div>}
     </div>
   )
 }
@@ -692,7 +737,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const levels = keyed ? undefined : pictureSteps(el.fx)
   if (levels) img.filter = `url(#${id})`
   if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
-  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} alt="" style={img} draggable={false} /> : null
+  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} alt={el.alt ?? ''} style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top} data-de-painting={(file && !url) || undefined}>
       {levels && (
@@ -775,8 +820,8 @@ function Diagonals({ cell }: { cell: TCell }) {
 }
 
 function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; client: DocumentClient; live: boolean; h: number; sid?: number; at: [number, number]; editing?: SlideEditing }) {
-  const { url, painting } = useFillUrl(client, cell.fill, live)
-  const fill = fillCss(cell.fill, url)
+  const { url, painting, tile } = useFillUrl(client, cell.fill, live)
+  const fill = fillCss(cell.fill, url, tile)
   const own = editing && editing.sid === sid && editing.cell?.[0] === at[0] && editing.cell[1] === at[1]
   return (
     <td
@@ -797,7 +842,7 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table className="de-stbl" dir={el.rtl ? 'rtl' : undefined}>
+      <table className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />
@@ -822,7 +867,7 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
 export function DiagramView({ el, client, live, own }: { el: Extract<SlideEl, { t: 'diagram' }>; client: DocumentClient; live: boolean; own?: { at: number; key: string } }) {
   const at = fitDiagram(el)
   return (
-    <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top}>
+    <div className="de-el de-dgm" style={boxStyle(el.box)} data-top={el.top} {...(el.alt ? { role: 'img', 'aria-label': el.alt } : {})}>
       <div style={{ position: 'absolute', left: 0, top: 0, width: el.w, height: el.h, transformOrigin: '0 0', transform: at.k === 1 ? undefined : `translate(${at.x}px, ${at.y}px) scale(${at.k})` }}>
         <Els els={el.els} client={client} live={live} own={own} />
       </div>
@@ -860,7 +905,7 @@ function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentCl
       return <DiagramView el={el} client={client} live={live} />
     case 'placeholder':
       return (
-        <div className="de-el de-ph" style={{ ...boxStyle(el.box), display: 'flex' }} data-top={el.top}>
+        <div className="de-el de-ph" style={{ ...boxStyle(el.box), display: 'flex' }} data-top={el.top} title={el.alt}>
           {el.label}
         </div>
       )
@@ -879,11 +924,11 @@ export interface SlideViewProps {
 }
 
 export const SlideView = memo(function SlideView({ model, client, scale, live = true, editing, overlay }: SlideViewProps) {
-  const { url, painting } = useFillUrl(client, model.bg, live)
-  const bg = fillCss(model.bg, url)
+  const { url, painting, tile } = useFillUrl(client, model.bg, live)
+  const bg = fillCss(model.bg, url, tile)
   const tabs = useTabStops(model, editing?.text)
   return (
-    <div ref={tabs} data-de-painting={painting} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale }}>
+    <div ref={tabs} data-de-painting={painting} className={model.hidden ? 'de-slide de-hidden-slide' : 'de-slide'} style={{ width: model.w * scale, height: model.h * scale, imageOrientation: photoTurn(client.info) }}>
       <div className="de-slide-inner" style={{ width: model.w, height: model.h, transform: `scale(${scale})`, ['--de-scale' as string]: scale, background: 'var(--de-page, #fff)', ...(bg ?? {}) }}>
         <Els els={model.els} client={client} live={live} editing={editing} />
         {overlay}

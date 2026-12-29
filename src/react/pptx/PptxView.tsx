@@ -7,7 +7,8 @@ import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
-import { officePicture } from '../edit/picture'
+import { officePicture, PictureError } from '../edit/picture'
+import { Toast } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel } from '../edit/input'
@@ -258,6 +259,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const [slidesVer, setSlidesVer] = useState(0)
   const [presenting, setPresenting] = useState<number | null>(null)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
   /** shape edits that can be undone */
   // what Undo / Redo can take back and bring back outside a text: shape, text and slide list edits (the worker's count)
   const [hist, setHist] = useState({ undo: 0, redo: 0 })
@@ -704,18 +706,29 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (kind === 'image') {
       const f = dropped?.file ?? (await pickFiles('image/*', false))[0]
       if (!f || !editableNow.current) return
-      const picture = await officePicture(f, client.info)
-      if (!editableNow.current || (slide = indexOf(path)) < 0) return
-      rid = await client.call('pptx.image', slide, picture.bytes, picture.ext, picture.svg)
-      const dims = await new Promise<{ w: number; h: number }>((res) => {
+      // (one that cannot be put in is said, and the others of a drop go on)
+      const picture = await officePicture(f, client.info).then(
+        async (p) => {
+          if (!editableNow.current || (slide = indexOf(path)) < 0) return null
+          return { ...p, rid: await client.call('pptx.image', slide, p.bytes, p.ext, p.svg) }
+        },
+      ).catch((e) => {
+        console.warn('[office-engine] picture not inserted', e)
+        setToast(str.edit.pictureRefused(e instanceof PictureError ? e.format : (f.type.split('/')[1] || 'unknown').toUpperCase()))
+        return null
+      })
+      if (!picture) return
+      rid = picture.rid
+      const dims = picture.size ?? (await new Promise<{ w: number; h: number }>((res) => {
         const img = new Image()
         const url = URL.createObjectURL(f)
         // (the address holds the picture's bytes until it is let go: once its size is read)
         img.onload = () => (URL.revokeObjectURL(url), res({ w: img.naturalWidth, h: img.naturalHeight }))
         img.onerror = () => (URL.revokeObjectURL(url), res({ w: 400, h: 300 }))
         img.src = url
-      })
-      const k = Math.min(1, (meta.w * 0.6) / dims.w, (meta.h * 0.6) / dims.h)
+      }))
+      // (its size on paper, as PowerPoint takes it, fitted to the slide)
+      const k = Math.min(1, meta.w / dims.w, meta.h / dims.h)
       const [bw, bh] = [dims.w * k, dims.h * k]
       const to = dropped?.to
       // (kept on the slide, whole)
@@ -1329,6 +1342,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           />
         )}
         {viewer.editable && ctxMenu && <ContextMenu x={ctxMenu.x} y={ctxMenu.y} items={ctxMenu.items} onClose={() => setCtxMenu(null)} />}
+        {toast && <Toast text={toast} onDone={() => setToast(null)} />}
         {presenting !== null && <Presenter client={client} meta={meta} start={presenting} onClose={endShow} />}
       </div>
     </div>

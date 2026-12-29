@@ -47,6 +47,7 @@ import type { DrawItem } from '../draw/types'
 import type { Page } from '../draw/types'
 import type { SlideModel } from '../pptx/types'
 import { workbookPages, type SheetDrawOptions } from '../xlsx/draw'
+import { drawsStored } from '../stored'
 
 const WRITES = new Set<string>([
   'comments.set',
@@ -79,6 +80,8 @@ export class Engine {
   private abort = new AbortController()
   private plainText: string | null = null
   private markdown = false
+  /** shown as a browser or a mail program shows it: a photo's EXIF turn is done, on screen and in the PDF */
+  private turnPhotos = false
   private original: Blob | null = null
   /** a plain file saved in its own format: its bytes and how they are written (see textfile.ts) */
   private textFile: TextFile | null = null
@@ -206,6 +209,7 @@ export class Engine {
     else if (isVisioZip(zip)) ({ zip, from } = await openVisio(zip))
     const pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
+    this.turnPhotos = !drawsStored({ imported, from, converted: converted?.format })
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
     this.kind = main.kind
@@ -625,7 +629,7 @@ export class Engine {
 
   private async pdf(opts: PdfExport): Promise<Blob> {
     const pages = await this.pages(opts)
-    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text) }
+    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}) }
     const bytes = this.pdfBackend ? await this.pdfBackend(pages, info) : await writePdf(pages, info)
     return bytes instanceof Blob ? (bytes.type ? bytes : new Blob([bytes], { type: 'application/pdf' })) : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
   }

@@ -141,6 +141,8 @@ export interface FloatObj {
   inl: Extract<Inline, { t: 'img' | 'box' | 'shape' }>
   w: number
   h: number
+  /** how far a turned picture's frame reaches past the unturned one, left and above */
+  lean?: [number, number]
   draw(x: number, y: number, out: DrawItem[]): void
 }
 
@@ -827,7 +829,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         const framed = x.t === 'img' ? !x.fl : x.t === 'shape' && !x.label && (!x.fl || (x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)))
         const most = env.cell === undefined || !framed ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
         if (most !== undefined && obj.w > most) obj = cut(obj, most, x.t === 'shape' ? 6 : 0)
-        if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
+        if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw, ...(obj.lean ? { lean: obj.lean } : {}) })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
           const d = dirs.get(ri)?.[0]
