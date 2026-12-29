@@ -1615,6 +1615,8 @@ interface PageViewProps {
 function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
   const { box: page, avail } = section
+  // (its header and footer stand by its own margins, not by those of a section a continuous break brings onto it)
+  const hfPad = `0 ${section.page.mr}pt 0 ${section.page.ml}pt`
   const { number, sectionPages, docPages } = at
   const fmt = section.sx?.pgFmt
   const ctx = useMemo<RenderCtx>(() => {
@@ -1679,7 +1681,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHeader}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}
@@ -1698,7 +1700,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onFooter}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}
