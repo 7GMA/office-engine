@@ -4237,7 +4237,8 @@ export class XlsxEditor {
    * repeating them. Numbers (and dates, serial or `t="d"`) continue the least-squares line through the source values
    * (their difference when there are two, a step of 1 for one), dates whole months apart by those months; names of
    * days and months (English ones and those of `names`), quarters and ordinals go on, and text that ends in a whole
-   * number counts up; anything else repeats the source block. Formulas keep relative references.
+   * number counts up; anything else repeats the source block. Formulas keep relative references. The formats of the
+   * source cells are repeated in turn, whether the values go on or not.
    * `auto` is the drag of the fill handle: every column (row) is decided on its own, as Excel does. Two or more
    * numbers continue, one number is copied, one date or one text with a number counts up; the rest is repeated.
    * The result says `filled`: `series` when at least one column continued.
@@ -4358,18 +4359,20 @@ export class XlsxEditor {
           nf = translateFormula(pick.f, r - sr, c - sc)
           dynamicFrom = sr * MAX_COL + sc
           if (pick.e) next = [...pick.e] as Entry
-        } else if (lane && last.e) {
+        } else if (lane && pick.e) {
+          // (the look of the cell whose turn it is, as in a copy: bands of rows go on)
+          const xf = pick.e[2]
           const v = months ? (dated(() => months(k)) ?? NaN) : mean + slope * (len - 1 + k - at0)
-          if (named) next = [T_STR, named(k), last.e[2]]
+          if (named) next = [T_STR, named(k), xf]
           else if (isNum) {
             // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
             // has no more than 11 of them, which this leaves as they are)
             const n = Number(v.toPrecision(15))
-            if (Number.isFinite(n)) next = last.date && last.e[0] === T_DATE ? [T_DATE, iso(n), last.e[2]] : [last.e[0], n, last.e[2]]
+            if (Number.isFinite(n)) next = pick.e[0] === T_DATE && last.e![0] === T_DATE ? [T_DATE, iso(n), xf] : [T_NUM, n, xf]
           } else {
             // (below zero it is the number without its sign, as Excel writes it)
             const n = Math.abs(Math.round(v))
-            if (n <= Number.MAX_SAFE_INTEGER) next = [T_STR, (samples[0].t![1] ?? '') + String(n).padStart(width, '0'), last.e[2]]
+            if (n <= Number.MAX_SAFE_INTEGER) next = [T_STR, (samples[0].t![1] ?? '') + String(n).padStart(width, '0'), xf]
           }
         }
         // (a value the series made is not the one the runs and the picture of the source cell belong to)

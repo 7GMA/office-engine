@@ -57,6 +57,20 @@ test('the header stands over the text on facing pages (#752)', async () => {
   expect((await sides(v, '.de-hf .de-p')).map((s) => s.slice(0, 2))).toEqual([[122, 36], [36, 122], [122, 36]])
 })
 
+test('a header keeps the gutter and side of its page when a continuous section starts there (#752, #860)', async () => {
+  const v = await open(
+    para('one') + para('two', `<w:pageBreakBefore/><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>${setup()}</w:sectPr>`) + para('three') + para('four', '<w:pageBreakBefore/>'),
+    {
+      settings: '<w:mirrorMargins/>',
+      files: { 'word/header1.xml': wordPart('hdr', para('head')) },
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+      rels: '<Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+      sectPr: `<w:type w:val="continuous"/>${setup('', { left: 2880, gutter: 0 })}`,
+    },
+  )
+  expect((await sides(v, '.de-hf .de-p')).map((s) => s.slice(0, 2))).toEqual([[122, 36], [36, 122], [144, 36]])
+})
+
 test('page setup shows and changes the margins without the gutter; saved, undone (#752)', async () => {
   const v = await open(three, { sectPr: setup(), settings: '<w:mirrorMargins/>' }, { editable: true })
   await v.btn('Page setup').click()

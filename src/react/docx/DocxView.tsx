@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Block, DocxMeta, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
-import { isSectionPages, numFormat, pageNumber } from '../../core/docx/sections'
+import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -685,8 +685,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     }
     // typing needs a caret: at the start of the document once its first page has content
     if (!rendered || !claimFocus(pagesRef.current) || editor.input.readSel()) return
-    const all = editor.all()
-    if (all && !editor.input.restore({ a: all.a, f: all.a })) editor.pendingSel = { a: all.a, f: all.a }
+    const at = editor.textStart()
+    if (at && !editor.input.restore({ a: at, f: at })) editor.pendingSel = { a: at, f: at }
   }, [isEditing, rendered]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -1617,6 +1617,9 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const { number, sectionPages, docPages } = at
   const { avail } = section
   const page = (number % 2 === 0 && section.evenBox) || section.box
+  // (its header and footer stand by its own margins, not by those of a section a continuous break brings onto it)
+  const own = sidesOf(section.page, number)
+  const hfPad = `0 ${own.mr}pt 0 ${own.ml}pt`
   const fmt = section.sx?.pgFmt
   const ctx = useMemo<RenderCtx>(() => {
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
@@ -1680,7 +1683,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         {onHeader && <div className="de-hf-zone" contentEditable={false} title={str.docx.editHeader} style={{ top: 0, height: `${page.mt}pt` }} onDoubleClick={onHeader} />}
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${page.mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onHeader}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}
@@ -1699,7 +1702,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
             : columns[0]}
         </div>
         {footer && (
-          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: `0 ${page.mr}pt 0 ${page.ml}pt` }} onDoubleClick={onFooter}>
+          <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
               <BlockView key={i} block={b} ctx={hfCtx} />
             ))}

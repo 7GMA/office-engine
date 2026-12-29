@@ -47,7 +47,10 @@ interface Placed {
 }
 
 interface PageState extends PageNumbering {
+  /** the setup of the section whose text is being placed (a continuous one's from where it starts) */
   setup: PageSetup
+  /** the setup of the section the page began in: its header, footer and borders stand by it */
+  began: PageSetup
   /** the page's index in the document */
   index: number
   /** body bounds (px) */
@@ -59,8 +62,8 @@ interface PageState extends PageNumbering {
   /** the lowest the text reached in each column */
   used: number[]
   floats: Placed[]
-  /** the footnotes at its foot, a long one in part */
-  notes: Part[]
+  /** the footnotes at its foot, a long one in part: each at the text column it was put under */
+  notes: { part: Part; x: number; w: number }[]
   notesH: number
   /** notes of the pages before go on on it: they take room from the text, and nothing is forced past them */
   carried: boolean
@@ -322,7 +325,7 @@ class Flow {
     const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
     const setup = sidesOf(section.page, no.number)
     const page: PageState = {
-      ...no, setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0, carried: false, full: false,
+      ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0, carried: false, full: false,
       body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
     }
     // the body starts below the header and ends above the footer when they reach past the margins
@@ -510,9 +513,8 @@ class Flow {
   // ---- floats -------------------------------------------------------------------
 
   /** where a float stands on the page: the frames its position is from */
-  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState): Placed {
+  private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
-    const s = page.setup
     const W = s.w * PX
     const H = s.h * PX
     const ml = s.ml * PX
@@ -520,7 +522,7 @@ class Flow {
     const mt = s.mt * PX
     const mb = s.mb * PX
     // (facing pages: the inside of an even one is on its right)
-    const even = !!s.mirror && page.number % 2 === 0
+    const even = !!s.mirror && number % 2 === 0
     const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: even ? [W - mr, mr] : [0, ml], outsideMargin: even ? [0, ml] : [W - mr, mr] } as Record<string, [number, number]>
     const v = { page: [0, H], margin: [mt, H - mt - mb], paragraph: [paraTop, 0], line: [paraTop, 0], text: [paraTop, 0], topMargin: [0, mt], bottomMargin: [H - mb, mb], insideMargin: [0, mt], outsideMargin: [H - mb, mb] } as Record<string, [number, number]>
     const [hx, hw] = h[fl.hRel] ?? h.column
@@ -537,7 +539,7 @@ class Flow {
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
   private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true): Placed {
-    const box = this.floatBox(fo, colX, colW, paraTop, page)
+    const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
@@ -880,7 +882,7 @@ class Flow {
       if (squeezed.next === undefined) part = squeezed
     }
     if (!part.none) {
-      page.notes.push(part)
+      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w })
       page.notesH += sep + part.h
     }
     if (part.next !== undefined) {
@@ -1024,7 +1026,7 @@ class Flow {
   // ---- finishing a page -----------------------------------------------------------
 
   private async finish(p: PageState): Promise<Page> {
-    const s = p.setup
+    const s = p.began
     const W = s.w * PX
     const H = s.h * PX
     const items: DrawItem[] = [{ t: 'path', d: rectPath(0, 0, W, H), fill: { t: 'color', color: { r: 255, g: 255, b: 255, a: 1 } } }]
@@ -1050,7 +1052,7 @@ class Flow {
       anchor: () => {},
       heading: () => {},
       float: (fo, x, y) => {
-        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, p)
+        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
         const out: DrawItem[] = []
         fo.draw(box.x, box.y, out)
         for (const it of out) (box.fl.behind || box.fl.wrap === 'none' ? hfBack : hfItems).push(it)
@@ -1069,15 +1071,15 @@ class Flow {
     // footnotes at the foot of the text, below a separator
     const notes: DrawItem[] = []
     if (p.notes.length) {
-      const x = p.frames[0].x
+      const { x, w } = p.notes[0]
       let y = p.bottom - p.notesH
       const sy = y + this.sepH / 2
-      notes.push({ t: 'path', d: [{ k: 'M', x, y: sy }, { k: 'L', x: x + Math.min(144 * PX, p.frames[0].w / 3), y: sy }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.75 } })
+      notes.push({ t: 'path', d: [{ k: 'M', x, y: sy }, { k: 'L', x: x + Math.min(144 * PX, w / 3), y: sy }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.75 } })
       y += this.sepH
       const sink: Sink = { items: notes, back: hfBack, anchor: () => {}, heading: () => {}, float: () => {} }
-      for (const part of p.notes) {
-        part.draw(x, y, sink)
-        y += part.h
+      for (const n of p.notes) {
+        n.part.draw(n.x, y, sink)
+        y += n.part.h
       }
     }
     // the text between the margins of a section that centers it (or puts it at the bottom)

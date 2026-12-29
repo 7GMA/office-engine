@@ -771,6 +771,21 @@ describe('gutter and facing pages (#752)', () => {
     expect(await at({ sectPr: setup() }, next)).toEqual([82, 122])
   })
 
+  test('a header keeps the gutter and the side its page began with when a continuous section starts on it', async () => {
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/>'
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', para('HEAD')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`,
+      settings: '<w:mirrorMargins/>',
+      sectPr: `<w:type w:val="continuous"/>${setup({ left: 2880, right: 720, gutter: 0 })}`,
+    }
+    const pages = await layout(para('one') + para('two', `<w:pageBreakBefore/><w:sectPr>${refs}${setup({ right: 720 })}</w:sectPr>`) + para('three') + para('four', '<w:pageBreakBefore/>'), parts)
+    const at = (p: Page, text: string) => Math.round(texts(p.items).find((x) => x.text === text)!.x * 0.75)
+    // page 2 is an even one: its outside margin (36 pt) is on the left; page 3 has the second section's inside one
+    expect(pages.map((p) => at(p, 'HEAD'))).toEqual([122, 36, 144])
+    expect([at(pages[0], 'one'), at(pages[1], 'two'), at(pages[1], 'three'), at(pages[2], 'four')]).toEqual([122, 36, 36, 144])
+  })
+
   test('damaged gutters: none, or as wide as leaves room for text', async () => {
     for (const g of ['-1000', 'x', '', 'Infinity']) expect([g, await at({ sectPr: setup({ gutter: g }) })]).toEqual([g, [72, 72, 72]])
     // (an inch is left)
@@ -1351,6 +1366,35 @@ describe('headers, footers and fields', () => {
     const body = para('a') + `<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>${sect()}</w:sectPr></w:pPr></w:p>` + para('b')
     const pages = await layout(body, parts)
     expect(pages.map((p) => lines(p)[0].text)).toEqual(['HDR', 'HDR'])
+  })
+
+  test('a page\'s header, footer, borders and notes keep the margins they began with when a continuous section starts on it (#860)', async () => {
+    // section 1 between 72 pt margins, section 2 from 144 pt to 216 pt before the right edge
+    const other = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2000" w:right="4320" w:bottom="1440" w:left="2880" w:header="100" w:footer="100"/>'
+    const hf = (text: string) => para('') + `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="9360"/></w:tabs></w:pPr><w:r><w:t>${text}</w:t></w:r><w:r><w:tab/><w:t>END</w:t></w:r></w:p>`
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/><w:footerReference w:type="default" r:id="rF1"/>'
+    const line = (side: string) => `<w:${side} w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>`
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', hf('HEAD')), 'word/footer1.xml': HDR('footer', hf('FOOT')), 'word/footnotes.xml': wordPart('footnotes', [1, 2].map((n) => `<w:footnote w:id="${n}">${para(`N${n}`)}</w:footnote>`).join('')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/><Relationship Id="rF1" Type="${R}/footer" Target="footer1.xml"/><Relationship Id="rN" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+      sectPr: `<w:type w:val="continuous"/>${other}`,
+    }
+    const first = `<w:p><w:pPr><w:sectPr>${refs}${sect()}<w:pgBorders w:offsetFrom="text">${line('left')}${line('right')}</w:pgBorders></w:sectPr></w:pPr><w:r><w:t>First</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>`
+    const pages = await layout(first + `<w:p><w:r><w:t>Second</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>` + many(60), parts)
+    expect(pages.length).toBe(2)
+    const at = (p: Page, text: string) => {
+      const t = texts(p.items).find((x) => x.text === text)
+      return t && Math.round(t.x)
+    }
+    // (the tab to the right margin ends there, the text on one line)
+    expect(['HEAD', 'FOOT', 'First', 'N1'].map((t) => at(pages[0], t))).toEqual([96, 96, 96, 96])
+    expect(texts(pages[0].items).filter((t) => t.text === 'END').map((t) => Math.round(t.x + 48))).toEqual([720, 720])
+    expect(['Second', 'N2'].map((t) => at(pages[0], t))).toEqual([192, 192])
+    // the page's borders are the first section's, at its margins
+    const bars = pages[0].items.flatMap((i) => (i.t === 'path' && i.stroke && i.d[0].k === 'M' && i.d[1].k === 'L' && i.d[0].x === i.d[1].x ? [Math.round(i.d[0].x)] : []))
+    expect(bars).toEqual([96, 720])
+    // the next page begins in the second section: all of it has that one's
+    expect(['HEAD', 'FOOT'].map((t) => at(pages[1], t))).toEqual([192, 192])
   })
 
   test('a header taller than the top margin pushes the text down', async () => {
@@ -2201,4 +2245,34 @@ test('the mark behind a page break takes no line in the body, and keeps it in a 
   const cell = await layout(tbl(tr(tc(`<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}`))))
   const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
   expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
+})
+
+describe('a picture wider than its table cell (#777)', () => {
+  const parts: DocxParts = { files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' }
+  const pic = (pt: number) => `<w:r><w:drawing><wp:inline><wp:extent cx="${pt * 12700}" cy="457200"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+  // two cells 100 pt wide, margins 5.4 pt
+  const two = (first: string) => `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${first}</w:tc><w:tc><w:tcPr/>${para('1,250')}</w:tc></w:tr></w:tbl>${para('')}`
+  const found = async (body: string) => {
+    const [page] = await layout(body, parts)
+    const group = page.items.find((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.items.some((x) => x.t === 'image'))
+    const image = (group?.items ?? page.items).find((i): i is Extract<DrawItem, { t: 'image' }> => i.t === 'image')!
+    return { group, image }
+  }
+  const clipped = (g: Extract<DrawItem, { t: 'group' }>) => {
+    const xs = (g.clip as { x?: number }[]).flatMap((s) => (s.x === undefined ? [] : [s.x]))
+    return Math.max(...xs) - Math.min(...xs)
+  }
+
+  test('is cut at the inner edge of the cell, and keeps its size', async () => {
+    const { group, image } = await found(two(`<w:p>${pic(255)}</w:p>`))
+    expect(image.w).toBeCloseTo(255 * (96 / 72), 0)
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8) * (96 / 72), 1)
+  })
+
+  test('the indents of its paragraph are not its room; one that fits is not cut', async () => {
+    const { group } = await found(two(`<w:p><w:pPr><w:ind w:left="200" w:right="200"/></w:pPr>${pic(255)}</w:p>`))
+    expect(clipped(group!)).toBeCloseTo((100 - 10.8 - 20) * (96 / 72), 1)
+    expect((await found(two(`<w:p>${pic(80)}</w:p>`))).group).toBeUndefined()
+    expect((await found(`<w:p>${pic(700)}</w:p>`)).group).toBeUndefined()
+  })
 })

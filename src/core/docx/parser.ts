@@ -25,10 +25,11 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
+  Block, CellBorders, CellOwn, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt, PageBreak,
 } from './types'
 import { DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT } from './types'
 import { overStyles } from './toggle'
+import { dressTable, partsAt } from './table-look'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { sameRecord } from '../same'
@@ -537,6 +538,22 @@ function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   return tc
 }
 
+/** whether the paragraph has, beside its text, something that goes with it when it is removed (see `Paragraph.holds`) */
+function holdsMarks(el: XEl): boolean {
+  // (Word's own `_GoBack`, where the caret was last, is nothing to keep)
+  const skipped = new Set<string | undefined>()
+  const walk = (x: XEl): boolean =>
+    x.c.some((c) => {
+      if (c.n === 'bookmarkStart' && c.a.name === '_GoBack') {
+        skipped.add(c.a.id)
+        return false
+      }
+      if (c.n === 'bookmarkEnd') return !skipped.has(c.a.id)
+      return c.n === 'bookmarkStart' || c.n === 'commentRangeStart' || c.n === 'commentRangeEnd' || c.n === 'commentReference' || c.n === 'sectPr' || walk(c)
+    })
+  return walk(el)
+}
+
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
@@ -800,6 +817,7 @@ export class Converter {
     let end: TrackMark | undefined
     for (const c of kid(pPr, 'rPr')?.c ?? []) if (CHANGE_NAMES.has(c.n)) end = changeMark(c, end)
     if (end) parts[parts.length - 1].end = end
+    if (holdsMarks(el)) for (const part of parts) part.holds = true
     if (this.fields.length > 0) rec.ro = true
     if (cmOf) {
       const text = new Set<string>()
@@ -1300,20 +1318,22 @@ export class Converter {
 
   private tableInner(el: XEl): Table {
     const tblPr = kid(el, 'tblPr')
-    const ts = this.styles.table(kid(tblPr, 'tblStyle')?.a.val)
-    const look = readLook(kid(tblPr, 'tblLook'))
-    const borders = { ...ts.borders, ...readTableBorders(kid(tblPr, 'tblBorders')) }
-    const mar = { top: 0, bottom: 0, left: 5.4, right: 5.4, ...ts.cellMar, ...readMargins(kid(tblPr, 'tblCellMar')) }
+    const styleId = kid(tblPr, 'tblStyle')?.a.val
+    const look = this.styles.tableLook(tblPr)
     const cols = kids(kid(el, 'tblGrid'), 'gridCol').map((g) => (num(g.a.w) ?? 0) / 20)
     const jc = kid(tblPr, 'jc')?.a.val
     const ind = kid(tblPr, 'tblInd')
     const rowEls = flatten(el, 'tr')
 
-    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; tcB: ReturnType<typeof readTableBorders>; gone?: boolean; ri: number; said: SaidWidth }
+    interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; gone?: boolean; said: SaidWidth }
+    // (the columns of all of the table, known before its cells are read: the last one has a look of its own)
+    const wide = rowEls.reduce((n, tr) => {
+      const trPr = kid(tr, 'trPr')
+      return Math.max(n, flatten(tr, 'tc').reduce((g, tc) => g + Math.max(1, num(kid(kid(tc, 'tcPr'), 'gridSpan')?.a.val, 1)!), columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)))
+    }, cols.length)
     const grid: { row: TableRow; cells: Tmp[] }[] = []
     /** the columns the rows leave out before and after their cells */
     const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
-    let nCols = cols.length
     const hasGrid = !noGrid(cols, this.room)
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
@@ -1336,28 +1356,8 @@ export class Converter {
         const tcPr = kid(tc, 'tcPr')
         const span = Math.max(1, num(kid(tcPr, 'gridSpan')?.a.val, 1)!)
         const vmEl = kid(tcPr, 'vMerge')
-        const conds: string[] = []
-        if (!look.noVBand) conds.push((col - (look.firstCol ? 1 : 0)) % 2 === 0 ? 'band1Vert' : 'band2Vert')
-        if (!look.noHBand) {
-          const bi = ri - (look.firstRow ? 1 : 0)
-          if (bi >= 0) conds.push(bi % 2 === 0 ? 'band1Horz' : 'band2Horz')
-        }
-        if (look.firstCol && col === 0) conds.push('firstCol')
-        if (look.lastCol && nCols && col + span >= nCols) conds.push('lastCol')
-        if (look.firstRow && ri === 0) conds.push('firstRow')
-        if (look.lastRow && ri === rowEls.length - 1) conds.push('lastRow')
-        let shd = ts.shd
-        let crs: RunStyle = {}
-        for (const k of conds) {
-          const cf = ts.cond[k]
-          if (!cf) continue
-          if ('shd' in cf) shd = cf.shd
-          crs = merge(crs, cf.rs)
-        }
-        const own = kid(tcPr, 'shd')
-        if (own) shd = shading(own)
         const prev = this.tableLayer
-        this.tableLayer = { ps: ts.ps, rs: merge(ts.rs, crs) }
+        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide).map((p) => p[0]))
         const blocks: Block[] = []
         const { room } = this
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
@@ -1367,30 +1367,35 @@ export class Converter {
         // (the tables it holds are found again in the XML by their place, when the table around them is written)
         let nested = 0
         for (const b of blocks) if (b.t === 'tbl') b.nest = [ri, tci, nested++]
-        const cm = readMargins(kid(tcPr, 'tcMar'))
         const va = kid(tcPr, 'vAlign')?.a.val
         const tcW = kid(tcPr, 'tcW')
+        const own: CellOwn = {}
+        const shd = kid(tcPr, 'shd')
+        if (shd) own.shd = shading(shd) ?? null
+        if (va) own.vAlign = va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : 'top'
+        const tcB = readTableBorders(kid(tcPr, 'tcBorders'))
+        const borders: CellBorders = {}
+        for (const [side, name] of [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const) if (tcB[name] !== undefined) borders[side] = borderCss(tcB[name])
+        if (Object.keys(borders).length) own.borders = borders
+        const mar = kid(tcPr, 'tcMar')
+        if (mar) own.mar = readMargins(mar)
         cells.push({
           blocks,
           src: [ri, tci],
           colSpan: span,
           rowSpan: 1,
           w: tcW && (tcW.a.type ?? 'dxa') === 'dxa' ? Number(tcW.a.w) / 20 : undefined,
-          shd,
-          vAlign: va === 'center' ? 'middle' : va === 'bottom' ? 'bottom' : undefined,
+          ...(Object.keys(own).length ? { own } : {}),
           borders: {},
-          pad: [cm.top ?? mar.top, cm.right ?? mar.right, cm.bottom ?? mar.bottom, cm.left ?? mar.left],
+          pad: [0, 5.4, 0, 5.4],
           gs: col,
           vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
-          tcB: readTableBorders(kid(tcPr, 'tcBorders')),
-          ri,
           said: saidWidth(tcW),
         })
         col += span
       }
       const after = columnsBefore(kid(trPr, 'gridAfter')?.a.val, cols.length)
       if (after) blanks.push({ g: col, span: after, w: saidWidth(kid(trPr, 'wAfter')), blank: true })
-      nCols = Math.max(nCols, col)
       grid.push({ row, cells })
     })
 
@@ -1406,31 +1411,24 @@ export class Converter {
         }
       }
     }
-    const nRows = grid.length
     const rows: TableRow[] = grid.map(({ row, cells }) => {
       for (const c of cells) {
         if (c.gone) continue
-        const lastRow = c.ri + c.rowSpan - 1 === nRows - 1
-        const b: CellBorders = {
-          t: borderCss(c.tcB.top !== undefined ? c.tcB.top : c.ri === 0 ? borders.top : borders.insideH),
-          b: borderCss(c.tcB.bottom !== undefined ? c.tcB.bottom : lastRow ? borders.bottom : borders.insideH),
-          l: borderCss(c.tcB.left !== undefined ? c.tcB.left : c.gs === 0 ? borders.left : borders.insideV),
-          r: borderCss(c.tcB.right !== undefined ? c.tcB.right : c.gs + c.colSpan >= nCols ? borders.right : borders.insideV),
-        }
-        const { gs: _gs, vm: _vm, tcB: _tcB, gone: _g, ri: _ri, said: _said, ...cell } = c
-        row.cells.push({ ...cell, borders: b })
+        const { gs: _gs, vm: _vm, gone: _g, said: _said, ...cell } = c
+        row.cells.push(cell)
       }
       return row
     })
     const fit = hasGrid ? undefined : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], saidWidth(kid(tblPr, 'tblW')), kid(tblPr, 'tblLayout')?.a.type === 'fixed', this.room)
-    return {
+    return dressTable({
       t: 'tbl',
       cols,
       ...(fit ? { fit } : {}),
+      look,
       rows,
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
-    }
+    })
   }
 }
 
@@ -1442,24 +1440,6 @@ function flatten(el: XEl, name: string): XEl[] {
     else if (c.n === 'customXml' || c.n === 'sdtContent') out.push(...flatten(c, name))
   }
   return out
-}
-
-function readLook(el: XEl | undefined) {
-  const look = { firstRow: true, lastRow: false, firstCol: true, lastCol: false, noHBand: false, noVBand: true }
-  if (!el) return look
-  const hex = el.a.val
-  if (hex && /^[0-9a-fA-F]+$/.test(hex) && el.a.firstRow === undefined) {
-    const v = parseInt(hex, 16)
-    return {
-      firstRow: !!(v & 0x20), lastRow: !!(v & 0x40), firstCol: !!(v & 0x80), lastCol: !!(v & 0x100),
-      noHBand: !!(v & 0x200), noVBand: !!(v & 0x400),
-    }
-  }
-  const b = (k: string, d: boolean) => (el.a[k] === undefined ? d : el.a[k] === '1' || el.a[k] === 'true')
-  return {
-    firstRow: b('firstRow', true), lastRow: b('lastRow', false), firstCol: b('firstColumn', true),
-    lastCol: b('lastColumn', false), noHBand: b('noHBand', false), noVBand: b('noVBand', true),
-  }
 }
 
 // ---------------------------------------------------------------------------

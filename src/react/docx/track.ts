@@ -365,9 +365,10 @@ const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br
  *   paragraph goes, and leaves that one as it was. (But whether a page starts there is said by the first: Enter at the
  *   start of a paragraph leaves the break on the line it made.)
  * - a deletion accepted of a whole line (`gone`, see `wholeDeleted`).
- * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays.
+ * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
+ * one `mayGo` names.
  */
-export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean): Paragraph[] {
+export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false): Paragraph[] {
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one */
   const moved = new Map<number, Paragraph>()
@@ -380,6 +381,8 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
       continue
     }
     const b = out[0]
+    // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
+    if (!b && mayGo && !accept && p.end.k === 'ins' && goesWith(p.end, accept) && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
     if (!b || !goesWith(p.end, accept)) {
       out.unshift({ ...p, end: undefined, edited: true })
       continue
