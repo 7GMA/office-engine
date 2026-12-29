@@ -3,7 +3,7 @@
  * their order, the background), for an exact rollback (rebase) and for shared undo. What this copy says of the runs of
  * a text (its templates, its run maps) is its own, made again from the slide when an operation changed the text.
  */
-import { addImagePart, idOf, shapeOps, slideImageRel, slideOp, spTreeOf } from '../core/pptx/edit'
+import { addImagePart, idOf, layoutsOf, setLayoutRel, shapeOps, slideImageRel, slideOp, spTreeOf } from '../core/pptx/edit'
 import type { PptxPresentation } from '../core/pptx/parser'
 import type { PresentationMeta, ShapeOp, SlideModel, SlideOp } from '../core/pptx/types'
 import { relOfType } from '../core/opc'
@@ -21,6 +21,8 @@ interface Frame {
   order: string[]
   /** `p:bg` as XML (null: the slide has none) */
   bg: string | null
+  /** the part of the slide's layout */
+  layout: string | null
 }
 
 interface Pair<T> {
@@ -41,6 +43,7 @@ interface Rec {
   /** the drawing order, when the operation changed it (an insert, a delete, a reorder) */
   order?: Pair<string[]>
   bg?: Pair<string | null>
+  layout?: Pair<string | null>
   /** how many slide list operations there were when it was made (see `epoch`) */
   epoch?: number
   /** what it noted as deleted from the slide (see `core/pptx/prune`): a rollback forgets it, an undo does not */
@@ -92,10 +95,19 @@ function recOf(x: PRec, id: number, op: string): Rec | undefined {
     if (!element(x.bg.before) || !element(x.bg.after)) return undefined
     rec.bg = { before: x.bg.before, after: x.bg.after }
   }
+  if (x.layout) rec.layout = { before: x.layout.before, after: x.layout.after }
   return rec
 }
 
-const wireOf = (r: Rec): PRec => ({ path: r.path, shapes: [...r.shapes].map(([k, s]) => [k, s.before, s.after]), ...(r.order ? { order: r.order } : {}), ...(r.bg ? { bg: r.bg } : {}) })
+/** whether a shape that is under one element of the slide on side `from` of the record is under another on side `to` */
+function movesShapes(rec: Rec, from: 'before' | 'after', to: 'before' | 'after'): boolean {
+  const ids = (xml: string | null) => (xml ? [...xml.matchAll(/<(?:[\w.-]+:)?cNvPr\s[^>]*?\bid="(\d+)"/g)].map((m) => m[1]) : [])
+  const was = new Map<string, string>()
+  for (const [k, s] of rec.shapes) for (const id of ids(s[from])) was.set(id, k)
+  return [...rec.shapes].some(([k, s]) => ids(s[to]).some((id) => was.has(id) && was.get(id) !== k))
+}
+
+const wireOf = (r: Rec): PRec => ({ path: r.path, shapes: [...r.shapes].map(([k, s]) => [k, s.before, s.after]), ...(r.order ? { order: r.order } : {}), ...(r.bg ? { bg: r.bg } : {}), ...(r.layout ? { layout: r.layout } : {}) })
 
 /** an image part of the presentation, as an operation may name one (and nothing else of the package) */
 const MEDIA_RE = /^ppt\/media\/[^/]+$/
@@ -117,7 +129,7 @@ function idParts(id: string): { site: string; n: number } | null {
 }
 
 /** the shapes of a slide shape tree: the top level of `p:spTree` that has an id; key = the id (a repeated one gets a suffix) */
-function frameOf(xml: string): Frame {
+function frameOf(xml: string, layout: string | null): Frame {
   const nodes = parseRaw(xml)
   const shapes = new Map<string, string>()
   const order: string[] = []
@@ -132,7 +144,7 @@ function frameOf(xml: string): Frame {
     order.push(key)
   }
   const bg = kidOf(kidOf(rootEl(nodes), 'cSld'), 'bg')
-  return { shapes, order, bg: bg ? serialize(bg) : null }
+  return { shapes, order, bg: bg ? serialize(bg) : null, layout }
 }
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
@@ -147,6 +159,7 @@ function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): 
   }
   if (!sameList(a.order, b.order)) rec.order = { before: a.order, after: b.order }
   if (a.bg !== b.bg) rec.bg = { before: a.bg, after: b.bg }
+  if (a.layout !== b.layout) rec.layout = { before: a.layout, after: b.layout }
   return rec
 }
 
@@ -182,7 +195,7 @@ export class PptxCollabWorker {
   }
 
   private async capture(path: string): Promise<Frame> {
-    return frameOf(await this.pres.pkg.text(path))
+    return frameOf(await this.pres.pkg.text(path), relOfType(await this.pres.pkg.rels(path), 'slideLayout')?.target ?? null)
   }
 
   /**
@@ -214,6 +227,11 @@ export class PptxCollabWorker {
     const done = new Set<string>()
     const added = new Map<string, RNode>()
     const gone = new Set<number>()
+    // A record that moved shapes from one element of the slide into another (a group made or taken apart) goes back
+    // whole or not at all: a part of it would leave a shape on the slide twice, or bring back one that was deleted
+    if (movesShapes(rec, from, to) && [...rec.shapes].some(([k, s]) => current(k) !== s[from])) return
+    // and so with a change of layout: its placeholders and the layout they are matched with go together
+    if (rec.layout && ((await this.capture(rec.path)).layout !== rec.layout[from] || [...rec.shapes].some(([k, s]) => current(k) !== s[from]))) return
     for (const [k, s] of rec.shapes) {
       if (current(k) !== s[from]) continue
       done.add(k)
@@ -279,6 +297,9 @@ export class PptxCollabWorker {
       }
     }
     pres.pkg.setPart(rec.path, serialize(nodes))
+    const layout = rec.layout?.[to]
+    // (only to a layout of the deck: the record may come from the room)
+    if (layout && (await layoutsOf(pres, rec.path)).layouts.some((l) => l.path === layout)) await setLayoutRel(pres, rec.path, layout)
     // the texts of the shapes put back are what they were: what this copy says of their runs is made again from them
     if (done.size) await pres.syncText(rec.path, new Set([...done].map((k) => Number(k.split('~')[0]))))
     pres.touched = true
@@ -345,7 +366,8 @@ export class PptxCollabWorker {
       let s: SlideOp | null = null
       if (o.op === 'add') s = { op: 'add', after: o.after ? at(o.after) : -1, layout: o.layout }
       else if (at(o.path) >= 0) {
-        if (o.op === 'duplicate') s = { op: 'duplicate', index: at(o.path) }
+        // (the slide to go after, when it is gone: the copy goes beside the one copied)
+        if (o.op === 'duplicate') s = { op: 'duplicate', index: at(o.path), ...(o.after === null ? { after: -1 } : o.after && at(o.after) >= 0 ? { after: at(o.after) } : {}) }
         else if (o.op === 'delete') s = pres.meta.slides.length > 1 ? { op: 'delete', index: at(o.path) } : null
         else if (o.op === 'move') s = { op: 'move', from: at(o.path), to: Math.max(0, Math.min(o.to, pres.meta.slides.length - 1)) }
         else s = { op: 'hide', index: at(o.path), hidden: o.hidden }

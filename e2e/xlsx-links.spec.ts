@@ -161,3 +161,29 @@ describe('xlsx: links of cells', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+test('in a web page of the sheet the links are kept, also those wider than their cell (#400)', async () => {
+  const blob = await book({
+    sheets: [
+      {
+        name: 'S',
+        rows: rows([['a site with a long name', 'x'], ['Alpha Beta Gamma https://site.test/page', 'x']]),
+        tail: '<hyperlinks><hyperlink ref="A1" r:id="rId1"/></hyperlinks>',
+      },
+    ],
+    parts: {
+      'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/hyperlink" Target="https://search.test/" TargetMode="External"/></Relationships>`,
+    },
+  })
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'long.xlsx' })
+  const { text } = await v.downloadAs('Web page (current sheet)')
+  await v.page.setContent(text)
+  const cells = await v.page.evaluate(() =>
+    [...document.querySelectorAll('td:first-child')].map((td) => ({ text: td.textContent, href: td.querySelector('a')?.getAttribute('href'), cut: td.scrollWidth > td.clientWidth && getComputedStyle(td).overflow === 'hidden' })),
+  )
+  expect(cells).toEqual([
+    { text: 'a site with a long name', href: 'https://search.test/', cut: true },
+    { text: 'Alpha Beta Gamma https://site.test/page', href: 'https://site.test/page', cut: true },
+  ])
+  expect(v.errors).toEqual([])
+})

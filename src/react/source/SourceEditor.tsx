@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } 
 import { indentUnit, nextIndent, shiftLines, wholeLines } from '../../core/indent'
 import { HIGHLIGHT_MAX, LANGUAGE_NAME, languageOf, lineHighlighter, type Token } from '../../core/syntax'
 import { Icon } from '../edit/Toolbar'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 
 export interface SourceEditorProps {
   text: string
@@ -166,7 +166,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
   }
   return (
     <div className={full ? 'de-src de-src-full' : 'de-src'} data-testid={full ? 'de-code' : 'de-source'} data-language={id ?? ''}>
-      <div className="de-src-head">
+      <div className="de-src-head" lang={langOf(t)}>
         <span className="de-src-title">
           <Icon name="code" size={15} />
           {name}
@@ -186,7 +186,7 @@ export function SourceEditor({ text, language, label, onChange, readOnly, notice
           </button>
         )}
       </div>
-      {notice && <div className="de-src-notice">{notice}</div>}
+      {notice && <div className="de-src-notice" lang={langOf(t)}>{notice}</div>}
       <div className="de-src-scroll" ref={scroll} onScroll={look}>
         <pre className="de-src-gutter" aria-hidden="true">
           {gutter}

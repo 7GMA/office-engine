@@ -60,6 +60,21 @@ function findShape(nodes: RChild[], sid: number): RNode | undefined {
   return found
 }
 
+/** `findShape` of every id at once: of two shapes with one id the first */
+function shapesById(nodes: RChild[]): Map<number, RNode> {
+  const out = new Map<number, RNode>()
+  for (const n of nodes) {
+    if (!isNode(n)) continue
+    walkOoxml(n, (c) => {
+      if (local(c.q) !== 'sp') return
+      const id = getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')
+      if (id !== undefined && !out.has(Number(id))) out.set(Number(id), c)
+      return true
+    })
+  }
+  return out
+}
+
 /** the `a:tc` at [row, col] of the table in graphic frame `sid` */
 export function findCell(nodes: RChild[], sid: number, cell: [number, number]): RNode | undefined {
   let frame: RNode | undefined
@@ -124,7 +139,7 @@ function inParagraph(c: RNode): boolean {
 const NOT_LOOKS = new Set(['lang', 'altLang', 'noProof', 'dirty', 'err', 'smtClean', 'smtId', 'bmk'])
 const NOT_LOOK_KIDS = new Set(['hlinkClick', 'hlinkMouseOver', 'sym', 'rtl'])
 
-function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
+export function applyPRunSet(rPr: RNode, set: PRunSet, A: string) {
   if (set.clear) {
     for (const [, name] of [...rPr.a.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)]) if (!NOT_LOOKS.has(name) && !name.startsWith('xmlns')) setAttr(rPr, name, undefined)
     const symbol = kidOf(rPr, 'latin')
@@ -165,7 +180,7 @@ const LEVEL_STEP = 457200
 const MAX_MARL = 51206400
 
 /** paragraph-level changes made in the editor */
-function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
+export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   if (spec.algn) setAttr(ppr, 'algn', ALGN_OUT[spec.algn])
   const was = Number(getAttr(ppr, 'lvl') ?? 0)
   if (spec.lvl !== undefined && spec.lvl !== was) {
@@ -606,6 +621,24 @@ export class PptxPresentation {
     return new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
   }
 
+  /** of the groups `groups` of slide `path`, those written inside `mc:AlternateContent`, which are not taken apart */
+  private async wrappedIn(path: string, groups: Record<number, Box>): Promise<{ wrapped?: number[] }> {
+    const xml = await this.pkg.text(path)
+    if (!xml.includes('AlternateContent')) return {}
+    const nodes = parseRaw(xml)
+    const tree = kidOf(kidOf(rootEl(nodes), 'cSld'), 'spTree')
+    const out: number[] = []
+    for (const c of tree?.c ?? []) {
+      if (!isNode(c) || local(c.q) !== 'AlternateContent') continue
+      walkOoxml(c, (n) => {
+        const id = local(n.q) === 'cNvPr' ? Number(getAttr(n, 'id')) : NaN
+        if (groups[id] && !out.includes(id)) out.push(id)
+        return false
+      })
+    }
+    return out.length ? { wrapped: out } : {}
+  }
+
   /** a slide as it is shown at `now` (what its automatic dates say) */
   async slide(index: number, now = new Date()): Promise<SlideModel> {
     const info = this.meta.slides[index]
@@ -649,7 +682,7 @@ export class PptxPresentation {
       h: this.meta.h,
       bg,
       els,
-      ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
+      ...(Object.keys(r.groups).length ? { groups: r.groups, ...(await this.wrappedIn(info.path, r.groups)) } : {}),
       ...(r.frames.length ? { frames: r.frames } : {}),
       hidden: slide.root.a.show === '0' || slide.root.a.show === 'false',
       // (a hidden title is not drawn, and still names its slide: authors hide one for the outline's sake)
@@ -847,9 +880,22 @@ export class PptxPresentation {
   private template(p: string, sid: number, cell?: [number, number]): RNode | undefined {
     const late = this.lateShapes.get(tkey(p, sid, cell))
     if (late) return parseRaw(late)[0] as RNode
-    const nodes = parseRaw(this.originals.get(p)!)
+    // (a copy: what is taken for a template may be written to)
+    const held = this.syncing?.path === p ? this.syncing : undefined
+    const nodes = held ? held.nodes : parseRaw(this.originals.get(p)!)
+    let found: RNode | undefined
+    if (held) {
+      // (each asked for once among many: looked up, not searched for)
+      const key = tkey(p, sid, cell)
+      if (!held.found.has(key)) held.found.set(key, cell ? findCell(nodes, sid, cell) : (held.shapes ??= shapesById(nodes)).get(sid))
+      found = held.found.get(key)
+      return found && clone(found)
+    }
     return cell ? findCell(nodes, sid, cell) : findShape(nodes, sid)
   }
+
+  /** the slide as it was opened, read once while the texts of many of its shapes are gone through */
+  private syncing?: { path: string; nodes: RChild[]; found: Map<string, RNode | undefined>; shapes?: Map<number, RNode> }
 
   /**
    * The paragraphs `paras` say, built from the template `orig` of text `key`: the properties of a paragraph are those
@@ -1182,6 +1228,8 @@ export class PptxPresentation {
   async syncText(path: string, tops?: ReadonlySet<number>) {
     await this.keepOriginal(path)
     const nodes = parseRaw(await this.pkg.text(path))
+    const original = this.originals.get(path)
+    this.syncing = original === undefined ? undefined : { path, nodes: parseRaw(original), found: new Map() }
     // (of two shapes with one id the first is the one a text edit finds: its text is the text of that id)
     const seen = new Set<string>()
     const sync = (sid: number, cell: [number, number] | undefined, shape: RNode) => {
@@ -1237,6 +1285,7 @@ export class PptxPresentation {
         return true
       })
     }
+    this.syncing = undefined
   }
 
   async save(): Promise<Blob> {
@@ -1263,6 +1312,12 @@ function clrMapOf(root: XEl, inherited: Record<string, string>): Record<string, 
 
 type Xform = (b: Box) => Box
 const identity: Xform = (b) => b
+
+/** a fill that does not turn with its shape */
+const isStill = (fill: XEl) => fill.a.rotWithShape === '0' || fill.a.rotWithShape === 'false'
+
+/** the fill of the group an element is in, for an element with this box */
+type GroupFill = (box?: Box) => Fill
 
 /**
  * A box of a group that is flipped or turned: where the group puts it, and how it is turned itself. The group turns
@@ -1293,6 +1348,22 @@ function turnedWith(b: Box, g: Box): Box {
   if (flipH) out.flipH = true
   if (flipV) out.flipV = true
   return out
+}
+
+/**
+ * Where a group puts a box of one of its children. `frame` is the group's own place; `ch`: where its children's space
+ * starts, and how much larger the group shows it. Of any one unit.
+ */
+export function throughGroup(b: Box, frame: Box, ch: { x: number; y: number; sx: number; sy: number }): Box {
+  // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
+  // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
+  const th = ((b.rot ?? 0) * Math.PI) / 180
+  const kw = b.rot ? Math.hypot(ch.sx * Math.cos(th), ch.sy * Math.sin(th)) : ch.sx
+  const kh = b.rot ? Math.hypot(ch.sx * Math.sin(th), ch.sy * Math.cos(th)) : ch.sy
+  const mcx = frame.x + (b.x + b.w / 2 - ch.x) * ch.sx
+  const mcy = frame.y + (b.y + b.h / 2 - ch.y) * ch.sy
+  const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
+  return frame.rot || frame.flipH || frame.flipV ? turnedWith(placed, frame) : placed
 }
 
 function readXfrm(x: XEl | undefined): Box | undefined {
@@ -1450,15 +1521,15 @@ class SlideRenderer {
 
   // ---- fills & lines --------------------------------------------------------
 
-  /** `grp`: the fill of the group the element is in, what `a:grpFill` stands for */
-  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: Fill): Fill | undefined {
+  /** `grp`: what `a:grpFill` stands for; `box`: the shape's, as it is turned and flipped */
+  fill(parent: XEl | undefined, rels: Rels, phClr?: string, grp?: GroupFill, box?: Box): Fill | undefined {
     if (!parent) return undefined
     for (const c of parent.c) {
       switch (c.n) {
         case 'noFill':
           return { t: 'none' }
         case 'grpFill':
-          return grp ?? { t: 'none' }
+          return grp?.(box) ?? { t: 'none' }
         case 'solidFill': {
           const col = colorOf(c, this.cc(phClr))
           return col ? { t: 'solid', c: col } : undefined
@@ -1472,17 +1543,26 @@ class SlideRenderer {
           if (stops.length === 1) return { t: 'solid', c: stops[0].col! }
           const list = stops.map((s) => `${s.col} ${s.pos}%`).join(', ')
           const round = kid(c, 'path')
+          // drawn in the shape's own space: a gradient that does not turn with the shape is turned and flipped back
+          const still = isStill(c) ? box : undefined
           if (round) {
             // where the first color sits: the middle of the rectangle `fillToRect` leaves (a side it does not say: the
             // box's), which may be outside the box
             const to = kid(round, 'fillToRect')
-            const [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            let [l, t, r, b] = (['l', 't', 'r', 'b'] as const).map((k) => clamp(num(to?.a[k], 0)! / 100000, -10, 10))
+            for (let k = Math.round((still?.rot ?? 0) / 90) & 3; k > 0; k--) [l, t, r, b] = [t, r, b, l]
+            if (still?.flipH) [l, r] = [r, l]
+            if (still?.flipV) [t, b] = [b, t]
             const x = +((l + 1 - r) * 50).toFixed(3)
             const y = +((t + 1 - b) * 50).toFixed(3)
             const at = x === 50 && y === 50 ? '' : ` at ${x}% ${y}%`
             return { t: 'grad', css: `radial-gradient(circle${at}, ${list})`, ...(round.a.path === 'rect' ? { rect: [l, t, r, b] as [number, number, number, number] } : {}) }
           }
-          const ang = (num(kid(c, 'lin')?.a.ang, 0)! / 60000 + 90) % 360
+          let ang = num(kid(c, 'lin')?.a.ang, 0)! / 60000
+          ang -= still?.rot ?? 0
+          if (still?.flipH) ang = 180 - ang
+          if (still?.flipV) ang = -ang
+          ang = +((((ang + 90) % 360) + 360) % 360).toFixed(4)
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
@@ -1490,7 +1570,7 @@ class SlideRenderer {
           const rel = id ? rels.get(id) : undefined
           if (!rel || rel.external) return undefined
           const fx = this.effects(kid(c, 'blip'), phClr)
-          const picture = { t: 'img' as const, target: rel.target, ...(fx ? { fx } : {}) }
+          const picture = { t: 'img' as const, target: rel.target, ...(fx ? { fx } : {}), ...(isStill(c) ? { still: true } : {}) }
           const tile = kid(c, 'tile')
           if (!tile) {
             const at = stretched(kid(c, 'srcRect')?.a, kid(kid(c, 'stretch'), 'fillRect')?.a)
@@ -1512,7 +1592,7 @@ class SlideRenderer {
   }
 
   /** a fill of the theme's lists: the ids it names are the theme part's own */
-  private themeFill(ref: XEl | undefined): Fill | undefined {
+  private themeFill(ref: XEl | undefined, box?: Box): Fill | undefined {
     if (!ref) return undefined
     const idx = num(ref.a.idx, 0)!
     if (!idx) return undefined
@@ -1520,7 +1600,7 @@ class SlideRenderer {
     const list = idx >= 1001 ? this.theme.bgFillStyles : this.theme.fillStyles
     const style = list[(idx >= 1001 ? idx - 1001 : idx - 1)]
     if (!style) return phClr ? { t: 'solid', c: phClr } : undefined
-    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, this.master?.themeRels ?? new Map(), phClr) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
+    return this.fill({ n: 'x', a: {}, c: [style], t: '' }, this.master?.themeRels ?? new Map(), phClr, undefined, box) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
   }
 
   /**
@@ -1625,7 +1705,7 @@ class SlideRenderer {
     return fill?.t === 'grad' ? /#[0-9a-f]{6}|rgba\([\d.,]+\)/i.exec(fill.css)?.[0] : undefined
   }
 
-  private stroke(ln: XEl | undefined, lnRef: XEl | undefined, grp?: Fill): Stroke | undefined {
+  private stroke(ln: XEl | undefined, lnRef: XEl | undefined, grp?: GroupFill): Stroke | undefined {
     const refIdx = num(lnRef?.a.idx, 0)!
     const refLn = refIdx ? this.theme.lineStyles[refIdx - 1] : undefined
     const refColor = lnRef ? colorOf(lnRef, this.cc()) : undefined
@@ -1638,7 +1718,7 @@ class SlideRenderer {
     if (!color && ln && kid(ln, 'pattFill')) color = this.lineColor(this.fill(ln, new Map(), refColor))
     // the group's fill as the line's: with none there, no line (not the style's)
     if (ln && kid(ln, 'grpFill')) {
-      color = this.lineColor(grp)
+      color = this.lineColor(grp?.())
       if (!color) return undefined
     }
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
@@ -2024,7 +2104,7 @@ class SlideRenderer {
     return { chain, ph }
   }
 
-  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: Fill): void {
+  walk(part: Part, tree: XEl | undefined, xf: Xform, out: SlideEl[], skipPh: boolean, top?: number, inAction = false, grp?: GroupFill): void {
     if (!tree) return
     for (const c of tree.c) {
       if (skipPh && (c.n === 'sp' || c.n === 'pic') && phOf(c)) continue
@@ -2106,15 +2186,15 @@ class SlideRenderer {
     return { geom: 'rect' }
   }
 
-  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: Fill) {
+  private shape(el: XEl, part: Part, xf: Xform, out: SlideEl[], clicked: boolean, grp?: GroupFill) {
     const { chain, ph } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const style = kid(el, 'style')
     let fill: Fill | undefined
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp)
-    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'))
+    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
+    if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
     const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'), grp)
     let { geom, adj, path: pathD, paths, def } = this.geometry(chain, box)
@@ -2151,7 +2231,7 @@ class SlideRenderer {
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
   }
 
-  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: Fill) {
+  private pic(el: XEl, part: Part, xf: Xform, out: SlideEl[], grp?: GroupFill) {
     const { chain } = this.inheritChain(el, part)
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
@@ -2206,34 +2286,21 @@ class SlideRenderer {
     return Object.keys(fx).length ? fx : undefined
   }
 
-  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: Fill) {
+  private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: GroupFill) {
     // what `a:grpFill` means inside: the group's own fill, which may itself be that of the group around it
-    const grp = this.fill(kid(el, 'grpSpPr'), part.rels, undefined, outer) ?? { t: 'none' as const }
+    const fills = kid(el, 'grpSpPr')
+    const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
     if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction, grp)
-    const ox = emuToPx(num(off.a.x, 0))
-    const oy = emuToPx(num(off.a.y, 0))
-    const cx = emuToPx(num(chOff?.a.x, 0))
-    const cy = emuToPx(num(chOff?.a.y, 0))
     const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
     const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
-    const turns = !!(frame.rot || frame.flipH || frame.flipV)
-    const local: Xform = (b) => {
-      // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
-      // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
-      const th = ((b.rot ?? 0) * Math.PI) / 180
-      const kw = b.rot ? Math.hypot(sx * Math.cos(th), sy * Math.sin(th)) : sx
-      const kh = b.rot ? Math.hypot(sx * Math.sin(th), sy * Math.cos(th)) : sy
-      const mcx = ox + (b.x + b.w / 2 - cx) * sx
-      const mcy = oy + (b.y + b.h / 2 - cy) * sy
-      const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
-      return xf(turns ? turnedWith(placed, frame) : placed)
-    }
+    const ch = { x: emuToPx(num(chOff?.a.x, 0)), y: emuToPx(num(chOff?.a.y, 0)), sx, sy }
+    const local: Xform = (b) => xf(throughGroup(b, frame, ch))
     // a group of the slide itself (not one inside another): the frame the editor moves and sizes
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)

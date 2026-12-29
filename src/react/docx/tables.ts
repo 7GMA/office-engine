@@ -248,19 +248,64 @@ export interface CellSeed {
   blocks: Block[]
   colSpan: number
   rowSpan: number
+  /** the cell's own background */
+  fill?: string
+}
+
+/**
+ * The widths (pt) of `n` columns that take `width` together, from those a pasted table gives its own: a column without
+ * one gets an equal share of what the others leave (or, when they leave too little, as much as they have on average).
+ */
+export function shareWidth(n: number, width: number, said: { pt?: number; part?: number }[] = []): number[] {
+  const given = Array.from({ length: n }, (_, i) => said[i]?.pt ?? (said[i]?.part ?? 0) * width)
+  const none = given.filter((w) => !w).length
+  if (none === n) return new Array(n).fill(+(width / n).toFixed(2))
+  const sum = given.reduce((a, b) => a + b, 0)
+  const rest = none && width - sum >= none * LEAST ? (width - sum) / none : sum / Math.max(1, n - none)
+  const all = given.map((w) => w || rest)
+  const total = all.reduce((a, b) => a + b, 0)
+  // (no column too narrow for a letter, the others giving what it lacks)
+  const least = Math.min(LEAST, width / n)
+  const wide = all.map((w) => Math.max(least, (w * width) / total))
+  const over = wide.reduce((a, b) => a + b, 0) - width
+  const room = wide.reduce((a, w) => a + w - least, 0)
+  return wide.map((w) => +(w - (over > 0 && room > 0 ? (over * (w - least)) / room : 0)).toFixed(2))
+}
+
+/** pt a column of a pasted table has at least, where there is room */
+const LEAST = 18
+
+/** every cell of `rows` (as HTML has them) with the column it starts in */
+export function placedCells<C extends { colSpan: number; rowSpan: number }>(rows: C[][], each: (cell: C, column: number) => void) {
+  const taken: boolean[][] = []
+  rows.forEach((row, r) => {
+    let g = 0
+    for (const c of row) {
+      while (taken[r]?.[g]) g++
+      for (let y = r; y < Math.min(rows.length, r + c.rowSpan); y++) for (let x = g; x < g + c.colSpan; x++) (taken[y] ??= [])[x] = true
+      each(c, g)
+      g += c.colSpan
+    }
+  })
+}
+
+/** how many columns `rows` are: a row with fewer cells than another can reach further, beside a cell from above (a column span alone does not) */
+export function columnsIn(rows: { colSpan: number; rowSpan: number }[][]): number {
+  let n = Math.max(1, ...rows.map((row) => row.reduce((sum, c) => sum + c.colSpan, 0)))
+  placedCells(rows, (_, g) => (n = Math.max(n, g + 1)))
+  return n
 }
 
 /**
  * A table from rows of cells as HTML has them (a cell with a row span is left out of the rows it covers; short rows are
- * filled up with empty cells), `width` pt wide, with the grid of a table the toolbar inserts.
+ * filled up with empty cells), `width` pt wide, with the grid of a table the toolbar inserts; `said`: what its columns say of their widths.
  */
-export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Paragraph): Table {
+export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Paragraph, said?: { pt?: number; part?: number }[]): Table {
   const border = '0.5pt solid #000000'
   const occ: boolean[][] = []
   const rows: Table['rows'] = []
-  let nCols = 1
-  for (const row of seeds) nCols = Math.max(nCols, row.reduce((n, c) => n + c.colSpan, 0))
-  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4] })
+  const nCols = columnsIn(seeds)
+  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill, set: { shd: true } } : {}) })
   seeds.forEach((row, ri) => {
     const cells: TableCell[] = []
     let g = 0
@@ -282,8 +327,7 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
     }
     rows.push({ cells })
   })
-  const w = +(width / nCols).toFixed(2)
-  return { t: 'tbl', cols: new Array(nCols).fill(w), rows }
+  return { t: 'tbl', cols: shareWidth(nCols, width, said), rows }
 }
 
 /** the most columns a table of Word has */

@@ -2,7 +2,7 @@ import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, type Framed } from '../../core/pptx/textframe'
-import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
 import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
@@ -73,6 +73,55 @@ export interface PptxFormat {
   lnPct?: number
   /** the address of the link the selection starts in; '' for one to a slide */
   link?: string
+}
+
+/** the commands of the toolbar on text: the box being edited has them, and so does a selection of whole shapes */
+export type TextCommands = Pick<PptxEditor, 'toggle' | 'setFont' | 'setSize' | 'stepSize' | 'setColor' | 'setHighlight' | 'toggleBaseline' | 'setAlign' | 'setLineSpacing' | 'toggleBullet' | 'setList' | 'indentLevel' | 'clearFormat'>
+
+/** what the toolbar says of a text that is not being edited: that of its start */
+export function formatOf(body: TextBody): PptxFormat {
+  const p = body.paras.find((x) => x.runs.some((r) => r.text && !r.br)) ?? body.paras[0]
+  const r = p?.runs.find((x) => x.text && !x.br) ?? p?.end ?? p?.plain
+  const sz = r?.sz ?? p?.endSz
+  return {
+    b: !!r?.b,
+    i: !!r?.i,
+    u: !!r?.u,
+    strike: !!r?.strike,
+    sz: sz ? fileSize(sz / (body.fontScale ?? 1)) : undefined,
+    color: r?.color,
+    font: r?.font,
+    algn: p?.algn,
+    hl: r?.hl,
+    baseline: r?.baseline,
+    bullet: p?.buKind ?? 'none',
+    lvl: p?.lvl ?? 0,
+    lnPct: p?.lnPct,
+  }
+}
+
+/** the commands on all the text of whole shapes: `run` writes what a command says of each, `st` is what they go by */
+export function shapeText(st: PptxFormat, run: (op: { set?: PRunSet; step?: 1 | -1; para?: ParaSet }) => void): TextCommands {
+  const set = (s: PRunSet) => run({ set: s })
+  const list = (bullet: 'none' | 'bullet' | 'number') => run({ para: { bullet } })
+  return {
+    toggle: (key) => set({ [key]: !st[key] }),
+    setFont: (font) => set({ font }),
+    setSize: (sz) => set({ sz }),
+    stepSize: (step) => run({ step }),
+    setColor: (color) => set({ color }),
+    setHighlight: (hl) => set({ hl }),
+    toggleBaseline: (kind) => {
+      const cur = st.baseline ?? 0
+      set({ baseline: (kind === 'sup' ? (cur > 0 ? 0 : 30) : cur < 0 ? 0 : -25) || null })
+    },
+    setAlign: (algn) => run({ para: { algn } }),
+    setLineSpacing: (lnPct) => run({ para: { lnPct } }),
+    toggleBullet: (kind) => list(st.bullet === kind ? 'none' : kind),
+    setList: (kind) => list(kind ?? 'none'),
+    indentLevel: (lvlBy) => run({ para: { lvlBy } }),
+    clearFormat: () => set({ clear: true }),
+  }
 }
 
 const styleOf = (r: RunLook | TRun): RunStyle => ({ sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
@@ -775,6 +824,21 @@ export class PptxEditor implements RichHost<EPara> {
     this.emitState(this.state(sel))
   }
 
+  find(p: EPara) {
+    const i = this.paras.indexOf(p)
+    return i < 0 ? undefined : String(i)
+  }
+
+  /** what `fn` edits is one step to undo (text moved by dragging: taken out here, put in there) */
+  together(fn: () => void) {
+    const from = this.history.length
+    fn()
+    const parts = this.history.splice(from)
+    const first = parts[0]
+    const last = parts[parts.length - 1]
+    if (first) this.history.push(parts.length > 1 ? { ...last!, before: first.before, selBefore: first.selBefore, whole: first.whole } : first)
+  }
+
   undo() {
     const e = this.history.pop()
     if (!e) return this.onPast?.(false)
@@ -782,6 +846,9 @@ export class PptxEditor implements RichHost<EPara> {
     // (the selection comes back as what it was: that of a select-all, which a command takes to mean all the text)
     if (e.whole) this.input.holdNext(e.selBefore)
     this.restore(e.before, e.selBefore)
+  }
+  dropRedo() {
+    this.future.pop()
   }
   redo() {
     const e = this.future.pop()
@@ -1011,11 +1078,12 @@ export class PptxEditor implements RichHost<EPara> {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
-      const p = this.para(sel.a.pa)
-      const at = lookTyped(this, sel.a) ?? this.mark(p)
+      const here = this.input.placed(sel).a
+      const p = this.para(here.pa)
+      const at = lookTyped(this, here) ?? this.mark(p)
       // (with what was already chosen for what is typed here)
       const { s, d } = patch(p, this.pend ? { ...formatted(at, this.pend.s, this.pend.d), view: undefined } as ERun : at)
-      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: sel.a }
+      this.pend = { s: { ...this.pend?.s, ...s }, d: { ...this.pend?.d, ...d }, at: here }
       this.input.restore(sel)
       this.emitState(this.state(sel))
       return
@@ -1217,6 +1285,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   state(sel = this.input.sel()): PptxFormat | null {
     if (!sel || this.sid < 0) return null
+    sel = this.input.placed(sel)
     const [a] = ordered(this, sel)
     const p = this.para(a.pa)
     if (!p) return null
@@ -1289,7 +1358,7 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   onSelection(sel: Sel | null) {
-    if (sel && this.pend && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
+    if (sel && this.pend && !this.input.composingAt(this.pend.at) && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
     this.emitState(sel ? this.state(sel) : null)
   }
 
