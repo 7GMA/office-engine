@@ -3,6 +3,7 @@ import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent 
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
+import { bordered, borderRoom, framed, joins, type Framed } from '../../core/docx/borders'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
 import { pictureKey } from './own-pictures'
@@ -172,12 +173,48 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
     lineHeight: lineHeight(ps),
   }
   if (ps.shd) css.background = cssColor(ps.shd)
-  const b = (x: ParaStyle['bTop']) => (x ? `${x.w}pt ${x.style} ${cssColor(x.color) ?? 'currentColor'}` : undefined)
-  if (ps.bTop) css.borderTop = b(ps.bTop)
-  if (ps.bBottom) css.borderBottom = b(ps.bBottom)
-  if (ps.bLeft) css.borderLeft = b(ps.bLeft)
-  if (ps.bRight) css.borderRight = b(ps.bRight)
   return css
+}
+
+/**
+ * The box of a paragraph's borders and its shading: drawn under the text by its `::before`, whose place and lines these
+ * are (`.de-boxed`). It stands inside the space before and after the paragraph and between its indents, the lines out
+ * past them by their distance from the text; the text stays where it is without borders. Paragraphs one below the
+ * other with the same borders share one (`frame`, see `framed`). `first`, `last`: the parts of one that a page break cuts.
+ */
+function boxCss(p: Paragraph, frame: Framed, css: CSSProperties, first: boolean, last: boolean): CSSProperties {
+  const { ps } = p
+  const { joinTop, joinBottom, hang } = frame
+  const line = (x: ParaStyle['bTop']) => (x ? `${x.w}pt ${x.style} ${cssColor(x.color) ?? 'currentColor'}` : 'none')
+  const side = (x: ParaStyle['bLeft'], ind: number | undefined, out: number) => `${+(Math.max(0, ind ?? 0) - out - (x ? x.w + (x.space ?? 0) : 0)).toFixed(3)}pt`
+  const room = borderRoom(ps, joinTop, joinBottom)
+  const [above, below] = [css.paddingTop ?? '0pt', css.paddingBottom ?? '0pt']
+  return {
+    paddingTop: room.top ? `calc(${above} + ${room.top}pt)` : css.paddingTop,
+    paddingBottom: room.bottom ? `calc(${below} + ${room.bottom}pt)` : css.paddingBottom,
+    background: undefined,
+    '--docx-box': `${first && !joinTop ? above : '0pt'} ${side(ps.bRight, ps.indR, hang.r)} ${last && !joinBottom ? below : '0pt'} ${side(ps.bLeft, ps.indL, -hang.l)}`,
+    '--docx-box-fill': css.background ?? 'none',
+    '--docx-box-t': first ? line(joinTop ? ps.bBetween : ps.bTop) : 'none',
+    '--docx-box-r': line(ps.bRight),
+    '--docx-box-b': last && !joinBottom ? line(ps.bBottom) : 'none',
+    '--docx-box-l': line(ps.bLeft),
+  } as CSSProperties
+}
+
+/** how a block stands in the box of its borders, as a string: a block is drawn again only when it changes ('': no borders) */
+export function frameOf(blocks: readonly Block[], i: number): string {
+  const f = framed(blocks, i)
+  return f ? `${+f.joinTop} ${+f.joinBottom} ${f.hang.l} ${f.hang.r}` : ''
+}
+/** which neighbours are in one box with block `i`, as `frameOf` has it ('': no borders): what its height depends on */
+export const joinsOf = (blocks: readonly Block[], i: number): string => {
+  const p = blocks[i]
+  return p?.t === 'p' && bordered(p.ps) ? `${+joins(blocks[i - 1], p)} ${+joins(p, blocks[i + 1])}` : ''
+}
+const readFrame = (s: string): Framed => {
+  const [t, b, l, r] = s.split(' ').map(Number)
+  return { joinTop: !!t, joinBottom: !!b, hang: { l, r } }
 }
 
 function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; w: number; h: number; alt?: string; own?: string }) {
@@ -292,7 +329,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         return (
           <span key={k} className="de-tframe" style={style}>
             {x.blocks.slice(from, at).map((b, i) => (
-              <BlockView key={from + i} block={b} ctx={ctx} />
+              <BlockView key={from + i} block={b} ctx={ctx} frame={frameOf(x.blocks.slice(from, at), i)} />
             ))}
           </span>
         )
@@ -582,20 +619,23 @@ function endsInBreak(p: Paragraph): boolean {
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; from?: number; to?: number; height?: number }) {
+function ParaView({ p, ctx, pa, sp, frame, from = 0, to, height }: { p: Paragraph; ctx: RenderCtx; pa?: string; sp: Spacing; frame: string; from?: number; to?: number; height?: number }) {
   const visible = p.runs.length > 0
   const style = { ...paraCss(p.ps, sp), ...inkOver(p.ps.shd) }
   if (!visible) {
     style.fontSize = pt(p.markSz)
     if (p.markFont) style.fontFamily = p.markFont
   }
+  // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
+  const boxed = frame && !markOnly(p) ? (p.ps.shd ? (p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
+  if (boxed !== undefined) Object.assign(style, boxCss(p, readFrame(frame), style, from === 0, to === undefined))
   // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
-  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0, borderTop: 'none', borderBottom: 'none' })
+  if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
   const first = from === 0
   const last = to === undefined
-  if (!first) style.paddingTop = style.textIndent = style.borderTop = undefined
+  if (!first) style.paddingTop = style.textIndent = undefined
   if (!last) {
-    style.paddingBottom = style.borderBottom = undefined
+    style.paddingBottom = undefined
     style.boxSizing = 'border-box'
     style.height = height
   }
@@ -614,7 +654,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
   const outlined = ctx.web && first && !ctx.repeat
   const level = outlined && !ctx.inHeading && p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
   // (the bookmarks of its text boxes are listed with its own: each is on the paragraph of the box)
-  const boxed = outlined && p.bm ? namesIn(p.runs.flatMap((x) => (x.t === 'box' ? x.blocks : []))) : undefined
+  const inBoxes = outlined && p.bm ? namesIn(p.runs.flatMap((x) => (x.t === 'box' ? x.blocks : []))) : undefined
   const inner = level ? { ...ctx, inHeading: true } : ctx
   const Tag = (level ? `h${level}` : 'div') as 'div'
   let o = 0
@@ -633,7 +673,8 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
   return (
     <Tag
       dir={ctx.web && p.ps.bidi ? 'rtl' : undefined}
-      className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
+      className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}`}
+      data-boxed={boxed || undefined}
       style={style}
       data-pa={pa}
       data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
@@ -649,7 +690,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       {first && p.marker && (
         <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} />
       )}
-      {outlined && p.bm?.map((name) => (boxed?.has(name) ? null : <a key={name} id={name} />))}
+      {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
       {!visible &&
         (editable ? (
@@ -736,6 +777,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
             ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
             sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
+            frame={frameOf(c.blocks, i)}
             nested
           />
         ))}
@@ -842,6 +884,8 @@ export interface BlockViewProps {
   /** editable address (top-level: block index; table: block index used as prefix) */
   pa?: string
   sp?: Spacing
+  /** how it stands in the box of its borders (see `frameOf`) */
+  frame?: string
   nested?: boolean
   /**
    * A part of a block split across pages: the characters [from, to) of a paragraph, the rows [from, to) of a table;
@@ -855,10 +899,10 @@ export interface BlockViewProps {
   height?: number
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, sp = '', nested, from, to, head, height }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, sp = '', frame = '', nested, from, to, head, height }: BlockViewProps) {
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} sp={sp} from={from} to={to} height={height} />
+      return <ParaView p={block} ctx={ctx} pa={pa} sp={sp} frame={frame} from={from} to={to} height={height} />
     case 'tbl':
       return (
         <div style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>

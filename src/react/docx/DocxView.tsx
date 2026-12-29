@@ -33,7 +33,7 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, contextual, type RenderCtx } from './render'
+import { BlockView, contextual, frameOf, joinsOf, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
@@ -121,7 +121,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const viewer = useViewer()
   const str = useStrings()
   // (`measuredIn`: the section setup each block was measured in)
-  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection>; framed: WeakMap<Block, string> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), framed: new WeakMap(), dirty: new Set(), frontier: 0 }).current
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
@@ -289,6 +289,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     for (let i = 0; i < Math.min(st.frontier, total) && found.length <= 10; i++) if (isStale(i)) found.push(i)
     if (found.length <= 10) for (const i of found) st.dirty.add(st.blocks[i])
     stale.current = { secs, from: found[0] ?? 0, left: found.length > 10 }
+  }
+  // (a paragraph with borders, when one beside it has come into its box or left it: its lines above and below are others)
+  for (let i = 0; i < Math.min(st.frontier, total); i++) {
+    const was = st.framed.get(st.blocks[i])
+    if (was && was !== joinsOf(st.blocks, i)) st.dirty.add(st.blocks[i])
   }
   for (const b of st.dirty) {
     if (queue.length >= 50) break
@@ -691,6 +696,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       queue.forEach((q, k) => {
         st.heights.set(q.b, res[k].h)
         st.measuredIn.set(q.b, q.at)
+        const frame = joinsOf(st.blocks, q.i)
+        if (frame) st.framed.set(q.b, frame)
+        else st.framed.delete(q.b)
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
         if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
@@ -1670,6 +1678,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                       block={b}
                       ctx={measureCtx}
                       sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
+                      frame={frameOf(st.blocks, i)}
                       from={rows && Math.max(0, rows[0] - 1)}
                       to={rows && rows[1] + 1}
                     />
@@ -1930,6 +1939,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
           ctx={ctx}
           pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
           sp={contextual(b, blocks[i - 1], blocks[i + 1])}
+          frame={frameOf(blocks, i)}
           from={from || undefined}
           to={to}
           head={head}
@@ -1950,7 +1960,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         {header && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} frame={frameOf(header, i)} />
             ))}
           </div>
         )}
@@ -1969,7 +1979,7 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
         {footer && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} frame={frameOf(footer, i)} />
             ))}
           </div>
         )}

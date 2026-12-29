@@ -67,6 +67,8 @@ export interface ParaStyle {
   bBottom?: Border
   bLeft?: Border
   bRight?: Border
+  /** the line between two paragraphs of one box (w:between) */
+  bBetween?: Border
   keepNext?: boolean
   /** the paragraph is not split across pages (w:keepLines) */
   keepLines?: boolean

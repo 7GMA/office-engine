@@ -426,6 +426,22 @@
   text-decoration-skip-spaces: var(--docx-ul-trail, end);
 }
 .de-p > span { white-space: inherit; }
+/* the box of a paragraph's borders, under its text (see boxCss in docx/render.tsx) */
+.de-p.de-boxed { position: relative; }
+.de-p.de-boxed[data-boxed="shd"] { isolation: isolate; }
+.de-p.de-boxed::before {
+  content: '';
+  position: absolute;
+  inset: var(--docx-box);
+  box-sizing: border-box;
+  border-top: var(--docx-box-t);
+  border-right: var(--docx-box-r);
+  border-bottom: var(--docx-box-b);
+  border-left: var(--docx-box-l);
+  background: var(--docx-box-fill);
+  pointer-events: none;
+}
+.de-p.de-boxed[data-boxed]::before { z-index: -1; }
 /* (the tabs of a code block are those of an editor of code: every 8 characters from where the line starts) */
 .de-p.de-code { tab-size: 8; -moz-tab-size: 8; }
 /* A tab laid out to a tab stop (docx/tabs.ts): no width of its own. The gap to the stop stands before it: a no-break
