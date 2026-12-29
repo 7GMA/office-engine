@@ -638,10 +638,10 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
       // (a row that says nothing is no row)
       if (rowKey(a) === rowKey({})) continue
       h.num(r)
-      h.json([a.ht, a.auto, a.hidden, a.x])
+      h.json([a.ht, a.auto, a.hidden, a.x, ...(a.shown ? [true] : [])])
     }
     h.tag('P')
-    h.json([d.frozen.rows, d.frozen.cols, d.gridLines, ...(d.frozen.top || d.frozen.left ? [d.frozen.top ?? 0, d.frozen.left ?? 0] : [])])
+    h.json([d.frozen.rows, d.frozen.cols, d.gridLines, ...(d.frozen.top || d.frozen.left ? [d.frozen.top ?? 0, d.frozen.left ?? 0] : []), ...(d.zeroHeight ? ['zero'] : [])])
     h.tag('F')
     // (a criterion kept as the file has it is named by its place in the file this copy opened: that it is there is
     // what the copies agree on)

@@ -53,7 +53,7 @@ import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
 import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
-import {
+import { rowSays,
   followColumns,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
@@ -1380,11 +1380,8 @@ export class XlsxEditor {
       const root = t.part ? await this.wb.pkg.xml(t.part, false).catch(() => undefined) : undefined
       kids(kid(root, 'tableColumns'), 'tableColumn').forEach((col, i) => kid(col, 'calculatedColumnFormula') && calculated.add(t.c0 + i))
     }
-    const attrs = d.rowAttrs.get(r)
-    if (attrs?.hidden) {
-      const { hidden: _h, kept: _k, fold: _f, ...rest } = attrs
-      if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-      else d.rowAttrs.delete(r)
+    if (d.rowHidden(r)) {
+      d.showRow(r)
       d.dirtyRows.add(r)
     }
     expandShared(d)
@@ -1608,7 +1605,7 @@ export class XlsxEditor {
     const rows: number[] = []
     r1 = lastRowOf({ r0, r1 })
     const filters = this.wb.filters(this.indexOf(d))
-    if (filters.length) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredRow(filters, r, !!d.rowAttrs.get(r)?.hidden)) rows.push(r)
+    if (filters.length) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredRow(filters, r, d.rowHidden(r))) rows.push(r)
     return runsOf(rows)
   }
 
@@ -1985,7 +1982,7 @@ export class XlsxEditor {
       const a = ch.full!.after.rowAttrs.get(r)
       if (!a?.auto) continue
       const { ht: _, auto: __, ...rest } = a
-      if (rest.hidden || rest.x || rest.kept) ch.full!.after.rowAttrs.set(r, rest)
+      if (rowSays(rest)) ch.full!.after.rowAttrs.set(r, rest)
       else ch.full!.after.rowAttrs.delete(r)
     }
     return this.dropHeights(d, { ...ch }, rows)
@@ -2043,11 +2040,10 @@ export class XlsxEditor {
       const a = d.rowAttrs.get(r)
       if (!a?.auto) continue
       const { ht, auto: _, ...rest } = a
-      const after = rest.hidden || rest.x || rest.kept ? rest : null
-      if (after) d.rowAttrs.set(r, after)
-      else d.rowAttrs.delete(r)
+      const after = rowSays(rest) ? rest : null
+      d.keepRow(r, rest)
       d.dirtyRows.add(r)
-      if (ht !== undefined && !a.hidden && Math.round((ht * 4) / 3) !== d.defaultRowH) sized = true
+      if (ht !== undefined && !d.rowHidden(r, a) && Math.round((ht * 4) / 3) !== d.defaultRowH) sized = true
       said ??= new Map(ch.lay?.rows?.map((x) => [x.r, x]))
       const had = said.get(r)
       if (had) had.after = after && { ...after }
@@ -2638,7 +2634,7 @@ export class XlsxEditor {
         fonts.set(r, font)
         const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : Math.max(d.defaultRowH, font)
         const need = input.split('\n').length * Math.max(d.defaultRowH, Math.round((xfs[st]?.fontPt ?? 11) * 1.6 + 2))
-        if (d.customRowH && need > now && !a?.hidden && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
+        if (d.customRowH && need > now && !d.rowHidden(r, a) && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
           rowsBefore ??= layoutState(d).rowAttrs
           setRowHeight(d, r, r, Math.max(need, font))
         }
@@ -4333,7 +4329,7 @@ export class XlsxEditor {
     const d = this.sheet(sheet)
     const rowSizes = rowSizesOf(d)
     return {
-      sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW,
+      sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW, ...(d.zeroHeight ? { zeroHeight: true } : {}),
       defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d), tableFilters: this.wb.tableFilters(sheet), tableEnds: this.wb.tableEnds(sheet),
     }
   }
@@ -4539,14 +4535,12 @@ export class XlsxEditor {
       }
       case 'hideRows':
         return lay(() => {
+          // (rows hidden because the file does not list them, shown to the last one there is: said of the sheet, or
+          // each of its rows would be written)
+          if (!op.hidden && d.zeroHeight && op.b >= d.rowLimit - 1 && op.a < d.rowLimit / 2) return d.showFrom(op.a)
           for (let r = op.a; r <= op.b; r++) {
-            const cur = d.rowAttrs.get(r)
-            if (op.hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
-            else if (cur) {
-              const { hidden: _h, kept: _k, fold: _f, ...rest } = cur
-              if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-              else d.rowAttrs.delete(r)
-            }
+            if (op.hidden) d.rowAttrs.set(r, { ...(d.rowAttrs.get(r) ?? {}), hidden: true })
+            else d.showRow(r)
             d.dirtyRows.add(r)
           }
         })
@@ -4570,7 +4564,7 @@ export class XlsxEditor {
           for (const [a, b] of op.show) {
             if (rows) {
               for (let r = a; r <= b; r++) {
-                if (!d.rowAttrs.get(r)?.hidden || stays(r)) continue
+                if (!d.rowHidden(r) || stays(r)) continue
                 hideRow(d, r, false)
                 back.push(r)
               }
@@ -4587,8 +4581,7 @@ export class XlsxEditor {
             const x = on ? { ...rest, collapsed: '1' } : rest
             const { x: _x, ...bare } = cur ?? {}
             const next = Object.keys(x).length ? { ...bare, x } : bare
-            if (Object.keys(next).length) d.rowAttrs.set(i, next)
-            else d.rowAttrs.delete(i)
+            d.keepRow(i, next)
             d.dirtyRows.add(i)
           }
         })
@@ -4774,7 +4767,7 @@ export class XlsxEditor {
     return pass.map((p, i) => {
       const a = d.rowAttrs.get(f.r0 + 1 + i)
       // (a row that is shown passes them all, whatever its cells hold by now: a filter is not applied again by itself)
-      if (!a?.hidden) return 0
+      if (!d.rowHidden(f.r0 + 1 + i, a)) return 0
       return said && (p || a?.kept) ? 1 : fails[i]
     })
   }
@@ -5736,7 +5729,7 @@ export class XlsxEditor {
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
     if (!fixed) {
       // (rows hidden by the filter, or by hand, stay where they are)
-      const shown = order.filter((i) => !d.rowAttrs.get(range.r0 + i)?.hidden)
+      const shown = order.filter((i) => !d.rowHidden(range.r0 + i))
       const to = shown.slice()
       shown.sort((x, y) => {
         const a = rank[x]
@@ -5788,7 +5781,7 @@ export class XlsxEditor {
    */
   private sortHidden(d: SheetData, range: Range, order: number[]): Change['lay'] {
     // (the sheet's own filter: a table's is never changed here)
-    const was = order.map((_, i) => filteredRow(d.filter ? [d.filter] : [], range.r0 + i, !!d.rowAttrs.get(range.r0 + i)?.hidden))
+    const was = order.map((_, i) => filteredRow(d.filter ? [d.filter] : [], range.r0 + i, d.rowHidden(range.r0 + i)))
     const f = d.filter
     if (!f || ![...d.filterCols.keys()].some((c) => c >= range.c0 && c <= range.c1) || order.every((x, i) => was[x] === was[i])) return undefined
     const before = layoutState(d)
@@ -7163,17 +7156,12 @@ function blockOf(given: FmtBlock, runs: Range[] | { r0: number; r1: number }[], 
 /** the last row a paste writes */
 
 /** whether a change of the layout hides or shows rows */
-const rehid = (lay: LayoutDelta | undefined) => !!lay?.rows?.some((x) => !!x.before?.hidden !== !!x.after?.hidden)
+const rehid = (lay: LayoutDelta | undefined) => !!lay?.zero || !!lay?.rows?.some((x) => !!x.before?.hidden !== !!x.after?.hidden || !!x.before?.shown !== !!x.after?.shown)
 
 function hideRow(d: SheetData, r: number, hidden: boolean) {
-  const cur = d.rowAttrs.get(r)
-  if (!!cur?.hidden === hidden) return
-  if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
-  else {
-    const { hidden: _h, kept: _k, fold: _f, ...rest } = cur!
-    if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-    else d.rowAttrs.delete(r)
-  }
+  if (d.rowHidden(r) === hidden) return
+  if (hidden) d.rowAttrs.set(r, { ...(d.rowAttrs.get(r) ?? {}), hidden: true })
+  else d.showRow(r)
   d.dirtyRows.add(r)
 }
 
@@ -7183,8 +7171,9 @@ function hideRow(d: SheetData, r: number, hidden: boolean) {
  */
 function foldRow(d: SheetData, r: number, shut: RowRuns) {
   const cur = d.rowAttrs.get(r)
-  if (cur?.hidden && (cur.fold || inRuns(shut, r))) return
-  d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true, fold: cur?.hidden ? 'was' : 'hid' })
+  const hidden = d.rowHidden(r, cur)
+  if (hidden && (cur?.fold || inRuns(shut, r))) return
+  d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true, fold: hidden ? 'was' : 'hid' })
   d.dirtyRows.add(r)
 }
 
@@ -7308,14 +7297,21 @@ class RowPatcher {
   private newRow(r: number): string {
     const cols = this.d.rewrite.has(r) ? this.modelCols(r) : [...(this.rowCols.get(r) ?? [])].sort((a, b) => a - b)
     const cells = cols.map((c) => cellXml(this.d, r, c, this.P, this.wb)).join('')
-    const attrs = this.rowAttrXml(r)
-    return cells || attrs ? `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>` : ''
+    const attrs = this.rowAttrXml(r, !!cells)
+    return cells || attrs || this.listed(r) ? `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>` : ''
   }
 
-  private rowAttrXml(r: number): string {
+  /** whether row `r` is shown by having an element (`zeroHeight`): it is written though it says nothing */
+  private listed(r: number): boolean {
+    return this.d.zeroHeight && !this.d.rowHidden(r)
+  }
+
+  /** `held`: the row holds cells */
+  private rowAttrXml(r: number, held: boolean): string {
     const a = this.d.rowAttrs.get(r)
-    if (!a) return ''
-    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (a.hidden ? ' hidden="1"' : '') + attrsXml(a.x)
+    // (where rows without an element are hidden, one written for its cells alone has to say that it is)
+    if (!a) return held && this.d.zeroHeight ? ' hidden="1"' : ''
+    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (this.d.rowHidden(r, a) ? ' hidden="1"' : '') + attrsXml(a.x)
   }
 
   private before(r: number): string {
@@ -7337,8 +7333,8 @@ class RowPatcher {
     for (let r = 0; r <= last; r++) {
       if (d.pages && r % size === 0) await d.pages.ensure(r, r + size - 1)
       const row = d.rows[r]
-      const attrs = this.rowAttrXml(r)
-      if (!row?.length && !attrs) continue
+      const attrs = this.rowAttrXml(r, !!row?.length)
+      if (!row?.length && !attrs && !this.listed(r)) continue
       let cells = ''
       if (row) {
         const cols: number[] = []
@@ -7433,6 +7429,8 @@ class RowPatcher {
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
     }
+    // (shown to its last row, see `SheetData.showFrom`)
+    if (!d.zeroHeight) h = h.replace(new RegExp(`(<${P}sheetFormatPr\\b[^>]*?)\\s+zeroHeight\\s*=\\s*(?:"[^"]*"|'[^']*')`), '$1')
     // (a reader may go by it: what the sheet holds now. A sheet that says none gets none.)
     const dimension = new RegExp(`<${P}dimension\\b[^>]*?(?:/>|>\\s*</${P}dimension>)`)
     return h.replace(dimension, (was) => `<${P}dimension ref="${usedRange(d, /\sref="([^"]*)"/.exec(was)?.[1])}"/>`)
@@ -7655,7 +7653,7 @@ class RowPatcher {
       const a = this.d.rowAttrs.get(r)
       setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
       setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
-      setAttr(row, 'hidden', a?.hidden ? '1' : undefined)
+      setAttr(row, 'hidden', this.d.rowHidden(r, a) ? '1' : undefined)
       setAttr(row, 'collapsed', a?.x?.collapsed)
       // (the format of the row itself, when it has one)
       if (a?.x?.s !== undefined) {
@@ -7670,7 +7668,7 @@ class RowPatcher {
       if (cells) row.c.unshift(cells)
       // (written as a row made here is, `newRow`: with an end tag also when it holds no cell)
       row.self = false
-      return bare(row) ? '' : serialize(nodes)
+      return bare(row) && !this.listed(r) ? '' : serialize(nodes)
     }
     const cols = [...(this.rowCols.get(r) ?? [])].sort((a, b) => a - b)
     // index existing cells by column (the cell read last of a column is the cell, as the reader has it)
@@ -7719,7 +7717,7 @@ class RowPatcher {
       for (const ins of inserts) cells.push([ins.c, ins.node])
       row.c = cells.sort((a, b) => a[0] - b[0]).map((x) => x[1])
       row.self = false
-      return bare(row) ? '' : serialize(nodes)
+      return bare(row) && !this.listed(r) ? '' : serialize(nodes)
     }
     if (inserts.length) {
       // place new cells before the first existing cell with a greater column, in column order (cells out of order are not a workbook)
@@ -7732,7 +7730,7 @@ class RowPatcher {
       }
       row.self = false
     }
-    return bare(row) ? '' : serialize(nodes)
+    return bare(row) && !this.listed(r) ? '' : serialize(nodes)
   }
 }
 
