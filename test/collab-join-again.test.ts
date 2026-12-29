@@ -6,8 +6,9 @@ import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
-import { opInsert } from '../src/react/edit/input'
+import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
+import { wordDocx } from './comments-builder'
 import { bareDocx, para } from './docx-builder'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -91,7 +92,7 @@ describe('a session closed and started again on the same open document (#513)', 
     ['undo', (a: Person) => a.ed.undo()],
     ['typing', (a: Person) => opInsert(a.ed, at(0), 'Q')],
     ['a comment', (a: Person) => void a.client.call('comments.set', '000000A1', { id: '000000A1', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'n' })],
-    ['the page', (a: Person) => void a.client.call('docx.page', { margins: { left: 40 } } as never)],
+    ['the page', (a: Person) => void a.client.call('docx.page', { ml: 40 })],
   ] as const)
     test(`${name} in between: joining is refused, and says so`, async () => {
       const { a, b } = await pair()
@@ -190,29 +191,197 @@ describe('a session closed and started again on the same open document (#513)', 
     expect(await outcome(a)).toMatch(REFUSED)
   })
 
-  for (const [file, change] of [
-    ['sample.xlsx', (c: DocumentClient) => c.call('xlsx.set', 0, [{ r: 3, c: 3, input: 'mine' }])],
-    ['sample.pptx', (c: DocumentClient) => c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: 10, y: 10, w: 50, h: 50 } }])],
-  ] as const)
-    test(`${file}: goes on when nothing was changed, refused when something was`, async () => {
+  test('closed twice: what was typed between the two is not lost sight of, and a session started since goes on', async () => {
+    const { a, b } = await pair()
+    const first = a.collab
+    first.close()
+    opInsert(a.ed, at(0), 'Q')
+    first.close()
+    a.collab = a.start()
+    expect(await outcome(a)).toMatch(REFUSED)
+    const again = b.collab
+    again.close()
+    b.collab = b.start()
+    again.close()
+    await settle(b)
+    // (its calls still go to the room)
+    const rev = b.collab.session.rev
+    await b.client.call('docx.page', { ml: 40 })
+    await settle(b)
+    expect(b.collab.session.rev).toBe(rev + 1)
+  })
+
+  test('typed in between and taken back by hand, or by undo: that is no change, also after a refusal', async () => {
+    const { a, b } = await pair()
+    a.collab.close()
+    opInsert(a.ed, at(0), 'Q')
+    a.collab = a.start()
+    expect(await outcome(a)).toMatch(REFUSED)
+    a.collab.close()
+    opDelete(a.ed, { a: { pa: '0', o: 0 }, f: { pa: '0', o: 1 } })
+    expect(text(a)).toBe('aXbcY')
+    a.collab = a.start()
+    await settle(a, b)
+    a.collab.close()
+    opInsert(a.ed, at(2), 'R')
+    a.ed.undo()
+    a.collab = a.start()
+    await settle(a, b)
+    opInsert(a.ed, at(5), 'Z')
+    await settle(a, b)
+    expect([text(a), text(b)]).toEqual(['aXbcYZ', 'aXbcYZ'])
+    expect(await digest(a)).toBe(await digest(b))
+  })
+
+  test('a paragraph taken away and typed anew: it reads the same, and is another one for the room', async () => {
+    const hub = new CollabHub()
+    const src = await bareDocx(para('one') + para('two') + para('three'))
+    const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
+    await settle(a, b)
+    a.collab.close()
+    opDelete(a.ed, { a: { pa: '0', o: 3 }, f: { pa: '1', o: 3 } })
+    opEnter(a.ed, { a: { pa: '0', o: 3 }, f: { pa: '0', o: 3 } })
+    opInsert(a.ed, { a: { pa: '1', o: 0 }, f: { pa: '1', o: 0 } }, 'two')
+    expect(text(a)).toBe('one|two|three')
+    a.collab = a.start()
+    expect(await outcome(a)).toMatch(REFUSED)
+  })
+
+  test('closed and started again before the document is shown: it joins once it is, and calls are answered meanwhile', async () => {
+    const hub = new CollabHub()
+    const src = await bareDocx(para('abc'))
+    const b = await person(hub, src, 'Bob')
+    await settle(b)
+    opInsert(b.ed, at(0), 'Z')
+    const client = await DocumentClient.open(src, { worker: false })
+    const start = () => startCollab(client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name: 'Ann' } })
+    start().close()
+    await client.call('docx.image', new Uint8Array([137, 80, 78, 71]).buffer, 'png')
+    const collab = start()
+    await sleep(20)
+    const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
+    client.on('docx:blocks', (x) => st.blocks.push(...x))
+    await client.call('docx.start')
+    const ed = new DocxEditor(client, st, () => {})
+    registerHost(client, 'docx', { editor: ed, st })
+    const a: Person = { ...b, client, st, ed, collab }
+    open.push(a)
+    expect(await outcome(a)).toBe('live')
+    expect(text(a)).toBe('Zabc')
+  })
+
+  test('the worker is asked past the editor: noticed too', async () => {
+    const { a } = await pair()
+    a.collab.close()
+    void a.client.direct('docx.page', { ml: 40 })
+    await sleep(0)
+    a.collab = a.start()
+    expect(await outcome(a)).toMatch(REFUSED)
+  })
+})
+
+type Do = (c: DocumentClient) => Promise<unknown>
+const set = (input: string, r = 3): Do => (c) => c.call('xlsx.set', 0, [{ r, c: 3, input }])
+const box = (x = 10): Do => (c) => c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x, y: 10, w: 50, h: 50 } }])
+const note = (text: string): Do => (c) => c.call('comments.set', '000000A1', { id: '000000A1', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text, at: { sheet: 'xl/worksheets/sheet1.xml', r: 1, c: 1 } })
+/** the text of the comment the file has */
+const says = (text: string): Do => async (c) => { const [first] = await c.call('comments.list'); await c.call('comments.set', first.id, { ...first, text }) }
+const all = (...x: Do[]): Do => async (c) => { for (const f of x) await f(c) }
+
+/** what is done in the room before, what changes nothing, and what does */
+const KINDS: Record<string, { first: Do; same: Record<string, Do>; other: Record<string, Do> }> = {
+  'comments.docx': {
+    first: says('a'),
+    same: {
+      'the page set as it is': async (c) => c.call('docx.page', { ml: (await c.call('docx.page', {})).page.ml }),
+      'a comment as it is': says('a'),
+      'a comment, and back': all(says('b'), says('a')),
+    },
+    other: {
+      'the page': (c) => c.call('docx.page', { ml: 40 }),
+      'the page, past the session': (c) => c.direct('docx.page', { ml: 40 }),
+      'a comment': says('b'),
+      // (nothing shows it, but it is in the file, and in no other copy of the room)
+      'a picture put in the file': (c) => c.call('docx.image', new Uint8Array([137, 80, 78, 71]).buffer, 'png'),
+    },
+  },
+  'sample.xlsx': {
+    first: set('mine'),
+    same: {
+      'undo with nothing to undo': (c) => c.call('xlsx.undo'),
+      'redo with nothing to redo': (c) => c.call('xlsx.redo'),
+      'replace that finds nothing': (c) => c.call('xlsx.replace', 0, 'nowhere to be found', 'x'),
+      'a call that is refused': (c) => c.call('xlsx.set', 99, [{ r: 0, c: 0, input: 'x' }]).then(() => Promise.reject(new Error('not refused')), () => {}),
+      'the same value': set('mine'),
+      'a value, and back': all(set('b'), set('mine')),
+      'a value, and undo': all(set('b'), (c) => c.call('xlsx.undo')),
+    },
+    other: {
+      'a value': set('b'),
+      'a value, past the session': (c) => c.direct('xlsx.set', 0, [{ r: 3, c: 3, input: 'b' }]),
+      'a format': (c) => c.call('xlsx.format', 0, { r0: 3, c0: 3, r1: 3, c1: 3 }, { b: true }),
+      'a width': (c) => c.call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 1, c1: 1, px: 222 }),
+      'a sheet': (c) => c.call('xlsx.bookOp', { op: 'add' }),
+      'a comment': note('b'),
+    },
+  },
+  'sample.pptx': {
+    first: box(),
+    same: {
+      'a text opened and left': (c) => c.call('pptx.stamp'),
+      'looking whether there is something to save': (c) => c.call('pptx.history'),
+      'undo with nothing to undo': (c) => c.call('pptx.undo'),
+      'what was typed forgotten, nothing typed': (c) => c.call('pptx.forget'),
+      'a shape, and undo': all(box(90), (c) => c.call('pptx.undo')),
+    },
+    other: {
+      'a shape': box(90),
+      'a shape, past the session': (c) => c.direct('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: 90, y: 10, w: 50, h: 50 } }]),
+      'a slide': (c) => c.call('pptx.slides', { op: 'duplicate', index: 0 }),
+      'a slide hidden': (c) => c.call('pptx.slides', { op: 'hide', index: 0, hidden: true }),
+    },
+  },
+}
+
+describe('what counts as a change made in between (#513)', () => {
+  for (const [file, k] of Object.entries(KINDS)) {
+    const room = async () => {
       const hub = new CollabHub()
-      const src = new File([await Bun.file(`${import.meta.dir}/../playground/public/samples/${file}`).arrayBuffer()], file)
+      const src = file === 'comments.docx' ? await wordDocx() : new File([await Bun.file(`${import.meta.dir}/../playground/public/samples/${file}`).arrayBuffer()], file)
       const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
       await settle(a, b)
-      await change(b.client)
+      await k.first(b.client)
       await settle(a, b)
-      a.collab.close()
-      a.collab = a.start()
-      a.collab.close()
-      a.collab = a.start()
-      await settle(a, b)
-      await change(a.client)
-      await settle(a, b)
-      expect(await digest(a)).toBe(await digest(b))
-      a.collab.close()
-      await sleep(5)
-      await change(a.client)
-      a.collab = a.start()
-      expect(await outcome(a)).toMatch(REFUSED)
-    })
+      return [a, b] as const
+    }
+    for (const wait of [false, true]) {
+      const when = wait ? 'a moment after it was closed' : 'at once after it was closed'
+      test(`${file}: ${Object.keys(k.same).join(', ')}: none, ${when}`, async () => {
+        const [a, b] = await room()
+        for (const [name, f] of [['nothing', async () => {}] as const, ...Object.entries(k.same)]) {
+          a.collab.close()
+          if (wait) await sleep(30)
+          await f(a.client)
+          a.collab = a.start()
+          expect([name, await outcome(a)]).toEqual([name, 'live'])
+        }
+        await settle(a, b)
+        await k.other[Object.keys(k.other)[0]](a.client)
+        await settle(a, b)
+        expect(await digest(a)).toBe(await digest(b))
+      }, 30_000)
+      test(`${file}: ${Object.keys(k.other).join(', ')}: refused, ${when}`, async () => {
+        for (const [name, f] of Object.entries(k.other)) {
+          const [a] = await room()
+          a.collab.close()
+          if (wait) await sleep(30)
+          // (not waited for: the next session starts before it is answered)
+          void f(a.client).catch(() => {})
+          await Promise.resolve()
+          a.collab = a.start()
+          expect([name, await outcome(a)]).toEqual([name, expect.stringMatching(REFUSED)])
+        }
+      }, 30_000)
+    }
+  }
 })

@@ -545,6 +545,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   private site = 0
   private counter = 0
   private offHost?: () => void
+  /** ends the wait of `ready` */
+  private given?: () => void
   /** sends presence (set by the session owner) */
   onPresence?: (p: DocxPresence) => void
   private lastPresence = ''
@@ -561,6 +563,7 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   ready(): Promise<void> {
     return new Promise((resolve) => {
+      this.given = resolve
       this.offHost = watchHost<DocxHost>(this.client, 'docx', (h) => {
         if (this.host?.editor === h.editor) return
         if (this.host) this.host.editor.onCommit = undefined
@@ -590,9 +593,21 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   dispose() {
     this.offHost?.()
+    // (closed before the document was shown: what waits for that would wait for good, and the next session for it)
+    this.given?.()
     if (this.host) this.host.editor.onCommit = undefined
     if (typeof document !== 'undefined') document.removeEventListener('selectionchange', this.onSel)
     if (this.raf) cancelAnimationFrame(this.raf)
+  }
+
+  writing(): boolean {
+    return !!this.host?.editor.busy
+  }
+
+  /** see `AnyAdapter.mark`: the ids are not in the file, and the others name the paragraphs by them (one typed again in place of one deleted has another) */
+  mark(): Promise<string | undefined> {
+    const ids = this.host ? JSON.stringify([pidsOf(this.st.blocks), this.st.blocks.map(bkey)]) : ''
+    return this.client.direct('collab.digest').then((d) => (d === null ? undefined : `${d} ${ids}`))
   }
 
   /** see `AnyAdapter.watch` (not what the session still applies itself: see `suppress`) */

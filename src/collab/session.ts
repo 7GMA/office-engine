@@ -204,6 +204,9 @@ export interface SessionState<Op = unknown> {
   error?: string
   /** the document was changed since, with no session to send it */
   changed?: boolean
+  /** what it was compared with to say so: the document as the session left it, and whether anything was called or typed since */
+  was?: string
+  touched?: boolean
   /** the record of its pending changes, and what goes with it */
   kept?: Kept
 }
@@ -328,6 +331,8 @@ export class CollabSession<Op = unknown> {
   private digested = -1
   /** the `pending` last told to the listeners */
   private told = 0
+  /** tasks queued and not done */
+  private tasks = 1
   private keeping?: Kept
   private toldKept = false
   private writable: boolean | 'comments' = true
@@ -354,6 +359,7 @@ export class CollabSession<Op = unknown> {
     this.queue = Promise.resolve(adapter.ready?.()).catch((e) => this.fail((e as Error).message))
     const resume = opts.resume
     if (resume) this.queue = this.queue.then(() => resume).then(async (st) => ((await this.adopt(st as SessionState<Op>)) ? transport.connect() : undefined))
+    void this.queue.finally(() => this.tasks--).catch(() => {})
     transport.onMessage = (m) => {
       const link = this.link
       this.enqueue(() => this.onMessage(m, link))
@@ -391,7 +397,7 @@ export class CollabSession<Op = unknown> {
   private async adopt(st: SessionState<Op>): Promise<boolean> {
     if (this.closed) {
       // (closed before it began: the next one goes on from where this one was to. What was typed here is not in that)
-      this.held = this.buffer.length ? { ...st, changed: true } : st
+      this.held = this.buffer.length ? { ...st, touched: true } : st
       return false
     }
     if (this.status === 'error') return false
@@ -406,6 +412,8 @@ export class CollabSession<Op = unknown> {
       return false
     }
     if (st.changed) {
+      // (taken back, the next one can go on)
+      this.held = st
       this.fail('The document was changed while it was not connected to the shared copy: save this copy first to keep that, and reopen the document to join')
       return false
     }
@@ -567,6 +575,11 @@ export class CollabSession<Op = unknown> {
   /** resolves once everything queued so far was processed */
   idle(): Promise<void> {
     return this.queue
+  }
+
+  /** something queued is not done yet (see `idle`) */
+  get working(): boolean {
+    return this.tasks > 0
   }
 
   close() {
@@ -1028,6 +1041,7 @@ export class CollabSession<Op = unknown> {
   }
 
   private enqueue(fn: () => Promise<void> | void) {
+    this.tasks++
     this.queue = this.queue
       .then(fn)
       .catch((e) => {
@@ -1041,6 +1055,7 @@ export class CollabSession<Op = unknown> {
         this.tell()
         this.takeNext()
       })
+      .finally(() => this.tasks--)
   }
 
   private taskDone() {
