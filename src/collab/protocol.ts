@@ -148,6 +148,15 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 65: in a document, a size, an alternative text or a new picture of a group or a drawing canvas goes to what is the
+ *   drawing's own, and its members keep theirs
+ * - 66: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
+ *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
+ *   presentation has its time in UTC
+ * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
+ * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
+ *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
+ *   written into the shape
  * - 73: a paragraph of a document says its right indent, that of its first line, and a line height in points
  *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
  */

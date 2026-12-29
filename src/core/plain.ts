@@ -116,6 +116,24 @@ export const PLAIN_FILE: Record<PlainFormat, { ext: string; mime: string }> = {
   code: { ext: 'txt', mime: 'text/plain' },
 }
 
+/** extensions of a format besides those a file is opened by (told by its type): a file named so keeps its own */
+const ALSO_EXT: Record<string, PlainFormat> = dict({ mdown: 'markdown', mkd: 'markdown', mkdn: 'markdown', mdwn: 'markdown', xht: 'html', shtml: 'html' })
+
+/**
+ * The name of a file of `format` called `name`, as base and extension: the one place that says what such a file is
+ * called when saved. Its own extension where it is one of the format (`.markdown`, `.htm`, `.svgz`, `.md.gz`), else
+ * the usual one in place of what it has.
+ */
+export function fileNameAs(name: string, format: PlainFormat): { base: string; ext: string } {
+  const inner = unpackedName(name) ?? name
+  const own = extOf(inner)
+  if (PLAIN_EXT[own] === format || ALSO_EXT[own] === format) {
+    const base = inner.slice(0, -own.length - 1)
+    return { base, ext: name.slice(base.length) }
+  }
+  return { base: name.replace(/\.[^.]+$/, ''), ext: `.${PLAIN_FILE[format].ext}` }
+}
+
 /** what a plain format opens as */
 export const PLAIN_KIND: Record<PlainFormat, 'xlsx' | 'docx'> = {
   csv: 'xlsx',
@@ -290,14 +308,15 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
   return mime ?? sniff(new TextDecoder().decode(head), whole, saysOther(inner ?? name))
 }
 
-/** a diagram's pictures, or (when it cannot be drawn) why, and its source */
-function diagramParas(lang: DiagramLang, src: string): ImportPara[] {
+/** a diagram's pictures, or (when it cannot be drawn) why, and its source; `undrawn` is told why */
+function diagramParas(lang: DiagramLang, src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
     return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: `${DIAGRAM_NAME[lang]} diagram` } }))
   } catch (e) {
-    const why = (e as Error).message || 'unknown error'
+    const why = `${DIAGRAM_NAME[lang]} diagram not drawn: ${(e as Error).message || 'unknown error'}`
+    undrawn?.(why)
     return [
-      { runs: [{ text: `${DIAGRAM_NAME[lang]} diagram not drawn: ${why}`, set: { i: true, color: '#9c2a2a' } }] },
+      { runs: [{ text: why, set: { i: true, color: '#9c2a2a' } }] },
       { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
@@ -400,12 +419,14 @@ export function htmlParas(html: string): ImportPara[] {
 }
 
 /** an SVG file's picture, or (when it has no <svg> element) why, and its text */
-function svgParas(src: string): ImportPara[] {
+function svgParas(src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
     return [{ runs: [], align: 'center', image: svgImage(src) }]
   } catch (e) {
+    const why = `SVG picture not drawn: ${(e as Error).message}`
+    undrawn?.(why)
     return [
-      { runs: [{ text: `SVG picture not drawn: ${(e as Error).message}`, set: { i: true, color: '#9c2a2a' } }] },
+      { runs: [{ text: why, set: { i: true, color: '#9c2a2a' } }] },
       { runs: [{ text: src.trimEnd(), set: { font: 'Courier New', sz: 10 } }] },
     ]
   }
@@ -419,9 +440,9 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
 
 /**
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
- * names the sheet, `language` is a source file's.
+ * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = ''): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
@@ -443,11 +464,11 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       }
       return parasToDocx(htmlParas(text))
     case 'svg':
-      return pictureDocx(svgParas(text))
+      return pictureDocx(svgParas(text, undrawn))
     case 'mermaid':
     case 'plantuml':
     case 'graphviz':
-      return pictureDocx(diagramParas(format, text))
+      return pictureDocx(diagramParas(format, text, undrawn))
     case 'code': {
       // one code paragraph (Download as Word); the code view shows the file's own text
       const code = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
