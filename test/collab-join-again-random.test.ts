@@ -104,7 +104,7 @@ async function person(hub: CollabHub, src: Blob, name: string, ms: number, r: Rn
   const p = { client, st, ed, view, start, collab: undefined as unknown as Collab, during: undefined as (() => void) | undefined }
   client.direct = ((...x: unknown[]) => {
     // (what applies an edit: the rest of its batch is still to come)
-    if (p.during && /^(comments\.set|docx\.page|collab\.(xlsx|pptx)\.(apply|revert))$/.test(String(x[0]))) void sleep(0).then(() => p.during?.())
+    if (p.during && /^(comments\.(set|list)|docx\.page|collab\.(xlsx|pptx)\.(apply|revert))$/.test(String(x[0]))) void sleep(0).then(() => p.during?.())
     const done = r(4) ? last.then(() => direct(...x)) : last.then(() => sleep(r(4))).then(() => direct(...x))
     last = done.catch(() => {})
     return done

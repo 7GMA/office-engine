@@ -481,6 +481,78 @@ describe('closed and started again while a batch of somebody else is being appli
   }
 })
 
+describe('closed and started again with something not sent yet that the engine has a part in (#513)', () => {
+  const wire = (p: Person) => (p.collab.session as unknown as { transport: MemoryTransport }).transport
+  const again = (p: Person) => {
+    p.collab.close()
+    p.begin()
+  }
+  test('typed in a session that was closed before it began: refused, not left out', async () => {
+    const { a, b } = await pair()
+    const direct = a.client.direct.bind(a.client) as (m: string, ...x: unknown[]) => Promise<unknown>
+    let go = () => {}
+    const wait = new Promise<void>((r) => (go = r))
+    a.client.direct = (async (m: string, ...x: unknown[]) => (m === 'comments.set' && (await wait), direct(m, ...x))) as never
+    void a.client.call('comments.set', '000000A1', { id: '000000A1', author: { name: 'Ann' }, time: '2026-12-01T10:00:00Z', text: 'n' })
+    await sleep(5)
+    again(a)
+    again(a)
+    opInsert(a.ed, at(0), 'Q')
+    again(a)
+    go()
+    if (/live/.test((await outcome(a))!)) {
+      await settle(a, b)
+      expect(text(b)).toBe(text(a))
+    } else expect(a.collab.session.error).toMatch(REFUSED)
+  })
+
+  test('a comment resolved offline is there, and resolved, for both', async () => {
+    const { a, b } = await pair()
+    await b.client.call('comments.set', '000000B1', { id: '000000B1', author: { name: 'Bob' }, time: '2026-12-01T10:00:00Z', text: 'look here' })
+    await settle(a, b)
+    const notes = (p: Person) => p.client.direct('comments.list').then((l) => l.map((c) => `${c.id} ${c.text} ${!!c.done}`))
+    expect(await notes(a)).toEqual(['000000B1 look here false'])
+    wire(a).drop()
+    const [c] = await a.client.call('comments.list')
+    void a.client.call('comments.set', c.id, { ...c, done: true })
+    await a.collab.session.idle()
+    opInsert(a.ed, at(5), 'q')
+    for (const x of 'rs') {
+      opInsert(b.ed, at(0), x)
+      await settle(b)
+    }
+    again(a)
+    await settle(a, b)
+    expect([await notes(a), await notes(b)]).toEqual([['000000B1 look here true'], ['000000B1 look here true']])
+    expect([text(a), await digest(a)]).toEqual([text(b), await digest(b)])
+  })
+
+  const by = (id: number) => `w:id="${id}" w:author="Cat" w:date="2024-01-01T00:00:00Z"`
+  const changed = `<w:p><w:r><w:t>one </w:t></w:r><w:ins ${by(1)}><w:r><w:t>new</w:t></w:r></w:ins><w:del ${by(2)}><w:r><w:delText>old</w:delText></w:r></w:del></w:p>`
+  const inner = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${changed}</w:tc></w:tr></w:tbl><w:p/></w:tc></w:tr></w:tbl>`
+  for (const [mine, theirs] of [[true, false], [false, true], [true, true]])
+    for (const back of [false, true])
+      test(`all ${mine ? 'accepted' : 'rejected'} offline${back ? ', and taken back' : ''}, while the other ${theirs ? 'accepts' : 'rejects'} all: both have the same`, async () => {
+        const hub = new CollabHub()
+        const src = await bareDocx(changed + inner + para('end'))
+        const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
+        await settle(a, b)
+        wire(a).drop()
+        await a.ed.reviewAll(mine)
+        if (back) a.ed.undo()
+        await sleep(10)
+        await b.ed.reviewAll(theirs)
+        await settle(b)
+        opInsert(b.ed, at(0), 'z')
+        await settle(b)
+        again(a)
+        await settle(a, b)
+        await sleep(20)
+        await settle(a, b)
+        expect([text(a), await digest(a)]).toEqual([text(b), await digest(b)])
+      })
+})
+
 type Do = (c: DocumentClient) => Promise<unknown>
 const set = (input: string, r = 3): Do => (c) => c.call('xlsx.set', 0, [{ r, c: 3, input }])
 const box = (x = 10): Do => (c) => c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x, y: 10, w: 50, h: 50 } }])

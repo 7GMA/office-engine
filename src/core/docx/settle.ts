@@ -176,7 +176,7 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   if (!steps) stepsOf.set(doc, (steps = new Map()))
   const known = steps.get(key)
   const back = !!known && !known.off
-  if (accept === null ? !back : back) return null
+  if (accept === null ? !back : back || (same && !known)) return null
   const step = back || same ? known! : await planned(doc, accept!)
   if (isEmpty(step)) return null
   const [from, to] = back ? [1, 0] : [0, 1]

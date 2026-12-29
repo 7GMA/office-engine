@@ -457,8 +457,9 @@ export class CollabSession<Op = unknown> {
   /** takes over from the session before (see `SessionOptions.resume`); false when this one cannot go on */
   private async adopt(st: SessionState<Op>): Promise<boolean> {
     if (this.closed) {
-      // (closed before it began: the next one goes on from where this one was to. What was typed here is not in that)
-      this.held = this.buffer.length ? { ...st, touched: true } : st
+      // (closed before it began: the next one goes on from where this one was to. What was typed here is not in that, and may
+      // be in what the document is compared with: that says nothing then)
+      this.held = this.buffer.length ? { ...st, touched: true, was: undefined } : st
       return false
     }
     if (this.status === 'error') return false

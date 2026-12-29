@@ -897,11 +897,13 @@ export class DocxCollab implements Adapter<DocxOp> {
     return done
   }
 
-  /** what an accept / reject of all changes did in the file is taken back (or that it was taken back), exactly */
-  private async opposite(op: CallOp): Promise<unknown> {
-    const did = this.results.get(op)
+  /**
+   * What an accept / reject of all changes did in the file is taken back (or that it was taken back), exactly. The engine
+   * knows what that was, and that it was nothing: an op taken over from the session before was not made by this adapter.
+   */
+  private opposite(op: CallOp): Promise<unknown> {
     this.results.delete(op)
-    return did ? this.client.direct('docx.settle', op.args[0] as string, op.args[1] === null ? true : null, true) : null
+    return this.client.direct('docx.settle', op.args[0] as string, op.args[1] === null ? true : null, true)
   }
 
   /**
@@ -913,6 +915,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     const calls = ops.filter((op): op is CallOp => op.t === 'call' && op.method !== 'docx.style' && op.method !== 'docx.styleSet')
     const again = calls.length ? later.filter(isSettle) : []
     const shows: [CallOp, unknown][] = []
+    // (a comment op taken over from the session before: what the comment is has to be known before it is taken back)
+    for (const op of later) if (op.t === 'comment') await this.fetchRes(op).catch(() => {})
     for (const op of [...again].reverse()) shows.push([op, await this.opposite(op)])
     try {
       // (one that is refused is so again when it is applied, which says it)
