@@ -5309,6 +5309,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           tick={find.tick}
           onQuery={(q) => setFind((f) => ({ ...f, q, idx: 0 }))}
           onNav={(d) => found?.total && gotoMatch((Math.min(find.idx, found.total - 1) + d + found.total) % found.total)}
+          onFirst={() => gotoMatch(0)}
           onClose={() => {
             setFind((f) => ({ ...f, open: false }))
             focusGrid()
