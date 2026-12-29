@@ -299,7 +299,7 @@ export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): Pa
   }
 }
 
-/** a section's headers / footers, page numbers, page borders and vertical alignment (for the PDF layout) */
+/** a section's headers / footers, page numbers, page borders, vertical alignment and line numbers */
 export function sectExtra(sectPr: XEl): SectExtra {
   const hf: SectExtra['hf'] = {}
   for (const tag of ['headerReference', 'footerReference'] as const) {
@@ -332,6 +332,20 @@ export function sectExtra(sectPr: XEl): SectExtra {
   }
   const va = kid(sectPr, 'vAlign')?.a.val
   if (va === 'center' || va === 'bottom' || va === 'both') out.vAlign = va
+  const ln = kid(sectPr, 'lnNumType')
+  const by = num(ln?.a.countBy)
+  if (by !== undefined && by >= 1 && by <= 1e6) {
+    // (the file gives the number before the first one)
+    const before = num(ln!.a.start)
+    const at = num(ln!.a.distance)
+    const restart = ln!.a.restart
+    out.lineNumbers = {
+      by: Math.floor(by),
+      first: before !== undefined && before >= 0 && before <= 1e6 ? Math.floor(before) + 1 : 1,
+      restart: restart === 'newSection' || restart === 'continuous' ? restart : 'newPage',
+      ...(at !== undefined && at > 0 ? { distance: Math.min(at, 31680) / 20 } : {}),
+    }
+  }
   return out
 }
 

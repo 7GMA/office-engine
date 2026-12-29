@@ -523,6 +523,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 /* (the line around a picture is over it: a click there is a click on the picture) */
 .de-pic svg { pointer-events: none; }
+/* the lines around a page, and the numbers of its lines in the margin (its width is the page's) */
+.de-page-lines, .de-line-nos { position: absolute; box-sizing: border-box; pointer-events: none; user-select: none; }
+.de-line-nos { left: 0; width: 100%; }
+.de-line-nos > span { position: absolute; white-space: nowrap; }
+.de-line-nos > span::before { content: attr(data-n); }
 /* (what stands behind the text is over the page's paper, not under it) */
 .de-page-inner { isolation: isolate; }
 .de-rule { display: inline-block; vertical-align: bottom; }

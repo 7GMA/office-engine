@@ -3,7 +3,7 @@
  * (`layout/flow.ts`) and those of the view (`react/docx`).
  */
 import { formatNumber } from './numbering'
-import type { Block, DocxMeta, PageSetup, SectExtra, Paragraph } from './types'
+import type { Block, DocxMeta, LineNumbers, PageSetup, SectExtra, Paragraph } from './types'
 
 export interface Section {
   /** the section's blocks end before this one: the break that ends it, else the end of the document */
@@ -132,3 +132,36 @@ export const isSectionPages = (instr: string | undefined) => /^SECTIONPAGES\b/i.
  * the view and in the PDF alike, from what it holds now (not the half without the break that a split of it makes)
  */
 export const markOnly = (p: Paragraph): boolean => !!p.mark && !!p.pb && !p.runs.length && !p.marker
+
+/** the count of the numbered lines: the last number given, and the page and section it is of */
+export interface LineCount {
+  n: number
+  page?: unknown
+  sec?: number
+}
+
+/** whether the lines of a paragraph are counted where its section numbers its lines */
+export const countsLines = (p: Paragraph): boolean => !p.ps.noLineNumbers && !markOnly(p)
+
+/** counts one more line, in section `sec` on `page`: its number, or undefined where the section does not show it */
+export function countLine(c: LineCount, ln: LineNumbers, page: unknown, sec: number): number | undefined {
+  const again = c.page === undefined || (ln.restart === 'newPage' && c.page !== page) || (ln.restart === 'newSection' && c.sec !== sec)
+  c.n = again ? ln.first : c.n + 1
+  c.page = page
+  c.sec = sec
+  return c.n % ln.by === 0 ? c.n : undefined
+}
+
+/** from the text to the numbers of its lines, pt: Word leaves less where the text has columns */
+export const lineNumberGap = (ln: LineNumbers, cols: number): number => ln.distance ?? (cols > 1 ? 9.35 : 18)
+
+/** where a page's text begins below its top margin (`free`: what it leaves of the height), by its section */
+export const dropOf = (sx: Pick<SectExtra, 'vAlign'> | undefined, free: number): number => (free <= 0 ? 0 : sx?.vAlign === 'center' ? free / 2 : sx?.vAlign === 'bottom' ? free : 0)
+
+/** the box the lines around a page are drawn on (left, top, right, bottom, pt), when it has any */
+export function borderBox(sx: Pick<SectExtra, 'borders'> | undefined, at: Pick<PageNumbering, 'inSection' | 'blank'>, s: Pick<PageSetup, 'w' | 'h' | 'ml' | 'mr' | 'mt' | 'mb'>): [number, number, number, number] | undefined {
+  const b = sx?.borders
+  if (!b || at.blank || (b.display === 'firstPage' && at.inSection > 0) || (b.display === 'notFirstPage' && at.inSection === 0)) return undefined
+  const [t, r, bt, l] = b.space
+  return b.from === 'page' ? [l, t, s.w - r, s.h - bt] : [s.ml - l, s.mt - t, s.w - s.mr + r, s.h - s.mb + bt]
+}

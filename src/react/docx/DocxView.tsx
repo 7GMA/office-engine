@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
-import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { borderCss } from '../../core/docx/styles'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -35,7 +36,7 @@ import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, contextual, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
-import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
+import { columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type LineNo, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
 import { useLongScroll } from './longscroll'
 import { layoutTabs } from './tabs'
@@ -332,6 +333,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   // ---- layout ----
   const numbered = numberPages(pages, secs, meta)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const lineNos = useMemo(() => lineNumbers(pages, st.blocks, st.heights, st.lines, secs), [pages, st, secs, version])
   /** the section page `pi` shows, with the setup the page was cut with */
   const sectionAt = (pi: number): ViewSection => {
     const now = secs[numbered[pi].sec]
@@ -1072,17 +1075,20 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         margin: '0',
         named: names.size > 1 ? Object.fromEntries([...names].map(([s, n]) => [n, s])) : undefined,
         lang,
-        node: pages.map((p, i) => {
+        node: pages.flatMap((p, i) => {
           const box = boxes[i]
+          const paper = names.size > 1 ? names.get(sizes[i]) : undefined
           // a page whose content is taller than the sheet (a table row taller than a page) is as tall as it is, and the
           // browser cuts it into sheets: nothing is clipped at the sheet's edge
           const h = heightOf(p, box)
           const tall = h > box.h * PX
-          return (
-            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: names.size > 1 ? names.get(sizes[i]) : undefined }}>
-              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} />
-            </div>
-          )
+          return [
+            // (the sheet left empty for a section to begin on an odd or even page)
+            numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
+            <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
+              <PageView index={i} count={pages.length} slice={p} blocks={st.blocks} meta={meta} at={numbered[i]} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} />
+            </div>,
+          ]
         }),
       }
     },
@@ -1748,6 +1754,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                 colResize={colResize}
                 onHF={isEditing && done && !nativeOdt ? openHF : undefined}
                 lines={st.lines}
+                lineNos={lineNos?.[i]}
               />
             ),
           )}
@@ -1875,9 +1882,11 @@ interface PageViewProps {
   onHF?: (k: HFKind) => void
   /** where the blocks' lines / rows are */
   lines: WeakMap<Block, Lines>
+  /** the numbers of its lines, where its section numbers them */
+  lineNos?: LineNo[]
 }
 
-function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines, lineNos }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const { avail } = section
@@ -1942,6 +1951,12 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
   const nCols = page.cols && page.cols > 1 ? page.cols : 1
   const gap = nCols > 1 ? (page.colGap ?? 36) : 0
   const colW = (page.w - page.ml - page.mr - gap * (nCols - 1)) / nCols
+  // (the text of a section that has it in the middle or at the bottom of the page)
+  const drop = dropOf(section.sx, height / zoom - (page.mt + page.mb) * PX - slice.used)
+  const bodyTop = drop > 0 ? `calc(${page.mt}pt + ${drop}px)` : `${page.mt}pt`
+  const box = borderBox(section.sx, at, page)
+  const pb = section.sx?.borders
+  const half = (w: number | undefined) => (w ?? 0) / 2
   return (
     <div className="de-page" style={{ top, left, width: page.w * PX * zoom, height }} data-page={index + 1}>
       <div className="de-page-inner de-doc" data-setup={JSON.stringify({ w: page.w, h: page.h, ml: page.ml, mr: page.mr, mt: page.mt, mb: page.mb, even: !!page.mirror && number % 2 === 0 })} style={{ ...docStyle, width: `${page.w}pt`, height: height / zoom, zoom }}>
@@ -1954,9 +1969,28 @@ function PageView({ index, count, slice, blocks, meta, at, section, top, left, h
             ))}
           </div>
         )}
+        {box && pb && (
+          <div
+            className="de-page-lines"
+            contentEditable={false}
+            style={{
+              left: `${box[0] - half(pb.left?.w)}pt`, top: `${box[1] - half(pb.top?.w)}pt`, width: `${box[2] - box[0] + half(pb.left?.w) + half(pb.right?.w)}pt`, height: `${box[3] - box[1] + half(pb.top?.w) + half(pb.bottom?.w)}pt`,
+              borderTop: borderCss(pb.top), borderRight: borderCss(pb.right), borderBottom: borderCss(pb.bottom), borderLeft: borderCss(pb.left),
+            }}
+          />
+        )}
+        {!!lineNos?.length && (
+          <div className="de-line-nos" contentEditable={false} aria-hidden style={{ top: bodyTop }}>
+            {lineNos.map(({ col, y, h, n, size }) => {
+              // (as pseudo text: neither copied nor found; on the line of the text, which is at the foot of a high one)
+              const high = `min(${h}px, ${size ? `${2.5 * size}px` : '2.5em'})`
+              return <span key={`${col}:${n}:${y}`} data-n={n} style={{ top: `calc(${y + h}px - ${high})`, lineHeight: high, ...(size ? { transform: `translateY(calc(${size}px * 0.34 - 0.34em))` } : {}), right: `calc(100% - ${page.ml + col * (colW + gap) - lineNumberGap(section.sx?.lineNumbers ?? { by: 1, first: 1, restart: 'newPage' }, nCols)}pt)` }} />
+            })}
+          </div>
+        )}
         <div
           className={nCols > 1 ? 'de-page-body de-page-cols' : 'de-page-body'}
-          style={{ position: 'absolute', top: `${page.mt}pt`, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
+          style={{ position: 'absolute', top: bodyTop, left: `${page.ml}pt`, width: `${page.w - page.ml - page.mr}pt`, ...(nCols > 1 ? { display: 'flex', columnGap: `${gap}pt` } : {}) }}
         >
           {nCols > 1
             ? columns.map((items, c) => (
