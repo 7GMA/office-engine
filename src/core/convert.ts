@@ -42,7 +42,7 @@ export function sepDirective(text: string): { sep: string; next: number; eol: st
 
 /** how much of a file says which separator it has: its first rows, within these many characters */
 const SEPARATOR_SAMPLE = 1 << 16
-const SEPARATOR_ROWS = 40
+export const SEPARATOR_ROWS = 40
 /** so many lines of one field, at most, stand above a table as its titles */
 const TITLE_ROWS = 10
 

@@ -4,6 +4,7 @@ import { convert } from '../packages/convert/src/convert'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
+import { parseCsv } from '../src/core/convert'
 import { encoderOf } from '../src/core/textfile'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
@@ -33,6 +34,55 @@ async function open(file: string | Uint8Array | Blob, name = 'a.csv', params: Op
 }
 
 describe('a CSV that was opened, downloaded as CSV', () => {
+  test('a separator in the first row stays in its field when the file is opened again (#1155)', async () => {
+    for (const value of ['a;b', 'a\tb', 'a|b']) {
+      const file = '"' + value + '"\nc'
+      const saved = await (await open(file)).text()
+      expect(parseCsv(saved)).toEqual([[value], ['c']])
+    }
+    const o = await open('name,note\nAna,x;y\n')
+    await o.set(0, 1, 'a;b;c')
+    const saved = await o.text()
+    expect(parseCsv(saved)).toEqual([['name', 'a;b;c'], ['Ana', 'x;y']])
+  })
+
+  test('no extra quotes when the same separator would be detected (#1155)', async () => {
+    for (const file of ['Name;Price, EUR\nPen;1,5\n', 'Name,Size|Color\nPen,3|red\n', 'a|b\nc']) {
+      expect(await (await open(file)).text()).toBe(file)
+    }
+    expect(await (await open('a;b\nc', 'a.tsv')).text('tsv')).toBe('a;b\nc')
+  })
+
+  test('text below titles stays in one column even when it looks like a table (#1155)', async () => {
+    const file = '2026-01-02\nPrice\na b\n"a|b"\n"n|1"'
+    const saved = await (await open(file)).text()
+    expect(parseCsv(saved)).toEqual([['2026-01-02'], ['Price'], ['a b'], ['a|b'], ['n|1']])
+    expect(await (await open(saved)).text()).toBe(saved)
+  })
+
+  test('only the sampled rows need protection, even across pages', async () => {
+    const file = Array.from({ length: 500 }, (_, i) => 'row' + i).join('\n')
+    const o = await open(file, 'a.csv', { residentCells: 200, pageRows: 10 })
+    await o.set(0, 0, 'a;b')
+    await o.set(39, 0, 'x;y')
+    await o.set(40, 0, 'x;y')
+    const lines = (await o.text()).split('\n')
+    expect([lines[0], lines[39], lines[40]]).toEqual(['"a;b"', '"x;y"', 'x;y'])
+  })
+
+  test('the sample ends at 64 KiB even in the middle of a line of multibyte text', async () => {
+    const file = 'name\n"a|b"\n"1|2"\n' + '漢'.repeat(23000)
+    expect(await (await open(file)).text() === file).toBe(true)
+  })
+
+  test('the separator is guessed after leading blank lines, even on another page', async () => {
+    const file = Array.from({ length: 500 }, (_, i) => 'row' + i).join('\n')
+    const o = await open(file, 'a.csv', { residentCells: 200, pageRows: 25 })
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'clear', range: { r0: 0, c0: 0, r1: 24, c1: 0 } } as never])
+    await o.set(25, 0, 'x;y')
+    expect(await o.text()).toBe('\n'.repeat(25) + '"x;y"\n' + file.slice(file.indexOf('row26')))
+  })
+
   test('nothing changed: the same file', async () => {
     for (const file of [
       'name;price\nAlpha;12,5\n',
@@ -250,6 +300,10 @@ describe('a CSV that was opened, downloaded as CSV', () => {
 })
 
 describe('a CSV with a `sep=` line', () => {
+  test('the line survives a download even when the file has no data rows (#1155)', async () => {
+    for (const file of ['sep=;', 'sep=,\n', '\uFEFFsep=|\r\n']) expect(await (await open(file)).text()).toBe(file)
+  })
+
   test('is downloaded with it, first, whatever was changed and read again', async () => {
     for (const file of ['sep=;\r\nname;price\r\nAlpha;12,5\r\n', '\uFEFFsep=|\nname|price\nAlpha|12.5\n', 'sep=\t\nname\tprice\nAlpha\t2\n', 'sep=,\r\na,b']) {
       expect([file, await (await open(file)).text()]).toEqual([file, file])

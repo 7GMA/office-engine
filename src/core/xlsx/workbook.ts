@@ -9,7 +9,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
-import { everyDigit, plainDialect, separated, topLines, writeField, type FormReader, type TextDialect } from './dialect'
+import { everyDigit, plainDialect, separated, separatorCheck, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
@@ -2333,8 +2333,9 @@ export class XlsxWorkbook {
     return new Blob(written.blobs, { type: written.encoding === 'utf-8' ? type : `${type};charset=${written.encoding}` })
   }
 
-  /** the lines of `text`, encoded; null when the encoding does not have one of the letters */
-  private async lines(sheet: number, d: SheetData, lastR: number, lastC: number, form: TextDialect, limit: number, tooLarge: () => Error, own: FormReader | undefined, signs: ShownSigns | undefined, encode: Encoder | null | undefined): Promise<{ blobs: Blob[]; encoding: string } | null> {
+  /** The lines of `text`, encoded; null when the encoding does not have one of the letters.
+   * `protect`: on a second pass, how many rows need other separators in their texts quoted. */
+  private async lines(sheet: number, d: SheetData, lastR: number, lastC: number, form: TextDialect, limit: number, tooLarge: () => Error, own: FormReader | undefined, signs: ShownSigns | undefined, encode: Encoder | null | undefined, protect = 0): Promise<{ blobs: Blob[]; encoding: string } | null> {
     if (encode === null) return null
     let total = 0
     // the text goes into Blobs every few MB: a Blob lives outside the heap (and on disk, when large), a string does not
@@ -2346,7 +2347,10 @@ export class XlsxWorkbook {
     const step = d.pages?.size ?? 4096
     const blank = writeField('', true, form)
     const blanks = blank + (form.sep + blank).repeat(Math.max(0, lastC))
-    for (let r0 = 0; r0 <= lastR; r0 += step) {
+    // TSV and a file with a sep= directive are read with a known separator.
+    let check = !form.directive && form.sep !== '\t' && !protect ? separatorCheck(form) : undefined
+    // Even without a row, the file can have a sep= line.
+    for (let r0 = 0; r0 <= lastR || (!r0 && form.directive); r0 += step) {
       const r1 = Math.min(r0 + step, lastR + 1)
       const b = await this.block(sheet, r0, r1, false, signs)
       const lines: string[] = []
@@ -2367,13 +2371,24 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
-          line[c[0]] = writeField(out, c[3] === 0, form)
+          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect)
         })
         lines.push(line.join(form.sep))
         next++
       }
       for (; next < r1; next++) lines.push(blanks)
       if (!r0) topLines(lines, form)
+      // A title or two may stand above the table, even on a previous page. Only quote other separators
+      // in the rows the reader samples, and only if it would otherwise choose a different separator.
+      if (check) {
+        for (let i = 0; i < lines.length; i++) {
+          const same = check(lines[i], r0 + i === lastR)
+          if (same === undefined) continue
+          if (!same) return this.lines(sheet, d, lastR, lastC, form, limit, tooLarge, own, signs, encode, r0 + i + 1)
+          check = undefined
+          break
+        }
+      }
       const piece = lines.join(form.eol) + (form.open && r1 > lastR ? '' : form.eol)
       total += piece.length
       if (total > limit) throw tooLarge()

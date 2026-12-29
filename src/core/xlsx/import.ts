@@ -339,7 +339,8 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
     }
     if (done) {
       scanner.end(total)
-      form.open = scanner.open
+      // The scanner starts after the directive, which may itself be the last line.
+      form.open = scanner.open || eol === ''
     }
     if (!d.pages) {
       // the complete rows so far, up to the page that stays in the file (its start, once the scan reached it)
