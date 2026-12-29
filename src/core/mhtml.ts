@@ -268,7 +268,7 @@ interface Ref {
   img?: LElement
 }
 
-/** a `srcset`: the whole attribute, its value, and the `<img>` it is of, or what its `<source>` is in */
+/** a `srcset`: the whole attribute, its value, and the `<img>` it is of, or the `<picture>` its `<source>` is in */
 interface SourceSet {
   from: number
   to: number
@@ -314,7 +314,7 @@ function cssRefs(css: string, at: number, decode: (s: string) => string, out: Re
 function pictureRefs(html: string, root: LElement): { refs: Ref[]; sets: SourceSet[]; sources: Map<LElement, string>; base?: string } {
   const refs: Ref[] = []
   const sets: SourceSet[] = []
-  /** what each `<img>` names, and by the `<picture>` it is in */
+  /** the `src` of each `<img>`, '' for none */
   const sources = new Map<LElement, string>()
   let base: { from: number; url: string } | undefined
   const todo: LElement[] = [root]
@@ -326,8 +326,8 @@ function pictureRefs(html: string, root: LElement): { refs: Ref[]; sets: SourceS
       if (el.css) cssRefs(el.css, el.inner, (s) => s, refs)
       const names = PICTURE_ATTRS[el.tagName] ?? []
       if (el.tagName === 'BASE' && el.getAttribute('href') && !(base && base.from < el.from)) base = { from: el.from, url: el.getAttribute('href')! }
-      if (el.tagName === 'IMG') for (const x of [el, el.parent!]) if (x === el || x.tagName === 'PICTURE') sources.set(x, el.getAttribute('src') ?? '')
-      const wanted = [...names, 'background', 'style', ...(el.tagName === 'IMG' || el.tagName === 'SOURCE' ? ['srcset'] : [])].filter((a) => el.getAttribute(a))
+      if (el.tagName === 'IMG') sources.set(el, el.getAttribute('src') ?? '')
+      const wanted = [...names, 'background', 'style', ...(el.tagName === 'IMG' || (el.tagName === 'SOURCE' && el.parent!.tagName === 'PICTURE') ? ['srcset'] : [])].filter((a) => el.getAttribute(a))
       if (!wanted.length) continue
       const start = el.from + 1 + el.tagName.length
       for (const m of html.slice(start, el.inner).matchAll(ATTR)) {
@@ -340,7 +340,7 @@ function pictureRefs(html: string, root: LElement): { refs: Ref[]; sets: SourceS
         if (name === 'srcset') {
           sets.push({ from: start + m.index, to: start + m.index + m[0].length, set: decodeEntities(value), of: el.tagName === 'IMG' ? el : el.parent! })
         } else if (name === 'style') cssRefs(value, to - value.length, decodeEntities, refs)
-        else if (value.length <= MAX_ADDRESS) refs.push({ from: to - value.length, to, url: decodeEntities(value), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: el } : {}) })
+        else if (value.length <= MAX_ADDRESS || (el.tagName === 'IMG' && !isData(value))) refs.push({ from: to - value.length, to, url: decodeEntities(value), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: el } : {}) })
       }
     }
   }
@@ -448,46 +448,62 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
     length += size
     return p.data!
   }
-  /**
-   * A browser takes one of the `srcset` before the `src`: when any of them is in the file, only those that are stay in
-   * it, or the page would show a broken picture where it has one. Null: it stays as it is.
-   */
-  const setOf = (s: (typeof choices)[number]): string | null => {
-    const src = sources.get(s.of)
-    const main = (src && pictureAt(src)) || instead.get(s.of)
+  // what of each `srcset` is in the file, and by the `<img>` or the `<picture>` the first picture of them, one the
+  // document can show before others
+  const first = new Map<LElement, Part>()
+  const alive = new Set<LElement>()
+  const kept = choices.map((s) => {
     const here = s.all.map((c) => ({ ...c, part: pictureAt(c.url) })).filter((c) => c.part || isData(c.url))
-    if (!here.length && !main && !(src && isData(src))) return null
+    if (here.length) alive.add(s.of)
+    for (const { part } of here) if (part && (!first.has(s.of) || (!isDrawn(first.get(s.of)!.data!) && isDrawn(part.data!)))) first.set(s.of, part)
+    return { ...s, here }
+  })
+  /** the `<picture>` an `<img>` is in */
+  const around = (img: LElement) => (img.parent?.tagName === 'PICTURE' ? img.parent : undefined)
+  /** the picture of each `<img>`: its `src`, or where that is not in the file one of its `srcset`, or of its `<picture>`, which a browser shows and the document reads no address of */
+  const main = new Map<LElement, Part>()
+  /** the `<picture>`s with an `<img>` that has a `src`, by it (null: more than one) */
+  const inside = new Map<LElement, LElement | null>()
+  for (const [img, src] of sources) {
+    const outer = around(img)
+    if (outer && src) inside.set(outer, inside.has(outer) ? null : img)
+    const own = src ? pictureAt(src) : undefined
+    const others = [first.get(img), outer && first.get(outer)].filter((p) => p !== undefined)
+    const p = own ?? (isData(src) ? undefined : (others.find((o) => isDrawn(o.data!)) ?? others[0]))
+    if (p) main.set(img, p)
+    // (what an `<img>` has itself is what its `<picture>` has)
+    if (outer && (own || isData(src) || alive.has(img))) alive.add(outer)
+    if (p || isData(src)) alive.add(img)
+  }
+  /**
+   * A browser takes one of the `srcset` before the `src`, and one of a `<source>` before those of the `<img>`: when any
+   * picture of them is in the file, only those that are stay in it, or the page would show a broken one where it has
+   * one. Null: it stays as it is.
+   */
+  const setOf = ({ of, here }: (typeof kept)[number]): string | null => {
+    if (!alive.has(of)) return null
+    const img = of.tagName === 'IMG' ? (sources.get(of) ? of : undefined) : inside.get(of)
+    const shown = img && main.get(img)
     // (nothing but the `src` again: not written twice, but where it is one for a denser screen, so shown smaller)
-    if (here.every((c) => c.part && c.part === main && !/^(?!1x$)[\d.]+x$/i.test(c.when))) return ''
-    const kept = here.flatMap((c) => {
+    if (shown && here.every((c) => c.part === shown && !/^(?!1x$)[\d.]+x$/i.test(c.when))) return ''
+    // (an `<img>` with a `srcset` alone, that has none of it: the one of its `<picture>`, whose `<source>` may be for other screens)
+    const spare = !here.length && of.tagName === 'IMG' && !img ? main.get(of) : undefined
+    const list = (spare ? [{ url: '', when: '', part: spare }] : here).flatMap((c) => {
       const data = c.part ? put(c.part) : c.url
-      // (with no `src`, or none that can be shown, there is no place for the document's picture)
-      if (c.part && data && !main && !(src && isData(src))) notDrawn.add(c.part)
+      // (with no `src` there is no place for the document's picture)
+      if (c.part && data && img === undefined) notDrawn.add(c.part)
       return data ? `${data} ${c.when}`.trim() : []
     })
-    return kept.length ? `srcset="${kept.join(', ').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : ''
-  }
-  /** by the `<img>`, or the `<picture>`, whose `src` is not in the file: the first of its `srcset` that is, which a browser shows and the document reads no address of */
-  const instead = new Map<LElement, Part>()
-  for (const s of choices) {
-    const src = sources.get(s.of)
-    if (!src || isData(src) || instead.has(s.of) || pictureAt(src)) continue
-    for (const c of s.all) {
-      const p = pictureAt(c.url)
-      if (p && isDrawn(p.data!)) {
-        instead.set(s.of, p)
-        break
-      }
-    }
+    return list.length ? `srcset="${list.join(', ').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : ''
   }
   const out: string[] = []
   const written: number[] = []
   let at = 0
-  for (const r of [...refs, ...choices].sort((a, b) => a.from - b.from)) {
+  for (const r of [...refs, ...kept].sort((a, b) => a.from - b.from)) {
     let text: string | null
     if ('set' in r) text = setOf(r)
     else {
-      const p = pictureAt(r.url) ?? (r.img && !isData(r.url) ? (instead.get(r.img) ?? instead.get(r.img.parent!)) : undefined)
+      const p = r.img ? main.get(r.img) : pictureAt(r.url)
       text = p ? put(p) : null
       if (p && text && r.img && !isDrawn(text)) notDrawn.add(p)
       if (text && r.bare) text = `"${text}"`

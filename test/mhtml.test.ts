@@ -195,6 +195,35 @@ describe('the pictures of an MHTML page', () => {
     expect(of('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')).toBe('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')
   })
 
+  const of = (tag: string, ...at: string[]) => html(mht([page(tag), ...at.map((a) => png(`file:///C:/${a}`))])).text.replace(/^<html><body>|<\/body><\/html>$/g, '')
+  const both = '<picture><source srcset="x.webp 1x, x2.webp 2x"><img src="x.jpg" srcset="x.jpg 1x, x2.jpg 2x"></picture>'
+
+  test('a <picture> with only what a <source> names in the file', () => {
+    // no address that is not in the file is left, which a browser would take before the one that is
+    expect(of(both, 'x.webp')).toBe(`<picture><source ><img src="${DATA}" ></picture>`)
+    expect(of(both, 'x2.webp')).toBe(`<picture><source srcset="${DATA} 2x"><img src="${DATA}" ></picture>`)
+  })
+
+  test('a <picture> with only what its <img> names in the file', () => {
+    expect(of(both, 'x.jpg')).toBe(`<picture><source ><img src="${DATA}" ></picture>`)
+    expect(of(both, 'x2.jpg')).toBe(`<picture><source ><img src="${DATA}" srcset="${DATA} 2x"></picture>`)
+    expect(of('<picture><source srcset="g.webp"><img src="x.jpg" srcset="y.png 2x"></picture>', 'y.png')).toBe(`<picture><source ><img src="${DATA}" srcset="${DATA} 2x"></picture>`)
+  })
+
+  test('a <picture> of several <source>, for some screens or with no src, and what is none', () => {
+    const more = '<picture><source media="(min-width:9000px)" srcset="a.png"><source type="image/webp" srcset="b.png"><img src="c.png" srcset="d.png 2x"></picture>'
+    for (const at of ['a.png', 'b.png', 'c.png']) expect([at, of(more, at)]).toEqual([at, `<picture><source media="(min-width:9000px)" ><source type="image/webp" ><img src="${DATA}" ></picture>`])
+    // an <img> without a src
+    const none = '<picture><source media="(min-width:9000px)" srcset="a.png"><img srcset="d.png 2x"></picture>'
+    expect(of(none, 'a.png')).toBe(`<picture><source media="(min-width:9000px)" srcset="${DATA}"><img srcset="${DATA}"></picture>`)
+    expect(of(none, 'd.png')).toBe(`<picture><source media="(min-width:9000px)" ><img srcset="${DATA} 2x"></picture>`)
+    // nothing of it is in the file, or it is no <picture>: as it was
+    for (const tag of [both, more, none, '<video><source src="v.mp4" srcset="a.png"><img src="x.jpg" srcset="y.jpg 2x"></video>', '<p><img src="x.jpg" srcset="y.jpg 2x"><img src="z.jpg"></p>']) expect(of(`${tag}<picture><source srcset="g.webp"><img src="i.png"></picture>`, 'i.png')).toBe(`${tag}<picture><source ><img src="${DATA}"></picture>`)
+    // one <img> has nothing of another
+    expect(of('<picture><img src="gone.png"><img src="gone2.png" srcset="i.png"></picture>', 'i.png')).toBe(`<picture><img src="gone.png"><img src="${DATA}" ></picture>`)
+    expect(of(`<img src="${'long/'.repeat(1000)}a.gif" srcset="i.png 2x">`, 'i.png')).toBe(`<img src="${DATA}" srcset="${DATA} 2x">`)
+  })
+
   test('one that only a srcset has is on the page, or named where it cannot be', async () => {
     const show = async (tag: string) => {
       const { paras, warnings, saved } = await open(mht([page(`<p>x${tag}</p>`), png('file:///C:/i.png')]))
