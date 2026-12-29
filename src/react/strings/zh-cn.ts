@@ -607,6 +607,8 @@ export const zhCn: Strings = {
     showGridlines: '显示网格线',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `工作表未完全加载（已收到 ${n.toLocaleString(locale)} 行）：请重新打开文件，以便打印或导出全部内容`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
+    printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
+      `共 ${total.toLocaleString(locale)} 页，仅打印前 ${n.toLocaleString(locale)} 页。要打印其余页面，请设置打印区域或隐藏已打印的行；如果应用提供了字体，“PDF 文档”生成的文件包含更多页面。`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
     sortPaged: '此工作表过大，无法整体排序：请选择要排序的行（例如 A10:D200）',
     filterPaged: '此工作表过大，无法整体筛选：请选择要筛选的行（例如 A10:D200）',

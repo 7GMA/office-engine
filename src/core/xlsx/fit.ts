@@ -21,6 +21,12 @@ export const NUMBER_PAD = 4
 /** px a side of a cell keeps free by itself */
 const SIDE_PAD = 3
 
+/**
+ * The width in px of a column of an imported text file whose longest text is `textPx` wide in the font drawn with: the
+ * import's guess `w` where the text and the cell's padding (6 px) fit it, else wide enough (`ColInfo.fit`).
+ */
+export const widenedColumn = (textPx: number, w: number): number => (textPx + 6 > w ? textPx + 12 : w)
+
 /** a number as the General format writes it: plain digits, a decimal sign (a point here), an exponent */
 const PLAIN = /^-?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?$/i
 

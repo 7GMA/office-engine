@@ -58,11 +58,25 @@ export interface PdfExport {
    * is a RangeError
    */
   timeZone?: string
+  /** a workbook: the signs numbers are written with, and the date a format leaves to the reader (default: as the file writes them) */
+  shown?: ShownSigns
   /**
    * notes pages (each slide smaller at the top, its notes under it): `true` after all the slides (as LibreOffice
    * writes them), `'only'` instead of the slides
    */
   notes?: boolean | 'only'
+}
+
+/** the pages of `pages.svg`, as pictures a browser paints or prints */
+export interface SvgPages {
+  /** each page (sizes in px) as an SVG picture, to be set inline in a page: the names inside differ from page to page */
+  pages: { w: number; h: number; svg: string }[]
+  /** the font files the pages' text is set in, each under the family name the SVG uses for it */
+  fonts: { family: string; bytes: Uint8Array; weight: number; italic: boolean }[]
+  /** the families of the text no file serves */
+  platform: string[]
+  /** how many pages there are in all: `pages` holds the first of them, 1,000 at most */
+  total: number
 }
 
 export interface OpenParams {
@@ -293,6 +307,16 @@ export interface Methods {
    * presentations for now (#44). What could not be drawn as it is comes as `warning` events.
    */
   pdf(opts?: PdfExport): Blob
+  /**
+   * The pages `pdf` would write, for a browser to paint or print: each an SVG picture. Text in a declared font file is
+   * written in a family named in `fonts` (register each with FontFace before painting); text no file serves is measured
+   * and drawn in the platform's own fonts (`platform` lists their families), or in Helvetica where the engine has no
+   * canvas. With `pdf: true`, the PDF file instead when the font files serve all the text and none of it needs a
+   * shaping engine. Edits asked for meanwhile wait, so that all the pages show the same cells.
+   */
+  'pages.svg'(opts?: PdfExport & { pdf?: boolean }): SvgPages | { pdf: Blob }
+  /** gives up the `pages.svg` calls in progress: they fail */
+  'pages.cancel'(): void
   /** a slide as an SVG picture, drawn as the PDF draws it */
   'pptx.svg'(index: number): string
   /** a page of a sheet (from 0; the sheet printed alone) as an SVG picture, drawn as the PDF draws it */
