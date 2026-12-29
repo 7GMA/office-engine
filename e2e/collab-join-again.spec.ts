@@ -22,11 +22,11 @@ beforeAll(async () => {
 })
 afterAll(() => server?.kill())
 
-async function pair() {
+async function pair(name = 'a.docx', body?: Blob) {
   const id = `j${Math.random().toString(36).slice(2, 8)}`
-  await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: await bareDocx(para('abc')), headers: { 'X-File-Name': 'a.docx' } })
+  await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: body ?? (await bareDocx(para('abc'))), headers: { 'X-File-Name': name } })
   const join = async (user: string) => {
-    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'a.docx', collab: `ws://localhost:${PORT}/collab`, room: id, user, editable: true })
+    const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name, collab: `ws://localhost:${PORT}/collab`, room: id, user, editable: true })
     await v.page.locator('.de-collab-live').waitFor()
     return v
   }
@@ -72,4 +72,31 @@ test('taken away and given again a few times at once: it goes on, and nothing is
   await ann.page.keyboard.type('Z')
   for (const v of [bob, ann]) await shows(v, 'YabcZ')
   expect([...ann.errors, ...bob.errors]).toEqual([])
+})
+
+test('slides and sheets: looked at without the room, and nothing changed: joining again goes on', async () => {
+  const sample = (name: string) => Bun.file(`${import.meta.dir}/../playground/public/samples/${name}`)
+  const live = async (v: Viewer, id: string) => {
+    await rooms(v, [id])
+    await v.page.locator('.de-collab-live, .de-collab-error').waitFor()
+    expect(await v.page.locator('.de-collab-error').count()).toBe(0)
+  }
+  const slides = await pair('sample.pptx', sample('sample.pptx'))
+  await rooms(slides.ann, [null])
+  await slides.ann.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').first().dblclick()
+  await slides.ann.page.locator('.de-slide-frame [contenteditable=true]').first().waitFor()
+  await slides.ann.page.keyboard.press('Escape')
+  await slides.ann.page.keyboard.press('Escape')
+  await live(slides.ann, slides.id)
+
+  const sheet = await pair('sample.xlsx', sample('sample.xlsx'))
+  await rooms(sheet.ann, [null])
+  await sheet.ann.clickCell('B5')
+  await sheet.ann.page.keyboard.press('Control+z')
+  // (there, and taken back)
+  await sheet.ann.page.keyboard.type('Q')
+  await sheet.ann.page.keyboard.press('Enter')
+  await sheet.ann.page.keyboard.press('Control+z')
+  await live(sheet.ann, sheet.id)
+  for (const v of [slides.ann, sheet.ann]) expect(v.errors).toEqual([])
 })
