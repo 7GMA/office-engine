@@ -312,9 +312,15 @@ function objectRun(run: RNode, k: number): RNode {
 
 // ---------------------------------------------------------------- generation
 
+/** of the properties of text, those that are no format: its language and direction, that it is hidden, tracked changes */
+const KEPT_WHEN_CLEARED = new Set(['lang', 'rtl', 'cs', 'noProof', 'vanish', 'webHidden', 'specVanish', 'ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'oMath', 'mdMark'])
+/** those that make the look of a link */
+const LINK_ELS = new Set(['rStyle', 'color', 'u'])
+
 function applyRunSet(rPr: RNode, set: RunSet, W: string) {
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(rPr, node, l, RPR_ORDER)
+  if (set.clear) for (const x of [...kidsOf(rPr)]) if (!KEPT_WHEN_CLEARED.has(local(x.q)) && !(set.clear === 'link' && LINK_ELS.has(local(x.q)))) put(local(x.q), undefined)
   // null: the element goes, the property comes from the style again
   const toggle = (l: string, on: boolean | null) => put(l, on === null ? undefined : on ? el(W + l) : el(W + l, { [val]: '0' }))
   if (set.b !== undefined) {
@@ -756,10 +762,49 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   doc.numbering = new Numbering(parseXml(out), doc.theme)
 }
 
+/**
+ * The list that starts at 1 with the paragraph `pid`, an item of the list `numId` on level `ilvl`: it has the same
+ * definition, so that what follows in the other counts on from it. Made once for each paragraph.
+ */
+async function restartedList(doc: DocxDocument, numId: string, ilvl: number, pid: number): Promise<string> {
+  const made = doc.restarted.get(pid)
+  if (made?.of === numId) return made.id
+  const path = relOfType(doc.rels, 'numbering')?.target
+  if (!path || !doc.pkg.has(path)) return numId
+  const nodes = parseRaw(await doc.pkg.text(path))
+  const root = rootEl(nodes)
+  const W = root ? prefixOf(root.q) : ''
+  const nums = kidsOf(root, 'num')
+  const of = nums.find((n) => getAttr(n, W + 'numId') === numId)
+  if (!root || !of) return numId
+  // (the ids after the last are for the lists `ensureList` makes)
+  const id = String(Math.max(...nums.map((n) => Number(getAttr(n, W + 'numId')) || 0)) + (doc.restarted.size ? 1 : 3))
+  const next = clone(of)
+  setAttr(next, W + 'numId', id)
+  // (Word knows a list by it: a second one with the same is taken for a copy)
+  setAttr(next, 'w16cid:durableId', undefined)
+  const level = (n: RNode) => Number(getAttr(n, W + 'ilvl') ?? 0)
+  let own = kidsOf(next, 'lvlOverride').find((n) => level(n) === ilvl)
+  if (!own) {
+    own = el(W + 'lvlOverride', { [W + 'ilvl']: String(ilvl) })
+    const after = next.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && level(c) > ilvl)
+    next.c.splice(after < 0 ? next.c.length : after, 0, own)
+  }
+  removeKids(own, 'startOverride')
+  own.c.unshift(el(W + 'startOverride', { [W + 'val']: '1' }))
+  own.self = next.self = false
+  root.c.splice(root.c.lastIndexOf(nums[nums.length - 1]) + 1, 0, next)
+  const out = serialize(nodes)
+  doc.pkg.setPart(path, out)
+  doc.numbering = new Numbering(parseXml(out), doc.theme)
+  doc.restarted.set(pid, { of: numId, id })
+  return id
+}
+
 /** whether a paragraph's changes may reach the list it is in (nearly every paragraph made by an Enter says it has no page break) */
 const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak' && k !== 'mark')
 
-async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: string) {
+async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: string, pid?: number) {
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(pPr, node, l, PPR_ORDER)
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
@@ -795,6 +840,12 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
       if (pd.ilvl > 0) await ensureLevel(doc, numId, pd.ilvl)
       put('numPr', numPr(numId, pd.ilvl))
     }
+  }
+  if (pd.restart !== undefined && pd.restart === pid) {
+    const cur = kidOf(pPr, 'numPr')
+    const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId
+    const ilvl = Number((cur && attrOf(kidOf(cur, 'ilvl'), val)) ?? styleNum?.ilvl ?? 0)
+    if (numId && numId !== '0') put('numPr', numPr(await restartedList(doc, numId, ilvl, pid), ilvl))
   }
 }
 
@@ -1464,7 +1515,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
   const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
-  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
+  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W, spec.pid)
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)

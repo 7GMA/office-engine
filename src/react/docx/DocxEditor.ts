@@ -2027,7 +2027,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     return r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
   }
 
-  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
+  format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object; look?: (p: Paragraph, run: RRun, s: object) => object } = {}) {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
@@ -2042,7 +2042,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       const a = i === 0 ? r.s.o : 0
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
-      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit))
+      return this.withRuns(p, formatRange(p.runs as RRun[], a, b, s, d, opts.fit, opts.look && ((run, x) => opts.look!(p, run, x))))
     })
     this.replace(r.pas, next, sel, { label: 'format', want: opts.want })
   }
@@ -2078,8 +2078,45 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.format({ hl: c ?? undefined, shd: undefined }, { hl: c ?? 'none' })
   }
 
+  /**
+   * Takes away what is set on the text itself: it looks as its paragraph style gives it. A link keeps the look of one.
+   * (Said twice, `clear` and each property: a copy of a shared document that does not know `clear` does the most of it.)
+   */
   clearFormat() {
-    this.format({ b: false, i: false, u: 'none', strike: false, hl: undefined, shd: undefined }, { b: false, i: false, u: 'none', strike: false, color: null, hl: null, va: null }, { want: true })
+    const none: RunSet = { clear: true, b: null, i: null, u: null, strike: null, color: null, sz: null, font: null, hl: null, va: null }
+    const { color: _color, u: _u, ...inLink } = none
+    // how it looks until the engine has said: as the list of styles shows the paragraph's
+    const plain = (p: Paragraph | undefined): RunStyle => {
+      const style = this.styles.find((x) => (p?.sid ? x.id === p.sid : x.canon === 'normal'))?.preview
+      return { b: undefined, i: undefined, u: undefined, strike: undefined, dstrike: undefined, hl: undefined, shd: undefined, va: undefined, caps: undefined, smallCaps: undefined, spacing: undefined, color: style?.color, sz: style?.sz ?? this.defaultSz, font: cssFont(style?.font ?? '') || this.defaultFont, ...(style?.b ? { b: true } : {}), ...(style?.i ? { i: true } : {}) }
+    }
+    const sel = this.input.sel()
+    this.format(plain(sel ? this.para(sel.a.pa) : undefined), none, {
+      want: true,
+      fit: (run, d) => (linkOf(run) === undefined ? d : { ...inLink, clear: 'link' }),
+      look: (p, run) => {
+        const { color, u, ...s } = plain(p)
+        return linkOf(run) === undefined ? { ...s, color, u } : s
+      },
+    })
+  }
+
+  /** the numbered item the caret, or the start of the selection, is in, when its number is not 1 already */
+  restartable(sel = this.input.sel()): string | undefined {
+    if (!sel) return undefined
+    let { pa } = ordered(this, sel)[0]
+    for (let p = this.para(pa); p; pa = shiftPa(pa, -1)) if (path(pa).pop() === 0 || !samePara(this.container(pa)?.list[this.container(pa)!.at - 1], p)) break
+    const p = this.para(pa)
+    return listOf(p) === 'number' && p!.pid !== undefined && p!.marker?.num?.n !== 1 ? pa : undefined
+  }
+
+  /** "Restart at 1": that item is the first again, and those after it count on from there */
+  restartList() {
+    const sel = this.input.sel()
+    const pa = this.restartable(sel)
+    if (!sel || !pa) return
+    const p = this.para(pa)!
+    this.replace([pa], [{ ...p, pd: { ...p.pd, restart: p.pid }, edited: true }], sel, { label: 'para', want: true })
   }
 
   setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {

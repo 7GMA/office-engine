@@ -316,6 +316,7 @@ export const de: Strings = {
     headerFooter: 'Kopf- und Fußzeile, Seitenzahlen',
     symbols: 'Sonderzeichen',
     pageBreak: 'Seitenumbruch',
+    restartList: 'Bei 1 neu beginnen',
     outline: 'Navigationsbereich',
     outlineHead: 'Gliederung',
     closeOutline: 'Gliederung schließen',

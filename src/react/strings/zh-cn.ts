@@ -323,6 +323,7 @@ export const zhCn: Strings = {
     headerFooter: '页眉和页脚、页码',
     symbols: '特殊符号',
     pageBreak: '分页符',
+    restartList: '从 1 重新开始编号',
     outline: '文档大纲',
     outlineHead: '大纲',
     closeOutline: '关闭大纲',

@@ -121,6 +121,11 @@ export interface RunSet {
    * them: the Hyperlink character style, and the blue underline of an inserted link (`LINK_LOOK`)
    */
   link?: null
+  /**
+   * What is set on the text itself goes, all of it (a character style, capitals and spacing too), before the rest of
+   * this is set. 'link': of text in a link its look stays, the color and the underline
+   */
+  clear?: true | 'link'
 }
 
 /** the direct formatting "Insert link" (and a Markdown file's import) gives a link: both together are the link's look */
@@ -485,6 +490,8 @@ export interface ParaDirty {
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'
   ilvl?: number
+  /** the paragraph (`ParaSpec.pid`) whose number is 1, whatever is before it in its list. One made from it later, with the rest of this, is not that one */
+  restart?: number
   indL?: number
   /** line spacing multiple (1, 1.15, 1.5, 2…) */
   line?: number | null
