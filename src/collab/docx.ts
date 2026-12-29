@@ -14,6 +14,7 @@
  */
 import { cleanAddress, cleanAlt } from '../core/docx/away'
 import { isBlockId } from '../core/docx/spec'
+import { checkedComment, type DocComment } from '../core/comments'
 import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
 import type { DocumentClient } from '../core/worker/client'
 import type { CallsOf, Methods } from '../core/worker/protocol'
@@ -27,7 +28,7 @@ import { notElsewhere } from '../react/docx/tables'
 import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
-import { applyComment, revertComment, type CommentOp } from './comments'
+import { applyComment, isCommentUndo, type CommentOp } from './comments'
 import { keepCells, mergedInto } from '../react/docx/cells'
 import { dict } from '../core/dict'
 
@@ -198,6 +199,8 @@ function checkOp(op: DocxOp): void {
     if (!text(op.key, 200) || !(op.bytes instanceof Uint8Array) || typeof op.ext !== 'string' || !IMAGE_EXT.test(op.ext) || (op.svg !== undefined && !(op.svg instanceof Uint8Array))) throw bad()
   } else if (op.t === 'link') {
     if (!text(op.key, 200) || !text(op.url, 8192)) throw bad()
+  } else if (op.t === 'comment') {
+    if (!text(op.cid, 100) || (op.c !== null && checkedComment(op.c)?.id !== op.cid)) throw new Error('Invalid comment')
   } else if ((op.t === 'paras' || op.t === 'blocks') && !hasIds(op.next)) throw bad()
 }
 
@@ -544,6 +547,10 @@ export class DocxCollab implements Adapter<DocxOp> {
   private touchedModel = false
   private site = 0
   private counter = 0
+  /** the ops the worker refused, with what it said */
+  private refused = new WeakMap<DocxOp, unknown>()
+  /** the comments that changed, or are about to, in this room, as the worker has them once it did all it was asked (null: deleted) */
+  private notes = new Map<string, DocComment | null>()
   private offHost?: () => void
   /** sends presence (set by the session owner) */
   onPresence?: (p: DocxPresence) => void
@@ -772,8 +779,19 @@ export class DocxCollab implements Adapter<DocxOp> {
     return keyed(x, 'lck', x.lk ? this.resKey.get(x.lk) : undefined)
   }
 
+  /** the worker's part of `op`, before it is made; not asked again for what it refused */
   private async fetchRes(op: DocxOp) {
     checkOp(op)
+    if (this.refused.has(op)) throw this.refused.get(op)
+    try {
+      await this.ask(op)
+    } catch (e) {
+      this.refused.set(op, e)
+      throw e
+    }
+  }
+
+  private async ask(op: DocxOp) {
     if (op.t === 'image' && !this.res.has(op.key)) {
       const r = await this.client.direct('docx.image', op.bytes.slice().buffer as ArrayBuffer, op.ext, op.svg?.slice().buffer as ArrayBuffer | undefined)
       this.res.set(op.key, r)
@@ -786,7 +804,22 @@ export class DocxCollab implements Adapter<DocxOp> {
       // bound: `direct` reads the client's state
       const direct = this.client.direct.bind(this.client) as (m: string, ...a: unknown[]) => Promise<unknown>
       this.results.set(op, await direct(op.method, ...op.args))
+    } else if (op.t === 'comment' && !this.notes.has(op.cid)) {
+      const now = await this.client.direct('comments.list')
+      // (set here while that was asked)
+      if (!this.notes.has(op.cid)) this.notes.set(op.cid, now.find((c) => c.id === op.cid) ?? null)
     }
+  }
+
+  /**
+   * Sets comment `cid`, and says what it was. The worker is told and not waited for: it does what it is asked in order,
+   * and what is typed here meanwhile would be made on a document with only a part of the others' changes in it.
+   */
+  private setNote(cid: string, c: DocComment | null): DocComment | null {
+    const was = this.notes.get(cid) ?? null
+    this.notes.set(cid, c)
+    this.client.direct('comments.set', cid, c).catch((e) => console.error('[office-engine collab] comment not set', e))
+    return was
   }
 
   // ---------------------------------------------------------------- local capture
@@ -940,17 +973,30 @@ export class DocxCollab implements Adapter<DocxOp> {
     return op.t === 'call'
   }
 
+  /**
+   * All the worker is waited for is done here: the ops are then made, and those of ours not sequenced yet taken back and
+   * put back, in one go. (A key pressed in the middle of that was an edit of a document nobody else had.)
+   */
   async prepare(ops: DocxOp[]) {
+    // (one that is refused is so again when it is applied, which says it)
+    for (const op of ops) await this.fetchRes(op).catch(() => {})
     // never rebuild paragraphs under an active IME composition
     while (this.host?.editor.input.isComposing) await new Promise((r) => setTimeout(r, 50))
-    for (const op of ops) await this.fetchRes(op)
-    this.capture()
+    // (the caret is remembered when the first of them is made: what else the session waits for may go on, and typing with it)
   }
 
   async apply(op: DocxOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
     switch (op.t) {
-      case 'comment':
-        return applyComment(this.client, op)
+      case 'comment': {
+        if (kind === 'local') {
+          const done = await applyComment(this.client, op)
+          this.notes.set(op.cid, op.c)
+          return done
+        }
+        // (known since `prepare`, or since this copy set it: nothing is waited for)
+        await this.fetchRes(op)
+        return { undo: { cid: op.cid, prev: this.setNote(op.cid, op.c) } }
+      }
       case 'image':
       case 'link':
         await this.fetchRes(op)
@@ -1159,8 +1205,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   revert(undo: unknown) {
-    const cm = revertComment(this.client, undo)
-    if (cm) return cm
+    if (isCommentUndo(undo)) return void this.setNote(undo.cid, undo.prev)
     const u = undo as Undo
     if (!u || !this.host) return
     this.capture()
