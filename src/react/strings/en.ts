@@ -6,6 +6,9 @@ export const en = {
   /** BCP 47 tag; undefined preserves legacy formatting (browser dates/counts, ASCII measurements). */
   locale: undefined as string | undefined,
 
+  /** names of keys, as the labels of shortcuts write them (Apple platforms have symbols for all but Enter and Tab) */
+  keys: { ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt', enter: 'Enter', tab: 'Tab' },
+
   common: {
     ok: 'OK',
     cancel: 'Cancel',
@@ -858,4 +861,7 @@ export const en = {
   },
 }
 
-export type Strings = typeof en
+export type Strings = typeof en & {
+  /** BCP 47 tag of the language the texts are in, where a table's `locale` does not say it (`lang` of the viewer's root) */
+  lang?: string
+}

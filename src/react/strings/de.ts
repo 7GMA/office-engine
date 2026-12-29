@@ -4,6 +4,8 @@ import type { Strings } from './en'
 export const de: Strings = {
   locale: 'de-DE',
 
+  keys: { ctrl: 'Strg', shift: 'Umschalt', alt: 'Alt', enter: 'Eingabe', tab: 'Tab' },
+
   common: {
     ok: 'OK',
     cancel: 'Abbrechen',

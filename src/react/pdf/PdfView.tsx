@@ -489,7 +489,7 @@ function PdfPages({ open, client, initialZoom, onStatus }: { open: Open; client:
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
-      <div ref={scrollRef} className="de-scroll de-pdf" tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
+      <div ref={scrollRef} className="de-scroll de-pdf" lang={viewer.pageLang} tabIndex={0} onKeyDown={onKeyDown} style={{ outline: 'none' }} data-testid="de-pdf">
         <div ref={pagesRef} className="de-pdf-pages" style={{ position: 'relative', height: layout.total, width: contentW }}>
           {pages}
         </div>

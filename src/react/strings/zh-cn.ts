@@ -4,6 +4,8 @@ import type { Strings } from './en'
 export const zhCn: Strings = {
   locale: 'zh-CN',
 
+  keys: { ctrl: 'Ctrl', shift: 'Shift', alt: 'Alt', enter: 'Enter', tab: 'Tab' },
+
   common: {
     ok: '确定',
     cancel: '取消',

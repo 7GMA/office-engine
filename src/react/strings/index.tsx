@@ -34,11 +34,21 @@ function formattingLocale(locale: string | undefined): string | undefined {
   }
 }
 
+/**
+ * The language of the texts `over` puts in: its `lang`, else, of a table that has most of the groups (`de`, a host's own
+ * `{ ...en, locale: 'fr-FR', … }`), its `locale`, and English for one without. A few texts, or a `locale` alone, make no
+ * other language of the rest: undefined.
+ */
+function textLang(over: StringsOverride): string | undefined {
+  return formattingLocale(over.lang) ?? (Object.keys(over).length > Object.keys(en).length / 2 ? (formattingLocale(over.locale) ?? 'en') : undefined)
+}
+
 /** Merge texts over `base`; an explicit formatting prop takes precedence over the table's locale. */
 export function resolveStrings(locale?: Locale, override?: StringsOverride, base: Strings = en): Strings {
   const value = override ? (merge(base, override as Record<string, unknown>) as Strings) : base
   const tag = formattingLocale(locale) ?? formattingLocale(value.locale) ?? formattingLocale(base.locale)
-  return value.locale === tag ? value : { ...value, locale: tag }
+  const lang = (override && textLang(override)) ?? base.lang
+  return value.locale === tag && value.lang === lang ? value : { ...value, locale: tag, lang }
 }
 
 const formats = new Map<string, Intl.NumberFormat>()

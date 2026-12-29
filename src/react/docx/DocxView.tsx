@@ -18,7 +18,7 @@ import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { runsText, type RRun, type Sel } from '../edit/rich'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
-import { COMMENT_KEYS } from '../comments/CommentsPanel'
+import { commentKeys } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
 import { FindBar, type Match } from './FindBar'
 import { findLive } from './track'
@@ -993,11 +993,11 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const text = await navigator.clipboard.readText()
       if (text && editingNow.current) opInsert(editor, sel, text)
     } catch {
-      setToast(str.edit.clipboardBlocked(shortcut('mod+v')))
+      setToast(str.edit.clipboardBlocked(shortcut('mod+v', str)))
     }
   }
   const copyCut = (cmd: 'copy' | 'cut') => {
-    if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x')))
+    if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x', str)))
   }
   // (a picker or the clipboard answers later: the document may be read-only by then)
   const editingNow = useLatest(isEditing)
@@ -1105,7 +1105,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const sel = editor.input.sel()
     const ranged = !!sel && (sel.a.pa !== sel.f.pa || sel.a.o !== sel.f.o)
     const items: MenuItem[] = []
-    if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: COMMENT_KEYS, run: () => cm.start(), disabled: !s })
+    if (cm?.canComment) items.push({ label: str.edit.comment, icon: 'commentAdd', hint: commentKeys(str), run: () => cm.start(), disabled: !s })
     if (s?.img) {
       items.push(
         { head: str.docx.imageHead, label: str.docx.originalSize, icon: 'imgOrig', run: imageActions.original },
@@ -1117,10 +1117,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       )
     }
     items.push(
-      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x'), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
-      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c'), disabled: !ranged, run: () => copyCut('copy') },
-      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v'), run: () => void paste(false) },
-      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v'), run: () => void paste(true) },
+      { label: str.edit.cut, icon: 'cut', hint: shortcut('mod+x', str), disabled: !ranged, run: () => copyCut('cut'), sep: items.length > 0 },
+      { label: str.edit.copy, icon: 'copy', hint: shortcut('mod+c', str), disabled: !ranged, run: () => copyCut('copy') },
+      { label: str.edit.paste, icon: 'paste', hint: shortcut('mod+v', str), run: () => void paste(false) },
+      { label: str.edit.pastePlain, icon: 'pastePlain', hint: shortcut('mod+shift+v', str), run: () => void paste(true) },
       { label: str.common.delete, icon: 'trash', disabled: !ranged || !!s?.img, run: () => editor.deleteSelection() },
     )
     if (s?.link) {
@@ -1133,10 +1133,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       }
       items.push(
         { label: str.edit.openLink, icon: 'external', sep: true, disabled: !href && !anchor, run: open },
-        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k'), run: askLink },
+        { label: str.edit.editLinkMenu, icon: 'link', hint: shortcut('mod+k', str), run: askLink },
         { label: str.edit.removeLink, icon: 'unlink', run: () => void editor.setLink(null) },
       )
-    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k'), sep: true, run: askLink, disabled: !s })
+    } else items.push({ label: str.edit.insertLinkMenu, icon: 'link', hint: shortcut('mod+k', str), sep: true, run: askLink, disabled: !s })
     if (s?.inTable) {
       const op = (k: Parameters<DocxEditor['tableOp']>[0]) => () => editor.tableOp(k)
       items.push(
@@ -1155,7 +1155,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       items.push(
         { label: str.edit.imageMenu, icon: 'image', sep: true, run: pickImage, disabled: !s },
         { label: str.table.insert, icon: 'table', run: () => editor.insertTable(3, 3), disabled: !s },
-        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵'), run: () => editor.insertPageBreak(), disabled: !s },
+        { label: str.docx.pageBreak, icon: 'pagebreak', hint: shortcut('mod+↵', str), run: () => editor.insertPageBreak(), disabled: !s },
       )
     }
     // the style takes the look of the selection; every paragraph of that style follows
@@ -1172,8 +1172,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
         disabled: !s || !!s.img,
         items: styleChoices(meta?.styles ?? [], str).map((o) => ({ label: o.label, hint: o.value === s?.style ? str.docx.currentStyle : undefined, sep: o.sep, run: match(o.label, o.value) })),
       },
-      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\'), run: () => editor.clearFormat(), disabled: !s },
-      { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a'), run: () => editor.selectAll() },
+      { label: str.edit.clearFormat, icon: 'clear', hint: shortcut('mod+\\', str), run: () => editor.clearFormat(), disabled: !s },
+      { label: str.edit.selectAll, icon: 'selectAll', hint: shortcut('mod+a', str), run: () => editor.selectAll() },
     )
     return items
   }
@@ -1391,6 +1391,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       <div
         ref={scrollRef}
         className="de-scroll"
+        lang={viewer.pageLang}
         tabIndex={-1}
         onPointerDownCapture={dropJump}
         onKeyDownCapture={dropJump}

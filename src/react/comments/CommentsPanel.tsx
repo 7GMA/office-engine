@@ -9,7 +9,7 @@ import { useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
 /** shortcut that starts a comment on the selection */
-export const COMMENT_KEYS = shortcut('mod+alt+m')
+export const commentKeys = (t: Strings) => shortcut('mod+alt+m', t)
 
 function colorOf(u: CommentUser): string {
   const key = u.id ?? u.name
@@ -430,10 +430,10 @@ export function CommentsPanel({ ctl }: { ctl: CommentsCtl }) {
       </div>
       <div className="de-cm-list" ref={listRef}>
         {ctl.canComment && (!st.draft || st.draft.unplaced) && (
-          <button type="button" className="de-cm-new" onClick={() => ctl.start()} title={str.comments.newTitle(COMMENT_KEYS)}>
+          <button type="button" className="de-cm-new" onClick={() => ctl.start()} title={str.comments.newTitle(commentKeys(str))}>
             <Icon name="commentAdd" size={16} />
             {str.comments.new}
-            <span className="de-cm-keys">{COMMENT_KEYS}</span>
+            <span className="de-cm-keys">{commentKeys(str)}</span>
           </button>
         )}
         {st.notice && (

@@ -50,6 +50,8 @@ export interface ViewerApi {
   headless: boolean
   /** the currency the host names for amounts (ISO 4217); absent: dollars */
   currency?: string
+  /** the language the page around the viewer says it is in ('': none): that of the document's text, the viewer's own texts are in another (see `langAround`) */
+  pageLang?: string
   /** report that something is being typed which is not yet in the document, and would be lost with it */
   setTyping: (typing: boolean) => void
   /** set by a view that takes dropped pictures (see useDropPictures) */
@@ -73,6 +75,15 @@ export const ViewerContext = createContext<ViewerApi>({
 })
 
 export const useViewer = () => useContext(ViewerContext)
+
+/** The `lang` in force around the viewer's root element, also through a shadow root; '' where nothing says one. */
+export function langAround(root: Element): string {
+  for (let n: Node | null = root.parentNode; n; n = n instanceof ShadowRoot ? n.host : n.parentNode) {
+    const lang = n instanceof Element ? n.getAttribute('lang') : null
+    if (lang !== null) return lang
+  }
+  return ''
+}
 
 /** Publishes the view's file operations (latest closure each render) to the File menu. */
 export function useFileOps(ops: FileOps) {

@@ -3,7 +3,7 @@ import type { DocSource } from '../core/source'
 import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
-import { ViewerContext, type DropPictures, type FileOps, type ViewerApi } from './common/Slots'
+import { langAround, ViewerContext, type DropPictures, type FileOps, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
 import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
@@ -33,7 +33,7 @@ import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
-import { COMMENT_KEYS, CommentsPanel } from './comments/CommentsPanel'
+import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
@@ -755,9 +755,14 @@ function Viewer(props: DocViewerProps) {
   const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
+  // (the texts of the viewer are in the language of `strings`, which its root says; the document's are not: they stay in that of the page)
+  const [pageLang, setPageLang] = useState<string>()
+  useIsoLayoutEffect(() => {
+    if (rootRef.current) setPageLang(langAround(rootRef.current))
+  }, [t.lang])
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, pageLang }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, pageLang],
   )
 
   const editSource = (text: string) => {
@@ -1185,7 +1190,7 @@ function Viewer(props: DocViewerProps) {
   return (
     <IconsProvider icons={props.icons}>
     <UIComponentsProvider components={props.components}>
-    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
+    <div ref={rootRef} lang={t.lang ?? 'en'} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
       {toolbar && (
         <div className="de-bar">
           {client && (
@@ -1219,7 +1224,7 @@ function Viewer(props: DocViewerProps) {
               type="button"
               className={'de-mode de-cm-toggle' + (cmState.open ? ' de-mode-on' : '')}
               onClick={() => cmCtl.toggle()}
-              title={cmCtl.canComment ? t.bar.commentsTitle(COMMENT_KEYS) : t.bar.comments}
+              title={cmCtl.canComment ? t.bar.commentsTitle(commentKeys(t)) : t.bar.comments}
               aria-pressed={cmState.open}
               data-testid="de-comments-toggle"
             >
@@ -1244,7 +1249,7 @@ function Viewer(props: DocViewerProps) {
               aria-disabled={saving}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void saveFromBar()}
-              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s'))}
+              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s', t))}
             >
               <Icon name="save" size={16} />
               {saving ? t.bar.saving : dirty || onSave ? t.bar.save : t.bar.download}
