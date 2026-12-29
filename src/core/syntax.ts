@@ -885,8 +885,8 @@ const sqlCode = clike({
   line: ['--'], block: true, quotes: `'"\``, multi: `'`, names: '"`', doubled: true, sql: true, ci: true, vars: '@$', constCaps: false,
 })
 
-/** a line of MySQL's client: what ends a statement from here on (not COPY's DELIMITER ',') */
-const DELIMITER = /^\s*delimiter\s+([^\s\w'"]+)(?=\s|$)/i
+/** a line of MySQL's client: what ends a statement from here on (alone on it: not COPY's DELIMITER ',', nor a column: delimiter = 'x') */
+const DELIMITER = /^\s*delimiter\s+([^\s\w'",=()]+)\s*(?:$|--|#|\/\*)/i
 
 /**
  * SQL, and the programs in $tag$…$tag$: what one opens and leaves open ends with it. After "DELIMITER $$", $$ is a

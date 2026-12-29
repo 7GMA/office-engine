@@ -425,6 +425,9 @@ describe('syntax: what opens a string or a block ends where the language ends it
     check('sql', "DELIMITER //\nSELECT 'a'//\nDELIMITER ;\nSELECT $$it's$$;", ["'a'", 's'], ["$$it's$$", 's'])
     check('sql', "DELIMITER $$\nSELECT 1 $$\nDELIMITER ;;\nSELECT $$it's$$;;", ["$$it's$$", 's'])
     check('sql', "COPY t FROM STDIN\n  DELIMITER ',' CSV;\nSELECT $$it's$$;", ["$$it's$$", 's'])
+    // a column of that name, its value over two lines
+    check('sql', "UPDATE t SET\n  delimiter = '\n', a = 1;", ['a', ''])
+    check('sql', 'DELIMITER $$ -- of the routines\nSELECT 1; -- $$ isn\'t\nEND $$', ["-- $$ isn't", 'c'])
   })
 
   test('YAML: a block scalar ends at the next key of its item', () => {
