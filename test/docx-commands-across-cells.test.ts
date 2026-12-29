@@ -79,7 +79,51 @@ for (const [name, sel, look, left, at] of cases) {
     expect(JSON.stringify(shown(d.blocks)).replace('X', '')).toBe(JSON.stringify(left))
     d.close()
   })
+
+  test(`${name}: several lines typed or pasted take its place, and nothing after it goes`, async () => {
+    const [one, d] = [await open(), await open()]
+    const was = shown(d.blocks)
+    opInsert(one.ed, sel, 'X')
+    await one.settle()
+    opInsert(d.ed, sel, 'X\nY')
+    await d.settle()
+    // (as the one line, but that what follows it is a paragraph of its own)
+    const lines = JSON.stringify(shown(one.blocks)).replace('X', at === '0' ? 'X","Y' : 'X/Y')
+    expect(JSON.stringify(shown(d.blocks))).toBe(lines)
+    const again = await d.reopen()
+    expect(JSON.stringify(shown(again.blocks))).toBe(lines)
+    again.close()
+    while (d.ed.canUndo) d.ed.undo()
+    await d.settle()
+    expect(shown(d.blocks)).toEqual(was)
+    for (const x of [one, d]) x.close()
+  })
 }
+
+test('several lines over a table have the look of what they replace, as one line has', async () => {
+  const red = '<w:p><w:r><w:rPr><w:b/><w:color w:val="FF0000"/></w:rPr><w:t>top</w:t></w:r></w:p>'
+  for (const [text, want] of [['X', ['X']], ['X\nY', ['X', 'Y']]] as const) {
+    const d = await open(red + T + para('mid'))
+    opInsert(d.ed, range('0', 0, '2', 1), text)
+    await d.settle()
+    expect(bold(d.blocks)).toEqual([...want])
+    expect(all(d.blocks).map(textOf).join()).toBe(want.join() + 'id')
+    d.close()
+  }
+})
+
+test('Enter in a block of code over a table takes away only what is selected', async () => {
+  const styles = '<w:style w:type="paragraph" w:styleId="SourceCode"><w:name w:val="Source Code"/></w:style>'
+  const d = await load(await bareDocx(para('one two', '<w:pStyle w:val="SourceCode"/>') + T + para('middle') + table([['d1']]) + para('bottom'), { styles }))
+  const was = shown(d.blocks)
+  opEnter(d.ed, range('0', 3, '2', 3))
+  await d.settle()
+  expect(shown(d.blocks)).toEqual(['one\ndle', ['d1'], 'bottom'])
+  while (d.ed.canUndo) d.ed.undo()
+  await d.settle()
+  expect(shown(d.blocks)).toEqual(was)
+  d.close()
+})
 
 test('a paragraph command goes to the same: alignment, a style, a list and back, an indent', async () => {
   const d = await open()

@@ -222,8 +222,13 @@
  * - 105: rows or columns deleted with the formula of a spilled array in them take along what it filled
  * - 106: rows or columns deleted over the first cell of a conditional format or a validation: its formula is that of a
  *   cell further in where the first one left loses what it reads (`A2<>A1`)
+ * - 107: the separator of a CSV file is told from its first rows, `sep=` names it and is no row, and it may be `|`: some
+ *   files open as another table (each copy reads the upload itself). The history of a room of one of those made before
+ *   cannot be applied to it: see `CSV_REV`
+ * - 108: tables pasted in a document while someone deletes across another table or pastes in the same paragraph are both
+ *   kept, and a paragraph with a page break in it that is typed in, split or joined meanwhile (`docx-both`)
  */
-export const OPS_REV = 106
+export const OPS_REV = 108
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -237,9 +242,15 @@ export const DIAGRAM_REV = 77
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 80
 
+/**
+ * The same for a CSV or TSV file that opens as another table now (`OpenResult.readAnew`): another separator, or a `sep=`
+ * line that was its first row. Every other one reads as it did, and its room goes on.
+ */
+export const CSV_REV = 107
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean } | undefined): number =>
+  info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

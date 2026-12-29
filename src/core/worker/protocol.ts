@@ -154,6 +154,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
+  readAnew?: true
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
@@ -212,8 +214,8 @@ export interface Methods {
   'docx.hf'(set: HFSet): HFSetResult
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
-  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
-  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
+  /** the footnotes and endnotes by their w:id, in the order of their references; `marks`: each starts with its own mark */
+  'docx.notes'(marks?: boolean): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */

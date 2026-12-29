@@ -30,9 +30,101 @@ const XLSX_MIME = `${SML_CT}.sheet`
 
 // ---------------------------------------------------------------- CSV → XLSX
 
-/** Separator of a delimited text file: tab, semicolon (European CSV) or comma. */
-export function detectSeparator(text: string): string {
-  // (what is between quotes is a field's text: "Doe, Jane";"x, y";z has two semicolons, not four commas)
+/**
+ * Excel's first line `sep=X`: the separator of the file, and no row of it. `next`: where the line after it starts.
+ * (In quotes it is the text of a cell. A letter or a digit is no separator.)
+ */
+export function sepDirective(text: string): { sep: string; next: number; eol: string } | null {
+  const start = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const m = /^sep=([\t !#-/:-@[-`{-~])(\r\n|\r|\n|$)/i.exec(text.slice(start, start + 8))
+  return m && { sep: m[1], next: start + m[0].length, eol: m[2] }
+}
+
+/** how much of a file says which separator it has: its first rows, within these many characters */
+const SEPARATOR_SAMPLE = 1 << 16
+const SEPARATOR_ROWS = 40
+/** so many lines of one field, at most, stand above a table as its titles */
+const TITLE_ROWS = 10
+
+interface SampleRow {
+  /** as the file has it, without its line break */
+  raw: string
+  fields: string[]
+  /** an empty line stands before it */
+  gap: boolean
+}
+
+/**
+ * The first rows of `text` with `sep` between their fields, quotes read as `parseCsv` reads them; empty lines are left
+ * out. `cut`: the text goes on, so what it ends in the middle of is no row.
+ */
+function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
+  const rows: SampleRow[] = []
+  let fields: string[] = []
+  let field = ''
+  let quoted = false
+  let gap = false
+  let from = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  const end = (at: number) => {
+    fields.push(field)
+    if (at > from) {
+      rows.push({ raw: text.slice(from, at), fields, gap })
+      gap = false
+    } else gap = true
+    fields = []
+    field = ''
+  }
+  for (let i = from; i < text.length && rows.length < SEPARATOR_ROWS; i++) {
+    const ch = text[i]
+    if (quoted) {
+      if (ch !== '"') field += ch
+      else if (text[i + 1] === '"') field += text[++i]
+      else quoted = false
+    } else if (ch === '"' && field === '') quoted = true
+    else if (ch === sep) {
+      fields.push(field)
+      field = ''
+    } else if (ch === '\n' || ch === '\r') {
+      end(i)
+      if (ch === '\r' && text[i + 1] === '\n') i++
+      from = i + 1
+    } else field += ch
+  }
+  if (!cut && rows.length < SEPARATOR_ROWS && from < text.length) end(text.length)
+  return rows
+}
+
+/** tab, semicolon or comma, by which the first row has most of. A line break in a quoted field does not end that row. */
+function headSeparator(text: string): string {
+  const head = text.slice(0, SEPARATOR_SAMPLE).replace(/^\ufeff?[\r\n]*/, '')
+  let quoted = false
+  let i = 0
+  for (; i < head.length; i++) {
+    const ch = head[i]
+    if (quoted) {
+      if (ch === '"') {
+        if (head[i + 1] === '"') i++
+        else quoted = false
+      }
+    } else if (ch === '"' && (i === 0 || '\t;,|'.includes(head[i - 1]))) quoted = true
+    else if (ch === '\n' || ch === '\r') break
+  }
+  // (a quote never closed: the first line)
+  const line = (quoted ? head.split(/[\r\n]/, 1)[0] : head.slice(0, i)).replace(/"(?:[^"]|"")*"/g, '')
+  const count = (ch: string) => line.split(ch).length - 1
+  const tabs = count('\t')
+  const semis = count(';')
+  const commas = count(',')
+  if (tabs > 0 && tabs >= semis && tabs >= commas) return '\t'
+  return semis > commas ? ';' : ','
+}
+
+/**
+ * What told the separator before revision 107: the most of tab, semicolon and comma in the first line, quoted parts of
+ * that line taken out. It stays, to tell the files that open as another table now than the one the history of a room of
+ * theirs was made on (`readAnew`, `CSV_REV`). Not to be improved: it says what was.
+ */
+export function separatorBefore107(text: string): string {
   const line = text.slice(0, 4096).split(/\r?\n/, 1)[0].replace(/"(?:[^"]|"")*"/g, '')
   const count = (ch: string) => line.split(ch).length - 1
   const tabs = count('\t')
@@ -42,13 +134,126 @@ export function detectSeparator(text: string): string {
   return semis > commas ? ';' : ','
 }
 
-/** RFC 4180 parser (quoted fields, escaped quotes, CRLF / LF, newlines inside quotes). */
-export function parseCsv(text: string, sep = detectSeparator(text)): string[][] {
+/** a number or a date, as a column of figures has them */
+const FIGURE = /^\s*(?:[-+]?\s?[$€£¥]?\s?\d[\d.,\u00a0 ]*(?:[eE][-+]?\d+)?\s?[%$€£¥₫]?|\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[ T]\d{1,2}:\d\d(?::\d\d)?)?)\s*$/
+
+// (no figure is longer, and a long field would be tried from each of its spaces)
+const isFigure = (v: string) => v.length <= 40 && FIGURE.test(v)
+
+/** every `sep` in these rows is followed by a space or ends its row, as in a sentence */
+const inProse = (rows: SampleRow[], sep: string) => rows.every((r) => r.raw.split(sep).slice(1).every((s) => !s || s[0] === ' '))
+
+/** a row that can name the columns of a table: something in each field, and no figure */
+const named = (r: SampleRow) => r.fields.every((f) => f.trim() && !isFigure(f))
+
+/** a column with a name in the first row and figures in all the others that have something there */
+function namesFigures(rows: SampleRow[]): boolean {
+  return rows[0].fields.some((name, c) => {
+    if (!name.trim() || isFigure(name)) return false
+    const below = rows.slice(1).map((r) => r.fields[c] ?? '').filter((v) => v.trim())
+    return below.length > 0 && below.every((v) => isFigure(v))
+  })
+}
+
+/**
+ * The table `sep` makes of the first rows: titles (one field), then rows of the same number of fields, at least two.
+ * Null when it makes none. `share`: how many of the rows under the titles have that number.
+ */
+function tableOf(rows: SampleRow[], sep: string) {
+  let titles = 0
+  while (titles < rows.length && rows[titles].fields.length === 1) titles++
+  const body = rows.slice(titles)
+  if (titles > TITLE_ROWS || body.length < 2) return null
+  const fields = body[0].fields.length
+  const same = body.filter((r) => r.fields.length === fields).length
+  // (a report may end in a line of its own)
+  if (same < body.length && (body.length < 10 || same < body.length * 0.9)) return null
+  // `; ` and ` | ` are how text is written, not how a table is
+  if (sep === ';' || sep === '|') {
+    let all = 0
+    let spaced = 0
+    for (const { fields: f } of body) {
+      for (let c = 1; c < f.length; c++) {
+        all++
+        if (f[c][0] === ' ' && (sep === ';' || f[c - 1].endsWith(' '))) spaced++
+      }
+    }
+    if (spaced * 2 >= all) return null
+  }
+  return { titles, body, fields, share: same / body.length }
+}
+
+/**
+ * Separator of a delimited text file: that of its `sep=` line, else what the first row says (tab, semicolon or comma),
+ * unless the first rows show clearly that another one makes a table of them (which may be `|`). `cut`: `text` is the
+ * start of a longer file.
+ */
+export function detectSeparator(text: string, cut = false): string {
+  const directive = sepDirective(text)
+  if (directive) return directive.sep
+  const first = headSeparator(text)
+  const sample = text.slice(0, SEPARATOR_SAMPLE)
+  const partial = cut || text.length > SEPARATOR_SAMPLE
+  const top = sampleRows(sample, first, partial)[0]
+  if (!top) return first
+  const splits = top.fields.length > 1
+  /** the fields `first` makes of a row */
+  const width = (r: SampleRow) => sampleRows(r.raw, first, false)[0]?.fields.length ?? 1
+  let best: { sep: string; share: number; fields: number } | undefined
+  for (const sep of ['\t', ';', ',', '|']) {
+    if (sep === first) continue
+    const rows = sampleRows(sample, sep, partial)
+    const table = tableOf(rows, sep)
+    if (!table) continue
+    const { titles, body, fields, share } = table
+    /** what says that lines of one field stand above a table, and are not the start of a single column */
+    const underTitles = () =>
+      // (tabs that only stand before the text of a line indent it)
+      (sep === '\t' && body.some((r) => r.fields[0].trim() !== '')) ||
+      namesFigures(body) ||
+      // (a title is some words; a line of one word is more likely the name of a single column)
+      (body.length > 2 && rows.slice(0, titles).some((r) => /\S \S/.test(r.raw)) && (body[0].gap || (fields > 2 && named(body[0]))))
+    /** `first` makes a table of the rows too: the one under the titles has as many fields as most rows below it */
+    const ofFirst = () => {
+      const n = width(body[0])
+      return n > 1 && body.slice(1).filter((r) => width(r) === n).length * 2 > body.length - 1
+    }
+    let clear: boolean
+    if (!splits) {
+      // the first row is one field for `first`: a title, the name of a single column, or a row with `|`
+      // (with no title: names over figures, or names over enough rows that it is not two lines that look alike)
+      clear = !ofFirst() && (titles ? underTitles() : share === 1 && named(body[0]) && (body.length > 3 || namesFigures(body)))
+    } else if (titles) {
+      // a title with a comma or a semicolon in its words
+      clear = inProse(rows.slice(0, titles), first) && !ofFirst() && underTitles()
+    } else if (share < 1) {
+      clear = false
+    } else {
+      const below = body.slice(1)
+      const like = below.filter((r) => width(r) === top.fields.length).length
+      // `first` does not explain the rows, and `sep` explains them all
+      clear = like * 2 <= below.length && (inProse([top], first) || body.length > 3)
+      // `Name;Price, EUR` over `Pen;1,5`: commas of words above, decimal commas below
+      clear ||=
+        sep === ';' && first === ',' && inProse([top], ',') && below.some((r) => r.raw.includes(',')) && below.every((r) => !/(?<!\d),|,(?!\d)/.test(r.raw))
+    }
+    if (clear && (!best || share > best.share || (share === best.share && fields > best.fields))) best = { sep, share, fields }
+  }
+  return best?.sep ?? first
+}
+
+/**
+ * RFC 4180 parser (quoted fields, escaped quotes, CRLF / LF, newlines inside quotes). Excel's `sep=` line is no row,
+ * unless `sep` says another separator than it does.
+ */
+export function parseCsv(text: string, sep?: string): string[][] {
+  const directive = sepDirective(text)
+  const between = sep ?? detectSeparator(text)
   const rows: string[][] = []
   let row: string[] = []
   let field = ''
   let quoted = false
-  let i = text.charCodeAt(0) === 0xfeff ? 1 : 0
+  let i = directive && between === directive.sep ? directive.next : text.charCodeAt(0) === 0xfeff ? 1 : 0
   const n = text.length
   for (; i < n; i++) {
     const ch = text[i]
@@ -60,7 +265,7 @@ export function parseCsv(text: string, sep = detectSeparator(text)): string[][] 
         } else quoted = false
       } else field += ch
     } else if (ch === '"' && field === '') quoted = true
-    else if (ch === sep) {
+    else if (ch === between) {
       row.push(field)
       field = ''
     } else if (ch === '\n' || ch === '\r') {
