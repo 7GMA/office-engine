@@ -38,7 +38,7 @@ export function keeps(x: Splice): boolean {
 }
 
 /** `runs` cut at each of `at`, places in order (gone through once: `sliceRuns` for each took seconds where there are many) */
-function pieces(runs: Inline[], at: number[]): Inline[][] {
+export function pieces(runs: Inline[], at: number[]): Inline[][] {
   const out: Inline[][] = [[]]
   let pos = 0
   for (const r of runs as RRun[]) {

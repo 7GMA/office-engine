@@ -29,6 +29,7 @@ import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, 
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
+import { reviewCuts, reviewSteps } from './docx-review'
 import { keepCells, mergedInto } from '../react/docx/cells'
 import { dict } from '../core/dict'
 
@@ -350,6 +351,8 @@ function replacedBy(before: Paragraph[], next: Paragraph[], c: Extract<DocxCommi
   const size = (ps: Paragraph[]) => ps.reduce((n, p) => n + plen(p.runs as RRun[]) + 1, 0)
   const at = before.indexOf(c.before[0])
   let cuts = c.keep && cutOf(before, next, [c.keep[0] + size(before.slice(0, at)), c.keep[1] + size(before.slice(at + c.before.length))])
+  // (changes accepted or rejected: each is its own)
+  if (!cuts && !c.over) cuts = reviewCuts(before, next)
   // (text taken out in several paragraphs, tracked deletions accepted: which of equal characters, their look tells)
   if (!cuts && before.length === next.length) {
     const gone = before.map((p, i) => diffRuns(p.runs, next[i].runs))
@@ -787,6 +790,16 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (b.length === 1 && n.length === 1 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
         const d = editedAt(b[0], n[0], c.keep)
         if (!d) return
+        const steps = !c.over && !c.keep && reviewSteps(b[0], n[0])
+        if (steps && !diffRuns(steps[steps.length - 1].runs, n[0].runs)) {
+          let was = b[0]
+          steps.forEach(({ splice, runs }, i) => {
+            const now = i === steps.length - 1 ? n[0] : { ...n[0], runs }
+            this.push!({ t: 'text', pid: b[0].pid!, ...splice, ins: splice.ins.map((r) => this.tag(r)) }, [{ t: 'paras', before: [was], next: [now] }])
+            was = now
+          })
+          return
+        }
         const look = !c.over && runsText(d.ins as RRun[]) === runsText(sliceRuns(b[0].runs as RRun[], d.at, d.at + d.del))
         const kept = keptMarks(b[0].runs, d)
         this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}), ...(look ? { look } : {}), ...(kept.length ? { kept } : {}) }, [{ t: 'paras', before: b, next: n }])
