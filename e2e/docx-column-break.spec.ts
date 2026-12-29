@@ -1,6 +1,10 @@
 /** Column breaks, and text columns of different widths with a line between them, on the page (#323) */
 import { expect, test } from 'bun:test'
 import { bareDocx, para } from '../test/docx-builder'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
@@ -37,6 +41,12 @@ const layout = (v: Viewer) =>
       })
     }),
   )
+/** the text of each page of its PDF */
+const openPdf = async (body: string, sectPr: string) => {
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { sectPr }))))
+  const drawn = (items: DrawItem[]): string => items.map((i) => (i.t === 'text' ? i.text : i.t === 'group' ? drawn(i.items) : '')).join('')
+  return (await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([]), part: async () => null })).map((p) => drawn(p.items))
+}
 /** the words that go out of their column (a space at the end of a line may) */
 const outside = (v: Viewer) =>
   v.page.evaluate(() =>
@@ -114,4 +124,29 @@ test('columns of different widths: each text in its own, a long paragraph broken
   expect(await layout(v)).toEqual(pages)
   expect(await documentXml(v)).toContain('<w:col w:w="2880" w:space="720"/>')
   expect(v.errors).toEqual([])
+})
+
+test('a column break makes no page the PDF has not, in sections with other columns on the page (#323)', async () => {
+  const ends = (text: string, cols: string) => `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${setup(cols)}</w:sectPr></w:pPr>${text}</w:p>`
+  const TWO = '<w:cols w:num="2" w:space="720"/>'
+  const last = (cols: string, kind = 'continuous') => `<w:type w:val="${kind}"/>${setup(cols)}`
+  for (const [name, body, sectPr, pages] of [
+    ['two columns, then one', ends(r('a') + COL + r('b'), TWO) + para('c'), last(''), ['abc']],
+    ['two columns with a break, then two with one', ends(r('a') + COL + r('b'), TWO) + `<w:p>${r('c')}${COL}${r('d')}</w:p>`, last(TWO), ['abcd']],
+    ['one column with a break, then two', ends(r('a') + COL + r('b'), '') + para('c'), last(TWO), ['a', 'bc']],
+    ['one, two with a break, one', ends(r('a'), '') + ends(r('b') + COL + r('c'), TWO) + para('d'), last(''), ['abcd']],
+    ['a break as the last thing of a section', ends(r('a') + COL, TWO) + para('b'), last(''), ['ab']],
+    ['a break behind the last column', ends(r('a') + COL + r('b') + COL + r('c'), TWO) + para('d'), last(''), ['ab', 'cd']],
+    ['two columns, then one from a new page', ends(r('a') + COL + r('b'), TWO) + `<w:p>${r('c')}${COL}${r('d')}</w:p>`, last('', 'nextPage'), ['ab', 'c', 'd']],
+  ] as const) {
+    const v = await serve(body, sectPr)
+    // (all pages are drawn)
+    await v.page.setViewportSize({ width: 1200, height: 3600 })
+    await v.page.waitForFunction((n) => document.querySelectorAll('.de-page').length === n, pages.length)
+    expect([name, (await layout(v)).map((p) => p.map((c) => c.text).join('').replace(/\W/g, ''))]).toEqual([name, [...pages]])
+    const pdf = await openPdf(body, sectPr)
+    expect([name, pdf]).toEqual([name, [...pages]])
+    expect(v.errors).toEqual([])
+    await v.page.close()
+  }
 })

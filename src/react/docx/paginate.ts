@@ -274,6 +274,12 @@ export function paginate(
   const pages: PageSlice[] = []
   let cur: PageSlice = { start: 0, end: 0, used: 0, from: 0, ...(secs ? { sec, setup } : {}) }
   let col = 0
+  /**
+   * The column the text is in of its own section's. They are the page's only where the sections on it have as many:
+   * a page has one set of columns here (#204), and each section has its own in the PDF.
+   */
+  let own = 0
+  const ownCols = () => (secs ? columnsIn(secs[Math.min(sec, secs.length - 1)].page).length : cols)
   /** height used in the column, and the same without the space after its last paragraph */
   let y = 0
   let ink = 0
@@ -287,15 +293,26 @@ export function paginate(
     pages.push(cur)
     if (secs) ({ avail, cols } = setup = setupFor(start))
     cur = { start, end: start, used: 0, from, ...(secs ? { sec, setup } : {}) }
-    col = 0
+    col = own = 0
   }
   /** the rest of the page or column is left empty; what comes next starts at line / row `k` of block `bi` */
   const advance = (bi: number, k: number) => {
     if (col + 1 < cols) {
       colEnd()
       col++
+      if (ownCols() === cols) own++
       ;(cur.cols ??= []).push([bi, k])
     } else newPage(bi, k)
+  }
+  /**
+   * A column break before block `bi`. Behind the last column of its section it starts a page, as in the PDF. Else it
+   * makes none: it goes to the next column where the page has the section's columns and one is left, or ends the line.
+   */
+  const breakColumn = (bi: number) => {
+    const n = ownCols()
+    if (own + 1 >= n) newPage(bi, 0)
+    else if (n === cols && col + 1 < cols) advance(bi, 0)
+    else own++
   }
   /** the width of the column, where they are not equal */
   const colW = () => (uneven ? setup?.widths?.[col] : undefined)
@@ -368,10 +385,11 @@ export function paginate(
       cur.end = i + 1
       cur.to = undefined
       sec++
+      own = 0
       if (secs ? (secs[sec]?.breaks ?? true) : breakAfter.get(i) !== 'continuous') newPage(i + 1, 0)
       continue
     }
-    if (b.t === 'p' && b.br?.col) advance(i, 0)
+    if (b.t === 'p' && b.br?.col) breakColumn(i)
     else if (b.t === 'p' && b.pb && cur.end > cur.start) newPage(i, 0)
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)

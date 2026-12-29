@@ -1,11 +1,16 @@
 /** Column breaks and columns of different widths in the model: edited, set to other columns, undone and saved (#323) */
 import { expect, test } from 'bun:test'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
 import { Engine } from '../src/core/worker/engine'
 import { paraSpec } from '../src/core/docx/spec'
 import type { Block, DocxMeta, EditResult, PageSetResult, Paragraph } from '../src/core/docx/types'
 import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
+import { paginate, viewSections } from '../src/react/docx/paginate'
 import { bareDocx, para, table } from './docx-builder'
 
 const COL = '<w:r><w:br w:type="column"/></w:r>'
@@ -56,4 +61,47 @@ test('columns of their own width: as many as have one; other columns set are equ
   // (the margins leave them as they are)
   expect(((await engine.call('docx.page', [{ ml: 36 }])) as PageSetResult).page).toMatchObject(own)
   expect(await xml()).toContain('<w:col w:w="2880" w:space="720"/><w:col w:w="5760"/>')
+})
+
+/** the words of each page, on screen (every paragraph a line high) and in the PDF */
+async function pagesOfBoth(body: string, sectPr: string) {
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { sectPr }))))
+  const input = await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path))
+  const words = (t: string) => (t.match(/[a-z]\d+/g) ?? []).sort().join(' ')
+  const drawn = (items: DrawItem[]): string => items.map((i) => (i.t === 'text' ? i.text : i.t === 'group' ? drawn(i.items) : '')).join('')
+  const { blocks } = input
+  const secs = viewSections(blocks, { ...input.meta, final: true })
+  const heights = new WeakMap(blocks.map((b) => [b, b.t === 'p' ? 14 : 0]))
+  return {
+    pdf: (await docxPages(input, { fonts: new FontBook([]), part: async () => null })).map((p) => words(drawn(p.items))),
+    screen: paginate(blocks, heights, blocks.length, secs[0].avail, secs[0].cols, undefined, undefined, secs).map((p) => words(texts(blocks.slice(p.start, p.end).filter((b) => b.t === 'p')).join(''))),
+  }
+}
+const section = (n: number, kind: string) => `<w:type w:val="${kind}"/>${PAGE}${n > 1 ? `<w:cols w:num="${n}" w:space="720"/>` : ''}`
+
+test('column breaks in sections with other numbers of columns: on screen the pages hold what they hold in the PDF', async () => {
+  let seed = 7
+  const pick = (n: number) => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) >> 8) % n
+  let more = 0
+  for (let k = 0; k < 300; k++) {
+    let body = ''
+    let id = 0
+    let last = ''
+    let said = ''
+    const count = 1 + pick(4)
+    for (let s = 0; s < count; s++) {
+      last = section(1 + pick(3), pick(4) ? 'continuous' : 'nextPage')
+      const paras = 1 + pick(3)
+      for (let i = 0; i < paras; i++) {
+        const kind = pick(5)
+        const runs = (kind !== 2 ? r(`a${id++}`) : '') + (kind < 3 ? COL : '') + (kind === 0 || kind === 2 ? r(`a${id++}`) : '')
+        body += `<w:p>${s < count - 1 && i === paras - 1 ? `<w:pPr><w:sectPr>${last}</w:sectPr></w:pPr>` : ''}${runs}</w:p>`
+      }
+      said += last.match(/w:val="\w+"|w:num="\d"/g)!.join() + '; '
+    }
+    const { pdf, screen } = await pagesOfBoth(body, last)
+    expect({ k, said, pages: screen }).toEqual({ k, said, pages: pdf })
+    if (pdf.length > 1) more++
+  }
+  expect(more).toBeGreaterThan(100)
 })
