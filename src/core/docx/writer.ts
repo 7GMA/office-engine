@@ -3334,7 +3334,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
       const lines = (['t', 'l', 'b', 'r'] as const).map((k) => [{ t: 'top', l: 'left', b: 'bottom', r: 'right' }[k], cell.borders![k]] as const)
-      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('')
+      // (the lines across the cell are none of those: they stay as the file has them)
+      const across = kidsOf(kidOf(pr, 'tcBorders')).filter((c) => /^t[lr]2b[lr]$/.test(local(c.q))).map(serialize)
+      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('') + across.join('')
       setOrdered(pr, xml ? (parseRaw(`<${W}tcBorders>${xml}</${W}tcBorders>`)[0] as RNode) : undefined, 'tcBorders', TCPR_ORDER)
     }
     const mark = cell.made || !cell.src ? kidOf(pr, 'src') : undefined
@@ -3455,6 +3457,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     const trPr = kidOf(tr, 'trPr')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
+    if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)

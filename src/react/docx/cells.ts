@@ -1,4 +1,5 @@
 /** What the cells of a table hold when the table is changed, undone or redone, while others edit the paragraphs in them. */
+import { isHidden } from '../../core/docx/table-look'
 import type { Block, Paragraph, Table, TableCell } from '../../core/docx/types'
 import { blankPara, gridOf } from './tables'
 
@@ -7,7 +8,8 @@ const pidsOf = (c: TableCell | undefined) => (c?.blocks ?? []).flatMap((b) => (b
 
 /**
  * The paragraphs of cells of `was` that `now`, the table with those cells merged, leaves out (they were empty), each with
- * the last paragraph of the merged cell: text someone else puts in one meanwhile belongs in that cell
+ * the last paragraph of the merged cell: text someone else puts in one meanwhile belongs in that cell. (Not those of
+ * hidden rows: they are gone with what they hold, see `mergeCells`)
  */
 export function mergedInto(was: Table, now: Table): [number, number][] {
   if (was.rows.length !== now.rows.length) return []
@@ -21,6 +23,7 @@ export function mergedInto(was: Table, now: Table): [number, number][] {
   if (!old || old.nCols !== grid.nCols) return []
   const kept = new Set(cellsOf(now).flatMap(pidsOf))
   return old.cells.flatMap(({ ri, g, cell }) => {
+    if (isHidden(was.rows[ri])) return []
     const last = pidsOf(over.get(ri * grid.nCols + g)).pop()
     if (last === undefined) return []
     return cell.blocks.flatMap((b): [number, number][] => (b.t === 'p' && b.pid !== undefined && !kept.has(b.pid) ? [[b.pid, last]] : []))

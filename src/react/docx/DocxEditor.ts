@@ -19,9 +19,9 @@ import { officePicture } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
-import { dressTable, isHidden } from '../../core/docx/table-look'
+import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
-import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
+import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
@@ -513,17 +513,64 @@ export class DocxEditor implements RichHost<Paragraph> {
     return undefined
   }
 
-  /** the address of the first (`step` -1: the last) paragraph that takes text in a cell of the table at block `bi` */
+  /** the address of the first (`step` -1: the last) paragraph that takes text in a cell of the table at block `bi`; not in a hidden row */
   private cellPa(bi: number, step: 1 | -1 = 1): string | undefined {
     const t = this.st.blocks[bi]
     if (t?.t !== 'tbl') return undefined
     const from = (n: number) => (step > 0 ? 0 : n - 1)
     for (let ri = from(t.rows.length); ri >= 0 && ri < t.rows.length; ri += step) {
+      if (isHidden(t.rows[ri])) continue
       const { cells } = t.rows[ri]
       for (let ci = from(cells.length); ci >= 0 && ci < cells.length; ci += step) {
         const list = cells[ci].blocks
         for (let pi = from(list.length); pi >= 0 && pi < list.length; pi += step) if (this.para(`${bi}.${ri}.${ci}.${pi}`)) return `${bi}.${ri}.${ci}.${pi}`
       }
+    }
+    return undefined
+  }
+
+  /** whether `pa` is in a hidden row of a table */
+  private inHidden(pa: string): boolean {
+    const [bi, ri] = path(pa)
+    const t = this.st.blocks[bi]
+    return ri !== undefined && t?.t === 'tbl' && !!t.rows[ri] && isHidden(t.rows[ri])
+  }
+
+  /** whether `pa` is where the text of the table at block `bi` begins: the first paragraph of its first cell on the page */
+  private startsTable(pa: string, bi: number): boolean {
+    return pa.endsWith('.0') && pa === this.cellPa(bi)
+  }
+
+  /**
+   * `pos`, or where the caret goes instead when that is in a hidden row of a table, or in no cell: what is typed has to be
+   * seen. The merged cell over it (a row that such cells cover whole has none of its own), else the same column of the next
+   * row that is shown, or of the one before; with none, the text after the table, or before it.
+   */
+  seen(pos: Pos): Pos {
+    const [bi, ri, ci] = path(pos.pa)
+    const t = this.st.blocks[bi]
+    if (ri === undefined || t?.t !== 'tbl' || (t.rows[ri]?.cells[ci] && !this.inHidden(pos.pa))) return pos
+    const { cells, at } = gridOf(t)
+    const g = cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
+    const rows = t.rows.flatMap((row, r) => (isHidden(row) ? [] : [r]))
+    for (const r of [...rows.filter((r) => r >= ri), ...rows.filter((r) => r < ri).reverse()]) {
+      const c = at(r, g) ?? cells.find((x) => x.ri === r)
+      const pi = c ? c.cell.blocks.findIndex((_, i) => this.para(`${bi}.${c.ri}.${c.ci}.${i}`)) : -1
+      if (pi >= 0) return { pa: `${bi}.${c!.ri}.${c!.ci}.${pi}`, o: 0 }
+    }
+    return this.beside(bi) ?? pos
+  }
+
+  /** where text goes on after block `bi`, else before it: a paragraph, or a cell of a table */
+  private beside(bi: number): Pos | undefined {
+    const at = (i: number, step: 1 | -1) => (this.para(String(i)) ? String(i) : this.cellPa(i, step))
+    for (let i = bi + 1; i < this.st.blocks.length; i++) {
+      const pa = at(i, 1)
+      if (pa) return { pa, o: 0 }
+    }
+    for (let i = bi - 1; i >= 0; i--) {
+      const pa = at(i, -1)
+      if (pa) return { pa, o: plen(this.para(pa)!.runs as RRun[]) }
     }
     return undefined
   }
@@ -559,7 +606,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // suggesting: the text of every paragraph is marked deleted, and nothing leaves (rows are not tracked)
     if (this.tracking) {
       const pas = this.parasIn(lo, hi)
-      const at = { pa: pas[0], o: 0 }
+      const at = { pa: this.endPa(1) ?? pas[0], o: 0 }
       // (a paragraph at a time: an edit of one, emptied, is a deletion of its text and nothing else)
       this.together(() => pas.forEach((pa) => this.replace([pa], [this.withRuns(this.para(pa)!, [])], { a: { pa, o: 0 }, f: { pa, o: 0 } })))
       this.shown({ a: at, f: at })
@@ -2179,7 +2226,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!listOf(p)) {
       // at the start of a table's first cell: the empty paragraph before the table goes
       const bi = path(pa)[0]
-      return pa === `${bi}.0.0.0` && this.dropBeforeTable(bi - 1)
+      return this.startsTable(pa, bi) && this.dropBeforeTable(bi - 1)
     }
     this.setPara({ list: 'none' }, {}, { a: { pa, o: 0 }, f: { pa, o: 0 } })
     return true
@@ -2220,7 +2267,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * leads there. Below a table inside the first cell it is an Enter like any other.)
    */
   enterAtStart(pa: string): boolean {
-    if (pa !== '0.0.0.0') return false
+    if (!this.startsTable(pa, 0)) return false
     const tpl = (this.st.blocks.find((b) => b.t === 'p' && b.pid !== undefined && !b.ro) as Paragraph | undefined) ?? this.para(pa)!
     const at = { pa: '0', o: 0 }
     // (suggesting: the paragraph is inserted, as by any Enter)
@@ -2295,7 +2342,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [bi, ri, ci, pi] = path(sel.a.pa)
     const t = this.st.blocks[bi]
     const p = this.para(sel.a.pa)
-    if (t?.t !== 'tbl' || !p || sel.a.o < plen(p.runs as RRun[]) || ri !== t.rows.length - 1) return false
+    if (t?.t !== 'tbl' || !p || sel.a.o < plen(p.runs as RRun[]) || !t.rows.slice(ri + 1).every(isHidden)) return false
     const row = t.rows[ri]
     if (ci !== row.cells.length - 1 || pi !== row.cells[ci].blocks.length - 1) return false
     const after = String(bi + 1)
@@ -2317,7 +2364,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const whole = this.wholeRange(...ordered(this, sel))
     if (whole) {
       const blocks = this.st.blocks.slice(whole[0], whole[1] + 1).filter((b) => b.t !== 'sect')
-      const all = (b: Block): boolean => (b.t === 'p' ? copied(b) : b.t === 'tbl' && b.rows.every((row) => row.cells.every((c) => c.blocks.every(all))))
+      const all = (b: Block): boolean => (b.t === 'p' ? copied(b) : b.t === 'tbl' && withoutHidden(b).rows.every((row) => row.cells.every((c) => c.blocks.every(all))))
       if (!blocks.every(all)) return false
       data.setData('text/html', docxBodyHtml(blocks, undefined, 'clipboard'))
       data.setData('text/plain', docxToText(blocks).replace(/\n$/, ''))
@@ -2384,11 +2431,12 @@ export class DocxEditor implements RichHost<Paragraph> {
    * cell, text that is read only): they are copied, nothing goes.
    */
   private emptyCells(r: NonNullable<ReturnType<DocxEditor['cellRange']>>) {
-    const all = cellsIn(r.t, r.rect).flatMap((c) => c.cell.blocks)
+    const cells = new Set(cellsIn(r.t, r.rect).map((c) => c.cell))
+    const all = [...cells].flatMap((c) => c.blocks)
     if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro && copied(b))) return
     const mark = this.tracking ? this.mark() : undefined
     const { r0, g0 } = r.rect
-    this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (c.blocks.every(blankPara) ? c : { ...c, blocks: this.refilled(c, [], mark) })), r0, g0)
+    this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (!cells.has(c) || c.blocks.every(blankPara) ? c : { ...c, blocks: this.refilled(c, [], mark) })), r0, g0)
   }
 
   /** what `cell` holds with the text of `blocks` in place of its own; with a `mark` that stays, as deleted */
@@ -2527,6 +2575,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.st.blocks.splice(bi, count, ...next)
     next.forEach((b, i) => this.estimate(before[i] ?? before[0], b))
     if (bi < this.st.frontier) this.st.frontier = Math.max(0, this.st.frontier + next.length - count)
+    if (sel) sel = { a: this.seen(sel.a), f: this.seen(sel.f) }
     // (as `replace`: a paste that brought a table into a paragraph a page break cuts left the break's part after the
     // paste's last line with the id of the first, the paragraph in two pieces, and the break out of the file)
     const moved = this.followParts(this.st.blocks, bi + next.length, before[before.length - 1], next[next.length - 1])
@@ -2661,7 +2710,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         break
       case 'rowBelow':
         next = insertRow(t, ri, true, mk)
-        caret = `${bi}.${ri + 1}.0.0`
+        caret = `${bi}.${newRowAt(t, ri, true)}.0.0`
         break
       case 'colLeft':
       case 'colRight': {
@@ -2674,12 +2723,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       }
       case 'delRow':
         next = deleteRow(t, ri, mk)
-        if (next) {
-          const r = Math.min(ri, next.rows.length - 1)
-          // (a row merged cells cover whole has no cell of its own: the one over it)
-          const over = next.rows[r].cells.length ? undefined : gridOf(next).at(r, 0)
-          caret = `${bi}.${over?.ri ?? r}.${over?.ci ?? 0}.0`
-        }
+        if (next) caret = `${bi}.${Math.min(ri, next.rows.length - 1)}.0.0`
         break
       case 'delCol': {
         next = deleteCol(t, g)
@@ -2697,8 +2741,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         break
     }
     if (!next) {
-      const after = this.st.blocks[bi + 1]
-      this.replaceBlocks(bi, 1, [], after?.t === 'p' ? { a: { pa: String(bi), o: 0 }, f: { pa: String(bi), o: 0 } } : null)
+      const to = this.beside(bi)
+      const at = to && { pa: path(to.pa)[0] > bi ? shiftPaBlock(to.pa, -1) : to.pa, o: to.o }
+      this.replaceBlocks(bi, 1, [], at ? { a: at, f: at } : null)
       return
     }
     next = { ...next, tid: t.tid ?? this.nextPid++ }
@@ -2709,7 +2754,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replaceBlocks(bi, 1, [next], { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } })
   }
 
-  /** The cells the selection covers (a caret in a cell: that cell), grown to whole merged cells. */
+  /** The cells the selection covers (a caret in a cell: that cell), grown to whole merged cells. `cells`: how many are shown. */
   cellRange(sel: Sel | null = this.input.sel()): { bi: number; t: Table; rect: CellRect; cells: number } | null {
     if (!sel) return null
     const a = path(sel.a.pa)
@@ -3561,7 +3606,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     const [s, e] = sel ? ordered(this, sel) : [null, null]
     const here = (dir > 0 ? e : s) ?? { pa: dir > 0 ? '0' : String(this.st.blocks.length), o: 0 }
-    const spans = all.flatMap((x) => changeSpans(x.p).flatMap((c) => (c.brk && !this.breakAt(x.pa) ? [] : [{ pa: x.pa, ...c }])))
+    // (none in a hidden row: it could not be shown)
+    const spans = all.filter((x) => !this.inHidden(x.pa)).flatMap((x) => changeSpans(x.p).flatMap((c) => (c.brk && !this.breakAt(x.pa) ? [] : [{ pa: x.pa, ...c }])))
     const range = (x: { pa: string; a: number; b: number; mark?: true }): Sel => {
       const next = x.mark && this.para(shiftPa(x.pa, 1)) ? shiftPa(x.pa, 1) : undefined
       return { a: { pa: x.pa, o: x.a }, f: next ? { pa: next, o: 0 } : { pa: x.pa, o: x.b } }
