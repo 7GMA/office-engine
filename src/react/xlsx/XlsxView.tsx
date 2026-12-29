@@ -62,6 +62,7 @@ import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClip
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
+import { rotated, tilted } from './turned'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -945,7 +946,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     // a save or an export that does not blur the cell being typed in (the host's own, through the controller, at any time): it is written first
     flush: (keepTyped) => flushGrid.current(keepTyped),
     paper: chartSheet ? undefined : (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
-    printable: (web) => (chartSheet ? chartPrintable(client, chartSheet, str) : sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs, web)),
+    printable: () => (chartSheet ? chartPrintable(client, chartSheet) : sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs)),
     text: (format) => client.call('xlsx.text', cur, format, undefined, store.signs),
     stats: () => {
       const s = store.sheet(cur)
@@ -1461,31 +1462,6 @@ interface GridProps {
   /** `at` is the active cell; `toLastRow`: whole columns, down to the last row there will be */
   onSelection: (r: Range, at: { r: number; c: number }, toLastRow: boolean) => void
   said: string | null
-}
-
-/**
- * text rotation (OOXML degrees, + = counter-clockwise, 255 = stacked). Tilted text of `width` px, `line` px high, takes
- * the room in its cell that it has turned: turned about the middle of its line alone, half of it would hang out
- */
-function rotated(rot: number, width: () => number, line: number): CSSProperties {
-  if (rot === 255) return { writingMode: 'vertical-rl', textOrientation: 'upright', whiteSpace: 'nowrap' }
-  if (rot === 90) return { writingMode: 'vertical-rl', transform: 'rotate(180deg)', whiteSpace: 'nowrap' }
-  if (rot === -90) return { writingMode: 'vertical-rl', whiteSpace: 'nowrap' }
-  const a = (Math.abs(rot) * Math.PI) / 180
-  const [sin, cos, w] = [Math.sin(a), Math.cos(a), width()]
-  return { display: 'inline-block', flex: 'none', transform: `rotate(${-rot}deg)`, whiteSpace: 'nowrap', margin: `${(w * sin + line * cos - line) / 2}px ${(w * cos + line * sin - w) / 2}px` }
-}
-
-/**
- * Tilted text, as Excel draws it: from the bottom left corner of its cell upwards (from the top left one downwards),
- * out over the cells to the right. `line` is the height of a line of it.
- */
-function tilted(rot: number, line: number): CSSProperties {
-  const up = rot > 0
-  return {
-    display: 'inline-block', flex: 'none', whiteSpace: 'nowrap', transform: `rotate(${-rot}deg)`, transformOrigin: up ? 'left bottom' : 'left top',
-    alignSelf: up ? 'flex-end' : 'flex-start', marginLeft: Math.ceil(line * Math.sin((Math.abs(rot) * Math.PI) / 180)),
-  }
 }
 
 /** a cell's text with the addresses in it underlined: in the color of links, unless the cell has a color of its own */
