@@ -707,7 +707,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   }
   const empty = (p: PastedPara) => !p.runs.length && !p.table && !p.atom && !p.blank
   // (a box that held other blocks, or nothing: it shows no line)
-  if (boxes.size) out.splice(0, out.length, ...out.filter((p) => !boxes.has(p) || !empty(p)))
+  if (boxes.size) {
+    let n = 0
+    for (const p of out) if (!boxes.has(p) || !empty(p)) out[n++] = p
+    out.length = n
+  }
   // an item left out here (all it holds is a list, or a heading) is still counted: its list goes on from the next one.
   // (Counted in one pass, and the rest looked through once: a mail can hold any number of such lists)
   const counted = new Map<object, number>()
