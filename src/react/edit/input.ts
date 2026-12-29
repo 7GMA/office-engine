@@ -4,7 +4,7 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
-import { collapsed, deleteRange, fieldUnits, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, withMarks, type Pos, type RRun, type Sel } from './rich'
+import { collapsed, deleteRange, fieldUnits, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { cmd, isApple, keyOf } from '../common/keys'
 
 export interface RichPara {
@@ -17,6 +17,8 @@ export interface ReplaceOpts {
   remount?: boolean
   /** how many characters at the start of the first paragraph and at the end of the last one the edit did not touch (below 0: not known) */
   keep?: [head: number, tail: number]
+  /** how many of those at the end are between the edit and the caret (letters an input method left as they were) */
+  after?: number
   /** how the new text looks is a guess: the paragraph is converted again (DOCX) */
   want?: boolean
 }
@@ -125,6 +127,8 @@ function keepDom(el: Node): () => void {
     }
   }
 }
+/** `at` is in `s`, or at one of its ends, all in one paragraph */
+const holds = (s: Sel, at: Pos) => s.a.pa === at.pa && s.f.pa === at.pa && Math.min(s.a.o, s.f.o) <= at.o && at.o <= Math.max(s.a.o, s.f.o)
 const sameSel = (a: Sel, b: Sel) => a.a.pa === b.a.pa && a.a.o === b.a.o && a.f.pa === b.f.pa && a.f.o === b.f.o
 
 // ---------------------------------------------------------------- model operations
@@ -365,15 +369,34 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
   host.replace(plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
 }
 
-export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts) {
+/**
+ * What is new in `text`, which an input method wrote in place of letters it took back at the caret (`sel`: a word gone on
+ * with). The letters it left as they were are not touched. `over`: how many of the new ones stand for one that was there,
+ * and keep its look; `after`: how many of the old ones are between them and the caret. Null: not plain text alone.
+ */
+function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string; over: number; after: number } | null {
+  const [s, e] = ordered(host, sel)
+  const all = host.para(s.pa)?.runs
+  if (s.pa !== e.pa || !all || fieldUnits(all).size || /[\r\n\v]/.test(text)) return null
+  const runs = sliceRuns(all, s.o, e.o)
+  if (runs.some((r) => r.t !== 'text' || linkOf(r) !== undefined || standsAt(r) !== undefined || (r.tc as { k?: string } | undefined)?.k === 'del')) return null
+  const d = textDiff(runsText(runs), text) ?? { at: text.length, del: 0, ins: 0 }
+  const at = (o: number): Pos => ({ pa: s.pa, o: s.o + d.at + o })
+  return { sel: { a: at(0), f: at(d.del) }, text: text.slice(d.at, d.at + d.ins), over: Math.min(d.del, d.ins), after: text.length - d.at - d.ins }
+}
+
+/** `again`: the text is written in place of letters taken back (see `newIn`) */
+export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: { over: number; after: number }) {
   const within = linkIn(host, sel, text)
   const held = heldIn(host, sel)
   const kept = lookKept(host, sel)
   const gone = text ? undefined : (kept ?? goneFrom(host, sel))
+  const was = again?.over ? goneFrom(host, sel) : undefined
   const plan = planAt(host, sel)
   if (!plan) return
   const style = host.pendingStyle?.()
-  host.clearPending?.()
+  // (a composition given up, or no letter more than were there: what was chosen is still for what is typed next)
+  if (text.length > (again?.over ?? 0)) host.clearPending?.()
   const p = plan.paras[0]
   const o = plan.at.o
   // (a vertical tab is a line break within its paragraph: PowerPoint and Word write Shift+Enter so in plain text)
@@ -381,12 +404,16 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
   if (lines.length === 1 || opts?.label === 'linebreak' || host.keepsLines?.(p)) {
     // (a code block keeps pasted lines as its own)
     const t = lines.join('\n')
-    const runs = insertText(p.runs, o, t, style, plainRun(host, p), within, kept, held)
+    // (what was chosen at the caret is not for letters that were there)
+    const old = style && again ? again.over : 0
+    const before = insertText(p.runs, o, t.slice(0, old), undefined, plainRun(host, p), within, was, held)
+    const runs = insertText(before, o + old, t.slice(old), style, plainRun(host, p), within, kept ?? (old ? undefined : was), held)
     // (typed out of a link: how it looks without that is the document's to say)
     const look = linkOf(kept ?? lookAt(p.runs, o, within))
     const want = linkOf(runAt(p.runs, o) ?? (host.defaultRun?.(p) as RRun | undefined)) !== look
-    const at = { pa: plan.at.pa, o: o + t.length }
-    const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o] })
+    const after = again?.after ?? 0
+    const at = { pa: plan.at.pa, o: o + t.length + after }
+    const now = host.replace(plan.pas, [host.withRuns(p, runs)], caret(at), { label: 'type', ...(want ? { want } : {}), ...opts, keep: [o, plen(p.runs) - o], ...(after ? { after } : {}) })
     // (nothing put in: what was there is still being put right)
     mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, t ? undefined : (held ?? null), gone)
     return
@@ -751,6 +778,8 @@ export function focusWithSelection(element: HTMLElement) {
 export class RichInput {
   root: HTMLElement | null = null
   private composing: Sel | null = null
+  /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
+  private takenBack = false
   /** the composition was kept away from a DOM selection: takes its text out of the DOM, selects again what was */
   private putBack: (() => void) | null = null
   private justComposed = ''
@@ -886,6 +915,11 @@ export class RichInput {
 
   get isComposing() {
     return !!this.composing
+  }
+
+  /** an input method is composing at `at` (or over it): for the document the caret is still there, though it moves with the text composed */
+  composingAt(at: Pos): boolean {
+    return !!this.composing && holds(this.composing, at)
   }
 
   readSel(): Sel | null {
@@ -1175,6 +1209,8 @@ export class RichInput {
   private onCompStart = () => {
     const sel = this.live()
     this.composing = sel
+    const was = this.last
+    this.takenBack = !!sel && !!was && !collapsed(sel) && collapsed(was) && holds(sel, was.a)
     this.putBack = this.setAside(sel)
   }
 
@@ -1240,8 +1276,13 @@ export class RichInput {
     if (!sel) return
     this.justComposed = e.data ?? ''
     // always rebuild the paragraph: the IME mutated its DOM
-    if (e.data) opInsert(this.host, sel, e.data, { remount: true })
-    else opInsert(this.host, sel, '', { remount: true })
+    const text = e.data ?? ''
+    const again = this.takenBack ? newIn(this.host, sel, text) : null
+    if (again) opInsert(this.host, again.sel, again.text, { remount: true }, again)
+    else {
+      if (this.takenBack) this.host.clearPending?.()
+      opInsert(this.host, sel, text, { remount: true })
+    }
     setTimeout(() => (this.justComposed = ''), 0)
     this.host.composed?.()
   }

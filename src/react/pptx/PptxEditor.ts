@@ -990,7 +990,7 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   onSelection(sel: Sel | null) {
-    if (sel && this.pend && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
+    if (sel && this.pend && !this.input.composingAt(this.pend.at) && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
     this.emitState(sel ? this.state(sel) : null)
   }
 

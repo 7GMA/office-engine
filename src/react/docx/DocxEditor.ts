@@ -840,7 +840,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return sel
     }
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
-    const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1]
+    const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1] + (opts.after ?? 0)
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
     if (this.tracking && opts.history !== false && !UNTRACKED.has(opts.label ?? '')) {
       const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported)
@@ -4015,7 +4015,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   onSelection(sel: Sel | null) {
-    if (sel && this.pend && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
+    if (sel && this.pend && !this.input.composingAt(this.pend.at) && (sel.a.pa !== this.pend.at.pa || sel.a.o !== this.pend.at.o)) this.pend = null
     this.markCells(sel)
     this.emitState(sel)
   }
