@@ -9,6 +9,7 @@ import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } f
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
+import { AboutDialog } from './file/AboutDialog'
 import { coreXml, DetailsDialog } from './file/DetailsDialog'
 import { givenName } from './unnamed'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
@@ -121,7 +122,14 @@ export interface DocViewerProps {
    * letters raised. false: neither.
    */
   autoFormat?: { links?: boolean; typography?: boolean } | false
-  /** Extra File menu entries (Share, Version history…), shown before Close. */
+  /**
+   * File → About Office Engine: the library's version, license and website, and where a problem with it is reported
+   * (a new issue, started with the version, the browser and the kind of file that is open; nothing of the document).
+   * Default true; false for a host that says what it is itself (`VERSION` is the library's, for an entry of its own
+   * in `fileMenuItems`).
+   */
+  about?: boolean
+  /** Extra File menu entries (Share, Version history…), shown before About and Close. */
   fileMenuItems?: FileMenuItem[]
   /** File → Rename: called with the new name (extension included). Rename is shown when `fileMenu` is on. */
   onRename?: (name: string) => void
@@ -1008,6 +1016,7 @@ function Viewer(props: DocViewerProps) {
   const [confirm, setConfirm] = useState<{ message: string; run: () => void } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [details, setDetails] = useState(false)
+  const [about, setAbout] = useState(false)
   const holdsWorkNow = useLatest(holdsWork)
   /** replaces the document, after confirmation when work would be lost */
   const replace = (message: string, run: () => void) => {
@@ -1126,6 +1135,7 @@ function Viewer(props: DocViewerProps) {
     })),
     rename: () => setRenaming(true),
     details: () => setDetails(true),
+    about: props.about === false ? undefined : () => setAbout(true),
     close: props.onClose,
     extra: props.fileMenuItems ?? [],
     notify: setToast,
@@ -1293,6 +1303,9 @@ function Viewer(props: DocViewerProps) {
   }, [ctl])
   useIsoLayoutEffect(() => viewCtl.activate(), [viewCtl])
 
+  /** what the file is, in a word (the badge of the bar): "docx", "doc", "csv", "pages"… */
+  const format = client && (client.info?.from ?? client.info?.converted ?? (isCode ? codeExt : client.info?.imported ? IMPORTED_BADGE[client.info.imported] : client.kind))
+
   let body: ReactNode
   if (error) {
     body = (
@@ -1348,11 +1361,7 @@ function Viewer(props: DocViewerProps) {
     <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture} onFocus={(e) => noteFocus(e.currentTarget, e.target)}>
       {toolbar && (
         <div className="de-bar">
-          {client && (
-            <span className={`de-badge de-badge-${client.kind}`}>
-              {client.info?.from ?? client.info?.converted ?? (isCode ? codeExt : client.info?.imported ? IMPORTED_BADGE[client.info.imported] : client.kind)}
-            </span>
-          )}
+          {client && <span className={`de-badge de-badge-${client.kind}`}>{format}</span>}
           {fileMenu && <FileMenu actions={fileActions} />}
           <span className="de-title" title={title}>
             {title}
@@ -1574,6 +1583,7 @@ function Viewer(props: DocViewerProps) {
           onClose={() => setDetails(false)}
         />
       )}
+      {about && <AboutDialog format={client && format ? (format === client.kind ? format : `${format}, shown as ${client.kind}`) : undefined} onClose={() => setAbout(false)} />}
     </div>
     </UIComponentsProvider>
     </IconsProvider>

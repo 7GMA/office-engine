@@ -65,7 +65,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * `<office-viewer src="/file.xlsx" style="height:600px"></office-viewer>`
  * Rendered inside a shadow root so host page CSS cannot leak in.
  * Attributes: src, name, language (a source file's: "typescript", "py"…), editable, toolbar / thumbnails / save / download /
- * file-menu / open / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
+ * file-menu / open / about / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * save="host" (the page receives the saved file, by the `save` event, in place of a download),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
  * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
@@ -80,7 +80,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * and, with `save="host"`, `save` (`SaveEventDetail`).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
   private viewer?: MountedViewer
   private mountedIn?: Document
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
@@ -235,6 +235,7 @@ export class OfficeViewerElement extends ElementBase {
       allowDownload: this.getAttribute('download') !== 'false',
       fileMenu: this.getAttribute('file-menu') !== 'false',
       allowOpen: this.getAttribute('open') !== 'false',
+      about: this.getAttribute('about') !== 'false',
       captureSelectAll: this.getAttribute('capture-select-all') !== 'false',
       warnBeforeLeaving: this.getAttribute('warn-before-leaving') !== 'false',
       nativeOdf: this.hasAttribute('native-odf') ? this.getAttribute('native-odf') !== 'false' : undefined,
@@ -304,3 +305,4 @@ export function defineElement(tag = 'office-viewer') {
 defineElement()
 
 export { DocViewer }
+export { VERSION } from './about'

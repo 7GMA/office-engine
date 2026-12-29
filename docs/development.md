@@ -100,7 +100,7 @@ In CI they run as ten jobs side by side (`.github/workflows/ci.yml`): `bun test 
 | `pptx-columns.spec.ts`     | a text box with columns keeps its vertical anchor (top, middle, bottom); typing into it                                                  |
 | `pptx-shadow.spec.ts`      | shape shadows: a plain opaque box casts a box-shadow, any other shape a drop-shadow filter                                               |
 | `focus-qa3.spec.ts`        | the keyboard after a dialog, a thumbnail or a sheet tab: focus trap, focus return, Ctrl+S                                                |
-| `file-menu.spec.ts`        | every File entry: New, Open (conversions), Import, Save, Rename, Download as, Details, Print                                             |
+| `file-menu.spec.ts`        | every File entry: New, Open (conversions), Import, Save, Rename, Download as, Details, Print, About                                      |
 | `pdf.spec.ts`              | PDF files with pdf.js: text selected with the mouse and copied, links, bookmarks, zoom, long files, File menu, no pdf.js                 |
 | `password.spec.ts`         | protected files: the password dialog (wrong, right, cancelled), saved without one, File → Open with unsaved changes, headless            |
 | `permissions.spec.ts`      | `allowSave` / `allowDownload` combinations, image download, Ctrl+S / Ctrl+P                                                              |
@@ -213,6 +213,7 @@ Released together, at one version (the SDK packages compile in the engine's code
 A package whose version is already on npm is skipped; one that fails to publish does not stop the others (the job fails at the end). Re-running the failed job publishes what is missing; so does publishing the tag again by hand once its branch is gone or its run is old: **Actions → Release → Run workflow**, with the tag (`gh workflow run release.yml -f tag=v0.2.0`). Typical case: a package's trusted publisher was fixed after the release ran.
 
 - Release notes: optional `docs/releases/<tag>.md`, placed above GitHub's generated commit list.
+- The version a build names (File → About, the export `VERSION`): `main` keeps the `version` it started with in `package.json`, so a build takes that number only at the commit tagged `v<version>`, which is what the workflow builds; any other build is `0.0.0-dev+<commit>` (`scripts/build-info.ts`, the `define` of the Vite configs). The workflow fails if the build it is about to publish names another version than the branch. A tag published again by hand that was released before builds named their version (v0.24.0 and older lines) has none, and is not checked.
 - Prereleases (`v0.2.0-rc.1`) are marked prerelease on GitHub and go to the `next` dist-tag; others go to `latest`.
 - Re-running the workflow is safe: an existing tag, release or npm version is reused.
 - Versions are immutable: pushing new commits to a branch whose tag already exists fails. Cut a new version branch.
