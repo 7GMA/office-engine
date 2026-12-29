@@ -109,6 +109,7 @@ export interface RowSink {
 /** Streams a delimited text file into `d`; the rows are reported as they come. */
 export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: LoadReport): Promise<void> {
   const src = imp.source
+  d.fromText = true
   let enc = encodingOf(src.size ? await src.read(0, Math.min(src.size, 3)) : new Uint8Array(0), src.type, imp.encoding)
   for (;;) {
     try {
