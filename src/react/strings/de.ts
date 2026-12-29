@@ -319,6 +319,8 @@ export const de: Strings = {
     outline: 'Navigationsbereich',
     outlineHead: 'Gliederung',
     closeOutline: 'Gliederung schließen',
+    footnotes: 'Fußnoten',
+    backToMark: (mark: string) => `Zurück zu Zeichen ${mark}`,
     outlineEmpty: 'Überschriften im Dokument erscheinen hier.',
     updateStyle: 'Formatvorlage an Auswahl anpassen',
     currentStyle: 'aktuell',

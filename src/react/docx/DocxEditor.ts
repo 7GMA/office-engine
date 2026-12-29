@@ -22,7 +22,8 @@ import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichI
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
-import { pictureKey } from './own-pictures'
+import { mapParagraphs } from '../../core/docx/page-values'
+import { footnoteKey, pictureKey } from './own-pictures'
 import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
@@ -2320,9 +2321,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const whole = this.wholeRange(...ordered(this, sel))
     if (whole) {
       const blocks = this.st.blocks.slice(whole[0], whole[1] + 1).filter((b) => b.t !== 'sect')
-      const all = (b: Block): boolean => (b.t === 'p' ? copied(b) : b.t === 'tbl' && b.rows.every((row) => row.cells.every((c) => c.blocks.every(all))))
+      const all = (b: Block): boolean => (b.t === 'p' ? this.copied(b) : b.t === 'tbl' && b.rows.every((row) => row.cells.every((c) => c.blocks.every(all))))
       if (!blocks.every(all)) return false
-      data.setData('text/html', docxBodyHtml(blocks, undefined, 'clipboard'))
+      data.setData('text/html', docxBodyHtml(this.withKeys(blocks), undefined, 'clipboard'))
       data.setData('text/plain', docxToText(blocks).replace(/\n$/, ''))
       if (cut) opDelete(this, sel)
       return true
@@ -2330,7 +2331,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const r = this.cellRange(sel)
     if (r && r.cells > 1) {
       const cells = tableOfCells(r.t, r.rect)
-      data.setData('text/html', docxBodyHtml([cells], undefined, 'clipboard'))
+      data.setData('text/html', docxBodyHtml(this.withKeys([cells]), undefined, 'clipboard'))
       data.setData('text/plain', docxToText([cells]).replace(/\n$/, ''))
       if (cut) this.emptyCells(r)
       return true
@@ -2342,7 +2343,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       return { ...p, runs: sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])) }
     })
-    if (!parts.every((p) => p.runs.every((r) => r.t === 'img' || copiedRun(r)))) return false
+    if (!parts.every((p) => p.runs.every((r) => r.t === 'img' || this.copiedRun(r)))) return false
     const room = { ...MAX_COPIED }
     const shown = new Map([...(this.input.root?.querySelectorAll<HTMLImageElement>('img[data-oe-own]') ?? [])].map((x) => [x.dataset.oeOwn!, x]))
     const keyed = parts.map((p) => ({
@@ -2356,7 +2357,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look!.rot) : {}) }
       }),
     }))
-    const html = docxBodyHtml(keyed, undefined, 'clipboard')
+    const html = docxBodyHtml(this.withKeys(keyed), undefined, 'clipboard')
     // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
     const part = pas.length === 1 && (s.o > 0 || e.o < plen(this.para(s.pa)!.runs as RRun[]))
     data.setData('text/html', part ? html.replace(/<(h[1-6]|li)\b/, '<$1 data-oe-part') : html)
@@ -2365,7 +2366,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     return true
   }
 
-  /** the pictures copied or cut from this document, by the key their `<img>` carries (see own-pictures.ts) */
+  /** whether the clipboard has all a paragraph holds: text, formulas, pictures that are an address, a footnote's mark that has a key */
+  private copiedRun = (r: Inline): boolean => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined) || footnoteKey(this.client, r) !== undefined
+  private copied = (p: Paragraph): boolean => p.runs.every(this.copiedRun)
+
+  /** `blocks` with the keys of their footnotes' marks, for the clipboard */
+  private withKeys(blocks: Block[]): Block[] {
+    if (this.client.info?.imported !== 'markdown') return blocks
+    return mapParagraphs(blocks, (p) => {
+      if (!p.runs.some((r) => footnoteKey(this.client, r))) return p
+      return { ...p, runs: p.runs.map((r) => { const copyOf = footnoteKey(this.client, r); return copyOf ? { ...r, copyOf } : r }) }
+    })
+  }
+
+  /** the pictures and the marks of footnotes copied or cut from this document, by the key they carry (see own-pictures.ts) */
   private copies = new Map<string, Inline>()
 
   private remember(sel: Sel) {
@@ -2374,7 +2388,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const pas = whole ? this.parasIn(...whole) : s.pa === e.pa ? [s.pa] : (this.span(s.pa, e.pa) ?? [])
     const keep = (runs: Inline[]) => {
       for (const r of runs) {
-        if (r.t === 'img') this.copies.set(pictureKey(this.client, r), r)
+        const key = r.t === 'img' ? pictureKey(this.client, r) : footnoteKey(this.client, r)
+        if (key) this.copies.set(key, r)
         // (a text box, or a table, holds its own)
         if (r.t === 'box') for (const b of r.blocks) if (b.t === 'p') keep(b.runs)
       }
@@ -2391,7 +2406,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    */
   private emptyCells(r: NonNullable<ReturnType<DocxEditor['cellRange']>>) {
     const all = cellsIn(r.t, r.rect).flatMap((c) => c.cell.blocks)
-    if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro && copied(b))) return
+    if (all.every(blankPara) || !all.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro && this.copied(b))) return
     const mark = this.tracking ? this.mark() : undefined
     const { r0, g0 } = r.rect
     this.putTable(r.bi, r.t, patchCells(r.t, r.rect, (c) => (c.blocks.every(blankPara) ? c : { ...c, blocks: this.refilled(c, [], mark) })), r0, g0)
@@ -2419,7 +2434,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const [s, e] = ordered(this, sel)
     const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)
     if (collapsed(sel) || !pas) return
-    const marked = pas.some((pa, i) => sliceRunsOf(this.para(pa)!, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(this.para(pa)!.runs as RRun[])).some((r) => (r.t === 'text' && r.mk) || (r.t === 'img' && r.away !== undefined)))
+    const marked = pas.some((pa, i) => sliceRunsOf(this.para(pa)!, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(this.para(pa)!.runs as RRun[])).some((r) => (r.t === 'text' && r.mk) || (r.t === 'img' && r.away !== undefined) || footnoteKey(this.client, r) !== undefined))
     if (marked) this.copy(sel, data, false)
   }
 
@@ -3136,6 +3151,10 @@ export class DocxEditor implements RichHost<Paragraph> {
             const { href, mk, ...rest } = r
             runs.push({ ...rest, ...(mk ? { mk: again(mk) } : {}), ...(lk ? { lk, ...(href ? { href } : {}) } : {}) })
           }
+        } else if (this.copies.has((r as Copied).copyOf ?? '')) {
+          // a footnote's mark of this document: another mark of the same footnote
+          const { cm: _cm, tc: _tc, ...was } = this.copies.get((r as Copied).copyOf!) as Extract<Inline, { t: 'ref' }>
+          runs.push({ ...structuredClone(was), ...inserted })
         } else if (r.t === 'img' && this.copies.has((r as Own).own ?? '')) {
           // a picture of this document: put in as it is there, the same part
           const { cm: _cm, tc: _tc, mk, ...was } = this.copies.get((r as Own).own!) as Extract<Inline, { t: 'img' }>
@@ -4148,10 +4167,6 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 }
 
-/** whether the clipboard has all a paragraph holds: text, formulas, pictures that are an address */
-const copiedRun = (r: Inline): boolean => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined)
-const copied = (p: Paragraph): boolean => p.runs.every(copiedRun)
-
 /** the table of a paste that is one table of several cells, and nothing else (a single cell is text) */
 function cellsOnly(items: PastedPara[]): PastedPara | undefined {
   const [item, ...more] = items.filter((p) => p.table || p.runs.some((r) => r.t !== 'text' || r.text.trim()))
@@ -4162,6 +4177,8 @@ type RichParaLike = Parameters<NonNullable<Parameters<typeof opInsertRuns>[4]>[n
 
 /** a picture of a paste that says it is one of this document (see own-pictures.ts) */
 type Own = { own?: string }
+/** and a footnote's mark */
+type Copied = { copyOf?: string }
 
 /** what the pictures of one copy may take together as `data:` addresses: their characters, and the pixels drawn for them (at the key press, about 50 ms a million) */
 const MAX_COPIED = { chars: 16_000_000, pixels: 1 << 24 }

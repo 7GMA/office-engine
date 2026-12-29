@@ -330,6 +330,8 @@ export const en = {
     outline: 'Document outline',
     outlineHead: 'Outline',
     closeOutline: 'Close outline',
+    footnotes: 'Footnotes',
+    backToMark: (mark: string) => `Back to mark ${mark}`,
     outlineEmpty: 'Headings you add to the document will appear here.',
     updateStyle: 'Update style to match',
     currentStyle: 'current',

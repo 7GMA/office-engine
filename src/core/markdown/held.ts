@@ -33,6 +33,8 @@ export interface Run {
   at?: string
   /** an address the source has in angle brackets, and it stays in them */
   angle?: boolean
+  /** the mark of a footnote of the file: its number (the text is the mark as written, `[^label]`) */
+  note?: number
   /** what is written for it as it is: the construct of the file it is */
   raw?: string
   alt?: string
@@ -121,7 +123,7 @@ export function settle(runs: Run[], drop = 0): Run[] {
     if (r.math || r.pic !== undefined) chars.push({ ...r, m: 0 })
     else {
       const href = r.href
-      for (const [t] of r.t.matchAll(PARTS)) chars.push(t === '\n' ? { t, m: 0 } : { t: t.includes('\r') ? t.replace(/\r/g, ' ') : t, m: r.m & ~drop, ...(href ? { href } : {}), ...(r.mk ? { mk: r.mk } : {}) })
+      for (const [t] of r.t.matchAll(PARTS)) chars.push(t === '\n' ? { t, m: 0 } : { t: t.includes('\r') ? t.replace(/\r/g, ' ') : t, m: r.m & ~drop, ...(href ? { href } : {}), ...(r.mk ? { mk: r.mk } : {}), ...(r.note ? { note: r.note } : {}) })
     }
   }
   // the spaces at the ends and beside a break
@@ -252,7 +254,24 @@ export interface SourceUnits {
   source: Source
   /** the constructs that runs are marked with, by their `id` */
   marked: Map<string, Construct>
+  /** the footnotes, by their numbers */
+  notes: SourceNote[]
 }
+
+/** a footnote of a file */
+export interface SourceNote {
+  /** as its marks are written */
+  mark: string
+  /** the mark of the runs that show it (see `Run.mk`), without which of them it is */
+  id: string
+  /** its first and last line */
+  from: number
+  to: number
+  units: SourceUnit[]
+}
+
+/** the mark of the `n`th run that shows the footnote: each has one of its own, so that two that touch are two */
+const noteMark = (note: SourceNote, n: number) => `${note.id}~${n.toString(36)}`
 
 /** what the tags of `TAG` say of the text between them */
 const TAGS: Record<string, number> = { strong: BOLD, em: ITALIC, del: STRIKE, sup: SUP, sub: SUB }
@@ -260,7 +279,7 @@ const TAGS: Record<string, number> = { strong: BOLD, em: ITALIC, del: STRIKE, su
 /** the units of a Markdown text, in the order of the document it opens as */
 export function unitsOfSource(md: string): SourceUnits {
   const source = parseSource(md, true)
-  const units: SourceUnit[] = []
+  let units: SourceUnit[] = []
   let pid = 1
   // (those named by an address are numbered by it, as a document's are; each of the others has a number of its own, as
   // the part that will hold it)
@@ -277,6 +296,13 @@ export function unitsOfSource(md: string): SourceUnits {
     if (!c.id) marked.set((c.id = `${hexOf(hash128(c.lit), 8)}.${marked.size + 1}`), c)
     return c.id
   }
+  const notes = source.notes.map((n, k): SourceNote => {
+    const lit = `[^${n.label}]`
+    const id = `${hexOf(hash128(lit), 8)}.n${k + 1}`
+    marked.set(id, { kind: 'footnote', lit, shown: lit, id })
+    return { mark: lit, id, from: n.lines[0], to: n.lines[1], units: [] }
+  })
+  let noted = 0
   const marks = (before: string | undefined, c: Construct | undefined) => {
     const id = c && mark(c)
     return id ? (before ? `${before} ${id}` : id) : before
@@ -323,7 +349,12 @@ export function unitsOfSource(md: string): SourceUnits {
         else if (n.t === 'br') out.push({ t: '\n', m: 0 })
         else if (n.t === 'code') out.push({ t: n.text, m: m | CODE, ...link })
         else if (n.t === 'math') out.push({ t: '', m: 0, math: { tex: n.tex, delim: n.display ? '$$' : '$' } })
-        else if (n.t === 'link') {
+        else if (n.t === 'note') {
+          // (in a link it is none of it; however it is written here, it is the same mark)
+          const { mark, id } = notes[n.note.number - 1]
+          if (n.made) Object.assign(n.made, { lit: mark, shown: mark, id })
+          out.push({ t: mark, m, note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
+        } else if (n.t === 'link') {
           walk(n.children, m, href ?? safeHref(n.href), safeHref(n.href) && !href ? marks(mk, n.made) : mk)
         } else if (n.t === 'image') {
           const alt = cleanAlt(plain(n.children))
@@ -373,12 +404,8 @@ export function unitsOfSource(md: string): SourceUnits {
   const walk = (blocks: Block[], q: number, depth: number, around: [number, number]) => {
     for (const b of blocks) {
       const [from, to] = lines(b, around)
-      if (b.t === 'paragraph') {
-        // (link definitions at its start are lines of their own)
-        let first = from
-        while (first < to && /^\[[^\]]*\]:/.test(source.lines[first].slice(Math.max(0, source.cut[first])))) first++
-        textUnit(b.children, 0, q, depth, first, to)
-      } else if (b.t === 'heading') textUnit(b.children, b.level, q, depth, from, to)
+      if (b.t === 'paragraph') textUnit(b.children, 0, q, depth, from, to)
+      else if (b.t === 'heading') textUnit(b.children, b.level, q, depth, from, to)
       else if (b.t === 'rule') add({ k: 'rule', q, depth }, from, to)
       else if (b.t === 'code') {
         const lang = FENCE_LANG[b.lang]
@@ -421,11 +448,18 @@ export function unitsOfSource(md: string): SourceUnits {
     }
   }
   walk(source.blocks, 0, 0, [0, source.lines.length - 1])
-  return { units, source, marked }
+  const all = units
+  source.notes.forEach((n, k) => {
+    units = notes[k].units
+    pid = 1
+    afterTable = false
+    walk(n.blocks, 0, 0, n.lines)
+  })
+  return { units: all, source, marked, notes }
 }
 
 function plain(nodes: Inline[]): string {
-  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.text : n.t === 'br' ? ' ' : n.t === 'math' ? n.tex : plain(n.children))).join('')
+  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.text : n.t === 'br' ? ' ' : n.t === 'math' ? n.tex : n.t === 'note' ? `[^${n.note.label}]` : plain(n.children))).join('')
 }
 
 // ---------------------------------------------------------------- of a document
@@ -470,6 +504,10 @@ interface Shown {
   /** pictures of the document by the part that holds them, as data: URLs */
   images: Map<string, string>
   ids: PictureIds
+  /** the footnotes of the file: note `k` of the document is the one at `k - 1` */
+  notes: SourceNote[]
+  /** how many of their marks were read */
+  noted: number
 }
 
 /** the runs of a paragraph of the document, and whether they have a look no file holds */
@@ -492,6 +530,13 @@ function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonN
       out.push({ t: '', m: 0, math: { tex: r.math.tex, delim: r.math.delim as '$' | '$$' } })
       continue
     }
+    if (r.t === 'ref' && r.note?.[0] === 'foot') {
+      const note = shown.notes[Number(r.note[1]) - 1]
+      if (note) {
+        out.push({ t: note.mark, m: (r.s.b ? BOLD : 0) | (r.s.i ? ITALIC : 0) | (r.s.strike || r.s.dstrike ? STRIKE : 0), note: Number(r.note[1]), mk: noteMark(note, shown.noted++) })
+        continue
+      }
+    }
     const s = r.s
     const href = r.t === 'text' ? safeHref(r.href) : undefined
     const m = (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0) | (s.va === 'sup' ? SUP : s.va === 'sub' ? SUB : 0)
@@ -501,10 +546,10 @@ function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonN
   return { runs: out, extra }
 }
 
-/** the units of an edited document; `images`: its pictures by part, `ids`: see PictureIds */
-export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new Map(), ids: PictureIds = new Map()): DocUnit[] {
+/** the units of an edited document; `images`: its pictures by part, `ids`: see PictureIds, `notes`: the footnotes of the file it was opened from */
+export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new Map(), ids: PictureIds = new Map(), notes: SourceNote[] = []): DocUnit[] {
   const out: DocUnit[] = []
-  const shown = { images, ids }
+  const shown: Shown = { images, ids, notes, noted: 0 }
   // how deep the list items open above the next unit go (a table says no depth: one may stand in an item)
   let items = 0
   for (const b of blocks) {

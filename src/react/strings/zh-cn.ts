@@ -326,6 +326,8 @@ export const zhCn: Strings = {
     outline: '文档大纲',
     outlineHead: '大纲',
     closeOutline: '关闭大纲',
+    footnotes: '脚注',
+    backToMark: (mark: string) => `返回标记 ${mark}`,
     outlineEmpty: '您添加到文档中的标题将显示在此处。',
     updateStyle: '更新样式以匹配',
     currentStyle: '当前',

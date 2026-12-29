@@ -39,6 +39,8 @@ export interface RenderCtx {
   web?: boolean
   /** shown again (a header row on a later page): no id and no heading element a second time */
   repeat?: boolean
+  /** the footnotes stand below the pages: a mark leads to its own */
+  notes?: boolean
   /** in a table cell */
   cell?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
@@ -427,6 +429,16 @@ function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
   return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
 }
 
+/** a footnote's mark while reading, where the view shows the footnotes: a link to its text (which the view follows itself) */
+const noteLink = (ctx: RenderCtx, note: readonly string[] | undefined, child: ReactNode): ReactNode =>
+  ctx.notes && note?.[0] === 'foot' && !ctx.editable && !ctx.measuring ? (
+    <a data-note-to={note[1]} role="link" tabIndex={0}>
+      {child}
+    </a>
+  ) : (
+    child
+  )
+
 /**
  * What a link of the file is around: a link in view mode. A place in the document has no `href` (the view goes there
  * itself, see `data-anchor`); a target that is not followed stays readable, as the address of a cell's link does.
@@ -486,11 +498,13 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
     }
     case 'ref':
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
-      return (
+      return noteLink(
+        ctx,
+        x.note,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
         <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
           {tabs ? tabPieces(x.text, x.ptab, x.tabs, true) : x.text}
-        </span>
+        </span>,
       )
     case 'img': {
       // (hidden: the run is there, and nothing of it is shown)

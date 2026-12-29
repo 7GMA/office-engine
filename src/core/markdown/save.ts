@@ -14,7 +14,7 @@
 import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
-import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
+import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
 import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
@@ -49,6 +49,10 @@ interface File {
   units: SourceUnit[]
   cut: Int32Array
   front: number
+  /** the lines of each footnote the document still has a mark of */
+  notes: [first: number, last: number][]
+  /** the lines of the others, which go with their last mark */
+  gone: Uint8Array
 }
 
 /**
@@ -917,6 +921,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   for (const u of file.units) for (let k = u.from; k <= u.to; k++) done[k] = 1
   const copy = (a: number, b: number) => {
     for (let k = a; k < b; k++) {
+      if (file.gone[k]) continue
       out.push({ text: file.lines[k], eol: file.eols[k] })
       done[k] = 1
     }
@@ -981,11 +986,25 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   const after = file.units.length ? file.units[file.units.length - 1].to + 1 : file.front
   if (file.units.length ? prevK === file.units.length - 1 : !doc.length) copy(after, file.lines.length)
   // what is no unit and was not written (link definitions, comments of the source) is not lost with its neighbours
-  const left: number[] = []
-  for (let k = file.front; k < file.lines.length; k++) if (!done[k] && !blank(file.lines[k])) left.push(k)
-  if (left.length) {
-    if (out.length && !blank(out[out.length - 1].text)) out.push({ text: '' })
-    for (const k of left) out.push({ text: file.lines[k], eol: file.eols[k] })
+  const apart_ = () => void (out.length && !blank(out[out.length - 1].text) && out.push({ text: '' }))
+  const note = new Map(file.notes.filter(([a]) => !done[a]))
+  let begun = false
+  for (let k = file.front; k < file.lines.length; k++) {
+    const to = note.get(k)
+    if (to !== undefined) {
+      // (a footnote is taken whole, blank lines too, and by itself: a line right under it would be of its text)
+      apart_()
+      // (without the marks of the quote or the item it stood in)
+      const lead = (line: string) => /^[ >\t]*/.exec(line)![0].length
+      const in_ = lead(file.lines[k])
+      for (; k <= to; k++) out.push({ text: file.lines[k].slice(Math.min(in_, lead(file.lines[k]))), eol: file.eols[k] })
+      k--
+      begun = false
+    } else if (!done[k] && !file.gone[k] && !blank(file.lines[k])) {
+      if (!begun) apart_()
+      begun = true
+      out.push({ text: file.lines[k], eol: file.eols[k] })
+    }
   }
   const usual = file.eols.find((e) => e) ?? '\n'
   const ended = !file.eols.length || !!file.eols[file.eols.length - 1]
@@ -1153,6 +1172,8 @@ const IN_HTML = [/\\/g, /\*/g, /~~/g, /`/g, /\]\(/g, /<(?!\/?(?:strong|em|del|su
 /** how often each of those is in the lines */
 const markdown = (lines: string[]): number[] => IN_HTML.map((what) => lines.join('\n').match(what)?.length ?? 0)
 
+const noteText = (n: SourceNote) => n.units.map((u) => key(u)).join('\n')
+
 /** the first words of a unit, to say which one */
 function words(u: Unit): string {
   const shown = u.k === 'code' ? u.text : runsOfUnit(u).map((r) => r.math?.tex ?? (r.pic !== undefined ? (r.alt ?? ' ') : r.t)).join('')
@@ -1198,12 +1219,12 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   const sourcePictures = picturesOf(read)
   // (a paragraph that shows nothing is no unit of the document: its lines stay, as blank ones do)
   const units = numbered(read.units.filter((u) => !nothing(u)), sourcePictures, ids)
-  const file: File = { lines, eols, units, cut: read.source.cut, front: read.source.front }
+  const file: File = { lines, eols, units, cut: read.source.cut, front: read.source.front, notes: [], gone: new Uint8Array(lines.length) }
   const table = read.marked
   const addresses = addressesOf(units, table)
   /** the units in which a link followed its text */
   const moved = new WeakSet<DocUnit>()
-  const followedUnits = unitsOfDoc(vetted(blocks, new Set([...sourcePictures.values()].map((p) => p.src))), images, ids).map((u) => {
+  const followedUnits = unitsOfDoc(vetted(blocks, new Set([...sourcePictures.values()].map((p) => p.src))), images, ids, read.notes).map((u) => {
     const now = follow(u, addresses, table)
     if (now !== u) moved.add(now)
     return now
@@ -1213,6 +1234,17 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
   const pictures = new Known(read.marked)
   for (const p of sourcePictures.values()) pictures.set(numberOf(ids, p.src), p)
   for (const u of doc) for (const p of u.pictures ?? []) pictures.set(p.pic, { alt: p.alt, src: pictures.get(p.pic)?.src ?? p.src })
+
+  // a footnote goes with the last of its marks, as in a Word document; with it one blank line of those around it
+  const cited = new Map<number, DocUnit>()
+  for (const u of doc) for (const r of runsOfUnit(u)) if (r.note && !cited.has(r.note)) cited.set(r.note, u)
+  read.notes.forEach(({ from, to }, k) => {
+    if (cited.has(k + 1)) return void file.notes.push([from, to])
+    file.gone.fill(1, from, to + 1)
+    const free = (y: number) => y < 0 || y >= lines.length || !!file.gone[y] || blank(lines[y])
+    if (free(from - 1) && to + 1 < lines.length && blank(lines[to + 1])) file.gone[to + 1] = 1
+    else if (to + 1 >= lines.length && from > 0 && blank(lines[from - 1])) file.gone[from - 1] = 1
+  })
 
   // the unit of the file each unit of the document is: by its paragraph's number
   const byPid = new Map<number, number>()
@@ -1389,6 +1421,11 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>)
     if (src?.k === 'text' && u.k === 'text' && src.to > src.from && lines.slice(src.from, src.to + 1).some((_, k) => sourceHtml.has(src.from + k)) && written.slice(...ranges[i]).join('\n') !== lines.slice(src.from, src.to + 1).join('\n') && unbroken(file, src, u, written.slice(...ranges[i]))) say('html', u)
     for (const e of u.extra ?? []) if (!(e === 'break' && o?.broke && asWas(u, o))) say(e, u)
   })
+  // (the text of a footnote is not edited: what the file says of it is what it said)
+  if (cited.size) {
+    const now = new Map(unitsOfSource(text).notes.map((n) => [n.mark, noteText(n)]))
+    for (const [k, u] of cited) if (now.get(read.notes[k - 1].mark) !== noteText(read.notes[k - 1])) say('footnote', u)
+  }
   // a piece of HTML cut in two, which no unit holds whole
   const whole = new Set(marks.flatMap((m) => m.shown))
   const cut = new Map<Construct, { text: string; i: number }>()

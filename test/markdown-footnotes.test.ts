@@ -1,0 +1,186 @@
+/** Footnotes of a Markdown file (#841): read as footnotes, held in the document, and saved as they were written. */
+import { describe, expect, test } from 'bun:test'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import type { Block, Paragraph, Table } from '../src/core/docx/types'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
+import { saveMarkdown } from '../src/core/markdown/save'
+import { OpcPackage } from '../src/core/opc'
+import { plainToOffice } from '../src/core/plain'
+import { BlobSource } from '../src/core/source'
+import { DocumentClient } from '../src/core/worker/client'
+import { ZipArchive } from '../src/core/zip'
+import { render } from '../packages/markdown/src/index'
+import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
+import { opBackspace, opDelete, opInsert } from '../src/react/edit/input'
+import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
+import { docxToMarkdown, docxToText, pictureData } from '../src/react/file/text'
+import { testFont } from './font-builder'
+import { unzip } from './xlsx-builder'
+
+type Notes = { foot: Map<string, Block[]>; end: Map<string, Block[]> }
+
+/** the document a Markdown file opens as, its footnotes and an editor on it */
+async function open(md: string) {
+  const client = await DocumentClient.open(new File([md], 'a.md'), { worker: false })
+  const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
+  client.on('docx:blocks', (b) => st.blocks.push(...b))
+  await client.call('docx.start')
+  const ed = new DocxEditor(client, st, () => {})
+  const notes = (await client.call('docx.notes')) as Notes
+  const save = async () => {
+    const { text, lost } = saveMarkdown(md, st.blocks, await pictureData(st.blocks, (t) => client.call('part', t) as Promise<Blob>))
+    return { text, lost: lost.map((l) => l.what) }
+  }
+  return { client, st, ed, notes, save }
+}
+type Doc = Awaited<ReturnType<typeof open>>
+
+const paragraphs = (blocks: Block[], at = ''): [string, Paragraph][] =>
+  blocks.flatMap((b, i): [string, Paragraph][] =>
+    b.t === 'p' ? [[at + i, b]] : b.t === 'tbl' ? (b as Table).rows.flatMap((r, ri) => r.cells.flatMap((c, ci) => paragraphs(c.blocks, `${at}${i}.${ri}.${ci}.`))) : [],
+  )
+/** what a paragraph shows, the mark of footnote 1 as `⟦1⟧` */
+const said = (p: Paragraph) => p.runs.map((r) => (r.t === 'ref' && r.note?.[0] === 'foot' ? `⟦${r.text || r.note[1]}⟧` : 'text' in r ? r.text : '▣')).join('')
+const shown = (blocks: Block[]) => paragraphs(blocks).map(([, p]) => said(p))
+const noteTexts = (d: Doc) => [...d.notes.foot].map(([id, blocks]) => [id, ...shown(blocks).map((t) => t.trim())])
+async function read(md: string) {
+  const d = await open(md)
+  const out = { text: shown(d.st.blocks), notes: noteTexts(d) }
+  d.client.destroy()
+  return out
+}
+const spot = (d: Doc, word: string, end = true): { pa: string; o: number } => {
+  const [pa, p] = paragraphs(d.st.blocks).find(([, p]) => runsText(p.runs as RRun[]).includes(word))!
+  return { pa, o: runsText(p.runs as RRun[]).indexOf(word) + (end ? word.length : 0) }
+}
+const caret = (at: { pa: string; o: number }): Sel => ({ a: at, f: at })
+/** the file after an edit */
+async function edited(md: string, act: (d: Doc) => void) {
+  const d = await open(md)
+  act(d)
+  const out = await d.save()
+  d.ed.undo()
+  expect(await d.save()).toEqual({ text: md, lost: [] })
+  d.client.destroy()
+  return out
+}
+
+describe('a mark with a definition is a footnote', () => {
+  test('the mark is a number, the text is in the document as its note', async () => {
+    expect(await read('One.[^a] Two.[^b] One again.[^a]\n\n[^b]: Second *note*.\n[^a]: First note.\n\nEnd\n')).toEqual({
+      text: ['One.⟦1⟧ Two.⟦2⟧ One again.⟦1⟧', 'End'],
+      notes: [['1', 'First note.'], ['2', 'Second note.']],
+    })
+  })
+  const rows: [string, string, string[], string[][]][] = [
+    ['in a heading, bold text, a link, a list and a table', '# H[^1]\n\n**b[^2]** [l[^3]](https://e.org)\n\n- i[^4]\n\n| a | b |\n|---|---|\n| c[^5] | d |\n\n[^1]: n1\n[^2]: n2\n[^3]: n3\n[^4]: n4\n[^5]: n5\n', ['H⟦1⟧', 'b⟦2⟧ l⟦3⟧', 'i⟦4⟧', 'a', 'b', 'c⟦5⟧', 'd'], [['1', 'n1'], ['2', 'n2'], ['3', 'n3'], ['4', 'n4'], ['5', 'n5']]],
+    ['of several paragraphs, a list and code', 'x[^1]\n\n[^1]: one\n    lazy\n\n    two\n\n    - three\n\n        four\n\nafter\n', ['x⟦1⟧', 'after'], [['1', 'one lazy', 'two', 'three', 'four']]],
+    ['the label in another case, and with characters of its own', 'x[^Ab-c.1] y[^ä]\n\n[^aB-C.1]: n\n[^Ä]: m\n', ['x⟦1⟧ y⟦2⟧'], [['1', 'n'], ['2', 'm']]],
+    ['before its mark, in a quote', '> [^1]: n\n\nx[^1]\n', ['x⟦1⟧'], [['1', 'n']]],
+    ['of no text', 'x[^1]\n\n[^1]:\n', ['x⟦1⟧'], [['1', '']]],
+  ]
+  for (const [name, md, text, notes] of rows) test(name, async () => expect(await read(md)).toEqual({ text, notes }))
+})
+
+describe('what stays text', () => {
+  const rows: [string, string, string[], string[][]][] = [
+    ['a mark without a definition', 'x[^1] and ^y^\n', ['x[^1] and ^y^'], []],
+    ['a definition without a mark', 'x\n\n[^1]: n\n', ['x', '[^1]: n'], []],
+    ['a definition of an address without a mark, next to a link of the same words', 'x [^1] [a]\n\n[^2]: https://e.org\n\n[a]: https://e.org\n', ['x [^1] a', '[^2]: https://e.org'], []],
+    ['a second definition of a label', 'x[^1]\n\n[^1]: n\n\n[^1]: m\n', ['x⟦1⟧', '[^1]: m'], [['1', 'n']]],
+    ['a mark in code, one escaped, one with a space', 'x[^1] `[^1]` \\[^1] [^ 1]\n\n[^1]: n\n', ['x⟦1⟧ [^1] [^1] [^ 1]'], [['1', 'n']]],
+    ['a definition in the text of another, or on the line of an item', 'x[^1] y[^2]\n\n[^1]: [^2]: a b\n\n- [^2]: c d\n', ['x⟦1⟧ y[^2]', '[^2]: c d'], [['1', '[^2]: a b']]],
+    ['a definition of which only another of no mark speaks', 'x\n\n[^2]: b b\n\n[^1]: a[^2]\n', ['x', '[^1]: a⟦1⟧'], [['1', 'b b']]],
+    ['a mark in the text of a footnote', 'x[^1]\n\n[^1]: n[^2]\n\n[^2]: m\n', ['x⟦1⟧', '[^2]: m'], [['1', 'n[^2]']]],
+    ['one in a fence', 'x[^1]\n\n```\n[^1]: n\n```\n', ['x[^1]', '[^1]: n'], []],
+  ]
+  for (const [name, md, text, notes] of rows) test(name, async () => expect(await read(md)).toEqual({ text, notes }))
+})
+
+test('the document is a whole Word file: the notes in their part, with their links and pictures', async () => {
+  const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const parts = await unzip(await plainToOffice(`x[^1] [t](https://body.example)\n\n[^1]: [n](https://note.example) ![p](${PNG})\n`, 'markdown'))
+  expect(await parts.text('word/document.xml')).toContain('<w:footnoteReference w:id="1"/>')
+  expect(await parts.text('word/footnotes.xml')).toMatch(/w:type="separator"[^]*<w:footnote w:id="1">/)
+  expect(await parts.text('word/_rels/document.xml.rels')).toContain('body.example')
+  expect(await parts.text('word/_rels/document.xml.rels')).not.toContain('note.example')
+  expect(await parts.text('word/_rels/footnotes.xml.rels')).toMatch(/note\.example[^]*media\//)
+  expect(await parts.text('[Content_Types].xml')).toContain('/word/footnotes.xml')
+  // (and none of it without footnotes)
+  expect((await unzip(await plainToOffice('x[^1]\n', 'markdown'))).paths.join()).not.toContain('footnotes')
+})
+
+test('the PDF has the note at the foot of the page its mark is on', async () => {
+  const blob = await plainToOffice('Text[^1]\n\n[^1]: Note\n', 'markdown')
+  const input = await readDocx(await DocxDocument.open(new OpcPackage(await ZipArchive.open(new BlobSource(blob))), 'word/document.xml'))
+  const [page] = await docxPages(input, { fonts: new FontBook([{ family: 'Calibri', src: testFont({ family: 'Calibri', advance: 1000, space: 500 }) }]), part: async () => null, onWarning: () => {} })
+  const texts = (items: DrawItem[]): Extract<DrawItem, { t: 'text' }>[] => items.flatMap((it) => (it.t === 'text' ? [it] : it.t === 'group' ? texts(it.items) : []))
+  const all = texts(page.items)
+  expect(all.map((t) => t.text).join('')).toMatch(/Text1.*1.*Note/)
+  expect(all.find((t) => t.text.includes('Note'))!.y).toBeGreaterThan(900)
+})
+
+describe('a save', () => {
+  const MD = '---\ntitle: x\n---\n\nFirst word[^long-name] and second[^2].\n\n[^2]:   Kept   as *it* is,\n      also here.\n\n    And __here__.\n\nMiddle.\n\n[^long-name]: Long.\n\nLast.\n'
+  for (const [name, md] of [['as it is', MD], ['with CRLF', MD.replaceAll('\n', '\r\n')], ['with a byte order mark', `\ufeff${MD}`]] as const)
+    test(`of text changed elsewhere keeps every other character: ${name}`, async () => {
+      for (const word of ['First', 'Middle', 'Last']) expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, word)), '!'))).toEqual({ text: md.replace(word, `${word}!`), lost: [] })
+    })
+  test('text typed next to a mark', async () => {
+    expect((await edited(MD, (d) => opInsert(d.ed, caret(spot(d, 'word')), ' more'))).text).toBe(MD.replace('word', 'word more'))
+  })
+  test('a mark deleted takes its definition along, others stay', async () => {
+    const md = 'a[^1] b[^2] c[^1]\n\n[^1]: one\n\n[^2]: two\n\nend\n'
+    const cut = (word: string) => edited(md, (d) => { const at = spot(d, word); opDelete(d.ed, { a: at, f: { ...at, o: at.o + 1 } }) })
+    expect(await cut(' b')).toEqual({ text: 'a[^1] b c[^1]\n\n[^1]: one\n\nend\n', lost: [] })
+    // (the first of two marks: the note is still called)
+    expect(await cut('a')).toEqual({ text: 'a b[^2] c[^1]\n\n[^1]: one\n\n[^2]: two\n\nend\n', lost: [] })
+  })
+  test('Backspace after a mark deletes it whole', async () => {
+    expect((await edited('a[^1]b\n\n[^1]: one\n', (d) => opBackspace(d.ed, caret(spot(d, 'b', false))))).text.trim()).toBe('ab')
+  })
+  test('a definition without a mark is edited as the text it is', async () => {
+    const md = 'x\n\n[^1]: some words\n[m]: https://e.org\n\n[^2]: more\n    text\n'
+    for (const word of ['some', 'text']) expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, word)), '!'))).toEqual({ text: md.replace(word, `${word}!`), lost: [] })
+  })
+  test('text typed like a mark stays text', async () => {
+    const { text } = await edited('a[^1] b\n\n[^1]: one\n', (d) => opInsert(d.ed, caret(spot(d, ' b')), ' [^1]'))
+    expect((await read(text)).text).toEqual(['a⟦1⟧ b [^1]'])
+  })
+})
+
+test('a download has the notes', async () => {
+  const d = await open('a[^x] b[^y]\n\n[^x]: one\n[^y]: two\n')
+  const around = { meta: null, notes: d.notes }
+  expect(docxToMarkdown(d.st.blocks, undefined, { around })).toBe('a[^1] b[^2]\n\n[^1]: one\n\n[^2]: two\n')
+  expect(docxToText(d.st.blocks, around)).toMatch(/one[^]*two/)
+  d.client.destroy()
+})
+
+test('a hostile file takes no time: thousands of marks, definitions and open brackets', async () => {
+  const n = 5000
+  const many = Array.from({ length: n }, (_, i) => `x[^${i}]`).join(' ') + '\n\n' + Array.from({ length: n }, (_, i) => `[^${i}]: n${i}`).join('\n') + '\n'
+  const at = performance.now()
+  expect(render(many).match(/<li id="fn-/g)).toHaveLength(n)
+  for (const md of ['[^'.repeat(50_000), '[^1]'.repeat(50_000) + '\n\n[^1]: a\n', '[^1]:'.repeat(20_000), '[^1]: x\n'.repeat(20_000), '> '.repeat(500) + '[^1]: a[^1]']) render(md)
+  expect(performance.now() - at).toBeLessThan(5000)
+})
+
+describe('@office-engine/markdown', () => {
+  test('footnotes as GitHub writes them, and as text with `footnotes: false`', () => {
+    const md = 'x[^a] y[^a]\n\n[^a]: the note\n'
+    const html = render(md)
+    expect(html).toContain('<sup class="footnote-ref"><a href="#fn-a" id="fnref-a" data-footnote-ref>1</a></sup>')
+    expect(html).toContain('id="fnref-a-2"')
+    expect(html).toContain('<section class="footnotes" data-footnotes>')
+    expect(html.match(/ data-footnote-backref /g)).toHaveLength(2)
+    expect(render(md, { footnotes: false })).not.toMatch(/<sup|<section/)
+    expect(render(md, { footnotes: false })).toContain('x[^a] y[^a]')
+  })
+  test('nothing of a label or a note gets out of the HTML', () => {
+    const html = render('x[^"><img/src=x>]\n\n[^"><img/src=x>]: <script>alert(1)</script> [l](javascript:alert(1))\n')
+    expect(html).not.toMatch(/<img|<script|javascript:/)
+  })
+})

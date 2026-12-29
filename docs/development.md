@@ -102,6 +102,7 @@ In CI they run as ten jobs side by side (`.github/workflows/ci.yml`): `bun test 
 | `color.spec.ts`            | custom colors (system picker, recent list, persistence) in the 3 formats                                                                 |
 | `code.spec.ts`             | code blocks in Markdown and source files: syntax colors, editing, bytes and line breaks kept                                             |
 | `markdown-math.spec.ts`    | TeX math in Markdown: drawn as MathML, edited around, saved as written, printed and exported                                             |
+| `markdown-footnotes.spec.ts` | footnotes of a Markdown file: the list below the pages, from mark to note and back, Find, copy, delete, cut and paste, downloads       |
 | `comments.spec.ts`         | comments in the 3 formats: on a selection / cell / slide, replies, mentions, resolve, undo, saved                                        |
 | `comments-collab.spec.ts`  | comments in a shared room                                                                                                                |
 | `collab.spec.ts`           | two editors on `scripts/collab-server.ts`: live edits, presence, File menu in a room                                                     |

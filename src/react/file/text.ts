@@ -806,7 +806,13 @@ function merged(runs: Inline[]): Inline[] {
 }
 
 /** on the clipboard of a document read from Markdown, a run keeps which constructs of the file it shows (see `Run.mk`) */
-const tagged = (html: string, r: Inline, clipboard: boolean) => (clipboard && r.t === 'text' && r.mk ? `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>` : html)
+const tagged = (html: string, r: Inline, clipboard: boolean) => {
+  if (!clipboard) return html
+  if (r.t === 'text' && r.mk) return `<span data-oe-mk="${hEsc(r.mk)}">${html}</span>`
+  // (a footnote's mark, see `footnoteKey`)
+  const { copyOf } = r as { copyOf?: string }
+  return copyOf ? `<span data-oe-note="${hEsc(copyOf)}">${html}</span>` : html
+}
 
 function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = false, clipboard = false, looks = false): string {
   let out = ''

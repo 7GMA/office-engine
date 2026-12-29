@@ -8,7 +8,7 @@
  */
 import { findMath } from '../math/scan'
 import { namedReference } from './entities'
-import type { Construct, Inline } from './tree'
+import type { Construct, Inline, NoteText } from './tree'
 
 export interface Reference {
   href: string
@@ -39,6 +39,8 @@ export interface References {
    * long definition used many times made a page as large as their product. A use that does not fit is text.
    */
   left: number
+  /** the footnotes defined, by their label with its `^`: what is read as a mark of one */
+  notes?: Map<string, NoteText>
 }
 
 const PUNCTUATION = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
@@ -411,6 +413,27 @@ function tree(items: Item[]): Inline[] {
   return root
 }
 
+/** the footnote that the brackets from `i` to `end`, `[^label]`, are a mark of, if they are */
+function footnote(s: string, i: number, end: number, refs: References): NoteText | undefined {
+  const note = refs.notes?.get(normalizeLabel(s.slice(i + 1, end - 1)))
+  // (a second definition of a label is text; a link or a picture is one also with a footnote's label as its text)
+  if (!note || (i === 0 && s[end] === ':') || (s[end] === '(' ? inlineTail(s, end) : s[end] === '[' && linked(s, end, refs))) return undefined
+  return note
+}
+
+/** whether a footnote's mark stands at `i` */
+function marked(s: string, i: number, refs: References): boolean {
+  const mark = /\[\^[^\]\s]{1,200}\]/y
+  mark.lastIndex = i
+  return mark.test(s) && !!footnote(s, i, mark.lastIndex, refs)
+}
+
+/** whether the `[…]` at `i` names a link definition */
+function linked(s: string, i: number, refs: References): boolean {
+  const end = labelEnd(s, i)
+  return end > 0 && refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))
+}
+
 /** a text with nothing in it to read */
 const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 
@@ -654,7 +677,7 @@ export function parseInline(s: string, refs: References, math: boolean, tags = f
         i = end < 0 ? i + 1 : end
       }
     } else if (c === '!') {
-      if (s[i + 1] === '[') {
+      if (s[i + 1] === '[' && !(refs.notes && marked(s, i + 1, refs))) {
         openBracket(true, i + 2)
         text('![')
         i += 2
@@ -663,14 +686,20 @@ export function parseInline(s: string, refs: References, math: boolean, tags = f
         i++
       }
     } else if (c === '[') {
-      if (made && s[i + 1] === '^') {
+      if ((made || refs.notes) && s[i + 1] === '^') {
         const mark = /\[\^[^\]\s]{1,200}\]/y
         mark.lastIndex = i
         if (mark.test(s)) {
           const end = mark.lastIndex
-          const c = note('footnote', i, end)!
+          const c = note('footnote', i, end)
+          const of = footnote(s, i, end, refs)
+          if (of) {
+            items.push({ t: 'note', note: of, ...(c ? { made: c } : {}) })
+            i = end
+            continue
+          }
           // (nothing makes a link of it: it is one piece of the text)
-          if (s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          if (c && s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue

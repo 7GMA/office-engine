@@ -520,6 +520,12 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         } else if (words) add(toRun(words, c), el)
         continue
       }
+      // (so does a footnote's mark: read as its number, it says which)
+      const mark = c.paste && rich ? el.getAttribute('data-oe-note') : null
+      if (mark && el.textContent) {
+        add({ ...toRun(el.textContent, { ...styleIn(el, c, layout), va: 'sup' }), ...{ copyOf: mark } }, el)
+        continue
+      }
       if (el.tagName === 'TABLE' && tables) {
         cur = null
         // (a file's caption is a paragraph before the table)

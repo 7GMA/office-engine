@@ -400,6 +400,31 @@
 }
 .de-doc a { color: inherit; text-decoration: inherit; }
 .de-doc a[data-anchor] { cursor: pointer; }
+/* the footnotes of a Markdown document, below its last page */
+.de-notes {
+  position: absolute;
+  background: var(--de-page, #fff);
+  box-shadow: var(--de-shadow);
+}
+.de-note { display: flex; gap: 8px; }
+.de-note + .de-note { margin-top: 6px; }
+.de-note > div { flex: 1; min-width: 0; }
+/* (a footnote's text starts with the space that keeps its number apart in Word) */
+.de-note > div > :first-child { margin-left: -0.23em; }
+.de-note > button {
+  flex: none;
+  align-self: flex-start;
+  min-width: 1.6em;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 9pt;
+  color: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.de-doc a[data-note-to] { cursor: pointer; }
 .de-hf {
   position: absolute;
   left: 0;
