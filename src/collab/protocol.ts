@@ -134,14 +134,16 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
+ * - 61: `<sup>` and `<sub>` in a Markdown file are raised and lowered text, not text, so the places in its paragraphs are
+ *   others (each copy reads the upload itself; see `MARKDOWN_REV`)
  */
-export const OPS_REV = 56
+export const OPS_REV = 61
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 10
+export const MARKDOWN_REV = 61
 
 /** the same for the document an HTML file opens as */
 export const HTML_REV = 49

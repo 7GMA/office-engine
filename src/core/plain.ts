@@ -20,7 +20,7 @@ import { describeBinary, isZip, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
-import { BOLD, CODE, ITALIC, STRIKE, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
+import { BOLD, CODE, ITALIC, STRIKE, SUB, SUP, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
 
@@ -311,6 +311,7 @@ function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean
       ...(r.m & ITALIC ? { i: true } : {}),
       ...(r.m & STRIKE ? { strike: true } : {}),
       ...(r.m & CODE ? { font: 'Courier New' } : {}),
+      ...(r.m & SUP ? { va: 'sup' as const } : r.m & SUB ? { va: 'sub' as const } : {}),
     }
     const link = { ...(r.href ? { href: r.href } : {}), ...(r.mk ? { mk: r.mk } : {}) }
     if (r.href) Object.assign(set, { u: 'single', color: '#0563c1' })

@@ -279,7 +279,7 @@ function codeSpan(text: string): string {
 }
 
 /** what a paragraph is made of, as far as Markdown tells looks apart */
-type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; href?: string } | { t: 'raw'; md: string }
+type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string }
 
 function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures): Seg[] {
   const out: Seg[] = []
@@ -302,10 +302,10 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    const seg: Seg = { t: 'text', text: r.text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
+    const seg: Seg = { t: 'text', text: r.text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
-    if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.href === seg.href) last.text += seg.text
+    if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
     else out.push(seg)
   }
   return out
@@ -363,13 +363,15 @@ class Out {
 
 /**
  * One run's text between its marks, the spaces around the words outside them. Where `**`, `*` or `~~` would not be
- * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used.
+ * read as marks (inside a word next to punctuation, or against other marks), the elements Markdown allows are used,
+ * as they are for raised and lowered text, which has no marks.
  */
 function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: string | undefined): string {
   const core = text.trim()
   if (!core) return text
   const lead = text.slice(0, text.indexOf(core[0]))
   const trail = text.slice(text.lastIndexOf(core[core.length - 1]) + 1)
+  if (x.va) return `${lead}<${x.va}>${mdText({ ...x, va: undefined }, core, new Out('>'), '<')}</${x.va}>${trail}`
   const body = x.code ? codeSpan(core) : mdEsc(core)
   if (!x.b && !x.i && !x.s) return lead + body + trail
   const before = lead ? ' ' : out.last
@@ -397,7 +399,7 @@ function mdText(x: Extract<Seg, { t: 'text' }>, text: string, out: Out, after: s
 function following(segs: Seg[], k: number): string | undefined {
   const n = segs[k + 1]
   if (!n) return undefined
-  return n.t === 'text' && !n.b && !n.i && !n.s && !n.code && !n.href ? n.text[0] : '.'
+  return n.t === 'text' && !n.b && !n.i && !n.s && !n.code && !n.va && !n.href ? n.text[0] : '.'
 }
 
 /** segments as Markdown; `before`: the character they stand after */
