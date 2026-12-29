@@ -33,6 +33,22 @@ const go = async (v: Viewer, text: string) => {
 }
 const tab = (v: Viewer) => v.page.locator('.de-tab[role=tab][aria-selected=true]').innerText()
 const card = (v: Viewer) => v.page.locator('.de-prompt-card')
+/** the cell shows what was typed: it is entered in the worker, a moment after the key */
+const shows = async (v: Viewer, ref: string, text: string) => {
+  for (let i = 0; i < 50 && (await v.shown(ref)) !== text; i++) await v.page.waitForTimeout(50)
+  expect([ref, await v.shown(ref)]).toEqual([ref, text])
+}
+/** where it is once it stands still: the card of the cell before goes, and that of this one is placed, a moment after the key */
+const still = async (l: ReturnType<typeof card>) => {
+  let was = ''
+  for (let i = 0; i < 50; i++) {
+    const b = await l.boundingBox()
+    if (b && JSON.stringify(b) === was) return b
+    was = JSON.stringify(b)
+    await l.page().waitForTimeout(50)
+  }
+  throw new Error(`not still: ${was}`)
+}
 
 test('an address, a range and a name typed in the Name box are gone to; the keys are the grid’s again', async () => {
   const v = await open()
@@ -41,7 +57,7 @@ test('an address, a range and a name typed in the Name box are gone to; the keys
   await v.page.keyboard.type('here')
   await v.page.keyboard.press('Enter')
   await says(v, 'D121')
-  expect(await v.shown('D120')).toBe('here')
+  await shows(v, 'D120', 'here')
   await go(v, 'b3:a1')
   await says(v, 'A1:B3')
   await go(v, 'rate')
@@ -105,13 +121,13 @@ test('the Name box is clicked while a cell is typed in: that is entered, and wha
   await v.page.keyboard.type('kept')
   await go(v, 'B9')
   await says(v, 'B9')
-  expect(await v.shown('A8')).toBe('kept')
+  await shows(v, 'A8', 'kept')
   // in the formula bar
   await v.page.locator('.de-fx-input').click()
   await v.page.keyboard.type('bar')
   await go(v, 'B10')
   await says(v, 'B10')
-  expect(await v.shown('B9')).toBe('bar')
+  await shows(v, 'B9', 'bar')
   // a formula half typed, with its bracket open
   await v.page.keyboard.type('=SUM(A1:A3')
   await go(v, 'A9')
@@ -153,7 +169,7 @@ test('a cell typed in is left for another field: the keyboard stays there', asyn
   await outside.click()
   await v.page.keyboard.type('page')
   expect(await outside.inputValue()).toBe('page')
-  expect(await v.shown('A8')).toBe('one')
+  await shows(v, 'A8', 'one')
   await v.clickCell('A9')
   await v.page.keyboard.type('two')
   const size = v.page.locator('input[aria-label="Font size"]')
@@ -161,7 +177,7 @@ test('a cell typed in is left for another field: the keyboard stays there', asyn
   await v.page.keyboard.press('ControlOrMeta+a')
   await v.page.keyboard.type('20')
   await v.page.keyboard.press('Enter')
-  expect(await v.shown('A9')).toBe('two')
+  await shows(v, 'A9', 'two')
   // while a cell of another sheet is pointed at, the font size goes with that sheet: the keys are the grid's
   await v.clickCell('A10')
   await v.page.keyboard.type('=')
@@ -315,8 +331,7 @@ test('a cell with a note and an input message: one stands under the other, also 
     for (const ref of cells) {
       await go(v, ref)
       await v.page.waitForFunction((t) => document.querySelector('.de-note-card')?.textContent?.includes(t), `note of ${ref},`)
-      await card(v).waitFor()
-      const [n, c, g] = [(await note.boundingBox())!, (await card(v).boundingBox())!, (await v.page.locator('.de-grid').boundingBox())!]
+      const [n, c, g] = [await still(note), await still(card(v)), (await v.page.locator('.de-grid').boundingBox())!]
       const apart = n.y + n.height <= c.y || c.y + c.height <= n.y || n.x + n.width <= c.x || c.x + c.width <= n.x
       const seen = [n, c].every((b) => b.x >= g.x - 1 && b.y >= g.y - 1 && b.x + b.width <= g.x + g.width + 1 && b.y + b.height <= g.y + g.height + 1 && b.height > 30)
       expect({ width, ref, apart, seen }).toEqual({ width, ref, apart: true, seen: true })
@@ -343,8 +358,7 @@ test('the note and the message stand beside their cell in a sheet from the right
     const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await src.arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true }, { viewport: { width: 900, height: 600 } })
     const at = async (selector: string) => {
       const l = v.page.locator(selector)
-      await l.waitFor()
-      const b = (await l.boundingBox())!
+      const b = await still(l)
       return { ...b, scale: b.width / (await l.evaluate((el) => (el as HTMLElement).offsetWidth)) }
     }
     const g = (await v.page.locator('.de-grid').boundingBox())!
@@ -374,9 +388,9 @@ test('a note that is always shown on the sheet is not covered by the message of 
   const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await src.arrayBuffer()).toString('base64')}`, type: 'xlsx', editable: true }, { viewport: { width: 700, height: 470 } })
   for (const ref of ['B3', 'B14']) {
     await go(v, ref)
-    await card(v).waitFor()
-    const n = (await v.page.locator('.de-note', { hasText: `Shown ${ref}` }).boundingBox())!
-    const c = (await card(v).boundingBox())!
+    await says(v, ref)
+    const n = await still(v.page.locator('.de-note', { hasText: `Shown ${ref}` }))
+    const c = await still(card(v))
     expect({ ref, apart: n.y + n.height <= c.y || c.y + c.height <= n.y || n.x + n.width <= c.x || c.x + c.width <= n.x }).toEqual({ ref, apart: true })
     const g = (await v.page.locator('.de-grid').boundingBox())!
     expect(c.y >= g.y && c.y + c.height <= g.y + g.height + 1).toBe(true)
