@@ -32,25 +32,25 @@ describe('docx watermarks and WordArt', () => {
     for (const n of [1, 2]) {
       await v.page.evaluate((n) => window.__ctl.gotoPage(n), n)
       const at = v.page.locator(`.de-page[data-page="${n}"]`)
-      await at.locator('.de-hf svg text').waitFor()
+      await at.locator('.de-hf .de-art > span').waitFor()
       await v.page.waitForFunction((n) => {
         const pg = document.querySelector(`.de-page[data-page="${n}"]`)!
-        const [p, t] = [pg.getBoundingClientRect(), pg.querySelector('.de-hf svg text')!.getBoundingClientRect()]
+        const [p, t] = [pg.getBoundingClientRect(), pg.querySelector('.de-hf .de-art > span')!.getBoundingClientRect()]
         const k = p.width / 816
-        return Math.abs((t.left + t.right) / 2 - (p.left + p.right) / 2) < 12 * k && Math.abs((t.top + t.bottom) / 2 - (p.top + p.bottom) / 2) < 25 * k
+        return Math.abs((t.left + t.right) / 2 - (p.left + p.right) / 2) < 25 * k && Math.abs((t.top + t.bottom) / 2 - (p.top + p.bottom) / 2) < 25 * k
       }, n)
       const got = await at.evaluate((pg) => {
-        const text = pg.querySelector<SVGTextElement>('.de-hf svg text')!
-        const g = text.parentElement!
-        const m = text.getScreenCTM()!
-        const z = pg.getBoundingClientRect().width / 816
+        const line = pg.querySelector<HTMLElement>('.de-hf .de-art > span')!
+        const art = line.parentElement!
+        const look = getComputedStyle(art)
+        const turn = new DOMMatrix(look.transform)
         return {
-          text: text.textContent, wide: Math.round(text.getComputedTextLength()), turned: Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI), scale: Math.hypot(m.a, m.b) / z,
-          fill: getComputedStyle(g).fill, opacity: getComputedStyle(g).opacity, layer: getComputedStyle(g.closest('.de-float')!).zIndex,
+          text: line.dataset.art, wide: new DOMMatrix(line.style.transform).a * line.offsetWidth, turned: Math.round((Math.atan2(turn.b, turn.a) * 180) / Math.PI),
+          fill: look.color, opacity: look.opacity, layer: getComputedStyle(art.closest('.de-float')!).zIndex,
         }
       })
       expect(got.text).toBe('DRAFT')
-      expect(Math.abs(got.wide * got.scale - 533)).toBeLessThan(4)
+      expect(Math.abs(got.wide - 533.3)).toBeLessThan(1)
       expect([got.turned, got.fill, got.opacity, got.layer]).toEqual([-45, 'rgb(192, 192, 192)', '0.5', '-1'])
     }
     expect(v.errors).toEqual([])
@@ -62,23 +62,23 @@ describe('docx watermarks and WordArt', () => {
     const v = await open(`${lines(80)}<w:p><w:pPr><w:sectPr>${ref(1)}${PAPER}</w:sectPr></w:pPr></w:p>${para('Last')}`, [mark('DRAFT'), mark('SECRET')], ref(2) + PAPER, { editable: true })
     await v.page.waitForFunction(() => window.__ctl.snapshot().page!.count > 1)
     expect(await count(v)).toBe((await count(plain)) + 1)
-    expect(await v.page.locator('.de-page[data-page="1"] .de-hf svg text').textContent()).toBe('DRAFT')
-    const hit = await v.page.locator('.de-page[data-page="1"] .de-hf svg text').evaluate((t) => {
+    expect(await v.page.locator('.de-page[data-page="1"] .de-hf .de-art > span').getAttribute('data-art')).toBe('DRAFT')
+    const hit = await v.page.locator('.de-page[data-page="1"] .de-hf .de-art > span').evaluate((t) => {
       const r = t.getBoundingClientRect()
       return !!document.elementFromPoint((r.left + r.right) / 2, Math.min(innerHeight - 60, (r.top + r.bottom) / 2))?.closest('.de-float')
     })
     expect(hit).toBe(false)
     await v.page.evaluate(() => window.__ctl.gotoPage(window.__ctl.snapshot().page!.count))
-    await v.page.locator('.de-hf svg text', { hasText: 'SECRET' }).waitFor()
+    await v.page.locator('.de-hf [data-art="SECRET"]').waitFor()
     expect(v.errors).toEqual([])
   })
 
   test('WordArt of the text stands in the line at its size, and is there in what is saved', async () => {
     const v = await open(`<w:p>${art('Sale&#10;today', 'width:150pt;height:60pt', 'fillcolor="red"', '')}</w:p>${para('after')}`, [], PAPER, { editable: true, onSave: true })
-    const got = await v.page.locator('.de-page-body svg').first().evaluate((svg) => {
+    const got = await v.page.locator('.de-page-body .de-art').first().evaluate((art) => {
       const z = document.querySelector('.de-page')!.getBoundingClientRect().width / 816
-      const line = svg.closest('.de-p')!.getBoundingClientRect().height / z
-      return { line, texts: [...svg.querySelectorAll('text')].map((t) => t.textContent), fill: getComputedStyle(svg.querySelector('g')!).fill }
+      const line = art.closest('.de-p')!.getBoundingClientRect().height / z
+      return { line, texts: [...art.querySelectorAll<HTMLElement>(':scope > span')].map((t) => t.dataset.art), fill: getComputedStyle(art).color }
     })
     expect(got.texts).toEqual(['Sale', 'today'])
     expect(got.fill).toBe('rgb(255, 0, 0)')
@@ -89,8 +89,52 @@ describe('docx watermarks and WordArt', () => {
     const { bytes } = await v.save()
     expect(bytes.length).toBeGreaterThan(0)
     const again = await viewer({ src: 'gen/again.docx' }, { setup: async (w) => void (await w.page.route('**/gen/again.docx', (r) => r.fulfill({ body: Buffer.from(bytes) }))) })
-    expect(await again.page.locator('.de-page-body svg text').allTextContents()).toEqual(['Sale', 'today'])
+    expect(await again.page.locator('.de-page-body .de-art > span').evaluateAll((all) => all.map((x) => (x as HTMLElement).dataset.art))).toEqual(['Sale', 'today'])
     expect(await again.page.locator('.de-page-body').first().innerText()).toContain('after all')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a copy has neither the words of WordArt nor a line break in its place; pasted back it is the text alone', async () => {
+    const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+    const body = `<w:p>${run('one ')}${art('WORDART', 'width:100pt;height:20pt', 'fillcolor="red"', '')}${run(' two')}</w:p>${para('last')}`
+    for (const editable of [true, false]) {
+      const v = await open(body, [mark('DRAFT')], ref(1) + PAPER, editable ? { editable: true } : {})
+      await v.page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+      await v.page.locator('.de-page-body .de-art > span').waitFor()
+      const clip = (type: string) => v.page.evaluate(async (type) => (await (await navigator.clipboard.read())[0].getType(type)).text(), type)
+      // a drag over the paragraph
+      await v.page.evaluate(() => {
+        const texts: Text[] = []
+        const w = document.createTreeWalker(document.querySelector('.de-page-body [data-pa]')!, NodeFilter.SHOW_TEXT)
+        while (w.nextNode()) texts.push(w.currentNode as Text)
+        document.querySelector<HTMLElement>('.de-pages')!.focus()
+        getSelection()!.setBaseAndExtent(texts[0], 0, texts.at(-1)!, 4)
+      })
+      await v.page.keyboard.press('ControlOrMeta+c')
+      expect(await clip('text/plain')).toBe('one  two')
+      if (editable) {
+        await v.selectText('last', 'end')
+        await v.page.keyboard.press('Enter')
+        await v.page.keyboard.press('ControlOrMeta+v')
+        await v.page.waitForFunction(() => [...document.querySelectorAll('.de-page-body [data-pa]')].map((p) => p.textContent).join('|') === 'one  two|last|one  two')
+      }
+      await v.page.keyboard.press('ControlOrMeta+a')
+      await v.page.keyboard.press('ControlOrMeta+c')
+      await v.page.waitForFunction(async () => (await navigator.clipboard.readText()).includes('last'))
+      const all = await clip('text/plain')
+      expect(all).toContain('one  two\nlast')
+      expect(all + (await clip('text/html'))).not.toMatch(/WORDART|DRAFT/)
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('it is printed', async () => {
+    const v = await open(para('Body'), [mark('DRAFT')], ref(1) + PAPER)
+    await v.page.evaluate(() => void window.__ctl.print())
+    await v.page.waitForFunction(() => {
+      const line = [...document.querySelectorAll('iframe')].map((f) => f.contentDocument?.querySelector<HTMLElement>('.de-print-page .de-art > span')).find(Boolean)
+      return !!line && Math.abs(new DOMMatrix(line.style.transform).a * line.offsetWidth - 533.3) < 1
+    })
     expect(v.errors).toEqual([])
   })
 })

@@ -546,6 +546,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
 .de-draw, .de-float { position: absolute; pointer-events: none; }
 .de-draw { left: 0; top: 0; }
+/* WordArt: its text is drawn from here, so that it is no text of the paragraph (not selected, not copied) */
+.de-art { position: absolute; inset: 0; pointer-events: none; -webkit-user-select: none; user-select: none; direction: ltr; }
+.de-art > span { position: absolute; left: 0; top: 0; font-size: 100px; line-height: 0; white-space: pre; transform-origin: 0 0; }
+.de-art > span::before { content: attr(data-art); }
+.de-art > span::after { content: ''; display: inline-block; height: 1em; }
 /* TeX math ($…$, $$…$$ in Markdown): MathML drawn by the browser */
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }
