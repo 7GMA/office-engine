@@ -124,6 +124,24 @@ test('ten notes and more, in text smaller than the document’s: each is one lin
   }
 }, 90_000)
 
+test('lines closer than their text is high are lines of their own; a raised number and the note after it, from either side, are one', async () => {
+  const run = (text: string, pt: number, more = '') => `<w:r><w:rPr>${more}<w:sz w:val="${pt * 2}"/></w:rPr>${text}</w:r>`
+  const w = (s: string) => `<w:t xml:space="preserve">${s}</w:t>`
+  const up = '<w:vertAlign w:val="superscript"/>'
+  const lead = 'a first line with a good many words in it '
+  const two = [[11, 18, 'w:line="240" w:lineRule="exact"'], [10, 24, 'w:line="280" w:lineRule="exact"'], [11, 28, 'w:line="240" w:lineRule="atLeast"'], [8, 24, 'w:line="168" w:lineRule="auto"']] as const
+  const v = await open(
+    two.map(([a, b, spacing]) => `<w:p><w:pPr><w:spacing ${spacing}/></w:pPr>${run(w(lead), a)}${run('<w:br/>', a)}${run(w('Big'), b)}</w:p>`).join('') +
+      `<w:p>${run(w('1'), 9, up)}${run(w(' note'), 9)}</w:p><w:p>${run(w('1'), 9, up)}${run('<w:tab/>', 9)}${run(w('note'), 9)}</w:p><w:p><w:pPr><w:bidi/></w:pPr>${run(w('1'), 9, up + '<w:rtl/>')}${run(w(' הערה'), 9, '<w:rtl/>')}</w:p>`,
+    { ...parts([]), rPrDefault: '<w:sz w:val="24"/>' },
+  )
+  const lines = await v.page.evaluate(async (file) => {
+    const { paraLines } = (await import(file)) as { paraLines(el: HTMLElement): { ys: number[] } }
+    return [...document.querySelectorAll<HTMLElement>('.de-page-inner .de-p')].map((el) => paraLines(el).ys.length - 1)
+  }, `/@fs${import.meta.dir}/../src/react/docx/measure.ts`)
+  expect(lines).toEqual([2, 2, 2, 2, 1, 1, 1])
+})
+
 test('a document with no note asks for none', async () => {
   const v = await open(p('Plain'), {})
   expect(await v.page.locator('.de-page-notes, .de-endnote').count()).toBe(0)
