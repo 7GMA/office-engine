@@ -304,7 +304,7 @@ export async function readChartSheet(wb: XlsxWorkbook, path: string): Promise<Sh
 }
 
 /** a frame that holds no chart (a slicer's, a diagram's): the file's Fallback says what stands there */
-const frameUndrawn = (held: XEl[]) => held.some((e) => e.n === 'graphicFrame' && !desc(e, 'graphicData')?.a.uri?.includes('chart'))
+const frameUndrawn = (held: XEl[]) => held.some((e) => e.n === 'graphicFrame' && !desc(e, 'chart'))
 
 /** The pictures, charts and shapes on the workbook's sheet `sheet`, in the order they are drawn */
 export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promise<SheetDrawing[]> {
