@@ -25,7 +25,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trac
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { withMarkers, withNotes, markerIn } from './markers'
-import { collapsed, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, deadFields, deleteRange, formatRange, insertText, linkOf, linkOver, linkSpan, markRange, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -182,7 +182,7 @@ const pidsIn = (b: Block | undefined): number[] =>
   b?.t !== 'tbl' ? [] : b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap((x) => (x.t === 'p' && x.pid !== undefined ? [x.pid] : pidsIn(x)))))
 
 /** edits that are not the author's own typing: never turned into tracked changes */
-const UNTRACKED = new Set(['undo', 'redo', 'collab', 'accept', 'reject', 'restore'])
+const UNTRACKED = new Set(['undo', 'redo', 'collab', 'accept', 'reject', 'restore', 'unlink'])
 
 const sliceRunsOf = (p: Paragraph, a: number, b: number) => splitRuns(splitRuns(p.runs as RRun[], b)[0], a)[1] as Inline[]
 
@@ -667,7 +667,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (part(a[0] - 1, first) || part(b[0] + 1, last)) return null
     const between = this.st.blocks.slice(a[0] + 1, b[0]).filter((x): x is Paragraph => x.t === 'p' && x.pid !== undefined)
     this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
-    const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...splitRuns(last.runs as RRun[], e.o)[1]])
+    // (the marks of a field the range holds only a part of stay, as in any deletion: see `staying`)
+    const all = [first, ...between, last].flatMap((p) => p.runs as RRun[])
+    const stays = staying(all, s.o, plen(all) - plen(last.runs as RRun[]) + e.o)
+    const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...stays, ...splitRuns(last.runs as RRun[], e.o)[1]])
     const next: Block[] = [this.join(first, last, runs)]
     for (let i = a[0] + 1; i <= b[0] + 1; i++) {
       const x = this.st.blocks[i]
@@ -1207,9 +1210,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const para = (p: Paragraph, pa: string) => {
       let o = 0
       const seen = new Set<string>()
+      for (const id of p.br?.cm ?? []) if (!out.has(id)) out.set(id, { pa, o, quote: '' })
       for (const r of p.runs) {
         if (r.t === 'box') for (const b of r.blocks) if (b.t === 'p') para(b, pa)
-        if ((r.t === 'text' || r.t === 'img') && r.cm) {
+        if (r.cm) {
           for (const id of r.cm) {
             if (!out.has(id)) out.set(id, { pa, o, quote: '' })
             // paragraphs are joined by a space
@@ -2790,6 +2794,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const caret = sel
     const inLink = collapsed(sel) ? linkSpan((this.para(sel.a.pa)?.runs ?? []) as RRun[], sel.a.o) : null
     if (inLink) sel = { a: { pa: sel.a.pa, o: inLink[0] }, f: { pa: sel.a.pa, o: inLink[1] } }
+    if (!collapsed(sel)) sel = this.wholeFieldLinks(sel)
     if (!url) {
       this.patchRuns(sel, (r) => (r.t === 'text' ? unlinked(r) : { ...r, href: undefined, lk: undefined }), caret, {})
       return
@@ -2808,10 +2813,31 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.patchRuns(sel, (r) => (r.t === 'text' ? { ...r, href, lk, s: { ...(r.s ?? {}), ...LINK_LOOK }, d: withLink(r.d, style) } : r.t === 'img' ? { ...r, href, lk } : { ...r, lk }), caret, { lk })
   }
 
+  /**
+   * `sel` with a link made by a field taken whole where it is taken in part: such a link is its field, which stays or
+   * goes as one.
+   */
+  private wholeFieldLinks(sel: Sel): Sel {
+    const [s, e] = ordered(this, sel)
+    const out = [s, e].map((at, end) => {
+      const runs = (this.para(at.pa)?.runs ?? []) as RRun[]
+      let pos = 0
+      const spans = runs.map((r) => ({ a: pos, b: (pos += rlen(r)), link: r.lk?.startsWith('f:') ? r.lk : undefined }))
+      let k = spans.findIndex((x) => (end ? x.a < at.o && at.o <= x.b : x.a <= at.o && at.o < x.b))
+      const link = spans[k]?.link
+      if (!link) return at
+      while (spans[k + (end ? 1 : -1)]?.link === link) k += end ? 1 : -1
+      return { pa: at.pa, o: end ? spans[k].b : spans[k].a }
+    })
+    return { a: out[0], f: out[1] }
+  }
+
   /** applies `fn` to the text runs inside the selection; `caret`: the selection afterwards; `link`: the link put there, if any */
   private patchRuns(sel: Sel, fn: (r: RRun) => RRun, caret = sel, link?: { lk?: string }) {
     const r = this.selectedParas(sel)
     if (!r) return
+    /** where the marks of fields that go with their link were, by paragraph */
+    const gone = new Map<string, number[]>()
     let pas = r.pas
     let next = pas.map((pa, i) => {
       const p = this.para(pa)!
@@ -2820,11 +2846,26 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [left, rest] = splitRuns(p.runs as RRun[], a)
       const [mid, right] = splitRuns(rest, b - a)
       // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it)
-      return this.withRuns(p, [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right])
+      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right]
+      // (a link made by a field is its marks: taken out here, in the model, as they count as characters there)
+      const dead = link ? deadFields(p.runs as RRun[], runs) : undefined
+      if (dead?.size) {
+        let o = 0
+        const at: number[] = []
+        runs.forEach((x, k) => {
+          if (dead.has(k)) at.push(o)
+          o += rlen(x)
+        })
+        gone.set(pa, at)
+        runs = runs.filter((_, k) => !dead.has(k))
+      }
+      return this.withRuns(p, runs)
     })
     if (link) ({ pas, next } = this.linkBreaks(r, next, link.lk))
     // (converted again: how the text looks under a link, or without one, is what the file written says)
-    this.replace(pas, next, caret, { label: 'format', want: true })
+    const moved = (at: Pos): Pos => ({ pa: at.pa, o: at.o - (gone.get(at.pa)?.filter((o) => o < at.o).length ?? 0) })
+    // (taking a field's marks out is part of the link's change, not of the text: it is not tracked)
+    this.replace(pas, next, gone.size ? { a: moved(caret.a), f: moved(caret.f) } : caret, { label: gone.size ? 'unlink' : 'format', want: true })
   }
 
   /**
@@ -2895,10 +2936,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel) return
     const p = this.para(sel.f.pa)
     if (!p || sel.f.pa.includes('.')) return
-    const [l, r] = splitRuns(p.runs as RRun[], sel.f.o)
+    const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
+    const [l, r] = splitRuns(p.runs as RRun[], o)
     const [a, b] = this.split(p, l, r, false)
     const b2 = { ...b, pb: true, pd: { ...(b.pd ?? {}), pageBreak: true } }
-    this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [sel.f.o, plen(r)] })
+    this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [o, plen(r)] })
   }
 
   /** scales the selected image (factor) or fits it to the page width */
@@ -3121,7 +3163,9 @@ export class DocxEditor implements RichHost<Paragraph> {
         .filter((q) => !q.table)
         .map((q) => ({ ...mk(), runs: q.runs, edited: true }))
     const t: Table = { ...tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan }))), this.widthAt(bi), mk), tid: this.nextPid++ }
-    const [l, r] = splitRuns(p.runs as RRun[], s.o)
+    // (a field is not cut by what goes between the two halves)
+    const o = outOfInstruction(p.runs as RRun[], s.o, true)
+    const [l, r] = splitRuns(p.runs as RRun[], o)
     let next: Block[]
     let caret: string
     if (!plen(l) && this.prevParaPid(bi) !== undefined && !(this.st.blocks[bi - 1] && sameBlock(this.st.blocks[bi - 1], p))) {
@@ -3130,7 +3174,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       caret = String(bi + 1)
     } else {
       const [a, b] = this.split(p, l, r, false)
-      this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), s.o)
+      this.movesText([p], [a, b].map((x) => [x.pid!, linesOf([x])]), o)
       next = [a, t, b]
       caret = String(bi + 2)
     }
@@ -3813,9 +3857,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const gone = sliceRuns(runs, a, b).filter((r) => (r as Inline).tc?.k === 'del')
     // (suggesting: nothing of it goes, and the new text is put beside it)
     if (!gone.length || this.tracking) return opInsert(this, sel, text)
-    const rest = normalize([...splitRuns(runs, a)[0], ...gone, ...splitRuns(runs, b)[1]])
+    const rest = normalize([...splitRuns(runs, a)[0], ...staying(runs, a, b, (r) => (r as Inline).tc?.k === 'del'), ...splitRuns(runs, b)[1]])
     const at = { pa, o: a + text.length }
-    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b)))], { a: at, f: at }, { label: 'type', keep: [a, plen(runs) - b], want: true })
+    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b), undefined, standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', keep: [a, plen(runs) - b], want: true })
   }
 
   // ---------------------------------------------------------------- paint format
