@@ -63,6 +63,101 @@ describe('dates', () => {
     expect(await replace(o, '30', '31')).toEqual(null)
     expect(await raw(o, 4)).toBe('1.25')
   })
+  test('with fewer digits or letters than the format writes, a cell stays', async () => {
+    const DAY = 43835 // 2020-01-05
+    const table: [string, number, string, string, string | null][] = [
+      // what the maintainer found
+      ['d-mmm-yy', DATE, '25', '30', '9-Dec-30'],
+      ['yyyy-mm-dd', DAY, '0', '', null],
+      ['yyyymmdd', DATE, '12', '1', null],
+      // a year
+      ['yyyy', DATE, '2025', '30', null],
+      ['yyyy', DATE, '2025', '2030', '2030'],
+      ['yyyy', DATE, '20', '', null],
+      ['yy', DATE, '25', '5', null],
+      ['yy', DATE, '25', '2030', null],
+      ['d/m/yy', DATE, '9/12/25', '9/12/2030', null],
+      // the day, the month, the time in two digits
+      ['dd/mm/yyyy', DATE, '09', '9', null],
+      ['dd/mm/yyyy', DATE, '/12/', '/1/', null],
+      ['dd', DATE, '09', '9', null],
+      ['hh:mm:ss', 0.4, '09', '9', null],
+      ['hh:mm:ss', 0.4, '36', '6', null],
+      ['h:mm', 0.4, '36', '3', null],
+      ['h:mm', 0.4, '9', '10', '10:36'],
+      // in one or two: a zero in front says the same
+      ['d/m/yyyy', DATE, '9/12', '08/01', '8/1/2025'],
+      ['h:mm', 0.4, '9:36', '08:15', '8:15'],
+      // one that would be none
+      ['h:mm', 0.4, '9:36', '25:00', null],
+      ['dd/mm/yyyy', DATE, '09/12/2025', '31/02/2026', null],
+      ['m/d/yyyy', DATE, '12/', '13/', null],
+      // digits with nothing between them can be parted in two ways
+      ['dmyyyy', DATE, '9', '1', null],
+      ['yyyymmdd', DATE, '1209', '0112', '20250112'],
+      // names
+      ['d mmmm yyyy', DATE, 'ember', '', null],
+      ['d mmm yyyy', DATE, 'Dec', 'December', '9 Dec 2025'],
+      ['d mmm yyyy', DATE, 'Dec', 'November', '9 Nov 2025'],
+      ['d mmm yyyy', DATE, 'Dec', 'De', null],
+      ['ddd, d mmm yyyy', DATE, '2025', '2030', 'Mon, 9 Dec 2030'],
+      ['ddd, d mmm yyyy', DATE, 'Tue', 'Mon', null],
+      ['dddd', DATE, 'Tues', 'Wednes', null],
+      // the half of the day
+      ['h:mm AM/PM', 0.4, 'AM', 'PM', '9:36 PM'],
+      ['h:mm AM/PM', 0.4, 'AM', 'P', null],
+      ['h:mm AM/PM', 0.4, '9:36', '13:36', null],
+      ['h:mm AM/PM', 0.4, '9:36 AM', '13:36 PM', null],
+      ['h:mm A/P', 0.4, 'A', 'P', '9:36 P'],
+      // a year written twice, one of them changed; a month as a name and a number
+      ['yyyy, d.m.yyyy', DATE, '2025,', '2030,', null],
+      ['yyyy, d.m.yyyy', DATE, '2025', '2030', '2030, 9.12.2030'],
+      ['mmm (m)', DATE, 'Dec', 'Nov', null],
+      // hours counted on
+      ['[h]:mm', 1.5, '36:00', '40:00', null],
+      ['[h]:mm', 1.5, '36', '40', null],
+      ['[mm]:ss', 0.01, '14:24', '15:00', null],
+      ['mm:ss.0', 0.01, '14:24.0', '15:00.0', null],
+      // a whole date by a number; a word is what is typed
+      ['d mmm yyyy', DATE, '9 Dec 2025', '5', null],
+      ['d mmm yyyy', DATE, '9 Dec 2025', 'later', 'later'],
+      ['[h]:mm', 1.5, '36:00', 'later', 'later'],
+    ]
+    for (const [fmt, v, q, by, to] of table) for (const whole of [false, true]) {
+      const o = await openBook(await book({ styles: STYLES.replace('d mmm yyyy', fmt), sheets: [{ name: 'S', rows: rows([[{ v, s: FORMATS.indexOf('d mmm yyyy') }]]) }] }))
+      const was = await o.shown(0, 0, 0)
+      if (whole && was !== q) continue
+      const at = [fmt, q, by, whole]
+      const left = await replace(o, q, by, { whole })
+      if (to === null) expect([...at, left, await raw(o, 1), await o.shown(0, 0, 0)]).toEqual([...at, null, String(v), was])
+      else expect([...at, await o.shown(0, 0, 0)]).toEqual([...at, to])
+    }
+  })
+  test('formats and replacements at random: what is written reads as it is shown, or nothing is', () => {
+    let seed = 11
+    const rnd = (k: number) => (seed = (seed * 1664525 + 1013904223) % 4294967296) % k
+    const pick = <T,>(l: readonly T[]) => l[rnd(l.length)]
+    const parts = ['yyyy', 'yy', 'm', 'mm', 'mmm', 'mmmm', 'd', 'dd', 'ddd', 'dddd', 'h', 'hh', 's', 'ss', 'AM/PM', 'A/P']
+    let read = 0
+    for (let i = 0; i < 40_000; i++) {
+      const fmt = pick(['', '', '[$-407]', '[$-42A]', '[$-411]']) + Array.from({ length: 1 + rnd(5) }, () => pick(parts)).join(pick(['-', '/', ' ', ', ', ':', '', '" 1"']))
+      const v = pick([0, 1, 59, 61]) * rnd(2) || rnd(80_000) + pick([0, 0, 0.4, 0.99, 0.5])
+      const date1904 = !rnd(4)
+      const text = formatValue(v, fmt, date1904).text
+      const from = rnd(text.length)
+      const by = pick(['', '1', '0', '12', '30', '2030', text.slice(rnd(text.length)), 'Nov', 'P', 'Mon'])
+      const next = text.slice(0, from) + by + text.slice(from + 1 + rnd(4))
+      const got = readAsShown(next, v, fmt, date1904)
+      if (got === undefined) continue
+      read++
+      // (a zero in front, a name in full and another case say the same; the weekday goes with the day)
+      const plain = (t: string) => t.toLowerCase().replace(/\p{L}+\.?/gu, (x) => x.slice(0, 1)).replace(/(?<!\d)0(?=\d)/g, '').replace(/\s+/g, ' ').trim()
+      const then = formatValue(got, fmt, date1904).text
+      if (!/ddd|"/.test(fmt)) expect([fmt, v, next, date1904, plain(then)]).toEqual([fmt, v, next, date1904, plain(next)])
+      if (got !== v && /yy/.test(fmt)) expect(got).toBeGreaterThanOrEqual(0)
+    }
+    expect(read).toBeGreaterThan(1000)
+  })
   test('found as they are edited too: the short date of the reader; what is written for all of one is read so', async () => {
     const us = shownSigns('en-US')
     const o = await open([n(DATE, 'd mmm yyyy'), { v: DATE, s: FORMATS.length }, n(DATE, 'm/d/yyyy')])

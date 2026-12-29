@@ -959,6 +959,9 @@ class StyleEditor {
 
 // ---------------------------------------------------------------- editor
 
+/** a text of digits and what parts them: a number, a date or a time as it is typed, with no word */
+const digitsOnly = (text: string): boolean => /\d/.test(text) && !/\p{L}/u.test(text.replace(/[ap]m?\s*$/i, ''))
+
 export class XlsxEditor {
   private undoStack: Change[] = []
   private redoStack: Change[] = []
@@ -4446,8 +4449,9 @@ export class XlsxEditor {
         // (typed for the whole of a date, another one may be written as that reader writes one)
         const now = read(next) ?? (all ? [...(await this.wb.cellTexts(sheet, r, c, signs))].map((x) => x.read(next)).find((x) => x) : null)
         if (now && 'value' in now) inputs.push({ r, c, input: next, value: now.value })
-        // (a date replaced as a whole gives what is typed for it; one of which a part is no date any more stays)
-        else if (now || all) inputs.push({ r, c, input: now?.input ?? next })
+        // (a date replaced as a whole gives what is typed for it, unless that is digits its format does not read: they
+        // would be another date, or a text no sum counts; one of which a part is no date any more stays)
+        else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
         if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
         break
       }
