@@ -33,6 +33,7 @@ import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trac
 import { keepCells, mergedInto } from './cells'
 import type { Lines } from './paginate'
 import { eachParagraph, type Story } from './walk'
+import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { collapsed, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
@@ -558,6 +559,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     return out
   }
 
+  /** a paragraph that takes no place; suggesting, an edit goes by what the file holds */
+  unseen(pa: string): boolean {
+    const c = this.container(pa)
+    return !this.tracking && !!c && gone(c.list, c.at)
+  }
+
   prev(pa: string) {
     const at = path(pa).pop()!
     const q = shiftPa(pa, -1)
@@ -578,7 +585,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** where typing starts in a document just opened: the first paragraph outside tables, else the first in one */
   textStart(): Pos | undefined {
-    const i = this.st.blocks.findIndex((_, i) => !!this.para(String(i)))
+    const i = this.st.blocks.findIndex((_, i) => this.takesCaret(String(i)))
     const pa = i >= 0 ? String(i) : this.endPa(1)
     return pa === undefined ? undefined : { pa, o: 0 }
   }
@@ -595,11 +602,21 @@ export class DocxEditor implements RichHost<Paragraph> {
   private endPa(step: 1 | -1): string | undefined {
     const { blocks } = this.st
     for (let i = step > 0 ? 0 : blocks.length - 1; i >= 0 && i < blocks.length; i += step) {
-      if (this.para(String(i))) return String(i)
+      if (this.takesCaret(String(i))) return String(i)
       const pa = this.cellPa(i, step)
       if (pa) return pa
     }
     return undefined
+  }
+
+  /** a paragraph the caret can be put into: one that takes text, and is there */
+  private takesCaret(pa: string): boolean {
+    const c = this.container(pa)
+    if (!this.para(pa) || !c || gone(c.list, c.at)) return false
+    // (a row that is not there, though each of its cells keeps a line)
+    const [bi, ri] = path(pa)
+    const t = this.st.blocks[bi]
+    return t?.t !== 'tbl' || !goneRow(t, ri)
   }
 
   /** the address of the first (`step` -1: the last) paragraph that takes text in a cell of the table at block `bi`; not in a hidden row */
@@ -612,17 +629,17 @@ export class DocxEditor implements RichHost<Paragraph> {
       const { cells } = t.rows[ri]
       for (let ci = from(cells.length); ci >= 0 && ci < cells.length; ci += step) {
         const list = cells[ci].blocks
-        for (let pi = from(list.length); pi >= 0 && pi < list.length; pi += step) if (this.para(`${bi}.${ri}.${ci}.${pi}`)) return `${bi}.${ri}.${ci}.${pi}`
+        for (let pi = from(list.length); pi >= 0 && pi < list.length; pi += step) if (this.takesCaret(`${bi}.${ri}.${ci}.${pi}`)) return `${bi}.${ri}.${ci}.${pi}`
       }
     }
     return undefined
   }
 
-  /** whether `pa` is in a hidden row of a table */
+  /** whether `pa` is in a row of a table that is not on the page: a hidden one, or one with nothing but hidden text */
   private inHidden(pa: string): boolean {
     const [bi, ri] = path(pa)
     const t = this.st.blocks[bi]
-    return ri !== undefined && t?.t === 'tbl' && !!t.rows[ri] && isHidden(t.rows[ri])
+    return ri !== undefined && t?.t === 'tbl' && !!t.rows[ri] && (isHidden(t.rows[ri]) || goneRow(t, ri))
   }
 
   /** whether `pa` is where the text of the table at block `bi` begins: the first paragraph of its first cell on the page */
@@ -641,10 +658,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (ri === undefined || t?.t !== 'tbl' || (t.rows[ri]?.cells[ci] && !this.inHidden(pos.pa))) return pos
     const { cells, at } = gridOf(t)
     const g = cells.find((c) => c.ri === ri && c.ci === ci)?.g ?? 0
-    const rows = t.rows.flatMap((row, r) => (isHidden(row) ? [] : [r]))
+    const rows = t.rows.flatMap((row, r) => (isHidden(row) || goneRow(t, r) ? [] : [r]))
     for (const r of [...rows.filter((r) => r >= ri), ...rows.filter((r) => r < ri).reverse()]) {
       const c = at(r, g) ?? cells.find((x) => x.ri === r)
-      const pi = c ? c.cell.blocks.findIndex((_, i) => this.para(`${bi}.${c.ri}.${c.ci}.${i}`)) : -1
+      const pi = c ? c.cell.blocks.findIndex((_, i) => this.takesCaret(`${bi}.${c.ri}.${c.ci}.${i}`)) : -1
       if (pi >= 0) return { pa: `${bi}.${c!.ri}.${c!.ci}.${pi}`, o: 0 }
     }
     return this.beside(bi) ?? pos
@@ -652,7 +669,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** where text goes on after block `bi`, else before it: a paragraph, or a cell of a table */
   private beside(bi: number): Pos | undefined {
-    const at = (i: number, step: 1 | -1) => (this.para(String(i)) ? String(i) : this.cellPa(i, step))
+    const at = (i: number, step: 1 | -1) => (this.takesCaret(String(i)) ? String(i) : this.cellPa(i, step))
     for (let i = bi + 1; i < this.st.blocks.length; i++) {
       const pa = at(i, 1)
       if (pa) return { pa, o: 0 }
@@ -840,7 +857,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   // ---------------------------------------------------------------- paragraph factories
 
   withRuns(p: Paragraph, runs: RRun[]): Paragraph {
-    return { ...p, runs: runs as Inline[], edited: true, ...(runs.length ? {} : { caret: this.lookIn(p, 0) }) }
+    // (one hidden whole that is edited is there: what was typed, or where the caret is)
+    const { gone: _, ...shown } = p
+    return { ...shown, runs: runs as Inline[], edited: true, ...(runs.length ? {} : { caret: this.lookIn(p, 0) }) }
   }
 
   /** the look text goes on in from offset `o` of `p`, in a paragraph with nothing in it: that of a text run and no more (no link, comment or tracked change) */
@@ -2406,7 +2425,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const t = this.st.blocks[bi] as Table
       const cells = t.rows.flatMap((r, i) => (isHidden(r) && i !== ri ? [] : r.cells.map((_, j) => [i, j] as [number, number])))
       // the first paragraph of a cell that takes text (a cell may start with a table, or hold nothing to type in)
-      const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.para(pa))
+      const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.takesCaret(pa))
       const step = shift ? -1 : 1
       let k = cells.findIndex(([i, j]) => i === ri && j === ci) + step
       if (k >= cells.length) {
@@ -4871,7 +4890,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     root.querySelectorAll('.de-cell-sel').forEach((el) => el.classList.remove('de-cell-sel'))
     const r = sel ? this.cellRange(sel) : null
     if (!r || r.cells < 2) return
-    for (const c of cellsIn(r.t, r.rect)) root.querySelector(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
+    // (a cell of a row cut by a page is shown in two parts)
+    for (const c of cellsIn(r.t, r.rect)) for (const p of root.querySelectorAll(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)) p.closest('td')?.classList.add('de-cell-sel')
   }
 }
 

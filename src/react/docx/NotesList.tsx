@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react'
 import { cssColor } from '../../core/color'
 import { listPlaces } from '../../core/docx/structure'
 import type { Block } from '../../core/docx/types'
+import { beside } from '../../core/docx/spacing'
 import { BlockView, frameOf, placeOf, spaceAround, type RenderCtx } from './render'
 import { eachParagraph, type Notes } from './walk'
 
@@ -34,7 +35,7 @@ export function notesList(blocks: Block[], notes: Notes, ctx: RenderCtx, docStyl
             <a href={`#noteref-${key}`}>{note.label} ↩</a>
             <div>
               {note.blocks.map((b, i) => (
-                <BlockView key={i} block={b} ctx={ctx} place={placeOf(places, b)} {...spaceAround(b, note.blocks[i - 1], note.blocks[i + 1], ctx.addSpace)} frame={frameOf(note.blocks, i)} />
+                <BlockView key={i} block={b} ctx={ctx} place={placeOf(places, b)} {...spaceAround(b, beside(note.blocks, i, -1), beside(note.blocks, i, 1), ctx.addSpace)} frame={frameOf(note.blocks, i)} />
               ))}
             </div>
           </div>

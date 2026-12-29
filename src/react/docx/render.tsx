@@ -1,12 +1,15 @@
 import { awayLabel } from '../../core/docx/away'
+import type { Cur, RowBreak, RowUnits } from './rowcut'
+import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
-import { bordered, borderRoom, framed, joins, type Framed } from '../../core/docx/borders'
+import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
 import { scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
-import { spaceOf } from '../../core/docx/spacing'
+import { spacingTrim } from './paginate'
+import { beside, spaceOf } from '../../core/docx/spacing'
 import { columnWidths } from '../../core/docx/table-fit'
 import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
@@ -251,7 +254,7 @@ export function frameOf(blocks: readonly Block[], i: number): string {
 /** which neighbours are in one box with block `i`, as `frameOf` has it ('': no borders): what its height depends on */
 export const joinsOf = (blocks: readonly Block[], i: number): string => {
   const p = blocks[i]
-  return p?.t === 'p' && bordered(p.ps) ? `${+joins(blocks[i - 1], p)} ${+joins(p, blocks[i + 1])}` : ''
+  return p?.t === 'p' && bordered(p.ps) ? joinedAt(blocks, i).map(Number).join(' ') : ''
 }
 const readFrame = (s: string): Framed => {
   const [t, b, l, r] = s.split(' ').map(Number)
@@ -373,7 +376,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         return (
           <span key={k} className="de-tframe" style={style}>
             {x.blocks.slice(from, at).map((b, i, all) => (
-              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, all[i - 1], all[i + 1], ctx.addSpace)} frame={frameOf(all, i)} />
+              <BlockView key={from + i} block={b} ctx={ctx} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
             ))}
           </span>
         )
@@ -678,7 +681,7 @@ function endsInBreak(p: Paragraph): boolean {
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, place }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; place?: string }) {
+function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string }) {
   const visible = p.runs.length > 0
   const style = { ...paraCss(p.ps, space), ...inkOver(p.ps.shd) }
   if (!visible) {
@@ -701,7 +704,8 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, place }: { p
   const strut = visible ? exactFont(p) : undefined
   const exact = !!strut
   Object.assign(style, strut)
-  const editable = ctx.editable && pa !== undefined
+  // (nor does the caret go into one that is hidden whole)
+  const editable = ctx.editable && pa !== undefined && !gone
   // (a shape over or behind the text is placed from its paragraph)
   // a paragraph mark that is a tracked change is shown: a pilcrow in the author's colour, after the last part
   const end = last ? p.end : undefined
@@ -757,7 +761,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, place }: { p
       aria-posinset={role && item ? item[1] : undefined}
       aria-setsize={role && item ? item[2] : undefined}
       data-li={ctx.web && item ? `${item[0]} ${listItem(p)?.bullet ? 'ul' : 'ol'}` : undefined}
-      className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}`}
+      className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}${gone ? ' de-gone' : ''}`}
       data-boxed={boxed || undefined}
       style={style}
       data-pa={pa}
@@ -840,7 +844,7 @@ function crossed(c: TableCell): string | undefined {
  * rows (`head`): display only, not editable, not addressed. A merged cell cut by the page end is cut too: its content
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
-function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number }) {
+function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number } & RowParts) {
   const { fit } = t
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
   /** a width of the columns in CSS: those of `fit` are shares of the table's */
@@ -860,7 +864,57 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   else if (side === 'right') style.marginLeft = 'auto'
   else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
   const end = Math.min(to ?? t.rows.length, t.rows.length)
-  const cut = from > 0 || end < t.rows.length
+  const cut = from > 0 || end < t.rows.length || !!fromRow || !!toRow
+  // (not where rows are measured: they are read as they are drawn)
+  if (gap && cut && !ctx.measuring) {
+    const trim = spacingTrim((gap * 4) / 3, from, end, t.rows.length, from > 0 && head > 0, fromRow, toRow)
+    if (trim.top) style.marginTop = -trim.top
+    if (trim.bottom) style.marginBottom = -trim.bottom
+  }
+  /**
+   * What a cell of a row cut by a page shows here: its blocks from the break the row goes on from (`start`) down to the
+   * one it ends at here (`end`), the paragraph cut as one of the body is
+   */
+  const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
+    const found = units?.[ri]?.cells[ci]
+    const places = listPlaces(c.blocks)
+    const out: ReactNode[] = []
+    for (let i = start?.b ?? 0; i < c.blocks.length && (!stop || i < stop.b || (i === stop.b && stop.l > (start?.b === i ? start.l : 0))); i++) {
+      const b = c.blocks[i]
+      const lines = found?.blocks[i]
+      const a = start?.b === i ? start.l : 0
+      const z = stop?.b === i ? stop.l : 0
+      let part: { from?: number; to?: number; height?: number } = {}
+      if (b.t === 'tbl') part = { from: a || undefined, to: z || undefined }
+      else if (lines && (a || z)) {
+        const first = a ? lines.at?.[a] : 0
+        const last = z ? lines.at?.[z] : undefined
+        const height = z ? lines.ys[z] - (a ? lines.ys[a] : lines.top) : undefined
+        // (where its lines start is being read, before this is painted: the place is kept)
+        if (first === undefined || (z && last === undefined)) {
+          out.push(<div key={`${i}:wait:${a}:${z}`} style={{ height: height ?? lines.bottom - lines.ys[a] }} />)
+          continue
+        }
+        part = { from: first || undefined, to: last, height }
+      }
+      out.push(
+        <BlockView
+          key={b.t === 'p' ? `${i}:${b.ver ?? 0}:${part.from ?? ''}:${part.to ?? ''}` : `${i}:${part.from ?? ''}:${part.to ?? ''}`}
+          block={b}
+          // (what the copy shows is no second heading, list item or bookmark)
+          ctx={copy ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
+          pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
+          {...spaceAround(b, beside(c.blocks, i, -1), beside(c.blocks, i, 1), ctx.addSpace, true)}
+          frame={frameOf(c.blocks, i)}
+          gone={gone(c.blocks, i)}
+          place={placeOf(places, b)}
+          nested
+          {...part}
+        />,
+      )
+    }
+    return out
+  }
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
   const heads = headerRows(t.rows)
   const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
@@ -869,31 +923,21 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     if (rowSpan > 1) rowSpan = Math.max(1, shownRows(t, ri, ri + rowSpan))
     /** the height a row of exact height leaves the content: what is over it is cut */
     const exact = under.length && under.every((r) => r.exact && r.h) ? under.reduce((a, r) => a + r.h!, 0) + gap * (under.length - 1) - c.pad[0] - c.pad[2] - (lineW(c.borders.t) + lineW(c.borders.b)) / (gap ? 1 : 2) : undefined
-    const places = rest ? undefined : listPlaces(c.blocks)
-    const inside =
-      !rest &&
-      c.blocks.map((b, i) => (
-        <BlockView
-          key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
-          block={b}
-          // (what the copy shows is no second heading, list item or bookmark)
-          ctx={copy ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
-          pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
-          {...spaceAround(b, c.blocks[i - 1], c.blocks[i + 1], ctx.addSpace, true)}
-          place={placeOf(places, b)}
-          frame={frameOf(c.blocks, i)}
-          nested
-        />
-      ))
+    const start = !copy && !rest && ri === from ? fromRow?.cur[ci] : undefined
+    const stop = !copy && !rest && ri === end - 1 ? toRow?.cur[ci] : undefined
+    const shown = rest ? [] : cellBlocks(c, ri, ci, start, stop, copy)
+    // (what goes on stands at the top of its part, and so does what is cut off here)
+    const goesOn = !!start && (start.b > 0 || start.l > 0)
     const lines = crossed(c)
     const look = shownCell(t, c)
     return (
     <td
       role={ri < heads && !rest ? 'columnheader' : undefined}
       key={rest ? `m${gcol}` : ci}
+      data-ci={rest ? undefined : ci}
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
-      contentEditable={rest && ctx.editable ? false : undefined}
+      contentEditable={(rest || (goesOn && !shown.length)) && ctx.editable ? false : undefined}
       style={{
         // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
         direction: t.bidi ? 'ltr' : undefined,
@@ -903,18 +947,18 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
         borderLeft: look.borders.l,
         background: lines ? [lines, cssColor(c.shd)].filter(Boolean).join(' ') : cssColor(c.shd),
         ...inkOver(c.shd),
-        verticalAlign: c.vAlign,
+        verticalAlign: goesOn || (stop && stop.b < c.blocks.length) ? 'top' : c.vAlign,
         // (what the height of turned text, all of the cell's, is a share of)
         height: c.turn && exact === undefined ? 1 : undefined,
-        padding: `${look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
+        padding: `${goesOn ? 0 : look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
-      {inside && (c.turn || exact !== undefined) ? (
+      {!rest && (c.turn || exact !== undefined) ? (
         <div className={c.turn ? `de-turn de-turn-${c.turn}` : 'de-cut'} data-va={c.turn && c.vAlign} style={exact === undefined ? undefined : { [c.turn ? 'height' : 'maxHeight']: `${Math.max(0, exact)}pt` }}>
-          {inside}
+          {shown}
         </div>
       ) : (
-        inside
+        shown
       )}
     </td>
     )
@@ -924,6 +968,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const gapView = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
   /** row `ri`, its merged cells cut at row `limit` */
   const rowView = (ri: number, limit: number, copy: boolean) => {
+    if (ctx.web && goneRow(t, ri)) return null
     const row = t.rows[ri]
     let cells: ReactNode[]
     if (!cut) {
@@ -939,10 +984,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
       for (const x of gaps[ri]) at.push({ g: x[0], node: gapView(x) })
       cells = at.sort((a, b) => a.g - b.g).map((x) => x.node)
     }
+    // (a part of a row that a page cuts is as high as the part is)
+    const part = copy ? undefined : ri === end - 1 && toRow ? toRow.h : ri === from && fromRow ? fromRow.rest : undefined
     return (
       // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
       // header without it, and the page the rows stand on may not be drawn)
-      <tr key={copy ? `h${ri}` : ri} className={copy ? 'de-head-copy' : undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: row.h ? `${row.h}pt` : undefined }}>
+      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined }}>
         {cells}
       </tr>
     )
@@ -1017,7 +1064,14 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   )
 }
 
-export interface BlockViewProps {
+/** a table part that begins or ends inside a row: the breaks, and where the rows can be cut */
+interface RowParts {
+  fromRow?: RowBreak
+  toRow?: RowBreak
+  units?: (RowUnits | undefined)[]
+}
+
+export interface BlockViewProps extends RowParts {
   block: Block
   ctx: RenderCtx
   /** editable address (top-level: block index; table: block index used as prefix) */
@@ -1037,6 +1091,8 @@ export interface BlockViewProps {
   head?: number
   /** a paragraph part before the last: its height (px) */
   height?: number
+  /** it takes no place (`gone`); by itself, whether it is a paragraph hidden whole */
+  gone?: boolean
   /** a list item: its level, position and set size (`placeOf`): a string, so that an unchanged one is not drawn again */
   place?: string
 }
@@ -1046,14 +1102,16 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
   return at && `${at.level} ${at.pos} ${at.size}`
 }
 
-export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, place }: BlockViewProps) {
+export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, fromRow, toRow, units }: BlockViewProps) {
+  // (a web page has nothing of what is hidden whole, but the places links go to)
+  if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
     case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} place={place} />
+      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} />
     case 'tbl':
       return (
-        <div style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
-          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} />
+        <div className={goneBlock(block) ? 'de-gone' : undefined} style={{ overflow: 'visible' }} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
+          <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} />
         </div>
       )
     default:

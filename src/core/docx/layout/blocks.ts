@@ -396,7 +396,7 @@ export interface TBox {
    * fits. `head`: leading rows that are not cut; `cost`: the room the notes called take at the foot of the page
    * (`last`: none goes after them)
    */
-  take(from: TableAt | undefined, room: number, how?: Take, head?: number, cost?: NoteCost): TablePart
+  take(from: TableAt | undefined, room: number, how?: Take & { upto?: number }, head?: number, cost?: NoteCost): TablePart
 }
 
 /** the room `notes` take at the foot of the page, below others when `more` (`last`: no more text goes after them) */
@@ -659,6 +659,11 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     const newNotes = (c: CellBox, s: number, v: Shown) => notesOf(c, s, v).slice(noted.get(c) ?? 0)
 
     for (let ri = at.ri; ri < rows.length; ri++) {
+      // (the part ends before row `upto`, whatever room is left)
+      if (ri === how.upto) {
+        next = { ri, used: 0, cells: state }
+        break
+      }
       const row = rows[ri]
       const k = ri - at.ri
       const y = top[k]

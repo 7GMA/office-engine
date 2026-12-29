@@ -1,4 +1,5 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { drawsNothing } from './hidden'
 import { linkedFrame } from '../pptx/linked'
 import { plainStream } from '../xmlform'
 import { diagramBudget, diagramFrames, DiagramParts, type ShownDiagram } from '../pptx/diagram'
@@ -149,6 +150,8 @@ export interface ParaRecord {
   marker?: ListMarker
   /** the look of the paragraph mark, which its list marker takes (see `markerOf`) */
   markRs?: RunStyle
+  /** it takes no place, hidden whole (`goneParagraph`): it takes no number */
+  gone?: boolean
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
 }
@@ -814,23 +817,27 @@ export class Converter {
     }
     for (const b of descAll(el, 'bookmarkStart')) if (b.a.name && b.a.name !== '_GoBack' && bm.length < 1000) bm.push(b.a.name)
     let lst: 'bullet' | 'number' | undefined
-    if (level && numPr) {
+    const numberIt = () => {
+      if (!level || !numPr) return
       if (forced) {
         lst = level.fmt === 'bullet' ? 'bullet' : 'number'
-        if (forced.marker) cur.marker = forced.marker
-        else cur.marker = { text: level.fmt === 'bullet' ? '•' : '', s: markerLook(markRs, level.rs), tab: level.suff === 'tab' }
+        if (forced.marker) first.marker = forced.marker
+        else first.marker = { text: level.fmt === 'bullet' ? '•' : '', s: markerLook(markRs, level.rs), tab: level.suff === 'tab' }
       } else {
         const m = markerOf(this.numbering, numPr, markRs)
         if (m) {
-          cur.marker = m.marker
+          first.marker = m.marker
           lst = m.lst
         }
       }
       if (lst) {
-        cur.lst = lst
-        cur.ilvl = numPr.ilvl
+        first.lst = lst
+        first.ilvl = numPr.ilvl
       }
     }
+    // (a paragraph whose mark is hidden takes its number once it is known that something of it shows)
+    const first = cur
+    if (!markRs.vanish) numberIt()
     const rec: ParaRecord = {
       layer,
       num: numPr && numPr.numId !== '0' ? numPr : undefined,
@@ -919,6 +926,17 @@ export class Converter {
     }
     this.inlines(el.c, base, undefined, undefined, sink)
     stand(cur.runs.length)
+    if (markRs.vanish) {
+      // (one the editor wrote with nothing in it is where its caret is, not hidden text)
+      if (parts.length === 1 && !first.pb && first.runs.every(drawsNothing) && !(forced && !first.runs.length)) {
+        first.gone = rec.gone = true
+        delete first.marker
+      } else {
+        numberIt()
+        rec.lst = first.lst
+        rec.marker = first.marker
+      }
+    }
     // an empty line of which the mark has a look of its own: what is typed there is written with it, and shown so at once
     if (pid !== undefined && kid(pPr, 'rPr')?.c.length) for (const part of parts) if (!part.runs.length) part.caret = { t: 'text', text: '', s: forced?.typed ? merge<RunStyle>(base, this.styles.char(kid(forced.typed, 'rStyle')?.a.val), readRPr(forced.typed, this.theme)) : markRs }
     // (one not met among the runs, in a text box say, stands at the paragraph's start)
@@ -2574,7 +2592,7 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num) {
+      if (inf.num && !inf.gone) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
         const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
         if (m) {

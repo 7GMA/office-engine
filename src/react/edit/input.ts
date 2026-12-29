@@ -50,6 +50,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   linkPast?(pa: string, dir: 1 | -1): string | undefined
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
   join(a: P, b: P, runs: RRun[]): P
+  /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
+  unseen?(pa: string): boolean
   /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
   deleteAtEnd?(pa: string, p: P): boolean
   /** Enter at offset 0 (above a table that begins the document); true when handled */
@@ -150,6 +152,99 @@ export function holdsParas(host: RichHost, sel: Sel): boolean {
 }
 
 const caret = (p: Pos): Sel => ({ a: p, f: p })
+
+/**
+ * Where a caret at (node, offset) stands: the box of the character after it, else the right edge of the one before. (The
+ * box of a collapsed range is none, or that of the whole element, at some of the places a caret is put.)
+ */
+function caretBox(node: Node, offset: number): { left: number; top: number; bottom: number } {
+  // (before or after an object: by the object's box)
+  if (node.nodeType === 1) {
+    for (const [at, after] of [[node.childNodes[offset], false], [node.childNodes[offset - 1], true]] as const) {
+      const obj = at?.nodeType === 1 && ((at as Element).matches('[data-obj]') ? (at as Element) : (at as Element).querySelector('[data-obj]'))
+      const box = obj && boxOf(obj)
+      if (box) return { left: after ? box.right : box.left, top: box.top, bottom: box.bottom }
+    }
+  }
+  let text = node.nodeType === 3 ? (node as Text) : null
+  if (!text) {
+    const at = node.childNodes[offset] ?? node
+    text = at.nodeType === 3 ? (at as Text) : (document.createTreeWalker(at, NodeFilter.SHOW_TEXT).nextNode() as Text | null)
+    offset = 0
+  }
+  if (text?.length) {
+    const range = document.createRange()
+    const i = Math.min(offset, text.length - 1)
+    range.setStart(text, i)
+    range.setEnd(text, i + 1)
+    const box = range.getBoundingClientRect()
+    if (box.height) return { left: offset > i ? box.right : box.left, top: box.top, bottom: box.bottom }
+  }
+  return (node.nodeType === 1 ? (node as Element) : node.parentElement!).getBoundingClientRect()
+}
+
+/**
+ * What `el` and all in it take in the line, or null. An inline element's own box is that of its font, not of a picture
+ * in it; what floats or is placed by itself is in no line.
+ */
+function boxOf(el: Element): { left: number; right: number; top: number; bottom: number } | null {
+  const css = getComputedStyle(el)
+  if (css.position === 'absolute' || css.position === 'fixed' || css.cssFloat !== 'none') return null
+  const own = el.getBoundingClientRect()
+  let box = own.width || own.height ? { left: own.left, right: own.right, top: own.top, bottom: own.bottom } : null
+  for (const child of el.children) {
+    const inner = boxOf(child)
+    if (inner) box = box ? { left: Math.min(box.left, inner.left), right: Math.max(box.right, inner.right), top: Math.min(box.top, inner.top), bottom: Math.max(box.bottom, inner.bottom) } : inner
+  }
+  return box
+}
+
+/**
+ * The place nearest to `x` on the first (or last) line of the rendered paragraph `p`, with the top and foot of that
+ * line. A place is beside a character, or before or after an object (a picture, a formula, a field drawn as one, a text
+ * box): an object is not gone into. A paragraph with neither has the one place at its start.
+ */
+function onLine(p: HTMLElement, first: boolean, x: number): { node: Node; offset: number; top: number; bottom: number } {
+  const range = document.createRange()
+  const rtl = getComputedStyle(p).direction === 'rtl'
+  const found: { node: Node; offset: number; top: number; bottom: number; x: number }[] = []
+  const characters = (n: Text) => {
+    for (let i = 0; i < n.length; i++) {
+      range.setStart(n, i)
+      range.setEnd(n, i + 1)
+      const box = range.getBoundingClientRect()
+      if (!box.height) continue
+      const at = { node: n, top: box.top, bottom: box.bottom }
+      found.push({ ...at, offset: i, x: rtl ? box.right : box.left })
+      // (after a break, a space or the filler of an empty line is the next place, or none)
+      if (n.data[i] !== '\n' && n.data[i] !== ' ' && n.data[i] !== '\u200b') found.push({ ...at, offset: i + 1, x: rtl ? box.left : box.right })
+    }
+  }
+  const walk = (el: Element) => {
+    el.childNodes.forEach((n, i) => {
+      if (n.nodeType === 3) return characters(n as Text)
+      if (n.nodeType !== 1 || (n as Element).classList.contains('de-marker')) return
+      if (!(n as Element).hasAttribute('data-obj')) return walk(n as Element)
+      const box = boxOf(n as Element)
+      if (!box) return
+      const at = { node: el, top: box.top, bottom: box.bottom }
+      found.push({ ...at, offset: i, x: rtl ? box.right : box.left }, { ...at, offset: i + 1, x: rtl ? box.left : box.right })
+    })
+  }
+  walk(p)
+  if (!found.length) {
+    const [node, offset] = domIn(p, partOf(p)[0])
+    const box = p.getBoundingClientRect()
+    return { node, offset, top: box.top, bottom: box.bottom }
+  }
+  // the line of the place that ends highest (starts lowest), and what stands beside it: by half its height, as the
+  // boxes of the letters of lines set close reach into each other
+  const edge = found.reduce((a, b) => ((first ? b.bottom < a.bottom : b.top > a.top) ? b : a))
+  const half = (edge.bottom - edge.top) / 2
+  const line = found.filter((c) => (first ? c.top < edge.bottom - half : c.bottom > edge.top + half))
+  const best = line.reduce((a, b) => (Math.abs(b.x - x) < Math.abs(a.x - x) ? b : a))
+  return { node: best.node, offset: best.offset, top: Math.min(...line.map((c) => c.top)), bottom: Math.max(...line.map((c) => c.bottom)) }
+}
 /** the paragraph element a DOM node is in */
 const paraOf = (n: Node | null | undefined) => (n && (n.nodeType === 1 ? (n as Element) : n.parentElement))?.closest<HTMLElement>('[data-pa]') ?? null
 
@@ -610,11 +705,15 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
     return
   }
   if (host.backspaceAtStart?.(pa, p)) return
-  const prev = host.prev(pa)
+  let prev = host.prev(pa)
+  const between: string[] = []
+  for (; prev && host.unseen?.(prev); prev = host.prev(prev)) between.unshift(prev)
   const pp = prev ? host.para(prev) : undefined
   if (!prev || !pp) return
   const merged = host.join(pp, p, normalize([...pp.runs, ...p.runs]))
-  host.replace([prev, pa], [merged], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', keep: [plen(pp.runs), plen(p.runs)] })
+  // (what is hidden between them stays, after the two)
+  const kept = between.map((x) => host.para(x)!)
+  host.replace([prev, ...between, pa], [merged, ...kept], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', ...(kept.length ? {} : { keep: [plen(pp.runs), plen(p.runs)] }) })
 }
 
 export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
@@ -641,11 +740,14 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
     mend(host, now ? now.f : { pa, o: a }, linkOver(p.runs, a, b), standsFrom(p.runs, a) ?? null, kept)
     return
   }
-  const next = host.next(pa)
+  let next = host.next(pa)
+  const between: string[] = []
+  for (; next && host.unseen?.(next); next = host.next(next)) between.push(next)
   const np = next ? host.para(next) : undefined
   if (!next || !np) return void host.deleteAtEnd?.(pa, p)
   const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
-  host.replace([pa, next], [merged], caret({ pa, o }), { label: 'merge', keep: [len, plen(np.runs)] })
+  const kept = between.map((x) => host.para(x)!)
+  host.replace([pa, ...between, next], [merged, ...kept], caret({ pa, o }), { label: 'merge', ...(kept.length ? {} : { keep: [len, plen(np.runs)] }) })
 }
 
 // ---------------------------------------------------------------- DOM mapping
@@ -1525,6 +1627,10 @@ export class RichInput {
       e.preventDefault()
       return
     }
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') && !mod && !e.altKey && this.crossCell(e.key, e.shiftKey, due)) {
+      e.preventDefault()
+      return
+    }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.shiftKey && !e.altKey) {
       if (at && collapsed(at) && this.host.arrow?.(at, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
       return
@@ -1592,20 +1698,143 @@ export class RichInput {
     const next = extend ? { a: sel.a, f } : caret(f)
     if (!this.restore(next)) return false
     this.host.moved?.(next)
-    // shown: the view scrolls to it (the browser does that for the caret it moves itself)
-    const n = getSel(root)?.focusNode
-    const r = n && document.createRange()
-    if (r && n) {
-      r.setStart(n, getSel(root)!.focusOffset)
-      const box = r.getBoundingClientRect()
-      let sc = root.parentElement
-      while (sc && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement
-      const view = sc?.getBoundingClientRect()
-      if (sc && view && box.height) {
-        if (box.bottom > view.bottom - 8) sc.scrollTop += box.bottom - view.bottom + 48
-        else if (box.top < view.top + 8) sc.scrollTop -= view.top - box.top + 48
+    this.reveal()
+    return true
+  }
+
+  /** the view scrolls to a caret put by hand (the browser does that for one it moves itself) */
+  private reveal() {
+    const root = this.root
+    const n = root && getSel(root)?.focusNode
+    if (!root || !n) return
+    const box = caretBox(n, getSel(root)!.focusOffset)
+    let sc = root.parentElement
+    while (sc && !/(auto|scroll)/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement
+    const view = sc?.getBoundingClientRect()
+    if (!sc || !view || box.bottom <= box.top) return
+    if (box.bottom > view.bottom - 8) sc.scrollTop += box.bottom - view.bottom + 48
+    else if (box.top < view.top + 8) sc.scrollTop -= view.top - box.top + 48
+  }
+
+  /** where across the page an up / down arrow taken by hand was going, and the caret it left there */
+  private goal: { x: number; at: Pos } | null = null
+
+  /**
+   * The arrows in a table row cut by a page end. The parts of the row stand one after the other in the DOM (cell A, cell
+   * B; on the next page cell A, cell B again), which is not the order of the text: the browser would go from one cell
+   * into another. So at the edge of what a part shows of a cell the caret goes where the text goes on: down and up to the
+   * cell's other part, else the row below or above, at the same place across; right and left to the next character.
+   */
+  private crossCell(key: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight', extend: boolean, due: Sel | null): boolean {
+    const root = this.root
+    // (a plain up or down arrow with a selection goes from the end it points to: there first, then as from a caret)
+    if (root && !extend && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      const sel = this.readSel()
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('tr[data-tr]'), (tr) => tr.dataset.tr)
+      if (sel && !collapsed(sel) && (!due || sameSel(sel, due)) && new Set(rows).size < rows.length) {
+        const end = caret(ordered(this.host, sel)[key === 'ArrowDown' ? 1 : 0])
+        if (this.restore(end)) {
+          this.host.moved?.(end)
+          due = null
+        }
       }
     }
+    const s = root && selPoints(root)
+    const node = s?.focusNode
+    const el = node && (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest<HTMLElement>('[data-pa]')
+    if (!root || !s || !node || !el || !root.contains(el)) return false
+    const sel = this.readSel()
+    const para = sel && this.host.para(sel.f.pa)
+    if (!sel || !para || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
+    const path = sel.f.pa.split('.').map(Number)
+    if (path.length !== 4 && path.length !== 1) return false
+    const vertical = key === 'ArrowUp' || key === 'ArrowDown'
+    const dir = vertical ? (key === 'ArrowDown' ? 1 : -1) : (key === 'ArrowRight') !== (getComputedStyle(el).direction === 'rtl') ? 1 : -1
+    // (not into what takes no place: a hidden paragraph, a hidden row)
+    const there = (x: Element) => !x.classList.contains('de-gone') && !(x.closest('tr') as HTMLTableRowElement | null)?.hidden
+    const rowParts = (bi: number, ri: number) => [...root.querySelectorAll<HTMLTableRowElement>(`tr[data-tr="${bi}.${ri}"]`)]
+    // (what turned text or a row of exact height stands in is between the cell and its paragraphs)
+    const textIn = (td: Element) => [...td.querySelectorAll<HTMLElement>(':scope > [data-pa], :scope > .de-turn > [data-pa], :scope > .de-cut > [data-pa]')].filter(there)
+    const [bi, ri, ci] = path
+    const inTable = path.length === 4
+    /** the row next to here in the direction of the arrow: of the body, only upwards into the table before */
+    let row = inTable ? ri + dir : -1
+    let table = bi
+    if (!inTable) {
+      if (dir > 0) return false
+      table = bi - 1
+      row = root.querySelectorAll(`tr[data-tr^="${table}."]`).length - 1
+      while (row >= 0 && !rowParts(table, row).length) row--
+    }
+    if (!(rowParts(table, row).length > 1 || (inTable && rowParts(bi, ri).length > 1))) return false
+
+    // at the edge of what stands here? Up and down within a cell of a cut row, at the edge of the paragraph already:
+    // the browser does not stop at one without text, and goes on into the other cell
+    const mine = inTable ? textIn(el.closest('td')!) : [el]
+    if (el !== mine[dir > 0 ? mine.length - 1 : 0]) {
+      let beside = dir > 0 ? el.nextElementSibling : el.previousElementSibling
+      while (beside && !there(beside)) beside = dir > 0 ? beside.nextElementSibling : beside.previousElementSibling
+      if (!vertical || rowParts(bi, ri).length < 2 || beside !== mine[mine.indexOf(el) + dir]) return false
+    }
+    const [from, to] = partOf(el)
+    let x = 0
+    // (a part that ends with a line break: before it is the end of the last line, and the browser goes on from there)
+    const broken = !vertical && dir > 0 && to !== Infinity && sel.f.o === to - 1 && runsText(para.runs)[to - 1] === '\n'
+    if (vertical) {
+      const box = caretBox(node, s.focusOffset)
+      x = this.goal && !extend && this.goal.at.pa === sel.f.pa && this.goal.at.o === sel.f.o ? this.goal.x : box.left
+      const edge = onLine(el, dir < 0, x)
+      const mid = (box.top + box.bottom) / 2
+      if (mid < edge.top - 1 || mid > edge.bottom + 1) return false
+    } else if (!broken && (dir > 0 ? to !== Infinity || sel.f.o < plen(para.runs) : from > 0 || sel.f.o > 0)) return false
+
+    /** the paragraphs of a cell, over the parts of its row, in the order of the text */
+    const cell = (t: number, r: number, c: number) => rowParts(t, r).flatMap((tr) => textIn(tr.querySelector(`:scope > td[data-ci="${c}"]`) ?? tr.ownerDocument.createElement('td')))
+    const end = (list: HTMLElement[]) => list[dir > 0 ? 0 : list.length - 1]
+    let target: HTMLElement | undefined
+    if (inTable) {
+      const own = cell(bi, ri, ci)
+      target = own[own.indexOf(el) + dir]
+      for (let c = ci + dir; !target && !vertical && c >= 0 && rowParts(bi, ri).some((tr) => tr.querySelector(`:scope > td[data-ci="${c}"]`)); c += dir) target = end(cell(bi, ri, c))
+    }
+    for (let r = row; !target && r >= 0 && rowParts(table, r).length; r += dir) {
+      const parts = rowParts(table, r)
+      if (dir < 0) parts.reverse()
+      const tds = parts.flatMap((tr) => [...tr.querySelectorAll<HTMLTableCellElement>(':scope > td[data-ci]')].filter((td) => textIn(td).length))
+      if (!vertical) {
+        const all = tds.map((td) => Number(td.dataset.ci))
+        if (all.length) target = end(cell(table, r, dir > 0 ? Math.min(...all) : Math.max(...all)))
+        continue
+      }
+      const under = tds.find((td) => {
+        const box = td.getBoundingClientRect()
+        return x >= box.left && x < box.right
+      })
+      const td = under ?? tds[0]
+      if (td) target = end(textIn(td))
+    }
+    // out of the table: the paragraph of the body beside it
+    if (!target && inTable) target = end([...root.querySelectorAll<HTMLElement>(`.de-page-inner [data-pa="${bi + dir}"]`)])
+    if (!target && !broken) return false
+
+    let f: Pos
+    if (broken) f = { pa: sel.f.pa, o: to }
+    else if (vertical) {
+      const found = onLine(target!, dir > 0, x)
+      getSel(root)?.collapse(found.node, found.offset)
+      const read = this.readSel()
+      if (!read) return false
+      f = read.f
+    } else {
+      const other = this.host.para(target!.dataset.pa!)
+      if (!other) return false
+      f = { pa: target!.dataset.pa!, o: dir > 0 ? 0 : plen(other.runs) }
+    }
+    const next = extend ? { a: sel.a, f } : caret(f)
+    if (!this.restore(next)) return false
+    this.goal = vertical ? { x, at: f } : null
+    this.host.moved?.(next)
+    this.reveal()
     return true
   }
 

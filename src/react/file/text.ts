@@ -2,6 +2,7 @@ import { cleanAlt, refusedAddress } from '../../core/docx/away'
 import { groupPictures } from '../../core/docx/shapes'
 import { destination } from '../../core/markdown/escape'
 import { isPageRun } from '../../core/docx/page-values'
+import { shownBlocks } from '../../core/docx/hidden'
 import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { wholeLook } from '../../core/docx/scripts'
@@ -48,7 +49,7 @@ class Cited {
     const blocks = this.notes[kind].get(id)
     if (label === undefined && blocks) {
       this.labels.set(noteKey(r.note), (label = this.name(kind, ++this.count[kind], r)))
-      this.list.push({ label, blocks })
+      this.list.push({ label, blocks: shownBlocks(blocks) })
     }
     return label
   }
@@ -102,7 +103,7 @@ const unnumbered = (blocks: Block[]): Block[] =>
 function edges(blocks: Block[], meta: DocxMeta | null, write: (part: Block[]) => string): { header: string[]; footer: string[] } {
   const out = { header: new Set<string>(), footer: new Set<string>() }
   for (const s of headerFooters(blocks, meta, true)) {
-    const text = write(unnumbered(s.blocks))
+    const text = write(unnumbered(shownBlocks(s.blocks)))
     if (text.trim()) out[s.kind as 'header' | 'footer'].add(text)
   }
   return { header: [...out.header], footer: [...out.footer] }
@@ -295,6 +296,7 @@ const filledLines = (blocks: Block[]) => textLines(blocks).join('\n').replace(/^
  * and the footers after it, then the notes under a rule, each by the mark its references have in the text.
  */
 export function docxToText(blocks: Block[], around?: Around): string {
+  blocks = shownBlocks(blocks)
   if (!around) return textLines(blocks).join('\n') + '\n'
   /** an endnote whose mark a footnote has is told apart */
   const used = new Set<string>()
@@ -649,6 +651,7 @@ const headingOf = (p: Paragraph) => {
  * A table inside a table is one line in its cell, the texts of its cells in their order: Markdown has no such table.
  */
 export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
+  blocks = shownBlocks(blocks)
   if (!around) return markdown(blocks, images, saved)
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
   const body = markdown(blocks, images, saved, cited)
@@ -901,6 +904,7 @@ const HTML_CSS =
  * tracked changes accepted. `lang`: the language the document says its text is in. `back`: the color of its pages.
  */
 export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean } = {}): string {
+  blocks = shownBlocks(blocks)
   const back = cssColor(opts.back)
   // The page's text was chosen for this color, and that of a cell, a paragraph, a run or a text box for the fill it
   // has over it: these fills are written too (a page without a color has none of them). Text and links without a
