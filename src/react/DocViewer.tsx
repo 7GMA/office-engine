@@ -111,6 +111,13 @@ export interface DocViewerProps {
    * Default false.
    */
   nativeOdf?: boolean
+  /**
+   * What a document changes as it is typed, each change a step of Undo of its own. `links` (default true): a web or mail
+   * address becomes a link at the space or Enter after it. `typography` (default false): quotes are those of the
+   * document's language, `--` is a dash, `...` one sign, `(c)` `(r)` `(tm)` `1/2` `1/4` `3/4` their signs, `1st` has its
+   * letters raised. false: neither.
+   */
+  autoFormat?: { links?: boolean; typography?: boolean } | false
   /** Extra File menu entries (Share, Version history…), shown before Close. */
   fileMenuItems?: FileMenuItem[]
   /** File → Rename: called with the new name (extension included). Rename is shown when `fileMenu` is on. */
@@ -790,10 +797,12 @@ function Viewer(props: DocViewerProps) {
   const docEditable = editing && canEdit && !codeShown && !isCode && !(hasSource && previewStale())
   /** set by a view that pictures can be dropped on (see useDropPictures) */
   const pictures = useRef<DropPictures | null>(null)
+  const autoLinks = props.autoFormat !== false && props.autoFormat?.links !== false
+  const typography = props.autoFormat !== false && !!props.autoFormat?.typography
   const kept = useRef<KeptView>({})
   const api = useMemo<ViewerApi>(
-    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, rebuilt, kept }),
-    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, rebuilt],
+    () => ({ bar: barEl, editable: docEditable, setDirty: setDocDirty, save, canDownload: allowDownload, client, fileOps, selectAll, find, ctl: viewCtl, headless, setTyping, pictures, currency: props.currency, autoLinks, typography, rebuilt, kept }),
+    [barEl, docEditable, setDocDirty, save, allowDownload, client, viewCtl, headless, setTyping, props.currency, autoLinks, typography, rebuilt],
   )
 
   const editSource = (text: string) => {

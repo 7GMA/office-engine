@@ -53,6 +53,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * Attributes: src, name, language (a source file's: "typescript", "py"…), editable, toolbar / thumbnails / save / download /
  * file-menu / open / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
+ * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
  * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
  * changes the room does not have yet are not kept on the device).
@@ -62,7 +63,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * DocViewer's `pdfjs`: the module, a function importing it, `{ module, assets }`; over the attribute).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
   private viewer?: MountedViewer
   private mountedIn?: Document
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
@@ -189,6 +190,7 @@ export class OfficeViewerElement extends ElementBase {
       captureSelectAll: this.getAttribute('capture-select-all') !== 'false',
       warnBeforeLeaving: this.getAttribute('warn-before-leaving') !== 'false',
       nativeOdf: this.hasAttribute('native-odf') ? this.getAttribute('native-odf') !== 'false' : undefined,
+      autoFormat: formatAttr(this.getAttribute('auto-format')),
       theme: THEMES.find((t) => t === this.getAttribute('theme')),
       icons: this._icons,
       locale: this.getAttribute('locale') ?? undefined,
@@ -222,6 +224,13 @@ export class OfficeViewerElement extends ElementBase {
   private sync() {
     this.viewer?.update(this.props())
   }
+}
+
+/** the `auto-format` attribute: the names of what is changed as it is typed */
+function formatAttr(v: string | null): MountOptions['autoFormat'] {
+  if (v === null) return undefined
+  const names = v.toLowerCase().split(/[\s,]+/)
+  return { links: names.includes('links'), typography: names.includes('typography') }
 }
 
 /** the `fonts` attribute: a JSON list of fonts by URL; anything else is ignored, with a warning */

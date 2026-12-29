@@ -120,6 +120,11 @@ export interface RichHost<P extends RichPara = RichPara> {
   allSelected?(): boolean
   /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported */
   deleteAcross?(s: Pos, e: Pos): Pos | null
+  /**
+   * Text was typed (not pasted) at `at`; `entered`: Enter was pressed there. What typing it finished (an address, a
+   * quoted word) may be changed now, as a step of its own.
+   */
+  onTyped?(at: Pos, text: string, entered?: boolean): void
   /** an IME composition ended and its text was put in: what waited for the end of it can be applied */
   composed?(): void
 }
@@ -1288,6 +1293,11 @@ export class RichInput {
     return a && f ? { a, f } : null
   }
 
+  private type(sel: Sel, text: string, opts?: ReplaceOpts) {
+    opInsert(this.host, sel, text, opts)
+    this.host.onTyped?.(ordered(this.host, sel)[0], text)
+  }
+
   private onBeforeInput = (e: InputEvent) => {
     const t = e.inputType
     if (this.composing || t === 'insertCompositionText') {
@@ -1303,7 +1313,7 @@ export class RichInput {
       if (e.cancelable) e.preventDefault()
       if (t === 'insertFromComposition' && e.data && e.data !== this.justComposed) {
         const sel = this.live()
-        if (sel) opInsert(this.host, sel, e.data, { remount: true })
+        if (sel) this.type(sel, e.data, { remount: true })
       }
       this.justComposed = ''
       return
@@ -1317,14 +1327,16 @@ export class RichInput {
       case 'insertText':
       case 'insertReplacementText': {
         const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
-        opInsert(h, t === 'insertReplacementText' && target ? target : sel, text)
+        if (t === 'insertText') this.type(sel, text)
+        else opInsert(h, target ?? sel, text)
         break
       }
       case 'insertParagraph':
         opEnter(h, sel)
+        h.onTyped?.(ordered(h, sel)[0], '\n', true)
         break
       case 'insertLineBreak':
-        opInsert(h, sel, '\n', { label: 'linebreak' })
+        this.type(sel, '\n', { label: 'linebreak' })
         break
       case 'insertFromPaste':
       case 'insertFromDrop':
@@ -1443,10 +1455,13 @@ export class RichInput {
     // always rebuild the paragraph: the IME mutated its DOM
     const text = e.data ?? ''
     const again = this.takenBack ? newIn(this.host, sel, text) : null
-    if (again) opInsert(this.host, again.sel, again.text, { remount: true }, again.again)
-    else {
+    if (again) {
+      opInsert(this.host, again.sel, again.text, { remount: true }, again.again)
+      this.host.onTyped?.(ordered(this.host, sel)[0], text)
+    } else {
       if (this.takenBack) this.host.clearPending?.()
-      opInsert(this.host, sel, text, { remount: true })
+      if (text) this.type(sel, text, { remount: true })
+      else opInsert(this.host, sel, '', { remount: true })
     }
     setTimeout(() => (this.justComposed = ''), 0)
     this.host.composed?.()
@@ -1515,7 +1530,7 @@ export class RichInput {
       e.preventDefault()
       const sel = this.live()
       if (!sel) return
-      if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) opInsert(this.host, sel, '\t')
+      if (!this.host.tab?.(sel, e.shiftKey) && !e.shiftKey) this.type(sel, '\t')
     }
   }
 

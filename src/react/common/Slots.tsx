@@ -57,6 +57,9 @@ export interface ViewerApi {
   headless: boolean
   /** the currency the host names for amounts (ISO 4217); absent: dollars */
   currency?: string
+  /** addresses typed in a document become links; its quotes, dashes and signs those of typography (`DocViewerProps.autoFormat`) */
+  autoLinks: boolean
+  typography: boolean
   /** report that something is being typed which is not yet in the document, and would be lost with it */
   setTyping: (typing: boolean) => void
   /** set by a view that takes dropped pictures (see useDropPictures) */
@@ -91,6 +94,8 @@ export const ViewerContext = createContext<ViewerApi>({
   find: { current: null },
   ctl: null,
   headless: false,
+  autoLinks: true,
+  typography: false,
   setTyping: () => {},
   pictures: { current: null },
   rebuilt: false,
