@@ -191,6 +191,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 }
 
 export class SheetData implements MarkHolder {
+  /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
+  fromText?: boolean
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
   readonly written = new Map<number, number>()
@@ -1036,18 +1038,20 @@ const numberCell = (c: number, s: number, f: Formatted): CellOut =>
   f.fill ? [c, f.text, s, 1, f.color, undefined, undefined, f.fill] : f.color ? [c, f.text, s, 1, f.color] : [c, f.text, s, 1]
 
 /**
- * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format
- * (General), which keeps its digits (what is shown is rounded to the column's width), and a text another program
- * would take for a formula (starting with = + - @, a tab or a return), which gets an apostrophe in front (CSV
- * injection: OWASP). Numbers, dates and booleans are not texts: `-5` stays one.
+ * What a cell is exported as (a CSV / TSV file holds text): the value as shown, except a number with no format to show
+ * (General, or Text), which keeps its digits (what is shown is rounded to the column's width; `exact`: every one, else
+ * 15 where it is not whole), and a text another program would take for a formula (starting with = + - @, a tab or a
+ * return), which gets an apostrophe in front (CSV injection: OWASP). Numbers, dates and booleans are not texts: `-5`
+ * stays one.
  */
-function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined): string {
+function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean): string {
   const [, text, , kind] = c
   if (kind === 0) return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
-  if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt.toLowerCase() === 'general')) {
-    // 15 significant digits are all a double keeps; the plain form, while it is short
-    const full = String(Number(raw.toPrecision(15)))
-    if (full.length <= 21 && !full.includes('e')) return full
+  if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
+    // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
+    // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
+    // sure of
+    return String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
   }
   return text
 }
@@ -1858,7 +1862,7 @@ export class XlsxWorkbook {
         const raw = d.rows[row.r]
         row.cells.forEach((c, i) => {
           if (c[0] > lastC) return
-          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt)
+          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt, !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0]))
         })
         lines.push(line)
         next++

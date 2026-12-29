@@ -79,9 +79,31 @@ function colName(c: number): string {
 
 const NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/
 
+/** the digits of a number as written: those of its mantissa, without the zeros at either end */
+function significant(t: string): string {
+  const d = t.replace(/[eE].*$/, '').replace(/\D/g, '')
+  let a = 0
+  let b = d.length
+  while (a < b && d[a] === '0') a++
+  while (b > a && d[b - 1] === '0') b--
+  return d.slice(a, b)
+}
+
 /**
- * What a delimited text field holds: a number (not a code like "007", nor one of more than 15 digits), a boolean, or
- * text (null). `decimalComma`: "12,5" is a number. Cheap for the common case: text allocates nothing.
+ * Whether number `x` keeps what the field `t` (of more than 15 digits) says. A whole number written out is a code (a
+ * card number, an id). With a point or an exponent: up to 15 significant digits, or the digits the double itself is
+ * written with (the 16 or 17 that programs write for one).
+ */
+function held(t: string, x: number): boolean {
+  // (also written with `.00`: a card number a program took for an amount)
+  if (!/[.eE]/.test(t) || /^[-+]?\d{16,}\.0*$/.test(t)) return false
+  const own = significant(t)
+  return own.length <= 15 || (own.length <= 17 && (own === significant(String(x)) || own === significant(x.toPrecision(own.length))))
+}
+
+/**
+ * What a delimited text field holds: a number (not a code like "007", nor one with more digits than a number keeps),
+ * a boolean, or text (null). `decimalComma`: "12,5" is a number. Cheap for the common case: text allocates nothing.
  */
 export function fieldValue(v: string, decimalComma = false): number | boolean | null {
   let t = v
@@ -91,7 +113,7 @@ export function fieldValue(v: string, decimalComma = false): number | boolean | 
   const c0 = t.charCodeAt(0)
   // a digit, a sign or a decimal point first: a number, or text that looks like one
   if ((c0 >= 48 && c0 <= 57) || c0 === 45 || c0 === 43 || c0 === 46 || (decimalComma && c0 === 44)) {
-    if (decimalComma && /^[-+]?\d*,\d+$/.test(t)) t = t.replace(',', '.')
+    if (decimalComma && /^[-+]?\d*,\d+(?:[eE][-+]?\d+)?$/.test(t)) t = t.replace(',', '.')
     if (!NUMBER.test(t) || /^[-+]?0\d/.test(t)) return null
     let digits = 0
     for (let i = 0; i < t.length; i++) {
@@ -99,9 +121,8 @@ export function fieldValue(v: string, decimalComma = false): number | boolean | 
       if (c >= 48 && c <= 57) digits++
     }
     // (1e999 is a number of no cell: "Infinity" written into the workbook, which Excel calls damaged)
-    if (digits > 15) return null
     const x = Number(t)
-    return Number.isFinite(x) ? x : null
+    return Number.isFinite(x) && (digits <= 15 || held(t, x)) ? x : null
   }
   if ((n === 4 || n === 5) && (c0 === 116 || c0 === 84 || c0 === 102 || c0 === 70)) {
     const l = t.toLowerCase()
