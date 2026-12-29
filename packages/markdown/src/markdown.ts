@@ -20,6 +20,8 @@ export interface MarkdownOptions {
   headingIds?: boolean
   /** `$…$` and `$$…$$` TeX math as MathML (the TeX kept in an annotation). Default true. */
   math?: boolean
+  /** `\(…\)` and `\[…\]` too are math, inline and display (in plain Markdown they are escaped brackets). Default false. */
+  bracketMath?: boolean
   /** Color code blocks in a known language: `<span class="hl-keyword">` and the like around their tokens. Default false. */
   highlight?: boolean
 }
@@ -203,5 +205,5 @@ function blocksHtml(blocks: Block[], ctx: Ctx, tight: boolean): string {
 /** Markdown text → HTML. */
 export function markdownToHtml(md: string, opts: MarkdownOptions = {}): string {
   const ctx: Ctx = { diagrams: opts.diagrams !== false, ids: opts.headingIds !== false, slugs: new Map(), highlight: !!opts.highlight, written: { links: new Map(), images: new Map() } }
-  return blocksHtml(parseMarkdown(md, opts.math !== false), ctx, false)
+  return blocksHtml(parseMarkdown(md, opts.math === false ? false : opts.bracketMath ? 'brackets' : true), ctx, false)
 }

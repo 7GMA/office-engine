@@ -2,7 +2,7 @@
  * A text file read and written (source code, Markdown, HTML, SVG, diagrams). Reading gives the text and the file's
  * form; writing takes the file's own bytes, that form and the text as it is now: what was not edited is saved byte
  * for byte (its own line break included), what was edited is written the way the file is written. Nothing else
- * encodes a text file that is saved. (CSV is read by xlsx/import.ts, which does not come through here yet.)
+ * encodes a text file that is saved. (CSV is read by xlsx/import.ts and written by `XlsxWorkbook.text`, with the encoders here.)
  */
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING } from './encoding'
 import { decodeWhole } from './limits'

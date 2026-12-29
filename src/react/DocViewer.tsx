@@ -12,7 +12,8 @@ import { createViewerController, internalController, type ViewerController } fro
 import { DetailsDialog } from './file/DetailsDialog'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
 import { importFile, type Imported } from './file/importFile'
-import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
+import { newFile, type NewFileOptions } from '../core/blank'
+import { parasToDocx } from '../core/convert'
 import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
 import { extOf, fileNameAs, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, SAVES_SOURCE, unpackedName, type PlainFormat } from '../core/plain'
@@ -34,8 +35,8 @@ import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
 import { TOO_LARGE } from '../collab/protocol'
 import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } from './comments/Comments'
-import { COMMENT_KEYS, CommentsPanel } from './comments/CommentsPanel'
-import { formatBytes, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
+import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
+import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
 import { cmd, keyOf, shortcut } from './common/keys'
@@ -102,6 +103,8 @@ export interface DocViewerProps {
   fileMenu?: boolean
   /** File → New / Open: replace the document with a blank one or a local file (Office, Pages, Keynote, Numbers, Visio, e-mail, CSV, text, Markdown, HTML). Default true. */
   allowOpen?: boolean
+  /** The files of File → New: the paper and the language of their text (default: those of `locale`, else of the browser's language), who made them. */
+  newFile?: NewFileOptions
   /**
    * OpenDocument files are saved in their own format: what was edited is written into the file, the rest of it stays
    * as it is. Text documents (.odt) for now; .ods, .odp, .ott and .fodt files are saved as Office files, as all of
@@ -1048,8 +1051,8 @@ function Viewer(props: DocViewerProps) {
       : undefined,
     create: (kind: DocKind) =>
       replace(t.bar.replaceNew(t.newWhat[kind]), () => {
-        const blank = kind === 'docx' ? parasToDocx([]) : kind === 'xlsx' ? rowsToXlsx([], 'Sheet1') : blankPptx()
-        blank.then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
+        const author = (props.comments || undefined)?.user?.name ?? props.collab?.user?.name
+        newFile(kind, { author, ...props.newFile }, [t.locale, navigator.language]).then((src) => show({ src, name: t.untitled[kind] + EXT[kind], converted: false }, allowEdit), (e: Error) => setToast(e.message))
       }),
     open: openFile,
     save,
@@ -1155,6 +1158,13 @@ function Viewer(props: DocViewerProps) {
       void save()
       return
     }
+    // Ctrl/⌘+R that no editor took (a cell being typed in, a selected shape, a button of the bar has the keyboard): the page
+    // is not loaded again over what is being edited, by a key that Word, Excel and PowerPoint give another meaning. A file
+    // that is only shown (a PDF, a mail, a room still connecting) leaves the key to the browser
+    if (k === 'r' && editing && canEdit && allowEdit) {
+      e.preventDefault()
+      return
+    }
     if (k === 'a') {
       // from the viewer's own chrome: the document, not the whole page (text fields keep their own select-all)
       if (isTextEntry(e.target) || !selectAll.current) return
@@ -1206,7 +1216,7 @@ function Viewer(props: DocViewerProps) {
   if (error) {
     body = (
       <div className="de-center">
-        <div className="de-error" role="alert">
+        <div className="de-error" role="alert" lang={langOf(t)}>
           <strong>{t.bar.cannotOpen}</strong>
           <div>{errorText(error)}</div>
           {error instanceof PasswordError && (
@@ -1219,10 +1229,10 @@ function Viewer(props: DocViewerProps) {
     body = src || opened ? (
       <div className="de-center">
         <div className="de-spinner" />
-        <div>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
+        <div lang={langOf(t)}>{progress?.phase === 'download' && progress.total ? t.bar.downloading(fmtBytes(progress.loaded), fmtBytes(progress.total)) : t.bar.opening}</div>
       </div>
     ) : (
-      <div className="de-center">{t.bar.noDocument}</div>
+      <div className="de-center" lang={langOf(t)}>{t.bar.noDocument}</div>
     )
   } else if (isPicture) body = <PictureView key={clientKey(client)} client={client} />
   else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} />
@@ -1266,13 +1276,14 @@ function Viewer(props: DocViewerProps) {
           <span className="de-title" title={title}>
             {title}
           </span>
-          <span className="de-status" ref={setStatusEl} hidden={!client} />
-          {client && client.size > 0 && <span className="de-status">{fmtBytes(client.size)}</span>}
+          <span className="de-status" lang={langOf(t)} ref={setStatusEl} hidden={!client} />
+          {client && client.size > 0 && <span className="de-status" lang={langOf(t)}>{fmtBytes(client.size)}</span>}
           {client && props.collab && <CollabBar client={client} state={collab} />}
           {toolbarExtra}
           {client && hasSource && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode' + (codeShown ? ' de-mode-on' : '')}
               onClick={() => {
                 // (a text older than the document is not offered for typing: what is typed into it would take the
@@ -1291,9 +1302,10 @@ function Viewer(props: DocViewerProps) {
           {cmCtl && (
             <button
               type="button"
+              lang={langOf(t)}
               className={'de-mode de-cm-toggle' + (cmState.open ? ' de-mode-on' : '')}
               onClick={() => cmCtl.toggle()}
-              title={cmCtl.canComment ? t.bar.commentsTitle(COMMENT_KEYS) : t.bar.comments}
+              title={cmCtl.canComment ? t.bar.commentsTitle(commentKeys(t)) : t.bar.comments}
               aria-pressed={cmState.open}
               data-testid="de-comments-toggle"
             >
@@ -1303,7 +1315,7 @@ function Viewer(props: DocViewerProps) {
             </button>
           )}
           {client && allowEdit && !readOnly && !codeShown && (
-            <button type="button" className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
+            <button type="button" lang={langOf(t)} className={editing ? 'de-mode de-mode-on' : 'de-mode'} onClick={() => setEditing((v) => !v)} title={editing ? t.bar.toView : t.bar.toEdit}>
               <Icon name={editing ? 'view' : 'edit'} size={16} />
               {editing ? t.bar.view : t.bar.edit}
             </button>
@@ -1314,11 +1326,12 @@ function Viewer(props: DocViewerProps) {
             // (a second click waits for the save that runs: see saveFile)
             <button
               type="button"
+              lang={langOf(t)}
               className={dirty ? 'de-mode de-save-dirty' : 'de-mode'}
               aria-disabled={saving}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void saveFromBar()}
-              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s'))}
+              title={t.bar.saveTitle.replace('Ctrl+S', shortcut('mod+s', t))}
             >
               <Icon name="save" size={16} />
               {saving ? t.bar.saving : dirty || onSave ? t.bar.save : t.bar.download}
@@ -1331,7 +1344,7 @@ function Viewer(props: DocViewerProps) {
       {/* with the pane closed, for as long as the page is not of the text there is: why, when that is the text which failed
           to open (not one since corrected, whose document is still to come) */}
       {!codeShown && held?.error && builtFrom.get(held.of as object) === saveSession.source && (
-        <div className="de-src-notice" role="status">
+        <div className="de-src-notice" role="status" lang={langOf(t)}>
           {t.bar.pageHeld(held.why)}
         </div>
       )}
@@ -1369,6 +1382,7 @@ function Viewer(props: DocViewerProps) {
         {codeShown && (
           <div
             className="de-split-handle"
+            lang={langOf(t)}
             role="separator"
             aria-orientation={stacked ? 'horizontal' : 'vertical'}
             aria-label={t.bar.resizeSource}
@@ -1435,7 +1449,7 @@ function Viewer(props: DocViewerProps) {
         <DetailsDialog
           client={client}
           file={[
-            [t.details.name, saveName],
+            [t.details.name, saveName, true],
             [
               t.details.type,
               client.info?.from

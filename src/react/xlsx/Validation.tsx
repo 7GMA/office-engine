@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { CellValidation, ListRule, ListValues } from '../../core/xlsx/types'
-import { useStrings } from '../strings'
+import { langOf, useStrings } from '../strings'
 import { DefaultDialog, useHostUI, type DialogAction } from '../ui'
 
 /**
@@ -38,8 +38,8 @@ export function ListCard(props: { style: CSSProperties; data?: ListValues; index
           {v}
         </div>
       ))}
-      {data && !data.values.length && <div className="de-listcard-note">{str.xlsx.listEmpty}</div>}
-      {data?.capped && <div className="de-listcard-note">{str.xlsx.listCapped(data.values.length, str.locale)}</div>}
+      {data && !data.values.length && <div className="de-listcard-note" lang={langOf(str)}>{str.xlsx.listEmpty}</div>}
+      {data?.capped && <div className="de-listcard-note" lang={langOf(str)}>{str.xlsx.listCapped(data.values.length, str.locale)}</div>}
     </div>
   )
 }
@@ -97,7 +97,7 @@ export function ValidationDialog(props: { cells: string; had?: CellValidation; o
         </label>
       </div>
       {kind === 'values' ? (
-        <textarea ref={field} rows={4} value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => setValues(e.target.value)} />
+        <textarea ref={field} rows={4} lang="" value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => setValues(e.target.value)} />
       ) : (
         <input ref={field} value={source} aria-label={str.xlsx.validationRange} placeholder={str.xlsx.validationRangeHint} spellCheck={false} autoComplete="off" onChange={(e) => setSource(e.target.value)} />
       )}

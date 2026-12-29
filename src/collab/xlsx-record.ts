@@ -213,13 +213,15 @@ const left = (x: XRec) => !!(x.cells.length || x.links?.length || x.others?.leng
 function step(x: XRec, c: SheetChange): XRec | null {
   // (what was rewritten in parts and after the rows of sheets — a cut and paste through charts, conditional formats,
   // links — is kept as text of the file, which this change rewrote too)
-  if (x.parts?.length || x.tails?.length) return null
+  // (not of a sort: its order says where they go back to, and the text was only what they were word for word)
+  if (x.parts?.length || (x.tails?.length && !x.sort)) return null
   const shift = c.kind === 'shift' ? c : undefined
   const dropped = (path: string) => c.kind === 'drop' && path === c.path
   if (dropped(x.sheet)) return null
   const here = shift && x.sheet === c.path ? shift : undefined
   const rewrite = rewriter(c)
   const out: XRec = { ...x }
+  delete out.tails
   // ---- cells
   let cut = false
   const area = (g: Range | undefined): Range | undefined => {
@@ -580,7 +582,7 @@ export function followAll(x: XRec, changes: readonly SheetChange[]): XRec | null
  */
 export function lives(x: XRec, changes: readonly SheetChange[]): boolean | undefined {
   if (!changes.length) return true
-  if (x.parts?.length || x.tails?.length || changes.some((c) => c.kind === 'drop' && c.path === x.sheet)) return false
+  if (x.parts?.length || (x.tails?.length && !x.sort) || changes.some((c) => c.kind === 'drop' && c.path === x.sheet)) return false
   if (x.sort || x.cells.some((c) => c.prevA || c.nextA)) return undefined
   const first = x.restyle?.keys[0]
   for (const key of [x.cells[0]?.key, x.cells.at(-1)?.key, x.links?.[0]?.key, first]) {

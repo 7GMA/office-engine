@@ -3,7 +3,8 @@
  * lose: the metadata of a rich value (`vm`: a picture in a cell, a linked data type), the runs and the phonetic
  * guides of an inline string, a what-if data table (`<f t="dataTable">`), and the flags of a formula that ask to be
  * computed on every pass (`ca`, `aca`, `bx`). They are read with the cell (`SheetHandler`) and written back with it
- * (`cellXml`), for the cells that were not given another value.
+ * (`cellXml`), for the cells that were not given another value. So is, of a text file, the decimal mark of a number
+ * that is not the one of the file (`FormReader`).
  */
 import { escAttr } from '../raw'
 import { shiftSqref, type Shift } from './follow'
@@ -21,6 +22,8 @@ export interface CellXtra {
   f?: string
   /** the attributes of `<f t="dataTable" …/>`: the cell is a what-if data table, its formula has no text */
   dt?: Record<string, string>
+  /** the decimal mark the number has in the text file, where the file's own is the other one: a CSV is written with it */
+  mark?: '.' | ','
 }
 
 /** the extras by cell key, which knows where the data tables among them are: asked at every edit */

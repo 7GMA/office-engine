@@ -672,6 +672,11 @@ export class CollabSession<Op = unknown> {
     return !this.most || ops.reduce((a, op) => a + sizeNow(op), spare) <= this.most / 8 || encode(ops).length <= this.most - spare
   }
 
+  /** the hub takes a large change in parts */
+  get parts(): boolean {
+    return this.most > 0
+  }
+
   /** changes made here do not get through: the connection closed on them again and again. They are still tried, seldom */
   get stuck(): boolean {
     return this.most > 0 && this.drops >= DROPS

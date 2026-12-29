@@ -102,6 +102,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'
   if (adapter instanceof XlsxCollab) adapter.live = live
+  if (adapter instanceof PptxCollab) adapter.parts = () => session.parts
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle() }
   client.interceptor = (method, args) => {
     if (!adapter.captures(method)) return undefined
@@ -161,5 +162,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
+export { DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

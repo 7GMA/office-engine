@@ -10,7 +10,8 @@
  * have it, in the first of the paragraphs, and the ones after stay as they were.
  *
  * Not tracked: formatting, pictures and other objects (removed for real; one already deleted in the file stays
- * deleted). The reference of a note with a mark of its own is, with that mark.
+ * deleted). The reference of a note with a mark of its own is, with that mark. What is cut or dragged away is, every
+ * kind of it: pictures, text boxes, shapes (charts, lines, the marks of a field), page number fields and references.
  */
 import type { Block, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
@@ -100,7 +101,7 @@ function runsOf(toks: Char[]): Inline[] {
  * that the edit does not replace (see `ReplaceOpts.keep`); not given by a command that changes no text. `marks`: whether
  * the file the document is saved as can say that a paragraph mark is a change.
  */
-export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true): { next: Paragraph[]; sel: Sel } {
+export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true, objects = false): { next: Paragraph[]; sel: Sel } {
   const B = flatten(before)
   const N = flatten(next)
   // the same text (a format, a comment): nothing for the marks to say
@@ -139,9 +140,12 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   // what stays of the removed text: deleted marks. The author's own insertion taken out again is gone for good;
   // someone else's becomes a deletion, so the reviewer still sees it. Objects go for real, unless already deleted.
   // (an object the edit puts back as it was, a deleted one a selection goes over, is not taken out: it would be twice)
+  // (every kind of run that is no text: a picture, a page number field, a text box, a shape, a reference)
+  // (`objects`: what is cut stays too, struck out: it is put in elsewhere, and rejecting that has to give it back here)
+  const struckToo = (t: Tok) => objects && isText(t) && /^(ref|field|shape|img|box)$/.test(t.run.t)
   const back = new Set(inserted.flatMap((t) => (isText(t) && t.obj ? [t.run] : [])))
   const mine = (t: Tok) => t.tc?.k === 'ins' && t.tc.author === mark.author
-  const stays = removed.filter((t) => (isText(t) ? !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || ((!t.obj || marked(t)) && !mine(t))) : marks && !mine(t)))
+  const stays = removed.filter((t) => (isText(t) ? !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || ((!t.obj || marked(t) || struckToo(t)) && !mine(t))) : marks && !mine(t)))
   const chars = stays.filter(isText)
   // (what comes in stands before what stays, where that holds paragraph marks: see above)
   const leads = inserted.length > 0 && stays.some((t) => t.b)

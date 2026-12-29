@@ -13,10 +13,15 @@ import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
 import { TOO_LARGE } from './protocol'
 
+/** the bytes a paste may bring in a room whose hub takes no parts: as base64 they are under the 16 MB a message may have on the collab server */
+const MAX_SHARED_PASTE = 11 * 1024 * 1024
+
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
 const CALLS: Record<CallsOf<'pptx'>, 'read' | 'op'> = {
   'pptx.slide': 'read',
   'pptx.titles': 'read',
+  'pptx.copy': 'read',
+  'pptx.layouts': 'read',
   'pptx.setText': 'op',
   'pptx.shapes': 'op',
   'pptx.slides': 'op',
@@ -53,6 +58,8 @@ export interface PptxHost {
 
 export class PptxCollab implements Adapter<POp> {
   submit?: (op: POp) => Promise<unknown>
+  /** whether the hub takes a large operation in parts: it is measured by the session then */
+  parts?: () => boolean
   nextId?: () => string
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
@@ -135,10 +142,14 @@ export class PptxCollab implements Adapter<POp> {
       case 'pptx.shapes': {
         // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
         const slide = this.path(a[0])
+        // a paste is one operation with all it brings, and one message for a hub that takes no parts: too large for a server, it would end the session
+        if (!this.parts?.() && (a[1] as ShapeOp[]).some((o) => o.op === 'paste' && o.clip.parts.reduce((n, p) => n + p.data.length, o.clip.shapes.join('').length) > MAX_SHARED_PASTE)) {
+          return Promise.reject(Object.assign(new Error('A paste this large cannot be shared'), { name: 'TooLargeToShare' }))
+        }
         const ops = (a[1] as ShapeOp[]).map((o) => {
           const k = o.op === 'insert' && o.rid ? this.ridKey.get(`${slide}\n${o.rid}`) : undefined
           const x = o.op === 'insert' && k ? { ...o, rid: undefined, key: k.key, ...(k.media ? { media: k.media } : {}) } : o
-          return x.op === 'insert' || x.op === 'duplicate' ? { ...x, id: newShapeId() } : x
+          return x.op === 'insert' || x.op === 'duplicate' || x.op === 'group' || x.op === 'paste' || x.op === 'layout' ? { ...x, id: newShapeId() } : x
         })
         return this.local({ t: 'shapes', id: this.id(), slide, ops }).then((r) => (r as PptxCollabResult).model)
       }
@@ -191,7 +202,7 @@ export class PptxCollab implements Adapter<POp> {
       case 'add':
         return { op: 'add', after: o.after >= 0 ? this.path(o.after) || null : null, layout: o.layout }
       case 'duplicate':
-        return { op: 'duplicate', path: this.path(o.index) }
+        return { op: 'duplicate', path: this.path(o.index), ...(o.after === undefined ? {} : { after: o.after >= 0 ? this.path(o.after) || null : null }) }
       case 'delete':
         return { op: 'delete', path: this.path(o.index) }
       case 'move':
