@@ -129,6 +129,8 @@ function ofBlocks(op: BlocksOp): Change | undefined {
   const into = new Map<number, Span[]>()
   for (const span of moved) {
     ends.set(span[0], Math.max(ends.get(span[0]) ?? 0, span[2]))
+    // (one it only kept in place, its place told: see `blocksOverStarts`)
+    if (span[0] === span[3] && !set.has(span[0])) continue
     const list = into.get(span[3])
     if (list) list.push(span)
     else into.set(span[3], [span])
@@ -450,7 +452,7 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
   // (one that `prior` only kept in place is there as it was when that was made: how long it is now, `op` says, if it is one
   // of paragraphs)
   const told = 't' in prior && prior.t === 'blocks' ? toldBy(prior) : undefined
-  const keptBy = (pid: number) => !!told && !told.set.has(pid) && !told.moved.some(([, , , into]) => into === pid)
+  const keptBy = (pid: number) => !!told && !told.set.has(pid) && !told.moved.some(([from, , , into]) => into === pid && from !== pid)
   const sizeInA = new Map('t' in op ? [] : a.rows.flatMap((r) => ('p' in r.key ? [[r.key.p, r.size - 1] as const] : [])))
   const some = new Set(out.flatMap((m) => m.from.flatMap((x) => (x.n && x.pid !== undefined ? [x.pid] : []))))
   const set = new Set<number>()

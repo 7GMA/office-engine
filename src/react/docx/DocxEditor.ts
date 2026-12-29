@@ -905,7 +905,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (next.length > 1) next.push(i > b[0] ? { ...this.emptied(i - 1, first), orig: [] } : this.emptied(i - 1, first))
       if (i < b[0]) next.push(x)
     }
-    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s })
+    // (the text joined to the first paragraph looks as that one's style says, as when no table was between)
+    this.replaceBlocks(a[0], b[0] - a[0] + 1, next, { a: s, f: s }, true, true)
     return s
   }
 
@@ -1168,8 +1169,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const k of [c.at - 1, c.at + 1]) if (list[k]) this.st.dirty.add(list[k])
       if (c.at < this.st.frontier) this.st.frontier++
     }
-    if (c.cell && (this.st.blocks[c.cell[0]] as Table).tid !== undefined) this.commitTable(c.cell[0], [p.pid])
-    else this.sendParas(p.pid, [this.specOf(list, this.partsOf(list, p.pid, c.at), c.at)], [], true)
+    if (c.cell && (this.st.blocks[c.cell[0]] as Table).tid !== undefined) this.commitTable(c.cell[0])
+    else this.sendParas(p.pid, [this.specOf(list, this.partsOf(list, p.pid, c.at), c.at)])
     this.onDirty?.()
     this.changed()
   }

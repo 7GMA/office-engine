@@ -1,11 +1,10 @@
 /**
- * A paragraph that comes from someone else is shown first as they had it, then as its style says (the engine works it out).
- * A change of one's own that waits for the server is taken back and made again around what arrives: what is put back then
- * can be the paragraph as it was at first (#960).
+ * What is given to a paragraph while someone else's change is on its way stays, and every copy shows each paragraph as
+ * the saved file does when it is read again (#960).
  */
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Paragraph } from '../src/core/docx/types'
-import { opBackspace, opEnter, opInsert } from '../src/react/edit/input'
+import { opBackspace, opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { plen, runsText, type RRun } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
 import { at, closeAll, load, room, settle, type Copy } from './docx-copies'
@@ -16,17 +15,23 @@ const paste = (c: Copy, pa: string, o: number, html: string) =>
   c.ed.pasteRich(at(pa, o), { files: [], getData: (t: string) => (t === 'text/html' ? html : '') } as unknown as DataTransfer)
 const withTable = (who: string) => `<p>${who} one</p><table><tr><td>t</td></tr></table><p>${who} two</p>`
 
-/** the paragraphs: style, space before, outline level, whether bold, text */
+/** the paragraphs: style, space before, outline level, alignment, the looks of its text, text */
 const shown = (c: { st: Copy['st'] }) =>
-  c.st.blocks.map((b) => (b.t === 'p' ? `${b.sid ?? ''} ${b.ps.before ?? 0} ${b.ps.outline ?? '-'} ${b.runs.some((r) => r.t === 'text' && r.s.b) ? 'bold' : ''} ${runsText((b as Paragraph).runs as RRun[])}` : '[table]'))
+  c.st.blocks.map((b) => {
+    if (b.t !== 'p') return '[table]'
+    const looks = new Set((b as Paragraph).runs.flatMap((r) => (r.t === 'text' ? [`${r.s.sz}${r.s.b ? ' bold' : ''}`] : [])))
+    return `${b.sid ?? ''} ${b.ps.before ?? 0} ${b.ps.outline ?? '-'} ${b.ps.align ?? 'left'} ${[...looks].join('+')} ${runsText((b as Paragraph).runs as RRun[])}`
+  })
 
-/** Ben's paste is on its way while Ann makes `acts`, one after the other */
-async function during(body: string, setUp: (a: Copy) => unknown, ben: (b: Copy) => void, ...acts: ((a: Copy) => void)[]) {
+type Act = (c: Copy) => void
+/** Ben's `ben` is on its way while Ann makes `acts`, one after the other */
+async function during(body: string, ben: Act | null, ...acts: Act[]) {
   const { copies: [a, b], late } = await room(await bareDocx(body))
-  await setUp(a)
+  a.ed.input.lastSel = at('1', 1)
+  await a.ed.applyCanon('h1')
   await settle(a, b)
   b.wire.ms = 150
-  ben(b)
+  ben?.(b)
   await Bun.sleep(5)
   b.wire.ms = 1
   for (const act of acts) {
@@ -42,30 +47,56 @@ async function during(body: string, setUp: (a: Copy) => unknown, ben: (b: Copy) 
   for (const c of [a, b, cat]) expect(shown(c)).toEqual(want)
   return want
 }
-const heading = (kind: 'h1' | 'h2') => (a: Copy) => {
-  a.ed.input.lastSel = at('1', 1)
-  return a.ed.applyCanon(kind)
-}
-const enter = (a: Copy) => opEnter(a.ed, at('1', 4))
+const body = para('One') + para('Head') + para('End')
+const bens: Act = (b) => paste(b, '1', 2, withTable('Ben'))
+const enter: Act = (a) => opEnter(a.ed, at('1', 4))
+const select = (a: Copy) => void (a.ed.input.lastSel = at('2', 0))
 
-describe('a paragraph of someone else looks as its style says in every copy', () => {
-  for (const kind of ['h1', 'h2'] as const)
-    test(`the line after a heading (${kind}), when both paste a table in that heading`, async () => {
-      const got = await during(para('One') + para('Head') + para('End'), heading(kind), (b) => paste(b, '1', 2, withTable('Ben')), enter, (a) => paste(a, '1', 2, withTable('Ann')))
-      expect(got).toHaveLength(8)
-      // the empty line is no heading: no space above, not in the outline
-      expect(got[6]).toBe('Normal 0 -  ')
+describe('what is given to the line after a heading stays when a table comes into that heading', () => {
+  const given: [string, Act, RegExp][] = [
+    ['a style', (a) => (select(a), void a.ed.applyCanon('h2')), /^Heading2 \d+ 1 left  $/],
+    ['centred', (a) => (select(a), a.ed.setPara({ align: 'center' }, { align: 'center' })), /^Normal 0 - center  $/],
+    ['both', (a) => (select(a), void a.ed.applyCanon('h2').then(() => (select(a), a.ed.setPara({ align: 'center' }, { align: 'center' })))), /^Heading2 \d+ 1 center  $/],
+  ]
+  for (const [name, act, is] of given) {
+    test(name, async () => {
+      const got = await during(body, bens, enter, act)
+      expect(got).toHaveLength(6)
+      expect(got[4]).toMatch(is)
     }, 20_000)
-  test('the same before a table, where the empty line is the last one', async () => {
-    const got = await during(para('One') + para('Head') + table([['x']]) + para('End'), heading('h1'), (b) => paste(b, '1', 2, withTable('Ben')), enter, (a) => paste(a, '1', 2, withTable('Ann')))
-    expect(got[6]).toBe('Normal 0 -  ')
+    test(`${name}, and Ann pastes a table there, too`, async () => {
+      const got = await during(body, bens, enter, act, (a) => paste(a, '1', 2, withTable('Ann')))
+      expect(got).toHaveLength(8)
+      expect(got[6]).toMatch(is)
+    }, 20_000)
+  }
+  test('with a table right below', async () => {
+    const got = await during(para('One') + para('Head') + table([['x']]) + para('End'), bens, enter, given[0][1])
+    expect(got[4]).toMatch(given[0][2])
   }, 20_000)
-  test('a style given to that line afterwards', async () => {
-    const got = await during(para('One') + para('Head') + para('End'), heading('h1'), (b) => paste(b, '1', 2, withTable('Ben')), enter, (a) => {
-      a.ed.input.lastSel = at('2', 0)
-      void a.ed.applyCanon('h2')
-    }, (a) => paste(a, '1', 2, withTable('Ann')))
-    expect(got[6]).toMatch(/^Heading2 \d+ 1 /)
+  test('nothing given: it is no heading', async () => {
+    expect((await during(body, bens, enter, (a) => paste(a, '1', 2, withTable('Ann'))))[6]).toBe('Normal 0 - left  ')
+  }, 20_000)
+  test('Enter in the middle: the second half takes the text after it, and the style given to it', async () => {
+    const got = await during(body, bens, (a) => opEnter(a.ed, at('1', 3)), given[0][1])
+    expect(got.slice(1).map((t) => t.replace(/ .* (\S+)$/, ' $1'))).toEqual(['Heading1 one', '[table]', 'Heading1 twoa', 'Heading2 d', 'Normal End'])
+  }, 20_000)
+})
+
+describe('text joined to a heading by a deletion over a table looks as the heading', () => {
+  const doc = para('One') + para('Head') + table([['x']]) + para('End')
+  const across: Act = (a) => opDelete(a.ed, at('1', 2, '3', 1))
+  const typed: Act = (b) => opInsert(b.ed, at('0', 0), 'X')
+  for (const [name, ben] of [['alone', null], ['while someone types', typed]] as [string, Act | null][])
+    test(name, async () => {
+      const got = await during(doc, ben, across)
+      expect(got[1]).toMatch(/^Heading1 \d+ 0 left 16 Hend$/)
+      expect(got).toHaveLength(2)
+    }, 20_000)
+  test('and Undo gives each its own look again', async () => {
+    const got = await during(doc, null, across, (a) => a.ed.undo())
+    expect(got).toHaveLength(4)
+    expect(got[3]).toBe('Normal 0 - left 11 End')
   }, 20_000)
 })
 
