@@ -764,7 +764,7 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   if (pd.indL !== undefined || pd.indR !== undefined || pd.indFirst !== undefined) {
     const ind = clone(kidOf(pPr, 'ind') ?? el(W + 'ind'))
     const style = readStyle(pPr) ?? doc.styles.defaultPara
-    const twips = (pt: number) => String(Math.max(0, Math.round(pt * 20)))
+    const twips = (pt: number) => String(Math.round(pt * 20))
     if (pd.indL !== undefined) {
       setAttr(ind, W + 'start', undefined)
       oneForm(doc, ind, 'left', true, style, W)

@@ -257,12 +257,17 @@ export interface ParaShape {
   rule: 'auto' | 'exact' | 'atLeast'
 }
 
-const shapeOf = ({ ps }: Paragraph): ParaShape => {
+/** what automatic spacing (w:beforeAutospacing, w:afterAutospacing) is shown as, pt */
+const AUTO_SPACE = 14
+/** (where automatic spacing is kept apart from the number beside it, which does not count then) */
+type AutoSpaced = ParaStyle & { beforeAuto?: boolean; afterAuto?: boolean }
+
+const shapeOf = ({ ps }: { ps: AutoSpaced }): ParaShape => {
   const first = ps.indFirst ?? 0
   const start = (ps.indL ?? 0) + Math.min(0, first)
   const end = ps.indR ?? 0
   const rule = ps.lineRule === 'exact' || ps.lineRule === 'atLeast' ? ps.lineRule : 'auto'
-  return { before: ps.before ?? 0, after: ps.after ?? 0, left: ps.bidi ? end : start, right: ps.bidi ? start : end, first, line: ps.line ?? (rule === 'auto' ? 1 : 12), rule }
+  return { before: ps.beforeAuto ? AUTO_SPACE : (ps.before ?? 0), after: ps.afterAuto ? AUTO_SPACE : (ps.after ?? 0), left: ps.bidi ? end : start, right: ps.bidi ? start : end, first, line: ps.line ?? (rule === 'auto' ? 1 : 12), rule }
 }
 
 /** what `set` changes in `p`: nothing of what it has already (to the twentieth of a point a file counts in) */
@@ -279,10 +284,10 @@ function shaped(p: Paragraph, set: Partial<ParaShape>): ParaDirty {
   }
   if (other(now.first, was.first)) pd.indFirst = now.first
   const [start, end] = p.ps.bidi ? [now.right, now.left] : [now.left, now.right]
-  const indL = Math.max(0, start - Math.min(0, now.first))
-  // (an indent of the file below zero stays, where nothing that goes into it was changed)
+  // (below zero where the file has it so, and the line furthest out stays where it is)
+  const indL = start - Math.min(0, now.first)
   if ((set.first !== undefined || set[p.ps.bidi ? 'right' : 'left'] !== undefined) && other(indL, p.ps.indL ?? 0)) pd.indL = indL
-  if (other(end, p.ps.indR ?? 0)) pd.indR = Math.max(0, end)
+  if (other(end, p.ps.indR ?? 0)) pd.indR = end
   return pd
 }
 
@@ -2252,7 +2257,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const pd = shaped(p, typeof set === 'function' ? set(p) : set)
       if (!Object.keys(pd).length) continue
       const { line, lineRule, ...rest } = pd
-      const ps: ParaStyle = { ...p.ps, ...(rest as Partial<ParaStyle>), ...(line ? { line, lineRule: lineRule ?? 'auto' } : {}) }
+      const said: AutoSpaced = { ...(rest as Partial<ParaStyle>), ...(pd.before !== undefined ? { beforeAuto: undefined } : {}), ...(pd.after !== undefined ? { afterAuto: undefined } : {}) }
+      const ps: ParaStyle = { ...p.ps, ...said, ...(line ? { line, lineRule: lineRule ?? 'auto' } : {}) }
       pas.push(at)
       next.push({ ...p, pd: { ...p.pd, ...pd }, ps, edited: true })
     }

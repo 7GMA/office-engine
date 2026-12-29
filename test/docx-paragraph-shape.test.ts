@@ -95,7 +95,9 @@ describe('what the dialog sets', () => {
     }
     const again = await d.reopen()
     open.push(again)
-    for (const pa of ['0', '1']) expect(at(again, pa)).toEqual(NONE)
+    expect(at(again, '0')).toEqual(NONE)
+    // (its first line stood out of the text, and still does)
+    expect(at(again, '1')).toEqual({ ...NONE, left: -10.5 })
   })
 
   test('left and right are sides of the page in a right-to-left paragraph', async () => {
@@ -112,6 +114,57 @@ describe('what the dialog sets', () => {
     expect((await pPrs(d))[0]).toContain('<w:ind w:left="-400" w:right="-200"/>')
     await put(d, { right: 0 }, '0')
     expect((await pPrs(d))[0]).toContain('<w:ind w:left="-400" w:right="0"/>')
+  })
+
+  for (const [name, ind, set, want] of [
+    ['indented', 'w:left="-567"', { first: 36 }, 'w:left="-567" w:firstLine="720"'],
+    ['hanging', 'w:left="-567"', { first: -18 }, 'w:left="-207" w:hanging="360"'],
+    ['no indent any more', 'w:left="-360" w:hanging="360"', { first: 0 }, 'w:left="-720" w:firstLine="0"'],
+    ['less hanging', 'w:left="0" w:hanging="720"', { first: -18 }, 'w:left="-360" w:hanging="360"'],
+    ['the other side', 'w:left="-567" w:right="-300" w:firstLine="200"', { right: 10 }, 'w:left="-567" w:right="200" w:firstLine="200"'],
+    ['given by "start" and "end"', 'w:start="-567" w:end="-300"', { first: 36 }, 'w:start="-567" w:end="-300" w:firstLine="720"'],
+    ['in characters too', 'w:leftChars="-270" w:left="-567" w:rightChars="-100" w:right="-210"', { first: 36 }, 'w:leftChars="-270" w:left="-567" w:rightChars="-100" w:right="-210" w:firstLine="720"'],
+  ] as [string, string, Partial<ParaShape>, string][])
+    test(`a left indent below zero, and the first line ${name}: the line furthest out stays where it is`, async () => {
+      for (const styled of [false, true]) {
+        // (by the paragraph itself, and by its style, which is then not written again)
+        const d = await doc(para('a', styled ? '<w:pStyle w:val="N"/>' : `<w:ind ${ind}/>`), styled ? { styles: `<w:style w:type="paragraph" w:styleId="N"><w:name w:val="Out"/><w:pPr><w:ind ${ind}/></w:pPr></w:style>` } : {})
+        const was = at(d, '0')
+        await put(d, set, '0')
+        const said = Object.fromEntries([...(await pPrs(d))[0].matchAll(/w:(\w+)="(-?\d+)"/g)].map((m) => [m[1], m[2]]))
+        if (!styled) expect(said).toEqual(Object.fromEntries([...want.matchAll(/w:(\w+)="(-?\d+)"/g)].map((m) => [m[1], m[2]])))
+        const again = await d.reopen()
+        open.push(again)
+        const now = at(again, '0')
+        expect([now.left, now.right].map((x) => Math.round(x! * 20))).toEqual([Math.round((set.left ?? was.left!) * 20), Math.round((set.right ?? was.right!) * 20)])
+        expect(now.first).toBe(set.first ?? was.first!)
+        d.ed.undo()
+        await d.settle()
+        expect(at(d, '0')).toEqual(was)
+      }
+    })
+
+  test('one below zero in a right-to-left paragraph, and several at once', async () => {
+    const d = await doc(para('שלום', '<w:bidi/><w:ind w:left="-567"/>') + para('b', '<w:ind w:left="-200" w:hanging="100"/>') + para('c'))
+    await put(d, { first: 18 }, '0', '2')
+    expect((await pPrs(d)).map((x) => [...x.matchAll(/w:(left|firstLine)="(-?\d+)"/g)].map((m) => m[2]).join())).toEqual(['-567,360', '-300,360', '360'])
+  })
+
+  test('automatic space is what is shown: another number takes its place, and it stays where nothing is set', async () => {
+    const AUTO = '<w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" w:afterAutospacing="1"/>'
+    const d = await doc(para('a', AUTO) + para('b', AUTO))
+    expect(at(d, '0')).toMatchObject({ before: 14, after: 14 })
+    await put(d, { before: 20 }, '0')
+    expect((await pPrs(d))[0]).toBe('<w:spacing w:before="400" w:after="100" w:afterAutospacing="1"/>')
+    expect(at(d, '0')).toMatchObject({ before: 20, after: 14 })
+    await put(d, { first: 10 }, '1')
+    expect((await pPrs(d))[1]).toBe(`${AUTO}<w:ind w:firstLine="200"/>`)
+    // (the menu says "Remove", as there is a space)
+    d.ed.input.lastSel = caret('1')
+    d.ed.toggleSpace('before')
+    await d.settle()
+    expect(at(d, '1')).toMatchObject({ before: 0, after: 14 })
+    expect((await pPrs(d))[1]).toContain('<w:spacing w:before="0" w:after="100" w:afterAutospacing="1"/>')
   })
 
   test('a list item keeps its marker, and says its own indent over the one of its level', async () => {
@@ -194,6 +247,19 @@ test('an OpenDocument text keeps them in its own words', async () => {
   const again = await openOdt(blob)
   expect(again.ed.paraShape(caret('0'))!.shape).toEqual(set)
   expect(again.ed.paraShape(caret('1'))!.shape).toEqual(NONE)
+  closeAll()
+})
+
+test('an indent below zero of an OpenDocument text stays too', async () => {
+  const d = await openOdt(await odtFile({ auto: '<style:style style:name="P1" style:family="paragraph"><style:paragraph-properties fo:margin-left="-1cm" fo:margin-right="-0.5cm"/></style:style>', body: '<text:p text:style-name="P1">one</text:p>' }))
+  const was = d.ed.paraShape(caret('0'))!.shape
+  expect(was.left).toBeLessThan(-28)
+  d.ed.setShape(d.ed.paraShape(caret('0'))!.paras, { first: 18 })
+  await d.settle()
+  const again = await openOdt((await d.save()).blob)
+  const now = again.ed.paraShape(caret('0'))!.shape
+  expect(now.first).toBe(18)
+  for (const k of ['left', 'right'] as const) expect(now[k]).toBeCloseTo(was[k]!, 1)
   closeAll()
 })
 
