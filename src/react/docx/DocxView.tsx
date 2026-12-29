@@ -1340,7 +1340,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const moreMatches = found.length > MAX_SHOWN_MATCHES
   const matches = useMemo(() => (moreMatches ? found.slice(0, MAX_SHOWN_MATCHES) : found), [found, moreMatches])
 
-  const gotoMatch = (idx: number) => {
+  /** `keys`: the keyboard stays where it is, on the Replace button: selecting in the text would take it, and the next Enter with it */
+  const gotoMatch = (idx: number, keys = false) => {
     const m = matches[idx]
     const sc = scrollRef.current
     if (!m || !sc) return
@@ -1366,7 +1367,9 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       const rect = r.getBoundingClientRect()
       const box = sc.getBoundingClientRect()
       scrollByY(rect.top - box.top - box.height / 3)
-      if (jumpLands(from, stampOf(editor.para(m.pa)))) editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, false)
+      if (!jumpLands(from, stampOf(editor.para(m.pa)))) return
+      editor.input.restore({ a: { pa: m.pa, o: m.a }, f: { pa: m.pa, o: m.b } }, false)
+      if (keys) (from.active as HTMLElement | null)?.focus({ preventScroll: true })
     })
   }
 
@@ -1407,7 +1410,24 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     showRanges('de-find-cur', curR)
   })
 
-  const replaceMatch = (m: DocMatch, text: string) => editor.replaceText(m.pa, m.a, m.b, text)
+  /** the match Replace goes on to, gone to once the matches are those of the new text */
+  const goOn = useRef<number | null>(null)
+  useIsoLayoutEffect(() => {
+    const idx = goOn.current
+    goOn.current = null
+    if (idx !== null) gotoMatch(idx, true)
+  }, [matches]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** replaces the match `m`, the `at`th one shown: the search goes on behind the text put in, also where that holds what is sought */
+  const replaceMatch = (m: DocMatch, at: number, text: string) => {
+    const end = editor.replaceText(m.pa, m.a, m.b, text)
+    if (!end) return
+    const now = collectMatches(find.q, MAX_SHOWN_MATCHES + 1).slice(0, MAX_SHOWN_MATCHES)
+    let next = at
+    while (now[next]?.pa === end.pa && now[next].a < end.o) next++
+    const idx = next < now.length ? next : 0
+    setFind((f) => ({ ...f, idx, page: undefined }))
+    goOn.current = idx
+  }
   /** a command of the Find bar that leaves the keyboard there: Escape closes the bar, Ctrl/⌘+Z goes on */
   const fromBar = (apply: () => void) => {
     const sel = editor.input.sel() ?? editor.all()
@@ -2292,12 +2312,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
             const at = Math.min(find.idx, matches.length - 1)
             const list = all ? collectMatches(find.q, Infinity) : [matches[at]]
             const can = list.filter((m) => !m.out)
-            if (all) fromBar(() => can.reverse().forEach((m) => replaceMatch(m, text)))
-            else if (can.length) replaceMatch(can[0], text)
+            if (all) fromBar(() => editor.replaceAll(can, text))
+            else if (can.length) fromBar(() => replaceMatch(can[0], at, text))
             if (can.length === list.length) return
             // one that stays is passed over, while there is one left to replace; with none, Replace stays where it is
             const left = all ? [] : matches.filter((m) => !m.out)
-            if (left.length) gotoMatch((at + 1) % matches.length)
+            if (left.length) gotoMatch((at + 1) % matches.length, true)
             setToast(str.docx.notReplaced(all ? list.length - can.length : left.length ? 1 : matches.length))
           }}
         />

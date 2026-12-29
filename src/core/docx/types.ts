@@ -221,6 +221,8 @@ type InlineRun =
       fld?: string
       /** which field it is the result of (its number in the document) */
       fn?: number
+      /** the text is the prompt of a content control that shows it (w:showingPlcHdr), no answer: its look is not one to go on in */
+      ph?: true
       /** a note's own mark, in the note's text: shows the number its reference shows */
       nm?: true
       /** the PDF layout gives the run the width of the widest of these (see `numbered` of `note-numbers.ts`) */

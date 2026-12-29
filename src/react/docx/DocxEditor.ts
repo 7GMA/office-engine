@@ -22,7 +22,7 @@ import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref, type TextLink } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture, PictureError } from '../edit/picture'
-import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, lookOver, lookTyped, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
 import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
@@ -865,7 +865,8 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** the look text goes on in from offset `o` of `p`, in a paragraph with nothing in it: that of a text run and no more (no link, comment or tracked change) */
   private lookIn(p: Paragraph, o: number): Inline | undefined {
-    const near = runAt(p.runs as RRun[], o) ?? (p.caret || p.pd?.mark ? (this.defaultRun(p) as RRun) : undefined)
+    // (not of a content control's prompt: what is typed in the empty paragraph would look like one)
+    const near = runAt((p.runs as RRun[]).filter((x) => !x.ph), o) ?? (p.caret || p.pd?.mark ? (this.defaultRun(p) as RRun) : undefined)
     if (!near) return undefined
     const { s, src, d } = outOfLink(near, (p.runs as RRun[]).find((x) => x.t === 'text' && linkOf(x) === undefined)) as Inline & { t: 'text' }
     return { t: 'text', text: '', s, ...(src ? { src } : {}), ...(d ? { d } : {}) }
@@ -1048,7 +1049,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (opts.history !== false) {
       const now = Date.now()
       const last = this.history[this.history.length - 1]
-      const label = opts.label ?? 'edit'
+      const label = opts.apart ? 'replace' : (opts.label ?? 'edit')
       const selBefore = this.input.caret ?? sel
       // same paragraph, not just same address: a collaborator's edit above can bring another paragraph to that address
       // (and where the last letter left the caret: moved to another place, it starts another step, as in Word)
@@ -3246,7 +3247,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const runs = p.runs as RRun[]
     const [left, rest] = splitRuns(runs, r.at)
     const [mid, right] = splitRuns(rest, r.end - r.at)
-    const ins = r.sup ? formatRange(mid, 0, plen(mid), { va: 'sup' }, { va: 'sup' }) : [{ ...mid[mid.length - 1], text: r.text! }]
+    const ins = r.sup ? formatRange(mid, 0, plen(mid), { va: 'sup' }, { va: 'sup' }) : [{ ...mid[0], text: r.text! }]
     const by = plen(ins) - plen(mid)
     const moved = (x: Pos): Pos => (x.pa === to.pa && x.o >= r.end ? { ...x, o: x.o + by } : x)
     const now = this.input.caret ?? { a: to, f: to }
@@ -4706,20 +4707,43 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (sel) opInsert(this, sel, text)
   }
 
-  /** Puts `text` in place of [a, b) of a paragraph (Find and Replace). What is marked as deleted in there is no part of what is replaced: it stays, after the new text. */
-  replaceText(pa: string, a: number, b: number, text: string) {
+  /**
+   * Puts `text` in place of [a, b) of a paragraph (Find and Replace), a step of its own for Undo. What is marked as
+   * deleted in there is no part of what is replaced: it stays, after the new text. Returns where the new text ends;
+   * undefined: nothing was done.
+   */
+  replaceText(pa: string, a: number, b: number, text: string): Pos | undefined {
     const p = this.para(pa)
     if (!p) return
+    const was = this.pendSel
+    this.pendSel = null
+    this.putText(p, pa, a, b, text)
+    // (set by the edit: the caret it leaves is behind the new text, also behind what is struck out while suggesting)
+    const end = (this.pendSel as Sel | null)?.f
+    this.pendSel ??= was
+    return end
+  }
+
+  /** Replace All: each of the matches, given in reading order, is replaced, all in one step of Undo */
+  replaceAll(matches: { pa: string; a: number; b: number }[], text: string) {
+    // (from the last on, so that the places of the others stay)
+    this.together(() => {
+      for (let i = matches.length - 1; i >= 0; i--) this.replaceText(matches[i].pa, matches[i].a, matches[i].b, text)
+    })
+    this.emitState(this.input.sel())
+  }
+
+  private putText(p: Paragraph, pa: string, a: number, b: number, text: string) {
     const sel = { a: { pa, o: a }, f: { pa, o: b } }
     // (the edit is made here, wherever the caret is: what a tracked change takes in is told by that, and Undo selects it)
     this.input.lastSel = sel
     const runs = p.runs as RRun[]
     const gone = sliceRuns(runs, a, b).filter((r) => (r as Inline).tc?.k === 'del')
     // (suggesting: nothing of it goes, and the new text is put beside it)
-    if (!gone.length || this.tracking) return opInsert(this, sel, text)
+    if (!gone.length || this.tracking) return opInsert(this, sel, text, { apart: true })
     const rest = normalize([...splitRuns(runs, a)[0], ...staying(runs, a, b, (r) => (r as Inline).tc?.k === 'del'), ...splitRuns(runs, b)[1]])
     const at = { pa, o: a + text.length }
-    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b), undefined, standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', keep: [a, plen(runs) - b], want: true })
+    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b), lookOver(this, sel), standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', apart: true, keep: [a, plen(runs) - b], want: true })
   }
 
   // ---------------------------------------------------------------- paint format
