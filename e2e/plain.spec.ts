@@ -193,6 +193,36 @@ test('an .html file: Save changes it where it was typed, before and after its so
   expect(v.errors).toEqual([])
 })
 
+test('a .doc that is a web page in one file (MHTML): its picture is on the page, and in what Save writes, before and after an edit', async () => {
+  const v = await viewer({ onSave: true, editable: true }, { wait: false })
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
+  const page = (src: string, words: string) => `<html><body><p>Weekly report</p><p>${words} <img src="${src}" width=300 height=150></p></body></html>`
+  const file = [
+    'MIME-Version: 1.0', 'Content-Type: multipart/related; boundary="b1"', '',
+    '--b1', 'Content-Location: file:///C:/a.htm', 'Content-Type: text/html; charset="utf-8"', '', page('a_files/image001.png', 'Chart:'), '',
+    '--b1', 'Content-Location: file:///C:/a_files/image001.png', 'Content-Transfer-Encoding: base64', 'Content-Type: image/png', '', png, '--b1--', '',
+  ].join('\r\n')
+  await v.page.evaluate((text) => window.__setProps({ src: new Blob([text]), name: 'page.doc' }), file)
+  await v.ready('docx')
+  await v.edit()
+  const picture = v.page.locator('.de-page img')
+  await v.page.waitForFunction(() => document.querySelector<HTMLImageElement>('.de-page img')?.naturalWidth === 2)
+  expect(await picture.count()).toBe(1)
+  const saved = async () => {
+    const n = (await v.events('save')).length
+    await v.menu('Save')
+    const e = await v.waitEvent('save', n + 1)
+    return [e.name, Buffer.from(e.b64 as string, 'base64').toString('utf8')]
+  }
+  const data = `data:image/png;base64,${png}`
+  expect(await saved()).toEqual(['page.html', page(data, 'Chart:') + '\r\n'])
+  await v.selectText('Chart:', 'end')
+  await v.page.keyboard.type('!')
+  await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('Chart:!'))
+  expect(await saved()).toEqual(['page.html', page(data, 'Chart:!') + '\r\n'])
+  expect(v.errors).toEqual([])
+})
+
 test('an .html file with a table: it is a table in the page, and what is typed in a cell is saved in that cell', async () => {
   const v = await viewer({ onSave: true, editable: true }, { wait: false })
   const src = '<p>Stock</p>\n<table class="t" border="1">\n  <tr><th>item</th><th>count</th></tr>\n  <tr><td>bolts</td><td class="n">12</td></tr>\n</table>\n'

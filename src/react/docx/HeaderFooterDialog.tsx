@@ -145,6 +145,7 @@ export function HeaderFooterDialog({ meta, focus, done, onOk, onClose }: { meta:
       </div>
       <textarea
         ref={area}
+        lang=""
         rows={3}
         aria-label={t.headerFooter.text(t.headerFooter.kinds[active])}
         placeholder={t.headerFooter.placeholder}

@@ -3,8 +3,8 @@ import type { TextSize } from '../core/pptx/fit'
 import type { PParaSpec, ShapeOp } from '../core/pptx/types'
 
 export type PSlideOp =
-  | { op: 'add'; after: string | null; layout?: 'title' | 'content' | 'blank' }
-  | { op: 'duplicate'; path: string }
+  | { op: 'add'; after: string | null; layout?: string }
+  | { op: 'duplicate'; path: string; after?: string | null }
   | { op: 'delete'; path: string }
   | { op: 'move'; path: string; to: number }
   | { op: 'hide'; path: string; hidden: boolean }
@@ -21,6 +21,8 @@ export interface PRec {
   shapes: [key: string, before: string | null, after: string | null][]
   order?: { before: string[]; after: string[] }
   bg?: { before: string | null; after: string | null }
+  /** the part of the slide's layout */
+  layout?: { before: string | null; after: string | null }
 }
 
 /**
@@ -54,7 +56,7 @@ export type POp =
 const MAX_SHAPE_ID = 0x7fffffff
 
 /**
- * The id of a shape about to be inserted or duplicated, chosen once by whoever creates it (the client making the edit,
+ * The id of a shape about to be inserted or duplicated, or of a new group, chosen once by whoever creates it (the client making the edit,
  * before the operation is shared) and carried in the operation: every replica, a rebase and `compact` use it. Counted
  * up on each replica (the slide's largest id + 1) two people inserting at once both got 4, and the next edit of one
  * of them ("move my new shape") hit the other's shape after the merge. 31 random bits: practically unique on a slide
@@ -81,7 +83,8 @@ export function readableRec(x: unknown): x is PRec {
     str(r.path) &&
     list(r.shapes, (s) => Array.isArray(s) && str(s[0]) && strOrNull(s[1]) && strOrNull(s[2])) &&
     (!r.order || sides(r.order, (l) => list(l, str))) &&
-    (!r.bg || sides(r.bg, strOrNull))
+    (!r.bg || sides(r.bg, strOrNull)) &&
+    (!r.layout || sides(r.layout, strOrNull))
   )
 }
 

@@ -170,21 +170,45 @@
  *   a LAMBDA written without any reads as the formula that calls it
  * - 76: a form feed and a vertical tab in a Markdown file are a character each of its document (each copy reads the
  *   upload itself; see `MARKDOWN_REV`)
+ * - 77: Mermaid, PlantUML and Graphviz texts are drawn as other pictures (lines that are now read, a note of those that
+ *   are not), and some that could not be drawn are: a Markdown, HTML or diagram file with one opens as another document
+ *   (each copy reads the upload itself; see `MARKDOWN_REV`, `HTML_REV` and `DIAGRAM_REV`)
+ * - 78: a PPT, DOC or RTF file opens with its flipped shapes turned the other way, its gradients the way they run and
+ *   its pictures recolored, so with other places and looks of them than before (each copy converts the upload itself)
+ * - 79: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
+ *   workbook: that of the locale it was typed in
+ * - 80: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
+ * - 81: a check box or a drop-down list of a form in a document is one character, where each of its field's marks was one
+ * - 82: a formula that a protected sheet hides is #N/A for FORMULATEXT, is not changed by Replace, and goes as its value
+ *   when its cell is cut and pasted on a sheet that is not protected
+ * - 83: a file embedded in a document (`w:altChunk`) is paragraphs and tables of it, where it was nothing
+ * - 84: a sort takes the conditional formats of its cells with them
+ * - 85: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
+ *   `*`, `?` and `~` as wildcards
+ * - 86: a workbook converted from XLS has its charts of every kind but surfaces, its chart sheets and its charts in
+ *   groups, so it has other drawings than before (each copy converts the upload itself)
+ * - 87: a `shapes` operation of a presentation can format all the text of a shape (`format`), group shapes and take a group
+ *   apart (`group`, `ungroup`), paste shapes (`paste`); a slide copy says where it goes, a slide
+ *   gets another layout (`layout`), and a new slide takes the layout of the one before it
  */
-export const OPS_REV = 76
+export const OPS_REV = 87
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
  * when it joins (`hello.needs`), and `compact` refuses an older history of one.
  */
-export const MARKDOWN_REV = 76
+export const MARKDOWN_REV = 77
+
+/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
-export const HTML_REV = 49
+export const HTML_REV = 80
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
-  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+  info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

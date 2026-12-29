@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Block, DocxMeta, Paragraph } from '../src/core/docx/types'
 import { Cfb } from '../src/core/legacy/cfb'
+import { colorRef, P, Props, shapeColors } from '../src/core/legacy/art/props'
 import { docToDocx } from '../src/core/legacy/doc'
 import { rtfToDocx } from '../src/core/legacy/rtf'
 import { Engine } from '../src/core/worker/engine'
@@ -143,7 +144,7 @@ describe('DOC drawings', () => {
       { spt: 202, rect: RECT, props: [[0x81, 540000], [0x82, 360000], [0x87, 1]] },
       { spt: 202, rect: RECT, props: [[0x1bf, off(4)]] },
     )
-    expect(drawn[0]).toContain('<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="0000FF"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst>')
+    expect(drawn[0]).toContain('<a:gradFill rotWithShape="0"><a:gsLst><a:gs pos="0"><a:srgbClr val="FFFFFF"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="1"/>')
     expect(drawn[1]).toContain('<a:tile ')
     expect(drawn[2]).toContain('<a:stretch><a:fillRect/></a:stretch></a:blipFill>')
     expect(drawn[3]).toContain('<a:srgbClr val="FFFF00"><a:alpha val="34999"/>')
@@ -304,7 +305,8 @@ describe('RTF drawings', () => {
     const { drawn } = await rtf(String.raw`\pard\plain Text{\shp{\*\shpinst\shpleft0\shptop600\shpright1500\shpbottom2100\shpbxcolumn\shpbypara\shpwr3` + floating + String.raw`}}\par\pard\plain ` + inline + String.raw`\par`)
     expect(drawn).toHaveLength(2)
     expect(drawn[0]).toContain('<a:srcRect l="0" t="0" r="50000" b="0"/>')
-    for (const x of drawn) expect(x).toContain('<a:xfrm rot="5400000" flipH="1">')
+    // (turned before it is mirrored)
+    for (const x of drawn) expect(x).toContain('<a:xfrm rot="16200000" flipH="1">')
     expect(drawn[1]).toContain('<wp:inline ')
     expect(drawn[1]).toContain('<wp:extent cx="1905000" cy="952500"/>')
     expect(drawn[1]).toContain('descr="Red"')
@@ -559,14 +561,14 @@ describe('a group in the line that is turned or flipped', () => {
     const { drawn } = await rtf(`\\pard A{\\shpgrp{\\*\\shpinst\\shpleft0\\shptop0\\shpright1000\\shpbottom2000${space}{\\shp{\\*\\shpinst${rel}}}}}B\\par`)
     // (the file has the turned box, 1000 by 2000 twips)
     expect(drawn[0]).toContain('<wp:extent cx="1270000" cy="635000"/>')
-    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="5400000" flipH="1">')
+    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="16200000" flipH="1">')
     expect(drawn[0]).toContain('<a:chExt cx="1270000" cy="635000"/>')
   })
 
   test('DOC', async () => {
     const { drawn } = await convert({ rect: [0, 0, 1000, 2000], space: [0, 0, 100, 100], flags: 0x80, props: [[0x0004, 90 << 16]], tertiary: [[0x53f, on(0)]], kids: [{ spt: 1, rect: [0, 0, 100, 100] }] })
     expect(drawn[0]).toContain('<wp:extent cx="1270000" cy="635000"/>')
-    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="5400000" flipV="1">')
+    expect(drawn[0]).toContain('<wpg:grpSpPr><a:xfrm rot="16200000" flipV="1">')
     expect(drawn[0]).toContain('<a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm>')
   })
 })
@@ -576,5 +578,79 @@ describe('the gray colors of Word 6/95 drawing objects', () => {
     const { drawn } = await rtf(String.raw`Text{\*\do\dobxcolumn\dobypara\dprect\dpx0\dpy0\dpxsize900\dpysize300\dpfillfggray50\dpfillbggray0\dpfillpat1\dplinegray100}\par`)
     expect(drawn[0]).toContain('<a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill>')
     expect(drawn[0]).toContain('<a:srgbClr val="808080"/></a:solidFill>')
+  })
+})
+
+describe('the look of a shape is read by one rule in DOC and RTF (#833)', () => {
+  const doc: ShapeSpec[] = [
+    { spt: 13, rect: RECT, flags: 0x80, props: [[0x04, 30 << 16], [0x180, 7], [0x181, 0x0000ff], [0x183, 0xff0000], [0x18b, 90 << 16], [0x18c, 100], [0x1bf, on(4, 5)]] },
+    { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(2)], [0x109, 13107]] },
+    { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(1, 2)]] },
+    { spt: 1, rect: RECT, props: [[0x180, 5], [0x181, 0x0000ff], [0x183, 0xff0000], [0x18c, 100], [0x18d, 0x4000], [0x18e, 0x8000], [0x18f, 0xc000], [0x190, 0x10000]] },
+  ]
+  const check = (drawn: string[]) => {
+    expect(drawn[0]).toContain('<a:xfrm rot="19800000" flipV="1">')
+    expect(drawn[0]).toContain('<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="1"/>')
+    expect(drawn[1]).toContain('<a:grayscl/><a:lum bright="40000"/></a:blip>')
+    expect(drawn[2]).toContain('<a:biLevel thresh="50000"/></a:blip>')
+    expect(drawn[3]).toContain('<a:path path="rect"><a:fillToRect l="25000" t="50000" r="25000" b="0"/></a:path>')
+  }
+
+  test('DOC', async () => check((await convert(...doc)).drawn))
+
+  test('RTF', async () => {
+    const shp = (props: string) => `{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright2880\\shpbottom1440\\shpwr3${props}}}\\par `
+    const pic = (more: Record<string, string | number>) => shp(sp({ shapeType: 75, ...more, pib: `{\\pict${PICT}}` }))
+    const { drawn } = await rtf(
+      shp(sp({ shapeType: 13, rotation: 30 << 16, fFlipV: 1, fillType: 7, fillColor: 0x0000ff, fillBackColor: 0xff0000, fillAngle: 90 << 16, fillFocus: 100, fUseShapeAnchor: 1 })) +
+        pic({ pictureGray: 1, pictureBrightness: 13107 }) + pic({ pictureGray: 1, pictureBiLevel: 1 }) +
+        shp(sp({ shapeType: 1, fillType: 5, fillColor: 0x0000ff, fillBackColor: 0xff0000, fillFocus: 100, fillToLeft: 0x4000, fillToTop: 0x8000, fillToRight: 0xc000, fillToBottom: 0x10000 })),
+    )
+    check(drawn)
+  })
+})
+
+// The values are worked out from [MS-ODRAW] 2.2.2: red is the color, green the function, blue its parameter.
+describe('a color made of another one of the shape', () => {
+  // 51, 102, 153
+  const of = (fn: number, param: number) => colorRef((0x100000f0 | (fn << 8) | (param << 16)) >>> 0, { scheme: [], fill: '336699' })
+
+  test('0x10cc01f0: the fill color at 204 of 255', () => {
+    expect(colorRef(0x10cc01f0, { scheme: [], fill: 'FFFFFF' })).toBe('CCCCCC')
+    expect(colorRef(0x10cc01f0, { scheme: [], fill: '336699' })).toBe('29527A')
+  })
+  test('1 darkens: 255 leaves it, 0 is black', () => expect([of(1, 0xff), of(1, 0x80), of(1, 0)]).toEqual(['336699', '1A334D', '000000']))
+  test('2 lightens: 255 leaves it, 0 is white', () => expect([of(2, 0xff), of(2, 0x80), of(2, 0)]).toEqual(['336699', '99B2CC', 'FFFFFF']))
+  test('3 adds a gray', () => expect(of(3, 0x80)).toBe('B3E6FF'))
+  test('4 takes a gray away', () => expect(of(4, 0x40)).toBe('002659'))
+  test('5 takes it away from a gray', () => expect(of(5, 0x80)).toBe('4D1A00'))
+  test('6 is nothing below the parameter and all from it on', () => expect(of(6, 0x66)).toBe('00FFFF'))
+  test('0x20 inverts, after the function', () => expect([of(0x20, 0), of(0x21, 0xcc), of(0x23, 0x80)]).toEqual(['CC9966', 'D6AD85', '4C1900']))
+  test('0x40 inverts the high bit, after the function; with 0x20 both are done', () => expect([of(0x40, 0), of(0x43, 0x80), of(0x60, 0)]).toEqual(['B3E619', '33667F', '4C19E6']))
+  test('0x80 makes it gray, before the function', () => expect([of(0x80, 0), of(0x86, 0x60), of(0x81, 0)]).toEqual(['5D5D5D', '000000', '000000']))
+
+  test('the colors it can be made of', () => {
+    const colors = (more: [number, number][]) => shapeColors(new Props(new Map([[P.fillColor, 0x0000ff], [P.lineColor, 0x00ff00], [P.lineBackColor, 0x00ffff], [P.shadowColor, 0x332211], ...more].map(([k, value]) => [k, { value }]))))
+    const back = (v: number, ...more: [number, number][]) => colors([[P.fillBackColor, v], ...more]).fillBack
+    expect([0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf6, 0xf7].map((k) => back(0x10000000 | k))).toEqual(['FF0000', '00FF00', '00FF00', '112233', 'FF0000', 'FFFF00', 'FF0000'])
+    // 0xF1 without a line is the fill's, 0xF7 without a fill the line's
+    expect([back(0x100000f1, [P.lineBooleans, 0x80000]), back(0x100000f7, [P.fillBooleans, 0x100000])]).toEqual(['FF0000', '00FF00'])
+    // any of them: the line and the shadow made of the fill, the fill of its back color, that of the line
+    expect(colors([[P.lineColor, 0x108001f0], [P.shadowColor, 0x108002f0]])).toMatchObject({ line: '800000', shadow: 'FF7F7F' })
+    expect(colors([[P.fillColor, 0x10cc01f5], [P.fillBackColor, 0x100000f2]])).toMatchObject({ fill: '00CC00', fillBack: '00FF00' })
+    // of itself, or of each other: there is an end to it
+    expect(colors([[P.fillColor, 0x108001f0], [P.lineColor, 0x100000f6], [P.lineBackColor, 0x100000f2]])).toMatchObject({ fill: '808080', line: '000000', lineBack: 'FFFFFF' })
+    // a system color, changed too; one to be ignored is the default
+    expect([back(0x1000000d), back(0x1080020d), back(0xff0000ff)]).toEqual(['000080', '7F7FBF', 'FFFFFF'])
+  })
+
+  test('in a DOC and in an RTF', async () => {
+    const red = '<a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="CC0000"/></a:gs>'
+    const doc = await convert({ spt: 1, rect: RECT, props: [[0x180, 7], [0x181, 0x0000ff], [0x183, 0x10cc01f0], [0x18c, 100], [0x1c0, 0x108001f0]] })
+    const text = await rtf(`{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright2880\\shpbottom1440\\shpwr3${sp({ shapeType: 1, fillType: 7, fillColor: 0x0000ff, fillBackColor: 0x10cc01f0, fillFocus: 100, lineColor: 0x108001f0 })}}}\\par `)
+    for (const { drawn } of [doc, text]) {
+      expect(drawn[0]).toContain(red)
+      expect(drawn[0]).toMatch(/<a:ln [^>]*><a:solidFill><a:srgbClr val="800000"\/>/)
+    }
   })
 })
