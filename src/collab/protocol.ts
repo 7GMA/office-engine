@@ -158,8 +158,9 @@
  *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
  *   written into the shape
  * - 69: a number entered with a format of its own (`fmt` with `value`: today's date by a key) gives its cell that format
+ * - 70: a document converted from DOC, RTF or ODT says in its settings whether the spaces of two paragraphs are added up
  */
-export const OPS_REV = 69
+export const OPS_REV = 70
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

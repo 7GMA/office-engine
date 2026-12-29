@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import type { Block, DocxMeta, Inline, HFKind, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE } from '../../core/docx/types'
 import { isSectionPages, numFormat, pageNumber, sidesOf } from '../../core/docx/sections'
+import { beside } from '../../core/docx/spacing'
 import { registerHost } from '../../collab/hosts'
 import { anchorName, openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
@@ -36,7 +37,7 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, contextual, type RenderCtx } from './render'
+import { BlockView, spaceAround, type RenderCtx, type Space } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { columnsOf, headOf, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sectionOf, secsFor, viewSections, type Lines, type PageSlice, type ViewPage, type ViewSection, type SectionCache } from './paginate'
 import { changedRows, joinRows, lineStarts, paraLines, tableLines, type MeasuredTable } from './measure'
@@ -124,7 +125,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const viewer = useViewer()
   const str = useStrings()
   // (`measuredIn`: the section setup each block was measured in)
-  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection>; spaced: WeakMap<Block, Space> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), dirty: new Set(), frontier: 0 }).current
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
   const [meta, setMeta] = useState<DocxMeta | null>(null)
@@ -261,7 +262,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   /** the pages are laid out again before this render is painted: what depends on where things are waits for that */
   const relayout = useRef(false)
   const measureRef = useRef<HTMLDivElement>(null)
-  const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}`
+  const fontKey = `${meta?.font}|${meta?.sz}|${meta?.tab}|${meta?.addSpace}`
   const lastKey = useRef(fontKey)
   if (lastKey.current !== fontKey) {
     lastKey.current = fontKey
@@ -293,16 +294,33 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (found.length <= 10) for (const i of found) st.dirty.add(st.blocks[i])
     stale.current = { secs, from: found[0] ?? 0, left: found.length > 10 }
   }
+  /** the space around block `i` of the body */
+  const spaceIn = (i: number) => spaceAround(st.blocks[i], beside(st.blocks, i, -1), beside(st.blocks, i, 1), meta?.addSpace)
+  /** the paragraph beside block `i` is measured again when that one leaves it another space than it was measured with */
+  const respaced = (i: number, d: 1 | -1) => {
+    const b = beside(st.blocks, i, d)
+    const was = b && st.spaced.get(b)
+    if (!was || queued.has(b)) return
+    const at = d < 0 ? st.blocks.lastIndexOf(b, i) : st.blocks.indexOf(b, i)
+    const now = spaceIn(at)
+    if (now.above !== was.above || now.below !== was.below) enqueue(b, at, true)
+  }
   for (const b of st.dirty) {
     if (queue.length >= 50) break
     const i = st.blocks.indexOf(b)
     if (i < 0) st.dirty.delete(b)
-    else enqueue(b, i, true)
+    else {
+      enqueue(b, i, true)
+      respaced(i, -1)
+      respaced(i, 1)
+    }
   }
   const edited = queue.length
   // A few edited blocks (typing) are measured again before this render is painted, and the pages cut again then (see
   // the measure effect): until that, the pages stay as they were cut. Else they are cut again on every update.
   const soon = edited > 0 && edited <= 10
+  // (the last block measured, when what follows it has just been read)
+  if (st.frontier < total) respaced(st.frontier, -1)
   // (found here, before what asks whether any are left)
   if (stale.current.left) {
     const end = Math.min(st.frontier, total)
@@ -659,7 +677,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     return rows && { rows, lines: l!, height: was.height }
   })
   const renderStart = performance.now()
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false }), [client])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace }), [client, meta?.addSpace])
 
   // the tabs of the pages drawn go to their tab stops: after every render (typing before a tab moves it), and before
   // the caret is put back
@@ -672,6 +690,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (!el || !queue.length || !meta || !fontsReady) return
     // (tab stops change where the lines break: laid out before the lines are read)
     layoutTabs(el)
+    const spaces = queue.map((q) => spaceIn(q.i))
     const res = queue.map((q, k) => {
       const c = el.children[k]?.firstElementChild as HTMLElement | undefined
       let l: Lines | undefined
@@ -700,6 +719,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       queue.forEach((q, k) => {
         st.heights.set(q.b, res[k].h)
         st.measuredIn.set(q.b, q.at)
+        st.spaced.set(q.b, spaces[k])
         if (res[k].l) st.lines.set(q.b, res[k].l!)
         else st.lines.delete(q.b)
         if (res[k].l && q.b.t === 'tbl') tables.set(res[k].l!, { table: q.b, width: q.at.width, fonts: fonts.gen, height: res[k].h })
@@ -1684,7 +1704,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
                     <BlockView
                       block={b}
                       ctx={measureCtx}
-                      sp={contextual(b, st.blocks[i - 1], st.blocks[i + 1])}
+                      {...spaceIn(i)}
                       from={rows && Math.max(0, rows[0] - 1)}
                       to={rows && rows[1] + 1}
                     />
@@ -1912,8 +1932,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, web, colResize: editing ? colResize : undefined, t: str }
-  }, [client, index, count, number, sectionPages, docPages, fmt, editing, web, colResize, str])
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, web, colResize: editing ? colResize : undefined, t: str }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, web, colResize, str])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false }), [ctx])
   // the section's first page's, even pages' (when the file has different odd and even ones) or default ones
@@ -1954,7 +1974,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           block={noteNums ? numberedBlock(b, noteNums) : b}
           ctx={ctx}
           pa={editable(b) || b.t === 'tbl' ? String(i) : undefined}
-          sp={contextual(b, blocks[i - 1], blocks[i + 1])}
+          {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
           from={from || undefined}
           to={to}
           head={head}
@@ -1975,7 +1995,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {header && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
             {header.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, header[i - 1], header[i + 1], ctx.addSpace)} />
             ))}
           </div>
         )}
@@ -1994,7 +2014,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {footer && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
             {footer.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} />
+              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, footer[i - 1], footer[i + 1], ctx.addSpace)} />
             ))}
           </div>
         )}

@@ -319,7 +319,7 @@ export class DocBuilder {
   /** DOP: mirrored margins; changes are being tracked */
   mirrorMargins = false
   revMarking = false
-  /** further DOP bytes: offset → bits */
+  /** further DOP bytes: offset → bits (one past the 500 of Word 97 makes it that long) */
   dopBits: Record<number, number> = {}
   /** further streams in storages (ObjectPool/_1/…) */
   storages?: Record<string, Uint8Array>
@@ -729,7 +729,7 @@ export class DocBuilder {
       put(56, [...boxStarts.flatMap((c) => le32(c)), ...entries])
     }
     // DOP
-    const dop = new Buf().u8(this.facingPages ? 1 : 0).zeros(4).u8(this.revMarking ? 0x80 : 0).u8(this.mirrorMargins ? 0x20 : 0).zeros(3).u16(720).zeros(488).done()
+    const dop = new Buf().u8(this.facingPages ? 1 : 0).zeros(4).u8(this.revMarking ? 0x80 : 0).u8(this.mirrorMargins ? 0x20 : 0).zeros(3).u16(720).zeros(Math.max(488, ...Object.keys(this.dopBits).map((at) => Number(at) - 11))).done()
     for (const [at, bits] of Object.entries(this.dopBits)) dop[Number(at)] |= bits
     put(31, dop)
     // Clx: one Prc (a piece's sprm), then the piece table

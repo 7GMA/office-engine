@@ -2526,6 +2526,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     next = next.map((b) => (b.t === 'tbl' ? dressTable(b) : b))
     this.st.blocks.splice(bi, count, ...next)
     next.forEach((b, i) => this.estimate(before[i] ?? before[0], b))
+    // (the space around those beside them may be another now)
+    for (const k of [bi - 1, bi + next.length]) if (this.st.blocks[k]) this.st.dirty.add(this.st.blocks[k])
     if (bi < this.st.frontier) this.st.frontier = Math.max(0, this.st.frontier + next.length - count)
     // (as `replace`: a paste that brought a table into a paragraph a page break cuts left the break's part after the
     // paste's last line with the id of the first, the paragraph in two pieces, and the break out of the file)

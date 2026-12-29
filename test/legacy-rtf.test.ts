@@ -1205,6 +1205,11 @@ describe('settings of the document and the page', () => {
     expect(await settings('\\enforceprot0\\protlevel0\\hyphauto0')).not.toMatch(/documentProtection|autoHyphenation|trackRevisions/)
   })
 
+  test('the spaces of two paragraphs are added up unless the file says otherwise (#665)', async () => {
+    expect(await settings('')).toContain('<w:compat><w:doNotUseHTMLParagraphAutoSpacing/><w:compatSetting ')
+    expect(await settings('\\htmautsp')).not.toContain('doNotUseHTML')
+  })
+
   test('the page colour (#874)', async () => {
     const bg = (props: string) => `{\\*\\background{\\shp{\\*\\shpinst\\shpleft0\\shptop0{\\sp{\\sn shapeType}{\\sv 1}}${props}{\\sp{\\sn fBackground}{\\sv 1}}}}}\\viewbksp1`
     const rtf = doc('\\pard text\\par', bg('{\\sp{\\sn fillColor}{\\sv 65535}}{\\sp{\\sn fFilled}{\\sv 1}}'))

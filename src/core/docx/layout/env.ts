@@ -10,6 +10,8 @@ export interface Env {
   size: number
   /** the decimal symbol of the document (`DocxMeta.decimal`) */
   decimal?: string
+  /** the spaces of two paragraphs are added up (see `DocxMeta`) */
+  addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (`DocxMeta.breakShort`) */
   breakShort?: boolean
   /** told of text no font file serves (set in Helvetica) */
