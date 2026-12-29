@@ -272,7 +272,7 @@ A `src` (file, Blob, buffer or URL) that is not an Office package opens too, con
 - **Footnotes of a Markdown file**: `[^1]` (or any label) with a line `[^1]: text` in the file is a footnote. Its mark is a number, counted in the order of the text, and the notes stand on a sheet below the last page; while reading, a click on a mark goes to its note, and one on the number of a note goes back (editing: only back, with the caret behind the mark), the keyboard along with it. Find searches them. A note may have several marks, and more under it (paragraphs, lists, code) indented by four spaces
 - **Editing next to a footnote**: a save leaves the definitions as they are written. The last mark of a note deleted takes its definition along; text cut or copied within the document keeps its marks. The text of a note is edited in the **Code** pane
 - **Not a footnote**: a mark without a definition, a definition without a mark, a second definition of a label, and marks or definitions in the text of a note stay text. GitHub hides a definition without a mark, and reads marks in notes
-- Print, PDF and the downloads as Word, web page, text and Markdown have the footnotes: at the foot of the page in PDF and Word, at the end in the others
+- Print, PDF and the downloads as Word, web page, text and Markdown have the footnotes: at the foot of the page in PDF (once, on the page of its first mark) and Word, at the end in the others
 
 ### Math in Markdown
 

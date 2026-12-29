@@ -122,6 +122,25 @@ test('the PDF has the note at the foot of the page its mark is on', async () => 
   expect(all.find((t) => t.text.includes('Note'))!.y).toBeGreaterThan(900)
 })
 
+test('the PDF has a note with several marks once, on the page of the first: in a paragraph, a list, the rows of a table, on later pages', async () => {
+  const pdf = async (md: string) => {
+    const input = await readDocx(await DocxDocument.open(new OpcPackage(await ZipArchive.open(new BlobSource(await plainToOffice(md, 'markdown')))), 'word/document.xml'))
+    const pages = await docxPages(input, { fonts: new FontBook([{ family: 'Calibri', src: testFont({ family: 'Calibri', advance: 600, space: 300 }) }]), part: async () => null, onWarning: () => {} })
+    const texts = (items: DrawItem[]): string => items.map((it) => (it.t === 'text' ? it.text : it.t === 'group' ? texts(it.items) : '')).join('')
+    return pages.map((p) => texts(p.items))
+  }
+  const notes = '\n\n[^1]: Alpha.\n[^2]: Beta.\n'
+  for (const md of ['a[^1] b[^1] c[^2] d[^1]', 'a[^1]\n\nb[^1] c[^2]', '- a[^1]\n- b[^1]\n- c[^2]', '| a[^1] | b[^1] |\n| - | - |\n| c[^1] | d[^2] |', '| a[^1] |\n| - |\n| x |\n\nb[^2] c[^1]']) {
+    const all = (await pdf(md + notes)).join()
+    expect([md, all.split('Alpha').length - 1, all.split('Beta').length - 1]).toEqual([md, 1, 1])
+  }
+  const long = await pdf(`first[^1]\n\n${'text\n\n'.repeat(80)}last[^1] and[^2]${notes}`)
+  expect(long.map((t) => [t.includes('Alpha'), t.includes('Beta')])).toEqual([[true, false], ...long.slice(2).map(() => [false, false]), [false, true]])
+  // (and it takes its room once: rows that all call it stand on as many pages as without it, but for the note itself)
+  const rows = (mark: string) => `| h |\n| - |\n${`| x${mark} |\n`.repeat(100)}`
+  expect((await pdf(rows('[^1]') + notes)).length).toBe((await pdf(rows('') + '\nx[^1]' + notes)).length)
+})
+
 describe('a save', () => {
   const MD = '---\ntitle: x\n---\n\nFirst word[^long-name] and second[^2].\n\n[^2]:   Kept   as *it* is,\n      also here.\n\n    And __here__.\n\nMiddle.\n\n[^long-name]: Long.\n\nLast.\n'
   for (const [name, md] of [['as it is', MD], ['with CRLF', MD.replaceAll('\n', '\r\n')], ['with a byte order mark', `\ufeff${MD}`]] as const)

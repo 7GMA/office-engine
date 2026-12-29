@@ -934,7 +934,7 @@ class Flow {
    */
   private async notesHeight(refs: NoteRef[], pending: NoteRef[]): Promise<{ h: number; last?: boolean }> {
     for (const r of refs) if (r[0] === 'foot') await this.noteStack(r)
-    return this.notesRoom(refs, pending.length > 0)
+    return this.notesRoom(refs, pending.length > 0, new Set(pending.map(noteKey)))
   }
 
   /** the room the notes of a table's lines take, line by line (their stacks laid out before) */
@@ -947,20 +947,25 @@ class Flow {
     }
     let h = 0
     let last = false
+    const counted = new Set<string>()
     for (const refs of lines.values()) {
-      const one = this.notesRoom(refs, more || h > 0)
+      const one = this.notesRoom(refs, more || h > 0, counted)
       h += one.h
       last ||= !!one.last
     }
     return { h, last }
   }
 
-  /** `notesHeight` of one line's notes, laid out already; `more`: others go before them on the page */
-  private notesRoom(refs: NoteRef[], more: boolean): { h: number; last?: boolean } {
+  /**
+   * `notesHeight` of one line's notes, laid out already; `more`: others go before them on the page. A note called again
+   * takes no room: it stands once, where it is called first (`counted`: by the lines before, not placed yet)
+   */
+  private notesRoom(refs: NoteRef[], more: boolean, counted = new Set<string>()): { h: number; last?: boolean } {
     let h = 0
     let first: Stack | undefined
     for (const r of refs) {
-      if (r[0] !== 'foot') continue
+      if (r[0] !== 'foot' || this.notePages.has(noteKey(r)) || counted.has(noteKey(r))) continue
+      counted.add(noteKey(r))
       const st = this.noteStacks.get(r.join(':'))
       if (!st) continue
       first ??= st
@@ -1020,7 +1025,9 @@ class Flow {
   /** a note called by a line placed: at the foot of the page, under `end`, where the text reaches */
   private async addNote(r: NoteRef, end = this.page.y) {
     if (r[0] !== 'foot') return
-    if (!this.notePages.has(noteKey(r))) this.notePages.set(noteKey(r), this.page.index)
+    // (called again: it is on the page of its first mark, or goes on from there)
+    if (this.notePages.has(noteKey(r))) return
+    this.notePages.set(noteKey(r), this.page.index)
     const st = await this.noteStack(r)
     if (!st) return
     if (this.carry.length) this.carry.push({ st })
