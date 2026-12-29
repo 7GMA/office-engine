@@ -147,6 +147,8 @@ export interface VmlShape {
 interface Walk {
   types: Map<string, XEl>
   count: number
+  /** a group's WordArt is given its place (see `vmlShape`) */
+  art: boolean
 }
 
 /** a shape's `rotation` in degrees clockwise: a number of them, or of 65536ths with `fd` */
@@ -200,7 +202,13 @@ function shape(el: XEl, walk: Walk, depth: number, unit: boolean, member = false
     const pic = node('pic', {}, [node('blipFill', {}, [node('blip', { 'r:embed': image.a['r:id'] })]), node('spPr', {}, [xfrm()])])
     return { node: pic, w, h, dx, dy, from: el }
   }
-  if (kid(el, 'textpath')) return undefined
+  const words = kid(el, 'textpath')
+  if (words && !off(words.a.on)) {
+    if (!walk.art || !(unit || member) || !artPath(el)) return undefined
+    // (a frame that draws nothing, with the shape where a text box has its text: read as one, it says where the WordArt is)
+    const spPr = node('spPr', {}, [xfrm(), node('prstGeom', { prst: 'rect' }, [node('avLst')]), node('noFill'), node('ln', {}, [node('noFill')])])
+    return { node: node('wsp', {}, [spPr, node('txbx', {}, [node('txbxContent', {}, [el])]), node('bodyPr')]), w, h, dx, dy, from: el }
+  }
   let prst = el.n === 'oval' ? 'ellipse' : el.n === 'line' ? 'line' : el.n === 'roundrect' ? 'roundRect' : 'rect'
   let adj: XEl | undefined
   let type: XEl | undefined
@@ -254,13 +262,25 @@ export const vmlHidden = (el: XEl) => styleOf(el)('visibility')?.toLowerCase() =
 /** the shape elements of a `w:pict` (or `w:object`) */
 export const vmlElements = (pict: XEl): XEl[] => pict.c.filter((c) => SHAPES.has(c.n))
 
+/** the text path of a shape that is WordArt: one with a text (that of a `v:shapetype` has none), and not said to be off */
+export function artPath(el: XEl): XEl | undefined {
+  const words = kid(el, 'textpath')
+  return words?.a.string?.trim() && !off(words.a.on) ? words : undefined
+}
+
+/** the WordArt among these shapes and in their groups, but what is hidden */
+export function vmlArt(els: XEl[], depth = 0): XEl[] {
+  return els.flatMap((el) => (vmlHidden(el) || depth > MAX_GROUPS ? [] : el.n === 'group' ? vmlArt(vmlElements(el), depth + 1) : artPath(el) ? [el] : []))
+}
+
 /**
  * What the shapes of a `w:pict` draw (`only`: of so many of them): the one shape or group, or all of them as a group,
- * those in the line beside each other. Undefined where it is a picture, WordArt, or nothing read here.
+ * those in the line beside each other. Undefined where it is a picture, WordArt, or nothing read here. `art`: WordArt of a
+ * group is a text box that holds the shape itself; without it, it is left out.
  */
-export function vmlShape(pict: XEl, only = vmlElements(pict)): VmlShape | undefined {
+export function vmlShape(pict: XEl, only = vmlElements(pict), art = false): VmlShape | undefined {
   const types = new Map(pict.c.filter((c) => c.n === 'shapetype' && c.a.id).map((c) => [c.a.id, c]))
-  const walk: Walk = { types, count: 0 }
+  const walk: Walk = { types, count: 0, art }
   if (only.length < 2) return only[0] && shape(only[0], walk, 0, false)
   let next = 0
   const members: { got: VmlShape; x: number; y: number; floats: boolean }[] = []

@@ -6,15 +6,16 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
+import { markBound } from './bound'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
+  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, kidsRead, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
-import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
+import { decodeEntities, DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
@@ -22,7 +23,10 @@ import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as com
 import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
-import { partFieldList } from './hf-fields'
+import { farFields, partFieldList, partLines, type FarField, type PartLine } from './hf-fields'
+import { FIELD_TOKEN, likeness, lineEdits, pairLines } from './hf-lines'
+import { FORM_FIELD } from './form'
+import { textContentXml } from './run-text'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
@@ -40,7 +44,7 @@ export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordproc
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
 const NUMBERING_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml'
 
-const PPR_ORDER = [
+export const PPR_ORDER = [
   'pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd',
   'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi',
   'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection',
@@ -93,11 +97,11 @@ export function collectRunsRaw(p: RNode): RNode[] {
 // ---------------------------------------------------------------- namespaces
 
 /** the namespaces declared at a place of the body, by the attribute that does (`xmlns`, `xmlns:w`): the declaration as written */
-type Scope = ReadonlyMap<string, string>
-const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
+export type Scope = ReadonlyMap<string, string>
+export const uriOf = (decl: string | undefined) => decl?.slice(decl.search(/["']/) + 1, -1)
 
 /** the scope inside an element with the attributes `a` that stands in `s` */
-function inside(s: Scope, a: string): Scope {
+export function inside(s: Scope, a: string): Scope {
   if (!a.includes('xmlns')) return s
   const own = [...a.matchAll(/([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].filter(([decl, name]) => /^xmlns(?::|$)/.test(name) && uriOf(s.get(name)) !== uriOf(decl))
   return own.length ? new Map([...s, ...own.map(([decl, name]) => [name, decl] as const)]) : s
@@ -160,7 +164,7 @@ function takenOut(n: RNode, from: { a: string }): RNode {
 }
 
 /** what stood in the scope `from`, to be written where `to` holds: with the namespaces it uses that are not declared, or otherwise, there */
-function moved(n: RNode, from: Scope, to: Scope): RNode {
+export function moved(n: RNode, from: Scope, to: Scope): RNode {
   const a = from === to ? '' : [...from].flatMap(([name, decl]) => (uriOf(to.get(name)) === uriOf(decl) ? [] : [decl])).join(' ')
   return a ? takenOut({ ...n }, { a }) : n
 }
@@ -274,6 +278,63 @@ function origRun(doc: DocxDocument, src: SrcRef | undefined): RNode | undefined 
   return run && src[2] !== undefined ? objectRun(run, src[2]) : run
 }
 
+const isAsking = (n: RNode): boolean => local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), 'showingPlcHdr')
+
+/** for each item of the file, which of its paragraphs are in a content control that shows its prompt */
+const askingCache = new WeakMap<DocxDocument, Map<number, Set<number>>>()
+function askingParas(doc: DocxDocument, item: number): Set<number> {
+  let m = askingCache.get(doc)
+  if (!m) askingCache.set(doc, (m = new Map()))
+  let ords = m.get(item)
+  if (!ords) {
+    m.set(item, (ords = new Set()))
+    if (/showingPlcHdr/.test(doc.items[item] ?? '')) {
+      const nodes = parseItem(doc, item)
+      const held = new Set<RNode>()
+      const visit = (list: RChild[], inside: boolean) => {
+        for (const n of list) if (isNode(n)) local(n.q) === 'p' ? inside && held.add(n) : visit(n.c, inside || isAsking(n))
+      }
+      visit(nodes, false)
+      collectParasRaw(nodes).forEach((loc, ord) => held.has(loc.node) && ords!.add(ord))
+    }
+  }
+  return ords
+}
+
+/**
+ * The runs of the file that are the prompt of a content control, and still are in `spec`: the control says it shows its
+ * prompt, they are in the style of one (by its name: the id is not the same in every language), and the text is the one
+ * it was, whatever pieces it is in. An answer has it another way.
+ */
+function promptRuns(doc: DocxDocument, spec: ParaSpec): Set<RNode> {
+  const out = new Set<RNode>()
+  const loc = doc.origLoc.get(spec.from)
+  const p = loc && /showingPlcHdr/.test(doc.items[loc.item] ?? '') ? origPara(doc, spec.from) : undefined
+  if (!p) return out
+  const styled = (r: RNode) => {
+    const style = kidOf(kidOf(r, 'rPr'), 'rStyle')
+    const id = style && getAttr(style, 'val', true)
+    return !!id && [id, doc.styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))
+  }
+  const around = aroundRuns(p)
+  const of = (r: RNode): RNode | undefined => around.get(r)?.find(isAsking) ?? (askingParas(doc, loc!.item).has(loc!.ord) ? p : undefined)
+  const texts = new Map<RNode, { was: string; now: string }>()
+  for (const r of runsOfPara(p)) {
+    const n = of(r)
+    if (n) texts.set(n, { was: (texts.get(n)?.was ?? '') + textIn(r), now: '' })
+  }
+  for (const run of spec.parts.flat() as SpecRun[]) {
+    const r = 'obj' in run ? undefined : origRun(doc, run.src)
+    const t = r && texts.get(of(r) ?? r)
+    if (t) t.now += (run as { text: string }).text
+  }
+  for (const r of runsOfPara(p)) {
+    const t = texts.get(of(r) ?? r)
+    if (t && t.was === t.now && styled(r)) out.add(r)
+  }
+  return out
+}
+
 /**
  * A source run with one of its objects alone: the `k`-th (counted as the parser meets them), without the run's other
  * objects and without its text, which the model holds as runs of their own. A `k` past the objects is one of its texts
@@ -312,9 +373,33 @@ function objectRun(run: RNode, k: number): RNode {
 
 // ---------------------------------------------------------------- generation
 
+/** of the properties of text, those that are no format: its language and direction, that it is hidden, tracked changes */
+const KEPT_WHEN_CLEARED = new Set(['lang', 'rtl', 'cs', 'noProof', 'vanish', 'webHidden', 'specVanish', 'ins', 'del', 'moveFrom', 'moveTo', 'rPrChange', 'oMath', 'mdMark'])
+/** and those that stay on what is more than text (`RunSet.clear`): the look of a link, a note's mark raised, the font of an equation */
+const KEPT_ON = { link: new Set(['rStyle', 'color', 'u']), note: new Set(['rStyle', 'vertAlign']), math: new Set(['rFonts']) }
+
+/** what was set on text besides "Clear formatting" (which takes nothing off a prompt, see `promptRuns`) */
+const besideClear = (set: RunSet): RunSet => Object.fromEntries(Object.entries(set).filter(([k, v]) => k !== 'clear' && v !== null))
+
+/**
+ * `applyRunSet` on text of the document. "Clear formatting" leaves what is more than a look there: the style of the mark
+ * of a note (the text of one the writer chose too, and a reference to it), a style that hides text or shows it, which
+ * would come or go with it, and the font of characters that have a place of their own in it (Wingdings, `text`)
+ */
+function formatRun(rPr: RNode, set: RunSet, W: string, styles: DocxDocument['styles'], text = '') {
+  const style = set.clear ? kidOf(rPr, 'rStyle') : undefined
+  const id = style && getAttr(style, 'val', true)
+  const stays = !!id && (/^(foot|end)note reference$/i.test(styles.nameOf(id) ?? '') || styles.char(id).vanish !== undefined)
+  const font = set.clear && set.font === null && /[\uF000-\uF0FF]/.test(text) ? kidOf(rPr, 'rFonts') : undefined
+  applyRunSet(rPr, set, W)
+  if (stays) setOrdered(rPr, style, 'rStyle', RPR_ORDER)
+  if (font) setOrdered(rPr, font, 'rFonts', RPR_ORDER)
+}
+
 function applyRunSet(rPr: RNode, set: RunSet, W: string) {
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(rPr, node, l, RPR_ORDER)
+  if (set.clear) for (const x of [...kidsOf(rPr)]) if (!KEPT_WHEN_CLEARED.has(local(x.q)) && !(set.clear !== true && KEPT_ON[set.clear]?.has(local(x.q)))) put(local(x.q), undefined)
   // null: the element goes, the property comes from the style again
   const toggle = (l: string, on: boolean | null) => put(l, on === null ? undefined : on ? el(W + l) : el(W + l, { [val]: '0' }))
   if (set.b !== undefined) {
@@ -372,6 +457,16 @@ function dropLinkLook(rPr: RNode, set: RunSet, styleName: (id: string) => string
   }
 }
 
+/** the run style of a prompt: named so in every language of Word (its id is not always) */
+function hasPromptStyle(rPr: RNode | undefined, styles: DocxDocument['styles']): boolean {
+  const style = kidOf(rPr, 'rStyle')
+  const id = style && getAttr(style, 'val', true)
+  return !!id && [id, styles.nameOf(id)].some((n) => /^placeholder ?text$/i.test(n ?? ''))
+}
+function dropPromptStyle(rPr: RNode, styles: DocxDocument['styles']) {
+  if (hasPromptStyle(rPr, styles)) removeKids(rPr, 'rStyle')
+}
+
 /**
  * A length of w:ind or w:spacing can be said a second way (in characters, in lines, "auto"), which counts before the
  * one in twips: the names of those attributes, by the length the editor sets.
@@ -380,6 +475,8 @@ const SECOND_FORMS = {
   before: ['beforeLines', 'beforeAutospacing'],
   after: ['afterLines', 'afterAutospacing'],
   left: ['leftChars', 'startChars'],
+  right: ['rightChars', 'endChars'],
+  first: ['firstLineChars', 'hangingChars'],
 } as const
 
 /**
@@ -425,21 +522,6 @@ function rightToLeft(doc: DocxDocument, pPr: RNode): boolean {
   const [id, ilvl] = [kidOf(numPr, 'numId'), kidOf(numPr, 'ilvl')]
   const num = id ? { numId: getAttr(id, 'val', true)!, ilvl: Number((ilvl && getAttr(ilvl, 'val', true)) ?? 0) } : style.numPr
   return !!(num && doc.numbering.level(num.numId, num.ilvl)?.ps.bidi) || !!(style.ps.bidi ?? doc.styles.docPs.bidi)
-}
-
-function textContentXml(text: string, W: string): string {
-  let out = ''
-  // (the non-breaking and the optional hyphen are elements of their own in a run, as Word writes them: the parser reads
-  // them as U+2011 and U+00AD, which as characters of a w:t are not the same to Word: a font may lack them)
-  for (const piece of text.split(/(\t|\n|\u2011|\u00AD)/)) {
-    if (!piece) continue
-    if (piece === '\t') out += `<${W}tab/>`
-    else if (piece === '\n') out += `<${W}br/>`
-    else if (piece === '\u2011') out += `<${W}noBreakHyphen/>`
-    else if (piece === '\u00AD') out += `<${W}softHyphen/>`
-    else out += `<${W}t xml:space="preserve">${escText(piece)}</${W}t>`
-  }
-  return out
 }
 
 function abstractXml(W: string, id: number, kind: 'bullet' | 'number'): string {
@@ -756,6 +838,49 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   doc.numbering = new Numbering(parseXml(out), doc.theme)
 }
 
+/**
+ * The list the items of `numId` are in after a "Restart at 1" (`restart`), which starts at 1 on the level that was asked
+ * for. It has the same definition, so the levels above that one count on. Made once for all its items.
+ */
+async function restartedList(doc: DocxDocument, numId: string, restart: { id: number; lvl: number }): Promise<string> {
+  const ilvl = restart.lvl
+  const key = `${restart.id}:${ilvl}:${numId}`
+  const made = doc.restarted.get(key)
+  if (made) return made
+  const path = relOfType(doc.rels, 'numbering')?.target
+  if (!path || !doc.pkg.has(path)) return numId
+  const nodes = parseRaw(await doc.pkg.text(path))
+  const root = rootEl(nodes)
+  const W = root ? prefixOf(root.q) : ''
+  const nums = kidsOf(root, 'num')
+  const of = nums.find((n) => getAttr(n, W + 'numId') === numId)
+  if (!root || !of) return numId
+  // (the ids after the last are for the lists `ensureList` makes)
+  const id = String(Math.max(...nums.map((n) => Number(getAttr(n, W + 'numId')) || 0)) + (doc.restarted.size ? 1 : 3))
+  const next = clone(of)
+  setAttr(next, W + 'numId', id)
+  // (Word knows a list by it: a second one with the same is taken for a copy)
+  setAttr(next, 'w16cid:durableId', undefined)
+  const level = (n: RNode) => Number(getAttr(n, W + 'ilvl') ?? 0)
+  let own = kidsOf(next, 'lvlOverride').find((n) => level(n) === ilvl)
+  if (!own) {
+    own = el(W + 'lvlOverride', { [W + 'ilvl']: String(ilvl) })
+    const after = next.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && level(c) > ilvl)
+    next.c.splice(after < 0 ? next.c.length : after, 0, own)
+  }
+  // (a start the list had for a level above is not said again: that level goes on)
+  for (const o of kidsOf(next, 'lvlOverride')) if (level(o) <= ilvl) removeKids(o, 'startOverride')
+  next.c = next.c.filter((c) => c === own || !isNode(c) || local(c.q) !== 'lvlOverride' || kidsOf(c).length > 0)
+  own.c.unshift(el(W + 'startOverride', { [W + 'val']: '1' }))
+  own.self = next.self = false
+  root.c.splice(root.c.lastIndexOf(nums[nums.length - 1]) + 1, 0, next)
+  const out = serialize(nodes)
+  doc.pkg.setPart(path, out)
+  doc.numbering = new Numbering(parseXml(out), doc.theme)
+  doc.restarted.set(key, id)
+  return id
+}
+
 /** whether a paragraph's changes may reach the list it is in (nearly every paragraph made by an Enter says it has no page break) */
 const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak' && k !== 'mark')
 
@@ -765,17 +890,33 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
   // (the side of the page that was asked for)
   if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, mirrored(pd.align, rightToLeft(doc, pPr))) : undefined)
-  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara)
+  putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara, pd.lineRule === 'exact' || pd.lineRule === 'atLeast' ? pd.lineRule : 'auto')
   if (pd.pageBreak !== undefined) {
     // (turned off in so many words only where the style would turn it on)
     const off = pd.pageBreak === false && doc.styles.para(readStyle(pPr)).ps.pageBreakBefore
     put('pageBreakBefore', pd.pageBreak ? el(W + 'pageBreakBefore') : off ? el(W + 'pageBreakBefore', { [val]: '0' }) : undefined)
   }
-  if (pd.indL !== undefined) {
+  if (pd.indL !== undefined || pd.indR !== undefined || pd.indFirst !== undefined) {
     const ind = clone(kidOf(pPr, 'ind') ?? el(W + 'ind'))
-    setAttr(ind, W + 'start', undefined)
-    oneForm(doc, ind, 'left', true, readStyle(pPr) ?? doc.styles.defaultPara, W)
-    setAttr(ind, W + 'left', String(Math.max(0, Math.round(pd.indL * 20))))
+    const style = readStyle(pPr) ?? doc.styles.defaultPara
+    const twips = (pt: number) => String(Math.round(pt * 20))
+    if (pd.indL !== undefined) {
+      setAttr(ind, W + 'start', undefined)
+      oneForm(doc, ind, 'left', true, style, W)
+      setAttr(ind, W + 'left', twips(pd.indL))
+    }
+    if (pd.indR !== undefined) {
+      setAttr(ind, W + 'end', undefined)
+      oneForm(doc, ind, 'right', true, style, W)
+      setAttr(ind, W + 'right', twips(pd.indR))
+    }
+    if (pd.indFirst !== undefined) {
+      // (one of the two only: a hanging indent beside it would count; none is a first line of 0, over that of a style)
+      const hangs = pd.indFirst < 0
+      setAttr(ind, W + (hangs ? 'firstLine' : 'hanging'), undefined)
+      oneForm(doc, ind, 'first', true, style, W)
+      setAttr(ind, W + (hangs ? 'hanging' : 'firstLine'), twips(Math.abs(pd.indFirst)))
+    }
     put('ind', ind)
   }
   const styleNum = doc.styles.para(readStyle(pPr)).numPr
@@ -795,6 +936,13 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
       if (pd.ilvl > 0) await ensureLevel(doc, numId, pd.ilvl)
       put('numPr', numPr(numId, pd.ilvl))
     }
+  }
+  // (it may come from a peer: checked)
+  if (pd.restart && Number.isSafeInteger(pd.restart.id) && [0, 1, 2, 3, 4, 5, 6, 7, 8].includes(pd.restart.lvl)) {
+    const cur = kidOf(pPr, 'numPr')
+    const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId
+    const ilvl = Number((cur && attrOf(kidOf(cur, 'ilvl'), val)) ?? styleNum?.ilvl ?? 0)
+    if (numId && numId !== '0') put('numPr', numPr(await restartedList(doc, numId, pd.restart), ilvl))
   }
 }
 
@@ -1242,19 +1390,19 @@ function textIn(n: RNode): string {
  * `set` applied to the `w:rPr` of the runs under `n` (of a field, a note's reference, a symbol), and in an equation to
  * that of its runs (`m:r`, after their `m:rPr`) and of the control characters it has properties for (`m:ctrlPr`)
  */
-function formatRuns(n: RNode, set: RunSet, W: string) {
+function formatRuns(n: RNode, set: RunSet, W: string, styles: DocxDocument['styles']) {
   const l = local(n.q)
   // (not into a ctrlPr that holds its properties in a tracked change)
   if (l === 'r' || (l === 'ctrlPr' && kidsOf(n).every((c) => local(c.q) === 'rPr'))) {
     let rPr = kidsOf(n).find((c) => c.q === W + 'rPr')
     if (!rPr) n.c.splice(n.c.findIndex((c) => isNode(c) && local(c.q) === 'rPr') + 1, 0, (rPr = el(W + 'rPr')))
-    applyRunSet(rPr, set, W)
+    formatRun(rPr, set, W, styles)
     rPr.self = false
     n.self = false
     // (ruby has runs of its own inside the run: its text and its annotation)
     if (!kidOf(n, 'ruby')) return
   }
-  for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W)
+  for (const c of kidsOf(n)) if (local(c.q) !== 'rPr') formatRuns(c, set, W, styles)
 }
 
 const CONTROL_TAG = inTags(`<(\\/?)(?:[\\w.-]+:)?(sdtPr|AlternateContent|Choice|Fallback|id)(?=[\\s/>])((?:"[^"]*"|'[^']*'|[^"'>])*)>`)
@@ -1431,6 +1579,8 @@ interface Written {
   xml: string
   map: GenRun[]
   typed?: string
+  /** the prompts of content controls in it that do not show any more: their style went (see `offPrompt`) */
+  unasked?: number
 }
 
 /** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
@@ -1476,6 +1626,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }, DOCX_UNDERSTOOD)
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
+  // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
+  // (all of it moved down by Enter before it: it is the prompt there)
+  const answered = !!promptsAt(doc, spec.from).length && specText(spec) !== (await promptText(doc, spec.from))
+  if (answered && markRPr) dropPromptStyle(markRPr, doc.styles)
   const points = pointMarks(doc, spec)
   const here = tpl ? inside(scopeOf(doc, tpl), tpl.a) : bodyScope(doc)
   const from = sectFrom(doc, spec)
@@ -1511,6 +1665,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const id = isNode(own) ? kidOf(own, 'id') : undefined
           const val = id && getAttr(id, 'val', true)
           if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
+          const binding = doc.bound && isNode(own) ? kidOf(own, 'dataBinding') : undefined
+          if (binding) markBound(binding, name)
           return own
         })
       // (a control whose content is another than in the file no longer shows its prompt)
@@ -1582,7 +1738,19 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     map.push(...marked(xml))
   }
   const runXml = (rPr: RNode | undefined, content: string) => `<${W}r>${rPr && rPr.c.length ? serialize(rPr) : ''}${content}</${W}r>`
-  const baseRPr = (src: SrcRef | undefined) => {
+  /**
+   * whether the run `sr` of the file is of a prompt that does not stand here as it did (`empty`: no text does). `around`:
+   * what is around the text written from it
+   */
+  const offPrompt = (src: SrcRef, sr: RNode, empty: boolean, around?: Around[]): boolean => {
+    const inLine = aroundRuns(origPara(doc, src[0])!).get(sr)?.filter(showsPrompt) ?? []
+    if (inLine.some((n) => empty || filled.has(n))) return true
+    // (a prompt in the line that is as it was, be there another text around it)
+    if (around?.some((a) => a.k === 'wrap' && inLine.includes(a.node))) return false
+    return (answered || src[0] !== spec.from) && !!promptsAt(doc, src[0]).length
+  }
+  /** `of`: what it is for (deleted text looks as it did) */
+  const baseRPr = (src: SrcRef | undefined, of?: 'gone' | 'mark', around?: Around[]) => {
     const sr = origRun(doc, src)
     const own = kidOf(sr, 'rPr')
     // A run of the file with no properties of its own has none: the paragraph mark's (w:pPr/w:rPr) is how the mark itself
@@ -1594,12 +1762,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const c = clone(r)
     // a format change of the run's own properties is the file's (someone else's, to review); the paragraph mark's is not the run's
     removeKids(c, (l) => (!own && l === 'rPrChange') || l === 'ins' || l === 'del' || l === 'moveFrom' || l === 'moveTo')
+    if (own && of !== 'gone' && offPrompt(src!, sr!, of === 'mark', around)) dropPromptStyle(c, doc.styles)
     return reopened(c, W + 'rPr', W, own ? inside(scopeOf(doc, sr!), sr!.a) : inside(here, pPr.a), scope())
   }
+  /** the controls in the paragraph that showed their prompt and hold something else by now */
+  const filled = new Set<RNode>()
   const mark = spec.pd?.mark
   let typed: string | undefined
   if (mark) {
-    const own = baseRPr(mark.src) ?? el(W + 'rPr')
+    const own = baseRPr(mark.src, 'mark') ?? el(W + 'rPr')
     if (mark.set?.link === null) dropLinkLook(own, mark.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
     if (mark.set) applyRunSet(own, mark.set, W)
     removeKids(own, (l) => l === 'rPrChange' || l === 'mdMark' || l === 'src')
@@ -1640,7 +1811,11 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   })
 
   const pieces: Piece[] = []
-  const filled = new Set<RNode>()
+  let prompts: Set<RNode> | undefined
+  const isPrompt = (run: { src?: SrcRef }) => {
+    const r = origRun(doc, run.src)
+    return !!r && (prompts ??= promptRuns(doc, spec)).has(r)
+  }
   /**
    * A run of the model, written from the run `src` of the file: it stands where that one did, or where the one it names
    * does (`in`), with the link and the change the model gives it
@@ -1666,14 +1841,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     return out
   }
 
-  /** a page number field as the file has it, with the format the user gave it; false: not one that can be */
-  const fileField = (run: Extract<SpecRun, { obj: 'field' }>): boolean => {
+  /** a page number field, or a form's, as the file has it, with the format the user gave it; false: not one that can be */
+  const fileField = (run: Extract<SpecRun, { obj: 'field' | 'form' }>): boolean => {
     const node = origRun(doc, run.src)
     const p = run.src && origPara(doc, run.src[0])
     if (!node || !p || run.src![2] !== undefined) return false
     nameControls(run.src![0], p)
+    const form = run.obj === 'form'
     if (local(node.q) === 'fldSimple') {
-      if (!sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
+      if (form || !sameField(getAttr(node, 'instr', true) ?? '', run) || !plainResult(node)) return false
       // (changes around part of its result are kept while the model still says there are some: accepted or rejected, the
       // field is written anew)
       const all = changesInside(node)
@@ -1682,7 +1858,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if (mixed && !run.other) return false
       const out = piece(run, (_around, changes) => {
         const own = clone({ ...node, c: content.c })
-        if (run.set) formatRuns(own, run.set, W)
+        if (run.set) formatRuns(own, run.set, W, doc.styles)
         body += fieldXml(own, scopeOf(doc, content), changes)
         map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
       })
@@ -1693,7 +1869,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }
     const at = run.src![1]
     const f = fieldsOf(p).get(at)
-    if (!f?.plain || !sameField(f.instr, run)) return false
+    if (!f?.plain || !(form ? FORM_FIELD.test(f.instr) : sameField(f.instr, run))) return false
     const runs = runsOfPara(p)
     const around = aroundRuns(p)
     const anchor = around.get(runs[at]) ?? []
@@ -1702,10 +1878,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     const relinked = run.lk !== (hl && linkKey(hl))
     // A field whose runs are in different changes stays so while the model says of it what the file does, and that there
     // are others (`other`): under another link too. Accepted or rejected, it is written anew with the mark the model has
-    // left it.
+    // left it. (Those of a form's are changes of one kind by one person: each stays, or all of them are as the model says.)
     let mixed = false
-    for (let k = f.from; k <= f.to && !mixed; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
-    if (mixed && (marked || !run.other)) return false
+    for (let k = f.from; k <= f.to && !mixed && !form; k++) mixed = markKey(markOf(around.get(runs[k]) ?? [])) !== markKey(markOf(anchor))
+    if (mixed && (marked || run.obj === 'form' || !run.other)) return false
     for (let k = f.from; k <= f.to; k++) {
       const source = runs[k]
       const nodes = around.get(source) ?? []
@@ -1721,7 +1897,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const own = clone(source)
           // (what the first and the last run hold outside the field is text of its own, which the model has)
           own.c = own.c.filter((c, i) => !isNode(c) || local(c.q) === 'rPr' || ((k !== f.from || i >= f.begin) && (k !== f.to || i <= f.end)))
-          if (run.set) formatRuns(own, run.set, W)
+          if (run.set) formatRuns(own, run.set, W, doc.styles)
           ownFormatChange(kidOf(own, 'rPr'), src)
           body += serialize(moved(textFor(own, deletes(chain)), scopeOf(doc, source), scope()))
           map.push({ src: k === at ? run.src : src, d: run.set, cm: run.cm })
@@ -1746,7 +1922,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       piece(br ?? {}, () => {
         const rPr = br?.src ? baseRPr(br.src) : undefined
         ownFormatChange(rPr, br?.src)
-        body += runXml(rPr, `<${W}br ${W}type="page"/>`)
+        body += runXml(rPr, `<${W}br ${W}type="${br?.col ? 'column' : 'page'}"/>`)
         map.push(br?.src ? { src: br.src, cm: br.cm } : { cm: br?.cm })
       })
       if (br) ranges(br, pieces.length - 1)
@@ -1756,9 +1932,11 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       const from = pieces.length
       if (!('obj' in run)) {
         const out = piece(run, (around) => {
-          let rPr = baseRPr(run.src)
+          let rPr = baseRPr(run.src, deletes(around) ? 'gone' : undefined, around)
           if (run.set?.link === null && rPr) dropLinkLook(rPr, run.set, (id) => kid(doc.styles.own(id), 'name')?.a.val)
-          if (run.set && Object.keys(run.set).length) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+          // (nor is the prompt said to be cleared then: what is typed into it later has the look the page shows)
+          const set = run.set?.clear && isPrompt(run) ? besideClear(run.set) : run.set
+          if (set && Object.keys(set).length) formatRun((rPr ??= el(W + 'rPr')), set, W, doc.styles, run.text)
           // (a document read from Markdown: the mark is the text's, whatever run of the file it is written from)
           if (doc.markdown && (run.mk || kidOf(rPr, 'mdMark'))) {
             if (rPr) removeKids(rPr, 'mdMark')
@@ -1784,7 +1962,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
             props = serialize(rPr!)
           }
           body += `<${W}r>${props}${content(run.text)}</${W}r>`
-          map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
+          map.push({ src: run.src, d: set && Object.keys(set).length ? set : undefined, cm: run.cm, in: run.in })
           lastText = { start, end: body.length, text: run.text, key, props, content }
         })
         out.text = run.text
@@ -1793,7 +1971,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const from = origRun(doc, run.src)
           const out = piece(run, (_around, changes) => {
             let rPr = baseRPr(from ? run.src : undefined)
-            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            if (run.set) formatRun((rPr ??= el(W + 'rPr')), run.set, W, doc.styles)
             const mark = sourceMark(from)
             if (mark && !kidOf(rPr, mark.q)) (rPr ??= el(W + 'rPr')).c.push(clone(mark))
             // (the instruction of the file, when it is one of a page number: checked here too, a spec may come from a peer)
@@ -1807,13 +1985,15 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           out.field = true
           out.made = true
         }
+      } else if (run.obj === 'form') {
+        fileField(run)
       } else if (run.obj === 'sym') {
         // (from the clipboard or a peer: checked)
         const y = run.sym
         if (y && typeof y.char === 'string' && /^[0-9A-Fa-f]{1,4}$/.test(y.char) && (y.font === undefined || typeof y.font === 'string'))
           piece(run, () => {
             let rPr = baseRPr(undefined)
-            if (run.set) applyRunSet((rPr ??= el(W + 'rPr')), run.set, W)
+            if (run.set) formatRun((rPr ??= el(W + 'rPr')), run.set, W, doc.styles)
             body += runXml(rPr, `<${W}sym${y.font ? ` ${W}font="${escAttr(y.font)}"` : ''} ${W}char="${y.char.toUpperCase()}"/>`)
             map.push({ d: run.set, cm: run.cm, in: run.in })
           })
@@ -1842,7 +2022,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
             let xml = mathOmml({ tex: m.tex, delim: m.delim }, W, true)
             if (run.set) {
               const [node] = parseRaw(xml) as [RNode]
-              formatRuns(node, run.set, W)
+              formatRuns(node, run.set, W, doc.styles)
               xml = serialize(node)
             }
             body += xml
@@ -1902,7 +2082,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               const ext = frame && kidOf(frame, 'ext')
               if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
             }
-            if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
+            if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W, doc.styles)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
             map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
@@ -1940,7 +2120,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   const inPrompt = new Map<RNode, string>()
   for (const x of pieces)
     for (const a of x.around)
-      if (a.k === 'wrap' && kidOf(kidOf(a.node, 'sdtPr'), 'showingPlcHdr')) inPrompt.set(a.node, (inPrompt.get(a.node) ?? '') + (x.text ?? ''))
+      if (a.k === 'wrap' && showsPrompt(a.node)) inPrompt.set(a.node, (inPrompt.get(a.node) ?? '') + (x.text ?? ''))
   for (const [node, text] of inPrompt) if (textIn(node) !== text) filled.add(node)
 
   // the one rule: an element stays open while the next run is in it, and is closed when it is not
@@ -1995,7 +2175,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
   let attrs = tpl?.a ?? ''
   if (spec.pid !== spec.from) attrs = attrs.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
   const ppr = pPr.c.length ? serialize(pPr) : ''
-  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(typed ? { typed } : {}) }
+  return { xml: `<${pq}${attrs}>${ppr}${starts}${body}${ends}</${pq}>`, map, ...(typed ? { typed } : {}), ...(answered || filled.size ? { unasked: filled.size + (answered ? 1 : 0) } : {}) }
 }
 
 /**
@@ -2203,6 +2383,40 @@ function placesIn(doc: DocxDocument, item: number): Place[] {
   return out
 }
 
+/** per document: for the paragraphs of a body item's cells, by their ord, the places of the cell they are in (see `cellPlaces`) */
+const cellCache = new WeakMap<DocxDocument, Map<number, Map<number, Place[]>>>()
+
+/** the places of the cell that place `at` is in, in order, as far as no table stands between them (none: it is in no cell) */
+function cellPlaces(doc: DocxDocument, at: Place): Place[] {
+  let items = cellCache.get(doc)
+  if (!items) cellCache.set(doc, (items = new Map()))
+  let of = items.get(at.item)
+  if (!of) {
+    const into = new Map<number, Place[]>()
+    items.set(at.item, (of = into))
+    const nodes = parseItem(doc, at.item)
+    const ords = new Map(collectParasRaw(nodes).map((p, ord) => [p.node, ord]))
+    /** the places since the start of the cell, or the last table in it */
+    let here: Place[] | undefined
+    const rec = (n: RNode) => {
+      const l = local(n.q)
+      if (l === 'p') {
+        const ord = ords.get(n)
+        // (what is in its text boxes is in no cell, and a branch that is not taken holds no paragraph)
+        if (here && ord !== undefined && ownAt(doc, { item: at.item, ord }) !== undefined) (here.push({ item: at.item, ord }), into.set(ord, here))
+        return
+      }
+      const outer = here
+      if (l === 'tc') here = []
+      kidsOf(n).forEach(rec)
+      here = outer
+      if (l === 'tbl' && here) here = []
+    }
+    for (const n of nodes) if (isNode(n)) rec(n)
+  }
+  return of.get(at.ord) ?? []
+}
+
 /** where the file has the table that `id` names (`Table.item`); undefined when it has no such table */
 function homeOf(doc: DocxDocument, id: number): Place | undefined {
   const { item, nth } = placeOfTable(id)
@@ -2277,7 +2491,21 @@ function rising(xs: number[]): Set<number> {
  */
 export function settled(doc: DocxDocument, ranges = unsettled(doc)): Map<string, number[]> {
   const out = new Map(doc.groups)
-  for (const [from, to] of ranges) settleRange(doc, from, to, out)
+  for (const [from, to] of ranges) {
+    const places: Place[] = []
+    for (let item = from; item <= to; item++) places.push(...placesIn(doc, item))
+    settlePlaces(doc, places, out)
+  }
+  // (what a cell holds stays in it: each is looked at by itself)
+  const cells = new Set<Place[]>()
+  for (const [key, g] of doc.groups) {
+    const [item, ord] = key.split(':').map(Number)
+    const own = ownAt(doc, { item, ord })
+    if (own === undefined || !doc.origLoc.get(own)?.inner || (g.length === 1 && g[0] === own)) continue
+    const places = cellPlaces(doc, { item, ord })
+    if (places.length) cells.add(places)
+  }
+  for (const places of cells) settlePlaces(doc, places, out)
   return out
 }
 
@@ -2324,19 +2552,18 @@ function unsettled(doc: DocxDocument): [number, number][] {
   return out
 }
 
-/** `settled`, for the body items `from` to `to`: puts the groups of their places in `out` */
-function settleRange(doc: DocxDocument, from: number, to: number, out: Map<string, number[]>) {
+/** `settled`, for the places `all`, one after another: puts their groups in `out` */
+function settlePlaces(doc: DocxDocument, all: Place[], out: Map<string, number[]>) {
   const places: string[] = []
   const blocks: number[] = []
   /** the file's block → its place, by number */
   const homes = new Map<number, number>()
-  for (let item = from; item <= to; item++)
-    for (const p of placesIn(doc, item)) {
-      const own = ownAt(doc, p)!
-      homes.set(own, places.length)
-      places.push(keyOf(p))
-      for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
-    }
+  for (const p of all) {
+    const own = ownAt(doc, p)!
+    homes.set(own, places.length)
+    places.push(keyOf(p))
+    for (const id of doc.groups.get(keyOf(p)) ?? [own]) blocks.push(id)
+  }
   const next = places.map((): number[] => [])
   /** whether something may end with block `id` that what is new after it is not in */
   const ends = (id: number) => {
@@ -2457,7 +2684,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
     doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
     made(doc, spec)
-    if (op.want) blocks[spec.pid] = bl
+    if (turnsPrompt(doc, spec.pid, x.unasked) || op.want) blocks[spec.pid] = bl
   }
   // (text typed beside a reference does not move it)
   const still = !op.beside && !op.remove?.length && listPids.length === 1 && listPids[0] === op.anchor
@@ -2817,12 +3044,152 @@ interface Unit {
   /** the one of the source it is; none: new */
   of?: RNode
   xml: RChild
+  /** a new paragraph of a cell: the one of the source it is made from */
+  by?: RNode
   /** a new row made like one that is an item of a repeating section: that item's control, for it to be an item too */
   item?: RNode
 }
 
 /** whether `n` is a content control of the kind `kind`, as its properties say */
 const isControl = (n: RNode | undefined, kind: string): boolean => !!n && local(n.q) === 'sdt' && !!kidOf(kidOf(n, 'sdtPr'), kind)
+
+/** whether the content control `n` shows its prompt: what the file has in it is that, not an answer */
+const showsPrompt = (n: RNode): boolean => isControl(n, 'showingPlcHdr')
+
+/** a content control around paragraphs (or cells, rows) that shows its prompt */
+interface Prompt {
+  /** which of its item's controls it is (see `heldControls`) */
+  control: number
+  id?: string
+  pids: number[]
+  /** the paragraphs that are the prompt: those in its style, all of them where none is */
+  own: Set<number>
+  /** none is in the style */
+  plain: boolean
+}
+const controlId = (n: RNode): string | undefined => {
+  const id = kidOf(kidOf(n, 'sdtPr'), 'id')
+  return id && getAttr(id, 'val', true)
+}
+/** whether text in paragraph `p` is in the style of a prompt */
+const hasPromptText = (doc: DocxDocument, p: RNode): boolean => collectRunsRaw(p).some((r) => hasPromptStyle(kidOf(r, 'rPr'), doc.styles) && textIn(r) !== '')
+/** (of an item: all of them, and those around each paragraph) */
+const promptCache = new WeakMap<DocxDocument, { of: Map<number, { list: Prompt[]; at: Map<number, Prompt[]> }>; text: Map<number, string>; unasked: Map<number, number> }>()
+const promptsKept = (doc: DocxDocument) => {
+  let m = promptCache.get(doc)
+  if (!m) promptCache.set(doc, (m = { of: new Map(), text: new Map(), unasked: new Map() }))
+  return m
+}
+
+/**
+ * Whether paragraph `pid` is converted for the editor because a prompt in it came or went: the look of its text is
+ * another one then, which only the worker knows (once: an answer written over since is asked for again, see `overtaken`)
+ */
+function turnsPrompt(doc: DocxDocument, pid: number, unasked = 0): boolean {
+  const kept = promptsKept(doc).unasked
+  if ((kept.get(pid) ?? 0) === unasked) return false
+  kept.set(pid, unasked)
+  return true
+}
+
+/** the prompts of item `item` of the file that are whole paragraphs */
+function promptsOf(doc: DocxDocument, item: number): { list: Prompt[]; at: Map<number, Prompt[]> } {
+  const { of } = promptsKept(doc)
+  let out = of.get(item)
+  if (out) return out
+  of.set(item, (out = { list: [], at: new Map() }))
+  if (!/showingPlcHdr/.test(doc.items[item] ?? '')) return out
+  const nodes = parseItem(doc, item)
+  const pids = new Map(collectParasRaw(nodes).map((loc, ord) => [loc.node, doc.ordPid.get(`${item}:${ord}`)]))
+  for (const [control, n] of [...heldControls(nodes)].entries())
+    if (showsPrompt(n)) {
+      const paras = collectParasRaw([n]).flatMap(({ node }) => (pids.has(node) ? [{ node, pid: pids.get(node)! }] : []))
+      const own = paras.filter((x) => hasPromptText(doc, x.node))
+      const prompt: Prompt = { control, id: controlId(n), pids: paras.map((x) => x.pid), own: new Set((own.length ? own : paras).map((x) => x.pid)), plain: !own.length }
+      out.list.push(prompt)
+      for (const pid of prompt.pids) out.at.set(pid, [...(out.at.get(pid) ?? []), prompt])
+    }
+  return out
+}
+const promptsAt = (doc: DocxDocument, pid: number): Prompt[] => {
+  const at = doc.origLoc.get(pid)
+  return (at && promptsOf(doc, at.item).at.get(pid)) ?? []
+}
+
+/** the text of a paragraph as an edit says it */
+const specText = (spec: ParaSpec): string => spec.parts.map((part) => (part as SpecRun[]).map((run) => ('obj' in run ? '' : run.text)).join('')).join('')
+
+/** the text of paragraph `pid` of the file, as an edit that changes nothing says it */
+async function promptText(doc: DocxDocument, pid: number): Promise<string> {
+  const { text } = promptsKept(doc)
+  let out = text.get(pid)
+  if (out === undefined) {
+    const orig = origPara(doc, pid)!
+    const parts = doc.reconvert(pid, serialize(orig), srcMap(pid, orig), doc.info.get(pid)?.layer, undefined, true).blocks.filter((b): b is Paragraph => b.t === 'p')
+    text.set(pid, (out = parts.length ? specText(paraSpec(parts)) : ''))
+  }
+  return out
+}
+
+/** a paragraph in a control: by its id, or as it stands in XML that was not written again */
+type Held = number | RNode
+
+/**
+ * The paragraphs in `nodes`, those of each table cell on their own. `of`: what a node or a text stands for, paragraphs
+ * or other nodes in its place (undefined: what is in it)
+ */
+function flowsIn(nodes: RChild[], of: (x: RChild) => { held: Held[] } | { nodes: RChild[] } | undefined): Held[][] {
+  const first: Held[] = []
+  const out = [first]
+  const rec = (x: RChild, flow: Held[]) => {
+    const what = of(x)
+    if (what && 'held' in what) return void flow.push(...what.held)
+    if (!what && !isNode(x)) return
+    if (!what && local((x as RNode).q) === 'tc') out.push((flow = []))
+    for (const c of what ? what.nodes : (x as RNode).c) rec(c, flow)
+  }
+  for (const x of nodes) rec(x, first)
+  return out
+}
+/** the same of a table written again, whose paragraphs are slots */
+const inSlots = (x: RChild) => (!isNode(x) ? { held: Array.from(x.matchAll(SLOT_RE), (m) => Number(m[1])) } : local(x.q) === 'p' ? { held: [x] } : undefined)
+
+/**
+ * Whether the prompt `was` still stands in its control, which has the paragraphs `flows` now: one of its own at least is
+ * there, and none of them says something else. What was put beside it in the same cell is an answer when there is text in
+ * it; what stands in other cells is none of the prompt's (a control around a row).
+ */
+function promptStands(doc: DocxDocument, was: Prompt | undefined, flows: Held[][]): boolean {
+  let stands = false
+  for (const flow of flows) {
+    const isOwn = (x: Held) => (typeof x === 'number' ? !!was?.own.has(x) : was?.plain || hasPromptText(doc, x))
+    if (!flow.some(isOwn)) continue
+    /** the paragraphs that are empty now and what each said, and the text of those that are not of the file */
+    const left: { text: string; own: boolean }[] = []
+    const put: string[] = []
+    for (const x of flow) {
+      const orig = typeof x === 'number' ? origPara(doc, x) : undefined
+      const said = orig && textIn(orig)
+      const p = typeof x !== 'number' ? undefined : doc.genXml.has(x) ? rootEl(parseRaw(doc.genXml.get(x)!)) : undefined
+      const text = p ? textIn(p) : said
+      if (text === said) stands ||= isOwn(x)
+      else if (text !== '' || collectRunsRaw(p!).length) {
+        if (isOwn(x)) return false
+        put.push(text!)
+      } else if (said !== undefined) left.push({ text: said, own: isOwn(x) })
+    }
+    // (moved down by Enter before it)
+    for (const text of put) {
+      const i = left.findIndex((x) => x.text === text)
+      if (i < 0) return false
+      stands ||= left.splice(i, 1)[0].own
+    }
+  }
+  return stands
+}
+
+/** the control `n` does not show its prompt any more */
+const noPrompt = (n: RNode) => removeKids(kidOf(n, 'sdtPr')!, 'showingPlcHdr')
 
 /** the id a content control the editor made is written with until the save numbers it (see `numberNewControls`) */
 const CONTROL_SLOT = 'sdt:new'
@@ -2863,7 +3230,8 @@ async function numberNewControls(xml: string, others: () => Promise<string[]>): 
  * bookmarks and other marks, whatever the editor does not show). A unit of `next` stands where it did. One that is not
  * there any more leaves `left`, and a control (or the like) left with no block in it goes too: the marks in it stay,
  * without it. A new one goes beside its neighbour: `within` what that one is in, as a paragraph typed after another
- * does, or else outside what only that neighbour is in, as a new row or cell is no part of the control of the next one.
+ * does (or where the one it is made from was, if that is between its neighbours: as `settled` has it), or else outside
+ * what only that neighbour is in, as a new row or cell is no part of the control of the next one.
  */
 function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNode) => RChild[], within = false): RChild[] {
   const index = new Map(units.map((n, i) => [n, i]))
@@ -2913,12 +3281,24 @@ function rewrite(nodes: RChild[], units: RNode[], next: Unit[], left: (gone: RNo
   }
   const place = (following?: RNode) => {
     if (!within) asItems(following)
+    if (within) {
+      const [from, to] = [prev ? index.get(prev)! : -1, following ? index.get(following)! : units.length]
+      const made = news.filter((x) => x.by && index.has(x.by) && index.get(x.by)! >= from && index.get(x.by)! < to)
+      const stay = rising(made.map((x) => index.get(x.by!)!))
+      const known = new Set(made.filter((_, i) => stay.has(i)))
+      /** what they go after: what none is made from goes on where the last one is (the first ones: `prev`, else with the next) */
+      let at = prev ?? news.find((x) => known.has(x))?.by
+      if (at)
+        for (const x of news.splice(0)) {
+          if (known.has(x)) at = x.by!
+          put(after, at, [x.xml])
+        }
+    }
     const run = news.map((x) => x.xml)
     news = []
     if (!run.length) return
     if (within) {
-      if (prev) put(after, prev, run)
-      else if (following ?? units[0]) put(before, (following ?? units[0])!, run)
+      if (following ?? units[0]) put(before, (following ?? units[0])!, run)
       else for (const x of run) end.push(x)
     } else if (prev) {
       let at = prev
@@ -3355,7 +3735,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
       const lines = (['t', 'l', 'b', 'r'] as const).map((k) => [{ t: 'top', l: 'left', b: 'bottom', r: 'right' }[k], cell.borders![k]] as const)
-      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('')
+      // (the lines across the cell are none of those: they stay as the file has them)
+      const across = kidsOf(kidOf(pr, 'tcBorders')).filter((c) => /^t[lr]2b[lr]$/.test(local(c.q))).map(serialize)
+      const xml = lines.filter(([, css]) => css !== undefined).map(([side, css]) => borderXml(W, side, css!)).join('') + across.join('')
       setOrdered(pr, xml ? (parseRaw(`<${W}tcBorders>${xml}</${W}tcBorders>`)[0] as RNode) : undefined, 'tcBorders', TCPR_ORDER)
     }
     const mark = cell.made || !cell.src ? kidOf(pr, 'src') : undefined
@@ -3402,7 +3784,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       keepPara(doc, p.pid, x)
       kept(k)
       const of = paraAt.get(p.pid)
-      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of) })
+      next.push({ of, xml: slot(p.pid), from: of && cellOfPara.get(of), by: of ? undefined : paraAt.get(p.from) })
       all.push(p.pid)
       for (const { id, of } of counted) {
         const inf = doc.info.get(of!)
@@ -3436,6 +3818,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       for (const n of inCell(tc).blocks) units.push(as.get(n) ?? n)
     }
     for (const x of next) {
+      if (x.by) x.by = as.get(x.by) ?? x.by
       if (!x.of) continue
       const here = as.get(x.of)
       if (!here) {
@@ -3476,6 +3859,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     const trPr = kidOf(tr, 'trPr')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
+    if (trPr && row.hidden === false) removeKids(trPr, 'hidden')
     const tcs: Unit[] = []
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
@@ -3686,8 +4070,9 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   }
   const want = new Set(op.want)
   const blocks: Record<number, Block[]> = {}
-  for (const { spec, xml, map, file, typed } of paras) {
+  for (const { spec, xml, map, file, typed, unasked } of paras) {
     made(doc, spec)
+    if (turnsPrompt(doc, spec.pid, unasked)) want.add(spec.pid)
     const prev = doc.info.get(spec.pid)
     const tpl = doc.info.get(spec.from) ?? prev
     const inBoxes = boxes.get(spec.pid)!
@@ -3738,6 +4123,8 @@ export async function setPage(doc: DocxDocument, asked: PageSet): Promise<PageSe
   if (!page.cols || page.cols <= 1) delete page.cols
   if (page.cols && page.colGap === undefined) page.colGap = 36
   if (!page.cols) delete page.colGap
+  // (columns set here are equal: see `applyPageSet`)
+  if (!page.cols || doc.pageSet?.cols !== undefined || doc.pageSet?.colGap !== undefined) delete page.colOwn
   return { page, undo }
 }
 
@@ -3830,118 +4217,544 @@ const HF_NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/
 const isFooter = (k: HFKind) => k === 'footer' || k === 'firstFooter'
 const hfType = (k: HFKind) => (k === 'firstHeader' || k === 'firstFooter' ? 'first' : 'default')
 
-const RAW_TREE = {
+export const RAW_TREE = {
   name: (n: RChild) => (isNode(n) ? local(n.q) : ''),
   attr: (n: RChild, k: string) => (isNode(n) ? getAttr(n, k, true) : undefined),
-  kids: (n: RChild): readonly RChild[] => (isNode(n) ? n.c : []),
-  text: (n: RChild) => (isNode(n) ? attrText(n.c.filter((x) => typeof x === 'string').join('')) : ''),
+  // (the choices as the reader takes them: its tree and this one have the same text)
+  kids: (n: RChild): readonly RChild[] => (isNode(n) ? kidsRead(n, DOCX_UNDERSTOOD) : []),
+  text: (n: RChild) => (isNode(n) ? n.c.map((x) => (typeof x !== 'string' ? '' : x.startsWith('<![CDATA[') ? x.slice(9, -3) : x.startsWith('<') ? '' : decodeEntities(x))).join('') : ''),
 }
 
 /**
  * The fields of a header / footer part as it was, each from its mark to its end (the runs, or the `w:fldSimple`), by
  * the token the dialog shows for it (see `partFieldList`)
  */
-function partFields(was: string): Map<string, RNode[]> {
-  const fields = partFieldList<RChild>(parseRaw(was), RAW_TREE).filter((f) => f.token)
+function partFields(was: string, doc: DocxDocument): Map<string, RNode[]> {
+  const fields = partFieldList<RChild>(parseRaw(was), RAW_TREE, doc.styles).filter((f) => f.token)
   const cut = ({ run, from, to }: { run: RChild; from: number; to: number }): RNode => {
     const r = run as RNode
-    return { ...r, c: r.c.filter((c, i) => (isNode(c) && local(c.q) === 'rPr') || (i >= from && i <= to)) }
+    const own = new Set(RAW_TREE.kids(r).slice(from, to + 1))
+    return { ...r, c: r.c.filter((c) => (isNode(c) && local(c.q) === 'rPr') || own.has(c) || (isAlt(c) && RAW_TREE.kids(el('', {}, [c])).some((x) => own.has(x)))) }
   }
   return new Map(fields.map((f) => [f.token, f.pieces.map(cut)]))
 }
 
-/** a field of the part written again, with the bold and size the line has now */
-function fieldIn(nodes: RNode[], line: HFLine): string {
-  return nodes
-    .map((node) => {
-      const own = clone(node)
-      const each = (n: RNode) => {
-        if (local(n.q) !== 'r') return kidsOf(n).forEach(each)
-        const W = prefixOf(n.q)
-        let rPr = kidOf(n, 'rPr')
-        if (!rPr) n.c.unshift((rPr = el(W + 'rPr')))
-        removeKids(rPr, (l) => l === 'b' || l === 'bCs' || l === 'sz' || l === 'szCs')
-        const size = line.sz ? { [W + 'val']: String(Math.round(line.sz * 2)) } : undefined
-        for (const name of ['b', 'bCs']) if (line.b) setOrdered(rPr, el(W + name), name, RPR_ORDER)
-        for (const name of ['sz', 'szCs']) if (size) setOrdered(rPr, el(W + name, size), name, RPR_ORDER)
-        rPr.self = !rPr.c.length
-        n.self = false
-      }
-      each(own)
-      return serialize(own)
-    })
-    .join('')
-}
-
-/**
- * A header / footer paragraph: a token of a field the part had (`field`) is that field, {PAGE} / {NUMPAGES} without one
- * become fields Word updates; anything else between braces is text
- */
-function hfParaXml(doc: DocxDocument, k: HFKind, line: HFLine, carry: string[] = [], field: (token: string) => RNode[] | undefined = () => undefined): string {
+/** a paragraph of a header / footer the document does not have yet; {PAGE} / {NUMPAGES} are fields Word updates */
+function hfParaXml(doc: DocxDocument, k: HFKind, line: HFLine): string {
   const style = isFooter(k) ? 'Footer' : 'Header'
   // (the dialog's sides of the page; no alignment of its own is the start of the line)
   const jc = line.align && mirrored(line.align, doc.styles.para(doc.styles.has(style) ? style : undefined).ps.bidi ?? doc.styles.docPs.bidi)
   const ppr = (doc.styles.has(style) ? `<w:pStyle w:val="${style}"/>` : '') + (jc && jc !== 'left' ? `<w:jc w:val="${jc}"/>` : '')
   const rpr = (line.b ? '<w:b/>' : '') + (line.sz ? `<w:sz w:val="${Math.round(line.sz * 2)}"/><w:szCs w:val="${Math.round(line.sz * 2)}"/>` : '')
-  const R = rpr ? `<w:rPr>${rpr}</w:rPr>` : ''
+  return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${hfRunsXml(line.text, 'w:', rpr ? `<w:rPr>${rpr}</w:rPr>` : '', () => undefined)}</w:p>`
+}
+
+/**
+ * Text typed in the dialog as runs of the properties `rPr`: a token of a field the part had (`field`) is that field,
+ * {PAGE} / {NUMPAGES} without one a new one; anything else between braces is text
+ */
+function hfRunsXml(text: string, W: string, rPr: string, field: (token: string) => RNode[] | undefined): string {
   let runs = ''
-  let text = ''
+  let plain = ''
   const flush = () => {
-    if (text) runs += `<w:r>${R}${textContentXml(text, 'w:')}</w:r>`
-    text = ''
+    if (plain) runs += `<${W}r>${rPr}${textContentXml(plain, W)}</${W}r>`
+    plain = ''
   }
   // (split keeps the tokens: every other part)
-  line.text.split(/(\{[A-Z]{1,20}(?:[ #][^{}]*)?\})/).forEach((part, i) => {
+  text.split(new RegExp(`(${FIELD_TOKEN})`)).forEach((part, i) => {
     const had = i % 2 ? field(part) : undefined
-    const name = part === '{PAGE}' || part === '{NUMPAGES}' ? part.slice(1, -1) : undefined
-    if (!had && !name) return void (text += part)
+    if (!had && !PAGE_TOKEN.test(part)) return void (plain += part)
     flush()
-    runs += had ? fieldIn(had, line) : `<w:fldSimple w:instr=" ${name} "><w:r>${R}<w:t>1</w:t></w:r></w:fldSimple>`
+    runs += had ? serialize(had) : `<${W}fldSimple ${W}instr=" ${part.slice(1, -1)} "><${W}r>${rPr}<${W}t>1</${W}t></${W}r></${W}fldSimple>`
   })
   flush()
-  // comments anchored in the part before: the range covers the paragraph now (the text it covered may be gone)
-  const starts = carry.map((id) => `<w:commentRangeStart w:id="${id}"/>`).join('')
-  const ends = carry.map((id) => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`).join('')
-  return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ''}${starts}${runs}${ends}</w:p>`
+  return runs
+}
+const PAGE_TOKEN = /^\{(PAGE|NUMPAGES)\}$/
+
+type RawLine = PartLine<RChild>
+
+const isAlt = (n: RChild): n is RNode => isNode(n) && local(n.q) === 'AlternateContent'
+
+/** the outermost `mc:AlternateContent` below `top` that `n` stands in */
+function altOf(n: RNode, up: Map<RNode, RNode>, top: RNode): RNode | undefined {
+  let alt: RNode | undefined
+  for (let x = up.get(n); x && x !== top; x = up.get(x)) if (isAlt(x)) alt = x
+  return alt
 }
 
-/** the comments a header / footer part anchors that `now` (what it is rewritten as: no anchor of the old part) does not, with the text each covered */
-function lostAnchors(was: string, now: string): Map<string, string> {
-  const out = new Map<string, string>()
-  const has = (xml: string, id: string) => new RegExp(`(?:commentRangeStart|commentReference)\\b[^>]*\\bid\\s*=\\s*["']${id}["']`).test(xml)
-  for (const m of was.matchAll(/<([\w.-]+):(?:commentRangeStart|commentReference)\b[^>]*?\bid\s*=\s*["']([^"']*)["']/g)) {
-    const id = m[2]
-    if (out.has(id) || has(now, id)) continue
-    const from = was.indexOf('>', m.index) + 1
-    const end = new RegExp(`<${m[1]}:commentRangeEnd\\b[^>]*\\bid\\s*=\\s*["']${id}["']`).exec(was.slice(from))
-    const covered = end ? was.slice(from, from + end.index) : ''
-    out.set(id, [...covered.matchAll(/<[\w.-]+:t\b[^>]*>([^<]*)</g)].map((t) => t[1]).join(''))
+/** puts what is read of `alt` in its place: an edit of that alone would not be seen by who reads another branch */
+function settleAlt(alt: RNode, up: Map<RNode, RNode>): void {
+  const list = up.get(alt)!
+  const branch = takenBranch(alt, DOCX_UNDERSTOOD)
+  const now = branch?.c ?? []
+  // (the namespaces declared on what goes)
+  const spaces = [alt, branch].flatMap((n) => [...(n?.a.matchAll(/\s(xmlns(?::[\w.-]+)?)\s*=\s*("[^"]*"|'[^']*')/g) ?? [])])
+  for (const c of now) {
+    if (!isNode(c)) continue
+    up.set(c, list)
+    for (const [text, name] of spaces.slice().reverse()) if (getAttr(c, name) === undefined) c.a += text
   }
-  return out
+  list.c.splice(list.c.indexOf(alt), 1, ...now)
+  for (const c of now) if (isAlt(c)) settleAlt(c, up)
 }
 
-/** the whole part: the original root element (namespaces) kept when there is one */
+const parentMap = (root: RNode): Map<RNode, RNode> => {
+  const up = new Map<RNode, RNode>()
+  const rec = (n: RNode) => {
+    for (const c of kidsOf(n)) up.set(c, n), rec(c)
+  }
+  rec(root)
+  return up
+}
+
+/** the ends of ranges, which outlive the paragraph they stand in when the other end does not go with it */
+const HF_RANGE = /^(commentRange|bookmark|perm|moveFromRange|moveToRange)(Start|End)$/
+
+/** `n`, a copy that stands beside what it was made from: the tracked changes in it with ids of their own */
+function renewed(n: RNode, id: () => number): RNode {
+  if (/^(ins|del|moveFrom|moveTo)$|Change$/.test(local(n.q))) setAttr(n, `${prefixOf(n.q)}id`, String(id()))
+  for (const c of kidsOf(n)) renewed(c, id)
+  return n
+}
+
+/** whether nothing stands in `n` any more: an element of properties alone */
+const hollow = (n: RNode): boolean => kidsOf(n).every((c) => /Pr$/.test(local(c.q)))
+
+/** takes `n` out, and what then holds nothing more, up to its paragraph or `top` */
+function takeOut(n: RNode, up: Map<RNode, RNode>, top: RNode): void {
+  const at = up.get(n)!
+  const i = at.c.indexOf(n)
+  // (gone already, with what it was in)
+  if (i < 0) return
+  at.c.splice(i, 1)
+  if (at !== top && local(at.q) !== 'p' && hollow(at)) takeOut(at, up, top)
+}
+
+/**
+ * Takes the links of `line` off its text, and what makes it look like one, for `text`, which is not the one that was linked.
+ * A link of a picture alone stays, and one that is a field whose token `text` has
+ */
+function unlink(line: RawLine, text: string): void {
+  const runs = (n: RNode): RNode[] => (local(n.q) === 'r' ? [n] : kidsOf(n).flatMap(runs))
+  const bare = (list: RNode[]) => {
+    for (const r of list) for (const rPr of kidsOf(r, 'rPr')) removeKids(rPr, (l) => l === 'rStyle' || l === 'u' || l === 'color')
+  }
+  const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
+  const rec = (n: RNode) => {
+    for (const c of kidsOf(n)) if (!/(Pr|^r)$/.test(local(c.q))) rec(c)
+    n.c = n.c.flatMap((c) => {
+      if (!isNode(c) || local(c.q) !== 'hyperlink' || !runs(c).some((r) => r.c.some((x) => shown.has(x)))) return [c]
+      bare(runs(c))
+      return c.c
+    })
+  }
+  rec(line.p as RNode)
+  for (const s of line.spots) {
+    const token = line.text.slice(s.at, s.at + s.len)
+    if (s.field && /^\{HYPERLINK\b/.test(token) && !text.includes(token)) bare(s.nodes.flatMap((x) => runs(x.run as RNode)))
+  }
+}
+
+/**
+ * A line made from `line`, to be typed over: the look of its paragraph and of the runs that show, without what is there
+ * once (ranges, pictures, controls). `id`: that of a tracked change in it
+ */
+function hfCopy(was: RawLine, id: () => number): RawLine {
+  const own = new Map<RChild, RNode>()
+  const twin = (n: RNode): RNode => {
+    const c: RNode = { ...n, c: n.c.map((x) => (isNode(x) ? twin(x) : x)) }
+    own.set(n, c)
+    return c
+  }
+  const line: RawLine = { ...was, p: twin(was.p as RNode), spots: was.spots.map((s) => ({ ...s, nodes: s.nodes.map((x) => ({ run: own.get(x.run)!, node: own.get(x.node)! })) })) }
+  // (of the choices only the one that is read)
+  const up = parentMap(line.p as RNode)
+  for (const s of line.spots) for (const x of s.nodes) for (let alt; (alt = altOf(x.node as RNode, up, line.p as RNode)); ) settleAlt(alt, up)
+  const now = new Map<RChild, RNode>()
+  const shown = new Set(line.spots.flatMap((s) => s.nodes.map((x) => x.node)))
+  const kept = (n: RNode): RNode => {
+    const own = clone(n)
+    now.set(n, own)
+    return own
+  }
+  /** `all`: in a field that shows, of which all goes along; else only what shows does, and nothing that holds none of it */
+  const rec = (n: RNode, all = false): RChild[] => {
+    const l = local(n.q)
+    if (/Pr$/.test(l)) return [clone(n)]
+    if (HF_RANGE.test(l) || l === 'del' || l === 'moveFrom') return []
+    if (l === 'sdt') return kidsOf(kidOf(n, 'sdtContent')).flatMap((c) => rec(c, all))
+    all ||= shown.has(n)
+    const own: RNode = { ...n, c: kidsOf(n).flatMap((c) => (l !== 'r' ? rec(c, all) : all || shown.has(c) ? [kept(c)] : local(c.q) === 'rPr' ? [clone(c)] : [])) }
+    // (a field that does not show is none in the copy)
+    if (l === 'fldSimple' && !all) return own.c
+    if (l !== 'p' && !all && hollow(own)) return []
+    now.set(n, own)
+    return [own]
+  }
+  const [p] = rec(line.p as RNode) as RNode[]
+  p.a = p.a.replace(/\s+[\w.-]+:(paraId|textId)\s*=\s*("[^"]*"|'[^']*')/g, '')
+  const pPr = kidOf(p, 'pPr')
+  for (const pr of [pPr, kidOf(pPr, 'rPr')]) if (pr) unchanged(pr, PARA_CHANGES)
+  renewed(p, id)
+  return { p, text: line.text, spots: line.spots.map((s) => ({ ...s, nodes: s.nodes.filter((x) => now.has(x.node)).map((x) => ({ run: now.get(x.run)!, node: now.get(x.node)! })) })), holds: false }
+}
+
+/** a `w:fldSimple` as the runs of a field with marks */
+function complexField(n: RNode): RChild[] {
+  const W = prefixOf(n.q)
+  const rPr = kidOf(kidOf(n, 'r'), 'rPr')
+  const mark = (c: RNode) => el(`${W}r`, {}, [...(rPr ? [unchanged(clone(rPr), PARA_CHANGES)] : []), c])
+  const char = (type: string) => mark(el(`${W}fldChar`, { [`${W}fldCharType`]: type }))
+  return [char('begin'), mark(el(`${W}instrText`, { 'xml:space': 'preserve' }, [escText(getAttr(n, 'instr', true) ?? '')])), char('separate'), ...n.c, char('end')]
+}
+
+/** where a run goes: before `list[i]` */
+interface RunPlace {
+  list: RNode
+  i: number
+}
+
+/**
+ * Types `text` over a line of the part: what is the same stays as the file has it; what is typed has the look of what it
+ * takes the place of, else of what is before it, as in Word. `id`: that of a tracked change in a run cut in two
+ */
+function typeLine(line: RawLine, text: string, field: (token: string) => RNode[] | undefined, id: () => number): void {
+  const p = line.p as RNode
+  const W = prefixOf(p.q)
+  const up = parentMap(p)
+  const spots = line.spots.map((s) => ({ ...s, nodes: s.nodes as { run: RNode; node: RNode }[], now: line.text.slice(s.at, s.at + s.len) }))
+  type Spot = (typeof spots)[number]
+  const isText = (s: Spot) => /^(t|delText)$/.test(local(s.nodes[0].node.q))
+  const alt = (n: RNode) => altOf(n, up, p)
+  /** before or after `n`, and the choices it is one of */
+  const besideAll = (n: RNode, after: boolean): RunPlace => {
+    const top = alt(n) ?? n
+    const list = up.get(top)!
+    return { list, i: list.c.indexOf(top) + (after ? 1 : 0) }
+  }
+  const setText = (s: Spot, now: string) => {
+    const t = s.nodes[0].node
+    s.now = now
+    t.c = [escText(now)]
+    t.self = false
+    if (now.trim() !== now) setAttr(t, 'xml:space', 'preserve')
+  }
+  const linkOf = (s: Spot | undefined): RNode | undefined => {
+    for (let n = s && up.get(s.nodes[0].run); n; n = up.get(n)) if (local(n.q) === 'hyperlink') return n
+  }
+  /** the place beside `node` of a run, which is cut in two there where it goes on */
+  const beside = ({ run, node }: { run: RNode; node: RNode }, after: boolean): RunPlace => {
+    if (node === run || alt(run)) return besideAll(run, after)
+    const list = up.get(run)!
+    const at = list.c.indexOf(run)
+    const i = run.c.indexOf(alt(node) ?? node) + (after ? 1 : 0)
+    const content = (c: RChild) => isNode(c) && local(c.q) !== 'rPr'
+    if (!run.c.slice(0, i).some(content)) return { list, i: at }
+    if (run.c.slice(i).some(content)) {
+      const rPr = kidOf(run, 'rPr')
+      const rest: RNode = { ...run, c: [...(rPr ? [renewed(clone(rPr), id)] : []), ...run.c.slice(i)] }
+      run.c.length = i
+      for (const c of kidsOf(rest)) up.set(c, rest)
+      up.set(rest, list)
+      list.c.splice(at + 1, 0, rest)
+      for (const s of spots) for (const x of s.nodes) if (x.run === run && rest.c.includes(x.node)) x.run = rest
+    }
+    return { list, i: at + 1 }
+  }
+  const lookOf = (s: Spot | undefined): string => {
+    // (of a field, that of its result)
+    const last = (s?.nodes.filter((x) => local(x.node.q) === 't').pop() ?? s?.nodes[s.nodes.length - 1])?.run
+    const own = s ? kidOf(last && local(last.q) !== 'r' ? kidOf(last, 'r') : last, 'rPr') : kidOf(kidOf(p, 'pPr'), 'rPr')
+    if (!own) return ''
+    const rPr = unchanged(clone(own), PARA_CHANGES)
+    // (what is typed is not hidden, as the text of a field here may be; one that says it is not, against its style, still says so)
+    if (!/^(0|false|off)$/.test(getAttr(kidOf(rPr, 'vanish') ?? rPr, 'val', true) ?? '')) removeKids(rPr, (l) => l === 'vanish')
+    return rPr.c.length ? serialize(rPr) : ''
+  }
+  const edits = lineEdits(line.text, text, spots.filter((s) => s.field), (token) => PAGE_TOKEN.test(token) || !!field(token))
+  // (the last first: what is before an edit stands where it did)
+  for (const { at, del, ins } of edits.reverse()) {
+    const gone = spots.filter((s) => s.at < at + del && s.at + s.len > at)
+    const before = spots.filter((s) => s.at + s.len <= at)
+    const after = spots.filter((s) => s.at >= at + del)
+    const prev = before[before.length - 1]
+    const next = after[0]
+    const from = gone[0] ?? prev ?? next
+    for (const s of gone) for (const x of s.nodes) for (let a; (a = alt(x.node)); ) settleAlt(a, up)
+    const around = ins && !gone.length && prev && next && alt(prev.nodes[0].node)
+    if (around && around === alt(next.nodes[0].node)) settleAlt(around, up)
+    // (typed beside a link, it is not of the link)
+    const link = gone.length ? undefined : linkOf(from)
+    const out = link && (from === next || linkOf(next) !== link) ? link : undefined
+    for (let n = from && up.get(from.nodes[0].run); n && n !== p; n = up.get(n)) if (local(n.q) === 'sdt') for (const pr of kidsOf(n, 'sdtPr')) removeKids(pr, 'showingPlcHdr')
+    const plain = !!from && !out && isText(from) && !alt(from.nodes[0].node) && !new RegExp(`[\\t\\n\u2011\u00AD]|${FIELD_TOKEN}`).test(ins)
+    /** where in the first text the edit begins */
+    const off = from === gone[0] ? at - (from?.at ?? 0) : from === prev ? from.now.length : 0
+    for (const s of gone) if (isText(s)) setText(s, s.now.slice(0, Math.max(0, at - s.at)) + s.now.slice(Math.max(0, at + del - s.at)))
+    if (ins && plain) setText(from, from.now.slice(0, off) + ins + from.now.slice(off))
+    else if (ins) {
+      let place: RunPlace
+      if (out) place = besideAll(out, from !== next)
+      else if (!from) place = { list: p, i: p.c.length }
+      else if (from === prev) place = beside(from.nodes[from.nodes.length - 1], true)
+      else if (isText(from) && off > 0) {
+        const rest = from.now.slice(off)
+        const { run, node } = from.nodes[0]
+        setText(from, from.now.slice(0, off))
+        if (rest) {
+          const t: RNode = { ...node, c: [escText(rest)] }
+          setAttr(t, 'xml:space', 'preserve')
+          run.c.splice(run.c.indexOf(node) + 1, 0, t)
+          up.set(t, run)
+        }
+        place = beside(from.nodes[0], true)
+      } else place = beside(from.nodes[0], false)
+      const look = out ? lookOf([...before.reverse(), ...after].find((s) => !linkOf(s))) : lookOf(from)
+      const runs = parseRaw(hfRunsXml(ins, W, look, field))
+      // (a tracked change does not hold a simple field)
+      place.list.c.splice(place.i, 0, ...(CHANGES.has(local(place.list.q)) ? runs.flatMap((r) => (isNode(r) && local(r.q) === 'fldSimple' ? complexField(r) : [r])) : runs))
+      place.list.self = false
+    }
+    for (const s of gone) if (!isText(s) || !s.now) for (const x of s.nodes) takeOut(x.node, up, p)
+  }
+}
+
+/** the alignment, bold and size the dialog was told, put on a line of the part: of each only what differs is written */
+function setLineLook(doc: DocxDocument, p: RNode, { align, b, sz }: HFLine): void {
+  const W = prefixOf(p.q)
+  let pPr = kidOf(p, 'pPr')
+  const style = pPr && readStyle(pPr)
+  if (align) {
+    const jc = mirrored(align, rightToLeft(doc, pPr ?? el(W + 'pPr')))
+    const own = kidOf(pPr, 'jc')
+    const inherited = doc.styles.para(style).ps.align ?? doc.styles.docPs.align ?? 'left'
+    if (own ? getAttr(own, 'val', true) !== jc : jc !== inherited) {
+      if (!pPr) p.c.unshift((pPr = el(W + 'pPr')))
+      setOrdered(pPr, jc === inherited ? undefined : jcEl(W, jc), 'jc', PPR_ORDER)
+      if (!pPr.c.length) p.c.splice(p.c.indexOf(pPr), 1)
+      p.self = !p.c.length
+    }
+  }
+  if (b === undefined && sz === undefined) return
+  const styled = !!(doc.styles.para(style).rs.b ?? doc.styles.docRs.b)
+  const each = (n: RNode) => {
+    // (not `m:b`: what an equation has of a run stands behind what it has of mathematics)
+    if (/^oMath/.test(local(n.q))) return formatRuns(n, { ...(b === undefined ? {} : { b: b || (styled ? false : null) }), ...(sz === undefined ? {} : { sz: sz || null }) }, W, doc.styles)
+    if (local(n.q) !== 'r') return kidsOf(n).forEach((c) => /Pr$/.test(local(c.q)) || each(c))
+    let rPr = kidOf(n, 'rPr')
+    const off = styled || !!kidOf(rPr, 'rStyle') ? false : null
+    if (!rPr) n.c.unshift((rPr = el(prefixOf(n.q) + 'rPr')))
+    applyRunSet(rPr, { ...(b === undefined ? {} : { b: b || off }), ...(sz === undefined ? {} : { sz: sz || null }) }, prefixOf(n.q))
+    if (!rPr.c.length) n.c.splice(n.c.indexOf(rPr), 1)
+    n.self = !n.c.length
+  }
+  each(p)
+}
+
+/** how much of a line that is not at its place is the same: from here on it is that line, moved (links and pictures go with it) */
+const MOVED = 0.75
+
+/**
+ * The part `was` with the lines of the dialog: a line that is the same is the paragraph it was, a changed one is typed
+ * over, a new one has the look of the line beside it that is most like it (the one it was split from). What the dialog
+ * does not show (pictures, tables, shapes, hidden and deleted text, bookmarks, comments) stays where it is; a line taken
+ * out goes with its hidden and deleted text. `said`: the lines as the dialog had them.
+ */
+function hfEdited(doc: DocxDocument, k: HFKind, lines: HFLine[], was: string, said: string[]): string {
+  const nodes = parseRaw(was)
+  const root = rootEl(nodes)
+  if (!root || !/^(hdr|ftr)$/.test(local(root.q))) return hfXml(doc, k, lines)
+  const had = partFields(was, doc)
+  let lastId = Math.max(0, ...[...was.matchAll(/<[\w.-]+:(?:ins|del|moveTo|moveFrom|\w+Change)\s[^>]*?\bid\s*=\s*["'](\d{1,9})["']/g)].map((m) => Number(m[1])))
+  const id = () => ++lastId
+  const field = (token: string) => had.get(token)?.map((n) => renewed(clone(n), id))
+  const all = partLines<RChild>([root], RAW_TREE, doc.styles)
+  if (!all.length) {
+    root.c.push(...parseRaw(lines.map((l) => hfParaXml(doc, k, l)).join('')))
+    root.self = false
+    return serialize(nodes)
+  }
+  // (a line that comes back as the dialog had it is not changed, whatever is read of it here)
+  if (said.length === all.length) lines = lines.map((l, j) => ({ ...l, text: all[said[j] === l.text ? j : said.indexOf(l.text)]?.text ?? l.text }))
+  const up = parentMap(root)
+  const node = (l: RawLine) => l.p as RNode
+  const endsInTable = () => {
+    let last: RNode | undefined = root
+    while (last && /^(hdr|ftr|sdt|sdtContent|customXml)$/.test(local(last.q))) last = [...kidsOf(last)].pop()
+    return !!last && local(last.q) === 'tbl'
+  }
+  const tableEnd = endsInTable()
+  // (the empty lines at the end, which the dialog does not show, stay)
+  let n = all.length
+  while (n > 1 && !all[n - 1].text.trim()) n--
+  let old = all.slice(0, n)
+  const from = pairLines(old.map((l) => l.text), lines.map((l) => l.text))
+  // a line that is nearly another one, and more than the one at its place, was moved there, as it was or typed over
+  const like = (i: number, j: number) => likeness(old[i].text, lines[j].text)
+  const sure = from.map((i, j) => i >= 0 && like(i, j) >= MOVED)
+  const taken = new Set(from.filter((_, j) => sure[j]))
+  const moved = lines.flatMap((_, j) => (sure[j] ? [] : old.flatMap((_, i) => (taken.has(i) ? [] : [{ i, j, like: like(i, j) }]))))
+  const inPlace = new Set(from.filter((i) => i >= 0))
+  for (const { i, j } of moved.filter((m) => m.like >= MOVED).sort((a, b) => b.like - a.like)) {
+    if (sure[j] || taken.has(i)) continue
+    inPlace.delete(from[j])
+    const other = from.indexOf(i)
+    if (other >= 0) from[other] = -1
+    inPlace.delete(i)
+    from[j] = i
+    sure[j] = true
+    taken.add(i)
+  }
+  // a field over several paragraphs has no token. It stays if each line it is in does, with none put between them. Else its
+  // result is text from here on: Word would work it out again, over what was typed, and what stands in its instruction is
+  // not seen. (The fields in the result are the lines' own)
+  const stays = (f: Pick<FarField<RChild>, 'from' | 'to'>): boolean => {
+    const [first, last] = [Math.ceil(f.from), Math.min(Math.floor(f.to), n - 1)]
+    if (first > last) return true
+    const j = from.indexOf(first)
+    for (let i = first; i <= last; i++) if (!inPlace.has(i) || from[j + i - first] !== i || lines[j + i - first].text !== old[i].text) return false
+    // (from a table on: a line that comes before the first one that stays is put behind the table)
+    if (f.from !== first && j && !from.slice(0, j).some((i) => inPlace.has(i))) return false
+    const next = j + last - first + 1
+    return last === f.to || next === lines.length || inPlace.has(from[next])
+  }
+  // lines that are one of several choices: as they are in all of them, or the one that is read alone
+  const alts = new Map<RNode, { from: number; to: number }>()
+  all.forEach((l, i) => {
+    const alt = altOf(node(l), up, root)
+    if (alt) alts.set(alt, { from: alts.get(alt)?.from ?? i, to: i })
+  })
+  const looks = lines.some((l) => l.align || l.b !== undefined || l.sz !== undefined)
+  for (const [alt, f] of alts) if (looks || !stays(f)) settleAlt(alt, up)
+  const changed = farFields<RChild>([root], RAW_TREE).far.filter((f) => !stays(f))
+  if (changed.length) {
+    for (const x of changed.flatMap((f) => f.own as RNode[])) {
+      const alt = altOf(x, up, root)
+      if (alt) settleAlt(alt, up)
+      if (local(x.q) !== 'commentReference') takeOut(x, up, root)
+    }
+    old = partLines<RChild>([root], RAW_TREE, doc.styles).slice(0, n)
+  }
+  const left = new Set(old.keys())
+  for (const i of from) left.delete(i)
+  const kept = from.map((i) => old[i] as RawLine | undefined)
+  const drop = (p: RNode) => takeOut(p, up, root)
+  // lines put one behind the other: one paragraph, of the runs of all
+  const into = new Map(from.flatMap((i, j) => (i < 0 ? [] : [[i, j]])))
+  const join = (i: number): boolean =>
+    !!old[i].text.trim() &&
+    [-1, 1].some((by) => {
+      let other = i + by
+      while (left.has(other) && !old[other].text.trim()) other += by
+      const j = into.get(other)
+      const one = j === undefined ? undefined : kept[j]
+      if (j === undefined || !one) return false
+      const [a, b] = by < 0 ? [one, old[i]] : [old[i], one]
+      if (!lines[j].text.includes(a.text + b.text) && likeness(`${a.text} ${b.text}`, lines[j].text) <= likeness(one.text, lines[j].text)) return false
+      const [to, gone] = [node(one), node(old[i])]
+      const more = gone.c.filter((c) => !isNode(c) || local(c.q) !== 'pPr')
+      const pPr = kidOf(to, 'pPr')
+      to.c.splice(by < 0 ? to.c.length : pPr ? to.c.indexOf(pPr) + 1 : 0, 0, ...more)
+      kept[j] = { p: to, text: a.text + b.text, spots: [...a.spots, ...b.spots.map((s) => ({ ...s, at: s.at + a.text.length }))], holds: a.holds || b.holds }
+      drop(gone)
+      into.set(i, j)
+      return left.delete(i)
+    })
+  // (one that has a joined one beside it only now, too)
+  while ([...left].filter(join).length);
+  // of the rest a new line is the old one at its place, else the one most like it, else the next: it has its look, not its links
+  const rest = lines.flatMap((l, j) => (from[j] >= 0 || !l.text.trim() ? [] : [...left].flatMap((i) => (old[i].text.trim() ? [{ i, j, like: like(i, j) + (i === j ? 0.5 : 0) }] : []))))
+  for (const { i, j } of rest.sort((a, b) => b.like - a.like)) {
+    if (from[j] >= 0 || !left.delete(i)) continue
+    from[j] = i
+    unlink(old[i], lines[j].text)
+    kept[j] = old[i]
+  }
+  if (!inPlace.size) inPlace.add(from.find((i) => i >= 0)!)
+  const now = kept.map((l, j): RawLine => {
+    if (l) return l
+    const near = [from.slice(0, j).reverse(), from.slice(j)].flatMap((side) => side.find((x) => x >= 0) ?? [])
+    const of = near.length > 1 && like(near[1], j) > like(near[0], j) ? near[1] : near[0]
+    const copy = hfCopy(old[of], id)
+    // (split from a link it is of the link, another text is not)
+    if (!old[of].text.includes(lines[j].text.trim())) unlink(copy, lines[j].text)
+    return copy
+  })
+  now.forEach((l, j) => typeLine(l, lines[j].text, field, id))
+  // the lines taken out; the ends of ranges that go on elsewhere, and comments, go to the line next to them
+  const stay = [...from.keys()].filter((j) => inPlace.has(from[j]))
+  const first = new Map<RNode, RChild[]>()
+  for (const i of [...left].sort((a, b) => a - b)) {
+    if (old[i].holds) {
+      typeLine(old[i], '', field, id)
+      continue
+    }
+    const p = node(old[i])
+    const marks: RNode[] = []
+    const rec = (n: RNode) => {
+      for (const c of kidsOf(n)) {
+        if (HF_RANGE.test(local(c.q))) marks.push(c)
+        else if (kidOf(c, 'commentReference')) marks.push({ ...c, c: c.c.filter((x) => isNode(x) && /^(rPr|commentReference)$/.test(local(x.q))) })
+        else rec(c)
+      }
+    }
+    rec(p)
+    const name = (m: RNode) => local(m.q).replace(/(Start|End)$/, ' ') + getAttr(m, 'id', true)
+    const more = marks.filter((m) => /^(commentRange|r$)/.test(local(m.q)) || marks.filter((x) => name(x) === name(m)).length < 2)
+    const before = stay.filter((j) => from[j] < i).pop()
+    const to = node(now[before ?? stay[0]])
+    const alt = more.length ? altOf(to, up, root) : undefined
+    if (alt) settleAlt(alt, up)
+    if (before !== undefined) to.c.push(...more)
+    else {
+      first.set(to, [...(first.get(to) ?? []), ...more])
+    }
+    drop(p)
+  }
+  for (const [to, marks] of first) {
+    const pPr = kidOf(to, 'pPr')
+    to.c.splice(pPr ? to.c.indexOf(pPr) + 1 : 0, 0, ...marks)
+  }
+  // the new and the moved lines, each behind the one before it
+  now.forEach((l, j) => {
+    const p = node(l)
+    if (!inPlace.has(from[j])) {
+      if (from[j] >= 0) drop(p)
+      const at = node(now[j ? j - 1 : stay[0]])
+      const beside = altOf(at, up, root) ?? at
+      const list = up.get(beside)!
+      list.c.splice(list.c.indexOf(beside) + (j ? 1 : 0), 0, p)
+      up.set(p, list)
+    }
+    // (an empty line that was one is as the file writes it)
+    if (p.c.length || l.text) p.self = !p.c.length
+    setLineLook(doc, p, lines[j])
+  })
+  // (the last paragraph taken from behind a table leaves an empty one: Word wants one there)
+  if (!tableEnd && endsInTable()) {
+    const last = node(old[n - 1])
+    const pPr = kidsOf(last, 'pPr').map(clone)
+    for (const pr of [...pPr, ...pPr.flatMap((c) => kidsOf(c, 'rPr'))]) unchanged(pr, PARA_CHANGES)
+    root.c.push({ ...last, a: '', c: pPr, self: false })
+  }
+  return serialize(nodes)
+}
+
+/** the comments a header / footer part anchors */
+const hfComments = (was: string): string[] => [...new Set([...was.matchAll(/<[\w.-]+:(?:commentRangeStart|commentReference)\b[^>]*?\bid\s*=\s*["']([^"']*)["']/g)].map((m) => m[1]))]
+
+/** a part the document does not have yet, or (`was`) one that is emptied: its root element (namespaces) and its comments are kept */
 function hfXml(doc: DocxDocument, k: HFKind, lines: HFLine[], was?: string): string {
   const tag = isFooter(k) ? 'w:ftr' : 'w:hdr'
   // an empty part may be a self-closing root: reopen it
   const head = was ? (/^[\s\S]*?<w:(hdr|ftr)\b[^>]*>/.exec(was)?.[0] ?? '').replace(/\s*\/>$/, '>') : ''
   const open = head || `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<${tag} ${HF_NS}>`
   const end = head ? `</w:${/<w:(hdr|ftr)\b/.exec(head)![1]}>` : `</${tag}>`
-  // comments anchored in the part are kept (a comment without its anchor would be left in comments.xml for nothing)
-  const carry: string[][] = lines.map(() => [])
-  const extra: string[] = []
-  if (was) {
-    for (const [id, text] of lostAnchors(was, '')) {
-      const at = text ? lines.findIndex((l) => l.text.includes(text)) : -1
-      if (at >= 0) carry[at].push(id)
-      else if (lines.length) carry[0].push(id)
-      else extra.push(id)
-    }
-  }
-  // the fields the part had, each by its token (typed twice: the field twice)
-  const had = was ? partFields(was) : new Map<string, RNode[]>()
-  const field = (token: string) => had.get(token)
-  return open + (lines.length ? lines.map((l, i) => hfParaXml(doc, k, l, carry[i], field)).join('') : extra.length ? hfParaXml(doc, k, { text: '' }, extra) : '<w:p/>') + end
+  // (a comment without its anchor would be left in comments.xml for nothing)
+  const ids = was ? hfComments(was) : []
+  const marks = ids.map((id) => `<w:commentRangeStart w:id="${id}"/>`).join('') + ids.map((id) => `<w:commentRangeEnd w:id="${id}"/><w:r><w:commentReference w:id="${id}"/></w:r>`).join('')
+  return open + (lines.length ? lines.map((l) => hfParaXml(doc, k, l)).join('') : marks ? `<w:p>${marks}</w:p>` : '<w:p/>') + end
 }
 
 /** Changes the headers / footers ("different first page" too); resolves to them converted again and the undo. */
@@ -3951,7 +4764,7 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
   for (const k of kinds) if (!['header', 'footer', 'firstHeader', 'firstFooter'].includes(k)) throw new Error('Invalid header / footer')
   if (Object.values(set.raw ?? {}).some((xml) => typeof xml !== 'string')) throw new Error('Invalid header / footer')
   for (const lines of Object.values(set.parts ?? {}))
-    if (!Array.isArray(lines) || lines.length > 20 || lines.some((l) => typeof l?.text !== 'string' || l.text.length > 2000 || (l.sz !== undefined && !(l.sz >= 4 && l.sz <= 96))))
+    if (!Array.isArray(lines) || lines.length > 20 || lines.some((l) => typeof l?.text !== 'string' || l.text.length > 2000 || (l.sz !== undefined && l.sz !== 0 && !(l.sz >= 4 && l.sz <= 96))))
       throw new Error('Invalid header / footer')
   doc.hfRefs ??= { header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined }
   const undo: HFSet = {}
@@ -3962,7 +4775,11 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
     if (was !== undefined) (undo.raw ??= {})[k] = was
     else (undo.parts ??= {})[k] = []
     const raw = set.raw?.[k]
-    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, was)
+    // (what the lines were changed from is what the part shows, with the values its bound controls have)
+    const now = (rel && (await doc.bound?.part(doc.pkg, rel.target))) ?? was
+    const lines = set.parts?.[k] ?? []
+    const said = async () => ((await doc.headerFooter(rid)) ?? []).flatMap((b) => (b.t === 'p' && b.line !== undefined ? [b.line] : []))
+    const xml = raw !== undefined ? raw : now !== undefined && lines.length ? hfEdited(doc, k, lines, now, await said()) : hfXml(doc, k, lines, now)
     if (rel) {
       doc.pkg.setPart(rel.target, xml)
       continue
@@ -4135,6 +4952,23 @@ function withoutEmptied(nodes: RChild[], controls: Set<RNode>): RChild[] {
   })
 }
 
+/** `xml`, a table written again (its paragraphs are slots yet), whose controls show their prompt only where it still stands */
+function answeredIn(doc: DocxDocument, xml: string): string {
+  const nodes = parseRaw(xml)
+  const visit = (n: RNode) => {
+    if (!showsPrompt(n)) return
+    const flows = flowsIn(n.c, inSlots)
+    const pids = flows.flat().filter((x) => typeof x === 'number')
+    if (!pids.length) return
+    const all = [...new Set(pids.flatMap((pid) => promptsAt(doc, pid)))]
+    const same = all.filter((x) => x.id === controlId(n))
+    const was = same.length ? same : all
+    if (!(was.length ? was.some((x) => promptStands(doc, x, flows)) : promptStands(doc, undefined, flows))) noPrompt(n)
+  }
+  for (const n of nodes) if (isNode(n)) walkOoxml(n, visit)
+  return serialize(nodes)
+}
+
 async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   if (!doc.groups.size && !doc.itemXml.size) return undefined
   const regen = await remarked(doc, bodyOrder(doc))
@@ -4162,6 +4996,7 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   /** a regenerated table that stands in the scope `at`, with its paragraphs */
   const fill = async (xml: string, at: Scope): Promise<string> => {
     if (!xml.includes('\u0001')) return xml
+    if (xml.includes('showingPlcHdr')) xml = answeredIn(doc, xml)
     if (xml.includes('xmlns')) {
       const nodes = parseRaw(xml)
       const rec = async (list: RChild[], s: Scope) => {
@@ -4201,6 +5036,21 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
     // (the paragraphs of a regenerated table are written with it)
     const skipped = only === undefined ? tables.filter((t) => doc.itemXml.has(t.id)) : [{ from: 0, to: tables[only].from }, { from: tables[only].to, to: Infinity }]
     const paras = collectParasRaw(nodes)
+    const prompts = promptsOf(doc, i).list
+    if (prompts.length) {
+      const list = [...controls]
+      const ords = new Map(paras.map((loc, o) => [loc.node, o]))
+      const places = new Map(locs.map((loc, nth) => [loc.node, nth]))
+      const now = (x: RChild) => {
+        if (!isNode(x)) return undefined
+        const o = ords.get(x)
+        if (o !== undefined) return { held: groups.get(`${i}:${o}`) ?? [doc.ordPid.get(`${i}:${o}`) ?? x] }
+        const nth = places.get(x)
+        const again = nth === undefined ? undefined : doc.itemXml.get(tables[nth].id)
+        return again === undefined ? undefined : { nodes: parseRaw(again) }
+      }
+      for (const x of prompts) if (!promptStands(doc, x, flowsIn(list[x.control].c, (n) => now(n) ?? (isNode(n) ? undefined : inSlots(n))))) noPrompt(list[x.control])
+    }
     let next = 0
     for (let o = 0; o < paras.length; o++) {
       while (next < skipped.length && o >= skipped[next].to) next++
@@ -4251,6 +5101,42 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
 }
 
 /**
+ * A note has one reference: a further one (of a copy, or of a move that is tracked: there and here) is written with a
+ * copy of the note under a free id, as Word writes it. References the file has itself to one note stay so. Taken in the
+ * order they stand, so that every copy of a room writes the same. (A Markdown file names a note as often as it likes.)
+ */
+async function ownNotes(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  if (doc.markdown) return xml
+  for (const kind of ['footnote', 'endnote']) {
+    const ref = () => inTags(`(<(?:[\\w.-]+:)?${kind}Reference(?:\\s+[\\w.:-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*?\\s+(?:[\\w.-]+:)?id\\s*=\\s*["'])(-?\\d+)`)
+    const had = new Map<string, number>()
+    for (const item of [doc.prefix, ...doc.items, doc.suffix]) for (const m of item.matchAll(ref())) if (m[2]) had.set(m[2], (had.get(m[2]) ?? 0) + 1)
+    const met = new Map<string, number>()
+    const further = (id: string) => {
+      met.set(id, (met.get(id) ?? 0) + 1)
+      return met.get(id)! > Math.max(1, had.get(id) ?? 0)
+    }
+    if (![...xml.matchAll(ref())].some((m) => m[2] && further(m[2]))) continue
+    const part = [...(await pkg.rels(doc.mainPath)).values()].find((r) => !r.external && r.type.endsWith(`/${kind}s`) && pkg.has(r.target))?.target
+    if (!part) continue
+    const notes = await pkg.text(part)
+    let next = Math.max(0, ...[...notes.matchAll(new RegExp(`<(?:[\\w.-]+:)?${kind}\\s[^>]*?\\bw:id\\s*=\\s*["'](\\d+)`, 'g'))].map((m) => Number(m[1]))) + 1
+    const copies: string[] = []
+    met.clear()
+    xml = xml.replace(ref(), (all: string, head?: string, id?: string) => {
+      if (!head || !further(id!)) return all
+      const note = new RegExp(`<((?:[\\w.-]+:)?${kind})(?=\\s)[^>]*?\\bw:id\\s*=\\s*["']${id}["'][^>]*?(?<!/)>[^]*?</\\1>`).exec(notes)?.[0]
+      if (!note) return all
+      // (what has a name of its own stays with the first: comment ranges, bookmarks, the ids of paragraphs)
+      copies.push(note.replace(/(\bw:id\s*=\s*["'])-?\d+/, `$1${next}`).replace(/<w:(?:commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd)\b[^>]*\/>|\sw14:(?:paraId|textId)="[^"]*"/g, ''))
+      return `${head}${next++}`
+    })
+    pkg.setPart(part, notes.replace(new RegExp(`</(?:[\\w.-]+:)?${kind}s>\\s*$`), (end) => copies.join('') + end))
+  }
+  return xml
+}
+
+/**
  * What a save writes of the document itself, worked out from the document and written nowhere: the main part's XML
  * (undefined: the file's, which no edit reached) and the comment parts (undefined: as they are). The save puts them
  * in the package (`saveDocx`); the document's fingerprint is made of them (`docxDigest`).
@@ -4293,7 +5179,8 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
-  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownCopies(pkg, doc, body))
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
+  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath)
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

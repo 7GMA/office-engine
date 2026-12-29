@@ -120,7 +120,8 @@ export function parseEntity(raw: string): Entity {
   return { headers, body: raw.slice(after) }
 }
 
-const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
+/** a header's raw value */
+export const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
 
 /** 8-bit header text: UTF-8 (RFC 6532), else Windows-1252 */
 function eightBit(raw: string): string {
@@ -300,9 +301,11 @@ export function parseDate(raw: string): Date | undefined {
 
 /** what follows the boundary on a delimiter line: "--" on the last one, blanks, the end of the line */
 const DELIM_END = /(--)?[ \t]*(?:\r?\n|$)/y
+/** the same, or more than belongs on the line (`--b1;`) before the headers of a part; not looked for down a line that has thousands of them */
+const LOOSE_END = /(--)?(?:[ \t]*(?:\r?\n|$)|[ \t;][^\r\n]{0,200}\r?\n(?=\s*Content-))/iy
 
-/** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out */
-function splitMultipart(body: string, boundary: string): string[] {
+/** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out. `loose`: a delimiter may also end a line that other text begins, or have more after it */
+export function splitMultipart(body: string, boundary: string, loose = false): string[] {
   const parts: string[] = []
   const delim = '--' + boundary
   let at = -1
@@ -312,9 +315,10 @@ function splitMultipart(body: string, boundary: string): string[] {
     let k = body.indexOf(delim, from)
     let end: RegExpExecArray | null = null
     for (; k >= 0; k = body.indexOf(delim, k + 1)) {
-      if (k > 0 && body[k - 1] !== '\n') continue
-      DELIM_END.lastIndex = k + delim.length
-      if ((end = DELIM_END.exec(body))) break
+      if (!loose && k > 0 && body[k - 1] !== '\n') continue
+      const ends = loose ? LOOSE_END : DELIM_END
+      ends.lastIndex = k + delim.length
+      if ((end = ends.exec(body))) break
     }
     if (k < 0 || !end) {
       // a message cut short: what came after the last delimiter is its last part
@@ -337,7 +341,7 @@ export function fileName(name: string): string {
 }
 
 /** a part's body bytes, its transfer encoding undone */
-function partBytes(e: Entity): Uint8Array {
+export function partBytes(e: Entity): Uint8Array {
   const how = (header(e, 'content-transfer-encoding') ?? '').trim().toLowerCase()
   if (how === 'base64') return base64(e.body)
   if (how === 'quoted-printable') return bytesOf(quotedPrintable(e.body))

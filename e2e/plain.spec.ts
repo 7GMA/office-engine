@@ -63,18 +63,10 @@ test('a document beyond the browser scroll-height limit reaches, finds and edits
     })
     throw new Error(`${e}\n${JSON.stringify(state)}`)
   })
-  // Find selects what it found once the scroll has come to rest, a few frames after the paragraph is in view. On a
-  // busy machine that came after the caret was put behind the word, and the "!" replaced the word (or went by the
-  // caret of before): the selection is awaited
-  await v.page.waitForFunction(() => getSelection()?.toString() === 'END_MARKER', null, { timeout: 5000 }).catch(async (e) => {
-    const state = await v.page.evaluate(() => ({
-      selection: getSelection()?.toString(),
-      focus: document.activeElement?.outerHTML.slice(0, 120),
-      matches: document.querySelector('.de-find-count')?.textContent,
-      top: document.querySelector('.de-scroll')?.scrollTop,
-    }))
-    throw new Error(`${e}\n${JSON.stringify(state)}`)
-  })
+  // the keyboard stays in the Find field. What Find selects once the scroll has come to rest is the editor's selection
+  // only; a caret put in the text before that is left alone (docx-jump.spec.ts)
+  expect(await input.evaluate((el) => el === document.activeElement)).toBe(true)
+  expect(await v.page.locator('.de-find-count').textContent()).toBe('1 / 1')
   await input.press('Escape')
   await v.selectText('END_MARKER', 'end')
   await v.page.keyboard.type('!')
@@ -190,6 +182,36 @@ test('an .html file: Save changes it where it was typed, before and after its so
   await v.edit()
   await type('three')
   expect(await saved()).toBe(edited.replace('three', 'three!'))
+  expect(v.errors).toEqual([])
+})
+
+test('a .doc that is a web page in one file (MHTML): its picture is on the page, and in what Save writes, before and after an edit', async () => {
+  const v = await viewer({ onSave: true, editable: true }, { wait: false })
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
+  const page = (src: string, words: string) => `<html><body><p>Weekly report</p><p>${words} <img src="${src}" width=300 height=150></p></body></html>`
+  const file = [
+    'MIME-Version: 1.0', 'Content-Type: multipart/related; boundary="b1"', '',
+    '--b1', 'Content-Location: file:///C:/a.htm', 'Content-Type: text/html; charset="utf-8"', '', page('a_files/image001.png', 'Chart:'), '',
+    '--b1', 'Content-Location: file:///C:/a_files/image001.png', 'Content-Transfer-Encoding: base64', 'Content-Type: image/png', '', png, '--b1--', '',
+  ].join('\r\n')
+  await v.page.evaluate((text) => window.__setProps({ src: new Blob([text]), name: 'page.doc' }), file)
+  await v.ready('docx')
+  await v.edit()
+  const picture = v.page.locator('.de-page img')
+  await v.page.waitForFunction(() => document.querySelector<HTMLImageElement>('.de-page img')?.naturalWidth === 2)
+  expect(await picture.count()).toBe(1)
+  const saved = async () => {
+    const n = (await v.events('save')).length
+    await v.menu('Save')
+    const e = await v.waitEvent('save', n + 1)
+    return [e.name, Buffer.from(e.b64 as string, 'base64').toString('utf8')]
+  }
+  const data = `data:image/png;base64,${png}`
+  expect(await saved()).toEqual(['page.html', page(data, 'Chart:') + '\r\n'])
+  await v.selectText('Chart:', 'end')
+  await v.page.keyboard.type('!')
+  await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('Chart:!'))
+  expect(await saved()).toEqual(['page.html', page(data, 'Chart:!') + '\r\n'])
   expect(v.errors).toEqual([])
 })
 

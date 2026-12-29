@@ -450,7 +450,7 @@ describe('xlsx editing', () => {
     await v.page.keyboard.press('ControlOrMeta+b')
     await v.btn('Format as currency').click()
     await v.btn('Fill color').click()
-    await v.page.locator('.de-tb-pop .de-tb-grid button[title="#ffff00"]').click()
+    await v.page.locator('.de-tb-pop .de-tb-grid button[data-color="#ffff00"]').click()
     await v.page.waitForTimeout(300)
     await v.clickCell('N20')
     const c = (await cellBox(v, 'J10'))!
@@ -664,7 +664,7 @@ describe('xlsx arrays over several cells', () => {
     await replace.click()
     await v.waitShown('E5', '8')
     await v.waitShown('C4', '7')
-    await says('2 / 2')
+    await says('1 / 2') // (behind the last one the search begins again)
   })
 
   test('a cut that is pasted where it cannot go is still a cut: pasted elsewhere, the references follow', async () => {
@@ -702,7 +702,10 @@ describe('xlsx arrays over several cells', () => {
     const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
     const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'cut.xlsx', editable: true })
     await v.page.locator('.de-ebar').waitFor()
-    await v.selectRange('A1', 'A2')
+    await v.clickCell('A1')
+    await v.page.keyboard.press('Shift+ArrowDown')
+    // (the Name box says which name they have, #420)
+    await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-fx-ref')?.innerText === 'Vals')
     await v.page.keyboard.press('ControlOrMeta+x')
     await v.page.locator('.de-taken').waitFor()
     await v.clickCell('E1')
@@ -789,6 +792,8 @@ describe('xlsx select all', () => {
   test('selects the whole sheet', async () => {
     const v = await open()
     await v.clickCell('B2')
+    // the block of filled cells first, then the sheet
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
     expect(await v.page.locator('.de-head-on').count()).toBeGreaterThan(8)
@@ -804,6 +809,7 @@ describe('xlsx keyboard focus', () => {
     expect(await v.page.evaluate(() => !!document.activeElement?.closest('.de-grid'))).toBe(true)
     await v.barButton('View').focus()
     await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
     await v.clickCell('B2')
     await v.page.keyboard.type('abc')
@@ -812,6 +818,18 @@ describe('xlsx keyboard focus', () => {
     await v.page.keyboard.press('Enter')
     await v.page.waitForTimeout(150)
     expect(await v.shown('B2')).toBe('x')
+    expect(v.errors).toEqual([])
+  })
+
+  test('Ctrl/⌘+A from outside the viewer selects the sheet without taking the focus', async () => {
+    const v = await viewer({ src: 'samples/sample.xlsx', editable: true, onSave: true, hostControls: true })
+    await v.page.locator('.de-ebar').waitFor()
+    // a host button has the focus: Ctrl/⌘+A selects the sheet (captureSelectAll), the focus stays on the button
+    await v.page.getByRole('button', { name: 'Host undo', exact: true }).focus()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A1:H62')
+    expect(await v.page.evaluate(() => document.activeElement?.textContent)).toBe('Host undo')
+    expect(await v.page.evaluate(() => !!document.activeElement?.closest('.de-grid'))).toBe(false)
     expect(v.errors).toEqual([])
   })
 })
@@ -840,6 +858,7 @@ describe('xlsx whole selections and the clipboard (QA 18/11/2026)', () => {
     await v.page.locator('.de-tab[role=tab]', { hasText: 'Data' }).click()
     await v.page.waitForFunction(() => document.querySelector('.de-tab[role=tab][aria-selected=true]')?.textContent === 'Data')
     await v.clickCell('B2')
+    await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('ControlOrMeta+a')
     await v.page.keyboard.press('Delete')
     await v.page.waitForTimeout(400)
@@ -1011,15 +1030,16 @@ describe('xlsx input and keys (QA 19/11/2026)', () => {
     await v.clickCell('K20')
     await v.page.keyboard.press('End')
     await atRef(v, 'M20')
+    // (panes frozen at B3: Ctrl+Home goes to the first cell that scrolls)
     await v.page.keyboard.press('ControlOrMeta+Home')
-    await atRef(v, 'A1')
+    await atRef(v, 'B3')
     // the last cell of the used range: the last row of the data, the last column
     await v.page.keyboard.press('ControlOrMeta+End')
     await atRef(v, 'M62')
     // Shift extends
     await v.page.keyboard.press('ControlOrMeta+Home')
     await v.page.keyboard.press('Shift+ControlOrMeta+End')
-    await atRef(v, 'A1:M62')
+    await atRef(v, 'B3:M62')
     expect(v.errors).toEqual([])
   })
 
@@ -1167,12 +1187,12 @@ describe('xlsx paste (QA 19/11/2026, N1-016)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('a pasted table with cells over several rows and columns: every value in its column', async () => {
+  test('a pasted table with cells over several rows and columns: every value in its column, the cells merged', async () => {
     const v = await open()
     await v.clickCell('K26')
     await pasteEvent(v, { 'text/html': '<table><tr><td rowspan="2">a</td><td>b</td><td>c</td></tr><tr><td colspan="2">d</td></tr><tr><td>e</td><td>f</td><td>g</td></tr></table>' })
-    // (d stood under a, and nothing under b)
-    for (const [ref, text] of [['K26', 'a'], ['L26', 'b'], ['M26', 'c'], ['K27', ''], ['L27', 'd'], ['M27', ''], ['K28', 'e'], ['L28', 'f'], ['M28', 'g']]) await shownIs(v, ref, text)
+    // (d stood under a, and nothing under b. K27 and M27 are part of the merged cells: going there is going to these)
+    for (const [ref, text] of [['K26', 'a'], ['L26', 'b'], ['M26', 'c'], ['K27', 'a'], ['L27', 'd'], ['M27', 'd'], ['K28', 'e'], ['L28', 'f'], ['M28', 'g']]) await shownIs(v, ref, text)
     expect(v.errors).toEqual([])
   })
 
@@ -1201,44 +1221,26 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
   }
   const tabs = (v: Viewer) => v.page.locator('.de-tab[role=tab]').allInnerTexts()
   /** the name of tab `i`, once it is `want` (the message about a name comes before the worker has renamed the sheet) */
-  const tabName = async (v: Viewer, i: number, want: string) => {
-    for (let k = 0; k < 60 && (await tabs(v))[i] !== want; k++) await v.page.waitForTimeout(50)
-    return (await tabs(v))[i]
-  }
 
-  test('N1-018: a refused sheet name says why; a name that was cut or changed says so', async () => {
+  test('N1-018: a refused sheet name says why, and the sheet keeps its name', async () => {
     const v = await open()
-    await rename(v, 'Notes', 'sales')
-    expect(await v.toast()).toMatch(/already/i)
-    expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
-    await rename(v, 'Notes', '   ')
-    expect(await v.toast()).toMatch(/empty/i)
-    expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
-    await rename(v, 'Notes', 'x'.repeat(40))
-    expect(await v.toast()).toMatch(/31 characters/)
-    expect(await tabName(v, 1, 'x'.repeat(31))).toBe('x'.repeat(31))
-    await rename(v, 'x'.repeat(31), 'a/b?c')
-    expect(await v.toast()).toMatch(/cannot contain/i)
-    expect(await tabName(v, 1, 'a_b_c')).toBe('a_b_c')
-    // a plain rename says nothing
-    await v.page.waitForTimeout(100)
-    await rename(v, 'a_b_c', 'Budget')
+    for (const [name, said] of [['sales', /already/i], ['   ', /empty/i], ['x'.repeat(40), /31 characters/], ['a/b?c', /cannot contain/i]] as const) {
+      await rename(v, 'Notes', name)
+      await v.page.locator('.de-toast').filter({ hasText: said }).waitFor()
+      expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
+    }
+    await rename(v, 'Notes', 'Budget')
     await v.page.waitForFunction(() => [...document.querySelectorAll('.de-tab[role=tab]')].some((t) => t.textContent === 'Budget'))
     expect(v.errors).toEqual([])
   })
 
   test('sheet rename validation uses the German strings table', async () => {
     const v = await viewer({ src: 'samples/sample.xlsx', editable: true, texts: 'de' })
-    await rename(v, 'Notes', 'sales')
-    expect(await v.toast()).toContain('„sales“ ist bereits vorhanden')
-    await rename(v, 'Notes', '   ')
-    expect(await v.toast()).toContain('darf nicht leer sein')
-    await rename(v, 'Notes', 'x'.repeat(40))
-    expect(await v.toast()).toContain('höchstens 31 Zeichen')
-    expect(await tabName(v, 1, 'x'.repeat(31))).toBe('x'.repeat(31))
-    await rename(v, 'x'.repeat(31), 'a/b?c')
-    expect(await v.toast()).toContain('durch _ ersetzt')
-    expect(await tabName(v, 1, 'a_b_c')).toBe('a_b_c')
+    for (const [name, said] of [['sales', '„sales“ ist bereits vorhanden'], ['   ', 'darf nicht leer sein'], ['x'.repeat(40), 'höchstens 31 Zeichen'], ['a/b?c', 'nicht enthalten']] as const) {
+      await rename(v, 'Notes', name)
+      await v.page.locator('.de-toast').filter({ hasText: said }).waitFor()
+      expect(await tabs(v)).toEqual(['Sales', 'Notes', 'Data'])
+    }
     expect(v.errors).toEqual([])
   })
 
@@ -1416,6 +1418,28 @@ describe('xlsx fill handle and F4 (QA 19/11/2026, N1-019)', () => {
     // one undo step for a drag
     await v.page.keyboard.press('ControlOrMeta+z')
     await shownIs(v, 'M20', '')
+    expect(v.errors).toEqual([])
+  })
+
+  test('drag below the grid scrolls it and extends the selection', async () => {
+    // (200 rows: more than one screen, so there is something to scroll to)
+    const blob = await book({ sheets: [{ name: 'S', rows: rows(Array.from({ length: 200 }, (_, i) => [i + 1])) }] })
+    const b64 = Buffer.from(await blob.arrayBuffer()).toString('base64')
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'long.xlsx', editable: true })
+    await v.page.locator('.de-ebar').waitFor()
+    await v.clickCell('A5')
+    const g = (await v.page.locator('.de-grid').boundingBox())!
+    const from = await v.cellPoint('A5')
+    await v.page.mouse.move(from.x, from.y)
+    await v.page.mouse.down()
+    // below the lower edge of the grid, held there
+    await v.page.mouse.move(from.x, g.y + g.height + 10, { steps: 6 })
+    await v.page.waitForTimeout(1500)
+    await v.page.mouse.up()
+    expect(await v.page.locator('.de-grid').evaluate((e) => e.scrollTop)).toBeGreaterThan(0)
+    // the selection ends below the last row that was on screen before (A5:A31)
+    const end = Number((await fxRef(v)).split(':')[1].replace(/\D/g, ''))
+    expect(end).toBeGreaterThan(31)
     expect(v.errors).toEqual([])
   })
 
@@ -2082,7 +2106,7 @@ describe('xlsx whole columns and rows (QA 19/11/2026, P2-042)', () => {
   const yellow = /background: (rgb\(255, 255, 0\)|#ffff00)/
   const fill = async (v: Viewer) => {
     await v.btn('Fill color').click()
-    await v.page.locator('.de-tb-pop .de-tb-grid button[title="#ffff00"]').click()
+    await v.page.locator('.de-tb-pop .de-tb-grid button[data-color="#ffff00"]').click()
     await v.page.waitForTimeout(400)
   }
 
@@ -2842,6 +2866,43 @@ describe('xlsx commands on a filtered list (#355)', () => {
     // (rows 2 and 4 went; row 3, filtered out, stayed)
     const s = await saved(v)
     expect([2, 3, 4, 5].map((r) => s.cell(`A${r}`))).toEqual(['Banana', 'Lemon', 'Lime', 'Plum'])
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('xlsx pointer positions', () => {
+  test('pointer positions inside a scaled and transformed container', async () => {
+    const v = await open()
+    const setRoot = (style: Record<string, string>) =>
+      v.page.evaluate((style) => Object.assign(document.querySelector<HTMLElement>('.de-root')!.style, style), style)
+
+    // scaled to .8 from its top-left corner: the pointer is on screen, the grid's pixels are not
+    await setRoot({ transformOrigin: '0 0', transform: 'scale(0.8)' })
+    for (const ref of ['A2', 'B10', 'B25']) {
+      await v.clickCell(ref)
+      expect(await v.page.locator('.de-fx-ref').innerText()).toBe(ref)
+    }
+    const b8 = await v.shown('B8')
+    await v.typeCell('B10', 'scaled')
+    expect(await v.shown('B10')).toBe('scaled')
+    expect(await v.shown('B8')).toBe(b8)
+
+    // a centred dialog (translate(-50%, -50%)): a menu opened at the pointer stays at the pointer, inside the window
+    // (a window tall enough for the menu below a cell: it would open upwards otherwise)
+    await v.page.setViewportSize({ width: 1280, height: 1900 })
+    await setRoot({ position: 'fixed', left: '50%', top: '50%', width: '900px', height: '600px', transform: 'translate(-50%, -50%)', transformOrigin: '' })
+    await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-root')!.getBoundingClientRect().width === 900)
+    const box = (await v.page.locator('.de-root').boundingBox())!
+    const at = { x: box.x + 200, y: box.y + 300 }
+    await v.page.mouse.click(at.x, at.y, { button: 'right' })
+    const menu = v.page.locator('.de-ctx').first()
+    await menu.waitFor()
+    const m = (await menu.boundingBox())!
+    expect(Math.abs(m.x - at.x)).toBeLessThan(1.5)
+    expect(Math.abs(m.y - at.y)).toBeLessThan(1.5)
+    const view = v.page.viewportSize()!
+    expect(m.x + m.width).toBeLessThanOrEqual(view.width)
+    expect(m.y + m.height).toBeLessThanOrEqual(view.height)
     expect(v.errors).toEqual([])
   })
 })

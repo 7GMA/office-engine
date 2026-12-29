@@ -28,6 +28,7 @@ import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import { quoteSheet } from './formula/refs'
+import { runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -113,7 +114,7 @@ export type Transform =
  * - `rule`: a property each cell has, whose formulas read relative to the first of them (conditional formats,
  *   validations): the cells that move take it along, those that stay keep it
  * - `cell`: a property each cell has, without such formulas (ignored errors, watches, sparklines)
- * - `link`: as `cell`, and a sort takes it with its row too (hyperlinks)
+ * - `link`: as `cell`, and a sort takes it with its row too (hyperlinks), as it does a `rule`
  * - `block`: said of a block as a whole (filters, sort states, protected ranges, tables…): it follows rows and columns
  *   inserted and deleted, and is left where it is by a move or a sort
  */
@@ -172,6 +173,10 @@ export interface Rewrite {
   brk(id: number, axis: 'row' | 'col', home: string): number
   /** the data of a pivot cache: cells of a sheet */
   source(sheet: string, ref: string): { sheet: string; ref: string }
+  /** what an element that says its cells becomes, word for word, where that is known (a sort taken back, see `toldBy`) */
+  told?(xml: string): string[] | undefined
+  /** set when a rule stays on its cells though they move (see `sortedRule`): one who takes the change back is to know */
+  stayed?: boolean
 }
 
 /** the cells a link is split into, at most: as many links as Excel keeps on a sheet */
@@ -256,8 +261,125 @@ const topFirst = (areas: Range[], from?: Range) => {
   return [...areas].sort((a, b) => before(a) - before(b) || byTop(a, b))
 }
 
+/** the ranges with those of the same columns that touch or overlap made one, top to bottom */
+export function joined(ranges: Range[]): Range[] {
+  const out: Range[] = []
+  for (const g of ranges.sort((a, b) => a.c0 - b.c0 || a.c1 - b.c1 || a.r0 - b.r0)) {
+    const last = out[out.length - 1]
+    if (last && last.c0 === g.c0 && last.c1 === g.c1 && g.r0 <= last.r1 + 1) last.r1 = Math.max(last.r1, g.r1)
+    else out.push({ ...g })
+  }
+  return out.sort((a, b) => a.r0 - b.r0 || a.c0 - b.c0)
+}
+
+/** the ranges a sort may leave of a rule, at most: a file with a rule on more of them is slow to open, here and in Excel */
+const SORTED_MAX = 1000
+
+/**
+ * A rule after the rows of `range` were sorted (row `i` of it went to row `to[i]`): each cell takes it along, as it
+ * takes its format. Undefined where it is on the same cells as before, as a rule on whole columns of the range is, and
+ * where it would be scattered over more than `SORTED_MAX` ranges: that one stays on the cells it is on (`stays`).
+ */
+function sortedRule(sheet: string, areas: string, range: Range, to: number[], byCorner: boolean | undefined, stays: () => void): Piece | undefined {
+  const list = areasOf(areas)
+  if (!list) return undefined
+  let moved = false
+  const inside: Range[] = []
+  for (const g of list) {
+    if (!meets(g, range)) continue
+    const [r0, r1] = [Math.max(g.r0, range.r0), Math.min(g.r1, range.r1)]
+    // (on all the rows: in any order they are the same)
+    if (r0 === range.r0 && r1 === range.r1) {
+      inside.push({ r0, c0: Math.max(g.c0, range.c0), r1, c1: Math.min(g.c1, range.c1) })
+      continue
+    }
+    const rows: number[] = []
+    for (let r = r0; r <= r1; r++) rows.push(range.r0 + to[r - range.r0])
+    const runs = runsOf(rows)
+    if (runs.length !== 1 || runs[0][0] !== r0 || runs[0][1] !== r1) moved = true
+    for (const [a, b] of runs) inside.push({ r0: a, c0: Math.max(g.c0, range.c0), r1: b, c1: Math.min(g.c1, range.c1) })
+  }
+  if (!moved) return undefined
+  const next = topFirst(joined([...list.flatMap((g) => outside(g, range)), ...inside]))
+  if (next.length > Math.max(SORTED_MAX, list.length)) {
+    stays()
+    return undefined
+  }
+  const origin = byCorner ? originOf(list) : list[0]
+  return { sheet, areas: next.map(areaText).join(' '), formula: (f) => writtenFor(f, origin, next[0]), first: next[0] }
+}
+
 /** whether `next` reads nowhere where `was` read somewhere */
 export const lost = (was: string, next: string) => next.split('#REF!').length > was.split('#REF!').length
+
+/**
+ * How far from the first cell of a rule another one may keep a reference that the first one loses to the deletion
+ * `s`. A relative reference to row `p` reads past the deleted rows from the cell on that is as far down as `p` is
+ * before their end (or before them, as far up); the rule may have no cell there but in another range. First come the
+ * cells that have all they read on their own side of the deletion, as most of a rule do: they read as far from
+ * themselves as before; each kind nearest first. None: a reference that is the same for every cell is lost for all.
+ * `was`: the formula as that first cell reads it.
+ */
+function awayFrom(was: string, first: Range, left: Range[], s: Shift, sheet: string, home: string): number[] {
+  const row = s.axis === 'row'
+  const end = s.at - s.delta
+  const from = row ? first.r0 : first.c0
+  /** the cell itself, and where it reads */
+  const reads = [from]
+  for (const x of refsIn(was)) {
+    if (!sameName(x.sheet ?? home, sheet)) continue
+    const [a, b, fixedA, fixedB] = row ? [x.r0, x.r1, x.ar0, x.ar1] : [x.c0, x.c1, x.ac0, x.ac1]
+    if (fixedA && fixedB && a >= s.at && b < end) return []
+    if (!fixedA) reads.push(a)
+    if (!fixedB) reads.push(b)
+  }
+  const out = new Set(reads.flatMap((p) => [end - p, s.at - 1 - p]))
+  let [low, high] = [0, 0]
+  for (const g of left) {
+    const [a, b] = row ? [g.r0 - from, g.r1 - from] : [g.c0 - from, g.c1 - from]
+    out.add(a).add(b)
+    low = Math.min(low, a)
+    high = Math.max(high, b)
+  }
+  const [top, bottom] = [Math.min(...reads), Math.max(...reads)]
+  const apart = (d: number) => (top + d >= end || bottom + d < s.at ? 0 : 1)
+  return [...out].filter((d) => d >= low && d <= high).sort((a, b) => apart(a) - apart(b) || Math.abs(a) - Math.abs(b))
+}
+
+/**
+ * A formula of a rule after the rows or columns `s` were deleted. It is written for the first cell of `origin` before
+ * it, and for that of `first`, the first one left, after it; `left`: the cells the rule has left, where they were. A
+ * reference the first cell lost may be one that other cells keep, as each reads its own: the formula is then that of
+ * such a cell (see `awayFrom`), written for the first one. `A2<>A1` stays that when row 2 goes; where the rule then
+ * begins in row 1, there is no cell above to read, and it is `#REF!`.
+ */
+export function shiftRuleFormula(text: string, origin: Range, first: Range, left: Range[], s: Shift, sheet: string, home: string): string {
+  const row = s.axis === 'row'
+  const at = (r: number, c: number) => {
+    const was = translateFormula(text, r - origin.r0, c - origin.c0)
+    return { was, now: shiftFormula(was, { sheet, formulaSheet: home, ...s }) }
+  }
+  const { was, now } = at(first.r0, first.c0)
+  if (s.delta >= 0 || !lost(was, now)) return now
+  const place = (r: number, c: number) => (row ? [shiftIndex(r, s), c] : [r, shiftIndex(c, s)])
+  const [r1, c1] = place(first.r0, first.c0)
+  for (const d of awayFrom(was, first, left, s, sheet, home)) {
+    const i = (row ? first.r0 : first.c0) + d
+    // (in the column of the first cell where a range has it, else in the nearest of the range)
+    const line = left.filter((g) => (row ? i >= g.r0 && i <= g.r1 : i >= g.c0 && i <= g.c1))
+    const across = new Set(line.map((g) => (row ? Math.min(Math.max(first.c0, g.c0), g.c1) : Math.min(Math.max(first.r0, g.r0), g.r1))))
+    const own = row ? first.c0 : first.r0
+    for (const k of [...across].sort((a, b) => Math.abs(a - own) - Math.abs(b - own))) {
+      const [r, c] = row ? [i, k] : [k, i]
+      const [r2, c2] = place(r, c)
+      const other = at(r, c)
+      if (r1 === null || c1 === null || r2 === null || c2 === null || lost(other.was, other.now)) continue
+      const next = translateFormula(other.now, r1 - r2, c1 - c2)
+      if (!lost(text, next)) return next
+    }
+  }
+  return now
+}
 
 /** an id made from `old` and the move, in the form of a GUID: the same on every copy that makes the move */
 function renewed(old: string, seed: string): string {
@@ -295,7 +417,7 @@ export function rewriteFor(t: Transform): Rewrite {
         const left = list && list.flatMap((g) => outside(g, gone!))
         if (!left || !left.length) return [as(home, next, (f) => same.formula(f, home))]
         const [origin, first] = [originOf(list), originOf(left)]
-        return [as(home, next, (f) => same.formula(writtenFor(f, origin, first), home))]
+        return [as(home, next, (f) => shiftRuleFormula(f, origin, first, left, shift, sheet, home))]
       }
       same.brk = (id, axis, home) => (axis === shift.axis && sameName(home, sheet) ? (shiftIndex(id, shift) ?? shift.at) : id)
       same.source = (on, ref) => ({ sheet: on, ref: (sameName(on, sheet) ? shiftSqref(ref, [shift]) : null) ?? ref })
@@ -375,7 +497,10 @@ export function rewriteFor(t: Transform): Rewrite {
     }
     case 'sort': {
       const { sheet, range, to } = t
-      same.place = (areas, home, kind) => {
+      same.place = (areas, home, kind, _leaves, safe, byCorner) => {
+        const stays = () => void (same.stayed = true)
+        // (`safe`: where they would go its formulas read before the first row)
+        if (kind === 'rule' && sameName(home, sheet)) return [(safe ? stays() : sortedRule(home, areas, range, to, byCorner, stays)) ?? as(home, areas, (f) => f)]
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
         const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
         // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,
@@ -462,6 +587,11 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
       const areas = sq ? textContent(sq) : attr ? getAttr(n, attr) : undefined
       if (areas === undefined) {
         content(n, formula, out)
+        continue
+      }
+      const told = rw.told?.(serialize([n]))
+      if (told) {
+        out.push(...told.map(nodeOf))
         continue
       }
       const kind = HOLDERS[name] ?? 'block'
@@ -1122,16 +1252,67 @@ export function tailNow(s: TailOf): RChild[] | undefined {
   }
 }
 
+/** the elements of `nodes` that say which cells they are on, each as it is written */
+function placedIn(nodes: RChild[], out: string[] = []): string[] {
+  for (const n of nodes) {
+    if (!isNode(n)) continue
+    const attr = REF_ATTR[local(n.q)]
+    if ((attr && getAttr(n, attr) !== undefined) || n.c.some((k) => isNode(k) && local(k.q) === 'sqref')) out.push(serialize([n]))
+    else placedIn(n.c, out)
+  }
+  return out
+}
+
+/**
+ * What the elements of a sheet become when the sort that made the changes `made` is taken back (`which` 'next': made
+ * again): by the text of each that reads as the sort left it (`Rewrite.told`). An entry may hold several (`extLst`):
+ * each is on its own. One split by the sort (a link) comes back when all its parts are there. `stays`: told of one the
+ * sort left where it was.
+ */
+function toldBy({ edits, which }: Made, nodes: RChild[], stays: () => void): NonNullable<Rewrite['told']> {
+  const there = new Map<string, number>()
+  for (const name of SECTIONS) for (const x of placedIn(entriesOf(nodes, name))) there.set(x, (there.get(x) ?? 0) + 1)
+  const becomes = new Map<string, string[][]>()
+  const pair = (was: string[], next: string[]) => {
+    const [from, to] = which === 'prev' ? [next, was] : [was, next]
+    if (from.some((x) => !there.get(x))) return
+    from.forEach((x, i) => {
+      there.set(x, there.get(x)! - 1)
+      becomes.set(x, [...(becomes.get(x) ?? []), i ? [] : to])
+    })
+  }
+  for (const e of edits) for (const [, was, next] of e.changes) {
+    const [before, after] = [placedIn(parseRaw(was)), placedIn(next.flatMap((x) => parseRaw(x)))]
+    if (before.length === 1 || after.length === 1) pair(before, after)
+    else if (before.length === after.length) before.forEach((x, i) => pair([x], [after[i]]))
+  }
+  return (xml) => {
+    const to = becomes.get(xml)?.shift()
+    if (to?.[0] === xml) stays()
+    return to
+  }
+}
+
+/** a sort that is taken back (`prev`) or made again (`next`), by what it changed */
+export interface Made {
+  edits: SectionEdit[]
+  which: 'prev' | 'next'
+}
+
 /**
  * What a move of a range, a sort or a deleted sheet changes in what follows the rows of the sheets: for each section
  * that changes, its text before and after. Elements that leave a sheet come to the one they went to (`relink` gives a
  * link with an address outside the file its relationship there; `rootOf`, the namespaces the root of a sheet declares).
+ * `made`: the sort that `t` takes back or makes again: the elements that still read as it left them are as they were
+ * before it, word for word. The others somebody changed since (another sort of cells they are on too), or put there:
+ * they go with their cells, as the values do.
  */
 export async function followChange(
   sheets: TailOf[],
   t: Transform,
   relink: (from: string, to: string, id: string) => Promise<string | undefined>,
   rootOf: (path: string) => Promise<Namespaces> = async () => new Map(),
+  made?: Made,
 ): Promise<SectionEdit[]> {
   const rw = rewriteFor(t)
   const named = t.kind === 'move' ? t.move.from : t.kind === 'drop' ? t.sheet : t.kind === 'rename' ? t.from : undefined
@@ -1154,14 +1335,16 @@ export async function followChange(
     }
     const nodes = tailNow(s)
     if (!nodes) continue
+    if (made) rw.told = toldBy(made, nodes, () => (rw.stayed = true))
     for (const name of SECTIONS) {
       const holder = HELD.has(name) ? nodes.find((n): n is RNode => isNode(n) && local(n.q) === name) : undefined
       entriesOf(nodes, name).forEach((entry, i) => {
         const was = serialize([entry])
         if (!concerns(scan(was), s.name, t)) return
         const left: { sheet: string; node: RNode }[] = []
+        rw.stayed = false
         const now = followNodes([clone(entry)], rw, s.name, left).map((n) => serialize([n]))
-        if (now.length !== 1 || now[0] !== was) change(s, name, holder).changes.push([i, was, now])
+        if (now.length !== 1 || now[0] !== was || rw.stayed) change(s, name, holder).changes.push([i, was, now])
         for (const x of left) arriving.push({ sheet: x.sheet, from: s.path, node: x.node, around: declared(holder?.a ?? '') })
       })
     }

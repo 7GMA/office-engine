@@ -1,7 +1,7 @@
 import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RChild, type RNode } from './raw'
 import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
-import { crc32, rebuildZip, type PartData } from './zipwrite'
+import { crc32, rebuildZip, type PartData, type Dated } from './zipwrite'
 import { decodeXml, kids, parseXml, SLIDE_UNDERSTOOD, utf8Declaration, type XEl } from './xml'
 import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
@@ -271,6 +271,15 @@ export class OpcPackage {
     })
   }
 
+  /** the beginning of a part, as `ZipArchive.head` reads it (an edited part is here already: all of it) */
+  async head(path: string, enough: (bytes: Uint8Array) => boolean): Promise<Uint8Array> {
+    const ch = this.changes.get(normalize(path))
+    if (!ch) return this.zip.head(path, enough)
+    if (ch.data === null) throw new Error(`Missing part: ${path}`)
+    if (typeof ch.data === 'function') return new Uint8Array(await new Response(ch.data()).arrayBuffer())
+    return typeof ch.data === 'string' ? new TextEncoder().encode(ch.data) : ch.data
+  }
+
   /** `stream` of an XML part that is going to be changed as text: UTF-8, in the form the writers rely on */
   async plainStream(path: string, onRaw?: (consumed: number, total: number) => void): Promise<ReadableStream<Uint8Array>> {
     return plainStream(await this.stream(path, onRaw))
@@ -284,6 +293,14 @@ export class OpcPackage {
   setPart(path: string, data: PartData | null): void {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
+    this.xmlCache.delete(path)
+    this.relsCache.clear()
+    if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
+  }
+
+  /** Takes a change of a part back: it is what the archive has, byte for byte (or no part, where that has none). */
+  restore(path: string): void {
+    this.changes.delete(normalize(path.replace(/^\/+/, '')))
     this.xmlCache.delete(path)
     this.relsCache.clear()
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
@@ -317,12 +334,12 @@ export class OpcPackage {
   }
 
   /** Builds the edited package; unchanged entries are copied without recompression. `type`: of a plain document of its kind. */
-  async save(type: string): Promise<Blob> {
+  async save(type: string, dated?: Dated): Promise<Blob> {
     type = (await this.flavor())?.mime ?? type
     await this.ensureContentTypes()
     const m = new Map<string, PartData | null>()
     for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)
-    return rebuildZip(this.zip, m, type)
+    return rebuildZip(this.zip, m, type, { dated })
   }
 
   /**
@@ -724,8 +741,8 @@ export class OpcPackage {
   }
 
   /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */
-  async xmlFor(path: string, understood: ReadonlySet<string>): Promise<XEl | undefined> {
-    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood) : undefined
+  async xmlFor(path: string, understood: ReadonlySet<string>, undrawn?: (held: XEl[]) => boolean): Promise<XEl | undefined> {
+    return this.has(path) ? parseXml(await this.text(path), SKIP_EXT, understood, false, undrawn) : undefined
   }
 
   /** A slide, or a part like one (a layout, a master, notes), parsed anew: see `TreeBuilderOptions.items`. */
@@ -793,6 +810,7 @@ export class OpcPackage {
     if (!path) path = candidates.find(([p]) => this.zip.has(p))?.[0]
     if (!path || !this.has(path)) throw new Error('The file is a ZIP archive but not an Office document: it has no Word, Excel or PowerPoint main part (a damaged file, or another kind of archive)')
     const ct = (await this.contentType(path)) ?? ''
+    if (/ms-excel\.sheet\.binary/i.test(ct) || /(?:^|\/)xl\/workbook\.bin$/i.test(path)) throw new Error('This is an Excel binary workbook (.xlsb), which cannot be opened here: open it in Excel and save it as .xlsx')
     let kind: DocKind | undefined
     if (ct.includes('wordprocessingml')) kind = 'docx'
     else if (ct.includes('spreadsheetml')) kind = 'xlsx'

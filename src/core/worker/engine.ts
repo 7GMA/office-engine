@@ -1,4 +1,7 @@
 import { DocxDocument } from '../docx/parser'
+import { coreProps, markSaved, type SaveMark } from '../coreprops'
+import { cleanLang } from '../docx/structure'
+import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
@@ -6,19 +9,24 @@ import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, HttpRangeSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, isZip, namedPdf } from '../filetype'
-import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { mhtmlToHtml } from '../mhtml'
 import { declaredEncoding, readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
-import { readSheetDrawings } from '../xlsx/drawings'
-import { loadDelimited, readFields } from '../xlsx/import'
+import { noteBoxes } from '../xlsx/comments'
+import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
+import { readSparklines } from '../xlsx/sparkline-read'
+import { loadDelimited, readAnew, readFields } from '../xlsx/import'
+import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
-import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
+import { nameOf, placeOfText } from '../xlsx/named'
+import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, PastedSheetCell, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
-import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
+import { addSlideImage, shapeOps, copyShapes, layoutsOf, slideOp, undoShapes } from '../pptx/edit'
 import { ZipArchive } from '../zip'
 import { readable, TEXT_BYTES, tooLarge, ZIP_LIMITS } from '../limits'
 import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
@@ -56,14 +64,14 @@ const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
-  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
+  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.pasteTable', 'xlsx.tableOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
   'xlsx.copy', 'xlsx.formats',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -181,10 +189,10 @@ export class Engine {
       whole = await source.read(0, source.size)
       const inside = await decryptPackage(whole, params.password, this.abort.signal)
       if (inside) {
-        encrypted = true
+        encrypted = inside.byPassword
         whole = null
-        source = new BufferSource(inside, name)
-        first = inside.subarray(0, 4096)
+        source = new BufferSource(inside.data, name)
+        first = inside.data.subarray(0, 4096)
       }
     }
     const head = isZip(first) && !mayBePlain(name) ? null : first
@@ -215,14 +223,18 @@ export class Engine {
     const page = imported === 'html' || (imported === 'code' && !!hint && (languageOf(hint) === 'html' || PLAIN_EXT[extOf(unpackedName(name) ?? name)] === 'html'))
     // a PHP page, or another template of no known language, that says its encoding in a <meta>
     const template = !page && imported === 'code' && !hint && !!bytes && ['php', undefined].includes(languageOfFile(unpackedName(name) ?? name, source.type)) && !!declaredEncoding(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)), true)
-    const read = bytes ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), template || page && !isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))) : null
+    // a web page saved as one file (MHTML, often named .doc): its HTML, read from the bytes, as each part is in an encoding of its own
+    const inOne = page && !!bytes && isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))
+    let mhtml = imported === 'html' && inOne ? bytes : null
+    const read = bytes && !mhtml ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), template || (page && !inOne)) : null
+    // (one saved as UTF-16, or with a byte order mark)
+    if (read && imported === 'html' && isMhtml(read.text)) mhtml = new TextEncoder().encode(read.text)
     let text = read?.text ?? null
     // a text saved as such: its bytes and their form, which writing it needs
     let file = read && { bytes: new Blob([bytes as BlobPart], { type: source.type }), form: read.form }
-    // a web page saved as one file (MHTML, often named .doc): its HTML
-    // (the HTML taken out of it is no longer in the file's bytes: it is written as UTF-8, and says so)
-    if (imported === 'html' && text && isMhtml(text)) {
-      text = redeclare(mhtmlToHtml(text), 'utf-8', true)
+    // (the HTML taken out of an MHTML file is no longer in the file's bytes: it is written as UTF-8, and says so)
+    if (mhtml) {
+      text = redeclare(mhtmlToHtml(mhtml, { pictures: !isExcelHtml(name, source.type), encoding: params.encoding, decoded: !!read, warn: (w) => this.warn(w) }), 'utf-8', true)
       file = { bytes: new Blob([new TextEncoder().encode(text)], { type: 'text/html' }), form: { encoding: 'utf-8', bom: false, html: true } }
     }
     // kept for the source view: formats whose text is worth reading next to the document
@@ -235,12 +247,13 @@ export class Engine {
     const language = imported === 'code' ? (hint ? (languageOf(hint) ?? hint.toLowerCase()) : (languageOfFile(unpackedName(name) ?? name, source.type) ?? '')) : undefined
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let undrawn: string | undefined
+    let titles: Record<string, string> | undefined
     let zip = mail
       ? await ZipArchive.open(new BlobSource(mail.docx))
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why))))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of))))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -255,31 +268,40 @@ export class Engine {
     else if (isLegacyIwork(zip)) throw new Error('iWork ’09 (and older) Pages, Keynote and Numbers files are not supported')
     // Microsoft Visio drawings: converted to a PowerPoint presentation (a slide per page), shown read-only
     else if (isVisioZip(zip)) ({ zip, from } = await openVisio(zip))
-    const pkg = (this.pkg = new OpcPackage(zip))
+    let pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     this.turnPhotos = !drawsStored({ imported, from, converted: converted?.format })
+    this.builtHere = !!(imported || from)
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path, main.kind === 'docx' ? ZIP_LIMITS.body : undefined)
     this.kind = main.kind
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
+    const imp = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) } : null
+    // (an encoding nobody knows is said when the sheet is loaded)
+    const anew = !!imp && (await readAnew(imp).catch(() => false))
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(anew ? { readAnew: true as const } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
     }
     if (main.kind === 'docx') {
+      // (files embedded in its text become part of it, as in Word: the document is the one with them)
+      if (await hasChunks(pkg, main.path)) {
+        const read = await withChunks(pkg, main.path)
+        this.pkg = pkg = read.pkg
+        if (read.notes.length) this.notice = [this.notice, ...read.notes].filter(Boolean).join('\n')
+      }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown
     }
     else if (main.kind === 'xlsx') {
       const wb = (this.xlsx = await XlsxWorkbook.open(pkg, main.path))
       wb.onValues = (p) => this.emit('xlsx:progress', p)
-      if (tabular) {
-        const imp = { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) }
-        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report))
+      if (imp) {
+        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report).then(() => void (wb.form = d.form)))
       }
       res.xlsx = wb.meta()
     }
@@ -308,6 +330,8 @@ export class Engine {
         return this.open(args[0] as DocSource, args[1] as OpenParams)
       case 'part':
         return this.need(this.pkg).blob(args[0] as string)
+      case 'props':
+        return this.pkg ? coreProps(this.pkg) : {}
       case 'plain.source':
         return this.plainText
       case 'text.reread':
@@ -371,7 +395,8 @@ export class Engine {
       }
       case 'docx.notes': {
         const doc = this.need(this.docx)
-        return { foot: await doc.notes('foot', false), end: await doc.notes('end', false) }
+        const marks = args[0] === true
+        return { foot: await doc.notes('foot', marks), end: await doc.notes('end', marks) }
       }
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
@@ -385,7 +410,7 @@ export class Engine {
         return this.comments().put(id, c)
       }
       case 'save':
-        return this.save(args[0] as 'docx' | undefined).catch((e: unknown) => {
+        return this.save(args[0] as 'docx' | undefined, args[1] as SaveMark | undefined).catch((e: unknown) => {
           throw readable(e, 'save')
         })
       case 'dirty':
@@ -418,7 +443,7 @@ export class Engine {
       case 'xlsx.listValues':
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
       case 'xlsx.formats':
         return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
@@ -431,6 +456,10 @@ export class Engine {
         return this.withHistory(this.sheetOp(args[0] as number, args[1] as SheetOp))
       case 'xlsx.sheetOps':
         return this.withHistory(this.xed().sheetOps(args[1] as SheetOp[], (op) => this.sheetOp(args[0] as number, op)))
+      case 'xlsx.tableOps':
+        return this.xed().tableOps(args[0] as number, args[1] as { r: number; c: number }, args[2] as (PastedSheetCell | null)[][], args[3] as SetOptions)
+      case 'xlsx.pasteTable':
+        return this.withHistory(this.xed().tableOps(args[0] as number, args[1] as { r: number; c: number }, args[2] as (PastedSheetCell | null)[][], args[3] as SetOptions).then((ops) => this.xed().sheetOps(ops, (op) => this.sheetOp(args[0] as number, op), (op) => op.op === 'merge')))
       case 'xlsx.tableRow':
         return this.xed().tableRow(args[0] as number, args[1] as string)
       case 'xlsx.addRow':
@@ -438,6 +467,7 @@ export class Engine {
       case 'xlsx.replace':
         return this.withHistory(this.xed().replace(args[0] as number, args[1] as string, args[2] as string, args[3] as FindOptions, args[4] as { r: number; c: number } | undefined))
       case 'xlsx.bookOp':
+        checkSheetName(args[0] as BookOp)
         return this.withHistory(this.xed().bookOp(args[0] as BookOp))
       case 'xlsx.import': {
         const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }
@@ -461,6 +491,8 @@ export class Engine {
         return this.xc().holds(args[0] as XOp)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
+      case 'collab.xlsx.records':
+        return this.xc().records(args[0] as string[])
       case 'collab.xlsx.sequenced':
         return this.xc().sequenced(args[0] as number[])
       case 'fonts.set':
@@ -500,29 +532,60 @@ export class Engine {
       case 'xlsx.block':
         return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
       case 'xlsx.cell':
-        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
+        // (the formula of a hidden cell does not leave the worker)
+        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number).then((d) => (d?.hidden ? { ...d, value: '', formula: undefined } : d))
+      case 'xlsx.unlocked': {
+        const wb = this.need(this.xlsx)
+        const d = wb.sheetsData.get(args[0] as number)
+        return d?.done ? wb.unlocked(d) : undefined
+      }
+      case 'xlsx.hrefs':
+        return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':
         return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
         return this.need(this.xlsx).bookNames(args[0] as number)
+      case 'xlsx.nameOf':
+        return nameOf(this.need(this.xlsx), args[0] as number, args[1] as Range)
+      case 'xlsx.placeOf': {
+        const at = args[2] as { r: number; c: number }
+        return placeOfText(this.need(this.xlsx), args[0] as number, args[1] as string, at.r, at.c)
+      }
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':
         return this.need(this.xlsx).totals(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
+      case 'xlsx.noteBoxes': {
+        const wb = this.need(this.xlsx)
+        const at = wb.sheets[args[0] as number]
+        return at ? noteBoxes(wb.pkg, wb.comments, at.path) : []
+      }
+      case 'xlsx.sparklines':
+        return readSparklines(this.need(this.xlsx), args[0] as number)
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
+      case 'xlsx.tabColors':
+        return this.need(this.xlsx).tabColors(args[0] as string[])
+      case 'xlsx.outline':
+        return this.need(this.xlsx).outline(args[0] as number)
+      case 'xlsx.chartSheet':
+        return readChartSheet(this.need(this.xlsx), args[0] as string)
       case 'xlsx.find':
         return (await this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, { first: true })).matches
       case 'xlsx.findPart':
         return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, args[3] as FindPart)
       case 'xlsx.text':
-        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined)
+        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined, signsOf(args[3]))
       case 'pptx.setText':
         return this.need(this.pptx).setText(args[0] as number, args[1] as number, args[2] as PParaSpec[], args[3] as [number, number] | undefined, !!args[4], args[5] as TextSize | undefined)
       case 'pptx.shapes':
         return shapeOps(this.need(this.pptx), args[0] as number, args[1] as ShapeOp[])
+      case 'pptx.layouts':
+        return layoutsOf(this.need(this.pptx), this.need(this.pptx).meta.slides[args[0] as number]?.path)
+      case 'pptx.copy':
+        return copyShapes(this.need(this.pptx), args[0] as number, args[1] as number[])
       case 'pptx.slides':
         return slideOp(this.need(this.pptx), args[0] as SlideOp)
       case 'pptx.image':
@@ -590,6 +653,8 @@ export class Engine {
   }
 
   private warned = new Set<string>()
+  /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
+  private builtHere = false
   /** the name the open file was given (`&F` of a sheet's header or footer) */
   private fileName?: string
 
@@ -644,10 +709,10 @@ export class Engine {
    * the pages of `pdf`: a document's pages (`documentPages`), a workbook's (`sheetPages`), or the slides asked for,
    * their notes pages, links between slides as links between pages
    */
-  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint): Promise<Page[]> {
+  private async pages(opts: PdfExport, fonts = this.fonts, paint?: Paint, tagged = false): Promise<Page[]> {
     // (a zone the runtime does not know is the request's mistake, whatever the file is)
     if (opts.timeZone !== undefined) opts = { ...opts, timeZone: checkTimeZone(opts.timeZone) }
-    if (this.docx) return this.documentPages(opts, fonts)
+    if (this.docx) return this.documentPages(opts, fonts, tagged)
     if (this.xlsx) return this.sheetPages(this.xlsx, opts, fonts, paint)
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
@@ -677,12 +742,30 @@ export class Engine {
     return [...slides, ...notes]
   }
 
+  /** what the PDF says of itself: what the call names, else what the file says (`docProps/core.xml`, a document's language) */
+  private async pdfProps(opts: PdfExport): Promise<PdfOptions> {
+    const own = this.pkg ? await coreProps(this.pkg) : {}
+    const said = {
+      title: opts.title || own.title || opts.fallbackTitle,
+      author: opts.author || own.author,
+      subject: opts.subject || own.subject,
+      keywords: opts.keywords || own.keywords,
+      lang: cleanLang(opts.lang) || own.lang || (this.docx && !this.builtHere ? cleanLang(this.docx.styles.lang) : undefined),
+    }
+    return Object.fromEntries(Object.entries(said).filter(([, v]) => v))
+  }
+
   private async pdf(opts: PdfExport): Promise<Blob> {
-    return this.pdfFileOf(await this.pages(opts), opts)
+    return this.pdfFileOf(await this.pages(opts, this.fonts, undefined, this.tags(opts)), opts)
+  }
+
+  /** whether a document's PDF says its structure: not for a backend of the host's, which takes plain pages (it may copy or serialize them) */
+  private tags(opts: PdfExport): boolean {
+    return opts.tagged !== false && !this.pdfBackend
   }
 
   private async pdfFileOf(pages: Page[], opts: PdfExport, onRefused?: () => void): Promise<Blob> {
-    const info: PdfOptions = { ...(opts.title ? { title: opts.title } : {}), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
+    const info: PdfOptions = { ...(await this.pdfProps(opts)), onWarning: (text) => this.warn(text), ...(this.turnPhotos ? { turnPhotos: true } : {}), ...(onRefused ? { onRefused } : {}) }
     const bytes = this.pdfBackend ? await this.pdfBackend(pages, info) : await writePdf(pages, info)
     return bytes instanceof Blob ? (bytes.type ? bytes : new Blob([bytes], { type: 'application/pdf' })) : new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
   }
@@ -718,7 +801,9 @@ export class Engine {
         check()
       },
     }
-    let pages = await this.pages(opts, fonts, paint)
+    // (a PDF file asked for says its structure as `pdf`'s does; the pictures of the pages have no use for it)
+    const tagged = !!opts.pdf && this.tags(opts)
+    let pages = await this.pages(opts, fonts, paint, tagged)
     if (opts.pdf) {
       const exact = (text: PagesText) =>
         // (text a shaper is needed for reads wrong from the glyphs of a file, as marks without one do: the browser
@@ -727,7 +812,7 @@ export class Engine {
       let file = exact(pagesText(pages))
       // (the platform measured text that is on no page: the pages left out are drawn after all)
       if (file && pages.length < paint.total) {
-        pages = await this.pages(opts, fonts, { ...paint, take: () => true })
+        pages = await this.pages(opts, fonts, { ...paint, take: () => true }, tagged)
         file = exact(pagesText(pages))
       }
       if (file) {
@@ -751,7 +836,7 @@ export class Engine {
    * A document's pages for its PDF (#48): laid out by the library, its text in the font files of `fonts.set`. Read
    * again from the file as it would be saved, so the view's own state is not touched.
    */
-  private async documentPages(opts: PdfExport, fonts: FontBook): Promise<Page[]> {
+  private async documentPages(opts: PdfExport, fonts: FontBook, tagged: boolean): Promise<Page[]> {
     const doc = this.need(this.docx)
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
@@ -761,6 +846,7 @@ export class Engine {
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),
       onWarning: (text) => this.warn(text),
       ...(opts.timeZone ? { timeZone: opts.timeZone } : {}),
+      tagged,
     })
     // (pages the document does not have are the request's mistake: a RangeError)
     for (const i of opts.pages ?? []) if (!all[i]) throw new RangeError(`No page ${i + 1}: the document has ${all.length}`)
@@ -832,27 +918,24 @@ export class Engine {
     return res
   }
 
-  private async save(as?: 'docx'): Promise<Blob> {
+  private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
-    if (this.docx && this.odt) {
-      // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
-      if (as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
+    if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
+    /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
+    const marked = (file: Blob, from = file) => (mark ? markSaved(file, this.need(this.pkg).zip, mark, from) : file)
+    if (this.docx && (this.odt || this.markdown)) {
+      // (what ties the text to the Markdown file, or the .odt, is of the editor alone: a Word file has none of it)
       const docx = await saveDocx(this.docx)
       const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(docx)))
-      pkg.setPart(this.docx.mainPath, unmarked(await pkg.text(this.docx.mainPath)))
-      return pkg.save(docx.type)
-    }
-    if (this.docx && this.markdown) {
-      // (what ties the text to the Markdown file is of the editor alone: a Word file has none of it)
-      const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(this.docx))))
       const main = await pkg.text(this.docx.mainPath)
-      pkg.setPart(this.docx.mainPath, withoutMdMarks(main))
-      return pkg.save(DOCX_MIME)
+      pkg.setPart(this.docx.mainPath, this.odt ? unmarked(main) : withoutMdMarks(main))
+      return marked(await pkg.save(DOCX_MIME), docx)
     }
-    if (this.docx) return saveDocx(this.docx)
-    if (this.xlsx) return this.xed().save()
-    if (this.pptx) return this.pptx.save()
+    if (this.docx) return marked(await saveDocx(this.docx))
+    if (this.xlsx) return marked(await this.xed().save())
+    if (this.pptx) return marked(await this.pptx.save())
     throw new Error('Saving is not supported for this document yet')
   }
 

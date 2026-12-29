@@ -1,3 +1,4 @@
+import { TOO_LARGE } from '../../collab/protocol'
 import { pictureInfo, printedSize, type PictureInfo } from '../../core/picture'
 import { SAVES_SOURCE } from '../../core/plain'
 import { drawsStored } from '../../core/stored'
@@ -27,6 +28,12 @@ export class PictureError extends Error {
   constructor(readonly format: string) {
     super(`Unsupported image type ${format}`)
   }
+}
+
+/** the format to name to the person where `file` could not be put in; undefined: it is too large for the room, which has been said */
+export function refusedFormat(e: unknown, file: Blob): string | undefined {
+  if ((e as Error).message === TOO_LARGE) return undefined
+  return e instanceof PictureError ? e.format : (file.type.split('/')[1] || 'unknown').toUpperCase()
 }
 
 /**

@@ -94,6 +94,8 @@ export interface DataLabels {
 }
 
 export interface ChartPoint {
+  /** of a pie of pie or bar of pie split by hand: the point is in the second plot */
+  second?: boolean
   color?: string
   look?: FillLook
   /** pie slices: % of the radius */
@@ -180,6 +182,23 @@ export interface ChartSeries {
   labelRange?: string[]
 }
 
+/**
+ * A pie of pie or bar of pie (`c:ofPieChart`): some of the points are taken out of the pie into a second plot beside it,
+ * and stand in the pie as one slice, "Other", whose look and label are those of the point after the last.
+ */
+export interface OfPie {
+  /** the second plot is a stacked column, not a pie */
+  bar: boolean
+  /** which points go there: the last `at` ('pos'), those below `at` ('val') or below `at` % of the whole ('percent'),
+   *  those named ('cust'); 'auto': the last third */
+  split: 'auto' | 'pos' | 'val' | 'percent' | 'cust'
+  at?: number
+  /** the second plot's size, % of the pie's */
+  size: number
+  /** the lines from the "Other" slice to the second plot; null: none */
+  lines: LineLook | null
+}
+
 export interface ChartGroup {
   type: ChartType
   /** bars: 'col' upright, 'bar' horizontal */
@@ -194,6 +213,7 @@ export interface ChartGroup {
   holeSize: number
   /** pie: degrees clockwise from 12 o'clock */
   firstSliceAng: number
+  ofPie?: OfPie
   scatterStyle?: string
   /** radar: 'standard' (lines), 'marker' (lines with markers), 'filled' */
   radarStyle?: string
@@ -880,6 +900,8 @@ const toNum = (v: number | string | null | undefined): number | null => {
 }
 
 interface SeriesCtx {
+  /** the `c:ofPieChart` the series is of */
+  ofPie?: XEl
   ctx: ColorCtx
   read: Sources
   plotVisOnly: boolean
@@ -983,6 +1005,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const points: Record<number, ChartPoint> = {}
   // pie slices (and the points of a single series told to vary its colors) get the style's colors in turn
   if (varyColors) values.forEach((_, k) => (points[k] = { color: style.color(k, values.length) }))
+  // the "Other" slice of a pie of pie is the point after the last: a `c:dPt` or `c:dLbl` of that index is its own
+  if (varyColors && sc.ofPie) points[values.length] = { color: style.color(values.length, values.length + 1) }
   for (const dPt of kids(ser, 'dPt')) {
     const idx = num(val(kid(dPt, 'idx')), -1)!
     // a point's own look follows it when hidden points are left out; a hidden point's goes with it
@@ -996,6 +1020,12 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
       ...(pl ? { look: pl } : {}),
       ...(kid(dPt, 'explosion') ? { explosion: num(val(kid(dPt, 'explosion')), 0) } : {}),
     }
+  }
+  // the points a split by hand takes into the second plot
+  for (const p of kids(sc.ofPie && kid(sc.ofPie, 'custSplit'), 'secondPiePt')) {
+    const idx = num(val(p), -1)!
+    const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
+    if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
   }
   const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read), shownAt)
   const labelRange = await spare(read, (from) => rangeTexts(ser, from, shownAt && hidden))
@@ -1233,7 +1263,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three }
+    const ofPie = g.n === 'ofPieChart' ? g : undefined
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
@@ -1259,6 +1290,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
       firstSliceAng: within(num(val(kid(g, 'firstSliceAng')), 0)!, 0, 360, 0),
       scatterStyle: val(kid(g, 'scatterStyle')),
       ...(radarStyle ? { radarStyle } : {}),
+      ...(ofPie ? { ofPie: ofPieOf(ofPie, ctx, textColor) } : {}),
       ...(type === 'bubble'
         ? {
             bubbleScale: within(num(val(kid(g, 'bubbleScale')), 100)!, 0, 300, 100),
@@ -1405,6 +1437,21 @@ function lineParts(g: XEl, type: ChartType, ctx: ColorCtx, textColor: string): P
     ...drop,
     hiLow: hl ? (ownLine(kid(hl, 'spPr'), ctx, 0.75) ?? { color: textColor, width: 0.75 }) : null,
     ...(ud ? { upDown: { gapWidth: num(val(kid(ud, 'gapWidth')), 150)!, up: bar(kid(ud, 'upBars'), '#ffffff'), down: bar(kid(ud, 'downBars'), '#000000') } } : {}),
+  }
+}
+
+function ofPieOf(g: XEl, ctx: ColorCtx, textColor: string): OfPie {
+  const split = val(kid(g, 'splitType'), 'auto')
+  const at = num(val(kid(g, 'splitPos')))
+  const sl = kid(g, 'serLines')
+  const line = sl ? ownLine(kid(sl, 'spPr'), ctx, 0.75) : null
+  return {
+    bar: val(kid(g, 'ofPieType')) === 'bar',
+    split: split === 'pos' || split === 'val' || split === 'percent' || split === 'cust' ? split : 'auto',
+    ...(at !== undefined && Number.isFinite(at) ? { at } : {}),
+    size: within(num(val(kid(g, 'secondPieSize')), 75)!, 5, 200, 75),
+    // (lines the file says nothing about are in the text color; `a:noFill` takes them away)
+    lines: !sl || line === null ? null : (line ?? { color: textColor, width: 0.75 }),
   }
 }
 

@@ -1,28 +1,34 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
 import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
+import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
-import type { LoadReport, RowPages, SheetLoader } from './import'
+import type { LoadReport, RowPages, SheetLoader, RowSink } from './import'
 import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
-import { toCsv } from '../convert'
-import { comparable } from '../find'
+import { encoderOf, type Encoder } from '../textfile'
+import { everyDigit, plainDialect, separated, topLines, writeField, type FormReader, type TextDialect } from './dialect'
+import { comparable, searcher } from '../find'
+import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { readExternalLinks, type ExternalSheet } from './external'
-import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl, xmlEncoding } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
-import { sheetColor } from '../color'
-import { elapsedFormat, formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { customIndexed, sheetColor } from '../color'
+import { criterionTest } from './criteria'
+import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
+import { elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
-import { filteredRow } from './filtered'
+import { filteredRow, inRuns } from './filtered'
+import { unlockedCells } from './unlocked'
 import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
-import { linksAt, readPlaces } from './links'
+import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
 import type { Shift } from './follow'
@@ -38,7 +44,7 @@ import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import { dateGroup, limits, type Criterion } from './criteria'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, CondRun, SheetFilter, ChartSheetInfo, SheetInfo, SheetProgress, TextRun, WorkbookMeta, CellText, UnlockedRows } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -135,6 +141,79 @@ export function ownRow(d: SheetData, r: number): unknown[] | undefined {
  */
 export type FilterCol = { shown: string[] } | { kept: number; bare?: boolean; test?: Criterion }
 
+/** what has been read of a `<filterColumn>` */
+interface FilterRead {
+  id: number
+  shown: string[]
+  blank: boolean
+  any: boolean
+  other: boolean
+  test?: Criterion
+  dates?: (number[] | undefined)[]
+}
+
+const filterRead = (id: number): FilterRead => ({ id, shown: [], blank: false, any: false, other: false })
+
+/** takes in an element of a `<filterColumn>`; true when it holds nothing more that is read */
+function readCriterion(f: FilterRead, name: string, a: Record<string, string>): boolean {
+  switch (name) {
+    case 'filters':
+      f.any = true
+      if (a.blank === '1' || a.blank === 'true') f.blank = true
+      return false
+    case 'filter':
+      if (a.val !== undefined) f.shown.push(a.val)
+      return true
+    // criteria that are not set here: their column keeps them as they are in the file
+    case 'dateGroupItem':
+      f.any = f.other = true
+      ;(f.dates ??= []).push(dateGroup(a))
+      return true
+    case 'customFilters':
+      f.any = f.other = true
+      f.test = { custom: [], and: a.and === '1' || a.and === 'true' }
+      return false
+    case 'customFilter':
+      if (f.test && 'custom' in f.test) f.test.custom.push({ op: a.operator ?? 'equal', val: a.val ?? '' })
+      return true
+    case 'top10':
+    case 'dynamicFilter':
+    case 'colorFilter':
+    case 'iconFilter':
+      f.any = f.other = true
+      // (what a color or an icon asks is not looked at)
+      if (name === 'top10' || name === 'dynamicFilter') f.test = limits(name, a)
+      return true
+  }
+  return false
+}
+
+function filterColOf(f: FilterRead): FilterCol {
+  const values = f.blank ? [...f.shown, ''] : f.shown
+  // (a group of dates that cannot be read: nothing is known of the others either)
+  const test: Criterion | undefined = !f.dates ? (f.test && 'custom' in f.test && !f.test.custom.length ? undefined : f.test) : f.dates.every((x) => !!x) ? { dates: f.dates as number[][], shown: values } : undefined
+  return f.other ? { kept: f.id, ...(test ? { test } : {}) } : f.any ? { shown: values } : { kept: f.id, bare: true }
+}
+
+/** the criteria of the filter of a table part (its root `t`), by the sheet's columns; `f`: the cells it filters */
+function tableCriteria(t: XEl, f: Merge): Map<number, FilterCol> {
+  const out = new Map<number, FilterCol>()
+  for (const col of kids(kid(t, 'autoFilter'), 'filterColumn')) {
+    const id = ooxmlInt(col.a.colId, 0, MAX_COL - 1)
+    if (id === undefined || f.c0 + id > f.c1) continue
+    const read = filterRead(id)
+    const walk = (e: XEl) => {
+      for (const c of e.c) {
+        if (typeof c === 'string') continue
+        if (!readCriterion(read, c.n, c.a)) walk(c)
+      }
+    }
+    walk(col)
+    out.set(f.c0 + id, filterColOf(read))
+  }
+  return out
+}
+
 /** the filter of a sheet as the view shows it: its cells, the columns with a criterion */
 export function sheetFilter(d: SheetData): SheetFilter | null {
   if (!d.filter) return null
@@ -198,6 +277,10 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** how the fields of the text file it is being read from are read (`RowSink.read`) */
+  read?: RowSink['read']
+  /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
+  form?: FormReader
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
   readonly written = new Map<number, number>()
@@ -345,6 +428,19 @@ export class SheetData implements MarkHolder {
   customRowH = false
   frozen: FrozenPanes = { rows: 0, cols: 0 }
   gridLines = true
+  /** what else the sheet's view says: its zoom (1: 100%), whether zeros and the row and column headings are shown */
+  zoom = 1
+  /** `<tabColor>` as the sheet's part says it */
+  tabColor?: Record<string, string>
+  /** whether a group's summary row is below it, its summary column to the right (`<outlinePr>`) */
+  summaryBelow = true
+  summaryRight = true
+  zeros = true
+  headings = true
+  /** the columns run from the right: column A is at the right (`rightToLeft`) */
+  rtl = false
+  /** the file's sheet says its tab is selected (taken from it when the sheet is hidden) */
+  tabSelected?: boolean
   /** what the sheet says of how it is printed (page setup, margins, header and footer, manual breaks), as read */
   page?: PageRaw
   done = false
@@ -449,7 +545,7 @@ class SheetHandler implements SaxHandler {
   private xdt?: Record<string, string>
   /** inside the sheet's <autoFilter>; the <filterColumn> being read */
   private inFilter = false
-  private fcol?: { id: number; shown: string[]; blank: boolean; any: boolean; other: boolean; test?: Criterion; dates?: (number[] | undefined)[] }
+  private fcol?: FilterRead
   newSizes: [number, number][] = []
   headerReady = false
   /** the first cell in view (`<sheetView topLeftCell>`) */
@@ -512,42 +608,20 @@ class SheetHandler implements SaxHandler {
       case 'filterColumn': {
         const id = this.inFilter ? ooxmlInt(a.colId, 0, MAX_COL - 1) : undefined
         if (id === undefined) return true
-        this.fcol = { id, shown: [], blank: false, any: false, other: false }
+        this.fcol = filterRead(id)
         return
       }
       case 'filters':
-        if (!this.fcol) return true
-        this.fcol.any = true
-        if (a.blank === '1' || a.blank === 'true') this.fcol.blank = true
-        return
       case 'filter':
-        if (this.fcol && a.val !== undefined) this.fcol.shown.push(a.val)
-        return true
-      // criteria that are not set here: their column keeps them as they are in the file
       case 'dateGroupItem':
-        if (!this.fcol) return true
-        this.fcol.any = this.fcol.other = true
-        ;(this.fcol.dates ??= []).push(dateGroup(a))
-        return true
       case 'customFilters':
-        if (!this.fcol) return true
-        this.fcol.any = this.fcol.other = true
-        this.fcol.test = { custom: [], and: a.and === '1' || a.and === 'true' }
-        return
-      case 'customFilter': {
-        const test = this.fcol?.test
-        if (test && 'custom' in test) test.custom.push({ op: a.operator ?? 'equal', val: a.val ?? '' })
-        return true
-      }
+      case 'customFilter':
       case 'top10':
       case 'dynamicFilter':
       case 'colorFilter':
       case 'iconFilter':
-        if (!this.fcol) return true
-        this.fcol.any = this.fcol.other = true
-        // (what a color or an icon asks is not looked at)
-        if (name === 'top10' || name === 'dynamicFilter') this.fcol.test = limits(name, a)
-        return true
+        if (!this.fcol) return name !== 'filter'
+        return readCriterion(this.fcol, name, a) || undefined
       // (the filter of a custom view is the view's, not the sheet's)
       case 'customSheetViews':
       case 'sortState':
@@ -673,8 +747,21 @@ class SheetHandler implements SaxHandler {
         this.d.page.hf[name] = ''
         this.capture = 6
         return
+      case 'tabColor':
+        this.d.tabColor = { ...a }
+        return
+      case 'outlinePr':
+        if (a.summaryBelow === '0' || a.summaryBelow === 'false') this.d.summaryBelow = false
+        if (a.summaryRight === '0' || a.summaryRight === 'false') this.d.summaryRight = false
+        return
       case 'sheetView':
+        if (a.tabSelected === '1' || a.tabSelected === 'true') this.d.tabSelected = true
         if (a.showGridLines === '0' || a.showGridLines === 'false') this.d.gridLines = false
+        if (a.showZeros === '0' || a.showZeros === 'false') this.d.zeros = false
+        if (a.showRowColHeaders === '0' || a.showRowColHeaders === 'false') this.d.headings = false
+        if (a.rightToLeft === '1' || a.rightToLeft === 'true') this.d.rtl = true
+        // (Excel's zooms are 10% to 400%)
+        this.d.zoom = (ooxmlInt(a.zoomScale, 10, 400) ?? 100) / 100
         this.topLeft = a.topLeftCell
         return
       case 'sheetData':
@@ -792,10 +879,7 @@ class SheetHandler implements SaxHandler {
         const rg = this.d.filter
         this.fcol = undefined
         if (!f || !rg || rg.c0 + f.id > rg.c1) return
-        const values = f.blank ? [...f.shown, ''] : f.shown
-        // (a group of dates that cannot be read: nothing is known of the others either)
-        const test: Criterion | undefined = !f.dates ? (f.test && 'custom' in f.test && !f.test.custom.length ? undefined : f.test) : f.dates.every((x) => !!x) ? { dates: f.dates as number[][], shown: values } : undefined
-        this.d.filterCols.set(rg.c0 + f.id, f.other ? { kept: f.id, ...(test ? { test } : {}) } : f.any ? { shown: values } : { kept: f.id, bare: true })
+        this.d.filterCols.set(rg.c0 + f.id, filterColOf(f))
         return
       }
       case 'autoFilter':
@@ -1051,14 +1135,16 @@ const numberCell = (c: number, s: number, f: Formatted): CellOut =>
  * return), which gets an apostrophe in front (CSV injection: OWASP). Numbers, dates and booleans are not texts: `-5`
  * stays one.
  */
-function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean): string {
+function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean, decimal: '.' | ','): string {
   const [, text, , kind] = c
-  if (kind === 0) return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+  // (digits after a `+` are a phone number: no formula worth its name, and written as the file had it)
+  if (kind === 0) return /^[=+\-@\t\r]/.test(text) && !/^\+\d+(?:[.,]\d+)*$/.test(text) ? `'${text}` : text
   if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
     // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
     // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
     // sure of
-    return String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
+    const digits = String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
+    return decimal === '.' ? digits : digits.replace('.', decimal)
   }
   return text
 }
@@ -1126,6 +1212,37 @@ export function tableInfo(t: XEl, sheet: string, part: string): TableInfo | unde
   }
 }
 
+/** where a sheet's part has gone past `<sheetPr>`, which is its first child */
+const PAST_SHEET_PR = /<\/(?:[\w.-]+:)?sheetPr>|<(?:[\w.-]+:)?(?:dimension|sheetViews|sheetFormatPr|cols|sheetData|drawing)\b/
+
+/** as much of a sheet's part as holds what its `<sheetPr>` says */
+const readFar = (head: string) => PAST_SHEET_PR.test(head) || head.length >= 65_536
+
+/** the color of a sheet's tab (`<sheetPr><tabColor>`), of a chart sheet's too, from the beginning of its part */
+function tabColorIn(head: string, theme: Theme | undefined, indexed: string[]): string | undefined {
+  const found = /<(?:[\w.-]+:)?tabColor\b([^>]*)>/.exec(head.split(PAST_SHEET_PR)[0])
+  if (!found) return undefined
+  const a = Object.fromEntries([...found[1].matchAll(/([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)].map((m) => [m[1], m[2] ?? m[3]]))
+  return sheetColor({ a } as unknown as XEl, theme, indexed)
+}
+
+/** `tabColorIn` of the part at `path`, its bytes at hand */
+async function tabColorOf(pkg: OpcPackage, path: string, theme: Theme | undefined, indexed: string[]): Promise<string | undefined> {
+  const reader = (await pkg.plainStream(path)).getReader()
+  const decoder = new TextDecoder()
+  let head = ''
+  try {
+    while (!readFar(head)) {
+      const { done, value } = await reader.read()
+      if (done) break
+      head += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  return tabColorIn(head, theme, indexed)
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1163,6 +1280,8 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
+  /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
+  dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
   macros = false
   /** made from a file of another format, whose macros and some names are not here (`packXlsx`) */
@@ -1171,6 +1290,8 @@ export class XlsxWorkbook {
   skippedNames = new Set<string>()
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
   readonly loaders = new Map<string, SheetLoader>()
+  /** the form of the text file the workbook was opened from: that of the sheets added to it */
+  form?: FormReader
 
   private constructor(
     readonly pkg: OpcPackage,
@@ -1191,17 +1312,37 @@ export class XlsxWorkbook {
     // (activeTab counts every <sheet>, chart sheets too, which are not read)
     const tab = Number(kid(kid(root, 'bookViews'), 'workbookView')?.a.activeTab ?? 0)
     let active: number | undefined
+    const chartSheets: ChartSheetInfo[] = []
+    let activeChart: string | undefined
     kids(kid(root, 'sheets'), 'sheet').forEach((s, at) => {
       const rel = rels.get(s.a['r:id'])
-      if (!rel || !rel.type.endsWith('/worksheet')) return
+      if (!rel) return
       const hidden = !!s.a.state && s.a.state !== 'visible'
+      // (a chart sheet is a tab and no sheet of cells: held apart, so that nothing counts it among them)
+      if (rel.type.endsWith('/chartsheet') && pkg.has(rel.target)) {
+        if (at === tab && !hidden) activeChart = rel.target
+        chartSheets.push({ name: s.a.name ?? '', path: rel.target, before: sheets.length, hidden })
+      }
+      if (!rel.type.endsWith('/worksheet')) return
       if (at === tab && !hidden) active = sheets.length
-      sheets.push({ name: s.a.name ?? `Sheet${sheets.length + 1}`, index: sheets.length, path: rel.target, hidden })
+      sheets.push({ name: s.a.name ?? `Sheet${sheets.length + 1}`, index: sheets.length, path: rel.target, hidden, ...(s.a.state === 'veryHidden' ? { veryHidden: true } : {}) })
     })
     const themeRel = relOfType(rels, 'theme')
     const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
     const stylesPath = stylesPartOf(pkg, rels)
-    const styles = parseSheetStyles(stylesPath ? await pkg.xml(stylesPath) : undefined, theme)
+    const stylesRoot = stylesPath ? await pkg.xml(stylesPath) : undefined
+    const styles = parseSheetStyles(stylesRoot, theme)
+    const indexed = customIndexed(stylesRoot)
+    // where the file comes by ranges, a color is no reason to fetch a sheet, or to hold the opening back: asked for
+    // afterwards (`tabColors`)
+    const later = !!pkg.zip.src.ranged
+    await Promise.all(
+      (later ? [] : [...sheets, ...chartSheets]).map(async (s) => {
+        // (a part that cannot be read says so when its sheet is shown)
+        const color = await tabColorOf(pkg, s.path, theme, indexed).catch(() => undefined)
+        if (color) s.tabColor = color
+      }),
+    )
     const pr = kid(root, 'workbookPr')
     const date1904 = pr?.a.date1904 === '1' || pr?.a.date1904 === 'true'
     const calcPr = kid(root, 'calcPr')?.a ?? {}
@@ -1215,6 +1356,10 @@ export class XlsxWorkbook {
       wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
     }
     wb.active = active
+    wb.indexedColors = indexed
+    wb.tabColorsLater = later
+    wb.chartSheets = chartSheets
+    wb.activeChart = activeChart
     wb.macros = !!relOfType(rels, 'vbaProject')
     wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
@@ -1222,6 +1367,7 @@ export class XlsxWorkbook {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()
     })
+    wb.dayFirst = await readDateOrder(pkg).catch(() => false)
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1230,14 +1376,39 @@ export class XlsxWorkbook {
     return wb
   }
 
-  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables */
-  bookNames(sheet: number): BookName[] {
+  private indexedColors: string[] = []
+  /** the tabs' colors were not read with the workbook (`tabColors`) */
+  private tabColorsLater = false
+
+  /** the colors of the tabs of the sheets and chart sheets at `paths`, read from a small piece of each (null: none) */
+  tabColors(paths: string[]): Promise<(string | null)[]> {
+    return Promise.all(
+      paths.map(async (path) => {
+        const sheet = this.sheets.find((s) => s.path === path) ?? this.chartSheets.find((s) => s.path === path)
+        if (!sheet) return null
+        const text = (bytes: Uint8Array) => new TextDecoder(xmlEncoding(bytes)).decode(bytes)
+        // (a part that cannot be read says so when its sheet is shown)
+        const head = await this.pkg.head(path, (b) => b.length >= 200 && readFar(text(b))).catch(() => undefined)
+        const color = head && tabColorIn(text(head), this.theme, this.indexedColors)
+        if (color) sheet.tabColor = color
+        return color ?? null
+      }),
+    )
+  }
+
+  /** the chart sheets, which `sheets` does not hold */
+  chartSheets: ChartSheetInfo[] = []
+  /** the chart sheet the file was saved on */
+  activeChart?: string
+
+  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables (`tables`) */
+  bookNames(sheet: number, tables = true): BookName[] {
     const out: BookName[] = []
     for (const list of this.names.values()) {
       const n = list.find((x) => x.local === sheet) ?? list.find((x) => x.local === undefined)
       if (n && !n.hidden) out.push({ name: n.name, of: n.text })
     }
-    for (const t of this.tables) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
+    for (const t of tables ? this.tables : []) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
     return out.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
   }
 
@@ -1289,6 +1460,98 @@ export class XlsxWorkbook {
   /** the filters of `of` (the tables as they were last asked about), by the name of their sheet */
   private listed: { of: TableInfo[]; by: Map<string, Merge[]> } = { of: [], by: new Map() }
 
+  /**
+   * Which rows under the filter's header every criterion of values lets through (1) or not (0), by row from the
+   * first one under the header. A row passes a column when what its cell shows is one of the column's values
+   * (letter case apart, as in Excel; '' is a cell that shows nothing). `but`: a column left out.
+   */
+  async filterPass(d: SheetData, f: Merge, cols: Map<number, FilterCol>, but = -1): Promise<Uint8Array> {
+    const pass = new Uint8Array(Math.max(0, f.r1 - f.r0)).fill(1)
+    for (const [c, crit] of cols) {
+      if (c === but || !('shown' in crit)) continue
+      const want = new Set(crit.shown.map((v) => v.toLowerCase()))
+      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1)
+      for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
+    }
+    return pass
+  }
+
+  /** the lines of the grouped rows of a sheet, and of those that stand for a collapsed group, in order */
+  private rowLines(d: SheetData): OutlineLine[] {
+    const rows: OutlineLine[] = []
+    for (const [i, a] of d.rowAttrs) {
+      const level = Math.min(7, Number(a.x?.outlineLevel) || 0)
+      const collapsed = a.x?.collapsed === '1' || a.x?.collapsed === 'true'
+      if (level > 0 || collapsed) rows.push({ i, level, collapsed, hidden: !!a.hidden, px: a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(i) ?? d.defaultRowH) })
+    }
+    return rows.sort((a, b) => a.i - b.i)
+  }
+
+  /** the rows of the groups of a sheet that are shut (`shutRows`) */
+  shutRows(d: SheetData): [number, number][] {
+    const lines = this.rowLines(d)
+    return shutRows(lines, groupsOf(lines, d.summaryBelow))
+  }
+
+  /**
+   * Which hidden rows of a sheet stay so when a group over them opens. A row a fold hid comes back, one it found hidden
+   * stays (`RowAttrs.fold`). Of one no fold has been asked about (hidden in the file as opened, or by hand), a filter
+   * decides: the sheet's own or that of a table on it, by the criteria as they read the cells now. A color or an icon
+   * cannot be asked of a cell: such a filter keeps the rows it covers, but not those of a group that is shut, whose
+   * `+` brings them back. Without a criterion a filter keeps no row (`filtered.ts`).
+   */
+  async staysHidden(sheet: number, d: SheetData): Promise<(r: number) => boolean> {
+    const lists: { f: Merge; cols: Map<number, FilterCol> }[] = d.filter ? [{ f: d.filter, cols: d.filterCols }] : []
+    for (const t of this.tables) {
+      if (!t.filter || !t.part || t.sheet !== this.sheets[sheet]?.name) continue
+      const part = await this.pkg.xml(t.part, false).catch(() => undefined)
+      if (part) lists.push({ f: t.filter, cols: tableCriteria(part, t.filter) })
+    }
+    const out: { f: Merge; pass?: Uint8Array }[] = []
+    for (const { f, cols } of lists) {
+      const set = [...cols].filter(([, x]) => !('bare' in x && x.bare))
+      if (!set.length) continue
+      if (set.some(([, x]) => 'kept' in x && !x.test)) {
+        out.push({ f })
+        continue
+      }
+      const pass = await this.filterPass(d, f, cols)
+      for (const [c, x] of set) {
+        if (!('kept' in x)) continue
+        const lets = criterionTest(x.test!, this.date1904)
+        const { text, num } = await this.shownCol(d, c, f.r0 + 1, f.r1)
+        for (let i = 0; i < pass.length; i++) if (pass[i] && !lets(text[i], num[i])) pass[i] = 0
+      }
+      out.push({ f, pass })
+    }
+    const shut = out.some((x) => !x.pass) ? this.shutRows(d) : []
+    return (r) => {
+      const a = d.rowAttrs.get(r)
+      if (a?.kept || a?.fold === 'was') return true
+      return a?.fold !== 'hid' && out.some(({ f, pass }) => filteredRow([f], r, true) && (pass ? !pass[r - f.r0 - 1] : !inRuns(shut, r)))
+    }
+  }
+
+  /** the grouped rows and columns of a sheet (read to its end), null where there are none */
+  async outline(sheet: number): Promise<SheetOutline | null> {
+    const d = this.sheetsData.get(sheet)
+    if (!d?.done) return null
+    const rows = this.rowLines(d)
+    const cols: OutlineLine[] = []
+    for (const ci of d.colInfo) {
+      const level = Math.min(7, Number(ci.x?.outlineLevel) || 0)
+      const collapsed = ci.x?.collapsed === '1' || ci.x?.collapsed === 'true'
+      if (level > 0 || collapsed) for (let i = ci.min; i <= Math.min(ci.max, MAX_COL - 1); i++) cols.push({ i, level, collapsed, hidden: !ci.w, px: ci.w || ci.prevW || d.defaultColW })
+    }
+    if (!rows.some((l) => l.level) && !cols.some((l) => l.level)) return null
+    cols.sort((a, b) => a.i - b.i)
+    if (rows.some((l) => l.hidden)) {
+      const out = await this.staysHidden(sheet, d)
+      for (const l of rows) if (l.hidden && out(l.i)) l.filtered = true
+    }
+    return { rows, cols, below: d.summaryBelow, right: d.summaryRight }
+  }
+
   /** the cells of the filters of the tables on a sheet (asked for each hidden row a `SUBTOTAL` reads: worked out once) */
   tableFilters(index: number): Merge[] {
     if (this.listed.of !== this.tables) {
@@ -1312,6 +1575,23 @@ export class XlsxWorkbook {
     return this.tables.filter((t) => t.sheet === on && !t.bound && t.r1 - t.totals >= t.r0 + t.headers).map((t) => ({ table: t.name, r: t.r1 - t.totals, c: t.c1, c0: t.c0, ...(t.totals ? { totals: true } : {}) }))
   }
 
+  /** the cells of a protected sheet that can be typed in; undefined: it is not protected */
+  unlocked(d: SheetData): UnlockedRows[] | undefined {
+    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
+  }
+
+  /**
+   * Whether the sheet is protected and what cell `key` holds is not to be told: its format says "Hidden". A file says
+   * after the rows whether a sheet is protected: until it was read to its end, it is taken for one that is.
+   */
+  hides(d: SheetData, key: number): boolean {
+    if (!d.protection && d.done && !d.error) return false
+    const r = Math.floor(key / MAX_COL)
+    const row = d.rows[r]
+    const k = row ? colAt(row, key % MAX_COL) : 0
+    return !!row && row[k] === key % MAX_COL && !!this.styles.xfs[row[k + 3] as number]?.hidden
+  }
+
   /** the cells of every filter on a sheet, its own and those of its tables: what hides a row there (`filtered.ts`) */
   filters(index: number): Merge[] {
     const own = this.sheetsData.get(index)?.filter
@@ -1326,6 +1606,9 @@ export class XlsxWorkbook {
       baseFont: this.styles.baseFont,
       date1904: this.date1904,
       ...(this.active ? { active: this.active } : {}),
+      ...(this.chartSheets.length ? { chartSheets: this.chartSheets } : {}),
+      ...(this.activeChart ? { activeChart: this.activeChart } : {}),
+      ...(this.tabColorsLater ? { tabColorsLater: true } : {}),
     }
   }
 
@@ -1570,12 +1853,20 @@ export class XlsxWorkbook {
       p.defaultRowH = d.defaultRowH
       p.frozen = d.frozen
       p.gridLines = d.gridLines
+      p.zoom = d.zoom
+      p.headings = d.headings
+      p.rtl = d.rtl
+      // (a sheet that is read says its tab's color itself)
+      const tab = d.tabColor && sheetColor({ a: d.tabColor } as unknown as XEl, this.theme, this.indexedColors)
+      if (tab && this.sheets[sheet]) this.sheets[sheet].tabColor = tab
+      if (this.tabColorsLater) p.tabColor = tab ?? null
     }
     if (d.done) {
       p.merges = d.merges
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
       p.tableEnds = this.tableEnds(sheet)
+      p.unlocked = this.unlocked(d)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -1603,8 +1894,7 @@ export class XlsxWorkbook {
   /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
   /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
   private formatted(v: number, xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): Formatted {
-    const fmt = signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt
-    return formatValue(v, fmt, this.date1904, false, signs)
+    return formatValue(v, this.shownFormat(xf, signs), this.date1904, false, signs)
   }
 
   async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns): Promise<BlockOut> {
@@ -1681,9 +1971,13 @@ export class XlsxWorkbook {
     }
     // rows of a page the scan has not passed yet are not known
     const known = d.pages && !d.pages.complete ? Math.min(d.maxRow, d.pages.scanned - 1) : d.maxRow
+    // (where the sheet shows no zeros, a number or a formula's result that is 0 has its text hidden, as a bar that stands
+    // for the value hides it: the value stays for what reads, copies and exports it)
+    const zeros: [RowOut, number[]][] = looks && !d.zeros ? rows.map((x) => [x, zeroCols(d.rows[x.r])]) : []
     const ruled = looks && mayHaveRules(this, sheet, d) && (await addLooks(this, sheet, d, r0, r1, rows, looks === 'whole', signs))
     // (under the conditional formats, so after them; stripes and edges depend on other rows, as a rule may: `cond`)
     const tabled = looks && (await addTableLooks(this, sheet, d, r0, r1, rows))
+    for (const [row, cols] of zeros) if (cols.length) row.cf = hiding(row.cf ?? [], cols)
     return { sheet, r0, r1, rows, complete: d.done || r1 <= known, ...(d.customRowH ? { setRows: true } : {}), ...(ruled || tabled ? { cond: true } : {}) }
   }
 
@@ -1920,10 +2214,12 @@ export class XlsxWorkbook {
 
   /**
    * The sheet as delimited text (the values as shown), a line per row of the used range less the rows and columns
-   * with nothing shown at its end. A Blob: it can be larger than a string should be.
+   * with nothing shown at its end. A Blob: it can be larger than a string should be. Past `limit` characters (a lower
+   * bound of its bytes) it fails with a RangeError.
+   * `as`: 'csv' or 'tsv': in the form of the text file the sheet was read from when it is one of that kind (`form`),
+   * else in the usual one (for CSV: that of a reader of `signs`). Another text is the separator, everything else as usual.
    */
-  /** the sheet as delimited text; past `limit` characters (a lower bound of its UTF-8 bytes) it fails with a RangeError */
-  async text(sheet: number, sep: string, limit = Infinity): Promise<Blob> {
+  async text(sheet: number, as: string, limit = Infinity, signs?: ShownSigns): Promise<Blob> {
     const d = this.sheetsData.get(sheet)
     if (!d?.done) throw new Error('Sheet is still loading')
     this.denyPartial(sheet)
@@ -1948,35 +2244,68 @@ export class XlsxWorkbook {
     // a separator or a line break at least per cell: a sheet that cannot fit is refused before it is written
     const tooLarge = () => new RangeError(`The text of the sheet is larger than ${Math.round(limit / (1024 * 1024))} MB`)
     if ((lastR + 1) * (lastC + 2) > limit) throw tooLarge()
+    const kind = as === 'csv' || as === 'tsv' ? as : undefined
+    const own = kind && [d.form ?? this.form].find((f) => f && ((f.sep === '\t') === (kind === 'tsv') || (kind === 'csv' && f.dialect().directive)))
+    const form = own?.dialect() ?? (kind ? plainDialect(kind, signs) : separated(as))
+    /** the signs of the numbers that have a format */
+    // (in a file, and where the reader has no signs for it, thousands are grouped with a point: what is read back so)
+    const comma = signs?.decimal === ',' ? signs : undefined
+    const shown = form.decimal === '.' ? undefined : comma && !own && as !== ';' ? comma : { decimal: ',', group: '.', ...(comma?.date ? { date: comma.date } : {}) }
+    const encode = form.encoding === 'utf-8' ? undefined : encoderOf(form.encoding)
+    // (a letter the file's encoding does not have, or an encoding that is not written: all of it as UTF-8, and it says so)
+    const written = (await this.lines(sheet, d, lastR, lastC, form, limit, tooLarge, own, shown, encode)) ?? (await this.lines(sheet, d, lastR, lastC, { ...form, encoding: 'utf-8', bom: true }, limit, tooLarge, own, shown, undefined))!
+    const type = form.sep === '\t' ? 'text/tab-separated-values' : 'text/csv'
+    return new Blob(written.blobs, { type: written.encoding === 'utf-8' ? type : `${type};charset=${written.encoding}` })
+  }
+
+  /** the lines of `text`, encoded; null when the encoding does not have one of the letters */
+  private async lines(sheet: number, d: SheetData, lastR: number, lastC: number, form: TextDialect, limit: number, tooLarge: () => Error, own: FormReader | undefined, signs: ShownSigns | undefined, encode: Encoder | null | undefined): Promise<{ blobs: Blob[]; encoding: string } | null> {
+    if (encode === null) return null
     let total = 0
     // the text goes into Blobs every few MB: a Blob lives outside the heap (and on disk, when large), a string does not
     const blobs: Blob[] = []
-    // a byte order mark first: Excel on Windows reads a file without one in the system's code page (every separator)
-    let parts: string[] = ['\uFEFF']
+    let parts: BlobPart[] = []
     let held = 0
+    /** a letter that is not ASCII was written */
+    let letters = false
     const step = d.pages?.size ?? 4096
-    const blank = () => new Array<string>(lastC + 1).fill('')
+    const blank = writeField('', true, form)
+    const blanks = blank + (form.sep + blank).repeat(Math.max(0, lastC))
     for (let r0 = 0; r0 <= lastR; r0 += step) {
       const r1 = Math.min(r0 + step, lastR + 1)
-      const b = await this.block(sheet, r0, r1)
-      const lines: string[][] = []
+      const b = await this.block(sheet, r0, r1, false, signs)
+      const lines: string[] = []
       let next = r0
       for (const row of b.rows) {
-        for (; next < row.r; next++) lines.push(blank())
-        const line = blank()
+        for (; next < row.r; next++) lines.push(blanks)
+        const line = new Array<string>(lastC + 1).fill(blank)
         const raw = d.rows[row.r]
         row.cells.forEach((c, i) => {
           if (c[0] > lastC) return
-          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt, !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0]))
+          const exact = !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0])
+          const number = raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined
+          // (between semicolons only: elsewhere a comma would end the field)
+          const mark = (number !== undefined && own?.sep === ';' && d.xtra.size && xtraOf(d.xtra, row.r * MAX_COL + c[0], T_NUM, number)?.mark) || form.decimal
+          let out = csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark)
+          // (a text file's amounts are written with every digit they have, in their format's form)
+          const all = own && number !== undefined ? everyDigit(number, this.shownFormat(this.styles.xfs[c[2]], signs) ?? '') : undefined
+          if (all) out = formatValue(number!, all, this.date1904, false, signs).text
+          // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
+          if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
+          line[c[0]] = writeField(out, c[3] === 0, form)
         })
-        lines.push(line)
+        lines.push(line.join(form.sep))
         next++
       }
-      for (; next < r1; next++) lines.push(blank())
-      const piece = toCsv(lines, sep)
+      for (; next < r1; next++) lines.push(blanks)
+      if (!r0) topLines(lines, form)
+      const piece = lines.join(form.eol) + (form.open && r1 > lastR ? '' : form.eol)
       total += piece.length
       if (total > limit) throw tooLarge()
-      parts.push(piece)
+      const bytes = encode?.(piece)
+      if (bytes === null) return null
+      if (form.ascii && !letters) letters = /[^\x00-\x7f]/.test(piece)
+      parts.push((bytes as BlobPart | undefined) ?? piece)
       held += piece.length
       if (held > 1 << 23) {
         blobs.push(new Blob(parts))
@@ -1985,7 +2314,9 @@ export class XlsxWorkbook {
       }
     }
     if (parts.length) blobs.push(new Blob(parts))
-    return new Blob(blobs, { type: sep === '\t' ? 'text/tab-separated-values' : 'text/csv' })
+    // (a file of ASCII letters only does not say what encoding others are in: with some it is marked)
+    if (form.bom || letters) blobs.unshift(new Blob([encode ? encode('\uFEFF')! as BlobPart : '\uFEFF']))
+    return { blobs, encoding: form.encoding }
   }
 
   /**
@@ -2006,25 +2337,39 @@ export class XlsxWorkbook {
     const r0 = Math.max(0, part.r0 ?? 0)
     const signs = signsOf(opts.shown)
     const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
-    const q = norm(query)
+    const q = searcher(spaced(query, signs), opts.matchCase)
+    // (a number is typed with these alone: a query with a letter is in no such text)
+    const digits = /^[\d.,+\-/: %eapm\u2019'\u00a0]*$/i.test(q.literal)
     const xfs = this.styles.xfs
+    // (days come again and again in a column of dates: the text of each is made once)
+    const days = new Map<number, string>()
+    const looks = new Map<number, string>()
+    const shown = (v: number, style: number): string => {
+      const xf = xfs[style] ?? xfs[0]
+      if (!Number.isInteger(v) || !this.kindOf(this.shownFormat(xf, signs)).date) return this.formatted(v, xf, signs).text
+      const key = v * 65536 + style
+      let text = looks.get(key)
+      if (text === undefined) looks.set(key, (text = this.formatted(v, xf, signs).text))
+      return text
+    }
     if (opts.formulas) expandShared(d)
     const scan = (r: number, row: unknown[]) => {
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
         const t = row[k + 1] as number
         const v = row[k + 2]
-        const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
+        const f = opts.formulas && !this.hides(d, r * MAX_COL + c) ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
         if (f) text = '=' + stripFunctionPrefixes(f)
-        else if (t === T_NUM) text = this.formatted(v as number, xfs[row[k + 3] as number] ?? xfs[0], signs).text
+        else if (t === T_NUM) text = shown(v as number, row[k + 3] as number)
         else if (t === T_SST) text = this.sst[v as number] ?? ''
         else if (t === T_BOOL) text = v ? 'TRUE' : 'FALSE'
         else if (t === T_EMPTY) text = ''
+        else if (t === T_DATE) text = this.dateText(row, k, signs)
         else text = String(v)
         if (!text) continue
-        const h = norm(text)
-        if (!(opts.whole ? h === q : h.includes(q))) continue
+        // (what the cell shows, else what its editor has: 1234 for 1,234, all the digits of a rounded number)
+        if (!q.has(norm(text), opts.whole) && !(digits && !f && (t === T_NUM || t === T_DATE) && this.typedText(row, k, signs, days, (x) => q.has(x, opts.whole)))) continue
         if (total++ >= from && out.length < limit) out.push({ r, c, text })
       }
     }
@@ -2048,6 +2393,110 @@ export class XlsxWorkbook {
     return { matches: out, from, total, rows: next, done: done && next >= end }
   }
 
+  /** the format a cell with style `xf` is shown in to a reader with `signs` */
+  private shownFormat(xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): string {
+    return (signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt) ?? ''
+  }
+
+  /** the text shown for the date a file has as one (`t="d"`), at `row[k]` */
+  private dateText(row: unknown[], k: number, signs?: ShownSigns): string {
+    const serial = isoToSerial(row[k + 2] as string, this.date1904)
+    return serial === null ? String(row[k + 2]) : this.formatted(serial, this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0], signs).text
+  }
+
+  /**
+   * The format of the text a date is edited as: the reader's short date (`yyyy-mm-dd` without signs), with the time where
+   * it has one, or the time alone. '' for a number that is no date or time of the calendar.
+   */
+  private editFormat(v: number, fmt: string, signs?: ShownSigns): string {
+    if (!isDateFormat(fmt) || v < 0 || v > 2958465 || /\[[hms]+\]/i.test(fmt.replace(/"[^"]*"|\\./g, ''))) return ''
+    const time = Math.round((v - Math.floor(v)) * 86400) > 0
+    return v < 1 ? 'hh:mm:ss' : (signs?.date ?? 'yyyy-mm-dd') + (time ? ' hh:mm:ss' : '')
+  }
+
+  private readonly kinds = new Map<string, { date: boolean; percent: boolean }>()
+  /** what a number format makes of a number, asked for every cell of a sheet */
+  private kindOf(fmt: string) {
+    let k = this.kinds.get(fmt)
+    if (!k) this.kinds.set(fmt, (k = { date: isDateFormat(fmt), percent: isPercentFormat(fmt) }))
+    return k
+  }
+
+  /** whether `is` holds of the text the number at `row[k]` is edited as (`days`: the texts of the days met before) */
+  private typedText(row: unknown[], k: number, signs: ShownSigns | undefined, days: Map<number, string>, is: (text: string) => boolean): boolean {
+    const fmt = this.shownFormat(this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0], signs)
+    const v = row[k + 1] === T_DATE ? isoToSerial(row[k + 2] as string, this.date1904) : (row[k + 2] as number)
+    if (v === null) return false
+    const kind = this.kindOf(fmt)
+    if (kind.date) {
+      const edit = this.editFormat(v, fmt, signs)
+      if (!edit) return false
+      let text = days.get(v)
+      if (text === undefined) {
+        text = formatValue(v, edit, this.date1904).text
+        // (times are all different: they are not kept)
+        if (Number.isInteger(v)) days.set(v, text)
+      }
+      return is(text)
+    }
+    const text = (kind.percent && percentText(v)) || String(v)
+    return is(signs && signs.decimal !== '.' ? text.replace('.', signs.decimal) : text)
+  }
+
+  /**
+   * The texts the value of cell (r, c) is searched and replaced in: a date as it is shown and as it is edited, a
+   * percentage as one, a number with all its digits and, where nothing of it is rounded away, as it is shown.
+   */
+  async cellTexts(sheet: number, r: number, c: number, signs?: ShownSigns): Promise<Iterable<CellText>> {
+    const held = await this.cell(sheet, r, c, false)
+    return held ? this.textsOf(sheet, r, c, held, signs) : []
+  }
+
+  private *textsOf(sheet: number, r: number, c: number, held: CellDetail, signs?: ShownSigns): Generator<CellText> {
+    const typed = (next: string) => ({ input: next })
+    const d = this.sheetsData.get(sheet)!
+    const row = d.rows[r]!
+    const k = colAt(row, c)
+    const serial = held.type === 'date' ? isoToSerial(held.value, this.date1904) : held.type === 'number' ? Number(held.value) : null
+    if (serial === null || !Number.isFinite(serial)) return yield { text: held.value, read: held.quoted ? (next) => ({ input: next, text: true }) : typed }
+    const xf = this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0]
+    const fmt = this.shownFormat(xf, signs)
+    const kind = this.kindOf(fmt)
+    if (kind.date) {
+      const edit = this.editFormat(serial, fmt, signs)
+      for (const f of edit && edit !== fmt ? [fmt, edit] : [fmt]) {
+        yield {
+          text: formatValue(serial, f, this.date1904, false, signs).text,
+          read: (next) => {
+            const value = readAsShown(next, serial, f, this.date1904)
+            return value === undefined ? null : { value }
+          },
+        }
+      }
+      return
+    }
+    const theirs = !!signs && (signs.decimal !== '.' || signs.group !== ',')
+    const read = (next: string) => {
+      const n = theirs ? replacedNumber(next, signs!) : next
+      // (what reads as no number to them, yet would as one with a point, stays the text it is)
+      return { input: n ?? next, text: n === null }
+    }
+    const value = (kind.percent && percentText(serial)) || held.value
+    const text = theirs ? value.replace('.', signs!.decimal) : value
+    yield { text, read }
+    const shown = this.formatted(serial, xf, signs).text
+    const plain = shown !== text ? replacedNumber(shown, signs ?? { decimal: '.', group: ',' }) : null
+    if (plain && (plain.endsWith('%') ? Number((Number(plain.slice(0, -1)) / 100).toPrecision(15)) : Number(plain)) === serial) {
+      yield {
+        text: shown,
+        read: (next) => {
+          const n = replacedNumber(next, signs ?? { decimal: '.', group: ',' })
+          return { input: n ?? next, text: theirs && n === null }
+        },
+      }
+    }
+  }
+
   /** what cell (r, c) holds, and where it links to (`withLinks`) */
   async cell(sheet: number, r: number, c: number, withLinks = true): Promise<CellDetail | undefined> {
     const d = this.sheetsData.get(sheet)
@@ -2067,16 +2516,36 @@ export class XlsxWorkbook {
       const xf = this.styles.xfs[row[k + 3] as number]
       // (not in a cell formatted as Text, which keeps an apostrophe typed as part of the text)
       const quoted = type === 'string' && !formula && xf?.quote && xf.numFmt !== '@'
-      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}) }
+      out = { value, formula: formula ? '=' + formula : undefined, type, ...(quoted ? { quoted: true } : {}), ...(this.hides(d!, r * MAX_COL + c) ? { hidden: true } : {}) }
       break
     }
     if (!d) return out
     const rule = d.validations.length ? validationAt(d.validations, r, c) : undefined
     if (rule) out = { ...(out ?? { value: '', type: 'empty' }), validation: cellValidation(rule, r, c) }
     if (!withLinks) return out
+    const filled = this.filledCell(d, r, c)
+    if (filled) out = { ...(out ?? { value: '', type: 'empty' }), filled }
     const links = await linksAt(this, sheet, d, r, c, formula || undefined, t === T_SST || t === T_STR ? out?.value : undefined)
     if (!links.length) return out
     return { ...(out ?? { value: '', type: 'empty' }), links }
+  }
+
+  /** the formula that fills cell (r, c) with others: an array formula, or a dynamic one that spills */
+  private filledCell(d: SheetData, r: number, c: number): CellDetail['filled'] {
+    for (const [key, g] of d.arrays) {
+      if (r < g.r0 || r > g.r1 || c < g.c0 || c > g.c1 || (g.r0 === g.r1 && g.c0 === g.c1)) continue
+      // (a formula that is not shown in its own cell, or a cell that shows nothing: neither says it here)
+      const text = this.hides(d, key) || this.hides(d, r * MAX_COL + c) ? undefined : formulaAt(d, key)
+      if (!text) return undefined
+      return { formula: '=' + stripFunctionPrefixes(text), r: Math.floor(key / MAX_COL), c: key % MAX_COL, range: { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }, ...(d.dynamic.has(key) ? { spills: true } : {}) }
+    }
+    return undefined
+  }
+
+  /** the addresses the cells of rows [r0, r1) link to (see `hrefsIn`) */
+  async hrefs(sheet: number, r0: number, r1: number): Promise<[number, number, string][]> {
+    const d = this.sheetsData.get(sheet)
+    return d ? hrefsIn(this, sheet, d, r0, r1) : []
   }
 
   /**
@@ -2265,6 +2734,37 @@ export class XlsxWorkbook {
     const d = this.sheetsData.get(sheet)
     if (d?.done) this.sheetsData.delete(sheet)
   }
+}
+
+/** the columns of a row (`SheetData.rows`) that hold the number 0, in order */
+function zeroCols(row: SheetData['rows'][number] | undefined): number[] {
+  const out: number[] = []
+  for (let k = 0; row && k < row.length; k += 4) if (row[k + 1] === T_NUM && row[k + 2] === 0) out.push(row[k] as number)
+  return out
+}
+
+/** `runs` (looks of a row, in column order) with the text of the columns `cols` (in order) hidden */
+function hiding(runs: CondRun[], cols: number[]): CondRun[] {
+  const out: CondRun[] = []
+  let i = 0
+  /** the first column of `runs[i]` not put yet */
+  let at = runs[0]?.[0] ?? 0
+  const upTo = (c: number) => {
+    for (; i < runs.length && runs[i][1] < c; at = runs[++i]?.[0] ?? 0) out.push([at, runs[i][1], runs[i][2]])
+    if (i < runs.length && at < c) {
+      out.push([at, c - 1, runs[i][2]])
+      at = c
+    }
+  }
+  for (const c of cols) {
+    upTo(c)
+    const under = i < runs.length && at <= c ? runs[i] : undefined
+    out.push([c, c, { ...under?.[2], hide: true }])
+    if (under && under[1] > c) at = c + 1
+    else if (under) at = runs[++i]?.[0] ?? 0
+  }
+  upTo(Infinity)
+  return out
 }
 
 /** pixel heights of every non-default row: explicit heights / hidden rows win over font-grown ones */

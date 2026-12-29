@@ -1,9 +1,9 @@
-import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
+import { applyTint, BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
-import { dict } from '../dict'
+import { dict, own } from '../dict'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -14,6 +14,17 @@ export const HIGHLIGHT: Record<string, string> = dict({
 /** a WordprocessingML color (six hex digits; `auto` and anything else: none) as `#rrggbb` */
 export const hexColor = (v: string | undefined): string | undefined =>
   v && v !== 'auto' && /^[0-9a-fA-F]{6}$/.test(v) ? '#' + v.toLowerCase() : undefined
+
+const THEME_NAMES: Record<string, string> = dict({
+  dark1: 'dk1', text1: 'dk1', light1: 'lt1', background1: 'lt1', dark2: 'dk2', text2: 'dk2', light2: 'lt2', background2: 'lt2', hyperlink: 'hlink', followedHyperlink: 'folHlink',
+})
+/** the color `w:themeColor` names, made lighter or darker by `w:themeTint` or `w:themeShade` (two hex digits: what stays of it) */
+export function themeHex(theme: Theme, a: Record<string, string>): string | undefined {
+  const color = own(theme.colors, THEME_NAMES[a.themeColor] ?? a.themeColor)
+  if (!color) return undefined
+  const part = (v: string | undefined) => (/^[0-9a-f]{2}$/i.test(v ?? '') ? parseInt(v!, 16) / 255 : 1)
+  return applyTint(applyTint(color, part(a.themeShade) - 1), 1 - part(a.themeTint))
+}
 
 /** the share of `w:color` in a shading pattern (0 to 1; `pct12`, `pct37`… have a half more); stripes and crosses: a quarter, as from a DOC file */
 function patternShare(val: string | undefined): number {
@@ -51,14 +62,19 @@ export function border(el: XEl | undefined): Border | undefined | null {
 export const borderCss = (b: Border | null | undefined): string | undefined =>
   b === null ? 'none' : b ? `${b.w}pt ${b.style} ${b.color}` : undefined
 
-/** the font an rFonts element names (theme fonts resolved) */
+const EMPHASIS: Record<string, RunStyle['em']> = dict({ dot: 'dot', comma: 'comma', circle: 'circle', underDot: 'underDot' })
+
+/** the font an rFonts element names for Latin text (theme fonts resolved) */
 export function fontName(rf: XEl, theme: Theme): string | undefined {
-  const th = rf.a.asciiTheme ?? rf.a.hAnsiTheme
-  if (th) return th.startsWith('major') ? theme.major : theme.minor
-  return rf.a.ascii ?? rf.a.hAnsi ?? rf.a.cs ?? rf.a.eastAsia
+  return themeFont(rf.a.asciiTheme ?? rf.a.hAnsiTheme, theme) ?? rf.a.ascii ?? rf.a.hAnsi
+}
+/** the font of the theme such an attribute stands for: `minorHAnsi`, `majorEastAsia`, `minorBidi`, … */
+function themeFont(name: string | undefined, theme: Theme): string | undefined {
+  if (!name) return undefined
+  const kind = name.startsWith('major') ? 'major' : 'minor'
+  return (/EastAsia$/.test(name) ? theme.ea?.[kind] : /Bidi$/.test(name) ? theme.cs?.[kind] : undefined) || theme[kind]
 }
 
-const fontOf = (rf: XEl, theme: Theme): string | undefined => cssFont(fontName(rf, theme))
 
 /*
  * "None" is a value: a color `auto`, a highlight `none`, a shading that shows nothing, a border `nil`, a letter spacing
@@ -77,12 +93,40 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'caps': s.caps = onOff(c); break
       case 'smallCaps': s.smallCaps = onOff(c); break
       case 'vanish': s.vanish = onOff(c); break
-      case 'u': s.u = c.a.val ?? 'single'; break
+      case 'u': s.u = c.a.val ?? 'single'; s.uc = hexColor(c.a.color); break
+      case 'outline': s.outline = onOff(c); break
+      case 'shadow': s.shadow = onOff(c); break
+      case 'emboss': s.emboss = onOff(c); break
+      case 'imprint': s.imprint = onOff(c); break
+      case 'bdr': s.bdr = border(c) ?? undefined; break
+      case 'position': { const v = num(c.a.val); if (v !== undefined) s.pos = v ? Math.max(-1584, Math.min(1584, v / 2)) : undefined; break }
+      case 'em': s.em = EMPHASIS[c.a.val]; break
       case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
-      case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }
+      case 'rFonts': {
+        // (each script on its own: what the element leaves out the style says)
+        const f = cssFont(fontName(c, theme))
+        if (f) s.font = f
+        const ea = cssFont((c.a.eastAsiaTheme && theme.ea?.[c.a.eastAsiaTheme.startsWith('major') ? 'major' : 'minor']) || c.a.eastAsia)
+        if (ea) s.fontEa = ea
+        const cs = cssFont((c.a.cstheme && theme.cs?.[c.a.cstheme.startsWith('major') ? 'major' : 'minor']) || c.a.cs)
+        if (cs) s.fontCs = cs
+        if (c.a.hint) s.hintEa = c.a.hint === 'eastAsia'
+        break
+      }
+      case 'szCs': { const v = num(c.a.val); if (v) s.szCs = v / 2; break }
+      case 'bCs': s.bCs = onOff(c); break
+      case 'iCs': s.iCs = onOff(c); break
+      case 'rtl': s.rtl = onOff(c); break
+      case 'cs': s.cs = onOff(c); break
       case 'highlight': { const h = HIGHLIGHT[c.a.val]; if (h || c.a.val === 'none') s.hl = h; break }
       case 'shd': s.shd = shading(c); break
+      case 'lang': {
+        if (c.a.val) s.lang = c.a.val
+        if (c.a.eastAsia) s.langEa = c.a.eastAsia
+        if (c.a.bidi) s.langBidi = c.a.bidi
+        break
+      }
       case 'vertAlign': s.va = c.a.val === 'superscript' ? 'sup' : c.a.val === 'subscript' ? 'sub' : undefined; break
       case 'spacing': { const v = num(c.a.val); if (v !== undefined) s.spacing = v ? v / 20 : undefined; break }
     }
@@ -169,16 +213,19 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         const b = border(kid(c, 'bottom'))
         const l = border(kid(c, 'left') ?? kid(c, 'start'))
         const r = border(kid(c, 'right') ?? kid(c, 'end'))
+        const m = border(kid(c, 'between'))
         // (null: the side is said to have none)
         if (t !== undefined) ps.bTop = t ?? undefined
         if (b !== undefined) ps.bBottom = b ?? undefined
         if (l !== undefined) ps.bLeft = l ?? undefined
         if (r !== undefined) ps.bRight = r ?? undefined
+        if (m !== undefined) ps.bBetween = m ?? undefined
         break
       }
       case 'keepNext': ps.keepNext = onOff(c); break
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break
+      case 'suppressLineNumbers': ps.noLineNumbers = onOff(c); break
       case 'contextualSpacing': ps.contextual = onOff(c); break
       case 'bidi': ps.bidi = onOff(c); break
       case 'pageBreakBefore': ps.pageBreakBefore = onOff(c); break
@@ -248,6 +295,8 @@ export interface ResolvedTableStyle {
   rs: RunStyle
   /** of all of the table: its w:tblPr and w:tcPr, and what a `wholeTable` condition adds */
   whole: TableRegion
+  /** see `TableLook.gap` */
+  gap?: number
   /** rows and columns in a band */
   band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
@@ -262,6 +311,17 @@ function lines(el: XEl | undefined): TableRegion['borders'] | undefined {
   const out: NonNullable<TableRegion['borders']> = {}
   for (const k of LINE_SIDES) if (read[k] !== undefined) out[k] = borderCss(read[k])
   return Object.keys(out).length ? out : undefined
+}
+
+/**
+ * The room between two cells, pt. The file gives half of it: a table of a web page with a `cellspacing` of 2 px (30
+ * twips) is 15 in Word. (22 in is the widest page Word has.)
+ */
+function cellGap(tblPr: XEl | undefined): number | undefined {
+  const el = kid(tblPr, 'tblCellSpacing')
+  const w = num(el?.a.w)
+  if (w === undefined || (el!.a.type ?? 'dxa') !== 'dxa') return undefined
+  return Math.max(0, Math.min(w, 31680)) / 10
 }
 
 /** what a w:tcPr of a style says of a part's cells */
@@ -476,6 +536,11 @@ export class StyleSheet {
     return this.defs.has(id)
   }
 
+  /** the name of a style of any kind (a built-in one's is the English one in every language of Word) */
+  nameOf(id: string): string | undefined {
+    return this.defs.get(id)?.name
+  }
+
   /** Paragraph styles offered in the style picker (Normal, Title, Heading 1…). */
   quickStyles(): StyleInfo[] {
     const pretty = (n: string) => n.replace(/^heading (\d)$/i, 'Heading $1').replace(/^\w/, (c) => c.toUpperCase())
@@ -540,6 +605,7 @@ export class StyleSheet {
       r.band = [num(kid(tblPr, 'tblStyleRowBandSize')?.a.val) ?? r.band[0], num(kid(tblPr, 'tblStyleColBandSize')?.a.val) ?? r.band[1]]
       const borders = lines(kid(tblPr, 'tblBorders'))
       const mar = kid(tblPr, 'tblCellMar')
+      r.gap = cellGap(tblPr) ?? r.gap
       r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
       r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
@@ -568,11 +634,13 @@ export class StyleSheet {
     const size = (name: string, n: number | undefined) => Math.max(1, Math.trunc(num(kid(tblPr, name)?.a.val) ?? n ?? 1) || 1)
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
+    const gap = cellGap(tblPr) ?? ts.gap
     return {
       style,
       band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
+      ...(gap ? { gap } : {}),
     }
   }
 

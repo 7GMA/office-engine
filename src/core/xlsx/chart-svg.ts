@@ -12,7 +12,7 @@
 import { dict } from '../dict'
 import { lineHeight, pathData, Svg, textWidth, wrap, type Paint, type Pt, type Span } from '../diagram/svg'
 import { cssFont } from '../fonts'
-import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, FillLook, LineLook, TextLook, Trendline } from './chart'
+import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, FillLook, LineLook, OfPie, TextLook, Trendline } from './chart'
 import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
@@ -397,6 +397,7 @@ function legendSize(entries: LegendEntry[], vertical: boolean, size: number, max
 
 /** a pie (its first series) or a doughnut (a ring per series, the first innermost, as Excel draws them) */
 function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) {
+  if (g.ofPie) return drawOfPie(svg, m, g, g.ofPie, box, chart)
   const rings = g.type === 'doughnut' ? g.series : g.series.slice(0, 1)
   const s0 = rings[0]
   // slices are exploded only where there is one ring
@@ -414,23 +415,106 @@ function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) 
   for (const l of labels) drawLabel(svg, m, l.label, l.place, chart)
 }
 
-function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { cx: number; cy: number; rin: number; rout: number; outside: boolean; explode: boolean; labels: { label: PointLabel; place: LabelPlace }[] }) {
+/** the points of a series that a pie of pie or bar of pie takes into its second plot */
+export function splitPoints(s: ChartSeries, o: OfPie): number[] {
+  const n = s.values.length
+  const size = s.values.map((v) => (v ? Math.abs(v) : 0))
+  const all = s.values.map((_, k) => k)
+  if (o.split === 'cust') return all.filter((k) => s.points[k]?.second)
+  if (o.split === 'val') return all.filter((k) => size[k] < (o.at ?? 0))
+  if (o.split === 'percent') {
+    const total = size.reduce((a, b) => a + b, 0)
+    return all.filter((k) => (size[k] / total) * 100 < (o.at ?? 0))
+  }
+  const last = o.split === 'pos' && o.at !== undefined ? Math.min(n, Math.max(0, Math.floor(o.at))) : Math.ceil(n / 3)
+  return all.slice(n - last)
+}
+
+/** a pie with some of its points in a second pie, or a stacked column, beside it */
+function drawOfPie(svg: Svg, m: ChartModel, g: ChartGroup, o: OfPie, box: Box, chart: Size) {
+  const s = g.series[0]
+  const n = s.values.length
+  const size = s.values.map((v) => (v ? Math.abs(v) : 0))
+  const total = size.reduce((a, b) => a + b, 0)
+  if (!total) return
+  const second = splitPoints(s, o)
+  const taken = new Set(second)
+  const first = s.values.map((_, k) => k).filter((k) => !taken.has(k))
+  const sum = second.reduce((a, k) => a + size[k], 0)
+  // the series with "Other" as the point after its last
+  const all: ChartSeries = { ...s, values: [...s.values, sum], cats: [...s.cats, 'Other'] }
+  const outside = !!s.labels && (s.labels.pos === 'outEnd' || s.labels.pos === 'bestFit')
+  // the two plots and the gap between them, in diameters of the pie: as large as the box holds
+  const k = o.size / 100
+  const wide = o.bar ? k / 2 : k
+  const gap = (g.gapWidth / 100) * ((1 + wide) / 2)
+  const d = Math.max(8, Math.min(box.w / (1 + gap + wide), box.h / Math.max(1, k)) * (outside ? 0.75 : 0.92))
+  const r = d / 2
+  const cy = box.y + box.h / 2
+  const left = box.x + (box.w - d * (1 + gap + wide)) / 2
+  const cx = left + r
+  const x2 = left + d * (1 + gap)
+  const labels: { label: PointLabel; place: LabelPlace }[] = []
+  const ring = { rin: 0, outside, explode: true, total, labels }
+  // "Other" faces the second plot: its middle is at 3 o'clock, the rest follow it round
+  const half = (sum / total) * Math.PI
+  drawRing(svg, m, g, all, { ...ring, cx, cy, rout: r, order: sum ? [n, ...first] : first, start: sum ? -half : -Math.PI / 2 })
+  if (sum) {
+    const r2 = r * k
+    if (o.lines) {
+      const paint = linePaint(o.lines)
+      const [tx, ty] = o.bar ? [x2, r2] : [x2 + r2, r2]
+      for (const side of [-1, 1]) svg.line(cx + r * Math.cos(half), cy + side * r * Math.sin(half), tx, cy + side * ty, paint)
+    }
+    if (!o.bar) drawRing(svg, m, g, all, { ...ring, cx: x2 + r2, cy, rout: r2, order: second, start: -Math.PI / 2 })
+    else {
+      const w = r2
+      let y = cy - r2
+      for (const p of second) {
+        if (!size[p]) continue
+        const h = (size[p] / sum) * r2 * 2
+        const look = sliceLook(s, p)
+        svg.rect(x2, y, w, h, { fill: fillPaint(svg, look.fill, look.look), stroke: s.line?.color ?? '#ffffff', sw: s.line ? Math.max(0.75, s.line.width * PX) : 1 })
+        const label = labelShown(s, p) ? pointLabel(m, s, p, { share: size[p] / total }, outside ? '; ' : '\n') : undefined
+        if (label) {
+          const out = outside || label.settings.pos === 'outEnd'
+          const place: LabelPlace = out ? { x: x2 + w + 4, y: y + h / 2, anchor: 'start' } : { x: x2 + w / 2, y: y + h / 2, anchor: 'middle', on: { ...look, w, h } }
+          labels.push({ label, place })
+        }
+        y += h
+      }
+    }
+  }
+  oneColor(m, labels)
+  for (const l of labels) drawLabel(svg, m, l.label, l.place, chart)
+}
+
+/** how point `k` of a pie is filled */
+const sliceLook = (s: ChartSeries, k: number) => {
+  const pt = s.points[k]
+  return { fill: pt?.color ?? s.fill, look: pt?.look ?? (pt?.color ? undefined : s.look) }
+}
+
+function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { cx: number; cy: number; rin: number; rout: number; outside: boolean; explode: boolean; labels: { label: PointLabel; place: LabelPlace }[]; order?: number[]; start?: number; total?: number }) {
   const { cx, cy, rin, rout: r, outside } = o
   // a negative value is a slice of its magnitude, as in Excel; its label keeps the sign
   const vals = s.values.map((v) => (v ? Math.abs(v) : 0))
-  const total = vals.reduce((a, b) => a + b, 0)
-  if (!total) return
-  let a = ((g.firstSliceAng - 90) * Math.PI) / 180
+  // (a pie of pie draws some of the points; their shares are of them all)
+  const order = o.order ?? vals.map((_, k) => k)
+  const round = order.reduce((a, k) => a + vals[k], 0)
+  if (!round) return
+  let a = o.start ?? ((g.firstSliceAng - 90) * Math.PI) / 180
   const n = (x: number) => Math.round(x * 100) / 100
-  vals.forEach((v, k) => {
+  order.forEach((k) => {
+    const v = vals[k]
     if (!v) return
-    const sweep = (v / total) * Math.PI * 2
+    const sweep = (v / round) * Math.PI * 2
     const mid = a + sweep / 2
     const off = o.explode ? ((s.points[k]?.explosion ?? 0) / 100) * r : 0
     const ox = cx + off * Math.cos(mid)
     const oy = cy + off * Math.sin(mid)
-    const pt = s.points[k]
-    const fill = fillPaint(svg, pt?.color ?? s.fill ?? '#4472c4', pt?.look ?? (pt?.color ? undefined : s.look))
+    const slice = sliceLook(s, k)
+    const fill = fillPaint(svg, slice.fill ?? '#4472c4', slice.look)
     const stroke = s.line?.color ?? '#ffffff'
     const sw = s.line ? Math.max(0.75, s.line.width * PX) : 1
     const at = (rr: number, ang: number): Pt => ({ x: ox + rr * Math.cos(ang), y: oy + rr * Math.sin(ang) })
@@ -451,7 +535,7 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
         : `M${n(ox)} ${n(oy)} L${n(p1.x)} ${n(p1.y)} A${n(r)} ${n(r)} 0 ${large} 1 ${n(p2.x)} ${n(p2.y)} Z`
       svg.path(d, { fill, stroke, sw })
     }
-    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
+    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / (o.total ?? round) }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
     if (label) {
       const pos = label.settings.pos
       const out = outside || pos === 'outEnd'
@@ -459,7 +543,7 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
       const p = at(lr, mid)
       const anchor = out ? (Math.cos(mid) >= 0 ? 'start' : 'end') : 'middle'
       // the slice's room where the label stands: its chord there, and the ring's width
-      const on = out ? undefined : { fill: pt?.color ?? s.fill, look: pt?.look ?? (pt?.color ? undefined : s.look), w: 2 * lr * Math.sin(Math.min(sweep, Math.PI) / 2), h: r - rin }
+      const on = out ? undefined : { ...slice, w: 2 * lr * Math.sin(Math.min(sweep, Math.PI) / 2), h: r - rin }
       o.labels.push({ label, place: { x: p.x, y: p.y, anchor, on } })
     }
     a += sweep
@@ -918,8 +1002,14 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
       const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
       const major = catAxis?.major !== undefined && catAxis.major >= 1 ? Math.floor(catAxis.major) : undefined
-      const stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
-      const step = major ?? every(band)
+      let stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
+      let step = major ?? every(band)
+      // left to Excel, steps of a month and more are whole months (1, 2, 3 or 6) or years, not so many days
+      if (!major && catAxis?.skip === undefined) {
+        if (stepUnit === 'days' && step >= 28) [step, stepUnit] = [Math.ceil(step / 31), 'months']
+        if (stepUnit === 'months' && step > 6) [step, stepUnit] = [Math.ceil(step / 12), 'years']
+        else if (stepUnit === 'months' && step > 3) step = 6
+      }
       const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
       const k = major && ticks.length > 1 ? every((ticks[1].i - ticks[0].i) * band) : 1
       shown = ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, f, m.date1904) }))

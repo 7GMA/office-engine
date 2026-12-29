@@ -6,8 +6,8 @@
  * Used by the engine (a source that is not an Office package) and by File → Open.
  */
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
-import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
-import { DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
+import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sepDirective, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
 import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
@@ -16,10 +16,11 @@ import { dict } from './dict'
 import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
 import { utf8Stats } from './encoding'
-import { describeBinary, isZip, unreadText } from './filetype'
+import { describeBinary, isZip, pageInstead, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
+import { titlesOf } from './markdown/titles'
 import { BOLD, CODE, ITALIC, STRIKE, SUB, SUP, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
@@ -187,38 +188,6 @@ export const decodeText = (b: Uint8Array, type?: string, encoding?: string, onWa
 /** a web page saved as one file (MHTML: a MIME message whose parts are the HTML and its pictures) */
 export const isMhtml = (text: string) => /^\s*(?:(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n)+/i.test(text) && /^Content-Type:\s*(?:multipart\/related|text\/html)/im.test(text.slice(0, 2048))
 
-/** The HTML part of an MHTML file (decoded from quoted-printable or base64), or the text when it has none. */
-export function mhtmlToHtml(text: string): string {
-  const lf = text.replace(/\r\n?/g, '\n')
-  const header = (h: string, name: string) => new RegExp(`^${name}:\\s*([^\\n]*(?:\\n[ \\t][^\\n]*)*)`, 'im').exec(h)?.[1].replace(/\n[ \t]+/g, ' ')
-  const boundary = /boundary="?([^"\s;]+)"?/i.exec(lf.slice(0, lf.indexOf('\n\n') < 0 ? 2048 : lf.indexOf('\n\n')))?.[1]
-  const parts = boundary ? lf.split(`--${boundary}`).slice(1) : [lf]
-  for (const part of parts) {
-    const cut = part.indexOf('\n\n')
-    if (cut < 0) continue
-    const head = part.slice(0, cut)
-    if (!/^\s*text\/html/i.test(header(head, 'Content-Type') ?? '') && boundary) continue
-    let body = part.slice(cut + 2)
-    const how = (header(head, 'Content-Transfer-Encoding') ?? '').trim().toLowerCase()
-    const charset = /charset="?([^"\s;]+)/i.exec(header(head, 'Content-Type') ?? '')?.[1] ?? 'utf-8'
-    let bytes: Uint8Array
-    if (how === 'base64') {
-      const bin = atob(body.replace(/[^A-Za-z0-9+/=]/g, ''))
-      bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0))
-    } else if (how === 'quoted-printable') {
-      const raw = body.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
-      bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0))
-    } else bytes = new TextEncoder().encode(body)
-    try {
-      body = new TextDecoder(charset).decode(bytes)
-    } catch {
-      body = new TextDecoder().decode(bytes)
-    }
-    return body
-  }
-  return text
-}
-
 /** extensions that do not tell what a text is, and those of web pages that are not in PLAIN_EXT: the content decides */
 const UNTOLD_EXT = new Set(['dat', 'data', 'prn', 'tmp', 'shtml', 'xht', 'mht', 'mhtml'])
 
@@ -243,15 +212,18 @@ function sniff(text: string, whole: boolean, other = false): PlainFormat {
   ) {
     return 'html'
   }
+  const directive = sepDirective(t)
+  if (directive) return directive.sep === '\t' ? 'tsv' : 'csv'
   const lines = t.split(/\r\n|\r|\n/)
   // the head ends mid-line
   if (!whole) lines.pop()
   const rows = lines.filter((l) => l.trim()).slice(0, 20)
   if (rows.length >= 2) {
-    const sep = detectSeparator(rows[0])
+    const sep = detectSeparator(rows.join('\n'))
     const cols = (l: string) => parseCsv(l, sep)[0]?.length ?? 0
     const n = cols(rows[0])
-    if (n >= 2 && rows.every((l) => cols(l) === n)) return sep === '\t' ? 'tsv' : 'csv'
+    // (`--|--` under the first line is a table of Markdown)
+    if (n >= 2 && rows.every((l) => cols(l) === n) && !(sep === '|' && /^[\s:|-]+$/.test(rows[1]))) return sep === '\t' ? 'tsv' : 'csv'
   }
   return 'text'
 }
@@ -283,6 +255,9 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (code && inner) return 'code'
     throw new Error(`${name ? `“${name}”` : 'The file'} is a gzip file: only gzip-compressed CSV / text / Markdown / HTML / SVG and diagram files open (.svgz, .csv.gz…)`)
   }
+  // (an SVG picture under the name of another one is shown, as a browser shows it)
+  const page = language || isSvg(new TextDecoder().decode(head)) ? null : pageInstead(ext, head)
+  if (page) throw new Error(page)
   const mime = MIME[(type ?? '').split(';')[0].trim().toLowerCase()]
   if (!isText(head, !!byExt || code || !!mime)) {
     if (byExt) {
@@ -311,7 +286,7 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
 /** a diagram's pictures, or (when it cannot be drawn) why, and its source; `undrawn` is told why */
 function diagramParas(lang: DiagramLang, src: string, undrawn?: (why: string) => void): ImportPara[] {
   try {
-    return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: `${DIAGRAM_NAME[lang]} diagram` } }))
+    return renderDiagrams(lang, src).map((img) => ({ runs: [], align: 'center', image: { ...img, alt: diagramAlt(lang, img) } }))
   } catch (e) {
     const why = `${DIAGRAM_NAME[lang]} diagram not drawn: ${(e as Error).message || 'unknown error'}`
     undrawn?.(why)
@@ -376,9 +351,12 @@ function markdownDocument({ units }: SourceUnits): ImportPara[] {
   })
 }
 
-/** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
-export function markdownParas(md: string): ImportPara[] {
-  return markdownDocument(unitsOfSource(heldText(md).text))
+/** Markdown: the document of the blocks the Markdown reader finds (`titles` is told those of its links and pictures, see markdown/titles); the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
+export function markdownParas(md: string, titles?: (of: Record<string, string>) => void): ImportPara[] {
+  const read = unitsOfSource(heldText(md).text)
+  const of = titles && titlesOf(read.marked)
+  if (of) titles(of)
+  return markdownDocument(read)
 }
 
 const DIAGRAM_CLASS = /\b(mermaid|plantuml|graphviz)\b/gi
@@ -443,7 +421,7 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
@@ -454,7 +432,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
       return parasToDocx(textToParas(text.slice(0, endOfText(text))))
     case 'markdown':
-      return parasToDocx(markdownParas(text))
+      return parasToDocx(markdownParas(text, titles))
     case 'html':
       if (isExcelHtml(name, type)) {
         const sheets = htmlToSheets(text)

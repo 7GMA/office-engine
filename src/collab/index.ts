@@ -69,6 +69,7 @@ interface AnyAdapter extends Adapter<unknown> {
   captures(method: keyof Methods): boolean
   intercept(method: keyof Methods, args: unknown[]): Promise<unknown> | undefined
   submit?: (op: never) => Promise<unknown>
+  submitAll?: (ops: never[]) => Promise<unknown[]>
   push?: (op: never, undo: never) => void
   nextId?: () => string
   onPresence?: (p: never) => void
@@ -95,11 +96,13 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const store = keep === true ? indexedUnsent() : keep || undefined
   const session = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
   adapter.submit = (op) => session.submit(op)
+  adapter.submitAll = (ops) => session.submitAll(ops)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'
   if (adapter instanceof XlsxCollab) adapter.live = live
+  if (adapter instanceof PptxCollab) adapter.parts = () => session.parts
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle() }
   client.interceptor = (method, args) => {
     if (!adapter.captures(method)) return undefined
@@ -110,9 +113,13 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
     return adapter.intercept(method, args)
   }
   const offs = [
-    session.on('peers', (peers) => setPeers(client, peers)),
+    session.on('peers', (peers) => {
+      setPeers(client, peers)
+      // (connected again, perhaps with another site, and not said to be live until what is pending got through)
+      if (session.status === 'offline') adapter.setSite?.(session.site)
+    }),
     session.on('status', (s) => {
-      if (s === 'live') adapter.setSite?.(session.site)
+      if (s === 'live' || s === 'offline') adapter.setSite?.(session.site)
     }),
   ]
   return {
@@ -155,5 +162,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
+export { CSV_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

@@ -17,6 +17,7 @@ import { framesOf, groupElement, grown, grownHeight, pictureElement, turnedSize 
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
 import { over, type Env, type FieldValues } from './env'
+import { ART_COLOR, artLines } from '../wordart'
 import { flow, type FlowInput } from './flow'
 import { PX } from './para'
 
@@ -35,6 +36,8 @@ export interface DocxDrawOptions {
   timeZone?: string
   /** what the pages may hold, in units of drawing (default 25M, about 1.5 GB); a test lowers it */
   limit?: number
+  /** name on every drawing command what it is content of (`DrawItem.tag`), for a tagged PDF */
+  tagged?: boolean
 }
 
 /** the colors of tracked changes' authors, as the view gives them (in the order authors are met) */
@@ -76,6 +79,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     decimal: input.meta.decimal,
     addSpace: input.meta.addSpace,
     breakShort: input.meta.breakShort,
+    behind: input.meta.back,
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
     warn,
     authorColor: (author) => {
@@ -92,7 +96,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
   // (a date read in a time zone: the fields format it by its parts, which are those of the zone)
   const zone = opts.timeZone !== undefined ? checkTimeZone(opts.timeZone) : undefined
   const now = zone ? inTimeZone(opts.now ?? new Date(), zone) : opts.now
-  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}) })
+  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
@@ -178,7 +182,8 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
   }
   // (a line has no height, or no width)
   if (x.diagram && (w || h)) {
-    const items = await diagram(x.diagram)
+    const items = [...(await diagram(x.diagram))]
+    for (const { wm, box } of x.arts ?? []) (await wordArt(env, wm, box.w, box.h)).draw(box.x, box.y, items)
     return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
   }
   if (x.wm && w && h) return wordArt(env, x.wm, w, h)
@@ -243,30 +248,20 @@ async function textBox(env: Env, x: Extract<Inline, { t: 'box' }>, w: number, h:
   }
 }
 
-/** WordArt text (a watermark) stretched across its shape, turned and faded as it says */
+/** WordArt text (a watermark) stretched to its shape, as wide and as high, turned and faded as it says */
 async function wordArt(env: Env, wm: NonNullable<Extract<Inline, { t: 'shape' }>['wm']>, w: number, h: number): Promise<Obj> {
-  const fill: Rgba = parseColor(wm.color ?? '#c0c0c0') ?? { r: 192, g: 192, b: 192, a: 1 }
-  const size = 100
-  const line = await textLine(env.fonts, wm.text, { font: wm.font ?? env.font, size, color: fill }, { onMissing: (f) => env.missing(f) })
-  const k = line.width > 0 ? Math.min(w / line.width, h / (size * 1.1)) : 1
+  const fill: Rgba = parseColor(wm.color ?? ART_COLOR) ?? { r: 192, g: 192, b: 192, a: 1 }
+  const lines: { at: Matrix; items: DrawItem[] }[] = []
+  for (const { text, size, base } of artLines(wm.text, h)) {
+    const line = await textLine(env.fonts, text, { font: wm.font ?? env.font, size: 100, color: fill, bold: wm.b, italic: wm.i }, { onMissing: (f) => env.missing(f) })
+    if (line.width > 0) lines.push({ at: [w / line.width, 0, 0, size / 100, -w / 2, base], items: line.items })
+  }
   return {
     w,
     h,
     draw: (x0, y0, out) => {
-      const cx = x0 + w / 2
-      const cy = y0 + h / 2
-      const a = ((wm.rot ?? 0) * Math.PI) / 180
-      const cos = Math.cos(a) * k
-      const sin = Math.sin(a) * k
-      // the text's middle at the shape's middle, its baseline a third of the size below
-      const tx = -line.width / 2
-      const ty = size * 0.35
-      out.push({
-        t: 'group',
-        transform: [cos, sin, -sin, cos, cx + cos * tx - sin * ty, cy + sin * tx + cos * ty],
-        ...(wm.opacity !== undefined && wm.opacity < 1 ? { opacity: wm.opacity } : {}),
-        items: line.items,
-      })
+      const turned = multiply(rotate(wm.rot ?? 0, 0, 0), translate(x0 + w / 2, y0 + h / 2))
+      for (const { at, items } of lines) out.push({ t: 'group', transform: multiply(at, turned), ...(wm.opacity !== undefined && wm.opacity < 1 ? { opacity: wm.opacity } : {}), items })
     },
   }
 }

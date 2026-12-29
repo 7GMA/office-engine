@@ -70,7 +70,7 @@ describe('File menu entries', () => {
     const v = await viewer({ src: 'samples/sample.xlsx', editable: true })
     const labels = await v.menuLabels()
     expect(labels).toContain('Import CSV into new sheet…')
-    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'CSV (current sheet)', 'TSV (current sheet)']))
+    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'Web page (current sheet)', 'CSV (current sheet)', 'TSV (current sheet)']))
   })
 
   test('presentations', async () => {
@@ -147,7 +147,7 @@ describe('Download as', () => {
       ['samples/sample.xlsx', 0, 'Sales by region'],
     ] as const) {
       const v = await viewer({ src })
-      const html = await v.downloadAs('Web page')
+      const html = await v.downloadAs(src.endsWith('xlsx') ? 'Web page (current sheet)' : 'Web page')
       expect(html.name).toMatch(/^sample\.html$/)
       expect(html.text.startsWith('<!doctype html>')).toBe(true)
       expect(html.text).toContain(needle)
@@ -256,7 +256,7 @@ describe('Download as', () => {
     expect(q.words.join(' ')).toContain('Sales by region')
   })
 
-  test('a long sheet: printed page by page; its web page as short tables, cells cut to fit instead of clipped', async () => {
+  test('a long sheet: printed page by page; its web page as short tables, with every text whole', async () => {
     const v = await viewer({ src: 'samples/sample.xlsx' })
     await v.page.locator('.de-tab[role=tab]', { hasText: 'Data' }).click()
     await v.page.waitForFunction(() => document.querySelector('.de-tab[aria-selected=true]')?.textContent === 'Data')
@@ -271,10 +271,11 @@ describe('Download as', () => {
     expect(p.words.join(' ')).toContain(`1 Item 1 651 ${ratio}`)
     expect(p.words.join(' ')).toContain('5000 Item 5000')
     // the web page: sheetPrintable's tables (it waits for the whole sheet)
-    const html = (await v.downloadAs('Web page')).text
+    const html = (await v.downloadAs('Web page (current sheet)')).text
     expect((html.match(/<tr/g) ?? []).length).toBe(5001)
     expect((html.match(/<table/g) ?? []).length).toBeGreaterThanOrEqual(50)
-    expect(html).not.toContain('overflow: hidden;">')
+    // (a text that may meet the next cell in another font is clipped there, not cut: #654)
+    expect(html).toContain('overflow: hidden;">Item 5000</td>')
   })
 })
 

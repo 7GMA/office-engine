@@ -24,6 +24,11 @@ export interface RRun {
   /** the run of the file it stands where it stands, when that is not `src` (DOCX, see `Stands` of core/docx/types) */
   in?: unknown
   sd?: boolean
+  /** the text of a content control's prompt, shown while it has no answer (DOCX) */
+  ph?: boolean
+  /** a field's result: which field, and of which kind (DOCX) */
+  fld?: string
+  fn?: number
   /** an object's size: one of none shows nothing */
   w?: number
   h?: number
@@ -188,7 +193,7 @@ export function rebaseRuns<R extends RRun>(cur: R[], from: R[], to: R[]): { runs
 }
 
 /** what takes no room and shows nothing: a field's mark, its instruction, markup only carried along (DOCX) */
-const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
+export const quiet = (r: RRun) => r.t === 'shape' && !r.w && !r.h
 
 /** how many fields inside one another a caret is moved out of */
 const MAX_NESTED = 64
@@ -260,6 +265,21 @@ export function outOfField(runs: RRun[], o: number): number {
       continue
     }
     return runs.slice(0, j).reduce((n, r) => n + rlen(r), 0)
+  }
+}
+
+/**
+ * The first text of [a, b) that says how text put in its place looks: not marked as deleted, not a content control's
+ * prompt, not in one of the spans `not` (in order)
+ */
+export function firstText<R extends RRun>(runs: R[], a: number, b: number, not: { at: number; end: number }[] = []): R | undefined {
+  let o = a
+  for (const r of sliceRuns(runs, a, b)) {
+    let from = o
+    o += rlen(r)
+    if (r.t !== 'text' || r.ph || (r.tc as { k?: string } | undefined)?.k === 'del') continue
+    for (const x of not) if (from >= x.at && from < x.end) from = x.end
+    if (from < o) return r
   }
 }
 
@@ -539,13 +559,13 @@ export function mapRange<R extends RRun>(runs: R[], a: number, b: number, fn: (r
 /** `run` with a format on it: `s` how it looks, `d` what is written */
 export const formatted = <R extends RRun>(run: R, s: object, d: object): R => ({ ...run, s: { ...(run.s ?? {}), ...s }, d: { ...(run.d ?? {}), ...d } })
 
-/** `fit`: what is written on a run in place of `d`, where that depends on the run */
-export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object): R[] {
+/** `fit`, `look`: what is written on a run in place of `d`, and how it looks in place of `s`, where that depends on the run */
+export function formatRange<R extends RRun>(runs: R[], a: number, b: number, s: object, d: object, fit?: (run: R, d: object) => object, look?: (run: R, s: object) => object): R[] {
   return mapRange(runs, a, b, (x) => {
     const not = untaken(x)
     if (!not) return x
     const taken = (o: object) => Object.fromEntries(Object.entries(o).filter(([k]) => !not.includes(k)))
-    return formatted(x, taken(s), taken(fit ? fit(x, d) : d))
+    return formatted(x, taken(look ? look(x, s) : s), taken(fit ? fit(x, d) : d))
   })
 }
 

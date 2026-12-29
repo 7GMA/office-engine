@@ -232,9 +232,12 @@ const HOST = /[\p{L}\p{N}_.-]*/uy
 const MAIL_NAME = /[a-zA-Z0-9._+-]/
 const MAIL_DOMAIN = /[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+/y
 
-function find(s: string, math: boolean): Found[] {
+/** whether TeX math is read, and also between `\(…\)` and `\[…\]` */
+export type MathMode = boolean | 'brackets'
+
+function find(s: string, math: MathMode): Found[] {
   const out: Found[] = []
-  if (math) for (const m of findMath(s)) out.push({ start: m.start, kind: 'math', end: m.end, tex: m.tex, display: m.delim === '$$' })
+  if (math) for (const m of findMath(s, math === 'brackets')) out.push({ start: m.start, kind: 'math', end: m.end, tex: m.tex, display: m.delim === '$$' })
   // (the run of host characters is read once, however many addresses start in it)
   let hostTo = -1
   let hostOk = false
@@ -418,7 +421,7 @@ const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
 /** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own */
-export function parseInline(s: string, refs: References, math: boolean, tags = false, made?: Construct[]): Inline[] {
+export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[]): Inline[] {
   const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
     if (!made) return undefined
     const c: Construct = { kind, lit: s.slice(from, to), shown, target }
@@ -551,6 +554,7 @@ export function parseInline(s: string, refs: References, math: boolean, tags = f
     items.pop()
     const { href, title, def } = target
     const c = note(open.image ? 'picture' : def ? 'reference' : 'link', open.from - (open.image ? 2 : 1), target.end, s.slice(open.from, i) || href, href)
+    if (c && title) c.title = title
     items.push(open.image ? { t: 'image', src: href, title, def, children, ...(c ? { made: c } : {}) } : { t: 'link', href, title, def, children, ...(c ? { made: c } : {}) })
     if (!open.image) inactive = brackets.length
     return target.end
@@ -670,7 +674,7 @@ export function parseInline(s: string, refs: References, math: boolean, tags = f
           const end = mark.lastIndex
           const c = note('footnote', i, end)!
           // (nothing makes a link of it: it is one piece of the text)
-          if (s[end] !== '(' && s[end] !== '[' && s[end] !== ':' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
+          if (s[end] !== '(' && s[end] !== '[' && !refs.defs.has(normalizeLabel(s.slice(i + 1, end - 1)))) {
             text(s.slice(i, end), c)
             i = end
             continue

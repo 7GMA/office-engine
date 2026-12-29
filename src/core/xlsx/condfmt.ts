@@ -875,7 +875,7 @@ export function mayHaveRules(wb: XlsxWorkbook, sheet: number, d: SheetData): boo
 }
 
 /** what follows the rows of the sheet: from the editor, which keeps it, or read from the file while there is none */
-async function tailOfSheet(wb: XlsxWorkbook, s: { path: string; name: string }): Promise<TailOf> {
+export async function tailOfSheet(wb: XlsxWorkbook, s: { path: string; name: string }): Promise<TailOf> {
   if (wb.tailSource) return wb.tailSource(s)
   let all = plain.get(wb)
   if (!all) plain.set(wb, (all = new Map()))
