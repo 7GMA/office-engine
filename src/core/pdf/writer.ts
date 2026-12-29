@@ -285,7 +285,8 @@ class PdfWriter {
         // the first glyph of a cluster stands for its characters (several for a ligature), the others for none
         const { glyphs, texts } = seen(it)
         glyphs.forEach((g, i) => {
-          if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i])
+          // (a soft hyphen that is drawn is the glyph of the hyphen: it stands for that one in the rest of the text)
+          if (!use.glyphs.get(g)) use.glyphs.set(g, texts[i] === '\u00ad' ? '-' : texts[i])
         })
       }
     }
