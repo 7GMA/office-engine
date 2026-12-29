@@ -866,6 +866,11 @@ export class RichInput {
     this.seen = null
   }
 
+  /** the look of what was deleted at the caret is not that of the text any more (see `goingOn`) */
+  forgetLook() {
+    goingOn.delete(this.host)
+  }
+
   clearSelection() {
     // (text of another box, which may have a caret at the same place)
     mending.delete(this.host)
