@@ -45,6 +45,9 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print-table td { padding: 0 3px 1px; vertical-align: bottom; white-space: pre; }
 .de-print-table.de-print-grid td { border: 1px solid #e2e4e7; }
 .de-print-grid + .de-print-grid { margin-top: -1px; }
+/* the link of a cell looks as its cell does; an address in a text is underlined, as in the grid */
+:where(.de-print-table) a { color: inherit; text-decoration: none; }
+.de-print-table { --de-sheet-link: #1155cc; }
 .de-print-notes { max-width: 640px; margin: 24px auto; padding: 0 16px 16px; background: #fff; }
 .de-print-note { display: flex; gap: 8px; margin-top: 8px; }
 .de-print-note > div { flex: 1; min-width: 0; }
@@ -122,6 +125,7 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
  * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###).
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
  * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped.
+ * So is a text with links in it (they are in a web page only, which has no pages to lay out).
  */
 function fitText(host: HTMLElement) {
   const view = host.ownerDocument.defaultView!
@@ -150,7 +154,16 @@ function fitText(host: HTMLElement) {
     texts.push([a, a.textContent + gap.textContent!.repeat(one > 0 ? Math.min(1000, Math.floor((room - wide) / one + 1e-6)) : 0)], [gap, ''])
   }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
-    const node = el.firstChild
+    const number = el.dataset.deFit === '#'
+    if (!number && el.querySelector('a')) {
+      range.selectNodeContents(el)
+      const t = range.getBoundingClientRect()
+      const b = el.getBoundingClientRect()
+      if (t.left < b.left + el.clientLeft - 0.5 || t.right > b.left + el.clientLeft + el.clientWidth + 0.5) clips.push(el)
+      continue
+    }
+    let node = el.firstChild
+    if (node?.nodeName === 'A' && !node.nextSibling) node = node.firstChild
     if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
     const text = node as Text
     const s = text.data
@@ -162,7 +175,7 @@ function fitText(host: HTMLElement) {
     const right = b.left + el.clientLeft + el.clientWidth + 0.5
     if (t.left >= left && t.right <= right) continue
     const cs = view.getComputedStyle(el)
-    if (el.dataset.deFit === '#') {
+    if (number) {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
       cuts.push([text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
     } else if (RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {

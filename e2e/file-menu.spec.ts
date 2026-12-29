@@ -67,7 +67,7 @@ describe('File menu entries', () => {
     const v = await viewer({ src: 'samples/sample.xlsx', editable: true })
     const labels = await v.menuLabels()
     expect(labels).toContain('Import CSV into new sheet…')
-    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'CSV (current sheet)', 'TSV (current sheet)']))
+    expect(labels).toEqual(expect.arrayContaining(['Excel workbook', 'Web page (current sheet)', 'CSV (current sheet)', 'TSV (current sheet)']))
   })
 
   test('presentations', async () => {
@@ -144,7 +144,7 @@ describe('Download as', () => {
       ['samples/sample.xlsx', 0, 'Sales by region'],
     ] as const) {
       const v = await viewer({ src })
-      const html = await v.downloadAs('Web page')
+      const html = await v.downloadAs(src.endsWith('xlsx') ? 'Web page (current sheet)' : 'Web page')
       expect(html.name).toMatch(/^sample\.html$/)
       expect(html.text.startsWith('<!doctype html>')).toBe(true)
       expect(html.text).toContain(needle)

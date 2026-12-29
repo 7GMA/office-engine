@@ -189,6 +189,8 @@ export interface Methods {
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
   'xlsx.block'(sheet: number, r0: number, r1: number, whole?: boolean, shown?: ShownSigns): BlockOut
   'xlsx.cell'(sheet: number, r: number, c: number): CellDetail | undefined
+  /** the addresses the cells of rows [r0, r1) link to, as [row, column, address] (see `hrefsIn`) */
+  'xlsx.hrefs'(sheet: number, r0: number, r1: number): [number, number, string][]
   /** count and sum of the cells in a range, for the sheet's status bar */
   'xlsx.stats'(sheet: number, range: Range, at?: { r: number; c: number }, shown?: ShownSigns): RangeStats
   /** `sumText` and `averageText` of figures counted before, as the active cell moves within the selection */

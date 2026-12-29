@@ -30,7 +30,7 @@ const fileTexts = { file: { menu: 'Files' } }
 | Rename…                   | ✓                          | ✓                              | ✓                          |
 | Download as (native)      | `.docx`                    | `.xlsx`                        | `.pptx`                    |
 | PDF                       | pages as shown             | current sheet, fit to width    | one slide per page         |
-| Web page                  | `.html`, images inlined    | `.html`                        | `.html`, images inlined    |
+| Web page                  | `.html`, images inlined    | `.html` (current sheet)        | `.html`, images inlined    |
 | Text                      | `.txt`, `.md`              | `.csv`, `.tsv` (current sheet) | `.txt` (incl. notes)       |
 | Document details          | pages, words, characters   | sheets, used range             | slides, slide size         |
 | Print (`Ctrl+P`)          | ✓                          | ✓                              | ✓                          |
