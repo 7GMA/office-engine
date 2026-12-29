@@ -863,6 +863,11 @@ export const en = {
     version: 'PDF version',
     producer: 'PDF producer',
     application: 'Application',
+    /** a note of an annotation, by whom, and one without words */
+    note: 'Note',
+    noteBy: (author: string) => `Note by ${author}`,
+    noteEmpty: 'No text',
+    noteClose: 'Close note',
   },
 
   pptx: {

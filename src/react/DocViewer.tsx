@@ -1297,7 +1297,7 @@ function Viewer(props: DocViewerProps) {
       <div className="de-center" lang={langOf(t)}>{t.bar.noDocument}</div>
     )
   } else if (isPicture) body = <PictureView key={clientKey(client)} client={client} />
-  else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} />
+  else if (isPdf) body = <PdfView key={clientKey(client)} client={client} pdfjs={props.pdfjs} initialZoom={zoom} notes={props.comments !== false} />
   else if (isCode)
     body =
       code === null || shownCode === null ? (
