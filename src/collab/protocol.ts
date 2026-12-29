@@ -148,8 +148,10 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 75: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
+ *   `*`, `?` and `~` as wildcards
  */
-export const OPS_REV = 64
+export const OPS_REV = 75
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

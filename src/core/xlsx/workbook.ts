@@ -7,14 +7,15 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
-import { comparable } from '../find'
+import { comparable, searcher } from '../find'
+import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { readExternalLinks, type ExternalSheet } from './external'
 import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
-import { elapsedFormat, formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
@@ -38,7 +39,7 @@ import { totalsFor, type TotalAt } from './totals'
 import type { TableEnd } from './types'
 import type { TailOf } from './follow'
 import { dateGroup, limits, type Criterion } from './criteria'
-import type { BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
+import type { CellText, BlockOut, BookName, CellDetail, CellOut, ColInfo, FindMatch, FindOptions, FindPart, FindResult, FrozenPanes, Merge, Range, RangeStats, RowAttrs, RowOut, SheetFilter, SheetInfo, SheetProgress, TextRun, WorkbookMeta } from './types'
 
 /** the most rows of a sheet read by pages that the status bar's figures read at once (the rest is said to be left out) */
 export const STATS_PAGED_ROWS = 4_000_000
@@ -1602,8 +1603,7 @@ export class XlsxWorkbook {
   /** Formatted cells for rows [r0, r1); `looks`: with what the conditional formats and table styles make of them (`RowOut.cf`). */
   /** a number as a cell of format `xf` shows it to a reader of `signs` (`ShownSigns`; none: as the file writes it) */
   private formatted(v: number, xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): Formatted {
-    const fmt = signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt
-    return formatValue(v, fmt, this.date1904, false, signs)
+    return formatValue(v, this.shownFormat(xf, signs), this.date1904, false, signs)
   }
 
   async block(sheet: number, r0: number, r1: number, looks: boolean | 'whole' = false, signs?: ShownSigns): Promise<BlockOut> {
@@ -2005,8 +2005,21 @@ export class XlsxWorkbook {
     const r0 = Math.max(0, part.r0 ?? 0)
     const signs = signsOf(opts.shown)
     const norm = (t: string) => comparable(spaced(t, signs), opts.matchCase)
-    const q = norm(query)
+    const q = searcher(spaced(query, signs), opts.matchCase)
+    // (a number is typed with these alone: a query with a letter is in no such text)
+    const digits = /^[\d.,+\-/: %eapm\u2019'\u00a0]*$/i.test(q.literal)
     const xfs = this.styles.xfs
+    // (days come again and again in a column of dates: the text of each is made once)
+    const days = new Map<number, string>()
+    const looks = new Map<number, string>()
+    const shown = (v: number, style: number): string => {
+      const xf = xfs[style] ?? xfs[0]
+      if (!Number.isInteger(v) || !this.kindOf(this.shownFormat(xf, signs)).date) return this.formatted(v, xf, signs).text
+      const key = v * 65536 + style
+      let text = looks.get(key)
+      if (text === undefined) looks.set(key, (text = this.formatted(v, xf, signs).text))
+      return text
+    }
     if (opts.formulas) expandShared(d)
     const scan = (r: number, row: unknown[]) => {
       for (let k = 0; k < row.length; k += 4) {
@@ -2016,14 +2029,15 @@ export class XlsxWorkbook {
         const f = opts.formulas ? d.formulas.get(r * MAX_COL + c) : undefined
         let text: string
         if (f) text = '=' + stripFunctionPrefixes(f)
-        else if (t === T_NUM) text = this.formatted(v as number, xfs[row[k + 3] as number] ?? xfs[0], signs).text
+        else if (t === T_NUM) text = shown(v as number, row[k + 3] as number)
         else if (t === T_SST) text = this.sst[v as number] ?? ''
         else if (t === T_BOOL) text = v ? 'TRUE' : 'FALSE'
         else if (t === T_EMPTY) text = ''
+        else if (t === T_DATE) text = this.dateText(row, k, signs)
         else text = String(v)
         if (!text) continue
-        const h = norm(text)
-        if (!(opts.whole ? h === q : h.includes(q))) continue
+        // (what the cell shows, else what its editor has: 1234 for 1,234, all the digits of a rounded number)
+        if (!q.has(norm(text), opts.whole) && !(digits && !f && (t === T_NUM || t === T_DATE) && this.typedText(row, k, signs, days, (x) => q.has(x, opts.whole)))) continue
         if (total++ >= from && out.length < limit) out.push({ r, c, text })
       }
     }
@@ -2045,6 +2059,110 @@ export class XlsxWorkbook {
     // (there are fewer than were asked from, an edit took some: the last ones)
     if (part.ms === undefined && !r0 && from && total <= from && total) return this.find(sheet, query, opts, { ...part, from: Math.max(0, total - limit) })
     return { matches: out, from, total, rows: next, done: done && next >= end }
+  }
+
+  /** the format a cell with style `xf` is shown in to a reader with `signs` */
+  private shownFormat(xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): string {
+    return (signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt) ?? ''
+  }
+
+  /** the text shown for the date a file has as one (`t="d"`), at `row[k]` */
+  private dateText(row: unknown[], k: number, signs?: ShownSigns): string {
+    const serial = isoToSerial(row[k + 2] as string, this.date1904)
+    return serial === null ? String(row[k + 2]) : this.formatted(serial, this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0], signs).text
+  }
+
+  /**
+   * The format of the text a date is edited as: the reader's short date (`yyyy-mm-dd` without signs), with the time where
+   * it has one, or the time alone. '' for a number that is no date or time of the calendar.
+   */
+  private editFormat(v: number, fmt: string, signs?: ShownSigns): string {
+    if (!isDateFormat(fmt) || v < 0 || v > 2958465 || /\[[hms]+\]/i.test(fmt.replace(/"[^"]*"|\\./g, ''))) return ''
+    const time = Math.round((v - Math.floor(v)) * 86400) > 0
+    return v < 1 ? 'hh:mm:ss' : (signs?.date ?? 'yyyy-mm-dd') + (time ? ' hh:mm:ss' : '')
+  }
+
+  private readonly kinds = new Map<string, { date: boolean; percent: boolean }>()
+  /** what a number format makes of a number, asked for every cell of a sheet */
+  private kindOf(fmt: string) {
+    let k = this.kinds.get(fmt)
+    if (!k) this.kinds.set(fmt, (k = { date: isDateFormat(fmt), percent: isPercentFormat(fmt) }))
+    return k
+  }
+
+  /** whether `is` holds of the text the number at `row[k]` is edited as (`days`: the texts of the days met before) */
+  private typedText(row: unknown[], k: number, signs: ShownSigns | undefined, days: Map<number, string>, is: (text: string) => boolean): boolean {
+    const fmt = this.shownFormat(this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0], signs)
+    const v = row[k + 1] === T_DATE ? isoToSerial(row[k + 2] as string, this.date1904) : (row[k + 2] as number)
+    if (v === null) return false
+    const kind = this.kindOf(fmt)
+    if (kind.date) {
+      const edit = this.editFormat(v, fmt, signs)
+      if (!edit) return false
+      let text = days.get(v)
+      if (text === undefined) {
+        text = formatValue(v, edit, this.date1904).text
+        // (times are all different: they are not kept)
+        if (Number.isInteger(v)) days.set(v, text)
+      }
+      return is(text)
+    }
+    const text = (kind.percent && percentText(v)) || String(v)
+    return is(signs && signs.decimal !== '.' ? text.replace('.', signs.decimal) : text)
+  }
+
+  /**
+   * The texts the value of cell (r, c) is searched and replaced in: a date as it is shown and as it is edited, a
+   * percentage as one, a number with all its digits and, where nothing of it is rounded away, as it is shown.
+   */
+  async cellTexts(sheet: number, r: number, c: number, signs?: ShownSigns): Promise<Iterable<CellText>> {
+    const held = await this.cell(sheet, r, c, false)
+    return held ? this.textsOf(sheet, r, c, held, signs) : []
+  }
+
+  private *textsOf(sheet: number, r: number, c: number, held: CellDetail, signs?: ShownSigns): Generator<CellText> {
+    const typed = (next: string) => ({ input: next })
+    const d = this.sheetsData.get(sheet)!
+    const row = d.rows[r]!
+    const k = colAt(row, c)
+    const serial = held.type === 'date' ? isoToSerial(held.value, this.date1904) : held.type === 'number' ? Number(held.value) : null
+    if (serial === null || !Number.isFinite(serial)) return yield { text: held.value, read: held.quoted ? (next) => ({ input: next, text: true }) : typed }
+    const xf = this.styles.xfs[row[k + 3] as number] ?? this.styles.xfs[0]
+    const fmt = this.shownFormat(xf, signs)
+    const kind = this.kindOf(fmt)
+    if (kind.date) {
+      const edit = this.editFormat(serial, fmt, signs)
+      for (const f of edit && edit !== fmt ? [fmt, edit] : [fmt]) {
+        yield {
+          text: formatValue(serial, f, this.date1904, false, signs).text,
+          read: (next) => {
+            const value = readAsShown(next, serial, f, this.date1904)
+            return value === undefined ? null : { value }
+          },
+        }
+      }
+      return
+    }
+    const theirs = !!signs && (signs.decimal !== '.' || signs.group !== ',')
+    const read = (next: string) => {
+      const n = theirs ? replacedNumber(next, signs!) : next
+      // (what reads as no number to them, yet would as one with a point, stays the text it is)
+      return { input: n ?? next, text: n === null }
+    }
+    const value = (kind.percent && percentText(serial)) || held.value
+    const text = theirs ? value.replace('.', signs!.decimal) : value
+    yield { text, read }
+    const shown = this.formatted(serial, xf, signs).text
+    const plain = shown !== text ? replacedNumber(shown, signs ?? { decimal: '.', group: ',' }) : null
+    if (plain && (plain.endsWith('%') ? Number((Number(plain.slice(0, -1)) / 100).toPrecision(15)) : Number(plain)) === serial) {
+      yield {
+        text: shown,
+        read: (next) => {
+          const n = replacedNumber(next, signs ?? { decimal: '.', group: ',' })
+          return { input: n ?? next, text: theirs && n === null }
+        },
+      }
+    }
   }
 
   /** what cell (r, c) holds, and where it links to (`withLinks`) */
