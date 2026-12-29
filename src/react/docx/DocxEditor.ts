@@ -22,7 +22,7 @@ import { SAVES_SOURCE } from '../../core/plain'
 import { typedHref, type TextLink } from '../../core/url'
 import { titleMarks } from '../../core/markdown/titles'
 import type { DocumentClient } from '../../core/worker/client'
-import { officePicture, PictureError } from '../edit/picture'
+import { officePicture, refusedFormat } from '../edit/picture'
 import { holdsParas, lookOver, lookTyped, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
@@ -3498,7 +3498,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * `file` as a picture of the document (see `officePicture`): the part a run shows, and its size on paper in px.
-   * Undefined for one that cannot be put in: its format is noted in `refused`.
+   * Undefined for one that cannot be put in: its format, where that is why, is noted in `refused`.
    */
   private async addPicture(file: Blob, refused: string[]) {
     try {
@@ -3506,7 +3506,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       return { ...(await this.client.call('docx.image', bytes, ext, svg)), dims: size ?? (await imageSize(file)) }
     } catch (e) {
       console.warn('[office-engine] picture not inserted', e)
-      refused.push(e instanceof PictureError ? e.format : (file.type.split('/')[1] || 'unknown').toUpperCase())
+      const format = refusedFormat(e, file)
+      if (format) refused.push(format)
       return undefined
     }
   }
@@ -5001,7 +5002,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!sel || !this.writable('replace')) return
     const refused: string[] = []
     const added = await this.addPicture(file, refused)
-    if (!added) return this.refusedPictures(refused)
+    if (!added) return refused.length ? this.refusedPictures(refused) : undefined
     const { rid, path: target, dims } = added
     this.input.restore(sel)
     this.patchImage(({ crop: _, ...x }) => {

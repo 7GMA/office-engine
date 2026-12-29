@@ -10,7 +10,8 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, MALFORMED, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { decode } from './codec'
+import { ALREADY, checkClientMsg, MALFORMED, MAX_PARTS, PART_WAIT, PARTS_LOST, OPS_REV, PEER_COLORS, pieceOf, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type OpsPart, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -111,6 +112,12 @@ export interface HubOptions {
    * before the clients; a hub that only relays may set it higher.
    */
   maxRev?: number
+  /**
+   * Takes a large change in parts (default true, see `OpsPart`). False: it offers no client to, and refuses the parts of
+   * one that sends them all the same. Each change comes as one message then, and what the server takes for a message is
+   * the largest there can be.
+   */
+  parts?: boolean
 }
 
 const NEWER = 'This shared document needs a newer version of the editor'
@@ -291,6 +298,11 @@ export class CollabHub {
     let site = 0
     let rev = 0
     let closed = false
+    /** the batch that comes in parts, and what is here of it */
+    let coming: { id: string; of: number; got: string[]; size: number } | null = null
+    /** the batch whose parts were let go: the rest of them, still on their way, are nothing */
+    let lost: string | undefined
+    let late: ReturnType<typeof setTimeout> | undefined
     /** messages received while the room loads */
     let queued: ClientMsg[] | null = null
     const broadcast = (m: HubMsg, except?: number) => {
@@ -334,7 +346,7 @@ export class CollabHub {
       const info: PeerInfo = { ...msg.user, site, color }
       const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}
       send({
-        t: 'welcome', site, key: r.keys.get(site), digest: true, seq: r.published, from, reset,
+        t: 'welcome', site, key: r.keys.get(site), digest: true, ...(this.opts.parts === false ? {} : { parts: MAX_PARTS }), seq: r.published, from, reset,
         log: reset ? [] : r.log.filter((b) => b.seq > from && b.seq <= r.published),
         peers: [...r.peers.values()].map((p) => p.info),
         ...joined,
@@ -357,6 +369,34 @@ export class CollabHub {
         // (the fingerprints the older copies reported are of their revision: nothing to hold a newer copy's against)
         r.digests.clear()
       }
+    }
+    /** puts a part of batch `id` with those before it: the operations, once all of them are here */
+    const gather = (id: string, { at, of, s }: OpsPart): unknown[] | undefined => {
+      if (at === 0) [coming, lost] = [{ id, of, got: [], size: 0 }, undefined]
+      else if (id === lost) return
+      clearTimeout(late)
+      const c = coming
+      coming = null
+      if (c?.id === id && c.of === of && c.got.length === at && (c.size += s.length) <= MAX_PARTS) {
+        c.got.push(s)
+        if (c.got.length < of) {
+          coming = c
+          late = setTimeout(() => {
+            ;[coming, lost] = [null, id]
+            send({ t: 'error', message: PARTS_LOST })
+          }, PART_WAIT)
+          // (on a server: a process that is to end does not wait for it)
+          ;(late as { unref?(): void }).unref?.()
+          return
+        }
+        try {
+          const ops = decode(c.got.join(''))
+          if (Array.isArray(ops)) return ops
+        } catch {
+          // (not JSON)
+        }
+      }
+      send({ t: 'error', message: MALFORMED })
     }
     const receive = (raw: ClientMsg) => {
       if (closed) return
@@ -384,7 +424,14 @@ export class CollabHub {
       }
       if (!room) return send({ t: 'error', message: 'Not joined' })
       if (msg.t === 'ops') {
-        if (room.ids.has(msg.id)) return
+        // (a batch cut in two since its page sent it whole: that one is here, and tells its sender)
+        const { root } = pieceOf(msg.id)
+        const had = room.ids.has(msg.id) ? msg.id : room.ids.has(root) ? root : undefined
+        if (had !== undefined) {
+          // (its sender has seen it and did not know it for its own: left without a word, it would wait for ever)
+          if (room.log.some((b) => b.id === had && b.seq <= msg.base)) send({ t: 'error', message: ALREADY })
+          return
+        }
         // a room that was reset is gone: what is sent to it would be numbered after the old history and stored with the new
         if (this.rooms.get(room.id) !== room) return send({ t: 'error', message: 'Room was reset' })
         if (conn.readOnly) return send({ t: 'error', message: 'This connection cannot edit the document' })
@@ -392,9 +439,14 @@ export class CollabHub {
         if (msg.base < room.start || msg.base < room.floor || room.seq - msg.base > (this.opts.maxBehind ?? 4000)) {
           return send({ t: 'error', message: TOO_OLD })
         }
+        // (all that is asked of a batch above is asked of its first part: nothing is kept of one that would be refused)
+        const whole = Array.isArray(msg.ops)
+        if (!whole && this.opts.parts === false) return send({ t: 'error', message: MALFORMED })
+        const ops = whole ? (msg.ops as unknown[]) : gather(msg.id, msg.ops as OpsPart)
+        if (!ops) return
         const p = room.peers.get(site)
         const b: Batch = {
-          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops: msg.ops,
+          seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops,
           time: Date.now(), user: p?.info.id ?? p?.info.name,
           ...(rev ? { rev } : {}),
         }
@@ -414,6 +466,8 @@ export class CollabHub {
       receive,
       close: () => {
         closed = true
+        clearTimeout(late)
+        coming = null
         if (!room || !room.peers.has(site)) return
         room.peers.delete(site)
         broadcast({ t: 'leave', site })

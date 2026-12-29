@@ -8,7 +8,7 @@ import { Status } from '../common/Status'
 import { PeersAt } from '../PeersAt'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
-import { officePicture, PictureError } from '../edit/picture'
+import { officePicture, refusedFormat } from '../edit/picture'
 import { Toast } from '../common/Dialog'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
@@ -976,7 +976,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         },
       ).catch((e) => {
         console.warn('[office-engine] picture not inserted', e)
-        setToast(str.edit.pictureRefused(e instanceof PictureError ? e.format : (f.type.split('/')[1] || 'unknown').toUpperCase()))
+        const format = refusedFormat(e, f)
+        if (format) setToast(str.edit.pictureRefused(format))
         return null
       })
       if (!picture) return
