@@ -6,7 +6,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { Icon } from '../edit/Toolbar'
-import { useStrings, type Strings } from '../strings'
+import { langOf, useStrings, type Strings } from '../strings'
 import type { PdfJs } from './pdfjs'
 
 /** a box on the page, in percent of its width and height: left, top, width, height */
@@ -102,6 +102,9 @@ export function notesOf(annotations: Record<string, unknown>[], page: PDFPagePro
     return d && !isNaN(d.getTime()) ? d : undefined
   }
 
+  /** something of a box is on the page (what is not, the page cuts off) */
+  const onPage = ([l, t, w, h]: Box) => l < 100 && t < 100 && l + w > 0 && t + h > 0
+
   const out: PdfNote[] = []
   for (const [root, members] of threads) {
     // (a reply is often hidden itself, as Acrobat writes them: it is read with what it answers)
@@ -119,7 +122,7 @@ export function notesOf(annotations: Record<string, unknown>[], page: PDFPagePro
     const c = root.color as ArrayLike<number> | null | undefined
     out.push({
       id: root.id,
-      mark: !sticky ? 'beside' : root.hasAppearance ? 'drawn' : 'note',
+      mark: !sticky ? 'beside' : root.hasAppearance && onPage(boxOf(root.rect)) ? 'drawn' : 'note',
       box: boxOf(root.rect),
       corner: cornerOf(boxOf(root.rect)),
       lines: members.flatMap(linesOf),
@@ -136,7 +139,7 @@ export const noteAt = (notes: readonly PdfNote[], x: number, y: number) => notes
 /** what a note is called: who wrote it */
 const nameOf = (n: PdfNote, t: Strings) => (n.texts[0].author ? t.pdf.noteBy(n.texts[0].author) : t.pdf.note)
 
-/** a note of a page and where its page is (CSS pixels in the box that scrolls) */
+/** a note, and the page it is on */
 export interface OpenNote {
   page: number
   note: PdfNote
@@ -169,7 +172,7 @@ export const NoteMarks = memo(function NoteMarks({ notes, open, onOpen }: { note
         const style: CSSProperties = n.mark === 'drawn' ? { left: `${l}%`, top: `${top}%`, width: `${w}%`, height: `${h}%` } : { ['--x' as string]: `${n.mark === 'note' ? l + w / 2 : n.corner[0]}%`, ['--y' as string]: `${n.mark === 'note' ? top + h / 2 : n.corner[1]}%`, ['--note' as string]: n.color ?? PAPER_NOTE }
         // (a double click opens it, as in other readers: its second click does not close it again)
         return (
-          <button key={n.id} type="button" className={`de-pdf-note de-pdf-note-${n.mark}`} style={style} data-note={n.id} aria-haspopup="dialog" aria-expanded={open === n.id} aria-label={[nameOf(n, t), n.texts[0].text.slice(0, 200)].filter(Boolean).join(': ')} onClick={(e) => e.detail < 2 && onOpen(n)}>
+          <button key={n.id} type="button" lang={langOf(t)} className={`de-pdf-note de-pdf-note-${n.mark}`} style={style} data-note={n.id} aria-haspopup="dialog" aria-expanded={open === n.id} aria-label={[nameOf(n, t), n.texts[0].text.slice(0, 200)].filter(Boolean).join(': ')} onClick={(e) => e.detail < 2 && onOpen(n)}>
             {n.mark !== 'drawn' && <Icon name="comment" size={n.mark === 'note' ? 18 : 12} />}
           </button>
         )
@@ -180,66 +183,98 @@ export const NoteMarks = memo(function NoteMarks({ notes, open, onOpen }: { note
 
 const EDGE = 8
 
+/** where the mark of a note is on a page of `pw` × `ph` pixels, as the style sheet puts it: all of it on the page, however far outside the file has the note */
+export function markBox(note: PdfNote, pw: number, ph: number): Box {
+  const [l, t, w, h] = note.box
+  if (note.mark === 'drawn') return [(l * pw) / 100, (t * ph) / 100, (w * pw) / 100, (h * ph) / 100]
+  const size = note.mark === 'note' ? 24 : 18
+  const [x, y] = note.mark === 'note' ? [l + w / 2, t + h / 2] : note.corner
+  const on = (at: number, side: number) => Math.max(0, Math.min((at * side) / 100 - size / 2, side - size))
+  return [on(x, pw), on(y, ph), size, size]
+}
+
+const meets = ([x, y, w, h]: Box, view: HTMLElement) => x < view.scrollLeft + view.clientWidth && x + w > view.scrollLeft && y < view.scrollTop + view.clientHeight && y + h > view.scrollTop
+
+/** whether something of an open note is in view, its mark (`at`, in the pixels of `scroller`) or its card */
+export const noteInView = (card: HTMLElement, at: Box, scroller: HTMLElement) => meets(at, scroller) || meets([card.offsetLeft, card.offsetTop, card.offsetWidth, card.offsetHeight], scroller)
+
 /**
- * The text of a note, under its mark or over it. It has the keyboard while it is open (a long one is scrolled with it)
- * and gives it back: Escape, a press elsewhere. `at`: the mark's box, in the pixels of `scroller`.
+ * Puts the card of a note under its mark or over it. `follow`: the note was in view before what moved its mark (a zoom,
+ * a narrower window): it stays there, and the view goes as far as that takes. One scrolled away stays with its mark.
  */
-export function NoteCard({ open, at, scroller, onClose }: { open: OpenNote; at: Box; scroller: HTMLElement; onClose: (back: boolean) => void }) {
-  const t = useStrings()
-  const ref = useRef<HTMLDivElement>(null)
-  useFocusGivenBack(ref)
-  const { note } = open
-  const [x, y, w, h] = at
+export function placeCard(el: HTMLElement, [x, y, w, h]: Box, scroller: HTMLElement, follow: boolean) {
   const { clientWidth: vw, clientHeight: vh } = scroller
+  el.style.maxWidth = `${vw - EDGE * 2}px`
+  el.style.maxHeight = `${Math.min(360, vh - EDGE * 2)}px`
+  const [cw, ch] = [el.offsetWidth, el.offsetHeight]
+  if (follow) {
+    // (only as far as it takes: nothing, where the mark is in view)
+    const near = (from: number, at: number, side: number, view: number) => Math.max(Math.min(from, at - EDGE), at + side + EDGE - view)
+    const [left, top] = [near(scroller.scrollLeft, x, w, vw), near(scroller.scrollTop, y, h, vh)]
+    if (x < scroller.scrollLeft || x + w > scroller.scrollLeft + vw) scroller.scrollLeft = left
+    if (y < scroller.scrollTop || y + h > scroller.scrollTop + vh) scroller.scrollTop = top
+  }
+  const [sx, sy] = [scroller.scrollLeft, scroller.scrollTop]
+  const under = y + h + 6
+  const over = y - 6 - ch
+  if (!meets([x, y, w, h], scroller)) {
+    el.style.left = `${Math.max(EDGE, x + w - cw)}px`
+    el.style.top = `${over > EDGE ? over : under}px`
+    return
+  }
+  el.style.left = `${Math.max(sx + EDGE, Math.min(x, sx + vw - cw - EDGE))}px`
+  // (the mark in view, and room for the card neither under it nor over it: beside, as far down as it goes)
+  el.style.top = `${under + ch <= sy + vh - EDGE || over < sy + EDGE ? Math.max(sy + EDGE, Math.min(under, sy + vh - ch - EDGE)) : over}px`
+}
 
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    el.style.maxWidth = `${vw - EDGE * 2}px`
-    el.style.maxHeight = `${Math.min(360, vh - EDGE * 2)}px`
-    const [cw, ch] = [el.offsetWidth, el.offsetHeight]
-    const [sx, sy] = [scroller.scrollLeft, scroller.scrollTop]
-    el.style.left = `${Math.max(sx + EDGE, Math.min(x, sx + vw - cw - EDGE))}px`
-    const under = y + h + 6
-    const over = y - 6 - ch
-    // (the mark in view, and room for the card neither under it nor over it: beside, as far down as it goes)
-    el.style.top = `${under + ch <= sy + vh - EDGE || over < sy + EDGE ? Math.max(sy + EDGE, Math.min(under, sy + vh - ch - EDGE)) : over}px`
-  }, [note, x, y, w, h, vw, vh, scroller])
-
-  useEffect(() => ref.current?.focus({ preventScroll: true }), [note])
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
+/**
+ * The text of a note (`PdfPages` puts it at its mark, once the view is where it belongs). It has the keyboard while it is
+ * open (a long one is scrolled with it) and gives it back: Escape, its button, a press elsewhere.
+ * (memo: it may hold thousands of replies, and is not drawn again as the pages are scrolled)
+ */
+export const NoteCard = memo(function NoteCard({ note, card, scroller, onClose }: { note: PdfNote; card: RefObject<HTMLDivElement | null>; scroller: HTMLElement; onClose: (back: boolean) => void }) {
+  const t = useStrings()
+  useFocusGivenBack(card)
+  useEffect(() => card.current?.focus({ preventScroll: true }), [note, card])
   useEffect(() => {
     const win = scroller.ownerDocument.defaultView
     const away = (e: MouseEvent) => {
-      // (its own mark closes it by the click)
-      if (!e.composedPath().some((el) => el === ref.current || (el as HTMLElement).dataset?.note === note.id)) closeRef.current(false)
+      // (its own mark closes it by the click; another viewer of the same file has marks of the same names)
+      if (!e.composedPath().some((el) => el === card.current || ((el as HTMLElement).dataset?.note === note.id && scroller.contains(el as HTMLElement)))) onClose(false)
     }
     win?.addEventListener('mousedown', away, true)
     return () => win?.removeEventListener('mousedown', away, true)
-  }, [note, scroller])
+  }, [note, card, scroller, onClose])
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault()
       e.stopPropagation()
       onClose(true)
-    } else if (e.key === 'Tab') onClose(true) // (on from its mark, to the next one)
-    else if (e.key === 'Home' || e.key === 'End') e.stopPropagation() // (of the card, not of the file)
+    } else if (e.key === 'Tab') {
+      // (to its button, then on from its mark, to the next one)
+      if (e.shiftKey || e.target !== card.current) onClose(true)
+    } else if (e.key === 'Home' || e.key === 'End') e.stopPropagation() // (of the card, not of the file)
   }
+  // (a name and the text are in a language of their own)
   return (
-    <div ref={ref} className="de-pdf-card" role="dialog" aria-label={nameOf(note, t)} tabIndex={-1} onKeyDown={onKeyDown}>
+    <div ref={card} className="de-pdf-card" role="dialog" lang={langOf(t)} aria-label={nameOf(note, t)} tabIndex={-1} onKeyDown={onKeyDown}>
+      <button type="button" className="de-tb de-pdf-card-close" title={t.pdf.noteClose} aria-label={t.pdf.noteClose} onClick={() => onClose(true)}>
+        <Icon name="close" size={16} />
+      </button>
       {note.texts.map((x, i) => (
         <div key={i} className="de-pdf-card-part">
           <div className="de-pdf-card-by">
-            <strong dir="auto">{x.author || t.pdf.note}</strong>
+            <strong dir="auto" lang={x.author ? '' : undefined}>
+              {x.author || t.pdf.note}
+            </strong>
             {x.at && <time dateTime={x.at.toISOString()}>{x.at.toLocaleString(t.locale, { dateStyle: 'medium', timeStyle: 'short' })}</time>}
           </div>
-          <div className="de-pdf-card-text" dir="auto">
+          <div className="de-pdf-card-text" dir="auto" lang={x.text ? '' : undefined}>
             {x.text || <em>{t.pdf.noteEmpty}</em>}
           </div>
         </div>
       ))}
     </div>
   )
-}
+})

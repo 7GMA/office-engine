@@ -810,6 +810,7 @@ export const de: Strings = {
     note: 'Notiz',
     noteBy: (author: string) => `Notiz von ${author}`,
     noteEmpty: 'Kein Text',
+    noteClose: 'Notiz schließen',
   },
 
   pptx: {

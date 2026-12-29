@@ -86,6 +86,9 @@ describe('the notes of a PDF file (#392)', () => {
     expect(await on()).toBe('Note: First')
     await v.page.keyboard.press('Enter')
     await card(v).waitFor()
+    // (its button, then on from the mark)
+    await v.page.keyboard.press('Tab')
+    expect(await on()).toBe('Close note')
     await v.page.keyboard.press('Tab')
     expect(await on()).toBe('Note: Second')
     expect(await card(v).count()).toBe(0)
@@ -150,6 +153,157 @@ describe('the notes of a PDF file (#392)', () => {
     expect(Math.abs((n.x - b.x) / b.width - 649 / 842)).toBeLessThan(0.01)
     expect(Math.abs((n.y - b.y) / b.height - 311 / 595)).toBeLessThan(0.01)
     expect(v.errors).toEqual([])
+  })
+
+  /** the mark and the card in the view, once the layout is done: whether both are in it, the card is beside the mark, and has the keyboard */
+  const beside = (v: Viewer) =>
+    v.page.evaluate(() => {
+      const c = document.querySelector('.de-pdf-card')
+      const m = document.querySelector('.de-pdf-note[aria-expanded="true"]')
+      const s = document.querySelector('.de-pdf')!
+      if (!c || !m) return `card ${!!c}, mark ${!!m}`
+      const [a, b, o] = [c, m, s].map((e) => e.getBoundingClientRect())
+      const [w, h] = [s.clientWidth, s.clientHeight]
+      const inside = (r: DOMRect) => r.left >= o.left - 1 && r.top >= o.top - 1 && r.right <= o.left + w + 1 && r.bottom <= o.top + h + 1
+      const far = Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom)
+      return inside(a) && inside(b) && far < 20 && c.contains(document.activeElement) ? 'beside' : `mark ${Math.round(b.top - o.top)} card ${Math.round(a.top - o.top)}, ${Math.round(far)} apart, view ${w} x ${h}, focus ${document.activeElement?.className}`
+    })
+  /** the zoom set, and looked at in the same frame */
+  const zoomed = async (v: Viewer, ...z: (number | 'fit')[]) => {
+    await v.page.evaluate(async (z) => { for (const x of z) window.__ctl.setZoom(x); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))) }, z)
+    return beside(v)
+  }
+
+  test('a card that is open stays beside its mark when the zoom, the window or the page sizes change', async () => {
+    const at = (x: number, y: number) => `<< /Type /Annot /Subtype /Text /Rect [${x} ${y} ${x + 20} ${y + 20}] /Contents (It stays) >>`
+    for (const [x, y] of [[300, 640], [565, 40], [10, 800], [560, 420]]) {
+      const v = await open(notedPdf([[], [], [at(x, y)], [], []]), {}, { width: 1000, height: 700 })
+      const out: Record<string, string> = {}
+      const note = marks(v, 3).first()
+      for (const from of [2, 1, 'fit', 0.5] as const) {
+        await v.page.evaluate((z) => { window.__ctl.setZoom(z); window.__ctl.gotoPage(3) }, from)
+        await note.waitFor()
+        await note.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'center' }))
+        await note.focus()
+        await v.page.keyboard.press('Enter')
+        await card(v).waitFor()
+        for (const to of [[0.5], [1], ['fit'], [2], [3], [0.75], [2, 0.5], [0.5, 2]] as (number | 'fit')[][]) {
+          out[`${from} to ${to}`] = await zoomed(v, ...to)
+          await v.page.waitForTimeout(50)
+          out[`${from} to ${to}, later`] = await beside(v)
+        }
+        await v.page.setViewportSize({ width: 420, height: 500 })
+        await v.page.waitForTimeout(200)
+        out[`${from}, narrower`] = await beside(v)
+        await v.page.setViewportSize({ width: 1000, height: 700 })
+        await v.page.waitForTimeout(200)
+        out[`${from}, wider`] = await beside(v)
+        await v.page.keyboard.press('Escape')
+        expect(await note.evaluate((el) => el === document.activeElement)).toBe(true)
+      }
+      expect([x, y, Object.entries(out).filter(([, r]) => r !== 'beside')]).toEqual([x, y, []])
+      expect(v.errors).toEqual([])
+    }
+  }, 120_000)
+
+  test('pages of different widths: a card that is open stays beside its mark through a zoom, also sideways', async () => {
+    const widths = [595, 1400, 300, 595]
+    const v = await open(notedPdf(widths.map((w) => [`<< /Type /Annot /Subtype /Text /Rect [${w - 60} 340 ${w - 40} 360] /Contents (of ${w}) >>`]), 0, widths), {}, { width: 700, height: 600 })
+    const out: [string, string][] = []
+    for (const [i, w] of widths.entries()) {
+      await v.page.evaluate((n) => { window.__ctl.setZoom('fit'); window.__ctl.gotoPage(n) }, i + 1)
+      await marks(v, i + 1).waitFor()
+      await marks(v, i + 1).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      await marks(v, i + 1).focus()
+      await v.page.keyboard.press('Enter')
+      await card(v).waitFor()
+      for (const z of [1, 2, 0.5, 3, 'fit'] as const) out.push([`${w}: ${z}`, await zoomed(v, z)])
+      await v.page.keyboard.press('Escape')
+    }
+    expect(out.filter(([, r]) => r !== 'beside')).toEqual([])
+  })
+
+  test('scrolled away it stays with its mark; far away it closes, and the keyboard is in the pages', async () => {
+    const v = await open(notedPdf([[sticky('/Contents (Which May?)')], [], [], [], []]), {}, { width: 1000, height: 700 })
+    await marks(v).first().click()
+    await card(v).waitFor()
+    const by = (y: number) => v.page.evaluate(async (y) => { document.querySelector('.de-pdf')!.scrollTop = y; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))) }, y)
+    await by(620)
+    expect(await beside(v)).toContain('mark -')
+    // (a zoom does not take the view back to it)
+    await zoomed(v, 0.9)
+    expect(await v.page.evaluate(() => document.querySelector('.de-pdf')!.scrollTop)).toBeGreaterThan(400)
+    await by(100)
+    expect(await beside(v)).toBe('beside')
+    await v.page.evaluate(() => window.__ctl.gotoPage(5))
+    await card(v).waitFor({ state: 'detached' })
+    expect(await v.page.evaluate(() => document.activeElement!.classList.contains('de-pdf'))).toBe(true)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a note far outside its page: its mark at the edge of the page, and the card at the mark', async () => {
+    const far = (rect: string, more = '') => `<< /Type /Annot /Subtype /Text /Rect [${rect}] /Contents (far) ${more} >>`
+    const v = await open(notedPdf([[far('100 -5000 120 -4980'), far('9000 600 9020 620'), far('-900 5000 -880 5020'), highlight('/Contents (x)').replace('/Rect [100 695 220 720]', '/Rect [100 -3000 220 -2975]')], []]), {}, { width: 700, height: 600 })
+    await marks(v).nth(3).waitFor()
+    for (let i = 0; i < 4; i++) {
+      await marks(v).nth(i).evaluate((el) => el.scrollIntoView({ block: 'center' }))
+      await marks(v).nth(i).focus()
+      await v.page.keyboard.press('Enter')
+      await card(v).waitFor()
+      expect([i, await beside(v)]).toEqual([i, 'beside'])
+      await v.page.keyboard.press('Escape')
+    }
+  })
+
+  test('the card has a button that closes it, large enough for a finger; what the viewer says is marked with its language', async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`).join('\\n')
+    for (const touch of [false, true]) {
+      const v = await viewer({ src: 'gen/notes.pdf', name: 'notes.pdf', controller: 1 }, { viewport: { width: 390, height: 600 }, touch, setup: (v) => v.ctx.route('**/gen/*', (r) => r.fulfill({ body: Buffer.from(notedPdf([[sticky(`/Contents (${long}) /T (Ann)`), sticky('').replace('300 640 320 660', '100 440 120 460')]])) })) })
+      await v.page.evaluate(() => window.__setProps({ strings: { lang: 'de', pdf: { noteClose: 'Notiz schließen', noteEmpty: 'Kein Text' } } } as never))
+      await marks(v).first().click()
+      const button = card(v).getByRole('button', { name: 'Notiz schließen' })
+      const b = (await button.boundingBox())!
+      expect([touch, b.width >= (touch ? 44 : 24), b.height >= (touch ? 44 : 24)]).toEqual([touch, true, true])
+      expect(await marks(v).first().getAttribute('lang')).toBe('de')
+      expect(await card(v).evaluate((el) => [el, ...el.querySelectorAll('strong, .de-pdf-card-text')].map((x) => (x as HTMLElement).lang))).toEqual(['de', '', ''])
+      // (there as the text is scrolled, which does not go under it)
+      await card(v).evaluate((el) => (el.scrollTop = 500))
+      const [c, x, text] = await Promise.all([card(v), button, card(v).locator('.de-pdf-card-text')].map(async (l) => (await l.boundingBox())!))
+      expect(x.y - c.y).toBeLessThan(10)
+      expect(text.x + text.width).toBeLessThanOrEqual(x.x)
+      await button.click()
+      await card(v).waitFor({ state: 'detached' })
+      expect(await marks(v).first().evaluate((el) => el === document.activeElement)).toBe(true)
+      await marks(v).nth(1).click()
+      expect(await card(v).evaluate((el) => [...el.querySelectorAll('.de-pdf-card-text')].map((x) => [x.textContent, x.getAttribute('lang')]))).toEqual([['Kein Text', null]])
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('a card with thousands of replies is not drawn again as the pages are scrolled', async () => {
+    const v = await open(notedPdf([Array.from({ length: 4000 }, (_, i) => sticky(`/Contents (n${i}) /T (Ann) /M (D:20260504101500Z) ${i ? '/IRT 10 0 R' : ''}`)), [], []]))
+    await marks(v).first().click()
+    await card(v).waitFor()
+    const dates = await v.page.evaluate(async () => {
+      let n = 0
+      const own = Date.prototype.toLocaleString
+      Date.prototype.toLocaleString = function (...a) { n++; return own.apply(this, a as []) }
+      const el = document.querySelector('.de-pdf')!
+      for (let i = 0; i < 10; i++) { el.scrollTop += 20; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))) }
+      Date.prototype.toLocaleString = own
+      return n
+    })
+    expect(dates).toBe(0)
+  })
+
+  test('two viewers of one file on a page: a click on a mark of one closes the card of the other', async () => {
+    const v = await open(notedPdf([[sticky('/Contents (Which May?)')]]), {}, { width: 1200, height: 700 })
+    await marks(v).first().click()
+    await card(v).waitFor()
+    // (a mark of another viewer: the same name, elsewhere in the page)
+    await v.page.evaluate(() => { const b = document.querySelector<HTMLElement>('.de-pdf-note')!.cloneNode(true) as HTMLElement; b.id = 'other'; b.style.cssText = 'position:fixed;left:0;top:60px;z-index:99;width:30px;height:30px'; document.body.append(b) })
+    await v.page.mouse.click(15, 75)
+    await card(v).waitFor({ state: 'detached' })
   })
 
   test('in a file with pages of different widths the mark and the card are where the note is, at Fit and at a zoom', async () => {

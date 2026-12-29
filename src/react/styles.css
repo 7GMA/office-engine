@@ -1016,10 +1016,13 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-pdf-note:focus-visible { outline: 2px solid var(--de-accent); outline-offset: 1px; border-radius: 4px; }
 .de-pdf .textLayer.selecting ~ .de-pdf-notes > * { pointer-events: none; }
 .de-pdf-card {
-  position: absolute; z-index: 30; box-sizing: border-box; width: 300px; overflow: auto; padding: 4px 0; background: var(--de-pop); color: var(--de-text);
+  position: absolute; z-index: 30; box-sizing: border-box; width: 320px; overflow: auto; padding: 4px 0; padding-inline-end: var(--close); --close: 36px; background: var(--de-pop); color: var(--de-text);
   border: 1px solid var(--de-border); border-radius: 10px; box-shadow: var(--de-pop-shadow); font: 13px/1.45 var(--de-font); text-align: start; outline: none; cursor: default;
 }
-.de-pdf-card-part { padding: 8px 14px; }
+/* in a column of its own, where the text does not go under it as it is scrolled */
+.de-pdf-card > .de-pdf-card-close { position: sticky; top: 0; float: inline-end; width: calc(var(--close) - 6px); height: calc(var(--close) - 6px); margin-inline-end: calc(3px - var(--close)); padding: 0; justify-content: center; }
+@media (pointer: coarse) { .de-pdf-card { --close: 50px; } }
+.de-pdf-card-part { padding: 8px 14px; padding-inline-end: 4px; }
 .de-pdf-card-part + .de-pdf-card-part { border-top: 1px solid var(--de-border); }
 .de-pdf-card-by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
 .de-pdf-card-by time { color: var(--de-muted); font-size: 12px; }

@@ -827,6 +827,7 @@ export const zhCn: Strings = {
     note: '附注',
     noteBy: (author: string) => `${author} 的附注`,
     noteEmpty: '无文字',
+    noteClose: '关闭附注',
   },
 
   pptx: {

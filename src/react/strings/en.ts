@@ -841,6 +841,7 @@ export const en = {
     note: 'Note',
     noteBy: (author: string) => `Note by ${author}`,
     noteEmpty: 'No text',
+    noteClose: 'Close note',
   },
 
   pptx: {

@@ -16,7 +16,7 @@ import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useControllerObserved, useViewCommands, type OutlineItem } from '../controller'
 import { formatNumber, langOf, useStrings, type Strings } from '../strings'
 import { BETWEEN_PAGES, endPage, PageTexts, selectedRange, selectionCopy } from './copy'
-import { NoteCard, noteAt, NoteMarks, notesOf, type OpenNote, type PdfNote } from './notes'
+import { markBox, NoteCard, noteAt, noteInView, NoteMarks, notesOf, placeCard, type OpenNote, type PdfNote } from './notes'
 import { loadPdfJs, pdfAssets, type PdfJs } from './pdfjs'
 import { printPdf } from './print'
 import { Ranges, type Fault } from './ranges'
@@ -604,18 +604,55 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   useEffect(() => {
     if (!notes) setNote(null)
   }, [notes])
-  const closeNote = (back: boolean) => {
-    const el = scrollRef.current
-    if (back) (el?.querySelector<HTMLElement>(`[data-page="${(note?.page ?? 0) + 1}"] [data-note="${note?.note.id}"]`) ?? el)?.focus({ preventScroll: true })
-    setNote(null)
-  }
+  const closeNote = useCallback(
+    (back: boolean) => {
+      const el = scrollRef.current
+      if (back) (el?.querySelector<HTMLElement>(`[data-page="${(note?.page ?? 0) + 1}"] [data-note="${note?.note.id}"]`) ?? el)?.focus({ preventScroll: true })
+      setNote(null)
+    },
+    [scrollRef, note],
+  )
 
   const shown = new Set(held)
+  // (its page is there as long as it is open: a zoom puts the view back only after the pages near the old place are chosen)
+  if (note) shown.add(note.page)
   if (size.h > 0) for (let i = from; i <= to && i < count; i++) shown.add(i)
   // (in the file's order, which a selection across them follows)
   const mounted = [...shown].sort((a, b) => a - b)
   // (in the middle of the view, not of a wider page's width: that one would push the others out of it)
   const leftOf = (i: number) => Math.max(PAD, (size.w - sizeOf(i).w * scaleOf(sizeOf(i).w)) / 2)
+  // ---- its card: at the mark, which a zoom and a narrower window move ----
+  const cardRef = useRef<HTMLDivElement>(null)
+  const noteAtRef = useRef<{ note: PdfNote; box: [number, number, number, number]; seen: boolean } | null>(null)
+  let noteBox: [number, number, number, number] | null = null
+  if (note) {
+    const sz = sizeOf(note.page)
+    const k = scaleOf(sz.w)
+    const [x, y, w, h] = markBox(note.note, sz.w * k, sz.h * k)
+    noteBox = [leftOf(note.page) + x, layout.tops[note.page] + y, w, h]
+  }
+  // (an effect of this component, not of the card: a child's would run before the one above has put the view back)
+  useLayoutEffect(() => {
+    const [el, card, was] = [scrollRef.current, cardRef.current, noteAtRef.current]
+    if (!el || !card || !note || !noteBox) return void (noteAtRef.current = null)
+    placeCard(card, noteBox, el, was?.note === note.note ? was.seen : false)
+    noteAtRef.current = { note: note.note, box: noteBox, seen: noteInView(card, noteBox, el) }
+  }, [note, notes, noteBox?.join(), size.w, size.h]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !note) return
+    const on = () => {
+      const [card, at] = [cardRef.current, noteAtRef.current]
+      if (!card || !at) return
+      at.seen = noteInView(card, at.box, el)
+      // (as far away as pages are let go: closed, or the keys would go to something nobody sees)
+      const { pageAt } = layoutRef.current
+      if (note.page < pageAt(el.scrollTop - AHEAD * el.clientHeight) || note.page > pageAt(el.scrollTop + (1 + AHEAD) * el.clientHeight)) setNote(null)
+    }
+    el.addEventListener('scroll', on, { passive: true })
+    return () => el.removeEventListener('scroll', on)
+  }, [scrollRef, layoutRef, note])
+
   const pages: React.ReactNode[] = []
   if (size.h > 0)
     for (const i of mounted) {
@@ -659,7 +696,7 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
             {'\u00a0'}
           </span>
         </div>
-        {notes && note && scrollRef.current && <NoteCard open={note} at={noteBox(note, layout.tops[note.page], leftOf(note.page), sizeOf(note.page), scaleOf(sizeOf(note.page).w))} scroller={scrollRef.current} onClose={closeNote} />}
+        {notes && note && scrollRef.current && <NoteCard card={cardRef} note={note.note} scroller={scrollRef.current} onClose={closeNote} />}
       </div>
       <div className="de-pdf-said" role="status" lang={langOf(t)}>
         {waiting > 0 && fault ? t.pdf.fault[fault] : ''}
@@ -669,14 +706,6 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
       {said && <Toast text={said.text} ms={said.ms} onDone={unsay} />}
     </div>
   )
-}
-
-/** where an open note's mark is, in the pixels of the pages' box */
-function noteBox({ note }: OpenNote, top: number, left: number, size: Size, s: number): [number, number, number, number] {
-  const [l, t, w, h] = note.box
-  const [x, y] = note.corner
-  const [pw, ph] = [(size.w * s) / 100, (size.h * s) / 100]
-  return note.mark === 'beside' ? [left + x * pw - 9, top + y * ph - 9, 18, 18] : [left + l * pw, top + t * ph, w * pw, h * ph]
 }
 
 interface PdfPageProps {
