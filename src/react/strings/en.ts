@@ -39,6 +39,7 @@ export const en = {
     save: 'Save',
     download: 'Download',
     sourceStale: 'Changes made in the document are not in this source: editing it builds the document again from the source.',
+    pageHeld: (why: string) => `This page is of an earlier text of the source (open Code to correct it): ${why}`,
     codeCopied: 'Code copied',
     sourceCopied: 'Source copied',
     cannotCopy: 'Cannot copy here',

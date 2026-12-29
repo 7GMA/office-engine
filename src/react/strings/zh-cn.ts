@@ -37,6 +37,7 @@ export const zhCn: Strings = {
     save: '保存',
     download: '下载',
     sourceStale: '文档中的更改未反映在源代码中：编辑源代码将根据源代码重新生成文档。',
+    pageHeld: (why: string) => `页面显示的是源代码的早期内容（打开“源代码”进行更正）：${why}`,
     codeCopied: '代码已复制',
     sourceCopied: '源代码已复制',
     cannotCopy: '此处无法复制',

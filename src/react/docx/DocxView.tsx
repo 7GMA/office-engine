@@ -16,6 +16,7 @@ import { PromptDialog, Toast, type PromptSpec } from '../common/Dialog'
 import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, selPoints } from '../edit/input'
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { runsText, type RRun, type Sel } from '../edit/rich'
+import { readsAs, sameBlock, type Place } from './place'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
@@ -132,7 +133,14 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
    */
   const held = useRef<{ b: Block; sub: string; dy: number; y?: number } | null>(null)
   const scrolledTo = useRef<() => number>(() => 0)
+  /**
+   * The place the view this one replaces was read at, until this one is there (see `KeptView`). `to`: its block here,
+   * known once every block has come; `y`: where the box was scrolled to on the way there
+   */
+  const returning = useRef<{ place: Place; to?: number; y: number; tries: number } | null>(null)
   const holdPlace = useCallback(() => {
+    // (the place to be at is the one still being gone to)
+    if (returning.current) return
     const sc = scrollRef.current
     const h = held.current
     if ((h && (h.y === undefined || Math.abs(scrolledTo.current() - h.y) <= 1)) || !sc || !pagesRef.current) return
@@ -353,6 +361,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // that began the jump, as a host's shortcut listening before the document: it is older than the jump.)
   const jump = useRef({ id: 0, at: 0 })
   const dropJump = (e?: { timeStamp: number }) => {
+    returning.current = null
     if (!e || e.timeStamp >= jump.current.at) jump.current = { id: jump.current.id + 1, at: 0 }
   }
   const afterScroll = (run: () => void) => {
@@ -407,7 +416,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const sc = scrollRef.current
     const root = pagesRef.current
     const a = anchor.current
-    if (!sc || !root || !tops.length) return
+    if (!sc || !root || !tops.length || returning.current) return
     if (again.current.next === 0 && a?.gen !== fonts.gen) {
       // (nothing measured again yet: these are the pages the reader sees)
       const y = scroll.now()
@@ -447,6 +456,101 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (pi < 0) return
     scrollToY(blockTop(pi, bi) - h.dy)
     h.y = scroll.now()
+  })
+  // ---- the same document built again from its source (the Code pane): what the view before this one leaves ----
+  /** the block at the top of the view and where it stands; nothing at the start of the document */
+  const placeNow = (): Place | undefined => {
+    const sc = scrollRef.current
+    if (!sc || (scroll.now() < 1 && sc.scrollLeft < 1)) return
+    const top = sc.getBoundingClientRect().top
+    for (const el of pagesRef.current?.querySelectorAll<HTMLElement>('[data-pa]') ?? []) {
+      const r = el.getBoundingClientRect()
+      if (r.bottom <= top + 1 || el.closest('.de-head-copy')) continue
+      const pa = el.dataset.pa!
+      const bi = parseInt(pa, 10)
+      return { sigs: st.blocks.map(readsAs), bi, sub: pa.slice(String(bi).length), line: lineOf(bi, el), dy: r.top - top, left: sc.scrollLeft }
+    }
+  }
+  /** how far into block `bi` the part of it drawn as `el` starts (px at zoom 1) */
+  const lineOf = (bi: number, el: HTMLElement) => {
+    const l = el.dataset.from ? st.lines.get(st.blocks[bi]) : undefined
+    return l?.ys[l.at?.indexOf(Number(el.dataset.from)) ?? -1] ?? 0
+  }
+  /** what is shown beside the text, for the view that comes after this one */
+  const shown = useRef({ zoom, outline, find })
+  shown.current = { zoom, outline, find }
+  /** the caret of the Find field that had the keyboard, until the field is there */
+  const typing = useRef<[number, number]>(undefined)
+  const leave = useRef<() => void>(undefined)
+  leave.current = () => {
+    const sc = scrollRef.current
+    const view = sc?.parentElement
+    if (!sc || !view) return
+    const active = (sc.getRootNode() as Document | ShadowRoot).activeElement
+    const field = active instanceof HTMLInputElement && view.contains(active) && active.closest('.de-find') ? active : null
+    const { zoom, outline, find } = shown.current
+    viewer.kept.current = {
+      focused: !!active && view.contains(active),
+      typing: typing.current ?? (field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : undefined),
+      docx: { zoom, outline, find: { open: find.open, q: find.q, idx: find.idx }, place: returning.current?.place ?? placeNow() },
+    }
+  }
+  // (taken and left in layout effects: the view before has left by then, and this one's pages are still there)
+  useIsoLayoutEffect(() => {
+    const was = viewer.rebuilt ? viewer.kept.current : undefined
+    if (was?.docx) {
+      const { place, ...beside } = was.docx
+      shown.current = { ...beside, find: { ...beside.find, tick: 0 } }
+      setZoom(shown.current.zoom)
+      setOutline(shown.current.outline)
+      setFind(shown.current.find)
+      if (place) returning.current = { place, y: 0, tries: 0 }
+    }
+    if (was?.focused) {
+      typing.current = was.typing
+      scrollRef.current?.focus({ preventScroll: true })
+    }
+    return () => leave.current!()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  useIsoLayoutEffect(() => {
+    const at = typing.current
+    const field = at && scrollRef.current?.parentElement?.querySelector<HTMLInputElement>('.de-find input')
+    if (!field) return
+    typing.current = undefined
+    field.focus({ preventScroll: true })
+    field.setSelectionRange(...at)
+  })
+  // to the place left, as soon as its block is drawn, and again as what is above it arrives
+  useIsoLayoutEffect(() => {
+    const r = returning.current
+    const sc = scrollRef.current
+    const root = pagesRef.current
+    if (!r || !sc || !root || !tops.length) return
+    // (the reader has scrolled meanwhile)
+    if (Math.abs(scroll.now() - r.y) > 1) return void (returning.current = null)
+    if (done && r.to === undefined) r.to = sameBlock(r.place.sigs, r.place.bi, st.blocks.map(readsAs))
+    const { sub, line, dy, left } = r.place
+    const bi = r.to ?? r.place.bi
+    const lines = st.blocks[bi] && st.lines.get(st.blocks[bi])
+    let k = 0
+    while (lines && k < lines.ys.length - 2 && lines.ys[k + 1] <= line + 0.5) k++
+    const pi = st.blocks[bi] ? pageOfPos(`${bi}${sub}`, lines?.at?.[k] ?? 0) : -1
+    if (pi < 0) {
+      if (complete) returning.current = null
+      return
+    }
+    const drawn = (pa: string) => [...root.querySelectorAll<HTMLElement>(pa)].filter((el) => !el.closest('.de-head-copy'))
+    let parts = drawn(`[data-pa="${bi}${sub}"]`)
+    // (the cell is gone: the table it was in)
+    if (!parts.length && sub) parts = drawn(`[data-pa^="${bi}."]`).slice(0, 1)
+    const el = parts.filter((p) => lineOf(bi, p) <= line + 0.5).pop()
+    // (not drawn yet: there by what was measured, and by what is drawn after the next render)
+    if (el) scrollByY(el.getBoundingClientRect().top - sc.getBoundingClientRect().top - dy + (line - lineOf(bi, el)) * z)
+    else scrollToY(blockTop(pi, bi) - dy)
+    sc.scrollLeft = left
+    r.y = scroll.now()
+    // (with every page laid out there is nothing more to come)
+    if (complete && (el || ++r.tries > 2)) returning.current = null
   })
   const pageCount = complete ? pages.length : 0
   // Both ends of the selection stay mounted, so the DOM selection survives scrolling. A removed page moves its end of
@@ -682,7 +786,13 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
 
   // keyboard first: shortcuts and typing work without a click (a focused host page control keeps the focus)
   const rendered = pages.some((p) => p.end > p.start)
+  // A view of the document built again from its source (the Code pane) claims nothing as it appears: the keyboard
+  // stays where it is, and comes to this view only from the one it replaces. From when edit mode is turned on or off
+  // it is as any other.
+  const quiet = useRef(viewer.rebuilt ? viewer.editable : null)
   useEffect(() => {
+    if (quiet.current === viewer.editable) return
+    quiet.current = null
     if (!isEditing) {
       claimFocus(scrollRef.current)
       return
@@ -777,13 +887,23 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   })
 
   // ---- find ----
+  /** what the query shown was found to match in each text searched: a search costs what is new since the last one */
+  const searched = useRef({ q: '', texts: new Map<string, [number, number][]>() })
+  const searchText = (text: string, q: string): [number, number][] => {
+    if (searched.current.q !== q) searched.current = { q, texts: new Map() }
+    let found = searched.current.texts.get(text)
+    if (!found) searched.current.texts.set(text, (found = findAll(text, q, MAX_SHOWN_MATCHES + 1)))
+    return found
+  }
   const collectMatches = (q: string, max: number): Match[] => {
     const out: Match[] = []
+    // (every match, as Replace all asks, is searched anew)
+    const search = max > MAX_SHOWN_MATCHES + 1 ? findAll : searchText
     const scan = (p: Paragraph, pa: string, bi: number) => {
       // (edited, text marked as deleted is no longer part of the text: a replacement would be put into it. Where the
       // document is only read, what the page shows is found)
-      const found = isEditing ? findLive(p.runs, q, max - out.length) : findAll(runsText(p.runs as RRun[]), q, max - out.length)
-      for (const [a, b] of found) out.push({ pa, a, b, bi })
+      const found = isEditing ? findLive(p.runs, q, max - out.length, search) : search(runsText(p.runs as RRun[]), q, max - out.length)
+      for (const [a, b] of found) if (out.length < max) out.push({ pa, a, b, bi })
     }
     st.blocks.forEach((b, bi) => {
       if (editable(b)) scan(b, String(bi), bi)

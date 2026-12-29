@@ -37,6 +37,7 @@ export const de: Strings = {
     save: 'Speichern',
     download: 'Herunterladen',
     sourceStale: 'Änderungen im Dokument sind nicht in diesem Quelltext: Wird er bearbeitet, entsteht das Dokument neu aus dem Quelltext.',
+    pageHeld: (why: string) => `Diese Seite zeigt einen früheren Stand des Quelltexts (zum Korrigieren „Code“ öffnen): ${why}`,
     codeCopied: 'Code kopiert',
     sourceCopied: 'Quelltext kopiert',
     cannotCopy: 'Kopieren ist hier nicht möglich',
