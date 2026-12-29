@@ -179,7 +179,8 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
   }
   // (a line has no height, or no width)
   if (x.diagram && (w || h)) {
-    const items = await diagram(x.diagram)
+    const items = [...(await diagram(x.diagram))]
+    for (const { wm, box } of x.arts ?? []) (await wordArt(env, wm, box.w, box.h)).draw(box.x, box.y, items)
     return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
   }
   if (x.wm && w && h) return wordArt(env, x.wm, w, h)

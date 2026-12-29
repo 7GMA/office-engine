@@ -94,6 +94,30 @@ describe('docx watermarks and WordArt', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('WordArt of a group stands in the group, as large as the group makes it; one whose path is off is not drawn', async () => {
+    const shape = (text: string, on: string, place: string) => `<v:shape type="#_x0000_t136" style="position:absolute;${place}" fillcolor="red"><v:textpath on="${on}" string="${text}"/></v:shape>`
+    const group = `<v:group style="position:absolute;margin-left:10pt;margin-top:10pt;width:200pt;height:100pt" coordsize="4000,2000">${TYPE}<v:rect style="position:absolute;left:0;top:0;width:4000;height:2000" fillcolor="yellow"/>${shape('HELLO', 't', 'left:500;top:500;width:3000;height:1000')}${shape('NO', 'f', 'left:0;top:0;width:1000;height:500')}</v:group>`
+    const v = await open(`<w:p><w:r><w:pict>${group}</w:pict></w:r><w:r><w:t>Body</w:t></w:r></w:p>`)
+    await v.page.locator('.de-page-body .de-art > span').waitFor()
+    // px of the page, from where its text begins (an inch in)
+    const got = await v.page.evaluate(() => {
+      const page = document.querySelector('.de-page')!.getBoundingClientRect()
+      const k = page.width / 816
+      const at = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return [(r.left - page.left) / k - 96, (r.top - page.top) / k - 96, r.width / k, r.height / k]
+      }
+      const art = document.querySelector('.de-page-body .de-art')!
+      return { texts: [...document.querySelectorAll<HTMLElement>('.de-art > span')].map((t) => t.dataset.art), art: at(art), line: at(art.firstElementChild!)[2], ground: at(document.querySelector('.de-page-body .de-dgm')!) }
+    })
+    expect(got.texts).toEqual(['HELLO'])
+    const near = (a: number[], b: number[]) => a.forEach((x, i) => expect(Math.abs(x - b[i])).toBeLessThan(1.5))
+    near(got.ground, [13.3, 13.3, 266.7, 133.3])
+    near(got.art, [46.7, 46.7, 200, 66.7])
+    near([got.line], [200])
+    expect(v.errors).toEqual([])
+  })
+
   test('a copy has neither the words of WordArt nor a line break in its place; pasted back it is the text alone', async () => {
     const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
     const body = `<w:p>${run('one ')}${art('WORDART', 'width:100pt;height:20pt', 'fillcolor="red"', '')}${run(' two')}</w:p>${para('last')}`
