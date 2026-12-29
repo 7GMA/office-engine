@@ -41,6 +41,8 @@ import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImp
 import { blockSize, lineRow, tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
+import { INTERSECT, TOO_DEEP } from './formula/parser'
+import { tokenize } from './formula/lexer'
 import { staleDataTables } from './datatable'
 import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
@@ -57,7 +59,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, MAX_JOINED, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_PART, MAX_JOINED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -487,6 +489,80 @@ function typedFormula(f: string): string | undefined {
     }
   }
   return undefined
+}
+
+/** what a formula holds of a limit it breaks: the deepest run of functions inside one another, and the first limit broken */
+function excelLimits(a: Ast): { nest: number; over?: string } {
+  const all = (items: Ast[]) => {
+    let nest = 0
+    let over: string | undefined
+    for (const x of items) {
+      const r = excelLimits(x)
+      nest = Math.max(nest, r.nest)
+      over ??= r.over
+    }
+    return { nest, over }
+  }
+  switch (a.type) {
+    case 'str':
+      return { nest: 0, over: a.value.length > EXCEL_TEXT ? LIMIT_MESSAGE.text : undefined }
+    case 'array':
+      return { nest: 0, over: a.rows.some((row) => row.some((v) => typeof v === 'string' && v.length > EXCEL_TEXT)) ? LIMIT_MESSAGE.text : undefined }
+    case 'unary':
+    case 'percent':
+      return excelLimits(a.arg)
+    case 'binary':
+      return all([a.left, a.right])
+    case 'range':
+      return all([a.left, a.right])
+    case 'union':
+      return all(a.items)
+    case 'invoke':
+      return all([a.fn, ...a.args])
+    case 'call': {
+      const sub = all(a.args)
+      // (the operators a file writes as functions, the intersection of two ranges among them, are no level of nesting)
+      if (a.name === INTERSECT || a.name === 'SINGLE' || a.name === 'ANCHORARRAY') return sub
+      return { nest: sub.nest + 1, over: sub.over ?? (a.args.length > EXCEL_ARGS ? LIMIT_MESSAGE.args : undefined) }
+    }
+    default:
+      return { nest: 0 }
+  }
+}
+
+/** how many functions are inside one another in a formula too deep to be read, from its words alone */
+function functionsDeep(f: string): number {
+  const open: boolean[] = []
+  let deep = 0
+  let most = 0
+  let called = false
+  for (const t of tokenize(f)) {
+    if (t.t === 'punc' && t.v === '(') {
+      open.push(called)
+      if (called) most = Math.max(most, ++deep)
+    } else if (t.t === 'punc' && t.v === ')' && open.pop()) deep--
+    called = t.t === 'func'
+  }
+  return most
+}
+
+/** a typed input that can be over a limit: 65 functions inside one another take twice as many characters, the other limits more */
+const maybeOver = (input: string) => input.length > 2 * EXCEL_NEST && /^\s*[=+\-@]/.test(input)
+
+/** the limit of Excel a typed formula is over, named (undefined: within all of them). `input` as typed, `f` as `parseInput` reads it */
+function overExcelLimit(input: string, f: string | undefined): string | undefined {
+  if (f === undefined && !input.startsWith('=')) return undefined
+  // (before the parse: a text the parser gives up on is still over the limit)
+  if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
+  const text = f ?? input.slice(1)
+  try {
+    const r = excelLimits(parseFormula(text))
+    return r.over ?? (r.nest > EXCEL_NEST ? LIMIT_MESSAGE.nest : undefined)
+  } catch (e) {
+    // (what does not read is no formula yet, but a text; or it is nested deeper than is read, or than is closed for who typed it)
+    const deep = e instanceof FormulaSyntaxError && (e.message === TOO_DEEP || e.pos === -1)
+    return deep && functionsDeep(text) > EXCEL_NEST ? LIMIT_MESSAGE.nest : undefined
+  }
 }
 
 function readsOrCalls(text: string): boolean {
@@ -1995,12 +2071,13 @@ export class XlsxEditor {
   }
 
   /**
-   * What the lists of a sheet refuse of `inputs` (null: nothing): the first input that is not a value of the list its
-   * cell takes, when that list says to stop the others (its error alert is on, of the kind that stops), with the
-   * message the file has for it. Read as `setCells` reads them. An empty input and a formula are let through (what a
-   * formula gives is not checked); so is every input where the list cannot be read, or is longer than is compared.
-   * The validations of the other kinds refuse nothing. `setCells` does not ask: what a person types is asked about
-   * before (`SetOptions.validate`); a paste, a fill, a replace and what collaborators send are not checked.
+   * What cannot be typed of `inputs` (null: nothing is refused): the first formula over one of Excel's limits, else
+   * the first input that is not a value of the list its cell takes, when that list says to stop the others (its error
+   * alert is on, of the kind that stops), with the message the file has for it. Read as `setCells` reads them. The
+   * lists let an empty input and a formula through (what a formula gives is not checked), and every input where the
+   * list cannot be read, or is longer than is compared. The validations of the other kinds refuse nothing. `setCells`
+   * does not ask: what a person types is asked about before (`SetOptions.validate`); a paste, a fill, a replace and
+   * what collaborators send are not checked.
    */
   async refused(sheet: number, inputs: CellInput[], opts: SetOptions = {}): Promise<Refused | null> {
     const [long] = await this.tooLong(sheet, inputs)
@@ -2009,6 +2086,23 @@ export class XlsxEditor {
       // (a pasted text: the lists refuse nothing of a paste, unless it is asked for too)
       const no = await this.pastedBelow(sheet, inputs)
       if (no || !opts.validate) return no
+    }
+    // (first the limits of a formula: a file that holds one over them is one Excel repairs)
+    const formulas = inputs.filter(({ input }) => maybeOver(input))
+    if (formulas.length) {
+      await this.ready()
+      const d = this.sheet(sheet)
+      // (one typed over a selection is read once)
+      const said = new Map<string, string | undefined>()
+      for (const { r, c, input } of formulas) {
+        const st = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
+        const ctx = this.inputContext(st, opts)
+        // (a cell formatted as Text takes a formula as the text it is)
+        if (ctx.fmt === '@') continue
+        if (!said.has(input)) said.set(input, overExcelLimit(input, parseInput(input, st, ctx).f))
+        const message = said.get(input)
+        if (message) return { r, c, message }
+      }
     }
     // (most sheets have no such list: nothing to wait for)
     const read = this.wb.sheetsData.get(sheet)

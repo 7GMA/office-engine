@@ -266,7 +266,8 @@ export interface Methods {
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
    * what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point
-   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input (what a person types)
+   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input or a
+   * formula is over one of Excel's limits (what a person types)
    */
   'xlsx.set'(sheet: number, cells: CellInput[], opts?: SetOptions): XlsxEditResult
   /**
@@ -275,8 +276,9 @@ export interface Methods {
    */
   'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
-   * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
-   * not a value of its cell's list, where the list stops the others; null when none is refused
+   * what is refused of what would be typed (`xlsx.set` with `validate` asks by itself): the first formula over one of
+   * Excel's limits, else the first input that is not a value of its cell's list, where the list stops the others; null
+   * when none is refused
    */
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */
