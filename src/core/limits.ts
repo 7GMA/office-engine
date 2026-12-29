@@ -48,6 +48,12 @@ export const ZIP_LIMITS = {
   run: 2 ** 29 - 24,
 }
 
+/**
+ * A web page saved as one file (MHTML) names a picture as often as it likes, and an HTML file has to hold it each time:
+ * the characters that pictures may take where they are used again. Past it they stand once, and a message says so.
+ */
+export const PAGE_LIMITS = { again: 32 * MIB }
+
 /** a file refused for its size: the message is for the user */
 export class LimitError extends Error {}
 

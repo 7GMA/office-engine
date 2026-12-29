@@ -102,7 +102,8 @@ export function parseEntity(raw: string): Entity {
   return { headers, body: raw.slice(after) }
 }
 
-const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
+/** a header's raw value */
+export const header = (e: Entity, name: string) => e.headers.find((h) => h[0] === name)?.[1]
 
 /** 8-bit header text: UTF-8 (RFC 6532), else Windows-1252 */
 function eightBit(raw: string): string {
@@ -266,7 +267,7 @@ export function parseDate(raw: string): Date | undefined {
 const DELIM_END = /(--)?[ \t]*(?:\r?\n|$)/y
 
 /** the parts of a multipart body: between the boundary's delimiter lines, the preamble and epilogue left out */
-function splitMultipart(body: string, boundary: string): string[] {
+export function splitMultipart(body: string, boundary: string): string[] {
   const parts: string[] = []
   const delim = '--' + boundary
   let at = -1
@@ -301,7 +302,7 @@ export function fileName(name: string): string {
 }
 
 /** a part's body bytes, its transfer encoding undone */
-function partBytes(e: Entity): Uint8Array {
+export function partBytes(e: Entity): Uint8Array {
   const how = (header(e, 'content-transfer-encoding') ?? '').trim().toLowerCase()
   if (how === 'base64') return base64(e.body)
   if (how === 'quoted-printable') return bytesOf(quotedPrintable(e.body))

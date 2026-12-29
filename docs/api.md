@@ -630,6 +630,7 @@ doc.info.mail                              // a mail message: { subject, attachm
 await doc.call('mail.attachment', 0)       // an attachment's file (a Blob of its type)
 // open(src, { mail: { texts: { from: 'Von', … }, locale: 'de-DE' } }): the words of a message's header and the locale of its dates
 doc.info.imported                          // 'csv' / 'tsv' / 'text' / 'markdown' / 'html' / 'svg' / 'mermaid' / 'plantuml' / 'graphviz' / 'code': a plain file, built as xlsx / docx (editable)
+doc.info.mhtml                             // true: that 'html' was a web page saved as one file (MHTML, often named .doc)
 doc.info.language                          // 'code' (a source file): its language, 'typescript' / 'python' / 'json'… (the hint's own word when it is not one the highlighter knows)
 doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'odt' / 'ods' / 'odp': converted to docx / xlsx / pptx (editable, saved as such; an .odt as .odt with `nativeOdf`)
 // open(src, { password }): a .docx / .xlsx / .pptx / .doc / .xls / .ppt encrypted with one; without the right one the error has a `code` (see Password-protected files)

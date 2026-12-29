@@ -1,0 +1,303 @@
+/** A web page saved as one file (MHTML, often named .doc): opened with its pictures, saved as an HTML file that has them. */
+import { afterEach, describe, expect, test } from 'bun:test'
+import type { Paragraph } from '../src/core/docx/types'
+import { PAGE_LIMITS, ZIP_LIMITS } from '../src/core/limits'
+import { mhtmlToHtml } from '../src/core/mhtml'
+import { bytesOf } from '../src/core/mail/mime'
+import { Engine } from '../src/core/worker/engine'
+import { DocumentClient } from '../src/core/worker/client'
+import { startCollab } from '../src/collab'
+import { docxHost } from '../src/collab/docx-host'
+import { CollabHub } from '../src/collab/hub'
+import { MHTML_REV } from '../src/collab/protocol'
+import { MemoryTransport } from '../src/collab/transport'
+import { opInsert } from '../src/react/edit/input'
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
+const GIF = 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+const DATA = `data:image/png;base64,${PNG}`
+const DATA_GIF = `data:image/gif;base64,${GIF}`
+
+interface PartOf {
+  type: string
+  at?: string
+  cid?: string
+  how?: string
+  body: string
+  more?: string
+}
+const part = (p: PartOf) =>
+  [p.at !== undefined && `Content-Location: ${p.at}`, p.cid && `Content-ID: <${p.cid}>`, p.how && `Content-Transfer-Encoding: ${p.how}`, `Content-Type: ${p.type}`, p.more].filter(Boolean).join('\r\n') + `\r\n\r\n${p.body}\r\n`
+const multipart = (parts: string[], boundary = 'b1', end = `--${boundary}--\r\n`) => parts.map((p) => `--${boundary}\r\n${p}`).join('') + end
+const mht = (parts: string[], more = '') => `MIME-Version: 1.0\r\nContent-Type: multipart/related; boundary="b1"${more}\r\n\r\n${multipart(parts)}`
+const page = (body: string, at = 'file:///C:/a.htm', type = 'text/html; charset="utf-8"') => part({ type, at, body: `<html><body>${body}</body></html>` })
+const png = (at: string | undefined, more: Partial<PartOf> = {}) => part({ type: 'image/png', at, how: 'base64', body: PNG, ...more })
+
+/** the HTML of a file, and what was said of its pictures */
+function html(file: string, opts: Parameters<typeof mhtmlToHtml>[1] = {}) {
+  const said: string[] = []
+  return { text: mhtmlToHtml(bytesOf(file), { warn: (t) => said.push(t), ...opts }), said }
+}
+/** `ref` in the page, of a picture at `at`: as it is written, its quotes off */
+const written = (ref: string, at: string, from = 'file:///C:/a.htm') => /src="([^"]*)"/.exec(html(mht([page(`<img src="${ref}">`, from), png(at)])).text)![1]
+
+async function open(file: string | Uint8Array, name = 'page.doc') {
+  const events: { event: string; data: any }[] = []
+  const engine = new Engine((event, data) => events.push({ event, data }))
+  const info = await engine.open(typeof file === 'string' ? bytesOf(file) : file, { name })
+  if (info.kind === 'docx') await engine.call('docx.start', [])
+  const paras: Paragraph[] = events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data)
+  const saved = (await engine.call('plain.file', [])) as { bytes: Blob } | null
+  return { engine, info, paras, warnings: events.filter((e) => e.event === 'warning').map((e) => e.data.text as string), source: (await engine.call('plain.source', [])) as string, saved: saved && (await saved.bytes.text()) }
+}
+
+const REPORT = mht([page('<p>Weekly report</p><p>Chart: <img src="a_files/image001.png" width=300 height=150></p>'), png('file:///C:/a_files/image001.png')])
+
+describe('the pictures of an MHTML page', () => {
+  test('are on the page and in the file that is saved, unedited too', async () => {
+    const { info, paras, saved, source, warnings } = await open(REPORT)
+    expect(info).toMatchObject({ kind: 'docx', imported: 'html', mhtml: true })
+    expect(paras.map((p) => p.runs.map((r) => (r.t === 'text' ? r.text : r.t)).join(''))).toEqual(['Weekly report', 'Chart: img'])
+    expect(paras[1].runs.find((r) => r.t === 'img')).toMatchObject({ w: 225, h: 112.5 })
+    expect(saved).toBe(`<html><body><p>Weekly report</p><p>Chart: <img src="${DATA}" width=300 height=150></p></body></html>`)
+    expect(source).toBe(saved!)
+    expect(warnings).toEqual([])
+    // (saved and opened again: as any HTML file)
+    const again = await open(new TextEncoder().encode(saved!), 'page.html')
+    expect(again.paras[1].runs.some((r) => r.t === 'img')).toBe(true)
+    expect(again.info.mhtml).toBeUndefined()
+  })
+
+  test('are found by any address that names them', () => {
+    const at = 'file:///C:/a_files/image001.png'
+    for (const ref of ['a_files/image001.png', './a_files/image001.png', 'a_files\\image001.png', 'A_Files/Image001.PNG', ' a_files/image001.png ', 'a_files/image001.png#x', 'file:///C:/a_files/image001.png', 'C:\\a_files\\image001.png', '/C:/a_files/image001.png'])
+      expect([ref, written(ref, at)]).toEqual([ref, DATA])
+    for (const [ref, loc, from] of [
+      ['a%20files/b%C3%A9.png', 'file:///C:/a files/b\xc3\xa9.png', 'file:///C:/a.htm'],
+      ['a files/x&amp;y.png', 'file:///C:/a%20files/x&y.png', 'file:///C:/a.htm'],
+      ['a%E9.png', 'a%E9.png', 'a.htm'],
+      ['../img/x.png?v=2', 'http://x.org/img/x.png?v=2', 'http://x.org/news/a.htm'],
+      ['//cdn.org/x.png', 'https://cdn.org/x.png', 'https://x.org/a.htm'],
+      // a header in lines, an encoded one
+      ['a_files/long name.png', 'file:///C:/a_files/\r\n long name.png', 'file:///C:/a.htm'],
+      ['a_files/é.png', '=?utf-8?Q?a=5Ffiles/=C3=A9.png?=', 'file:///C:/a.htm'],
+      // the picture's is relative, the page has none, or says another folder than the picture
+      ['a_files/x.png', 'a_files/x.png', 'file:///C:/docs/a.htm'],
+      ['a_files/x.png', 'file:///C:/docs/a_files/x.png', ''],
+      ['a_files/x.png', 'file:///D:/docs/a_files/x.png', 'file:///C:/a.htm'],
+      ['file:///C:/docs/a_files/x.png', 'a_files/x.png', ''],
+    ])
+      expect([ref, written(new TextDecoder('latin1').decode(new TextEncoder().encode(ref)), loc, from)]).toEqual([ref, DATA])
+    // another picture's, one of another place, one of two that could be meant
+    expect(written('image001.png', 'file:///C:/a_files/ximage001.png')).toBe('image001.png')
+    expect(written('http://x.org/image001.png', 'image001.png')).toBe('http://x.org/image001.png')
+    expect(html(mht([page('<img src="i.png">'), png('file:///D:/a/i.png'), png('file:///D:/b/i.png')])).text).toContain('src="i.png"')
+    // two that differ in case only
+    const two = html(mht([page('<img src="a.png"><img src="A.png">'), png('file:///C:/A.png'), part({ type: 'image/gif', at: 'file:///C:/a.png', how: 'base64', body: GIF })])).text
+    expect(two).toContain(`<img src="${DATA_GIF}"><img src="${DATA}">`)
+  })
+
+  test('are found by cid:, by the page\'s <base>, by a name', () => {
+    expect(html(mht([page('<img src="cid:one%40x">'), png(undefined, { cid: 'one@x' })])).text).toContain(DATA)
+    expect(html(mht([page('<img src="cid:one@x">'), png('cid:one@x')])).text).toContain(DATA)
+    expect(html(mht([page('<base href="http://x.org/deep/"><img src="i.png">'), png('http://x.org/deep/i.png')])).text).toContain(DATA)
+    expect(html(mht([page('<img src="i.png">'), png(undefined, { type: 'image/png; name="i.png"' })])).text).toContain(DATA)
+  })
+
+  test('in every transfer encoding, in a nested multipart, before the page', () => {
+    const raw = atob(PNG)
+    const qp = [...raw].map((c) => '=' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')).join('').replace(/(.{72})/g, '$1=\r\n')
+    for (const [how, body] of [['base64', PNG.replace(/(.{40})/g, '$1\r\n')], ['quoted-printable', qp], ['binary', raw], ['8bit', raw]])
+      expect([how, html(mht([page('<img src="i.png">'), png('file:///C:/i.png', { how, body })])).text]).toEqual([how, `<html><body><img src="${DATA}"></body></html>`])
+    const nested = mht([`Content-Type: multipart/alternative; boundary=b2\r\n\r\n${multipart([part({ type: 'text/plain', body: 'words' }), page('<img src="i.png">')], 'b2')}\r\n`, png('file:///C:/i.png')])
+    expect(html(nested).text).toBe(`<html><body><img src="${DATA}"></body></html>`)
+    const last = mht([png('file:///C:/i.png'), page('first'), part({ type: 'text/html', cid: 'root', at: 'file:///C:/b.htm', body: '<img src="i.png">' })], '; start="<root>"')
+    expect(html(last).text).toBe(`<img src="${DATA}">`)
+  })
+
+  test('wherever a page names one: an attribute without quotes, background, styles; not in a comment, a script or a link', () => {
+    const { text } = html(
+      mht([
+        page(
+          `<style>p { background: URL( 'i.png' ) } div{background:url(i.png)}</style><script>x = 'url(i.png)'; y = '<img src="i.png">'</script><!-- <img src="i.png"> -->` +
+            `<table background="i.png"><tr><td style='background-image:url("i.png")' title="a>b"></table><p style="background:url(&quot;i.png&quot;) red">` +
+            `<img alt="src=i.png" src=i.png width=1><IMG SRC = 'i.png' src="other.png"><input type=image src="i.png"><a href="i.png">x</a><iframe src="i.png"></iframe>`,
+        ),
+        png('file:///C:/i.png'),
+      ]),
+    )
+    expect(text).toBe(
+      `<html><body><style>p { background: URL( '${DATA}' ) } div{background:url(${DATA})}</style><script>x = 'url(i.png)'; y = '<img src="i.png">'</script><!-- <img src="i.png"> -->` +
+        `<table background="${DATA}"><tr><td style='background-image:url("${DATA}")' title="a>b"></table><p style="background:url(&quot;${DATA}&quot;) red">` +
+        `<img alt="src=i.png" src="${DATA}" width=1><IMG SRC = '${DATA}' src="other.png"><input type=image src="${DATA}"><a href="i.png">x</a><iframe src="i.png"></iframe></body></html>`,
+    )
+  })
+
+  test('Word writes one twice, for itself and for others: it is shown once, and nothing is said', async () => {
+    const file = mht([
+      page(
+        `<p>One<!--[if gte vml 1]><v:shape><v:imagedata src="a_files/image001.png" o:title=""/></v:shape><![endif]--><![if !vml]><img width=30 height=20 src="a_files/image002.gif" v:shapes="x"><![endif]></p>`,
+      ),
+      png('file:///C:/a_files/image001.png'),
+      part({ type: 'image/gif', at: 'file:///C:/a_files/image002.gif', how: 'base64', body: GIF }),
+      part({ type: 'text/xml; charset="utf-8"', at: 'file:///C:/a_files/filelist.xml', body: '<xml/>' }),
+      part({ type: 'application/vnd.ms-officetheme', at: 'file:///C:/a_files/themedata.thmx', how: 'base64', body: 'UEsDBA==' }),
+      part({ type: 'application/x-mso', at: 'file:///C:/a_files/oledata.mso', how: 'base64', body: 'AAAA' }),
+    ])
+    const { paras, warnings, saved } = await open(file)
+    expect(paras[0].runs.map((r) => r.t)).toEqual(['text', 'img'])
+    expect(saved).toContain(`<img width=30 height=20 src="${DATA_GIF}"`)
+    expect(saved).toContain('<v:imagedata src="a_files/image001.png"')
+    expect(warnings).toEqual([])
+  })
+
+  test('one that cannot be put in the page is named', async () => {
+    const file = mht([
+      page('<!--[if gte vml 1]><v:imagedata src="only.png"/><![endif]--><img src="damaged.png">'),
+      png('file:///C:/only.png'),
+      png('file:///C:/damaged.png', { body: '!!!! not base64 ????' }),
+      part({ type: 'text/html', at: 'file:///C:/header.htm', body: '<img src="logo.png">' }),
+      png('file:///C:/a%20b/logo.png'),
+    ])
+    const { warnings, saved } = await open(file)
+    expect(warnings).toEqual(['Pictures of this web page that are not shown, and that a save leaves out: only.png, damaged.png, logo.png'])
+    expect(saved).toContain('<img src="damaged.png">')
+  })
+
+  test('a part that is no picture does not get in as one', () => {
+    const evil = '<html><script>alert(1)</script></html>'
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'
+    for (const type of ['text/html', 'image/png', 'image/svg+xml', 'image/svg', 'image/anything', 'application/javascript', 'image/png"onerror=alert(1) x="'])
+      expect([type, html(mht([page('<img src="x">'), part({ type, at: 'file:///C:/x', body: evil })])).text]).toEqual([type, '<html><body><img src="x"></body></html>'])
+    // one that is a picture gets the type its bytes say
+    expect(html(mht([page('<img src="x">'), png('file:///C:/x', { type: 'text/html' })])).text).toContain(`<img src="${DATA}">`)
+    // an SVG is one where a browser shows a picture, which runs nothing; nowhere else, and only when it says so
+    const at = 'file:///C:/x'
+    const text = html(mht([page('<img src=x><iframe src=x></iframe><embed src=x><object data=x></object><a href=x>x</a><script src=x></script><link href=x>'), part({ type: 'image/svg+xml', at, body: svg })])).text
+    expect(text.match(/data:[^,]*/g)).toEqual(['data:image/svg+xml;base64'])
+    expect(text).toStartWith(`<html><body><img src="data:image/svg+xml;base64,${btoa(svg)}"><iframe src=x>`)
+    expect(html(mht([page('<img src=x>'), part({ type: 'image/png', at, body: svg })])).text).toContain('<img src=x>')
+    // (and what is written cannot end the attribute it is in)
+    for (const m of text.matchAll(/src="(data:[^"]*)"/g)) expect(m[1]).toMatch(/^data:image\/[a-z+.-]+;base64,[A-Za-z\d+/=]*$/)
+  })
+
+  test('a file cut short opens with what is there', async () => {
+    const cut = REPORT.slice(0, REPORT.indexOf(PNG) + 80)
+    const { paras, saved } = await open(cut)
+    expect(paras).toHaveLength(2)
+    expect(saved).toContain('src="data:image/png;base64,')
+    for (let k = 90; k < REPORT.length; k += 7) expect(typeof html(REPORT.slice(0, k)).text).toBe('string')
+  })
+})
+
+describe('how large the page gets', () => {
+  const { again } = PAGE_LIMITS
+  const { string } = ZIP_LIMITS
+  afterEach(() => {
+    PAGE_LIMITS.again = again
+    ZIP_LIMITS.string = string
+  })
+
+  test('a picture used many times is written again up to a limit, and what is left out is said', () => {
+    PAGE_LIMITS.again = 1000
+    const { text, said } = html(mht([page('<img src=i.png>'.repeat(1000) + '<img src=j.png>'), png('file:///C:/i.png'), png('file:///C:/j.png')]))
+    const size = DATA.length + 2
+    expect(text.split(DATA)).toHaveLength(2 + Math.floor(1000 / size) + 1)
+    // (another picture is not in the way of it)
+    expect(text).toEndWith(`<img src="${DATA}"></body></html>`)
+    expect(said).toEqual(['Pictures of this web page that are used too often to be shown everywhere, or to be saved everywhere: i.png'])
+  })
+
+  test('pictures that would make the text longer than a string gets stay out, and are named', () => {
+    const file = mht([page('<img src=i.png><img src=j.gif>'), png('file:///C:/i.png'), part({ type: 'image/gif', at: 'file:///C:/j.gif', how: 'base64', body: GIF })])
+    ZIP_LIMITS.string = file.length
+    const big = file.replace('<img src=i.png>', `<img src=i.png>${' '.repeat(10)}`)
+    expect(() => html(big)).toThrow('The file is too large to open')
+    const pad = 'x'.repeat(400)
+    const page2 = mht([page(`${pad}<img src=i.png>`), png('file:///C:/i.png', { how: 'binary', body: atob(PNG) + '\0'.repeat(3000) })])
+    ZIP_LIMITS.string = page2.length
+    const { text, said } = html(page2)
+    expect(text).toContain('<img src=i.png>')
+    expect(said).toEqual(['Pictures of this web page that are not shown, and that a save leaves out: i.png'])
+  })
+
+  test('hostile ones are read once', () => {
+    const t = performance.now()
+    const n = 30_000
+    html(mht([page('<img src=i.png>' + '<!--[if gte vml 1]>--><![if !vml]>'.repeat(n)), png('file:///C:/i.png')]))
+    html(mht([page(`<p style="${'url( '.repeat(n)}">` + `<p style="url(${' '.repeat(4000)}x)">`.repeat(500)), png('file:///C:/i.png')]))
+    html(mht([page(Array.from({ length: n }, (_, k) => `<img src=${k}/i.png>`).join('')), ...Array.from({ length: 1000 }, (_, k) => png(`file:///D:/${k}/x/i.png`))]))
+    html(`Content-Type: multipart/related; boundary=b\n\n${'--b\nContent-Type: multipart/related; boundary=b\n\n'.repeat(5000)}`)
+    expect(performance.now() - t).toBeLessThan(8000)
+  })
+})
+
+describe('the text of an MHTML page', () => {
+  const words = (b: Uint8Array | string, name?: string) => open(b, name).then((r) => r.paras.map((p) => p.runs.map((x) => (x.t === 'text' ? x.text : '')).join('')))
+
+  test('is read in the encoding of its part, whatever the transfer encoding', async () => {
+    const one = (charset: string, body: string, how = '8bit') => mht([part({ type: `text/html${charset && `; charset=${charset}`}`, how, body })])
+    expect(await words(one('windows-1252', '<p>Caf\xe9</p>'))).toEqual(['Café'])
+    expect(await words(one('utf-8', '<p>Caf\xc3\xa9</p>'))).toEqual(['Café'])
+    expect(await words(one('windows-1251', '<p>=CF=F0</p>', 'quoted-printable'))).toEqual(['Пр'])
+    // says UTF-8 and is not, says nothing but in its <meta>, says nothing
+    expect(await words(one('utf-8', '<p>Caf\xe9</p>'))).toEqual(['Café'])
+    expect(await words(one('', '<meta charset=windows-1251><p>\xcf\xf0</p>'))).toEqual(['Пр'])
+    expect(await words(one('', '<p>Caf\xe9</p>'))).toEqual(['Café'])
+    // the whole file in UTF-16, with a byte order mark
+    const wide = '\uFEFF' + REPORT.replace('Weekly', 'Wëekly')
+    expect(await words(new Uint8Array(Uint16Array.from(wide, (c) => c.charCodeAt(0)).buffer))).toEqual(['Wëekly report', 'Chart: '])
+    expect(await words(`\xef\xbb\xbf\r\n${REPORT}`)).toEqual(['Weekly report', 'Chart: '])
+  })
+
+  test('a message that is the page alone, one that does not name its boundary, one without a page', async () => {
+    expect(html('MIME-Version: 1.0\nContent-Type: text/html\nContent-Transfer-Encoding: base64\n\n' + btoa('<p>x</p>')).text).toBe('<p>x</p>')
+    expect(html('MIME-Version: 1.0\nContent-Type: multipart/related\n\n<p>x</p>').text).toBe('<p>x</p>')
+    const none = mht([png('i.png')])
+    expect(html(none).text).toBe(none)
+  })
+
+  test('Excel\'s: a workbook of the first page, as before, its pictures not written into it', async () => {
+    const book = mht([page('<table><tr><td>Name</td><td>12</td></tr></table><img src=i.png>', 'file:///C:/b.htm'), page('<table><tr><td>second</td></tr></table>', 'file:///C:/b_files/sheet002.htm'), png('file:///C:/i.png')])
+    const { info, saved, warnings } = await open(book, 'book.xls')
+    expect(info).toMatchObject({ kind: 'xlsx', imported: 'html' })
+    expect([info.xlsx!.sheets.map((s) => s.name), saved, warnings]).toEqual([['book'], null, []])
+  })
+})
+
+describe('a room of an MHTML page', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+  const join = async (hub: CollabHub, name: string) => {
+    const doc = await DocumentClient.open(new File([bytesOf(REPORT) as BlobPart], 'page.doc'), { worker: false })
+    const host = await docxHost(doc)
+    const collab = startCollab(doc, { transport: new MemoryTransport(hub), room: 'r', user: { name } })
+    for (let i = 0; i < 200 && collab.status !== 'error' && collab.status !== 'live'; i++) await sleep(5)
+    return { doc, host, collab, close: () => (collab.close(), doc.destroy()) }
+  }
+
+  test('its copies hold the same document, the picture in it', async () => {
+    const hub = new CollabHub()
+    const [a, b] = [await join(hub, 'a'), await join(hub, 'b')]
+    opInsert(a.host.editor, { a: { pa: '1', o: 8 }, f: { pa: '1', o: 8 } }, ' here')
+    for (let i = 0; i < 200 && (a.collab.pending || b.collab.session.rev < 1); i++) await sleep(5)
+    const runs = (x: typeof a) => (x.host.st.blocks[1] as Paragraph).runs.map((r) => (r.t === 'text' ? r.text : r.t)).join('')
+    expect([runs(a), runs(b)]).toEqual(['Chart: img here', 'Chart: img here'])
+    expect(await a.doc.direct('collab.digest')).toBe(await b.doc.direct('collab.digest'))
+    a.close()
+    b.close()
+  })
+
+  test('one edited before its pictures were read is not joined, and stays as it was', async () => {
+    const hub = new CollabHub()
+    const old = hub.connect(() => {})
+    old.receive({ t: 'hello', room: 'r', user: { name: 'before' }, rev: MHTML_REV - 1 })
+    await sleep(5)
+    old.receive({ t: 'ops', id: 'x1', base: 0, ops: [{ t: 'del', pid: 1 }] })
+    await sleep(5)
+    const now = await join(hub, 'now')
+    expect(now.collab.status).toBe('error')
+    expect(String(now.collab.session.error)).toContain('cannot be applied to this HTML file as it is read now')
+    expect([hub.rooms.get('r')!.rev, hub.rooms.get('r')!.seq]).toEqual([MHTML_REV - 1, 1])
+    now.close()
+  })
+})
