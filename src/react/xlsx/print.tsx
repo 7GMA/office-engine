@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from 'react'
+import { Fragment, type CSSProperties, type ReactNode } from 'react'
 import type { DocumentClient } from '../../core/worker/client'
 import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
@@ -8,7 +8,7 @@ import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
-import { fontOf, lineWidth, wrapHeights } from './measure'
+import { fontOf, lineWidth, runCss, wrapHeights } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
 import { acrossEnd, fills, fillTimes, mayRunOver, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
@@ -207,6 +207,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     return Math.max(1, n)
   }
 
+  const colStyle = Array.from({ length: lastC + 1 }, (_, c) => l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] ?? 0)
+  /** the format of a place without a cell: that of its row, else of its column */
+  const placeStyle = (r: number, c: number) => rowStyles.get(r) || colStyle[c]
   const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
   const base = meta.baseFont as Record<string, string>
   const basePx = fontPx(base.fontSize, 14.67)
@@ -229,7 +232,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (covered.has(key(r, c))) return
       const m = anchors.get(key(r, c))
       const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
-      const [, value = '', si = 0, kind = 0, format, , , filled] = cell ?? []
+      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, , filled] = cell ?? []
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
@@ -243,6 +246,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
       let content: ReactNode = text
+      // (each run of a rich text with its own font)
+      const inRuns = !!parts && look?.text === undefined && !!text
+      if (inRuns) content = parts.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>)
       if (fitted?.squeeze) content = <span style={{ whiteSpace: 'pre', ...(shrinkToFit ? { fontSize: `${fitted.squeeze}em` } : { display: 'inline-block', transform: `scaleX(${fitted.squeeze})`, transformOrigin: 'left' }) }}>{text}</span>
       if (fill && !fitted?.squeeze && !look?.hide && text === raw && (text || fill[1].trim()))
         content = (
@@ -255,7 +261,14 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next)) && !anchors.has(key(r, next))))
+      // (as far as they are empty: what it is cut at, `fitText`; past the last column it runs on)
+      let over: number | undefined
+      if (spill && next !== undefined) {
+        let j = k + 1
+        while (j < cols.length && !cells.get(cols[j])?.[1] && !covered.has(key(r, cols[j])) && !anchors.has(key(r, cols[j]))) j++
+        if (j < cols.length) over = l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1)
+      }
       const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
@@ -263,12 +276,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         if (!m && !taken && mayRunOver(own, kind)) {
           let last = c
           while (last < lastC && !cells.get(last + 1)?.[1] && !cells.get(last + 1)?.[6] && !covered.has(key(r, last + 1)) && !anchors.has(key(r, last + 1))) last++
-          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? rowStyles.get(r) ?? l.colStyles?.find(([min, max]) => min <= cc && cc <= max)?.[2] ?? 0], 'fillText')
+          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? placeStyle(r, cc)], 'fillText')
         }
         const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
         const times = fillTimes(lineWidth(text, own, base, basePx), room)
         spill = end > c
-        if (times > 1) content = text.repeat(times)
+        over = undefined
+        if (times > 1) content = inRuns ? Array.from({ length: times }, (_, n) => <Fragment key={n}>{content}</Fragment>) : text.repeat(times)
       }
       // "Distributed": every line to both edges, a lone word in the middle
       const lone = !!distributed && !/\s/.test(text)
@@ -309,7 +323,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         <td
           key={c}
           style={style}
-          data-de-fit={text && !spill ? (kind === 1 ? '#' : '') : undefined}
+          data-de-fit={text && (!spill || over !== undefined) ? (kind === 1 ? '#' : inRuns ? 'runs' : '') : undefined}
+          data-de-over={text && over ? over : undefined}
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >

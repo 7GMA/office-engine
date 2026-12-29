@@ -1,0 +1,84 @@
+/** "Web page" of a sheet: runs of a rich text, fills of columns and rows, and long text that ends where a filled cell begins (#654) */
+import { expect, test } from 'bun:test'
+import { book, rows } from '../test/xlsx-builder'
+import { useBrowser, viewer } from './harness'
+
+useBrowser()
+
+const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
+const LONG = 'Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota'
+const STYLES =
+  '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
+  '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFE699"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFCCFFCC"/></patternFill></fill></fills><borders count="1"><border/></borders>' +
+  '<cellXfs count="3"><xf/><xf fillId="2" applyFill="1"/><xf fillId="3" applyFill="1"/></cellXfs></styleSheet>'
+const SST = [
+  '<si><r><t>10</t></r><r><rPr><vertAlign val="superscript"/><sz val="11"/><rFont val="Calibri"/></rPr><t>6</t></r></si>',
+  '<si><r><t xml:space="preserve">Status: </t></r><r><rPr><b/><color rgb="FFFF0000"/><sz val="11"/><rFont val="Calibri"/></rPr><t>overdue since a very long time</t></r></si>',
+]
+
+test('superscript, colors, fills and the end of a long text are those of the grid', async () => {
+  const cells =
+    '<row r="1"><c r="A1" t="s"><v>0</v></c></row><row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2"><v>7</v></c></row>' +
+    rows([[LONG, null, 1250, 300], [LONG], [null], ['z', null, null, 'y']]).replace(/r="([A-D]?)(\d)"/g, (_, c, r) => `r="${c}${Number(r) + 2}"`).replace('<row r="6"', '<row r="5" s="2" customFormat="1"/><row r="6"')
+  const file = await book({
+    styles: STYLES,
+    sheets: [{ name: 'S', rows: cells, head: '<cols><col min="1" max="1" width="16" customWidth="1"/><col min="2" max="2" width="9" style="1"/></cols>' }],
+    types: `<Override PartName="/xl/sharedStrings.xml" ContentType="${CT}.sharedStrings+xml"/>`,
+    rels: '<Relationship Id="rIdSst" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>',
+    parts: { 'xl/sharedStrings.xml': `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">${SST.join('')}</sst>` },
+  })
+  const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'page.xlsx' })
+  const { text } = await v.downloadAs('Web page')
+  expect(text).not.toContain('data-de-')
+  const page = await v.page.context().newPage()
+  await page.setContent(text)
+  const got = await page.evaluate(() => {
+    const td = (r: number, c: number) => document.querySelectorAll('tr')[r].querySelectorAll('td')[c]
+    const css = (el: Element) => getComputedStyle(el)
+    // where the text of column A is cut off (it is whole in the file): at the edge of its cell, or past it
+    const cut = (r: number) => {
+      const s = css(td(r, 0))
+      return s.overflow === 'hidden' ? 0 : Number(/^inset\(0px -([\d.]+)px 0px 0px\)$/.exec(s.clipPath)?.[1] ?? NaN)
+    }
+    return {
+      super: css(td(0, 0).querySelectorAll('span')[1]).verticalAlign,
+      ten: td(0, 0).textContent,
+      red: css(td(1, 0).querySelectorAll('span')[1]).color,
+      status: [td(1, 0).textContent, cut(1)],
+      long: [td(2, 0).textContent, cut(2) - td(2, 1).getBoundingClientRect().width],
+      free: [td(3, 0).textContent, cut(3)],
+      fills: [css(td(0, 1)).backgroundColor, css(td(4, 0)).backgroundColor, css(td(4, 3)).backgroundColor, css(td(0, 2)).backgroundColor],
+    }
+  })
+  await page.close()
+  expect(got.super).toBe('super')
+  expect(got.ten).toBe('106')
+  expect(got.red).toBe('rgb(255, 0, 0)')
+  expect(got.status).toEqual(['Status: overdue since a very long time', 0])
+  // over the empty B3, and no further than C3 begins
+  expect(got.long[0]).toBe(LONG)
+  expect(Math.abs(got.long[1] as number)).toBeLessThanOrEqual(1)
+  expect(got.free).toEqual([LONG, NaN])
+  expect(got.fills).toEqual(['rgb(255, 230, 153)', 'rgb(204, 255, 204)', 'rgb(204, 255, 204)', 'rgba(0, 0, 0, 0)'])
+  // on paper the text is cut, run by run
+  await v.page.evaluate(() => {
+    new MutationObserver((ms) => {
+      for (const n of ms.flatMap((m) => [...m.addedNodes])) {
+        if (!(n instanceof HTMLIFrameElement)) continue
+        const w = n.contentWindow!
+        w.print = () => void ((window as unknown as { __cells?: string[] }).__cells = [...w.document.querySelectorAll('tr td:first-child')].map((x) => x.textContent!))
+        w.document.execCommand = () => false
+      }
+    }).observe(document.body, { childList: true })
+  })
+  await v.menu('Print')
+  await v.page.waitForFunction(() => (window as unknown as { __cells?: string[] }).__cells, null, { timeout: 30_000 })
+  const paper = await v.page.evaluate(() => (window as unknown as { __cells: string[] }).__cells)
+  expect(paper[1]).toStartWith('Status: ')
+  expect(paper[1].length).toBeLessThan('Status: overdue since a very long time'.length)
+  expect(LONG).toStartWith(paper[2])
+  expect(paper[2].length).toBeGreaterThan(paper[1].length)
+  expect(paper[2].length).toBeLessThan(LONG.length)
+  expect(paper[3]).toBe(LONG)
+  expect(v.errors).toEqual([])
+})

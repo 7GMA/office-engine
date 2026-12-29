@@ -114,11 +114,13 @@ function search(lo: number, hi: number, ok: (i: number) => boolean) {
 }
 
 /**
- * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###).
+ * Cuts the text of the elements marked `data-de-fit` to what fits inside them ("#" marks numbers: shown as ###; "runs" a
+ * text in spans), and as many px past them as `data-de-over` says.
  * Cutting, not clipping: a clip (overflow: hidden) per spreadsheet cell makes Chrome's print layout superlinear in
- * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped.
+ * their count — a 20,000-row sheet took minutes and crashed the print preview. Wrapped or right-to-left text is clipped,
+ * and every text of a web page (`file`): nothing of it is missing there.
  */
-function fitText(host: HTMLElement) {
+function fitText(host: HTMLElement, file = false) {
   const view = host.ownerDocument.defaultView!
   const range = host.ownerDocument.createRange()
   const box = (text: Text, i: number) => {
@@ -127,7 +129,8 @@ function fitText(host: HTMLElement) {
     return range.getBoundingClientRect()
   }
   const cuts: [Text, string][] = []
-  const clips: HTMLElement[] = []
+  /** and how far past its cell a text may run */
+  const clips: [HTMLElement, number][] = []
   const texts: [Element, string][] = []
   // a number at the two edges of its cell (a format with a fill), and between them the character it repeats, once
   for (const el of host.querySelectorAll('.de-spread')) {
@@ -146,26 +149,30 @@ function fitText(host: HTMLElement) {
   }
   for (const el of host.querySelectorAll<HTMLElement>('[data-de-fit]')) {
     const node = el.firstChild
-    if (node?.nodeType !== Node.TEXT_NODE || node.nextSibling) continue
-    const text = node as Text
-    const s = text.data
-    range.selectNodeContents(text)
+    if (!node) continue
+    // (a text in runs, each in a span: every one is cut where the cell ends)
+    const nodes = el.dataset.deFit === 'runs' ? [...el.children].map((x) => x.firstChild) : [node]
+    if (nodes.length !== el.childNodes.length || !nodes.every((x) => x?.nodeType === Node.TEXT_NODE && !x.nextSibling)) continue
+    const s = el.textContent!
+    range.selectNodeContents(el)
     const t = range.getBoundingClientRect()
     const b = el.getBoundingClientRect()
+    const over = Number(el.dataset.deOver ?? 0)
     // the padding box: what overflow: hidden would show
     const left = b.left + el.clientLeft - 0.5
-    const right = b.left + el.clientLeft + el.clientWidth + 0.5
+    const right = b.left + el.clientLeft + el.clientWidth + over + 0.5
     if (t.left >= left && t.right <= right) continue
     const cs = view.getComputedStyle(el)
     if (el.dataset.deFit === '#') {
       const room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-      cuts.push([text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
-    } else if (RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
+      cuts.push([node as Text, '#'.repeat(Math.max(1, Math.floor(room / (t.width / s.length))))])
+    } else if (file || RTL.test(s) || (cs.whiteSpace !== 'pre' && cs.whiteSpace !== 'nowrap')) {
       // characters out of visual order, or lines wrapped
-      clips.push(el)
-    } else {
+      clips.push([el, over])
+    } else for (const text of nodes as Text[]) {
       const lines: string[] = []
       let start = 0
+      const s = text.data
       for (const line of s.split('\n')) {
         const end = start + line.length
         // a line's characters run left to right: keep those inside the cell
@@ -181,7 +188,10 @@ function fitText(host: HTMLElement) {
   }
   // writes after all reads: one layout
   for (const [text, s] of cuts) text.data = s
-  for (const el of clips) el.style.overflow = 'hidden'
+  for (const [el, over] of clips) {
+    if (over) el.style.clipPath = `inset(0 ${-over}px 0 0)`
+    else el.style.overflow = 'hidden'
+  }
   for (const [el, s] of texts) el.textContent = s
 }
 
@@ -193,7 +203,7 @@ interface Mounted {
 }
 
 /** renders the printable into an off-screen same-origin iframe (keeps host page CSS out) */
-async function mount(p: Printable, title: string, strings: Strings): Promise<Mounted> {
+async function mount(p: Printable, title: string, strings: Strings, file = false): Promise<Mounted> {
   const frame = document.createElement('iframe')
   frame.setAttribute('aria-hidden', 'true')
   frame.tabIndex = -1
@@ -224,7 +234,7 @@ async function mount(p: Printable, title: string, strings: Strings): Promise<Mou
     // the host's fonts, as the pages were laid out with them (waited for with the document's own fonts)
     copyFonts(doc)
     await settle(doc, host)
-    fitText(host)
+    fitText(host, file)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
   } catch (e) {
@@ -280,9 +290,9 @@ function toDataUrl(blob: Blob): Promise<string> {
 
 /** Standalone web page of the content (pictures embedded). */
 export async function exportHtml(p: Printable, title: string, strings: Strings): Promise<Blob> {
-  const m = await mount(p, title, strings)
+  const m = await mount(p, title, strings, true)
   try {
-    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-fit="#?"/g, '')
+    let body = m.host.outerHTML.replace(/ contenteditable="(?:true|false)"| data-de-(?:fit="(?:#|runs)?"|over="[\d.]+")/g, '')
     const blobs = new Set(body.match(/blob:[^"'()\s&]+/g) ?? [])
     for (const url of blobs) {
       try {
