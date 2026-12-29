@@ -35,7 +35,7 @@ function watch(page: Element, place: Place): () => void {
       // (the places written here are no change of the page)
       if (list.some((m) => !(m.target instanceof Element && m.target.closest('.de-float')))) later()
     })
-    changed.observe(page, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style'] })
+    changed.observe(page, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style', 'data-setup'] })
     const sized = new ResizeObserver(later)
     for (const e of page.querySelectorAll('.de-page-body, .de-hf')) sized.observe(e)
     watched.set(page, (w = { all, later: first, stop: () => (changed.disconnect(), sized.disconnect(), cancelAnimationFrame(due)) }))
