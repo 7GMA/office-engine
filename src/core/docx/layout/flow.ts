@@ -7,7 +7,7 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
@@ -319,8 +319,8 @@ class Flow {
     // (the page left is done: what it holds is counted now, not when the pages are written)
     if (this.pages.length) this.holdPage(this.page)
     const section = this.sections[sec]
-    const setup = section.page
     const no = { ...numberPage(this.page as PageState | undefined, sec, section.sx, this.input.meta.evenOdd), blank }
+    const setup = sidesOf(section.page, no.number)
     const page: PageState = {
       ...no, setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], notes: [], notesH: 0, carried: false, full: false,
       body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
@@ -443,7 +443,7 @@ class Flow {
         await this.newPage(s)
         return
       }
-      page.setup = { ...sec.page, mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
+      page.setup = { ...sidesOf(sec.page, page.number), mt: page.setup.mt, mb: page.setup.mb, header: page.setup.header, footer: page.setup.footer }
       this.frames(page, top)
       this.sectionOf.set(page, s)
       return
@@ -519,13 +519,15 @@ class Flow {
     const mr = s.mr * PX
     const mt = s.mt * PX
     const mb = s.mb * PX
-    const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: [0, ml], outsideMargin: [W - mr, mr] } as Record<string, [number, number]>
+    // (facing pages: the inside of an even one is on its right)
+    const even = !!s.mirror && page.number % 2 === 0
+    const h = { page: [0, W], margin: [ml, W - ml - mr], column: [colX, colW], character: [colX, colW], text: [colX, colW], char: [colX, colW], leftMargin: [0, ml], rightMargin: [W - mr, mr], insideMargin: even ? [W - mr, mr] : [0, ml], outsideMargin: even ? [0, ml] : [W - mr, mr] } as Record<string, [number, number]>
     const v = { page: [0, H], margin: [mt, H - mt - mb], paragraph: [paraTop, 0], line: [paraTop, 0], text: [paraTop, 0], topMargin: [0, mt], bottomMargin: [H - mb, mb], insideMargin: [0, mt], outsideMargin: [H - mb, mb] } as Record<string, [number, number]>
     const [hx, hw] = h[fl.hRel] ?? h.column
     const [vy, vh] = v[fl.vRel] ?? v.paragraph
     const al = (a: string | undefined, start: number, size: number, w: number, off: number) =>
       a === 'center' ? start + (size - w) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - w : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-    let x = al(fl.hAlign, hx, hw, fo.w, fl.x * PX)
+    let x = al(even && fl.hAlign === 'inside' ? 'right' : even && fl.hAlign === 'outside' ? 'left' : fl.hAlign, hx, hw, fo.w, fl.x * PX)
     let y = al(fl.vAlign, vy, vh, fo.h, fl.y * PX)
     // (a float of a paragraph stays on its page)
     if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + fo.h > H) y = Math.max(0, H - fo.h)

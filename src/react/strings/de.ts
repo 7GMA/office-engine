@@ -342,6 +342,8 @@ export const de: Strings = {
     bottom: 'Unten',
     left: 'Links',
     right: 'Rechts',
+    inside: 'Innen',
+    outside: 'Außen',
     marginLabel: (side: string) => `Seitenrand ${side} (cm)`,
     columns: 'Spalten',
     spacing: 'Abstand',

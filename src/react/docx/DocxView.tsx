@@ -305,7 +305,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   const sectionAt = (pi: number): ViewSection => {
     const now = secs[numbered[pi].sec]
     const was = pages[pi].setup
-    return !was || was.width === now.width ? now : { ...now, box: was.box, avail: was.avail, width: was.width, cols: was.cols }
+    return !was || was.width === now.width ? now : { ...now, box: was.box, evenBox: was.evenBox, avail: was.avail, width: was.width, cols: was.cols }
   }
   const boxes = numbered.map((_, i) => sectionAt(i).box)
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
@@ -1614,8 +1614,9 @@ interface PageViewProps {
 
 function PageView({ index, count, slice, blocks, meta, at, section, top, left, height, zoom, client, docStyle, editing, web, colResize, onHF, lines }: PageViewProps) {
   const str = useStrings()
-  const { box: page, avail } = section
   const { number, sectionPages, docPages } = at
+  const { avail } = section
+  const page = (number % 2 === 0 && section.evenBox) || section.box
   const fmt = section.sx?.pgFmt
   const ctx = useMemo<RenderCtx>(() => {
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
