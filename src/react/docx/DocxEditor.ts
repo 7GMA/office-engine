@@ -2561,11 +2561,11 @@ export class DocxEditor implements RichHost<Paragraph> {
       // (but those the step itself wrote, or took out of a cell, are as it had them, where nobody wrote in them since)
       const [had, there] = [was, cur].map((t) => new Map(parasIn(t).map((p) => [p.pid!, p])))
       const own = parasIn(b).filter((p) => {
-        const w = had.get(p.pid!)
-        const x = there.get(p.pid!)
-        return !w || (w.runs !== p.runs && !!x && this.sameNow(w, x))
+        const [w, x] = [had.get(p.pid!), there.get(p.pid!)]
+        return w && x && w.runs !== p.runs && this.sameNow(w, x)
       })
-      return keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), new Set(own.map((p) => p.pid!)), mergedInto(was, b))
+      const out = pidsIn(b).filter((pid) => !had.has(pid))
+      return keepCells(b, cur, new Set([...pidsIn(b), ...pidsIn(was)]), new Set(own.map((p) => p.pid!)), mergedInto(was, b), new Set(out))
     })
     if (this.remoteLast > (e.made ?? 0)) {
       const [stays, had, last] = [new Set(put.flatMap(pidsIn)), heldIn(from), e.at ?? e.made ?? 0]

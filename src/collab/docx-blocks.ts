@@ -30,6 +30,7 @@ const editOf = (op: ParasOp) => paraEdit(op.before, op.base, op.next, op.cuts, o
 interface Told {
   /** ids only */
   set: Set<number>
+  put: Set<number>
   gone: Set<number>
   cells: boolean
   /** from a paragraph taken away to one in a cell of the op's tables */
@@ -45,7 +46,7 @@ const read = new WeakMap<BlocksOp, Told>()
 /** The one reader of those fields, the same in every copy: what makes no sense is as if it was not said. */
 export function toldBy(op: BlocksOp): Told {
   let told = read.get(op)
-  if (!told) read.set(op, (told = { set: new Set(list(op.set).filter(isId)), gone: new Set(list(op.gone).filter(isId)), cells: op.cells === true, into: new Map(), moved: movedOf(op) }))
+  if (!told) read.set(op, (told = { set: new Set(list(op.set).filter(isId)), put: new Set(list(op.put).filter(isId)), gone: new Set(list(op.gone).filter(isId)), cells: op.cells === true, into: new Map(), moved: movedOf(op) }))
   else return told
   const pairs = list(op.into)
   if (!pairs.length) return told

@@ -34,9 +34,10 @@ export function mergedInto(was: Table, now: Table): [number, number][] {
  * so the paragraphs of the cells stay as they are now, wherever their cell is, with those put after them since (Enter,
  * lines pasted). `had`: the paragraphs the change found or put in the cells: another one is new since, and one of them
  * that is gone from a cell the others are still in was joined to them. `set`: those the change wrote itself. `into`: see
- * `mergedInto`: a cell that isn't empty any more, typed in or with a paragraph put in it, isn't left out.
+ * `mergedInto`: a cell that isn't empty any more, typed in or with a paragraph put in it, isn't left out. `put`: those the
+ * change put in: not there now, nobody has joined them to another.
  */
-export function keepCells(next: Table, cur: Table, had: Set<number>, set: Set<number> = new Set(), into: Iterable<[number, number]> = []): Table {
+export function keepCells(next: Table, cur: Table, had: Set<number>, set: Set<number> = new Set(), into: Iterable<[number, number]> = [], put: Set<number> = new Set()): Table {
   const now = new Map<number, Block[]>()
   for (const cell of cellsOf(cur)) {
     let group: Block[] = []
@@ -64,7 +65,7 @@ export function keepCells(next: Table, cur: Table, had: Set<number>, set: Set<nu
       if (b.t !== 'p' || b.pid === undefined || set.has(b.pid)) return [b]
       if (done.has(b.pid)) return []
       done.add(b.pid)
-      return now.get(b.pid) ?? []
+      return now.get(b.pid) ?? (put.has(b.pid) ? [b] : [])
     })
     return { ...cell, blocks }
   }

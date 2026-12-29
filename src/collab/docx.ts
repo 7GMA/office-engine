@@ -55,16 +55,16 @@ export type DocxOp =
   | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[]; over?: boolean; missed?: number[]; cuts?: Cut[]; look?: Look; into?: number }
   /**
    * `set`: the paragraphs of `before` the op wrote anew (a table pasted into a paragraph leaves its first half under
-   * its id), and those it put in a cell: they come as `next` has them. The other paragraphs it keeps stay as each editor
-   * has them.
+   * its id): they come as `next` has them. The other paragraphs it keeps stay as each editor has them.
    * `gone`: the paragraphs in the cells of the tables it takes away. An edit of one of them made meanwhile is not
    * independent of the op (see `touched`).
    * `moved`: where the text of the paragraphs it took apart or joined went: typing in them finds its place by that.
    * `cells`: what the cells of its tables hold is not of the op: the paragraphs in them stay as each editor has them (not
    * those of `set`), without it they come as `next` has them. `into`: those of `gone` that were empty and left out when
-   * their cell was merged into another, with the paragraph of it they would follow: text put in one goes there
+   * their cell was merged into another, with the paragraph of it they would follow: text put in one goes there.
+   * `put`: those it put in the cells: an editor that has none of that id takes it from `next`
    */
-  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: [number, number][] }
+  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: [number, number][]; put?: number[] }
   /**
    * An edit of these paragraphs that changed nothing, or of which nothing was left to do by the time it was sent: the
    * others are only told of it, see `arrived`
@@ -886,9 +886,10 @@ export class DocxCollab implements Adapter<DocxOp> {
     )
   }
 
-  /** what a change of tables says of their cells: see `cells`, `into` and `set` of `DocxOp` */
-  private toldOfCells(before: Block[], next: Block[]): { set: number[]; op: { cells?: boolean; into?: [number, number][] } } {
+  /** what a change of tables says of their cells: see `cells`, `into`, `put` and `set` of `DocxOp` */
+  private toldOfCells(before: Block[], next: Block[]): { set: number[]; op: { cells?: boolean; into?: [number, number][]; put?: number[] } } {
     const set: number[] = []
+    const put: number[] = []
     const into: [number, number][] = []
     let cells = false
     for (const t of next) {
@@ -896,10 +897,11 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!was) continue
       cells = true
       const old = new Set(parasOf(was))
-      for (const p of parasOf(t)) if (!old.has(p)) set.push(p.pid!)
+      const pids = new Set(pidsOf([was]))
+      for (const p of parasOf(t)) if (!old.has(p)) (pids.has(p.pid!) ? set : put).push(p.pid!)
       into.push(...mergedInto(was, t))
     }
-    return { set: uniq(set), op: { ...(cells ? { cells } : {}), ...(into.length ? { into } : {}) } }
+    return { set: uniq(set), op: { ...(cells ? { cells } : {}), ...(into.length ? { into } : {}), ...(put.length ? { put } : {}) } }
   }
 
   // ---------------------------------------------------------------- adapter
@@ -1182,13 +1184,13 @@ export class DocxCollab implements Adapter<DocxOp> {
         if (op.prev && bi === 0) return null
       }
       const before = this.st.blocks.slice(bi, bi + count)
-      const { set, gone, cells, into } = toldBy(op)
+      const { set, gone, cells, into, put } = toldBy(op)
       if (cells) {
         const had = new Set([...pidsOf(op.next), ...gone])
         next = next.map((b) => {
           const k = b.t === 'tbl' && bkey(b)
           const cur = k && op.before.some((x) => matches(b, x)) ? before.find((x): x is Table => x.t === 'tbl' && matches(x, k)) : undefined
-          return cur && b.t === 'tbl' ? keepCells(b, cur, had, set, into) : b
+          return cur && b.t === 'tbl' ? keepCells(b, cur, had, set, into, put) : b
         })
       }
       // paragraphs around a table keep their current text: the op is about the blocks, not their content. One that a
