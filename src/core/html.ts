@@ -185,7 +185,7 @@ const LOOK = ['fontWeight', 'fontStyle', 'textDecoration', 'textDecorationLine',
 /** the color in a `background`, which can say more; one without a color takes away what was there */
 function backgroundOf(css: string): string {
   const c = /#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^()]*\)/i.exec(css)
-  return c ? c[0] : (css.replace(/url\([^)]*\)/gi, ' ').split(/\s+/).find((w) => namedColor(w)) ?? 'transparent')
+  return c ? c[0] : (css.replace(/url\([^()]*\)/gi, ' ').split(/\s+/).find((w) => namedColor(w)) ?? 'transparent')
 }
 
 /** declarations as an element's look; `background` as the color in it */
