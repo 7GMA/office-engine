@@ -1,9 +1,12 @@
-import type { Block, Paragraph } from './types'
+import type { Block, Paragraph, ParaStyle } from './types'
 
 /** what automatic spacing (w:beforeAutospacing, w:afterAutospacing) is, pt: as in HTML */
 export const AUTO_SPACE = 14
 /** and in a document that adds the spaces up (w:doNotUseHTMLParagraphAutoSpacing) */
 const AUTO_ADDED = { before: 5, after: 10 }
+
+/** the space a paragraph or a style says it has above and below it, an automatic one as the number it is between two paragraphs */
+export const saidSpace = (ps: ParaStyle) => ({ before: ps.beforeAuto ? AUTO_SPACE : ps.before, after: ps.afterAuto ? AUTO_SPACE : ps.after })
 
 /** the block before (`d` -1) or after (1) block `i` of the body: a section's end between them is not one */
 export function beside(blocks: readonly Block[], i: number, d: 1 | -1): Block | undefined {
@@ -16,8 +19,11 @@ export function beside(blocks: readonly Block[], i: number, d: 1 | -1): Block | 
 const oneStyle = (p: Paragraph, other: Block | undefined) => !!p.ps.contextual && other?.t === 'p' && other.sid === p.sid
 const oneList = (p: Paragraph, other: Block | undefined) => p.marker?.list !== undefined && other?.t === 'p' && other.marker?.list === p.marker.list
 
+/** `b` is what follows a page break inside the paragraph `a` is of: there is no space above or below the break */
+const onePara = (a: Block | undefined, b: Block | undefined) => a?.t === 'p' && b?.t === 'p' && !!b.pb && a.pid === b.pid && (a.pid !== undefined || a.ps === b.ps)
+
 function ownAfter(p: Paragraph, next: Block | undefined, add: boolean, cell: boolean): number {
-  if (oneStyle(p, next)) return 0
+  if (onePara(p, next) || oneStyle(p, next)) return 0
   if (!p.ps.afterAuto) return p.ps.after ?? 0
   if (oneList(p, next)) return 0
   if (add) return AUTO_ADDED.after
@@ -25,7 +31,7 @@ function ownAfter(p: Paragraph, next: Block | undefined, add: boolean, cell: boo
 }
 
 function ownBefore(p: Paragraph, prev: Block | undefined, add: boolean): number {
-  if (oneStyle(p, prev)) return 0
+  if (onePara(prev, p) || oneStyle(p, prev)) return 0
   if (!p.ps.beforeAuto) return p.ps.before ?? 0
   if (oneList(p, prev)) return 0
   if (add) return AUTO_ADDED.before
@@ -35,7 +41,7 @@ function ownBefore(p: Paragraph, prev: Block | undefined, add: boolean): number 
 /**
  * The space above and below a paragraph (pt), as its neighbours leave it. Between two paragraphs is the larger of the
  * space after the first and the space before the second: the second gives up as much of its own as the first has,
- * also at the top of a page. `add`: the document has the two added up (w:doNotUseHTMLParagraphAutoSpacing). `cell`:
+ * also at the top of a page. The parts a page break cuts a paragraph into leave each other none. `add`: the document has the two added up (w:doNotUseHTMLParagraphAutoSpacing). `cell`:
  * `next` undefined is the end of a table cell, where an automatic space is left out, as at the top of a text.
  */
 export function spaceOf(p: Paragraph, prev: Block | undefined, next: Block | undefined, add = false, cell = false): { before: number; after: number } {

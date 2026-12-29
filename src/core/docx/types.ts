@@ -60,7 +60,7 @@ export interface ParaStyle {
   indFirst?: number
   before?: number
   after?: number
-  /** the space is automatic (w:beforeAutospacing, w:afterAutospacing): what it comes to is said by `spaceOf` */
+  /** the space is automatic (w:beforeAutospacing, w:afterAutospacing), and `before` / `after` do not count: what it comes to is said by `spaceOf` */
   beforeAuto?: boolean
   afterAuto?: boolean
   line?: number

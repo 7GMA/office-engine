@@ -2,7 +2,6 @@ import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
-import { AUTO_SPACE } from './spacing'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict } from '../dict'
 
@@ -149,11 +148,13 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'spacing': {
         const b = num(c.a.before)
         const a = num(c.a.after)
-        // (a space given takes the place of an automatic one of the style)
-        if (c.a.beforeAutospacing === '1' || c.a.beforeAutospacing === 'true') Object.assign(ps, { before: AUTO_SPACE, beforeAuto: true })
-        else if (b !== undefined) Object.assign(ps, { before: b / 20, beforeAuto: undefined })
-        if (c.a.afterAutospacing === '1' || c.a.afterAutospacing === 'true') Object.assign(ps, { after: AUTO_SPACE, afterAuto: true })
-        else if (a !== undefined) Object.assign(ps, { after: a / 20, afterAuto: undefined })
+        // (a space and whether it is automatic are two things, each its own or the style's: `w:before` is what counts once
+        // `w:beforeAutospacing` is off. Off is said, `undefined`, to take it from the style.)
+        const auto = (v: string) => (v === '1' || v === 'true' || v === 'on' ? true : undefined)
+        if (b !== undefined) ps.before = b / 20
+        if (a !== undefined) ps.after = a / 20
+        if (c.a.beforeAutospacing !== undefined) ps.beforeAuto = auto(c.a.beforeAutospacing)
+        if (c.a.afterAutospacing !== undefined) ps.afterAuto = auto(c.a.afterAutospacing)
         const line = num(c.a.line)
         if (line !== undefined) {
           const rule = (c.a.lineRule as ParaStyle['lineRule']) ?? 'auto'

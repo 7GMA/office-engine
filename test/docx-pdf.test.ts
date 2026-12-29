@@ -718,10 +718,34 @@ describe('lines on the page', () => {
       expect(await gaps(item('b', 0, space(0, 6)) + item('c', 0, space(8)), parts)).toEqual([[0, 8]])
     })
 
-    test('automatic spacing: 5 and 10 pt where the spaces are added up; one given takes the place of a style\'s', async () => {
+    test('automatic spacing: 5 and 10 pt where the spaces are added up', async () => {
       expect(await gaps(para('a', AUTO) + para('b', AUTO), { settings: ADD })).toEqual([[5, 15]])
-      const styles = `<w:style w:type="paragraph" w:styleId="Web"><w:name w:val="Web"/><w:pPr>${AUTO}</w:pPr></w:style>`
-      expect(await gaps(para('a') + para('b', '<w:pStyle w:val="Web"/>') + para('c', `<w:pStyle w:val="Web"/>${space(30)}`), { styles })).toEqual([[0, 14, 30]])
+    })
+
+    test('automatic spacing of a style switched off: the space is the paragraph\'s, else the style\'s own', async () => {
+      const web = (own: string) => ({ styles: `<w:style w:type="paragraph" w:styleId="Web"><w:name w:val="Web"/><w:pPr><w:spacing ${own} w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr></w:style>` })
+      const p = (text: string, attrs: string) => para(text, `<w:pStyle w:val="Web"/><w:spacing ${attrs}/>`)
+      const OFF = 'w:beforeAutospacing="0" w:afterAutospacing="false"'
+      // (Word writes both: 5 pt is what it is without the automatic one)
+      const both = web('w:before="100" w:after="140"')
+      expect(await gaps(p('a', OFF) + p('b', OFF) + p('c', OFF), both)).toEqual([[5, 7, 7]])
+      expect(await gaps(p('a', OFF) + p('b', OFF), web(''))).toEqual([[0, 0]])
+      expect(await gaps(p('a', '') + p('b', '') + p('c', 'w:beforeAutospacing="0"'), both)).toEqual([[0, 14, 14]])
+      expect(await gaps(p('a', 'w:afterAutospacing="off"') + p('b', 'w:beforeAutospacing="off"'), both)).toEqual([[0, 7]])
+      expect(await gaps(p('a', OFF) + p('b', `w:before="600" ${OFF}`), both)).toEqual([[5, 30]])
+      // (a space alone leaves it automatic: the two are inherited each by itself)
+      expect(await gaps(p('a', '') + p('b', 'w:before="600"'), both)).toEqual([[0, 14]])
+      expect(await gaps(p('a', OFF) + p('b', OFF), { ...both, settings: ADD })).toEqual([[5, 12]])
+    })
+
+    test('a page break inside a paragraph: no space above or below it', async () => {
+      const cut = (...texts: string[]) => `<w:p><w:pPr>${space(24, 8)}</w:pPr>${texts.map((t) => `<w:r><w:t>${t}</w:t></w:r>`).join('<w:r><w:br w:type="page"/></w:r>')}</w:p>`
+      for (const settings of ['', ADD]) {
+        expect(await gaps(cut('a', 'b') + para('c', space(24)), { settings })).toEqual([[24], [0, settings ? 32 : 24]])
+        expect(await gaps(para('x', space(0, 30)) + cut('a', 'b', 'c'), { settings })).toEqual([[0, settings ? 54 : 30], [0], [0]])
+      }
+      // (two paragraphs of one look are not one)
+      expect(await gaps(para('a', space(24, 8)) + para('b', `<w:pageBreakBefore/>${space(24, 8)}`))).toEqual([[24], [16]])
     })
 
     test('in a table cell and in a header; an automatic space is left out at the top and the end of a cell', async () => {
