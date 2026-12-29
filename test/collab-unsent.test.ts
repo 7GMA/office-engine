@@ -1444,6 +1444,44 @@ describe('what is larger than a server takes', () => {
     next.collab.close()
   })
 
+  test('the line is lost while a part of a batch waits for the record: the transport is given nothing until it is open again', async () => {
+    const hub = new CollabHub()
+    const { a, disk } = await twoInOne(hub)
+    takes(a.transport, 8000)
+    const page = a.page!
+    const write = page.write.bind(page)
+    let waits = 0
+    let go = () => {}
+    page.write = async (...x) => {
+      waits++
+      await new Promise<void>((r) => (go = r))
+      return write(...x)
+    }
+    let open = true
+    const early: string[] = []
+    const send = a.transport.send.bind(a.transport)
+    a.transport.send = (m) => {
+      if (m.t === 'hello') open = true
+      else if (!open) early.push(m.t)
+      send(m)
+    }
+    a.transport.connect()
+    await until(() => waits > 0, 'waits')
+    a.transport.drop()
+    open = false
+    page.write = write
+    go()
+    await until(() => disk.list()[0].batches.length === 2, 'recorded')
+    await a.collab.session.idle()
+    await sleep(20)
+    expect(early).toEqual([])
+    a.transport.connect()
+    await settle([a])
+    expect(hub.rooms.get('r')!.log.map((b) => b.ops.length)).toEqual([1, 1])
+    await same(hub, [a])
+    a.collab.close()
+  })
+
   test('a part of a batch goes once the record names it: a page of an earlier version knows it by that', async () => {
     const hub = new CollabHub()
     const { a, disk, id } = await twoInOne(hub)

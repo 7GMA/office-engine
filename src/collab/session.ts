@@ -896,6 +896,9 @@ export class CollabSession<Op = unknown> {
    * twice after a reload), but for a part of a batch (see `flush`).
    */
   private send() {
+    // (the line was lost while it waited: the next welcome has it sent. A transport that keeps what it is given until it
+    // is open again would have it there before the hello)
+    if (this.closed || !this.online) return
     const batch = this.inflight!
     const { id, base } = batch
     const ops = batch.items.map((i) => i.op).filter(notNull)
