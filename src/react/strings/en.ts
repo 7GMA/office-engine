@@ -718,6 +718,7 @@ export const en = {
     hideGridlines: 'Hide gridlines',
     showGridlines: 'Show gridlines',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `The sheet did not load completely (${n.toLocaleString(locale)} rows arrived): open the file again to print or export all of it`,
+    webPageWithoutDrawings: 'Some of the pictures, charts, shapes or comment marks could not be read and were left out',
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,

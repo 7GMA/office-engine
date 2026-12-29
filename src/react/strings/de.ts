@@ -693,6 +693,7 @@ export const de: Strings = {
     hideGridlines: 'Gitternetzlinien ausblenden',
     showGridlines: 'Gitternetzlinien einblenden',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `Das Blatt wurde nicht vollständig geladen (${n.toLocaleString(locale)} Zeilen sind angekommen): Öffnen Sie die Datei erneut, um alles zu drucken oder zu exportieren`,
+    webPageWithoutDrawings: 'Einige Bilder, Diagramme, Formen oder Kommentarmarkierungen konnten nicht gelesen werden und wurden ausgelassen',
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
