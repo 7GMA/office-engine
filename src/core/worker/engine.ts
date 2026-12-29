@@ -1,5 +1,6 @@
 import { DocxDocument } from '../docx/parser'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
+import { changesLeft, settleChanges } from '../docx/settle'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
@@ -51,7 +52,7 @@ import { workbookPages, type SheetDrawOptions } from '../xlsx/draw'
 const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
-  'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
+  'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.settle', 'docx.changes', 'docx.convert', 'save',
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
@@ -313,6 +314,10 @@ export class Engine {
         const doc = this.need(this.docx)
         return setHeaderFooter(doc, args[0] as HFSet).then((res) => ({ ...res, sects: sectionSetups(doc) }))
       }
+      case 'docx.settle':
+        return settleChanges(this.need(this.docx), args[0] as string, args[1] as boolean | null)
+      case 'docx.changes':
+        return changesLeft(this.need(this.docx), args[0] as boolean)
       case 'docx.convert':
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
       case 'comments.list':

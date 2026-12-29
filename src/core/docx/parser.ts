@@ -549,6 +549,16 @@ function changeMark(c: XEl, around: TrackMark | undefined): TrackMark {
   return tc
 }
 
+/** the tracked change of a row or a cell, as its properties `pr` have it: put in (`ins`), deleted (`del`), or put in and deleted since */
+function changeIn(pr: XEl | undefined, ins: string, del: string): TrackMark | undefined {
+  const mark = (name: string, k: TrackMark['k']): TrackMark | undefined => {
+    const c = kid(pr, name)
+    return c && { k, id: markId(c.a.id), author: c.a.author, date: c.a.date }
+  }
+  const [put, gone] = [mark(ins, 'ins'), mark(del, 'del')]
+  return gone && put ? { ...gone, ins: put } : (gone ?? put)
+}
+
 /** whether the paragraph has, beside its text, something that goes with it when it is removed (see `Paragraph.holds`) */
 function holdsMarks(el: XEl): boolean {
   // (Word's own `_GoBack`, where the caret was last, is nothing to keep)
@@ -911,15 +921,18 @@ export class Converter {
           const kind = fieldKind(c.a.instr ?? '')
           const r = kid(c, 'r')
           const s = merge(base, readRPr(kid(r, 'rPr'), this.theme))
-          if (kind) {
-            // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
-            const prev = this.tc
-            let n = c
+          // changes that all of its result is in are the field's, as if they stood around it; others are only said of it
+          const prev = this.tc
+          let n = c
+          const whole = () => {
             for (;;) {
               const inner = n.c.filter((x) => x.n !== 'proofErr')
               if (inner.length !== 1 || !CHANGE_NAMES.has(inner[0].n)) break
               this.tc = changeMark((n = inner[0]), this.tc)
             }
+          }
+          if (kind) {
+            whole()
             const within = [...CHANGE_NAMES].map((name) => desc(n, name)).find(Boolean)
             const other = within ? changeMark(within, this.tc) : undefined
             const shown = this.resultOf(c, prev)
@@ -929,6 +942,7 @@ export class Converter {
             this.tc = prev
           } else if (this.cur && !desc(c, 'drawing') && !desc(c, 'pict')) {
             const fi = this.inPartField() ?? this.hooks.partFields?.get(c)
+            whole()
             // a field (DATE, MERGEFIELD…) shows its result and stays whole: one object, written back as it is
             const text = textOfRuns(c)
             const late = LATE_FIELD.test(c.a.instr ?? '') ? (c.a.instr ?? '').trim().slice(0, 200) : undefined
@@ -938,6 +952,7 @@ export class Converter {
               const { d: _d, ...at } = this.objOf(c)
               sink.push({ t: 'shape', w: 0, h: 0, ...at, ...(this.tc ? { tc: this.tc } : {}), ...(fi ? { fi } : {}) })
             }
+            this.tc = prev
           } else this.inlines(c.c, base, href, lk, sink)
           break
         }
@@ -1416,7 +1431,8 @@ export class Converter {
         row.exact = th.a.hRule === 'exact'
       }
       if (onOff(kid(trPr, 'tblHeader'))) row.header = true
-      if (kid(trPr, 'del')) row.del = true
+      const change = changeIn(trPr, 'ins', 'del')
+      if (change) row.tc = change
       if (onOff(kid(trPr, 'cantSplit'))) row.cantSplit = true
       let col = columnsBefore(kid(trPr, 'gridBefore')?.a.val, cols.length)
       if (col) {
@@ -1450,6 +1466,7 @@ export class Converter {
         for (const [side, name] of [['t', 'top'], ['r', 'right'], ['b', 'bottom'], ['l', 'left']] as const) if (tcB[name] !== undefined) borders[side] = borderCss(tcB[name])
         if (Object.keys(borders).length) own.borders = borders
         const mar = kid(tcPr, 'tcMar')
+        const put = changeIn(tcPr, 'cellIns', 'cellDel')
         if (mar) own.mar = readMargins(mar)
         cells.push({
           blocks,
@@ -1460,6 +1477,7 @@ export class Converter {
           ...(Object.keys(own).length ? { own } : {}),
           borders: {},
           pad: [0, 5.4, 0, 5.4],
+          ...(put ? { tc: put } : {}),
           gs: col,
           vm: vmEl ? (vmEl.a.val === 'restart' ? 'restart' : 'continue') : undefined,
           said: saidWidth(tcW),
@@ -1810,6 +1828,9 @@ export class DocxDocument {
   markEdited() {
     this.edited = true
   }
+
+  /** tracked changes were accepted or rejected in the XML the document is read from (see `settleChanges`) */
+  settled = false
 
   /** relationship ids of the headers / footers shown (final section) */
   hfRefs?: Record<HFKind, string | undefined>
@@ -2210,6 +2231,35 @@ export class DocxDocument {
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
+  }
+
+  /**
+   * What body item `i` shows once its XML was changed (see `settleChanges`), its tables above all: `para` is told of each
+   * paragraph in it. The lists are counted as they were (see `recomputeMarkers`).
+   */
+  reread(i: number, para: (pid: number, rec: ParaRecord) => void): Block[] {
+    const root = parseXml(`<item>${this.items[i]}</item>`, undefined, DOCX_UNDERSTOOD)
+    const ords = collectParas(root.c)
+    let nth = 0
+    const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, {
+      markdown: this.markdown,
+      table: () => tableId(i, nth++),
+      para: (el, rec) => {
+        const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
+        if (pid !== undefined) para(pid, rec)
+        return pid
+      },
+      comment: (num) => this.comments.rootOfNum(num),
+      note: this.noteText,
+      chart: (target) => this.charts.get(target),
+      diagram: this.drawDiagrams(this.mainPath),
+    })
+    conv.markFree = !this.splitMark
+    const lists = this.numbering.counted()
+    const out: Block[] = []
+    for (const el of root.c) conv.blocks(el, out)
+    this.numbering.recount(lists)
+    return out
   }
 
   /**

@@ -108,7 +108,7 @@ function filled(t: Table): Table {
  */
 function liveRows(t: Table): TableCell[][] {
   t = filled(t)
-  const gone = t.rows.map((r) => !!r.del && !r.cells.some((c) => hasLive(c.blocks)))
+  const gone = t.rows.map((r) => r.tc?.k === 'del' && !r.cells.some((c) => hasLive(c.blocks)))
   if (!gone.includes(true)) return t.rows.map((r) => r.cells)
   const out = t.rows.map(() => [] as { at: number; cell: TableCell }[])
   /** how many more rows the cell over each column covers */

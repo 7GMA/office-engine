@@ -75,7 +75,7 @@ export function gapsOf(t: Table): Gap[][] {
 export type NewPara = (template: TableCell) => Paragraph
 
 function blankCell(tpl: TableCell, mk: NewPara, colSpan = 1): TableCell {
-  return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true }
+  return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true, tc: undefined }
 }
 
 function scaleCols(cols: number[], total: number): number[] {
@@ -116,7 +116,7 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   void cells
   const tplRow = t.rows[ri]
   // (a new row is not the deleted one it stands beside)
-  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, del: undefined, made: true }
+  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, tc: undefined, made: true }
   rows.splice(target, 0, row)
   return { ...t, rows }
 }
@@ -446,7 +446,7 @@ export function unmergeCell(t: Table, ri: number, ci: number, mk: NewPara): Tabl
   const { colSpan, rowSpan } = gc.cell
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   // the new cells look like the merged one (its properties as template, its changes marked to be written)
-  const blank = (): TableCell => ({ ...gc.cell, blocks: [mk(gc.cell)], colSpan: 1, rowSpan: 1, made: true })
+  const blank = (): TableCell => ({ ...gc.cell, blocks: [mk(gc.cell)], colSpan: 1, rowSpan: 1, made: true, tc: undefined })
   rows[ri].cells.splice(ci, 1, { ...gc.cell, colSpan: 1, rowSpan: 1 }, ...Array.from({ length: colSpan - 1 }, blank))
   for (let r = ri + 1; r < ri + rowSpan && r < rows.length; r++) {
     const at = cells.filter((c) => c.ri === r && c.g < gc.g).length

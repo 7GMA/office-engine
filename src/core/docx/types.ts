@@ -487,14 +487,16 @@ export interface CellSpec {
   vAlign?: 'top' | 'middle' | 'bottom'
   /** a new cell, like the one `src` is: noted on the mark a converter left on that (see `legacy/odf/odt-record.ts`) */
   made?: boolean
+  /** as `TableCell`; absent: as the file has it */
+  tc?: TrackMark | null
 }
 
 export interface TableSpec {
   tid: number
   item?: number
   cols: number[]
-  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`: as `TableRow` */
-  rows: { src?: number; made?: boolean; before?: number; cells: CellSpec[] }[]
+  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`, `tc`: as `TableRow` (no `tc`: as the file has it) */
+  rows: { src?: number; made?: boolean; before?: number; tc?: TrackMark | null; cells: CellSpec[] }[]
 }
 
 /**
@@ -537,6 +539,27 @@ export interface EditResult {
   markers: Record<number, (ListMarker & { lst?: 'bullet' | 'number' }) | null>
   /** what the references to footnotes and endnotes show now, by `noteKey`: those the edit changed anywhere, and those in what it wrote */
   notes?: Record<string, string>
+}
+
+/** the tracked changes a document has left */
+export interface ChangesLeft {
+  /** all of them, as a save would write them, in the body and beside it */
+  all: number
+  /** there are some that the editor's model does not have: in headers, notes, tables of contents, changes of format… */
+  rest: boolean
+}
+
+/** what accepting or rejecting the changes that the editor's model does not have did (see `settleChanges`), or taking that back */
+export interface DocxSettled extends Pick<EditResult, 'markers' | 'notes'> {
+  count: number
+  /** the paragraphs to be converted again */
+  pids: number[]
+  /** those that go: nothing is left of them */
+  drop: number[]
+  /** the tables it touched, as they are now */
+  tables: Table[]
+  hf?: Pick<HFSetResult, 'headers' | 'titlePg' | 'sects'>
+  page?: Pick<PageSetResult, 'page' | 'sects'>
 }
 
 /** built-in paragraph styles the picker always offers (created on first use when missing) */
@@ -682,6 +705,8 @@ export interface TableCell {
   set?: { shd?: boolean; borders?: boolean; vAlign?: boolean }
   /** made in the editor, like the cell `src` */
   made?: boolean
+  /** the cell was put in or deleted as a tracked change (w:cellIns, w:cellDel); null: it was, and that is decided */
+  tc?: TrackMark | null
 }
 
 export interface TableRow {
@@ -695,8 +720,8 @@ export interface TableRow {
   h?: number
   exact?: boolean
   header?: boolean
-  /** the row is deleted as a tracked change (w:trPr/w:del) */
-  del?: boolean
+  /** the row was put in or deleted as a tracked change (w:trPr/w:ins, w:del); null: it was, and that is decided */
+  tc?: TrackMark | null
   /** the row is not split across pages (w:cantSplit) */
   cantSplit?: boolean
 }

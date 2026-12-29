@@ -312,6 +312,8 @@ export const zhCn: Strings = {
     accepted: (n: number) => `已接受 ${n} 处修订`,
     rejected: (n: number) => `已拒绝 ${n} 处修订`,
     noChanges: '此处没有修订记录',
+    changesLeft: (n: number) => `还有 ${n} 处修订无法在此处理`,
+    changesElsewhere: '其余修订位于页眉、脚注、文本框、目录中，或属于格式修订：“接受所有修订”和“拒绝所有修订”也会处理它们',
     headerFooter: '页眉和页脚、页码',
     symbols: '特殊符号',
     pageBreak: '分页符',

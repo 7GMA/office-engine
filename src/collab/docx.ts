@@ -14,7 +14,7 @@
  */
 import { cleanAddress, cleanAlt } from '../core/docx/away'
 import { isBlockId } from '../core/docx/spec'
-import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
+import type { Block, DocxSettled, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } from '../core/docx/types'
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
@@ -106,7 +106,7 @@ type Step =
 type Undo = Step[] | null
 
 /** worker methods that only read */
-const READS = new Set<keyof Methods>(['open', 'part', 'docx.start', 'docx.convert', 'save', 'dirty'])
+const READS = new Set<keyof Methods>(['open', 'part', 'docx.start', 'docx.convert', 'docx.changes', 'save', 'dirty'])
 
 // ---------------------------------------------------------------- ops as received
 //
@@ -144,6 +144,7 @@ const SHARED_CALLS: Record<string, (args: unknown[]) => boolean> = dict({
   'docx.styleSet': (a) => a.length === 2 && text(a[0], 255) && only(a[1], LOOK_KEYS) && Object.values(a[1]).every(scalar),
   'docx.page': (a) => a.length === 1 && only(a[0], PAGE_KEYS) && Object.values(a[0]).every((v) => typeof v === 'number' && Number.isFinite(v)),
   'docx.hf': (a) => a.length === 1 && hfSet(a[0]),
+  'docx.settle': (a) => a.length === 2 && text(a[0], 60) && !!a[0] && (a[1] === null || typeof a[1] === 'boolean'),
 })
 
 /** whether a `call` op is one the document-level edits make: the method is shared, the arguments are its kind */
@@ -944,6 +945,7 @@ export class DocxCollab implements Adapter<DocxOp> {
         // the page setup changed: every editor lays the pages out again
         if (op.method === 'docx.page' && result && typeof result === 'object' && this.host) this.ed.paged(result as PageSetResult)
         if (op.method === 'docx.hf' && result && typeof result === 'object' && this.host) this.ed.hfed(result as HFSetResult)
+        if (op.method === 'docx.settle' && result && typeof result === 'object' && this.host) this.ed.settle(result as DocxSettled)
         return { result }
       }
     }

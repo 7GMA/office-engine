@@ -554,6 +554,8 @@ const gapsCached = (t: Table) => {
  * stays on the page it starts on, an empty cell of the same look goes on below.
  */
 function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: RenderCtx; pa?: string; from?: number; to?: number; head?: number }) {
+  // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
+  if (!t.rows.length) return null
   const { fit } = t
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
   /** a width of the columns in CSS: those of `fit` are shares of the table's */

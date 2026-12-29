@@ -305,6 +305,8 @@ export const de: Strings = {
     accepted: (n: number) => (n === 1 ? '1 Änderung angenommen' : `${n} Änderungen angenommen`),
     rejected: (n: number) => (n === 1 ? '1 Änderung abgelehnt' : `${n} Änderungen abgelehnt`),
     noChanges: 'Hier gibt es keine nachverfolgten Änderungen',
+    changesLeft: (n: number) => (n === 1 ? '1 Änderung bleibt, über die hier nicht entschieden werden kann' : `${n} Änderungen bleiben, über die hier nicht entschieden werden kann`),
+    changesElsewhere: 'Die übrigen Änderungen stehen in Kopfzeilen, Notizen, Textfeldern oder Inhaltsverzeichnissen oder betreffen die Formatierung: „Alle Änderungen annehmen“ und „Alle Änderungen ablehnen“ erfassen auch sie',
     headerFooter: 'Kopf- und Fußzeile, Seitenzahlen',
     symbols: 'Sonderzeichen',
     pageBreak: 'Seitenumbruch',

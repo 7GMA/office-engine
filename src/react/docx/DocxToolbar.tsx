@@ -259,11 +259,15 @@ export function DocxToolbar(props: {
         ]}
         onPick={(v) => {
           if (v === 'next' || v === 'prev') {
-            if (!editor.gotoChange(v === 'next' ? 1 : -1)) props.onNotice?.(v === 'next' ? t.docx.noMoreAfter : t.docx.noneBefore)
+            if (editor.gotoChange(v === 'next' ? 1 : -1)) return
+            void editor.changesElsewhere().then((yes) => props.onNotice?.(yes ? t.docx.changesElsewhere : v === 'next' ? t.docx.noMoreAfter : t.docx.noneBefore))
             return
           }
-          const n = editor.review(v.startsWith('accept'), v.endsWith('All'))
-          props.onNotice?.(n ? (v.startsWith('accept') ? t.docx.accepted(n) : t.docx.rejected(n)) : t.docx.noChanges)
+          const accept = v.startsWith('accept')
+          const told = (n: number, left = 0) =>
+            props.onNotice?.([...(n ? [accept ? t.docx.accepted(n) : t.docx.rejected(n)] : left ? [] : [t.docx.noChanges]), ...(left ? [t.docx.changesLeft(left)] : [])].join(' · '))
+          if (v.endsWith('All')) void editor.reviewAll(accept).then(({ done, left }) => told(done, left))
+          else told(editor.review(accept))
         }}
       />
       <Btn icon="headerFooter" title={t.docx.headerFooter} disabled={!props.onHeaderFooter} onClick={() => props.onHeaderFooter?.()} />

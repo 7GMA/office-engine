@@ -1,0 +1,361 @@
+/**
+ * Accept all / Reject all: every tracked change of the file is decided, wherever it stands, what is left is a file
+ * Word opens, the count told is that of the file, and one undo brings everything back.
+ */
+import { describe, expect, test } from 'bun:test'
+import { MAY_CHANGE } from '../src/core/docx/changes'
+import type { Table } from '../src/core/docx/types'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
+import { caret, load, tableAt, textOf } from './docx-table-harness'
+import { problems } from './docx-valid'
+
+let id = 0
+const by = (who = 'Ann') => `w:id="${++id}" w:author="${who}" w:date="2024-01-01T00:00:00Z"`
+const ins = (t: string, who?: string) => `<w:ins ${by(who)}><w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:ins>`
+const del = (t: string, who?: string) => `<w:del ${by(who)}><w:r><w:delText xml:space="preserve">${t}</w:delText></w:r></w:del>`
+const run = (t: string, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${t}</w:t></w:r>`
+const p = (inside: string, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${inside}</w:p>`
+const mark = (k: 'ins' | 'del') => `<w:rPr><w:${k} ${by()}/></w:rPr>`
+const fld = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+const cell = (inside: string, tcPr = '') => `<w:tc><w:tcPr>${tcPr}</w:tcPr>${inside}</w:tc>`
+const tbl = (...rows: string[]) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${rows.map((r) => `<w:tr>${r}</w:tr>`).join('')}</w:tbl>`
+
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+/** a document with these parts beside the body (`header1`: a `w:hdr`…) */
+function beside(parts: Record<string, [root: string, xml: string]>): DocxParts {
+  const kind = (name: string) => name.replace(/\d+$/, '')
+  return {
+    files: Object.fromEntries(Object.entries(parts).map(([name, [root, xml]]) => [`word/${name}.xml`, wordPart(root, xml)])),
+    rels: Object.keys(parts).map((name) => `<Relationship Id="r-${name}" Type="${REL}/${kind(name)}" Target="${name}.xml"/>`).join(''),
+    types: Object.keys(parts).map((name) => `<Override PartName="/word/${name}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind(name)}+xml"/>`).join(''),
+  }
+}
+const parts = async (blob: Blob) => {
+  const zip = await ZipArchive.open(new BlobSource(blob))
+  return async (path: string) => (await zip.text(path))!.replace(/^[^]*?<w:(?:body|hdr|ftr|footnotes|endnotes|comments)\b[^>]*>/, '').replace(/<w:sectPr>(?:(?!<w:sectPr>)[^])*<\/w:sectPr><\/w:body>[^]*$|<\/w:\w+>$/, '')
+}
+/** the text of WordprocessingML, a line for each paragraph */
+const plain = (xml: string) => [...xml.matchAll(/<w:p\b[^>]*?\/>|<w:p\b[^]*?<\/w:p>/g)].map((m) => [...m[0].matchAll(/<w:(?:t|delText)\b[^>]*>([^<]*)</g)].map((t) => t[1]).join(''))
+
+/** everything accepted / rejected, saved; undone, the file is what it was; redone, what it became */
+async function decided(accept: boolean, body: string, more: DocxParts = {}, left = 0) {
+  const d = await load(await bareDocx(body, more))
+  const before = JSON.stringify(d.blocks)
+  const told = await d.ed.reviewAll(accept)
+  expect(told.left).toBe(left)
+  const get = await parts(await d.save())
+  const xml = await get('word/document.xml')
+  const files = [xml, ...(await Promise.all(Object.keys(more.files ?? {}).map(get)))]
+  if (!left) for (const x of files) expect(x).not.toMatch(MAY_CHANGE)
+  // (a table of contents is one field over its paragraphs)
+  for (const x of files) expect(problems(x).filter((s) => !/^field|instruction outside/.test(s))).toEqual([])
+  expect(xml).not.toContain('oeGone')
+  const shown = structuredClone(d.blocks)
+  const again = await d.reopen()
+  expect(again.blocks.map(textOf)).toEqual(shown.map(textOf))
+  again.close()
+
+  d.ed.undo()
+  const back = await parts(await d.save())
+  expect(plain(await back('word/document.xml'))).toEqual(plain(body))
+  for (const path of Object.keys(more.files ?? {})) expect(await back(path)).toBe(await (await parts(await bareDocx(body, more)))(path))
+  expect(JSON.parse(before).map(textOf)).toEqual(d.blocks.map(textOf))
+  d.ed.redo()
+  await d.settle()
+  expect(await (await parts(await d.save()))('word/document.xml')).toBe(xml)
+  expect(d.blocks.map(textOf)).toEqual(shown.map(textOf))
+  const { ed } = d
+  d.close()
+  return { ...told, xml, get, blocks: shown, ed }
+}
+
+describe('changes beside the body', () => {
+  const more = beside({
+    header1: ['hdr', p(run('Head ') + ins('new') + del('old'))],
+    footer1: ['ftr', p(del('Draft'), mark('del')) + p(run('Page'))],
+    footnotes: ['footnotes', `<w:footnote w:id="1">${p(run('Note ') + ins('one'))}</w:footnote>`],
+    endnotes: ['endnotes', `<w:endnote w:id="1">${p(run('End ') + del('two'))}</w:endnote>`],
+    comments: ['comments', `<w:comment w:id="0" w:author="Ann">${p(run('See ') + ins('this') + del('that'))}</w:comment>`],
+  })
+  more.sectPr = '<w:headerReference w:type="default" r:id="r-header1"/><w:footerReference w:type="default" r:id="r-footer1"/><w:pgSz w:w="12240" w:h="15840"/>'
+  const body = p(`<w:commentRangeStart w:id="0"/>${run('Text')}<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r>`)
+
+  test('are accepted: header, footer, notes, comments', async () => {
+    const { done, get } = await decided(true, body, more)
+    expect(done).toBe(8)
+    const texts = await Promise.all(['header1', 'footer1', 'footnotes', 'endnotes', 'comments'].map(async (n) => plain(await get(`word/${n}.xml`))))
+    expect(texts).toEqual([['Head new'], ['Page'], ['Note one'], ['End '], ['See this']])
+  })
+
+  test('are rejected, and the page shows it', async () => {
+    const { get, ed } = await decided(false, body, more)
+    const texts = await Promise.all(['header1', 'footer1', 'footnotes', 'endnotes', 'comments'].map(async (n) => plain(await get(`word/${n}.xml`))))
+    expect(texts).toEqual([['Head old'], ['Draft', 'Page'], ['Note '], ['End two'], ['See that']])
+    expect(ed.hfNow?.headers.header?.map(textOf)).toEqual(['Head old'])
+  })
+})
+
+describe('a table of contents', () => {
+  const toc = () =>
+    p(fld('begin') + '<w:r><w:instrText>TOC</w:instrText></w:r>' + fld('separate') + ins('One')) +
+    p(ins('Two') + run(' 2')) +
+    p(del('Three'), mark('del')) +
+    p(run('Four') + fld('end')) +
+    p(run('After ') + ins('it'))
+
+  test('its entries are accepted, one deleted with its mark goes', async () => {
+    const { done, blocks, xml } = await decided(true, toc())
+    expect(done).toBe(5)
+    expect(plain(xml)).toEqual(['One', 'Two 2', 'Four', 'After it'])
+    expect(blocks.map(textOf)).toEqual(['One', 'Two 2', 'Four', 'After it'])
+    expect(blocks.slice(0, 3).every((b) => b.t === 'p' && b.ro)).toBe(true)
+  })
+
+  test('and rejected', async () => {
+    const { xml } = await decided(false, toc())
+    expect(plain(xml)).toEqual(['', ' 2', 'Three', 'Four', 'After '])
+  })
+
+  test('made anew: the entries put in and those deleted, the field whole either way', async () => {
+    const body = p(fld('begin') + '<w:r><w:instrText>TOC</w:instrText></w:r>' + fld('separate') + ins('New 1'), mark('ins')) + p(ins('New 2'), mark('ins')) + p(del('Old 1'), mark('del')) + p(del('Old 2'), mark('del')) + p(fld('end')) + para('z')
+    const yes = await decided(true, body)
+    expect(plain(yes.xml)).toEqual(['New 1', 'New 2', '', 'z'])
+    const no = await decided(false, body)
+    expect(plain(no.xml)).toEqual(['Old 1', 'Old 2', '', 'z'])
+    for (const { xml } of [yes, no]) expect(xml.match(/fldCharType="\w+"/g)).toEqual(['fldCharType="begin"', 'fldCharType="separate"', 'fldCharType="end"'])
+  })
+
+  test('in a content control', async () => {
+    const { xml } = await decided(true, `<w:sdt><w:sdtPr/><w:sdtContent>${toc()}</w:sdtContent></w:sdt>${para('z')}`)
+    expect(plain(xml)).toEqual(['One', 'Two 2', 'Four', 'After it', 'z'])
+  })
+})
+
+describe('a table in a cell', () => {
+  const inner = (rows: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid>${rows}</w:tbl>`
+  const row = (inside: string, trPr = '') => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}${cell(inside)}</w:tr>`
+  const nestedIn = (b: unknown) => (b as Table).rows[0].cells[0].blocks.find((x): x is Table => x.t === 'tbl')!
+  const texts = (t: Table) => t.rows.map((r) => r.cells.map((c) => c.blocks.map(textOf).join('|')).join())
+
+  test('its text and its rows', async () => {
+    const body = tbl(cell(inner(row(p(ins('n') + del('o'))) + row(p(run('gone')), `<w:del ${by()}/>`) + row(p(run('stays')))) + p(ins('x'))) + cell(para('b'))) + para('z')
+    const yes = await decided(true, body)
+    expect(yes.done).toBe(4)
+    expect(plain(yes.xml)).toEqual(['n', 'stays', 'x', 'b', 'z'])
+    expect(texts(nestedIn(yes.blocks[0]))).toEqual(['n', 'stays'])
+    const no = await decided(false, body)
+    expect(plain(no.xml)).toEqual(['o', 'gone', 'stays', '', 'b', 'z'])
+  })
+
+  test('all its rows gone: the table goes, the cell keeps its paragraph', async () => {
+    const body = tbl(cell(inner(row(p(del('a')), `<w:del ${by()}/>`)) + para('after')) + cell(para('b'))) + para('z') + p(ins('later'))
+    const { xml } = await decided(true, body)
+    expect(xml.match(/<w:tbl>/g)).toHaveLength(1)
+    expect(plain(xml)).toEqual(['after', 'b', 'z', 'later'])
+  })
+
+  test('also where the table around it was changed here', async () => {
+    const d = await load(await bareDocx(tbl(cell(inner(row(p(ins('n') + del('o'))))+ para('')) + cell(para('b'))) + para('z')))
+    d.ed.input.sel = () => caret('0.0.1.0')
+    d.ed.tableOp('rowBelow')
+    expect(await d.ed.reviewAll(true)).toEqual({ done: 2, left: 0 })
+    expect(plain((await d.xml())!)).toEqual(['n', '', 'b', '', '', 'z'])
+    d.close()
+  })
+})
+
+describe('rows and cells', () => {
+  const rows = (k: 'ins' | 'del') => table([['a', 'b'], ['c', 'd'], ['e', 'f']], { trPr: (r) => (r === 1 ? `<w:${k} ${by()}/>` : '') }) + para('z')
+  const grid = (b: unknown) => (b as Table).rows.map((r) => r.cells.map((c) => c.blocks.map(textOf).join('|')).join())
+
+  test.each([['ins', false], ['del', true]] as const)('a row (%s) that goes', async (k, accept) => {
+    const { done, blocks, xml } = await decided(accept, rows(k))
+    expect(done).toBe(1)
+    expect(grid(blocks[0])).toEqual(['a,b', 'e,f'])
+    expect(xml.match(/<w:tr>/g)).toHaveLength(2)
+  })
+
+  test.each([['ins', true], ['del', false]] as const)('a row (%s) that stays', async (k, accept) => {
+    const { blocks, xml } = await decided(accept, rows(k))
+    expect(grid(blocks[0])).toEqual(['a,b', 'c,d', 'e,f'])
+    expect(xml.match(/<w:tr>/g)).toHaveLength(3)
+  })
+
+  test('every row: the table goes, and a document is not left without a paragraph', async () => {
+    const all = table([['a'], ['b']], { trPr: () => `<w:del ${by()}/>` })
+    expect((await decided(true, para('x') + all + para('z'))).blocks.map(textOf)).toEqual(['x', 'z'])
+    const { blocks, xml } = await decided(true, all)
+    expect(blocks.map((b) => b.t)).toEqual(['p'])
+    expect(plain(xml)).toEqual([''])
+  })
+
+  test('a merged cell that starts in a row that goes begins in the next one', async () => {
+    const body = tbl(cell(para('m'), '<w:vMerge w:val="restart"/>') + cell(para('1')), cell(para(''), '<w:vMerge/>') + cell(para('2')), cell(para('')) + cell(para('3'))).replace('<w:tr>', `<w:tr><w:trPr><w:del ${by()}/></w:trPr>`) + para('z')
+    const { blocks } = await decided(true, body)
+    expect(grid(blocks[0])).toEqual(['m,2', ',3'])
+  })
+
+  test('a column put in or deleted', async () => {
+    const col = (k: string) => table([['a', 'b'], ['c', 'd']], { tcPr: (_, c) => (c ? `<w:${k} ${by()}/>` : '') }) + para('z')
+    for (const [k, accept, now] of [['cellIns', true, ['a,b', 'c,d']], ['cellIns', false, ['a', 'c']], ['cellDel', true, ['a', 'c']], ['cellDel', false, ['a,b', 'c,d']]] as const) {
+      const { blocks, xml } = await decided(accept, col(k))
+      expect(grid(blocks[0])).toEqual([...now])
+      expect(xml.match(/<w:gridCol /g)).toHaveLength(now[0].length === 1 ? 1 : 2)
+    }
+  })
+
+  test('a merge of cells is accepted; rejected, it stays and is counted', async () => {
+    const body = tbl(cell(para('a'), `<w:cellMerge ${by()} w:vMerge="rest"/>`) + cell(para('b'))) + para('z')
+    await decided(true, body)
+    const { done } = await decided(false, body, {}, 1)
+    expect(done).toBe(0)
+  })
+})
+
+describe('changes of format', () => {
+  const change = (name: string, was: string) => `<w:${name}Change ${by()}><w:${name}>${was}</w:${name}></w:${name}Change>`
+  const body = () =>
+    p(run('look', `<w:b/>${change('rPr', '<w:i/>')}`) + run(' and more', `<w:b/>${change('rPr', '')}`)) +
+    p(run('centred'), `<w:jc w:val="center"/>${change('pPr', '<w:jc w:val="right"/>')}`) +
+    `<w:tbl><w:tblPr><w:jc w:val="center"/>${change('tblPr', '')}</w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="900"/>${change('trPr', '')}</w:trPr>${cell(para('c'), `<w:shd w:val="clear" w:fill="FF0000"/>${change('tcPr', '')}`)}</w:tr></w:tbl>` +
+    para('z')
+
+  test('accepted, they are the format', async () => {
+    const { xml, done, blocks } = await decided(true, body())
+    expect(done).toBe(5)
+    expect(xml).toContain('<w:rPr><w:b/></w:rPr>')
+    expect(xml).toContain('<w:jc w:val="center"/>')
+    expect(xml).toContain('<w:trHeight w:val="900"/>')
+    expect((blocks[2] as Table).align).toBe('center')
+  })
+
+  test('rejected, the format before is back, on the page too', async () => {
+    const { xml, blocks } = await decided(false, body())
+    expect(xml).toContain('<w:rPr><w:i/></w:rPr>')
+    expect(xml).toContain('<w:jc w:val="right"/>')
+    expect(xml).not.toMatch(/<w:b\/>|trHeight|FF0000|"center"/)
+    const [a, b, t] = blocks
+    expect(a.t === 'p' && a.runs[0].t === 'text' && [a.runs[0].s.b, a.runs[0].s.i]).toEqual([undefined, true])
+    expect(b.t === 'p' && b.ps.align).toBe('right')
+    expect([(t as Table).align, (t as Table).rows[0].h, (t as Table).rows[0].cells[0].shd]).toEqual([undefined, undefined, undefined])
+  })
+
+  test('in text that was edited, split and joined here', async () => {
+    const d = await load(await bareDocx(body()))
+    d.ed.replace(['0', '1'], [{ ...(d.blocks[1] as any), runs: [...(d.blocks[0] as any).runs, ...(d.blocks[1] as any).runs], edited: true }], caret('0'))
+    expect((await d.ed.reviewAll(true)).left).toBe(0)
+    expect(await d.xml()).not.toMatch(MAY_CHANGE)
+    d.close()
+  })
+
+  test('a section: its page setup', async () => {
+    const sect = `<w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:sectPrChange ${by()}><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:sectPrChange>`
+    const no = await decided(false, para('a'), { sectPr: sect })
+    expect(no.ed.pageNow).toMatchObject({ w: 612, h: 792 })
+    const yes = await decided(true, para('a'), { sectPr: sect })
+    expect(yes.done).toBe(1)
+  })
+})
+
+test('a field that is one thing to the editor: all of what it shows is a change, or a part of it', async () => {
+  const field = (x: string) => `<w:fldSimple w:instr=" DATE ">${x}</w:fldSimple>`
+  const d = await load(await bareDocx(`<w:p><w:r><w:t>On </w:t></w:r>${field(del('1 May'))}${field(ins('2 May'))}<w:r><w:t>, </w:t></w:r>${field(`<w:r><w:t>3 </w:t></w:r>${del('May')}${ins('June')}`)}</w:p>${para('z')}`))
+  const file = await d.save()
+  d.close()
+  for (const [accept, text] of [[true, 'On 2 May, 3 June'], [false, 'On 1 May, 3 May']] as const) {
+    const e = await load(file)
+    expect(await e.ed.reviewAll(accept)).toEqual({ done: 4, left: 0 })
+    const xml = await e.xml()
+    expect(problems(xml)).toEqual([])
+    expect([...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)/g)].map((m) => m[1]).join('')).toBe(`${text}z`)
+    expect(xml.match(/fldSimple /g)).toHaveLength(2)
+    e.ed.undo()
+    await e.settle()
+    expect((await e.xml()).match(/<w:(ins|del) /g)).toHaveLength(4)
+    e.close()
+  }
+})
+
+test('text boxes, moved text, a paragraph made a list item', async () => {
+  const box = (inside: string) => `<w:r><w:pict><v:shape style="width:100pt;height:50pt"><v:textbox><w:txbxContent>${inside}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+  const body =
+    p(run('box') + box(p(ins('in') + del('out')) + p(ins('whole'), mark('ins')) + para('last'))) +
+    p(`<w:moveFromRangeStart w:id="901" w:author="Ann" w:name="m1"/><w:moveFrom ${by()}><w:r><w:t>moved</w:t></w:r></w:moveFrom><w:moveFromRangeEnd w:id="901"/>${run('stay')}`) +
+    p(`<w:moveToRangeStart w:id="902" w:author="Ann" w:name="m1"/><w:moveTo ${by()}><w:r><w:t>moved</w:t></w:r></w:moveTo><w:moveToRangeEnd w:id="902"/>`) +
+    p(run('item'), `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/><w:ins ${by()}/></w:numPr>`)
+  const list = listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>')
+  const yes = await decided(true, body, list)
+  expect(yes.xml).toContain('>in<')
+  expect(yes.xml).toContain('>whole<')
+  expect(yes.xml).not.toContain('>out<')
+  expect(yes.xml.match(/>moved</g)).toHaveLength(1)
+  expect(yes.xml).toContain('<w:numId w:val="1"/>')
+  const no = await decided(false, body, list)
+  expect(no.xml).toContain('>out<')
+  expect(no.xml).not.toContain('>whole<')
+  expect(no.xml).not.toContain('numPr')
+  expect(no.blocks[3].t === 'p' && no.blocks[3].marker).toBeFalsy()
+})
+
+test('a document with nothing tracked is left as it is', async () => {
+  const d = await load(await bareDocx(para('a') + table([['b']]) + para('z')))
+  expect(await d.ed.reviewAll(true)).toEqual({ done: 0, left: 0 })
+  expect(d.ed.canUndo).toBe(false)
+  expect(await d.client.call('dirty')).toBe(false)
+  d.close()
+})
+
+test('typing after it goes on, and undo takes the steps back one by one', async () => {
+  const d = await load(await bareDocx(p(run('look', `<w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange>`) + ins('new')) + para('z')))
+  await d.ed.reviewAll(false)
+  d.ed.replace(['1'], [d.ed.withRuns(d.blocks[1] as any, [{ t: 'text', text: 'zebra', s: {} } as any])], caret('1', 5))
+  d.ed.undo()
+  d.ed.undo()
+  await d.settle()
+  expect(d.blocks.map(textOf)).toEqual(['looknew', 'z'])
+  expect(await d.xml()).toMatch(/rPrChange[^]*<w:ins /)
+  d.ed.redo()
+  d.ed.redo()
+  await d.settle()
+  expect(d.blocks.map(textOf)).toEqual(['look', 'zebra'])
+  expect(await d.xml()).not.toMatch(MAY_CHANGE)
+  d.close()
+})
+void tableAt
+
+describe('a row at the caret', () => {
+  const grid = (d: Awaited<ReturnType<typeof load>>) => tableAt(d.blocks)?.rows.map((r) => r.cells.map((c) => c.blocks.map(textOf).join('|')).join())
+  const row = (k: string, inside: string, who = 'Ann') => `<w:tr><w:trPr><w:${k} ${by(who)}/></w:trPr>${cell(p(inside))}</w:tr>`
+  const body = () => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell(para('head'))}</w:tr>${row('ins', ins('new'))}${row('del', del('old') + del('!', 'Bob'))}</w:tbl>${para('z')}`
+
+  test('is accepted or rejected with what is in it, and not what somebody else did there', async () => {
+    const d = await load(await bareDocx(body()))
+    expect(d.ed.changeCount()).toBe(5)
+    d.ed.input.sel = () => caret('0.2.0.0', 1)
+    expect(d.ed.state(caret('0.2.0.0', 1))!.inChange).toBe(true)
+    expect(d.ed.review(false)).toBe(1)
+    await d.settle()
+    expect(grid(d)).toEqual(['head', 'new', 'old!'])
+    expect(await d.xml()).toMatch(/<w:t[^>]*>old<\/w:t>[^]*<w:del [^]*Bob/)
+    d.ed.undo()
+    d.ed.review(true)
+    expect(grid(d)).toEqual(['head', 'new'])
+    d.ed.input.sel = () => caret('0.1.0.0', 1)
+    d.ed.review(false)
+    expect(grid(d)).toEqual(['head'])
+    expect(d.ed.changeCount()).toBe(0)
+    d.close()
+  })
+
+  test('is a step through the changes, once', async () => {
+    const d = await load(await bareDocx(body().replace(/<w:ins [^>]*><w:r>|<\/w:r><\/w:ins>/g, (x) => (x.startsWith('</') ? '</w:r>' : '<w:r>'))))
+    const steps: string[] = []
+    d.ed.input.sel = () => d.ed.input.lastSel
+    d.ed.input.lastSel = caret('0.0.0.0')
+    while (d.ed.gotoChange(1) && steps.length < 9) steps.push(`${d.ed.input.lastSel!.a.pa}:${d.ed.input.lastSel!.a.o}-${d.ed.input.lastSel!.f.o}`)
+    expect(steps).toEqual(['0.1.0.0:0-0', '0.2.0.0:0-3', '0.2.0.0:3-4'])
+    d.close()
+  })
+})

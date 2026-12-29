@@ -7,13 +7,14 @@ import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/
 import { mirrored } from '../../core/docx/styles'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
-  Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
   TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
+import { changedRows, resolveRows, rowChanges, withNested } from './rows'
 import { officePicture } from '../edit/picture'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
@@ -101,6 +102,8 @@ interface Entry {
   page?: { undo: PageSet; redo: PageSet }
   /** a header / footer change */
   hf?: { undo: HFSet; redo: HFSet }
+  /** changes accepted / rejected in what is not edited here (see `DocxEditor.reviewAll`), under this name */
+  settle?: { key: string; accept: boolean }
   /** several entries made by one command (accept / reject all), undone and redone together */
   group?: Entry[]
   /** when the entry was last applied (made, undone or redone): see `DocxEditor.tick` */
@@ -1312,7 +1315,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (!locs.length || paras.length !== locs.length) continue
       locs.forEach((l, i) => {
         const was = l.list[l.index] as Paragraph
-        const p = { ...paras[i], from: was.from, orig: was.orig, pd: was.pd, edited: was.edited, ver: was.ver, pb: was.pb }
+        const p = { ...paras[i], ...(was.ro ? { ro: true } : {}), from: was.from, orig: was.orig, pd: was.pd, edited: was.edited, ver: was.ver, pb: was.pb }
         this.put(l.pa, p)
         // (the first part starts a page when the file says so: the property set or taken off, another style; the others
         // follow a page break in the text)
@@ -1862,6 +1865,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // the state published while an entry is applied comes before its move to the other stack: publish again after
   undo() {
+    if (this.settles(this.history, () => this.undo(), false)) return
     this.undoStep()
     this.moving = undefined
     this.forget()
@@ -1869,6 +1873,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   redo() {
+    if (this.settles(this.future, () => this.redo(), true)) return
     this.redoStep()
     this.moving = undefined
     this.forget()
@@ -2507,7 +2512,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const before = this.st.blocks.slice(bi, bi + count)
     const ends = this.endsAt(bi - 1, bi + count)
     // (cells that moved look as their new places do: after a command, an undo, a collaborator's change alike)
-    next = next.map((b) => (b.t === 'tbl' ? dressTable(b) : b))
+    next = next.map((b) => (b.t === 'tbl' ? dressTable(b.item !== undefined && this.nested.has(b.item) ? withNested(b, this.nested.get(b.item)!) : b) : b))
     this.st.blocks.splice(bi, count, ...next)
     next.forEach((b, i) => this.estimate(before[i] ?? before[0], b))
     if (bi < this.st.frontier) this.st.frontier = Math.max(0, this.st.frontier + next.length - count)
@@ -3331,9 +3336,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     return out
   }
 
-  /** how many tracked changes the document holds (runs of inserted / deleted text) */
+  /** how many tracked changes there are in what is edited here: runs of inserted / deleted text, marks, rows, cells (see `reviewAll` for the others) */
   changeCount(): number {
-    return this.allParas().reduce((n, x) => n + changeSpans(x.p).length, 0)
+    const rows = this.st.blocks.reduce((n, b) => n + (b.t === 'tbl' ? b.rows.reduce((k, r) => k + rowChanges(r).length, 0) : 0), 0)
+    return this.allParas().reduce((n, x) => n + changeSpans(x.p).length, rows)
   }
 
   /**
@@ -3341,6 +3347,201 @@ export class DocxEditor implements RichHost<Paragraph> {
    * or all of them. Undoable.
    */
   review(accept: boolean, all = false): number {
+    const { rows, one } = this.rowsChosen(all, this.input.sel())
+    if (!rows.size) return this.reviewText(accept, all)
+    let done = 0
+    this.together(() => {
+      if (!one) done = this.reviewText(accept, all)
+      for (const [t, chosen] of rows) done += this.reviewRows(t, chosen, accept, one)
+    })
+    if (done) this.emitState(this.input.sel())
+    return done
+  }
+
+  /**
+   * The rows with tracked changes of their own that `review` is about, by their table. `one`: the row the caret is in,
+   * which was put in, or deleted: it is decided with what is in it.
+   */
+  private rowsChosen(all: boolean, sel: Sel | null): { rows: Map<Table, Set<number>>; one: boolean } {
+    const rows = new Map<Table, Set<number>>()
+    const add = (t: Table, chosen: (ri: number) => boolean) => {
+      const some = changedRows(t).filter(chosen)
+      if (some.length) rows.set(t, new Set(some))
+    }
+    const { blocks } = this.st
+    const [s, e] = sel ? ordered(this, sel) : []
+    if (all || (s && e && this.wholeRange(s, e))) for (const b of blocks) b.t === 'tbl' && add(b, () => true)
+    else if (s && e && s.pa.includes('.') && s.pa === e.pa) {
+      const [bi, ri, ci] = path(s.pa)
+      const t = blocks[bi] as Table
+      const { tc, cells } = t.rows[ri]
+      if (!tc && !cells[ci].tc) return { rows, one: false }
+      const p = this.para(s.pa)
+      const at = p && changeSpans(p).find((x) => !x.brk && x.a <= s.o && s.o <= x.b)
+      // (or the change of its text a step through the changes selected: the same one, to who sees it)
+      if (s.o === e.o || (at?.a === s.o && at.b === e.o)) if (at ? !!tc && at.tc.k === tc.k && at.tc.author === tc.author : s.o === e.o) add(t, (i) => i === ri)
+      return { rows, one: true }
+    } else if (s && e) {
+      const cells = this.cellRange(sel)
+      // (all of a row, to be a selection of it)
+      if (cells) cells.rect.g0 === 0 && cells.rect.g1 >= gridOf(cells.t).nCols - 1 && add(blocks[cells.bi] as Table, (ri) => ri >= cells.rect.r0 && ri <= cells.rect.r1)
+      else for (const b of blocks.slice(path(s.pa)[0] + 1, path(e.pa)[0])) b.t === 'tbl' && add(b, () => true)
+    }
+    return { rows, one: false }
+  }
+
+  /** accepts or rejects the changes of `rows` themselves in table `t` (as it was before the command) */
+  private reviewRows(t: Table, rows: Set<number>, accept: boolean, inside: boolean): number {
+    const bi = this.st.blocks.findIndex((b) => b === t || sameBlock(b, t))
+    const cur = this.tableAt(bi)
+    if (!cur) return 0
+    const done = [...rows].reduce((n, ri) => n + rowChanges(cur.rows[ri]).length, 0)
+    const next = resolveRows(cur, rows, accept, (tpl) => this.cellPara(tpl), inside)
+    const first = Math.min(...rows)
+    if (!next) this.takeTable(bi)
+    else {
+      const gc = gridOf(next).at(Math.min(first, next.rows.length - 1), 0)
+      const pa = this.firstIn(next, bi, gc?.ri ?? 0, gc?.ci ?? 0)
+      this.replaceBlocks(bi, 1, [{ ...next, tid: cur.tid ?? this.nextPid++ }], { a: { pa, o: 0 }, f: { pa, o: 0 } })
+    }
+    return done
+  }
+
+  /** the address of the first paragraph of a cell of `t`, a table to stand at `bi` (a cell may start with a table) */
+  private firstIn(t: Table, bi: number, ri: number, ci: number): string {
+    return `${bi}.${ri}.${ci}.${Math.max(0, t.rows[ri]?.cells[ci]?.blocks.findIndex((b) => b.t === 'p') ?? 0)}`
+  }
+
+  /** takes the table at `bi` out, the caret to the paragraph after it (a document is never without a paragraph) */
+  private takeTable(bi: number) {
+    const at = { pa: String(bi), o: 0 }
+    const after = this.st.blocks[bi + 1]
+    if (this.st.blocks.some((b, i) => i !== bi && b.t !== 'sect')) return this.replaceBlocks(bi, 1, [], after?.t === 'p' ? { a: at, f: at } : null)
+    const tpl = this.para(this.cellPa(bi) ?? '')
+    this.together(() => {
+      // (first, while there is a table to put it next to)
+      if (tpl) this.replaceBlocks(bi + 1, 0, [this.emptyPara(tpl)], null)
+      this.replaceBlocks(bi, 1, [], { a: at, f: at })
+    })
+  }
+
+  /**
+   * Accepts (or rejects) every tracked change of the document: those `review` knows, and those in what is not edited here
+   * (headers, footers, notes, comments, text boxes, tables in cells, tables of contents) or that are of a format. One undo
+   * step. `left`: how many the file would still have, counted in what a save writes.
+   */
+  async reviewAll(accept: boolean): Promise<{ done: number; left: number }> {
+    if (this.deciding) return { done: 0, left: 0 }
+    let turn = () => {}
+    this.deciding = new Promise<void>((r) => (turn = r))
+    try {
+      // (first what is not edited here: the paragraphs written after it are written from what that left)
+      const before = await this.client.call('docx.changes', accept)
+      let done = 0
+      let settle: Entry['settle']
+      const top = this.history[this.history.length - 1]
+      if (before?.rest) {
+        settle = { key: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, accept }
+        const res = await this.client.call('docx.settle', settle.key, accept)
+        if (!res) return { done: 0, left: before.all }
+        this.settle(res)
+        done += res.count
+        const drop = new Set(res.drop)
+        this.together(() => {
+          for (let i = this.st.blocks.length - 1; i >= 0; i--) {
+            const b = this.st.blocks[i]
+            if (b.t !== 'p' || !drop.has(b.pid!) || this.st.blocks.length < 2) continue
+            const at = { pa: String(Math.max(0, i - 1)), o: 0 }
+            this.replaceBlocks(i, 1, [], { a: at, f: at })
+          }
+        })
+      }
+      done += this.review(accept, true)
+      if (settle) {
+        const group = this.history.splice(this.history.lastIndexOf(top) + 1)
+        const sel = this.input.lastSel ?? { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
+        const last: Entry = group[group.length - 1] ?? { pas: [], before: [], after: [], selBefore: sel, selAfter: sel, label: accept ? 'accept' : 'reject', t: Date.now() }
+        this.history.push({ ...last, group, settle })
+        this.future = []
+      }
+      const after = await this.client.call('docx.changes', accept)
+      this.emitState(this.input.sel() ?? this.input.lastSel)
+      return { done, left: after?.all ?? 0 }
+    } finally {
+      this.deciding = undefined
+      turn()
+    }
+  }
+
+  /** whether there are tracked changes the caret cannot be taken to: those `reviewAll` takes beside what is edited here */
+  async changesElsewhere(): Promise<boolean> {
+    return !!(await this.client.call('docx.changes', true))?.rest
+  }
+
+  /** while changes are accepted / rejected in what is not edited here, or that is taken back: resolved once it is done */
+  private deciding?: Promise<void>
+
+  /**
+   * Undo (`redo`: redo) of the next step of `list`, where it has something of `reviewAll`: that part first, so that what is
+   * written after it is written from what the document has then; `go` does the rest. Also holds a step back while one is
+   * under way. False: nothing of that, the step is to be made.
+   */
+  private settles(list: Entry[], go: () => void, redo: boolean): boolean {
+    if (this.deciding) {
+      void this.deciding.then(go)
+      return true
+    }
+    const e = list[list.length - 1]
+    const s = e?.settle
+    if (!s || this.turned === e) return ((this.turned = undefined), false)
+    this.inflight++
+    this.deciding = this.client
+      .call('docx.settle', s.key, redo ? s.accept : null)
+      .then((res) => {
+        if (res) this.settle(res)
+      })
+      .catch((err) => console.error('[office-engine] accept / reject all failed', err))
+      .then(() => {
+        this.inflight--
+        this.deciding = undefined
+        // (a step made meanwhile stays on top of this one)
+        if (list[list.length - 1] !== e) return
+        this.turned = e
+        go()
+      })
+    return true
+  }
+
+  /** the step `settles` has done its part of */
+  private turned?: Entry
+
+  /** changes were accepted / rejected in what is not edited here (by a collaborator too): shows what is there now */
+  settle(res: DocxSettled) {
+    if (this.taken.has(res)) return
+    this.taken.add(res)
+    if (res.hf) this.hfed({ ...res.hf, undo: {} })
+    if (res.page) this.paged({ ...res.page, undo: {} })
+    for (const t of res.tables) {
+      if (t.item === undefined) continue
+      this.nested.set(t.item, t)
+      const bi = this.st.blocks.findIndex((b) => b.t === 'tbl' && b.item === t.item)
+      const was = this.st.blocks[bi]
+      if (was?.t !== 'tbl') continue
+      const now = withNested(was, t, true)
+      this.renumbered.set(now, this.unnumbered(was))
+      this.estimate(was, now, true)
+      this.st.blocks[bi] = now
+    }
+    this.applyResult({ blocks: {}, markers: res.markers, ...(res.notes ? { notes: res.notes } : {}) }, this.writes, false)
+    this.batched(() => this.askAgain(res.pids))
+    if (res.count) this.onDirty?.()
+    this.changed()
+  }
+
+  /** the tables of the file as they were last read again, for what is in their cells and not edited (see `settle`) */
+  private nested = new Map<number, Table>()
+
+  private reviewText(accept: boolean, all = false): number {
     const label = accept ? 'accept' : 'reject'
     let done = 0
     if (all) return this.reviewMany(accept, this.allParas(), () => [0, Infinity], () => true)
@@ -3502,7 +3703,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     const [s, e] = sel ? ordered(this, sel) : [null, null]
     const here = (dir > 0 ? e : s) ?? { pa: dir > 0 ? '0' : String(this.st.blocks.length), o: 0 }
-    const spans = all.flatMap((x) => changeSpans(x.p).flatMap((c) => (c.brk && !this.breakAt(x.pa) ? [] : [{ pa: x.pa, ...c }])))
+    const rows = this.rowStarts()
+    const spans = all.flatMap((x) => {
+      const own = changeSpans(x.p).flatMap((c) => (c.brk && !this.breakAt(x.pa) ? [] : [{ pa: x.pa, ...c }]))
+      const row = rows.get(x.pa)
+      // (a row put in with its text is one change to who sees it)
+      return row && !(own[0]?.a === 0 && own[0].tc.k === row.k && own[0].tc.author === row.author) ? [{ pa: x.pa, a: 0, b: 0, tc: row, brk: true as const }, ...own] : own
+    })
     const range = (x: { pa: string; a: number; b: number; mark?: true }): Sel => {
       const next = x.mark && this.para(shiftPa(x.pa, 1)) ? shiftPa(x.pa, 1) : undefined
       return { a: { pa: x.pa, o: x.a }, f: next ? { pa: next, o: 0 } : { pa: x.pa, o: x.b } }
@@ -3523,6 +3730,20 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.changed()
     this.emitState(to)
     return true
+  }
+
+  /** the first paragraph of each table row that is a tracked change, or holds a cell that is, by its address */
+  private rowStarts(): Map<string, TrackMark> {
+    const out = new Map<string, TrackMark>()
+    this.st.blocks.forEach((b, bi) => {
+      if (b.t !== 'tbl') return
+      for (const ri of changedRows(b)) {
+        const ci = b.rows[ri].tc ? 0 : b.rows[ri].cells.findIndex((c) => c.tc)
+        const pi = b.rows[ri].cells[ci]?.blocks.findIndex((_, k) => this.para(`${bi}.${ri}.${ci}.${k}`)) ?? -1
+        if (pi >= 0) out.set(`${bi}.${ri}.${ci}.${pi}`, rowChanges(b.rows[ri])[0])
+      }
+    })
+    return out
   }
 
   /** where the last step through the changes went */
@@ -3981,7 +4202,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         const [, e2] = ordered(this, sel)
         // (a page break is met by the caret on it: a selection that starts after it does not hold it)
         const caret = s.pa === e2.pa && s.o === e2.o
-        return changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
+        return this.rowsChosen(false, sel).rows.size > 0 || changeSpans(p).some((x) => (x.brk ? caret && s.o === 0 && this.breakAt(s.pa) : s.pa === e2.pa ? x.a <= e2.o && s.o <= x.b : true))
       })(),
       img,
       ...((!collapsed(sel) && this.sharedMarks(sel)) || marksOf(rs)),

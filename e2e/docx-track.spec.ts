@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import type { Paragraph } from '../src/core/docx/types'
-import { bareDocx } from '../test/docx-builder'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx, wordPart } from '../test/docx-builder'
 import { docxParas, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -176,6 +178,37 @@ describe('docx tracked changes', () => {
     await v.pick('Review changes', 'Accept all changes')
     await v.page.waitForTimeout(400)
     expect(await read()).toEqual(['Alpha!Beta', 'Gamma'])
+    expect(v.errors).toEqual([])
+  })
+  test('Accept all takes the changes of the header, a table in a cell and a row too, and one Undo brings them back (#350)', async () => {
+    const by = (id: number) => `w:id="${id}" w:author="Ann" w:date="2024-01-01T00:00:00Z"`
+    const ins = (id: number, t: string) => `<w:p><w:ins ${by(id)}><w:r><w:t>${t}</w:t></w:r></w:ins></w:p>`
+    const table = (rows: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${rows}</w:tbl>`
+    const row = (x: string, pr = '') => `<w:tr>${pr}<w:tc><w:tcPr/>${x}</w:tc></w:tr>`
+    const P = (t: string) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`
+    const body = P('Alpha') + table(row(table(row(ins(1, 'Nested'))) + P('Cell')) + row(P('Gone'), `<w:trPr><w:del ${by(2)}/></w:trPr>`)) + P('Omega')
+    const blob = await bareDocx(body, {
+      files: { 'word/header1.xml': wordPart('hdr', ins(3, 'Heading')) },
+      rels: '<Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+      sectPr: '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz w:w="12240" w:h="15840"/>',
+    })
+    const v = await open(`data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`)
+    const marks = async () => {
+      const zip = await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes as BlobPart])))
+      return ((await zip.text('word/document.xml')) + (await zip.text('word/header1.xml'))).match(/<w:(ins|del) /g)?.length ?? 0
+    }
+    const text = () => v.page.evaluate(() => document.querySelector('.de-pages')!.textContent!)
+    expect(await marks()).toBe(3)
+    await v.selectText('Alpha', 'end')
+    await v.pick('Review changes', 'Accept all changes')
+    await v.page.waitForFunction(() => !document.querySelector('.de-pages [data-tc]') && !document.querySelector('.de-pages')!.textContent!.includes('Gone'))
+    expect(await v.toast()).toContain('3 changes accepted')
+    expect(await marks()).toBe(0)
+    expect(await text()).toContain('Heading')
+    await v.page.keyboard.press('ControlOrMeta+z')
+    await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('Gone'))
+    expect(await marks()).toBe(3)
     expect(v.errors).toEqual([])
   })
 })

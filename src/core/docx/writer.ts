@@ -18,6 +18,7 @@ import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
+import { withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
@@ -201,6 +202,14 @@ function itemParas(doc: DocxDocument, item: number): ParaLoc[] {
     m.set(item, paras)
   }
   return paras
+}
+
+/** body items `items` of the file read otherwise from now on (see `settleChanges`): what was worked out from them is not kept */
+export function forgetItems(doc: DocxDocument, items: Iterable<number>): void {
+  for (const i of items) {
+    itemCache.get(doc)?.delete(i)
+    for (const pid of doc.itemParas.get(i) ?? []) asReadXml.get(doc)?.delete(pid)
+  }
 }
 
 export function origPara(doc: DocxDocument, pid: number): RNode | undefined {
@@ -1831,9 +1840,11 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           })
       } else {
         const src = origRun(doc, run.src)
-        if (src)
-          piece(run, (around, changes) => {
-            let own = src
+        // (a field with all of its result in a change: the model's, as `fileField` has it)
+        const all = src && local(src.q) === 'fldSimple' ? changesInside(src) : []
+        if (src) {
+          const out = piece(run, (around, changes) => {
+            let own = all.length ? clone({ ...src, c: all[all.length - 1].c }) : src
             if (run.size || run.alt !== undefined || run.rid) {
               own = clone(src)
               const cx = run.size && String(Math.round(run.size[0] * 12700))
@@ -1858,10 +1869,16 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               }, DOCX_UNDERSTOOD)
             }
             if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
-            if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
+            if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, all[all.length - 1] ?? src), changes)
             else body += markControls(serialize(moved(textFor(own, deletes(around)), scopeOf(doc, src), scope())), runsOfPara(origPara(doc, run.src[0])!)[run.src[1]])
             map.push({ src: run.src, d: run.set, cm: run.cm, in: run.in })
           })
+          if (all.length) {
+            out.inner = all
+            out.nodes = [...out.nodes, ...all]
+            out.around = aroundOf(out.nodes, run.lk, run.tc, ids)
+          }
+        }
       }
       // (what cannot be written any more still ends or starts the ranges it was covered by)
       if (pieces.length === from) piece({}, () => {})
@@ -2410,7 +2427,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
     const inBoxes = boxParas(doc, spec, x.file)
     const { blocks: bl, rec } = doc.reconvert(spec.pid, x.xml, x.map, tplInfo.layer, prev?.marker, x.file, inBoxes.map((b) => b.id), x.typed)
     if (convertsBoxes(doc, spec.pid, inBoxes, !!op.want)) blocks[spec.pid] = bl
-    doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst })
+    doc.info.set(spec.pid, { ...rec, item, ord, marker: prev?.marker, lst: prev?.lst, ...(prev?.ro ? { ro: true } : {}) })
     made(doc, spec)
     if (op.want) blocks[spec.pid] = bl
   }
@@ -2436,7 +2453,7 @@ function recounted(doc: DocxDocument, was: NoteMark[], pids: number[], still: bo
 }
 
 /** The answer to an edit: the blocks converted, and the list markers it changed anywhere (`listy`: it may have), those of `also` in any case. */
-function editResult(doc: DocxDocument, blocks: Record<number, Block[]>, listy: boolean, also: number[] = []): EditResult {
+export function editResult(doc: DocxDocument, blocks: Record<number, Block[]>, listy: boolean, also: number[] = []): EditResult {
   const changed = listy ? doc.recomputeMarkers() : new Map()
   for (const pid of also) if (doc.info.get(pid)?.num) changed.set(pid, doc.info.get(pid)!)
   const markers: EditResult['markers'] = {}
@@ -3310,6 +3327,20 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const keepChanges = (pr: RNode, of: RNode | undefined) => {
     for (const x of kidsOf(kidOf(of, 'tcPr'))) if (CELL_CHANGES.has(local(x.q)) && !kidOf(pr, local(x.q))) setOrdered(pr, clone(x), local(x.q), TCPR_ORDER)
   }
+  const ids: TrackIds = { keep: true, used: new Set() }
+  /** the tracked change of a row or cell put in its properties, in place of what they had (undefined: that stays) */
+  const setChange = (pr: RNode, tc: TrackMark | null | undefined, [ins, del]: [string, string], before: string) => {
+    if (tc === undefined) return
+    const want = tc ? [...(tc.ins ? [tc.ins] : []), tc] : []
+    const had = kidsOf(pr).filter((c) => local(c.q) === ins || local(c.q) === del)
+    if (had.length === want.length && had.every((c, i) => local(c.q) === (want[i].k === 'ins' ? ins : del) && changeAttr(c, 'id') === want[i].id && changeAttr(c, 'author') === want[i].author && changeAttr(c, 'date') === want[i].date)) return
+    removeKids(pr, (l) => l === ins || l === del)
+    const marks = want.map((x) => el(W + (x.k === 'ins' ? ins : del), { [W + 'id']: changeId(x.id, ids), [W + 'author']: x.author, [W + 'date']: x.date }))
+    const at = pr.c.findIndex((c) => isNode(c) && local(c.q) === before)
+    pr.c.splice(at < 0 ? pr.c.length : at, 0, ...marks)
+    pr.self = !pr.c.length
+  }
+  const setCellChange = (pr: RNode, cell: CellSpec) => setChange(pr, cell.tc, ['cellIns', 'cellDel'], 'tcPrChange')
   /** a cell of the file with the properties `pr` */
   const withPr = (tc: RNode, pr: RNode | undefined, rest?: RChild[]): RNode => {
     const at = tc.c.findIndex((c) => isNode(c) && local(c.q) === 'tcPr')
@@ -3417,7 +3448,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       tr.a = tr.a.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
     } else tr = { q: W + 'tr', a: '', c: [], self: false }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
-    const trPr = kidOf(tr, 'trPr')
+    let trPr = kidOf(tr, 'trPr')
+    if (row.tc && !trPr) tr.c.splice(kidOf(tr, 'tblPrEx') ? tr.c.indexOf(kidOf(tr, 'tblPrEx')!) + 1 : 0, 0, (trPr = el(W + 'trPr')))
+    if (trPr) setChange(trPr, row.tc, ['ins', 'del'], 'trPrChange')
     if (trPr && (!kept || row.src !== ri || rows.length !== spec.rows.length)) removeKids(trPr, 'cnfStyle')
     const tcs: Unit[] = []
     let k = 0
@@ -3464,13 +3497,16 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       // (the cell of the file that went on from it is that still: with its own properties and what it holds)
       if (down && !claimed.has(down)) {
         all.push(...idsIn(down))
-        tcs.push({ of: down, xml: serialize(withPr(down, cellPr(down, true, inRow, at, span, vm, c.cell))) })
+        const pr = cellPr(down, true, inRow, at, span, vm, c.cell)
+        setCellChange(pr, c.cell)
+        tcs.push({ of: down, xml: serialize(withPr(down, pr)) })
         return
       }
       const of = down ?? take(vm ? gave.get(c.cell) : undefined)
       // (the merged cell's properties: Word draws its sides and bottom from the continuation cells)
       const pr = cellPr(sourceAt(c.cell.src), false, inRow, at, span, vm, c.cell)
       keepChanges(pr, of)
+      setCellChange(pr, c.cell)
       tcs.push({ of, xml: `<${W}tc>${serialize(pr)}<${W}p/></${W}tc>` })
     }
     // every cell of the row is written, also past the grid's last column (a file's grid may have fewer than its rows)
@@ -3513,6 +3549,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))
       const pr = cellPr(mine ?? sourceAt(cell.src), !!mine, inRow, g, span, vm, cell)
       keepChanges(pr, down)
+      setCellChange(pr, cell)
       const tc = element ? withPr(element, pr, content) : el(W + 'tc', {}, [pr, ...content])
       let xml = serialize(tc)
       // A cell that moved keeps the controls that held it alone, and goes into none of the one it replaces (its text
@@ -4198,7 +4235,7 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
  * (undefined: the file's, which no edit reached) and the comment parts (undefined: as they are). The save puts them
  * in the package (`saveDocx`); the document's fingerprint is made of them (`docxDigest`).
  */
-async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?: DocxCommentFile[] }> {
+export async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?: DocxCommentFile[] }> {
   const comments = doc.comments
   let body = await bodyXml(doc)
   let files: DocxCommentFile[] | undefined
@@ -4214,10 +4251,11 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
   }
   // section properties are rebuilt from the file as opened on every save: the package's main part may hold a
   // previous save's, and a change undone since must not stay in it
-  if (doc.sectTouched) body ??= doc.prefix + doc.items.join('') + doc.suffix
+  if (doc.sectTouched || doc.settled) body ??= doc.prefix + doc.items.join('') + doc.suffix
   // a body without a final sectPr (allowed: Word's defaults apply) gets one, or the changes below would be lost
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = withBodySect(body!)
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = rewriteSects(body!, sectChanges(doc))
+  if (body) body = withoutGone(body)
   // an equation made from TeX (pasted): its TeX attributes are in a namespace Word must be told to ignore
   if (body?.includes(' oe:tex=') || (!!body && /<oe:md(Mark|Pic) /.test(body))) body = withMathNs(body)
   return { body, comments: files }

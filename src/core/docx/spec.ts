@@ -151,6 +151,7 @@ export function tableSpec(t: Table): TableSpec {
       src: r.src,
       ...(r.made ? { made: true } : {}),
       ...(r.before !== undefined ? { before: r.before } : {}),
+      ...(r.tc !== undefined ? { tc: r.tc } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,
@@ -160,6 +161,7 @@ export function tableSpec(t: Table): TableSpec {
         borders: c.set?.borders ? (t.look ? c.own?.borders : c.borders) : undefined,
         vAlign: c.set?.vAlign ? (c.vAlign ?? 'top') : undefined,
         ...(c.made ? { made: true } : {}),
+        ...(c.tc !== undefined ? { tc: c.tc } : {}),
         ...cellContent(c.blocks),
       })),
     })),

@@ -12,7 +12,7 @@ import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
 import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
-import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
+import type { CanonStyle, ChangesLeft, DocxMeta, DocxSettled, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
 import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
@@ -169,6 +169,13 @@ export interface Methods {
   'docx.page'(set: PageSet): PageSetResult
   /** changes the headers / footers (text, page numbers, different first page) */
   'docx.hf'(set: HFSet): HFSetResult
+  /**
+   * accepts / rejects the tracked changes the editor's model does not have (headers, notes, tables of contents, changes
+   * of format), under a name; null takes that back
+   */
+  'docx.settle'(key: string, accept: boolean | null): DocxSettled
+  /** how many tracked changes a save would write, and whether there are some for `docx.settle` to accept / reject */
+  'docx.changes'(accept: boolean): ChangesLeft
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
   /** the document's comments (threads: roots and their replies) */
