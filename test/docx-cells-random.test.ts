@@ -9,6 +9,7 @@ import { expect, test } from 'bun:test'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import { opDelete, opInsert } from '../src/react/edit/input'
 import { bareDocx, listParts, para, wordPart, type DocxParts } from './docx-builder'
+import { docxRoom } from './docx-room'
 import { load, textOf } from './docx-table-harness'
 
 /** numbers in [0, n), the same ones for a seed */
@@ -86,12 +87,17 @@ const sign = (b: Paragraph) => b.runs.map((r) => (r.t === 'text' ? r.text : r.t 
 const shown = (blocks: Block[]): string =>
   blocks.map((b) => (b.t === 'p' ? `${b.pb ? '^' : ''}${sign(b)}` : b.t === 'tbl' ? `[${b.rows.map((r) => r.cells.map((c) => shown(c.blocks)).join('|')).join(' // ')}]` : '§')).join('/')
 
+type Doc = Pick<Awaited<ReturnType<typeof load>>, 'blocks' | 'ed'>
+/** the paragraphs an end of the selection can be put in: that take text, and are seen */
+const placesOf = (d: Doc) => {
+  const seen = (p: Paragraph) => (p.runs.length ? !!textOf(p) : !(p.caret as { s?: { vanish?: boolean } } | undefined)?.s?.vanish)
+  return d.blocks.flatMap((b, i) => (b.t === 'p' ? [String(i)] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((c, ci) => c.blocks.map((_, pi) => `${i}.${ri}.${ci}.${pi}`))) : [])).filter((pa) => { const p = d.ed.para(pa); return p && seen(p) })
+}
+
 async function check(seed: number): Promise<boolean> {
   const rnd = numbers(seed)
   const d = await load(await bareDocx(body(rnd), PARTS))
-  // the paragraphs that take text; an end of the selection is where one can be put: in text that is seen
-  const seen = (p: Paragraph) => (p.runs.length ? !!textOf(p) : !(p.caret as { s?: { vanish?: boolean } } | undefined)?.s?.vanish)
-  const places = d.blocks.flatMap((b, i) => (b.t === 'p' ? [String(i)] : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((c, ci) => c.blocks.map((_, pi) => `${i}.${ri}.${ci}.${pi}`))) : [])).filter((pa) => { const p = d.ed.para(pa); return p && seen(p) })
+  const places = placesOf(d)
   const pick = () => { const k = rnd(places.length); return { k, pa: places[k], o: rnd(textOf(d.ed.para(places[k])!).length + 1) } }
   const [x, y] = [pick(), pick()]
   if (!x.pa.includes('.') && !y.pa.includes('.')) return d.close(), false
@@ -164,4 +170,29 @@ test('what is shown after Delete, typing, Undo and Redo is what the file has, an
   expect(done).toBeGreaterThan(n / 2)
   // (each of them was met)
   expect(Object.keys(FINDS).filter((k) => (met.get(k) ?? 0) < n / 50)).toEqual([])
+}, 600_000)
+
+test('two people: one deletes, or types over, cells and text, suggesting or not, the other types meanwhile; both have the same, and so have the files', async () => {
+  let [from, n, done] = [Number(process.env.FROM ?? 1), Math.ceil(Number(process.env.SEEDS ?? 50) / 3), 0]
+  for (let seed = from; seed < from + n; seed++) {
+    const rnd = numbers(seed * 31)
+    const { a, b, shows } = await docxRoom(body(rnd), shown, PARTS)
+    const places = placesOf(a)
+    const pick = () => { const pa = places[rnd(places.length)]; return { pa, o: rnd(textOf(a.ed.para(pa)!).length + 1) } }
+    const [x, y, z] = [pick(), pick(), pick()]
+    const start = shown(a.blocks)
+    const [tracked, typed, first] = [rnd(2), rnd(2), rnd(2)]
+    a.ed.tracking = !!tracked
+    const act = () => (typed ? opInsert(a.ed, { a: x, f: y }, 'X') : opDelete(a.ed, { a: x, f: y }))
+    const other = () => opInsert(b.ed, { a: z, f: z }, 'ZZ')
+    first ? (act(), other()) : (other(), act())
+    const now = await shows()
+    const at = `seed ${seed}: ${start} from ${x.pa}:${x.o} to ${y.pa}:${y.o}, typed at ${z.pa}:${z.o}: ${now}`
+    // (what the other typed is there: suggested, always; else where it is outside of what went)
+    const [lo, hi] = [x, y].map((p) => places.indexOf(p.pa)).sort((p, q) => p - q)
+    const k = places.indexOf(z.pa)
+    if (!(now as string).includes('ZZ') && (tracked || k < lo || k > hi)) throw new Error(at)
+    done++
+  }
+  expect(done).toBe(n)
 }, 600_000)
