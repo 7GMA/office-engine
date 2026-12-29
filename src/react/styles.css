@@ -630,7 +630,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cf-axis { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed; }
 .de-cf-icon { position: absolute; }
 .de-cf-bars ~ span, .de-cf-icon ~ span { position: relative; }
-.de-cf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.de-cf-said, .de-pdf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .de-head-c,
 .de-head-r {
   position: absolute;
@@ -846,6 +846,17 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* behind the runs: fills the page while text is selected in it, so the selection follows the pointer over the gaps */
 .de-pdf .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .de-pdf .textLayer.selecting .endOfContent { top: 0; }
+.de-error .de-btn { margin-top: 10px; border: 1px solid var(--de-border); background: var(--de-pop); color: var(--de-text); }
+/* a page whose part of the file did not come */
+.de-pdf-lost { position: absolute; inset: 0; z-index: 3; display: flex; align-items: flex-start; justify-content: center; padding: 48px 12px; text-align: center; user-select: none; pointer-events: none; }
+/* (it stays in view while any of its page is, a page often taller than the view: a box that hides its overflow would
+   be what it stuck to, one that clips it is not) */
+.de-pdf-page:has(> .de-pdf-lost) { overflow: clip; }
+.de-pdf-lost > * { position: sticky; top: 48px; pointer-events: auto; }
+/* what "select all" ends in: far to the side, or a press in a margin near the file's start or end would land in one */
+.de-pdf-edge { position: absolute; top: 0; inset-inline-start: -10000px; width: 1px; height: 1px; overflow: hidden; font-size: 1px; line-height: 1px; color: transparent; }
+.de-pdf-edge:last-child { top: auto; bottom: 0; }
+.de-pdf-edge::selection { background: transparent; }
 .de-pdf-links { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .de-pdf-links a { position: absolute; display: block; pointer-events: auto; border-radius: 2px; }
 .de-pdf-links a:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 14%, transparent); }

@@ -3,7 +3,7 @@ import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, doc
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
-import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
+import { BlobSource, BufferSource, HttpRangeSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, isZip, namedPdf } from '../filetype'
 import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
@@ -119,6 +119,7 @@ export class Engine {
     if (isPdf(first, namedPdf(name, source.type))) {
       this.kind = 'pdf'
       this.pdfFile = source
+      if (source instanceof HttpRangeSource) source.watch()
       return { kind: 'pdf', name, size }
     }
     // a .docx / .xlsx / .pptx with a password to open: what is encrypted in it is read from here on, as a file without one

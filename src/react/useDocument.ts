@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { passwordError, PasswordError } from '../core/filetype'
 import { extOf, PLAIN_EXT, unpackedName } from '../core/plain'
 import { CODE_EXT } from '../core/syntax'
@@ -11,6 +11,8 @@ export interface DocumentState {
   error: Error | null
   loading: boolean
   progress: Events['progress'] | null
+  /** opens the source again after an open that failed (a password dialog closed, a connection lost); else nothing */
+  retry: () => void
 }
 
 /**
@@ -53,7 +55,7 @@ export const openedFrom = new WeakMap<DocumentClient, DocSource>()
  * is a `PasswordError`; set `options.password` to open the file again with one.
  */
 export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
-  const [state, setState] = useState<DocumentState>({ client: null, error: null, loading: !!src, progress: null })
+  const [state, setState] = useState<Omit<DocumentState, 'retry'>>({ client: null, error: null, loading: !!src, progress: null })
   const { name, worker, credentials, language, password, nativeOdf } = options
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
   const mailKey = options.mail ? JSON.stringify(options.mail) : ''
@@ -167,5 +169,9 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   useEffect(() => {
     if (state.client?.info?.mail && state.client === shown.current && openedMail.current !== mailKey) setAgain((n) => n + 1)
   }, [mailKey, state.client])
-  return state
+  // only after a failed one: a document that is open is not read again under its edits
+  const retry = useCallback(() => {
+    if (attempt.current.failed) setAgain((n) => n + 1)
+  }, [])
+  return { ...state, retry }
 }

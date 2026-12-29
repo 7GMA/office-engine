@@ -682,6 +682,7 @@ export const en = {
     savedWithout: 'Saved without a password: anyone can open the saved file.',
     detail: 'Password',
     detailValue: 'Asked for to open the file; saved files have none',
+    enter: 'Enter password',
   },
 
   pdf: {
@@ -694,6 +695,21 @@ export const en = {
     passwordLabel: 'Password',
     unlock: 'Open',
     damaged: 'The file is damaged, or it is not a PDF file.',
+    /** part of the file did not come, by why */
+    fault: {
+      network: 'Part of the file could not be loaded: the connection failed.',
+      server: 'Part of the file could not be loaded: the server reported an error.',
+      denied: 'Part of the file could not be loaded: the server refused access. You may need to sign in again.',
+      gone: 'Part of the file could not be loaded: the file is no longer on the server.',
+      changed: 'The file has changed on the server. Open it again.',
+      unread: 'Part of the file could not be read.',
+    },
+    retry: 'Try again',
+    copying: 'Reading the text of the pages to copy it…',
+    copied: 'Text copied.',
+    stillReading: 'The text of the pages is still being read.',
+    copyAgain: 'The text is ready: copy again.',
+    notCopied: 'Nothing was copied.',
     /** a page's label, for screen readers */
     page: (n: number, locale: string | undefined = undefined) => `Page ${locale ? n.toLocaleString(locale) : n}`,
     pages: 'Pages',

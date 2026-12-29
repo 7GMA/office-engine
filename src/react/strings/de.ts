@@ -660,6 +660,7 @@ export const de: Strings = {
     savedWithout: 'Ohne Kennwort gespeichert: Jeder kann die gespeicherte Datei öffnen.',
     detail: 'Kennwort',
     detailValue: 'Zum Öffnen erforderlich; gespeicherte Dateien haben keines',
+    enter: 'Kennwort eingeben',
   },
 
   pdf: {
@@ -671,6 +672,20 @@ export const de: Strings = {
     passwordLabel: 'Kennwort',
     unlock: 'Öffnen',
     damaged: 'Die Datei ist beschädigt oder keine PDF-Datei.',
+    fault: {
+      network: 'Ein Teil der Datei konnte nicht geladen werden: Die Verbindung ist fehlgeschlagen.',
+      server: 'Ein Teil der Datei konnte nicht geladen werden: Der Server hat einen Fehler gemeldet.',
+      denied: 'Ein Teil der Datei konnte nicht geladen werden: Der Server hat den Zugriff verweigert. Vielleicht müssen Sie sich neu anmelden.',
+      gone: 'Ein Teil der Datei konnte nicht geladen werden: Die Datei ist nicht mehr auf dem Server.',
+      changed: 'Die Datei wurde auf dem Server geändert. Öffnen Sie sie erneut.',
+      unread: 'Ein Teil der Datei konnte nicht gelesen werden.',
+    },
+    retry: 'Erneut versuchen',
+    copying: 'Der Text der Seiten wird zum Kopieren gelesen…',
+    copied: 'Text kopiert.',
+    stillReading: 'Der Text der Seiten wird noch gelesen.',
+    copyAgain: 'Der Text ist bereit: Kopieren Sie erneut.',
+    notCopied: 'Es wurde nichts kopiert.',
     page: (n: number, locale: string | undefined = undefined) => `Seite ${n.toLocaleString(locale)}`,
     pages: 'Seiten',
     pageSize: 'Seitengröße',

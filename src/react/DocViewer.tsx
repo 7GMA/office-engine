@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { DocSource } from '../core/source'
+import { SourceError, type DocSource } from '../core/source'
 import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
 import { ViewerContext, type DropPictures, type FileOps, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
-import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
+import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
@@ -306,11 +306,12 @@ function Viewer(props: DocViewerProps) {
     [tRef],
   )
   /** an error as the user reads it: a protected file's in the viewer's language (`onError` gets the error itself) */
-  const errorText = (e: Error) => (e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e.message)
+  const errorText = (e: Error) =>
+    e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e instanceof SourceError ? t.pdf.fault[e.fault] : e.message
   const hint = opened ? undefined : props.language
   // an open file is read again for another language only if it was never edited (see `useDocument`)
   const untouched = useRef((): boolean => true)
-  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, !!opened?.live, askPassword, () => untouched.current())
+  const { client, error, loading, progress, retry } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: hint, mail: mailTexts, password: opened?.password, nativeOdf: props.nativeOdf && !props.collab }, !!opened?.live, askPassword, () => untouched.current())
   // Save ownership follows the document, including a source change before its client is ready. A preview of the edited
   // source replaces the client, not the document: what was edited and saved of it stays, a save under way goes on.
   const owned = useRef({ client, src, opened })
@@ -690,7 +691,7 @@ function Viewer(props: DocViewerProps) {
       if (saveSession.live) {
         onError?.(e as Error)
         console.error('[office-engine] save failed', e)
-        setToast((e as Error).message)
+        setToast(errorText(e as Error))
       }
       throw e
     }
@@ -1143,6 +1144,9 @@ function Viewer(props: DocViewerProps) {
         <div className="de-error" role="alert">
           <strong>{t.bar.cannotOpen}</strong>
           <div>{errorText(error)}</div>
+          {error instanceof PasswordError && (
+            <PasswordButton onClick={retry} />
+          )}
         </div>
       </div>
     )
