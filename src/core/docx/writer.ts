@@ -6,6 +6,7 @@
 import { awayWords, cleanAddress, cleanAlt } from './away'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
+import { markBound } from './bound'
 import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
@@ -24,6 +25,7 @@ import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { partFieldList } from './hf-fields'
 import { FORM_FIELD } from './form'
+import { textContentXml } from './run-text'
 import { fieldInstr, fieldKind, markerLook, pageSetup, sectExtra, type DocxDocument, type GenRun, type NoteMark, type PInfo } from './parser'
 import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
@@ -428,21 +430,6 @@ function rightToLeft(doc: DocxDocument, pPr: RNode): boolean {
   const [id, ilvl] = [kidOf(numPr, 'numId'), kidOf(numPr, 'ilvl')]
   const num = id ? { numId: getAttr(id, 'val', true)!, ilvl: Number((ilvl && getAttr(ilvl, 'val', true)) ?? 0) } : style.numPr
   return !!(num && doc.numbering.level(num.numId, num.ilvl)?.ps.bidi) || !!(style.ps.bidi ?? doc.styles.docPs.bidi)
-}
-
-function textContentXml(text: string, W: string): string {
-  let out = ''
-  // (the non-breaking and the optional hyphen are elements of their own in a run, as Word writes them: the parser reads
-  // them as U+2011 and U+00AD, which as characters of a w:t are not the same to Word: a font may lack them)
-  for (const piece of text.split(/(\t|\n|\u2011|\u00AD)/)) {
-    if (!piece) continue
-    if (piece === '\t') out += `<${W}tab/>`
-    else if (piece === '\n') out += `<${W}br/>`
-    else if (piece === '\u2011') out += `<${W}noBreakHyphen/>`
-    else if (piece === '\u00AD') out += `<${W}softHyphen/>`
-    else out += `<${W}t xml:space="preserve">${escText(piece)}</${W}t>`
-  }
-  return out
 }
 
 function abstractXml(W: string, id: number, kind: 'bullet' | 'number'): string {
@@ -1530,6 +1517,8 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const id = isNode(own) ? kidOf(own, 'id') : undefined
           const val = id && getAttr(id, 'val', true)
           if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
+          const binding = doc.bound && isNode(own) ? kidOf(own, 'dataBinding') : undefined
+          if (binding) markBound(binding, name)
           return own
         })
       // (a control whose content is another than in the file no longer shows its prompt)
@@ -3984,7 +3973,9 @@ export async function setHeaderFooter(doc: DocxDocument, set: HFSet): Promise<HF
     if (was !== undefined) (undo.raw ??= {})[k] = was
     else (undo.parts ??= {})[k] = []
     const raw = set.raw?.[k]
-    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, was)
+    // (what the lines were changed from is what the part shows, with the values its bound controls have)
+    const shown = rel && (await doc.bound?.part(doc.pkg, rel.target))
+    const xml = raw !== undefined ? raw : hfXml(doc, k, set.parts![k]!, shown ?? was)
     if (rel) {
       doc.pkg.setPart(rel.target, xml)
       continue
@@ -4352,6 +4343,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
   if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
+  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath)
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

@@ -8,7 +8,7 @@ import { chartKeys, pointBudget, readSavedChart, showable, type ChartModel } fro
 import { chartTheme } from '../xlsx/chart-theme'
 import { cssFont } from '../fonts'
 import { decimalOf } from '../number-input'
-import { OpcPackage, relOfType, type Rels } from '../opc'
+import { OpcPackage, relOfType, SKIP_EXT, type Rels } from '../opc'
 import type { RNode } from '../raw'
 import { parseTheme, type Theme } from '../theme'
 import { latinLook, wholeLook } from './scripts'
@@ -37,6 +37,7 @@ import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
 import { partFieldList } from './hf-fields'
+import { BoundText } from './bound'
 import { CLOSE, isPageValue, MAX_CODE, OPEN, resolveStyles } from './page-values'
 import { formFields } from './form'
 import { sameRecord } from '../same'
@@ -2063,6 +2064,7 @@ export class DocxDocument {
       }
     }
     doc.decimal ??= decimalOf(styles.lang)
+    doc.bound = await BoundText.read(pkg, rels)
     return doc
   }
 
@@ -2082,6 +2084,8 @@ export class DocxDocument {
   sectPids = new Set<number>()
   /** the parts of even pages (shown when `evenOdd`); the editor does not change them */
   evenRefs: { header?: string; footer?: string } = {}
+  /** what the content controls bound to a property or to custom XML show, where the file has such places */
+  bound?: BoundText
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
   /** how the margins of every section are meant */
@@ -2209,7 +2213,8 @@ export class DocxDocument {
   async headerFooter(id: string | undefined): Promise<Block[] | undefined> {
     const rel = id ? this.rels.get(id) : undefined
     if (!rel) return undefined
-    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT, DOCX_UNDERSTOOD) : await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return undefined
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2245,7 +2250,8 @@ export class DocxDocument {
   async notes(kind: 'foot' | 'end', marks = true): Promise<Map<string, Block[]>> {
     const rel = relOfType(this.rels, kind === 'foot' ? 'footnotes' : 'endnotes')
     if (!rel || !this.pkg.has(rel.target)) return new Map()
-    const root = await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
+    const now = await this.bound?.part(this.pkg, rel.target)
+    const root = now !== undefined ? parseXml(now, SKIP_EXT, DOCX_UNDERSTOOD) : await this.pkg.xmlFor(rel.target, DOCX_UNDERSTOOD)
     if (!root) return new Map()
     const rels = await this.pkg.rels(rel.target)
     await this.readDiagrams(rel.target, rels)
@@ -2375,6 +2381,13 @@ export class DocxDocument {
     let held = true
     const onItem = (index: number, els: XEl[]) => {
       item = index
+      // (a control bound to a value shows that, whatever text the file left in it)
+      const was = capture!.items[index]
+      const now = this.bound?.item(was, index) ?? was
+      if (now !== was) {
+        capture!.items[index] = now
+        els = parseXml(`<x>${now}</x>`, undefined, DOCX_UNDERSTOOD)!.c
+      }
       // (read again when the document is streamed a second time)
       this.itemParas.delete(index)
       this.tables.delete(index)

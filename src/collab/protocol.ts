@@ -193,8 +193,9 @@
  *   gets another layout (`layout`), and a new slide takes the layout of the one before it
  * - 88: a paragraph of a document says its right indent, that of its first line, and a line height in points
  *   (`ParaDirty.indR`, `indFirst`, `lineRule`)
+ * - 89: in a document, a content control bound to a property or to custom XML shows the value kept there when it is opened
  */
-export const OPS_REV = 88
+export const OPS_REV = 89
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
