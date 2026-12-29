@@ -474,15 +474,16 @@ export class XlsxCollab implements Adapter<XOp> {
     this.publishHistory()
   }
 
-  private reverts(steps: Own[], which: 'prev' | 'next') {
-    return steps.map((e): Extract<XOp, { t: 'revert' }> => ({ t: 'revert', id: this.id(), target: e.id, which, follows: true, ...(e.block ? { block: true } : {}) }))
+  private reverts(steps: Own[], which: 'prev' | 'next', id = () => this.id()) {
+    return steps.map((e): Extract<XOp, { t: 'revert' }> => ({ t: 'revert', id: id(), target: e.id, which, follows: true, ...(e.block ? { block: true } : {}) }))
   }
 
   /** cells cut and pasted: the undo says all of them twice, where they were and where they went */
   undoOf(ops: XOp[]): Promise<XOp[]> | undefined {
     if (!this.moves.has(ops[0])) return undefined
     const of = [ops[1], ops[0]]
-    const undo = this.reverts([{ kind: 'op', id: of[0].id, block: true }, { kind: 'op', id: of[1].id }], 'prev')
+    // (only measured, so it takes no ids: `aged` counts them)
+    const undo = this.reverts([{ kind: 'op', id: of[0].id, block: true }, { kind: 'op', id: of[1].id }], 'prev', () => ops[0].id)
     // (the columns of a table renamed are named back)
     return this.client.direct('collab.xlsx.records', of.map((op) => op.id)).then((recs) => undo.map((op, i) => ({ ...op, rec: recs[i], ...(of[i].renamed ? { renamed: of[i].renamed } : {}) })))
   }
