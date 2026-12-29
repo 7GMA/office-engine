@@ -338,16 +338,56 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   return { next: out, sel: { a: move(sel.a), f: move(sel.f) } }
 }
 
-/** runs [a, b) with their changes accepted (inserted text stays, deleted text goes) or rejected (the other way round) */
-export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolean): Inline[] {
+/**
+ * What reviewing makes of a mark: null, what has it goes; the mark itself, it is left as it is; else what has it stays
+ * with this mark (none: the change is settled)
+ */
+export type Verdict = (tc: TrackMark) => TrackMark | undefined | null
+
+/** accepted (inserted text stays, deleted text goes) or rejected (the other way round) */
+export const verdictOf = (accept: boolean): Verdict => (tc) => (goesWith(tc, accept) ? null : undefined)
+
+/**
+ * The verdict of a move's review on a mark of one of the moves `in`: what it says of the move, and nothing about
+ * another change the text also is in (someone's insertion that was moved stays inserted; a deletion in moved text
+ * stays deleted). Marks of no such move are left as they are.
+ */
+export const moveVerdict = (accept: boolean, moveOf: (tc: TrackMark) => string | undefined, moves: ReadonlySet<string>): Verdict => (tc) => {
+  const own = tc.mv ? moveOf(tc) : undefined
+  if (own !== undefined && moves.has(own)) return goesWith({ ...tc, ins: undefined }, accept) ? null : tc.k === 'del' ? tc.ins : undefined
+  const around = tc.ins?.mv ? moveOf(tc.ins) : undefined
+  if (around === undefined || !moves.has(around)) return tc
+  if (!accept) return null
+  const { ins: _, ...left } = tc
+  return left
+}
+
+/** `p` with the marks the verdict leaves as they are taken out: what of it is being reviewed */
+export function reviewed(p: Paragraph, verdict: Verdict): Paragraph {
+  const open = (tc: TrackMark | undefined) => (tc && verdict(tc) !== tc ? tc : undefined)
+  return {
+    ...p,
+    end: open(p.end),
+    ...(p.br ? { br: { ...p.br, tc: open(p.br.tc) } } : {}),
+    runs: p.runs.map((r) => ({ ...r, tc: open(r.tc), ...(r.t === 'field' ? { other: open(r.other) } : {}) }) as Inline),
+  }
+}
+
+/** runs [a, b) with their changes reviewed */
+export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolean, verdict: Verdict = verdictOf(accept)): Inline[] {
   const [l, rest] = splitRuns(runs as RRun[], a)
   const [mid, r] = splitRuns(rest, b - a)
   const kept = (mid as Inline[]).flatMap((x) => {
     // (the changes of a field's other runs go with it: it is written anew, see `Inline.other`)
     const { tc, other, sides, ...plain } = x as Inline & { other?: TrackMark; sides?: [string, string] }
     if (!tc && !other) return [x]
+    const left = tc && verdict(tc)
+    if (left === null) return []
+    // (a field whose other runs are not reviewed keeps what it says of them)
+    const keeps = !!other && verdict(other) === other
+    if (left === tc && (keeps || !other)) return [x]
     // (and what is left of its result is what that side had)
-    return tc && goesWith(tc, accept) ? [] : [{ ...plain, ...(sides ? { result: sides[accept ? 0 : 1] } : {}) } as Inline]
+    return [{ ...plain, ...(left ? { tc: left } : {}), ...(keeps ? { other, sides } : sides ? { result: sides[accept ? 0 : 1] } : {}) } as Inline]
   })
   return normalize([...l, ...kept, ...r] as RRun[]) as Inline[]
 }
@@ -356,16 +396,18 @@ export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolea
  * The page breaks between `paras` (parts of one paragraph, one after the other) accepted or rejected: one that goes
  * joins the parts beside it, one that stays loses its mark.
  */
-export function resolveBreaks(paras: Paragraph[], accept: boolean, chosen: (p: Paragraph) => boolean = () => true): Paragraph[] {
+export function resolveBreaks(paras: Paragraph[], accept: boolean, chosen: (p: Paragraph) => boolean = () => true, verdict: Verdict = verdictOf(accept)): Paragraph[] {
   const out: Paragraph[] = []
   for (const p of paras) {
     const tc = p.br?.tc
     const last = out[out.length - 1]
     if (!tc || !last || last.pid !== p.pid || !chosen(p)) out.push(p)
-    else if (goesWith(tc, accept)) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
+    else if (verdict(tc) === tc) out.push(p)
+    else if (verdict(tc) === null) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
     else {
       const { tc: _tc, ...br } = p.br!
-      out.push({ ...p, br, edited: true })
+      const left = verdict(tc)
+      out.push({ ...p, br: left ? { ...br, tc: left } : br, edited: true })
     }
   }
   return out
@@ -432,7 +474,7 @@ export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') &&
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
  * one `mayGo` names.
  */
-export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false): Paragraph[] {
+export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false, verdict: Verdict = verdictOf(accept)): Paragraph[] {
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one */
   const moved = new Map<number, Paragraph>()
@@ -440,15 +482,16 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
     let p = paras[i]
     const to = p.pid === undefined ? undefined : moved.get(p.pid)
     if (to) p = { ...p, pid: to.pid, from: to.from ?? to.pid, edited: true }
-    if (!p.end || !chosen(i)) {
+    const left = p.end && chosen(i) ? verdict(p.end) : undefined
+    if (!p.end || !chosen(i) || left === p.end) {
       out.unshift(p)
       continue
     }
     const b = out[0]
     // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
-    if (!b && mayGo && !accept && goesWith(p.end, accept) && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
-    if (!b || !goesWith(p.end, accept)) {
-      out.unshift({ ...p, end: undefined, edited: true })
+    if (!b && mayGo && !accept && left === null && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
+    if (!b || left !== null) {
+      out.unshift({ ...p, end: left ?? undefined, edited: true })
       continue
     }
     const joined = join(p, b, normalize([...p.runs, ...b.runs] as RRun[]) as Inline[])

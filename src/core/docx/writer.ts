@@ -4,6 +4,7 @@
  * everything else is written back byte-for-byte.
  */
 import { awayWords, cleanAddress, cleanAlt } from './away'
+import { fixMoves, hasMoves } from './moves'
 import { mdPicXml } from '../convert'
 import { anchorName, safeHref } from '../url'
 import { markBound } from './bound'
@@ -1975,7 +1976,9 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           // the first of them holds (`map`), and the second would lose its threads in the editor's model, on the copy
           // that converts it.
           // So do those a change of format was decided of: taken back, it is that of the one alone.
-          const key = props + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '') + (run.src && doc.decided.has(`${run.src[0]}:${run.src[1]}`) ? '\u0000' + run.src.join(':') : '')
+          // So do runs of two source runs where a point is placed by them: joined, the one run would be converted back
+          // as the first's, and a point would move on the copies that had converted it before the point's place was told.
+          const key = props + '\u0000' + (run.cm?.length ? JSON.stringify(run.cm) : '') + (run.src && doc.pointed.has(run.src[0]) ? '\u0000' + run.src.join('.') : '') + (run.src && doc.decided.has(`${run.src[0]}:${run.src[1]}`) ? '\u0000' + run.src.join(':') : '')
           if (lastText && lastText.end === body.length && lastText.key === key) {
             // written the same way as the text run just before it, with nothing between them: one run (see `lastText`)
             lastText.text += run.text
@@ -5155,7 +5158,7 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
   const standing = (pid: number) => here.has(pid) && !doc.genXml.has(pid) && !regen.has(pid)
   // (ranges first: that pass takes marks out and puts them elsewhere. The controls written again from one of the file
   // before those of new table rows, which take ids clear of every number there is by then)
-  const numbered = numberDrawings(await numberControls(numberChanges(fixRanges(doc, out.join('')), doc.nextTrackId), standing, others), drawingBase(doc))
+  const numbered = numberDrawings(await numberControls(numberChanges(fixMoves(doc.items.some(hasMoves) ? doc.items.join('') : '', fixRanges(doc, out.join('')), doc.settled), doc.nextTrackId), standing, others), drawingBase(doc))
   return numberNewControls(numbered, others)
 }
 

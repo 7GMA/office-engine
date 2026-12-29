@@ -709,6 +709,8 @@ export interface ChangesLeft {
   all: number
   /** there are some that the editor's model does not have: in headers, notes, tables of contents, changes of format… */
   rest: boolean
+  /** the names of the tracked moves among `all`, each of which counts as one there */
+  moves?: string[]
 }
 
 /** what accepting or rejecting the changes that the editor's model does not have did (see `settleChanges`), or taking that back */
@@ -1018,6 +1020,10 @@ export type SectSetups = Map<number, { page: PageSetup; sx: SectExtra }>
 
 export interface DocxMeta {
   page: PageSetup
+  /** which tracked move each change of the file is a half of, see `moveGroups` (said once all of the body is read) */
+  moves?: Record<string, string>
+  /** those of the keys of `moves` that are of text or of a paragraph mark */
+  moveTexts?: string[]
   /** quick paragraph styles for the style picker */
   styles?: StyleInfo[]
   header?: Block[]

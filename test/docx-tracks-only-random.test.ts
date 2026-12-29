@@ -46,8 +46,8 @@ type Method = NonNullable<{ [K in keyof DocxEditor]: DocxEditor[K] extends (...a
 type NoCommand =
   | 'all' | 'allSelected' | 'arrow' | 'author' | 'beyond' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'changesElsewhere' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'onTyped' | 'paraShape' | 'seen' | 'unseen'
   | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'forgetCommand' | 'goTo' | 'heightAt' | 'hfed' | 'hold' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast'
-  | 'moved' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace'
-  | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
+  | 'moved' | 'moveOf' | 'movesRead' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace'
+  | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'settleSent' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
   | 'tracks' | 'unnumbered' | 'widthAt' | 'withRuns' | 'within'
 const PIC = () => new File([PNG], 'p.png', { type: 'image/png' })
 const HTML = [

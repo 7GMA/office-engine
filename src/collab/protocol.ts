@@ -242,8 +242,10 @@
  *   texts put in at one place the new text of a tracked change that struck what is before it comes first (`mergeParas`)
  * - 114: in a document, a change of a table (a row added, cells merged) sequenced after edits that replaced the paragraphs
  *   of a cell takes those they left for that cell (`cellsFollow`): the cell no longer gets its old text back
+ * - 115: a tracked move is reviewed as one change, made in the hub's order by every copy from the document it has
+ *   then (`review` ops); a save takes out the ranges of a move that was reviewed
  */
-export const OPS_REV = 114
+export const OPS_REV = 115
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
