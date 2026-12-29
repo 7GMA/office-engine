@@ -21,8 +21,10 @@ export function mergedInto(was: Table, now: Table): [number, number][] {
   if (!old || old.nCols !== grid.nCols) return []
   const kept = new Set(cellsOf(now).flatMap(pidsOf))
   return old.cells.flatMap(({ ri, g, cell }) => {
-    const last = pidsOf(over.get(ri * grid.nCols + g)).pop()
-    if (last === undefined) return []
+    const to = over.get(ri * grid.nCols + g)
+    const last = pidsOf(to).pop()
+    // (merged like that before: what it leaves out of the cell was no other cell's)
+    if (last === undefined || (to!.colSpan === cell.colSpan && to!.rowSpan === cell.rowSpan)) return []
     return cell.blocks.flatMap((b): [number, number][] => (b.t === 'p' && b.pid !== undefined && !kept.has(b.pid) ? [[b.pid, last]] : []))
   })
 }

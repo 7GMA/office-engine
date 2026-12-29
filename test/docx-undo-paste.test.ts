@@ -213,9 +213,9 @@ test('the same steps give the same document whether the worker answered in betwe
   }
 }, 60000)
 
-for (const tracking of [false, true])
-  test(`cells pasted over a cell with two paragraphs, tracking ${tracking ? 'on' : 'off'}: Undo gives both back`, async () => {
-    const x = await load(await bareDocx(para('One') + table([['a', 'x']]).replace(para('a'), para('a') + para('b')) + para('End')))
+for (const [tracking, wide] of [[false, false], [true, false], [true, true]])
+  test(`cells pasted over a ${wide ? 'merged ' : ''}cell with two paragraphs, tracking ${tracking ? 'on' : 'off'}: Undo gives both back`, async () => {
+    const x = await load(await bareDocx(para('One') + (wide ? table([['a', 'x']], { tcPr: (_, c) => (c ? '' : '<w:gridSpan w:val="2"/>') }) : table([['a', 'x']])).replace(para('a'), para('a') + para('b')) + para('End')))
     x.ed.setTracking(tracking)
     const html = '<table><tr><td>N1</td><td>N2</td></tr></table>'
     x.ed.pasteRich(inCell(1), { files: [], getData: (k: string) => (k === 'text/html' ? html : '') } as unknown as DataTransfer)
