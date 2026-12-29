@@ -31,6 +31,8 @@ export interface RenderCtx {
   web?: boolean
   /** shown again (a header row on a later page): no id and no heading element a second time */
   repeat?: boolean
+  /** in a table cell */
+  cell?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
   inHeading?: boolean
   /** editing: a column edge of the top-level table `bi` was dragged */
@@ -163,7 +165,9 @@ function Img({ ctx, target, w, h, alt, own }: { ctx: RenderCtx; target: string; 
       </span>
     )
   }
-  return <img src={url} data-oe-own={own} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  const img = <img src={url} data-oe-own={own} alt={alt ?? ''} style={{ ...size, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+  // (in a table cell a picture wider than the cell is cut at its edge, see `.de-tbl .de-pic`: not over the next cell)
+  return ctx.cell ? <span className="de-pic" style={{ width: size.width }}>{img}</span> : img
 }
 
 /**
@@ -583,7 +587,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           <BlockView
             key={b.t === 'p' ? `${i}:${b.ver ?? 0}` : i}
             block={b}
-            ctx={copy && ctx.web ? { ...ctx, repeat: true } : ctx}
+            ctx={copy && ctx.web ? { ...ctx, cell: true, repeat: true } : { ...ctx, cell: true }}
             pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
             sp={contextual(b, c.blocks[i - 1], c.blocks[i + 1])}
             nested
