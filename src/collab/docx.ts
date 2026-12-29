@@ -1256,7 +1256,9 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!s) return this.ed.input.lastSel ?? { a: fallback, f: fallback }
     const map = (d: Place): Pos => {
       const l = this.locate(d.pid)[d.k] ?? this.locate(d.pid)[0]
-      if (!l) return this.near(this.ed.input.lastSel?.f) ?? fallback
+      // (the row was taken away, and the next one may be hidden)
+      const last = this.ed.input.lastSel?.f
+      if (!l) return this.near(last && this.ed.seen(last)) ?? fallback
       const now = runsText(l.p.runs as RRun[])
       return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
     }

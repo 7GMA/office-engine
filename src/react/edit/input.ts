@@ -741,6 +741,8 @@ export function posAtPoint(root: HTMLElement, x: number, y: number): Pos | null 
   let least = Infinity
   for (const p of root.querySelectorAll<HTMLElement>('[data-pa]')) {
     const r = p.getBoundingClientRect()
+    // (not shown: in a hidden row of a table)
+    if (!r.width && !r.height) continue
     const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0
     if (d < least) [best, least] = [p, d]
   }

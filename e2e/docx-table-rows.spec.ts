@@ -79,3 +79,94 @@ test('in a right-to-left table too, its lines and columns the other way round (#
   expect(Math.abs(g.edge - 10)).toBeLessThan(3)
   expect([g.hidden, g.right, g.left]).toEqual([0, 'rgb(255, 0, 0)', 'rgb(0, 0, 255)'])
 })
+
+const THREE = tbl(row(cell('aa') + cell('bb')) + row(cell('hid1') + cell('hid2'), '<w:hidden/>') + row(cell('cc') + cell('dd')) + row(cell('low1') + cell('low2'), '<w:hidden/>')) + para('after')
+const edited = async (body = THREE) => {
+  const v = await viewer({ src: await src(body), name: 'case.docx', editable: true })
+  await v.page.locator('.de-page td').first().waitFor({ state: 'attached' })
+  /** what each row holds, '#' before one that is not on the page; waited for */
+  const rows = (now: string[]) =>
+    v.page.waitForFunction((want) => [...document.querySelectorAll<HTMLTableRowElement>('.de-page tr')].map((r) => (r.getClientRects().length ? '' : '#') + [...r.cells].map((c) => c.innerText.replace(/\u200b/g, '').trim()).join(' ')).join(';') === want, now.join(';'))
+  return { v, rows }
+}
+
+test('Delete row beside a hidden row: what is typed next is seen; undone, all is back (#325)', async () => {
+  const { v, rows } = await edited()
+  await v.selectText('aa', 'end')
+  await v.pick('Table', 'Delete row')
+  await rows(['#hid1 hid2', 'cc dd', '#low1 low2'])
+  await v.page.keyboard.type('new ')
+  await rows(['#hid1 hid2', 'new cc dd', '#low1 low2'])
+  await v.pick('Table', 'Delete row')
+  await rows(['#hid1 hid2', '#low1 low2'])
+  await v.page.keyboard.type('out ')
+  await v.page.waitForFunction(() => document.querySelector('.de-page')?.textContent?.includes('out after'))
+  for (let i = 0; i < 4; i++) await v.page.keyboard.press('ControlOrMeta+z')
+  await rows(['aa bb', '#hid1 hid2', 'cc dd', '#low1 low2'])
+  expect(v.errors).toEqual([])
+})
+
+test('cells pasted beside a hidden row are all seen, and → leaves the table after the last row shown (#325)', async () => {
+  const { v, rows } = await edited()
+  await v.selectText('aa', 'start')
+  await v.page.evaluate(() => {
+    const data = new DataTransfer()
+    data.setData('text/html', '<table><tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr><tr><td>5</td><td>6</td></tr></table>')
+    document.querySelector('.de-page td [data-pa]')!.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer: data, bubbles: true, cancelable: true }))
+  })
+  await rows(['1 2', '#hid1 hid2', '3 4', '5 6', '#low1 low2'])
+  await v.selectText('6', 'end')
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.type('out ')
+  await v.page.waitForFunction(() => document.querySelector('.de-page')?.textContent?.includes('out after'))
+  expect(v.errors).toEqual([])
+})
+
+test('a drag over a hidden row: merged, the cell has what was selected; the keys go past it (#325)', async () => {
+  const { v, rows } = await edited()
+  const box = async (t: string) => (await v.page.locator('.de-page td', { hasText: t }).boundingBox())!
+  const [a, c] = [await box('aa'), await box('cc')]
+  await v.page.mouse.move(a.x + 8, a.y + a.height / 2)
+  await v.page.mouse.down()
+  await v.page.mouse.move(c.x + c.width / 2, c.y + c.height / 2, { steps: 8 })
+  await v.page.mouse.up()
+  await v.page.waitForFunction(() => document.querySelectorAll('.de-cell-sel').length === 2)
+  await v.btn('Merge cells').click()
+  await v.page.waitForFunction(() => document.querySelector<HTMLTableCellElement>('.de-page td')?.rowSpan === 2)
+  await rows(['aa\ncc bb', '#hid2', 'dd', '#low1 low2'])
+  await v.page.keyboard.press('ControlOrMeta+z')
+  await rows(['aa bb', '#hid1 hid2', 'cc dd', '#low1 low2'])
+  await v.selectText('bb', 'end')
+  await v.page.keyboard.press('ArrowRight')
+  await v.page.keyboard.type('x')
+  await rows(['aa bb', '#hid1 hid2', 'xcc dd', '#low1 low2'])
+  await v.page.keyboard.press('Shift+Tab')
+  await v.page.keyboard.type('y')
+  await rows(['aa y', '#hid1 hid2', 'xcc dd', '#low1 low2'])
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.press('Backspace')
+  await v.page.waitForFunction(() => !document.querySelector('.de-page tr'))
+  expect(v.errors).toEqual([])
+})
+
+test('a picture dropped where there is no text goes to text that is seen (#325)', async () => {
+  const v = await viewer({ src: await src(para('top') + THREE + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'), name: 'case.docx', editable: true })
+  await v.page.locator('.de-page td').first().waitFor()
+  await v.page.evaluate(async () => {
+    const pages = [...document.querySelectorAll('.de-page')]
+    // (the empty lower half of the first page, its text far above the window)
+    let sc = pages[0].parentElement!
+    while (!/auto|scroll/.test(getComputedStyle(sc).overflowY)) sc = sc.parentElement!
+    sc.scrollTop += pages[0].getBoundingClientRect().bottom - sc.getBoundingClientRect().top - 260
+    await new Promise((r) => setTimeout(r, 100))
+    const c = document.createElement('canvas')
+    c.width = c.height = 8
+    const data = new DataTransfer()
+    data.items.add(new File([await new Promise<Blob>((r) => c.toBlob((b) => r(b!)))], 'a.png', { type: 'image/png' }))
+    const r = pages[0].getBoundingClientRect()
+    pages[0].dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: sc.getBoundingClientRect().top + 60, dataTransfer: data }))
+  })
+  await v.page.locator('.de-page [data-pa] img').first().waitFor()
+  expect(await v.page.locator('.de-page td img').count()).toBe(0)
+  expect(v.errors).toEqual([])
+})

@@ -201,8 +201,10 @@
  *   is cut (each copy reads the upload itself); a Numbers sheet without a table is a sheet of the workbook too
  * - 94: a formula typed into a cell without a format takes that of the amounts it computes with (`=A1*2`, `=SUM(…)`);
  *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
+ * - 95: a table of a document says of a row the file hides that it is shown (`TableSpec.rows`), and no command puts text
+ *   into a hidden row
  */
-export const OPS_REV = 94
+export const OPS_REV = 95
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

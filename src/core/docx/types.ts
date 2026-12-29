@@ -606,8 +606,11 @@ export interface TableSpec {
   tid: number
   item?: number
   cols: number[]
-  /** `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`: as `TableRow` */
-  rows: { src?: number; made?: boolean; before?: number; cells: CellSpec[] }[]
+  /**
+   * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`: as `TableRow`;
+   * `hidden`: false where the row `src` is hidden and this one is not
+   */
+  rows: { src?: number; made?: boolean; before?: number; hidden?: false; cells: CellSpec[] }[]
 }
 
 /**
@@ -816,7 +819,7 @@ export interface TableRow {
   header?: boolean
   /** the row is deleted as a tracked change (w:trPr/w:del) */
   del?: boolean
-  /** the row is not shown (w:trPr/w:hidden) */
+  /** the row is not shown (w:trPr/w:hidden); false: the file says so, and it no longer is (see `keepShown` of react/docx/tables) */
   hidden?: boolean
   /** the row is not split across pages (w:cantSplit) */
   cantSplit?: boolean
