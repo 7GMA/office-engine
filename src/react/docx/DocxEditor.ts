@@ -2656,8 +2656,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
         const out = trackEdit(was, next, '0', all, all, mark, [0, 0], marks, this.cutting).next
         const old = out.filter((p) => was.some((q) => q.pid === p.pid))
-        // (the author's own paragraphs go: one edit of them all)
-        if (old.length < was.length) return edits.push([was, out]), cell
+        // (the author's own paragraphs go, or are others by now: one edit of them all)
+        if (old.length < was.length || old.some((p, i) => p.pid !== was[i].pid)) return edits.push([was, out]), cell
         was.forEach((p, i) => !sameContent(p, old[i]) && edits.push([[p], [old[i]]]))
         if (out.length > was.length) text.more = true
         return { ...cell, blocks: out.map((p) => was[old.indexOf(p)] ?? p) }
@@ -3453,25 +3453,27 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!closed.length) {
       const runs = normalize([...left, ...tail, ...right])
       // (a whole paragraph put into an empty one looks as it did; an item stays one of its list, see `takesKind`)
-      const next = clip.whole && !plen(p.runs as RRun[]) && !p.pb && this.takesKind(sel, { list: listOf(last) }) ? { ...adopt(last, runs as Inline[]), orig: this.origOf(p) } : this.withRuns(p, runs)
+      const next = clip.whole && !plen(p.runs as RRun[]) && !p.pb && this.takesKind(sel, { list: listOf(last) }) ? { ...adopt(last, runs as Inline[]), orig: this.origOf(p), end: p.end } : this.withRuns(p, runs)
       this.replace([pa], [next], at(0, o + plen(tail)), opts)
       return
     }
-    const ends = tables && this.tracking && !this.client.info?.imported ? { end: this.mark() } : {}
-    const mid = closed.map((b) => (b.t === 'tbl' ? this.broughtTable(b, clip, clean, adopt) : { ...adopt(b as Paragraph, joined(b as Paragraph)), ...ends }))
+    // (the page break before a part of a paragraph too, and with tables the mark of each)
+    const mark = this.tracking && !this.client.info?.imported ? this.mark() : undefined
+    const put = (q: Paragraph): Paragraph => (mark ? { ...q, ...(tables ? { end: mark } : {}), ...(q.br ? { br: { ...q.br, tc: mark } } : {}) } : q)
+    const mid = closed.map((b) => (b.t === 'tbl' ? this.broughtTable(b, clip, clean, adopt) : put(adopt(b as Paragraph, joined(b as Paragraph)))))
     const lead = closed[0]
     const c = this.container(pa)!
     /** `p` stays the paragraph the text before the caret is in, as at an Enter */
     const stays = (c.list[c.at - 1] as Paragraph | undefined)?.pid === p.pid || (plen(left) > 0 && (lead.t !== 'p' || alikeLook(lead, p)))
     let out: Block[]
-    let end: { i: number; o: number }
+    let to: { i: number; o: number }
     if (stays) {
       const first = lead.t === 'p' ? [...left, ...(mid[0] as Paragraph).runs] : left
       const halves = this.split(p, first as RRun[], normalize([...tail, ...right]), false)
       this.movesText([p], halves.map((x) => [x.pid!, linesOf([x])]), o)
       const [a, b] = tables ? this.parted(halves[0], halves[1]) : halves
       out = [a, ...mid.slice(lead.t === 'p' ? 1 : 0), b]
-      end = { i: out.length - 1, o: plen(tail) }
+      to = { i: out.length - 1, o: plen(tail) }
     } else {
       const head = mid[0]
       if (head.t === 'p' && plen(left)) mid[0] = { ...head, runs: normalize([...left, ...(head.runs as RRun[])]) as Inline[], orig: this.origOf(p), caret: undefined }
@@ -3479,10 +3481,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       const over = following !== undefined && !(tables && this.tracking) && !tail.length && !left.length && !right.length && !!this.para(shiftPa(pa, 1))
       const rest: Paragraph = { ...this.withRuns(p, normalize([...tail, ...right])), ...(plen(left) ? { orig: [] } : {}) }
       out = over ? mid : [...mid, rest]
-      end = over ? { i: out.length, o: 0 } : { i: out.length - 1, o: plen(tail) }
+      to = over ? { i: out.length, o: 0 } : { i: out.length - 1, o: plen(tail) }
     }
-    if (tables) this.replaceBlocks(c.at, 1, out, at(end.i, end.o))
-    else this.replace([pa], out as Paragraph[], at(end.i, end.o), opts)
+    if (tables) this.replaceBlocks(c.at, 1, out, at(to.i, to.o))
+    else this.replace([pa], out as Paragraph[], at(to.i, to.o), opts)
   }
 
   /**
@@ -3543,11 +3545,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     const there = clip.cut ? this.places() : undefined
     return (q: Paragraph, runs: Inline[]): Paragraph => {
       // (the parts a page break cuts a paragraph into stay one)
-      const part = pids.has(q.pid!)
-      const pid = pids.get(q.pid!) ?? this.nextPid++
-      pids.set(q.pid!, pid)
+      const part = q.pid !== undefined && pids.has(q.pid)
+      const pid = part ? pids.get(q.pid!)! : this.nextPid++
+      if (q.pid !== undefined) pids.set(q.pid, pid)
       // (cut whole and not put anywhere yet: its bookmarks go with it)
-      const moves = clip.cut && !part && !claimed.has(q.pid!) && !there!.has(q.pid!)
+      const moves = clip.cut && !part && q.pid !== undefined && !claimed.has(q.pid!) && !there!.has(q.pid!)
       return {
         ...q, runs, pid, from: q.from ?? q.pid, orig: moves ? this.origOf(q) : [], edited: true, ver: 0, end: undefined, holds: undefined, ro: undefined,
         ...(part ? {} : { pb: false, br: undefined }), ...(moves ? {} : { bm: undefined, bmAt: undefined }), caret: runs.length ? undefined : q.caret,
@@ -3567,7 +3569,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       cells: row.cells.map((c) => ({
         ...c,
         ...(moves ? {} : { src: undefined, own: undefined, made: true, set: { shd: true, borders: true, vAlign: true } }),
-        blocks: c.blocks.map((b) => (b.t === 'p' ? adopt(b, clean(b)) : b)),
+        // (a new cell is written without the tables in it: they are their text, as in a paste into a cell)
+        blocks: (moves ? c.blocks : textBlocks(c.blocks)).map((b) => (b.t === 'p' ? adopt(b, clean(b)) : b)),
       })),
     }))
     // (a new table is written left to right: shown as it will be saved)

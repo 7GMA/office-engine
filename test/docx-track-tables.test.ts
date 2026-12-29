@@ -978,6 +978,54 @@ describe('a table the editor copied itself, pasted while changes are tracked', (
       d.close()
     })
 
+  test('a table in one of its cells, which a new table has not, is its text', async () => {
+    const nested = table(2, row(['Item', cell(table(2, row(['x', 'y'])) + para('10'))]))
+    for (const tracking of [true, false]) {
+      const d = await open(para('one') + nested + para('two') + para('here'))
+      d.ed.setTracking(tracking)
+      await put(d, all, { pa: '3', o: 0 })
+      const [x, y] = tracking ? ['[+x]¶+/[+y]¶+/[+10]', '+[+Item]|'] : ['x/y/10', 'Item|']
+      expect(shown(d.blocks)[4]).toEqual([y + x])
+      expect((await file(d))[4]).toEqual([y + x])
+      d.close()
+    }
+  })
+
+  test('cells over a cell split by an Enter of the author: saved in the order they are shown in', async () => {
+    const tall = table(2, `<w:tr>${cell('c1', '<w:vMerge w:val="restart"/>')}${cell('c2')}</w:tr>`, `<w:tr>${cell('', '<w:vMerge/>')}${cell('c3')}</w:tr>`)
+    const d = await open(para('one') + table(1, row(['x1']), row(['x2'])) + para('two') + tall + para('end'))
+    opEnter(d.ed, caret('3.0.0.0', 2))
+    await d.settle()
+    await put(d, { a: { pa: '1.0.0.0', o: 0 }, f: { pa: '1.1.0.0', o: 2 } }, { pa: '3.0.0.0', o: 0 })
+    expect((await file(d))[3]).toEqual(shown(d.blocks)[3])
+    expect(await decided(d, false)).toEqual(['one', ['x1', 'x2'], 'two', ['c1|c2', 'c3'], 'end'])
+    d.close()
+  })
+
+  test('a page break in a paragraph beside it is inserted too', async () => {
+    const broken = '<w:p><w:r><w:t>u</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>v</w:t></w:r></w:p>'
+    const d = await open(broken + table(1, row(['x'])) + para('two') + para('here'))
+    await put(d, { a: { pa: '0', o: 0 }, f: { pa: '3', o: 3 } }, { pa: '4', o: 2 })
+    expect(await decided(d, false)).toEqual(['u', 'v', ['x'], 'two', 'here'])
+    expect(await decided(d, true)).toEqual(['u', 'v', ['x'], 'two', 'heu', 'v', ['x'], 'twore'])
+    d.close()
+    // (and with no table)
+    const e = await open(broken + para('two') + para('here'))
+    await put(e, { a: { pa: '0', o: 0 }, f: { pa: '2', o: 3 } }, { pa: '3', o: 2 })
+    expect(await decided(e, false)).toEqual(['u', 'v', 'two', 'here'])
+    e.close()
+  })
+
+  test('a paragraph put into an empty one that is inserted leaves it so', async () => {
+    const d = await open(TEXT)
+    opEnter(d.ed, caret('3', 0))
+    await d.settle()
+    await put(d, { a: { pa: '0', o: 0 }, f: { pa: '0', o: 3 } }, { pa: '3', o: 0 })
+    expect((await file(d)).slice(3)).toEqual(['[+one]¶+', 'here'])
+    expect(await decided(d, false)).toEqual(WAS)
+    d.close()
+  })
+
   test('a table the author put in, cut and pasted, is still inserted', async () => {
     const d = await open(para('one') + para('two') + para('here'))
     at(d, '0', 3)
