@@ -72,6 +72,8 @@ import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
 import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, shortcut } from '../common/keys'
+import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
+import { useRoving } from '../common/roving'
 import { sheetCommand } from './sheet-keys'
 
 const BLOCK = 128
@@ -1221,6 +1223,9 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     ctl?.update({ outline: { kind: 'sheets', items: sheetItems }, canUndo: viewer.editable && h.undo > 0 && !chartSheet, canRedo: viewer.editable && h.redo > 0 && !chartSheet, pointing: keepEditing })
   })
   const tabStrip = useRef<HTMLDivElement>(null)
+  const tabsName = useId()
+  // (the tab list is one tab stop)
+  const tabKeys = useRoving(tabStrip)
   // where the file comes by ranges the tabs' colors are read once it is open: those of the tabs in view first, a few at a time
   const uncolored = !!meta.tabColorsLater && !headless ? tabsOf(meta).filter((t) => !store.colored.has(t.path)).length : 0
   useEffect(() => {
@@ -1275,12 +1280,26 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     if (keepEditing && i !== cur) hold.current = true
     show(i)
   }
+  const takeFocus = (el: HTMLElement | null) => {
+    if (!store.focusGrid) return void claimFocus(el) // keyboard first: a focused host page control keeps the focus
+    store.focusGrid = false
+    el?.focus({ preventScroll: true })
+  }
+  /** the tab after (1) or before (-1) the shown one, by the keyboard: it stays with the document */
+  const turnTab = (d: 1 | -1) => {
+    const tabs = tabsOf(meta)
+    const to = tabs[tabs.findIndex((t) => (chartSheet ? t === chartSheet : 'index' in t && t.index === cur)) + d]
+    if (!to) return
+    store.focusGrid = true
+    if ('index' in to) gotoSheet(String(to.index))
+    else setChartPath(to.path)
+  }
 
   return (
     <div className="de-xlsx" style={{ imageOrientation: photoTurn(client.info) }}>
       <Status text={status} onStatus={onStatus} />
       {chartSheet ? (
-        <ChartSheetView key={chartSheet.path} client={client} sheet={chartSheet} edits={store.edits} goto={gotoSheet} />
+        <ChartSheetView key={chartSheet.path} client={client} sheet={chartSheet} edits={store.edits} goto={gotoSheet} turnTab={turnTab} takeFocus={takeFocus} />
       ) : (
       <SheetGrid
         key={curId}
@@ -1294,13 +1313,17 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         flush={flushGrid}
         onSheet={show}
         gotoSheet={gotoSheet}
+        turnTab={turnTab}
+        takeFocus={takeFocus}
         onAddSheet={addSheet}
         onSelection={onSelection}
         said={said}
       />
       )}
       <TabBar hidden={headless}>
-        <div className="de-tabs" role="tablist" ref={tabStrip}>
+        {/* the list's name, in its own language: said of the list itself it would pass to the sheets' names */}
+        <span id={tabsName} hidden lang={langOf(str)}>{str.xlsx.sheets}</span>
+        <div ref={tabStrip} className="de-tabs" role="tablist" aria-labelledby={tabsName} onKeyDown={tabKeys}>
           {viewer.editable && (
           <button type="button" className="de-tab de-tab-add" lang={langOf(str)} title={str.xlsx.addSheet} onClick={addSheet}>
             <Icon name="sheetAdd" size={16} />
@@ -1329,8 +1352,12 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
                 renameSheet(id, e.target.value)
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
-                if (e.key === 'Escape') setRenaming(null)
+                if (e.key !== 'Enter' && e.key !== 'Escape') return
+                e.preventDefault()
+                // (the field goes, and the keyboard goes back to the sheet)
+                returnToDocument(e.currentTarget)
+                if (e.key === 'Enter') e.currentTarget.blur()
+                else setRenaming(null)
               }}
             />
           ) : (
@@ -1424,6 +1451,10 @@ interface GridProps {
   flush: MutableRefObject<(keepTyped?: boolean) => Promise<void>>
   onSheet: (i: number) => void
   gotoSheet: (id: string) => void
+  /** Ctrl+PageDown (1), Ctrl+PageUp (-1) */
+  turnTab: (d: 1 | -1) => void
+  /** as it is shown: the keyboard comes to it where it was asked for, or where nothing else has it */
+  takeFocus: (el: HTMLElement | null) => void
   /** a new sheet after this one (Shift+F11) */
   onAddSheet: () => void
   /** the shown selection (merged cells included), for the status figures beside the tabs */
@@ -1712,7 +1743,7 @@ export function withMerges(r: Range, merges: Merge[]): Range {
 /** the hidden input field of a grid at rest: inside the view, so that nothing scrolls to it */
 const SINK_STYLE: CSSProperties = { left: 4, top: 4, width: 1, height: 1 }
 
-function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet, onAddSheet, onSelection, said }: GridProps) {
+function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onSheet, gotoSheet, turnTab, takeFocus, onAddSheet, onSelection, said }: GridProps) {
   const viewer = useViewer()
   const str = useStrings()
   const editable = viewer.editable
@@ -2204,11 +2235,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       scroll.to(s.scrollPos.y, true)
     }
     // the grid's keyboard input is a hidden text field (see `de-cell-sink`): a view that cannot edit has none
-    const target = (editable ? editRef.current : null) ?? el ?? null
-    if (store.focusGrid) {
-      store.focusGrid = false
-      target?.focus({ preventScroll: true })
-    } else claimFocus(target) // keyboard first: a focused host page control keeps the focus
+    takeFocus((editable ? editRef.current : null) ?? el ?? null)
     return () => {
       if (el?.isConnected) s.scrollPos = { x: el.scrollLeft, y: scroll.now() }
     }
@@ -2251,6 +2278,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Frozen panes split a row between regions. Keep the painted cells where they are and let
   // the row next to its header own them in column order. The headers take index 1 on each axis.
   const gridId = useId()
+  const listId = useId()
+  const [wayOut] = useState(() => new WayOut())
   const noteId = useId()
   const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
 
@@ -4188,6 +4217,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (e.key === 'Escape') opening.current = null
     if (edit) return
     if (gathering()) return keepKey(e)
+    if (e.key !== 'Escape' && wayOut.takes(e)) {
+      if (scrollRef.current && leaveSurface(scrollRef.current, e.shiftKey)) e.preventDefault()
+      return
+    }
     // letters are commands with the platform's command key; Ctrl with a key that is no letter (arrows, Home, Space, `;`)
     // is Excel's on every platform
     const mod = cmd(e)
@@ -4301,8 +4334,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       openFilter(act.c)
       return
     }
-    if (e.key === 'Escape' && linkCard) setLinkOff(true)
-    if (e.key === 'Escape') resting.hide()
+    if (e.key === 'Escape') {
+      // Escape with no other use: Tab and Shift+Tab then leave the grid. (One that closed something does not arm it.)
+      wayOut.arm(!linkCard && resting.shown === null)
+      if (linkCard) setLinkOff(true)
+      resting.hide()
+    }
     byKey.current = true
     const command = sheetCommand(e, sel.whole)
     if (command && 'do' in command && command.do !== 'addSheet') {
@@ -4319,6 +4356,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       if ('numFmt' in command) fmt({ numFmt: command.numFmt })
       else if ('rows' in command) rowsOp(command.rows)
       else onAddSheet()
+      return
+    }
+    // Ctrl+PageDown / PageUp: the next / previous sheet, as in Excel; with Alt too, as in Excel for the web, since a
+    // browser may keep Ctrl+PageDown for its own tabs
+    if (e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'PageDown' || e.key === 'PageUp')) {
+      e.preventDefault()
+      turnTab(e.key === 'PageDown' ? 1 : -1)
       return
     }
     const moves: Record<string, [number, number]> = {
@@ -4339,7 +4383,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       void homeEnd(e.key === 'End', ctrl, e.shiftKey)
       return
     }
-    if (e.key === 'Enter' || e.key === 'Tab') {
+    // (read-only, Tab on one cell leaves the grid, the arrows move in it; in a selected block it goes round, as when editing)
+    if (e.key === 'Enter' || (e.key === 'Tab' && (editable || !oneCell))) {
       e.preventDefault()
       const t = e.key === 'Tab' && !e.shiftKey ? tabInTable(sel.ar, sel.ac) : undefined
       if (t) lastRun.current = addRowFor(awaitRow(t))
@@ -5577,7 +5622,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               <Icon name="chevron" size={Math.min(14, sz - 2)} />
             </button>
           )}
-          {list && <ListCard style={unzoomed({ ...pos, width: w, maxHeight: LIST_CARD_H })} data={list.data} index={list.idx} onPick={pickList} />}
+          {list && <ListCard id={listId} style={unzoomed({ ...pos, width: w, maxHeight: LIST_CARD_H })} data={list.data} index={list.idx} onPick={pickList} />}
         </>
       )
     }
@@ -5700,6 +5745,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         className="de-grid"
         style={zoom === 1 ? undefined : { width: `${100 / zoom}%`, height: `${100 / zoom}%`, transform: `scale(${zoom})` }}
         data-drop={editable || undefined}
+        // (an Escape pressed before the keyboard went elsewhere arms nothing)
+        onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && wayOut.arm(false)}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
         aria-describedby={!editable && notedThread ? noteId : undefined}
@@ -5741,6 +5788,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             onContextMenu={(e) => {
               if (!editable) return
               e.preventDefault()
+              // the Menu key, Shift+F10: the field that has the keyboard is parked in a corner. The menu is the active cell's
+              if (byKeyboard()) {
+                const view = e.currentTarget.getBoundingClientRect()
+                const b = cellBox(act.r, act.c)
+                const within = (v: number, most: number) => Math.max(0, Math.min(v, most - 8))
+                setCtx({ x: view.left + within(b.x, size.w) * zoom, y: view.top + within(b.y + b.h, size.h) * zoom })
+                return
+              }
               const { r, c } = cellAt(e.clientX, e.clientY, e.currentTarget as HTMLElement)
               if (r >= 0 && c >= 0 && (r < rect.r0 || r > rect.r1 || c < rect.c0 || c > rect.c1)) setSel({ ar: r, ac: c, fr: r, fc: c })
               // a header: the menu is that column's / row's, unless it is one of the columns / rows selected
@@ -5807,7 +5862,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 autoCapitalize="off"
                 aria-label={editing ? str.xlsx.cell : selectionLabel()}
                 aria-describedby={!edit && notedThread ? noteId : undefined}
-                aria-controls={gridId}
+                aria-controls={list ? `${gridId} ${listId}` : gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
                 value={editing ? edit.value : sinkText}
@@ -5826,6 +5881,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                   if (hlRef.current) hlRef.current.scrollTop = e.currentTarget.scrollTop
                 }}
                 onKeyDown={editKeys}
+                // (the list of the cell is this field's: the value the arrows are on is said)
+                aria-activedescendant={list && list.data?.values[list.idx] !== undefined ? `${listId}-${list.idx}` : undefined}
                 onBlur={(e) => {
                   // (the keyboard gone to another field of the page: a row awaited is left to come)
                   if (e.relatedTarget && (e.relatedTarget as Element).matches('input, textarea, select')) end()

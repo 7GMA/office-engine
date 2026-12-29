@@ -184,6 +184,7 @@ export const de: Strings = {
   },
 
   toolbar: {
+    label: 'Symbolleiste',
     fontSize: 'Schriftgrad',
     fontSizeDown: 'Schriftgrad verkleinern',
     fontSizeUp: 'Schriftgrad vergrößern',
@@ -809,6 +810,7 @@ export const de: Strings = {
   },
 
   pptx: {
+    show: 'Bildschirmpräsentation',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Folie ${slide.toLocaleString(locale)} von ${count.toLocaleString(locale)}`,
     slides: 'Folien',
     slideSize: 'Foliengröße',

@@ -38,7 +38,8 @@ import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
 import { FontsContext, useHostFonts } from './common/fonts'
-import { cmd, keyOf, shortcut } from './common/keys'
+import { cmd, isApple, keyOf, shortcut } from './common/keys'
+import { activeIn, cycleRegion, focusDocument, focusToolbar, noteFocus, toolbarKey, watchInput } from './common/focus'
 import { cleanName } from '../core/names'
 
 export interface DocViewerProps {
@@ -1157,7 +1158,40 @@ function Viewer(props: DocViewerProps) {
     }
   }, [fileDrag])
 
+  useEffect(() => {
+    if (rootRef.current) watchInput(rootRef.current)
+  }, [])
+  /** whether `el` is in something of the viewer that `selector` names (a dialog of the host around the viewer is none) */
+  const inside = (root: Element, el: Element, selector: string) => root.contains(el.closest(selector))
+  // from one part of the viewer to another: in capture, before the view's or a field's own keys
+  const onKeyDownCapture = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    const target = e.target as HTMLElement
+    // (an input method has its own use for F6 and the like)
+    if (e.nativeEvent.isComposing) return
+    // (a dialog of the viewer keeps the keyboard, and so does the show)
+    if (!root?.contains(target) || inside(root, target, '.de-dialog-back, [role="dialog"], [role="alertdialog"], .de-present')) return
+    const cycle = e.key === 'F6' && !e.altKey && !e.metaKey
+    if (!cycle && !toolbarKey(e, isApple())) return
+    if (cycle ? cycleRegion(root, e.shiftKey, undefined, true) : focusToolbar(root)) {
+      e.preventDefault()
+      e.stopPropagation()
+    }
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const root = rootRef.current
+    // Escape on a bar or a panel: back to the document. (A popup open from a control there has the key first.)
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.nativeEvent.isComposing && root) {
+      const at = e.target as HTMLElement
+      const beside = at.closest('.de-bar, .de-ebar-host, .de-cm-panel, .de-tab-bar, .de-zoom, .de-outline')
+      if (beside && !inside(root, at, '[role="dialog"], .de-tb-pop') && !at.closest('.de-tb-color')?.querySelector('[aria-expanded="true"]') && focusDocument(root) && activeIn(at) !== at) {
+        // (used up only where it moved the keyboard: else it is a dialog's around the viewer)
+        e.preventDefault()
+        e.stopPropagation()
+        return
+      }
+    }
     if (e.defaultPrevented || !cmd(e) || e.altKey || e.shiftKey) return
     const k = keyOf(e)
     // Ctrl/⌘+S in the source: the viewer's Save. And anywhere else in the viewer while a document is edited, where the
@@ -1273,7 +1307,7 @@ function Viewer(props: DocViewerProps) {
   return (
     <IconsProvider icons={props.icons}>
     <UIComponentsProvider components={props.components}>
-    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture} onFocus={(e) => noteFocus(e.currentTarget, e.target)}>
       {toolbar && (
         <div className="de-bar">
           {client && (

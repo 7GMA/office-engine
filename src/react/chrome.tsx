@@ -1,5 +1,7 @@
+import { useId, useRef } from 'react'
 import type { CSSProperties } from 'react'
 import { useViewerState, type ViewerController } from './controller'
+import { useRoving } from './common/roving'
 import { Btn, Sep, SizeBox, ToolbarRow } from './edit/Toolbar'
 import { formatNumber, langOf, useStrings } from './strings'
 
@@ -60,18 +62,24 @@ export function OutlineList({ controller: ctl, className, style }: Props) {
 export function SheetTabs({ controller: ctl, className, style }: Props) {
   const { outline, pointing } = useViewerState(ctl)
   const t = useStrings()
+  const ref = useRef<HTMLDivElement>(null)
+  const keys = useRoving(ref)
+  const name = useId()
   if (outline?.kind !== 'sheets') return null
   return (
-    <div className={'de-tabs' + (className ? ` ${className}` : '')} style={style} role="tablist" aria-label={t.xlsx.sheets}>
-      {outline.items.map((item) => (
-        // while a formula being typed can take a reference, the grid keeps the focus, so the click does not commit it
-        // and the reference can point at the sheet switched to; any other edit is committed by the click, as with the
-        // built-in tabs
-        <button key={item.id} type="button" role="tab" className="de-tab" aria-selected={item.current} onMouseDown={(e) => pointing && e.preventDefault()} onClick={() => ctl.goto(item.id)}>
-          {item.title}
-        </button>
-      ))}
-    </div>
+    <>
+      <span id={name} hidden lang={langOf(t)}>{t.xlsx.sheets}</span>
+      <div className={'de-tabs' + (className ? ` ${className}` : '')} style={style} ref={ref} role="tablist" aria-labelledby={name} onKeyDown={keys}>
+        {outline.items.map((item) => (
+          // while a formula being typed can take a reference, the grid keeps the focus, so the click does not commit it
+          // and the reference can point at the sheet switched to; any other edit is committed by the click, as with the
+          // built-in tabs
+          <button key={item.id} type="button" role="tab" className="de-tab" aria-selected={item.current} onMouseDown={(e) => pointing && e.preventDefault()} onClick={() => ctl.goto(item.id)}>
+            {item.title}
+          </button>
+        ))}
+      </div>
+    </>
   )
 }
 
