@@ -20,7 +20,7 @@ interface Step {
   items: Map<number, Turn>
   parts: Map<string, Turn>
   comments: Map<string, Turn>
-  /** the paragraphs whose XML in the file changed, and those that hold runs of such a one */
+  /** the paragraphs whose XML in the file changed (deleted ones too), and those that hold runs of such a one */
   pids: number[]
   drop: number[]
   /** the runs a change of format is decided of (see `DocxDocument.decided`) */
@@ -106,7 +106,7 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     step.items.set(i, [doc.items[i], now])
     step.count += (n || 0) - (n ? countChanges(holder(list)) : 0)
   }
-  for (const [node, pid] of pidOf) if (present.has(pid) && serialize(node) !== was.get(pid)) step.pids.push(pid)
+  for (const [node, pid] of pidOf) if (serialize(node) !== was.get(pid)) step.pids.push(pid)
   if (step.items.size) {
     const again = new Set(step.pids)
     // (the mark of a paragraph emptied here may look as a run of the file did, which has its own look now)
@@ -118,7 +118,7 @@ async function planned(doc: DocxDocument, accept: boolean): Promise<Step> {
     }
     // (a row, or a table in a cell, is written with its table: by a paragraph of that)
     for (const [id, xml] of doc.itemXml) if (MAY_CHANGE.test(xml)) again.add(anyIn(doc, doc.itemTables.get(id)))
-    step.pids = [...again].filter((pid) => present.has(pid))
+    step.pids = [...again]
   }
   return step
 }
@@ -132,7 +132,7 @@ function writtenSince(doc: DocxDocument, step: Step): number[] {
   const since = (now: Map<number, string>, was: Map<number, string>) => [...now].flatMap(([id, xml]) => (was.get(id) === xml ? [] : [id]))
   const own = since(doc.itemXml, step.wrote.items).map((id) => anyIn(doc, doc.itemTables.get(id)))
   const paras = since(doc.genXml, step.wrote.paras).map((id) => (doc.newTables.has(id) ? anyIn(doc, doc.newTables.get(id)) : id))
-  return [...own, ...paras].filter((pid) => pid >= 0)
+  return [...own, ...paras]
 }
 
 const isEmpty = (s: Step) => !s.items.size && !s.parts.size && !s.comments.size
@@ -171,7 +171,10 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   else (step.wrote = { paras: new Map(doc.genXml), items: new Map(doc.itemXml) }), steps.set(key, step)
   doc.settled = steps.size > 0
   doc.markEdited()
-  return { ...(await shown(doc, step, items, parts)), count: step.count, pids: back ? [...new Set([...step.pids, ...writtenSince(doc, step)])] : step.pids, drop: back ? [] : step.drop }
+  // (one deleted when it was decided may be there again when that is taken back)
+  const present = new Set(doc.order())
+  const pids = [...new Set([...step.pids, ...(back ? writtenSince(doc, step) : [])])].filter((pid) => present.has(pid))
+  return { ...(await shown(doc, step, items, parts)), count: step.count, pids, drop: back ? [] : step.drop }
 }
 
 /** what the editor has to show anew: tables with what is in their cells, headers, the page */

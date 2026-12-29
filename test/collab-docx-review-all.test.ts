@@ -123,6 +123,22 @@ describe('accept / reject all in a room', () => {
     for (const c of [...cs, late]) c.close()
   })
 
+  test('decided while a part was deleted, which came back, and taken back: both show the same', async () => {
+    const file = await src()
+    const hub = new CollabHub()
+    const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+    await settle(cs)
+    const before = cs.map(said)
+    const [a, b] = cs
+    for (const step of [() => opDelete(a.ed, { a: { pa: '0', o: 1 }, f: { pa: '6', o: 2 } }), () => b.ed.reviewAll(false), () => a.ed.undo(), () => b.ed.undo()]) {
+      await step()
+      await settle(cs)
+    }
+    expect(cs.map(said)).toEqual(before)
+    await digests(cs)
+    for (const c of cs) c.close()
+  })
+
   test('the call is taken as a client makes it, and nothing else', () => {
     expect(isSharedCall('docx.settle', ['k', true])).toBe(true)
     expect(isSharedCall('docx.settle', ['k', null])).toBe(true)
