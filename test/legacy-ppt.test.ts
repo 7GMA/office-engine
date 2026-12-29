@@ -351,6 +351,9 @@ describe('PowerPoint 97-2003', () => {
     // the anchor of a shape turned by about 90 degrees is the turned box, whichever way it is flipped
     const wide = oneSlide(() => [shape({ spt: 13, at: [1000, 1000, 200, 600], props: [...turn(50), red], flags: H })])
     expect(shapes((await openPpt(wide.build())).slides[0])[0].box).toMatchObject({ x: px(800), y: px(1200), w: px(600), h: px(200), rot: 310 })
+    // (at 45 degrees it is, at 315 it is not: the angle of the file counts, as in PowerPoint's own files)
+    const edge = oneSlide(() => [45, 315].map((deg) => shape({ spt: 13, at: [1000, 1000, 200, 600], props: [...turn(deg), red], flags: H })))
+    expect(shapes((await openPpt(edge.build())).slides[0]).map((e) => [e.box.rot, e.box.w > e.box.h])).toEqual([[315, true], [45, false]])
   })
 
   /** the fills of rectangles with these properties, red the fill color and blue the back one */
@@ -366,7 +369,11 @@ describe('PowerPoint 97-2003', () => {
     const rows: [number, number, string][] = [
       // (these as PowerPoint wrote the same shapes in DrawingML)
       [0, 100, two(180, R, B)], [90, 100, two(90, R, B)], [135, 100, two(45, R, B)], [0, 50, there(180, R, B)], [90, 50, there(90, R, B)], [180, 100, two(0, R, B)],
-      [0, 0, two(180, B, R)], [0, -100, two(180, B, R)], [0, -50, there(180, B, R)],
+      [0, 0, two(180, B, R)], [0, -50, there(180, B, R)],
+      // below 0 the first color is the one within the shape, so far from its end
+      [0, -20, `linear-gradient(180deg, ${B} 0%, ${R} 80%, ${B} 100%)`], [0, -80, `linear-gradient(180deg, ${B} 0%, ${R} 20%, ${B} 100%)`], [0, -100, two(180, R, B)],
+      // (a place beyond the shape is its edge)
+      [0, 150, two(180, R, B)], [0, -150, two(180, R, B)],
       // below 0, the colors change places
       [-90, 100, two(270, B, R)], [-90, 0, two(270, R, B)], [-45, -50, there(225, R, B)],
       // (0°, 45° and 135° in a:lin, as LibreOffice writes them)
@@ -380,13 +387,18 @@ describe('PowerPoint 97-2003', () => {
     // red, yellow at a quarter, blue
     const colors = cat(u16(3), u16(3), u16(8), ...([['FF0000', 0], ['FFFF00', 0.25], ['0000FF', 1]] as const).flatMap(([c, at]) => [u32(oa(c)), u32(fixed(at))]))
     const preset = (focus: number, more: [number, number][] = []) => ({ props: [[P.fillType, 7], [P.fillFocus, focus >>> 0], ...more] as [number, number][], complex: [[0x0197, colors]] as [number, Uint8Array][] })
-    const fills = await fillsOf([preset(100), preset(0), preset(50), { props: [[P.fillType, 7], [P.fillFocus, 20]] }, { props: [[P.fillType, 7], [P.fillFocus, 100], [0x0182, fixed(0.5)]] }])
+    const fills = await fillsOf([preset(100), preset(0), preset(50), { props: [[P.fillType, 7], [P.fillFocus, 20]] }, { props: [[P.fillType, 7], [P.fillFocus, 100], [0x0182, fixed(0.5)]] }, preset(100, [[0x0182, fixed(0.2)]]), preset(-20), { props: [[P.fillType, 7], [P.fillFocus, 100]], complex: [[0x0197, cat(u16(1), u16(1), u16(8), u32(oa('00FF00')), u32(0))]] }])
     expect(fills.map((f) => (f as { css: string }).css)).toEqual([
       'linear-gradient(180deg, #ff0000 0%, #ffff00 25%, #0000ff 100%)',
       'linear-gradient(180deg, #0000ff 0%, #ffff00 75%, #ff0000 100%)',
       'linear-gradient(180deg, #ff0000 0%, #ffff00 12%, #0000ff 50%, #ffff00 87%, #ff0000 100%)',
       'linear-gradient(180deg, #ff0000 0%, #0000ff 20%, #ff0000 100%)',
       'linear-gradient(180deg, rgba(255,0,0,0.5) 0%, #0000ff 100%)',
+      // (from the opacity of the first to that of the last)
+      'linear-gradient(180deg, rgba(255,0,0,0.2) 0%, rgba(255,255,0,0.4) 25%, #0000ff 100%)',
+      'linear-gradient(180deg, #0000ff 0%, #ffff00 60%, #ff0000 80%, #ffff00 85%, #0000ff 100%)',
+      // (one color alone is no gradient: the fill's two)
+      'linear-gradient(180deg, #ff0000 0%, #0000ff 100%)',
     ])
   })
 
@@ -397,12 +409,15 @@ describe('PowerPoint 97-2003', () => {
       { props: [[P.fillType, 6]] },
       { props: [[P.fillType, 5], [P.fillFocus, 100]] },
       { props: [[P.fillType, 5], ...to(1, 0, 1, 0)] },
+      // (an angle says nothing here)
+      { props: [[P.fillType, 5], [P.fillAngle, fixed(-90)], [P.fillFocus, 100]] },
     ])
     expect(fills).toEqual([
       { t: 'grad', css: 'radial-gradient(circle, #ff0000 0%, #0000ff 100%)' },
       { t: 'grad', css: 'radial-gradient(circle, #0000ff 0%, #ff0000 100%)' },
       { t: 'grad', css: 'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%)', rect: [0, 0, 1, 1] },
       { t: 'grad', css: 'radial-gradient(circle at 100% 0%, #0000ff 0%, #ff0000 100%)', rect: [1, 0, 0, 1] },
+      { t: 'grad', css: 'radial-gradient(circle at 0% 0%, #ff0000 0%, #0000ff 100%)', rect: [0, 0, 1, 1] },
     ])
   })
 

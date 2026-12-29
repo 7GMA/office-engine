@@ -578,12 +578,14 @@ describe('the look of a shape is read by one rule in DOC and RTF (#833)', () => 
     { spt: 13, rect: RECT, flags: 0x80, props: [[0x04, 30 << 16], [0x180, 7], [0x181, 0x0000ff], [0x183, 0xff0000], [0x18b, 90 << 16], [0x18c, 100], [0x1bf, on(4, 5)]] },
     { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(2)], [0x109, 13107]] },
     { spt: 75, rect: RECT, png: PNG, props: [[0x13f, on(1, 2)]] },
+    { spt: 1, rect: RECT, props: [[0x180, 5], [0x181, 0x0000ff], [0x183, 0xff0000], [0x18c, 100], [0x18d, 0x4000], [0x18e, 0x8000], [0x18f, 0xc000], [0x190, 0x10000]] },
   ]
   const check = (drawn: string[]) => {
     expect(drawn[0]).toContain('<a:xfrm rot="19800000" flipV="1">')
     expect(drawn[0]).toContain('<a:gradFill rotWithShape="1"><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="0" scaled="1"/>')
     expect(drawn[1]).toContain('<a:grayscl/><a:lum bright="40000"/></a:blip>')
     expect(drawn[2]).toContain('<a:biLevel thresh="50000"/></a:blip>')
+    expect(drawn[3]).toContain('<a:path path="rect"><a:fillToRect l="25000" t="50000" r="25000" b="0"/></a:path>')
   }
 
   test('DOC', async () => check((await convert(...doc)).drawn))
@@ -593,7 +595,8 @@ describe('the look of a shape is read by one rule in DOC and RTF (#833)', () => 
     const pic = (more: Record<string, string | number>) => shp(sp({ shapeType: 75, ...more, pib: `{\\pict${PICT}}` }))
     const { drawn } = await rtf(
       shp(sp({ shapeType: 13, rotation: 30 << 16, fFlipV: 1, fillType: 7, fillColor: 0x0000ff, fillBackColor: 0xff0000, fillAngle: 90 << 16, fillFocus: 100, fUseShapeAnchor: 1 })) +
-        pic({ pictureGray: 1, pictureBrightness: 13107 }) + pic({ pictureGray: 1, pictureBiLevel: 1 }),
+        pic({ pictureGray: 1, pictureBrightness: 13107 }) + pic({ pictureGray: 1, pictureBiLevel: 1 }) +
+        shp(sp({ shapeType: 1, fillType: 5, fillColor: 0x0000ff, fillBackColor: 0xff0000, fillFocus: 100, fillToLeft: 0x4000, fillToTop: 0x8000, fillToRight: 0xc000, fillToBottom: 0x10000 })),
     )
     check(drawn)
   })

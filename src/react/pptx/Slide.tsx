@@ -563,7 +563,8 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
       {el.effects && <EffectsFilter id={`fx${id}`} fx={el.effects} w={w} h={h} />}
       {((outline) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#fx${id})` }}>{outline}</div> : outline))(
         isRect && !s && (solid || css) ? (
-          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }) }} />
+          // (a pattern, and a picture that is not to turn with the shape, are not mirrored)
+          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }), transform: fill?.t === 'grad' || (fill?.t === 'img' && !fill.still) ? flipCss(box) : undefined }} />
         ) : (
           <>
             {css &&

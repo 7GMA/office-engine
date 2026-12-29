@@ -90,9 +90,11 @@ function gradient(p: Props, ctx: ColorCtx, type: number): string {
   const around = type === 5 || type === 6
   const angle = p.fixed(P.fillAngle, 0)
   let focus = Math.max(-100, Math.min(100, p.int(P.fillFocus, 0))) / 100
-  // a focus below 0 changes the colors about, and so does an angle below 0 (which no specification says)
+  // a focus below 0 is where the first color stands, from the end: -20 is the last color, the first at 80%, the last
+  // ([MS-ODRAW] 2.3.7.15, its text and its figure; files have only -50, there and back, so -100 = 100 rests on it alone).
+  // An angle below 0 changes the colors about (which no specification says)
   if (focus < 0 !== (!around && angle < 0)) shades = reversed(shades)
-  focus = Math.abs(focus)
+  if (focus < 0) focus += 1
   const there = focus > 0 ? shades.map(([pos, c, al]): Shade => [pos * focus, c, al]) : []
   const back = focus < 1 ? reversed(shades).map(([pos, c, al]): Shade => [focus + pos * (1 - focus), c, al]) : []
   // (the last color, where the two meet, once)
