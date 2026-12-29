@@ -1793,6 +1793,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cm-at { color: var(--de-accent); font-weight: 600; }
 .de-cm-count { margin: 8px 0 0 36px; padding-top: 8px; border-top: 1px solid var(--de-sep); color: var(--de-accent); font-size: 12px; }
 .de-cm-unplaced { display: block; margin-top: 8px; color: var(--de-muted); font-size: 12px; }
+.de-cm-where { margin: 0 0 8px; color: var(--de-muted); font-size: 12px; }
 .de-cm-unsent { display: block; margin-top: 8px; color: var(--de-accent); font-size: 12px; font-style: italic; }
 .de-cm-kept { display: block; width: 100%; text-align: left; font: inherit; color: inherit; }
 .de-cm-kept > span { display: block; }

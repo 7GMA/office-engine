@@ -19,6 +19,7 @@ import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
+import { drawnKey } from './walk'
 import { highlight, languageOf, type Token } from '../../core/syntax'
 
 export interface RenderCtx {
@@ -462,7 +463,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
+        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
           {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
         </span>
       )
@@ -635,6 +636,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
       style={style}
       data-pa={pa}
+      data-at={pa === undefined && !ctx.measuring ? drawnKey(p) : undefined}
       data-from={first ? undefined : from}
       data-to={to}
       data-end={end?.k}
