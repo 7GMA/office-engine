@@ -4,14 +4,14 @@ import { readXlsxComments, XlsxComments } from './comments'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader } from './import'
 import { measureOf, type Measure } from './anchors'
-import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap } from './cellxtra'
+import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { toCsv } from '../convert'
 import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
 import { readExternalLinks, type ExternalSheet } from './external'
-import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
+import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
 import { formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
@@ -1326,12 +1326,44 @@ export class XlsxWorkbook {
     }
   }
 
+  /** the color of a part of a rich text */
+  private runColor(a: Attrs): string | undefined {
+    return sheetColor({ a } as XEl, this.theme)
+  }
+
+  /** the parts of the inline texts asked for so far, by what the cells hold of them (null: a text of one font) */
+  private inlineRuns = new WeakMap<CellXtra, TextRun[] | null>()
+
+  /**
+   * The parts with a font of their own of the text `v` of cell `key`, stored in the cell itself (`<is>`): read as a
+   * shared string is, when it is shown first. Undefined: it has none, or the cell holds another text by now.
+   */
+  private richInline(d: SheetData, key: number, v: string): TextRun[] | undefined {
+    const x = xtraOf(d.xtra, key, T_STR, v)
+    if (!x?.is || d.formulas.has(key) || d.depOf.has(key)) return undefined
+    let runs = this.inlineRuns.get(x)
+    if (runs === undefined) {
+      const h = new SstHandler((a) => this.runColor(a))
+      try {
+        const p = new SaxParser(h)
+        p.write(`<si>${x.is}</si>`)
+        p.end()
+      } catch {
+        // (what another copy of a room sent is not XML: the plain text)
+      }
+      // (nor are parts that say another text than the cell)
+      runs = (h.strings[0] === v && h.rich.get(0)) || null
+      this.inlineRuns.set(x, runs)
+    }
+    return runs ?? undefined
+  }
+
   private loadSst(onProgress?: (loaded: number, total: number) => void): Promise<void> {
     if (!this.sstLoading) {
       this.sstLoading = (async () => {
         const rel = relOfType(this.rels, 'sharedStrings')
         if (!rel || !this.pkg.has(rel.target)) return
-        const h = new SstHandler((a) => sheetColor({ a } as XEl, this.theme))
+        const h = new SstHandler((a) => this.runColor(a))
         this.sst = h.strings
         this.rich = h.rich
         await parseXmlStream(await this.pkg.stream(rel.target, onProgress), h)
@@ -1608,9 +1640,12 @@ export class XlsxWorkbook {
             cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
           }
-          case T_STR:
-            cells.push([c, formatText(v as string, xf.numFmt), s, 0])
+          case T_STR: {
+            const text = formatText(v as string, xf.numFmt)
+            const runs = d.xtra.size && text === v ? this.richInline(d, r * MAX_COL + c, v) : undefined
+            cells.push(runs ? [c, text, s, 0, undefined, runs] : [c, text, s, 0])
             break
+          }
           case T_BOOL:
             cells.push([c, v ? 'TRUE' : 'FALSE', s, 2])
             break
