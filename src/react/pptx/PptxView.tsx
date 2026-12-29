@@ -22,6 +22,7 @@ import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
 import { takes } from '../../core/pptx/targets'
 import { publishLocal, registerHost } from '../../collab/hosts'
+import { TOO_LARGE } from '../../collab/protocol'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
@@ -714,7 +715,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         },
       ).catch((e) => {
         console.warn('[office-engine] picture not inserted', e)
-        setToast(str.edit.pictureRefused(e instanceof PictureError ? e.format : (f.type.split('/')[1] || 'unknown').toUpperCase()))
+        // (too large for the room, which has been said: nothing is wrong with its format)
+        if ((e as Error).message !== TOO_LARGE) setToast(str.edit.pictureRefused(e instanceof PictureError ? e.format : (f.type.split('/')[1] || 'unknown').toUpperCase()))
         return null
       })
       if (!picture) return
