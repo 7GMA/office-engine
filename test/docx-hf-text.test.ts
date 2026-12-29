@@ -56,7 +56,7 @@ const drawn = (blocks: Block[]): string[] => {
       if (r.fi) {
         if (!seen.has(r.fi[0])) out[out.length - 1] += r.fi[1]
         seen.add(r.fi[0])
-      } else if (r.t === 'text' || (r.t === 'ref' && r.ptab)) out[out.length - 1] += r.text.replace(/\r\n|[\r\n]/g, ' ')
+      } else if (r.t === 'text' || (r.t === 'ref' && (r.ptab || r.form))) out[out.length - 1] += r.text.replace(/\r\n|[\r\n]/g, ' ')
     }
   }
   return out
@@ -65,6 +65,8 @@ const drawn = (blocks: Block[]): string[] => {
 const r = (x: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}${x}</w:r>`
 const alt = (choices: [string, string][], fallback?: string) => `<mc:AlternateContent>${choices.map(([ns, x]) => `<mc:Choice Requires="${ns}">${x}</mc:Choice>`).join('')}${fallback === undefined ? '' : `<mc:Fallback>${fallback}</mc:Fallback>`}</mc:AlternateContent>`
 const EMOJI = alt([['w16se', '<w16se:symEx w16se:font="Segoe UI Emoji" w16se:char="1F600"/>']], '<w:t>\u{1F600}</w:t>')
+/** a field of a form, with the data of its value */
+const FORM = (data: string, code: string, result = '') => `<w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="F1"/>${data}</w:ffData></w:fldChar><w:instrText> ${code} </w:instrText>${result}<w:fldChar w:fldCharType="end"/>`
 const CHILDREN: [string, string][] = [
   ['t', '<w:t>text</w:t>'],
   ['t of nothing', '<w:t/>'],
@@ -90,6 +92,12 @@ const CHILDREN: [string, string][] = [
   ['unknown with a text in it', '<x:box><w:t>none</w:t></x:box>'],
   ['emoji', EMOJI],
   ['a page number', ['<w:fldChar w:fldCharType="begin"/><w:instrText> PAGE </w:instrText>', '<w:fldChar w:fldCharType="separate"/><w:t>2</w:t>', '<w:fldChar w:fldCharType="end"/>'].join('')],
+  ['a check box', FORM('<w:checkBox><w:default w:val="1"/></w:checkBox>', 'FORMCHECKBOX')],
+  ['a check box with a result of nothing', FORM('<w:checkBox/>', 'FORMCHECKBOX', '<w:fldChar w:fldCharType="separate"/>')],
+  ['a check box that another program wrote a text for', FORM('<w:checkBox/>', 'FORMCHECKBOX', '<w:fldChar w:fldCharType="separate"/><w:t>x</w:t>')],
+  ['a list', FORM('<w:ddList><w:listEntry w:val="Red"/><w:listEntry w:val="Blue"/></w:ddList>', 'FORMDROPDOWN', '<w:fldChar w:fldCharType="separate"/>')],
+  ['a text field', FORM('<w:textInput/>', 'FORMTEXT', '<w:fldChar w:fldCharType="separate"/><w:t>typed</w:t>')],
+  ['two check boxes', FORM('<w:checkBox/>', 'FORMCHECKBOX') + FORM('<w:checkBox/>', 'FORMCHECKBOX')],
   ['several', '<w:t>a</w:t><w:tab/><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/><w:t>b</w:t><w:br/><w:t>c</w:t>'],
 ]
 /** what can stand around the runs of a line, or in one */
@@ -156,7 +164,7 @@ describe('the dialog, the page and the file agree on the text of a header (#184)
         if (got.xml !== line + p(run('second!'))) say('touched', got.xml)
       }
     expect(wrong).toEqual([])
-  }, 60_000)
+  }, 120_000)
 
   test('typed beside any of them the line reads as typed, for every reader: outside the choices, or in no choice any more', async () => {
     const wrong: string[] = []
@@ -166,17 +174,17 @@ describe('the dialog, the page and the file agree on the text of a header (#184)
         const h = await header(line + p(run('second')))
         const [was] = h.raw
         const of = was.slice(2, -2)
-        for (const now of [`!${was}`, `${was}!`, `a N${of} b`, `a ${of}N b`, `a N b`, 'a  b', ...(/^\w{2,}$/.test(of) ? [`a ${of[0]}N${of.slice(1)} b`, `a ${of.slice(1)} b`] : []), `a ${of}${of && !/[{ ]/.test(of) ? of : ''} b`, `${of}`, 'other']) {
+        for (const now of [`!${was}`, `${was}!`, `a Q${of} b`, `a ${of}Q b`, `a Q b`, 'a  b', ...(/^\w{2,}$/.test(of) ? [`a ${of[0]}Q${of.slice(1)} b`, `a ${of.slice(1)} b`] : []), `a ${of}${of && !/[{ ]/.test(of) ? of : ''} b`, `${of}`, 'other']) {
           if (!now.trim() || now === was) continue
           const got = await h.apply([now, 'second'])
           const say = (what: string) => wrong.push(`${child} / ${around}: ${what} ${JSON.stringify([was, now])} ${JSON.stringify(got.text)} ${got.xml}`)
           if (got.text !== `${now}\nsecond`) say('text')
           const open = got.xml.replace(/<mc:AlternateContent>(?:(?!<\/?mc:AlternateContent>)[^])*<\/mc:AlternateContent>/g, '').replace(/<mc:AlternateContent>(?:(?!<\/?mc:AlternateContent>)[^])*<\/mc:AlternateContent>/g, '')
-          if (now.includes('N') && !open.includes('N')) say('in a choice')
+          if (now.includes('Q') && !open.includes('Q')) say('in a choice')
         }
       }
     expect(wrong).toEqual([])
-  }, 60_000)
+  }, 120_000)
 
   test('all that can stand around the lines: a line beside is changed, or one of them', async () => {
     const wrong: string[] = []

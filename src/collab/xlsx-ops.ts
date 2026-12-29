@@ -719,6 +719,10 @@ export function conflictsX(pending: XOp[], remote: XOp[]): boolean {
   // (what a remote op renames is known once it is applied: a header edit waiting here meets every write of cells)
   const writes = (o: XOp) => o.t === 'set' || o.t === 'replace' || o.t === 'sheet'
   if ((pending.some(headers) && remote.some(writes)) || (remote.some(headers) && pending.some(names))) return true
+  // A formula that may say how the workbook reads the dates in formulas does so when it is the first with such dates:
+  // any write of cells on the other side may be of another, or take the last one away.
+  const orders = (o: XOp) => o.t === 'set' && o.cells.some((c) => c.read?.[0] === 'f' && c.read[1] !== undefined)
+  if ((pending.some(orders) && remote.some(writes)) || (remote.some(orders) && pending.some(writes))) return true
   const fp = remote.flatMap(footprints)
   return pending.some((p) => footprints(p).some((a) => fp.some((b) => b.sheet === a.sheet && overlap(a.range, b.range))))
 }

@@ -1,7 +1,7 @@
 /** A shape's properties → the DrawingML both Word and PowerPoint use: frame, fill, line, crop, text direction. */
 import { colorRef, P, type ColorCtx, type Props } from './props'
 
-/** the turn of a shape in degrees, clockwise (0 ≤ rot < 360) */
+/** the turn of a shape in degrees, clockwise (0 ≤ rot < 360), as the file has it: before the shape is flipped (`xfrmXml`) */
 export function rotationOf(p: Props): number {
   let rot = p.fixed(P.rotation, 0) % 360
   if (rot < 0) rot += 360
@@ -20,15 +20,19 @@ export interface Frame {
   y: number
   cx: number
   cy: number
-  /** degrees, clockwise */
+  /** degrees, clockwise, turned before it is flipped (`rotationOf`) */
   rot?: number
   flipH?: boolean
   flipV?: boolean
 }
 
-/** a:xfrm; `child`: the coordinate space of a group's children */
+/**
+ * a:xfrm; `child`: the coordinate space of a group's children. OfficeArt turns a shape and then flips it, DrawingML
+ * flips it first: with one flip, not with both, the same look is the turn the other way.
+ */
 export function xfrmXml(f: Frame, child?: { x: number; y: number; cx: number; cy: number }): string {
-  const rot = Math.round((f.rot ?? 0) * 60000) % 21600000
+  const turn = f.rot ?? 0
+  const rot = Math.round((!f.flipH !== !f.flipV && turn ? 360 - turn : turn) * 60000) % 21600000
   const attrs = (rot ? ` rot="${rot}"` : '') + (f.flipH ? ' flipH="1"' : '') + (f.flipV ? ' flipV="1"' : '')
   const ch = child ? `<a:chOff x="${child.x}" y="${child.y}"/><a:chExt cx="${child.cx}" cy="${child.cy}"/>` : ''
   return `<a:xfrm${attrs}><a:off x="${f.x}" y="${f.y}"/><a:ext cx="${f.cx}" cy="${f.cy}"/>${ch}</a:xfrm>`
@@ -67,34 +71,46 @@ export function fillXml(p: Props, ctx: ColorCtx, image?: () => string): string |
   }
 }
 
-/** shaded fills: a linear gradient along the fill angle, or from the center (the focus says where the fill color sits) */
+/** a color of a shaded fill: its place (0-1), RRGGBB, its opacity */
+type Shade = [pos: number, color: string, alpha: number]
+
+const reversed = (s: Shade[]) => s.map(([pos, c, al]): Shade => [1 - pos, c, al]).reverse()
+
+/**
+ * Shaded fills: a linear gradient, or one around a rectangle within the shape. The colors run from the first (the fill
+ * color, or the first of the preset ones) to the last, which stands at the focus, and back: a focus of 100 is the
+ * colors as they are, 0 the other way round, 50 there and back. (Compared with files that hold the same shape as
+ * DrawingML too, written by PowerPoint and Word.)
+ */
 function gradient(p: Props, ctx: ColorCtx, type: number): string {
-  const a = ctx.fill ?? 'FFFFFF'
-  const b = ctx.fillBack ?? 'FFFFFF'
-  const alphaA = p.fixed(P.fillOpacity, 1)
-  const alphaB = p.fixed(P.fillBackOpacity, 1)
-  let focus = p.int(P.fillFocus, 0)
-  let [fill, back, fa, ba] = [a, b, alphaA, alphaB]
-  if (focus < 0) {
-    focus = -focus
-    ;[fill, back, fa, ba] = [back, fill, ba, fa]
+  const [fa, ba] = [p.fixed(P.fillOpacity, 1), p.fixed(P.fillBackOpacity, 1)]
+  const preset = p.complex(P.fillShadeColors)
+  const named = preset && shadeStops(preset, ctx)
+  let shades: Shade[] = named && named.length > 1 ? named.map(([pos, c]) => [pos, c, fa + (ba - fa) * pos]) : [[0, ctx.fill ?? 'FFFFFF', fa], [1, ctx.fillBack ?? 'FFFFFF', ba]]
+  const around = type === 5 || type === 6
+  const angle = p.fixed(P.fillAngle, 0)
+  let focus = Math.max(-100, Math.min(100, p.int(P.fillFocus, 0))) / 100
+  // a focus below 0 is where the first color stands, from the end: -20 is the last color, the first at 80%, the last
+  // ([MS-ODRAW] 2.3.7.15, its text and its figure; files have only -50, there and back, so -100 = 100 rests on it alone).
+  // An angle below 0 changes the colors about (which no specification says)
+  if (focus < 0 !== (!around && angle < 0)) shades = reversed(shades)
+  if (focus < 0) focus += 1
+  const there = focus > 0 ? shades.map(([pos, c, al]): Shade => [pos * focus, c, al]) : []
+  const back = focus < 1 ? reversed(shades).map(([pos, c, al]): Shade => [focus + pos * (1 - focus), c, al]) : []
+  // (the last color, where the two meet, once)
+  if (there.length && shades[shades.length - 1][0] === 1) back.shift()
+  const stops = [...there, ...back].map(([pos, c, al]) => `<a:gs pos="${Math.round(pos * 100000)}">${srgb(c, al)}</a:gs>`).join('')
+  const head = `<a:gradFill rotWithShape="${p.flag(P.fillBooleans, 5, false) ? 1 : 0}"><a:gsLst>${stops}</a:gsLst>`
+  if (around) {
+    const to = [P.fillToLeft, P.fillToTop, P.fillToRight, P.fillToBottom]
+    // (6, along the shape's outline, is around its middle unless it says where)
+    const def = type === 6 && !to.some((pid) => p.has(pid)) ? 0.5 : 0
+    const [l, t, r, b] = to.map((pid) => Math.round(Math.max(0, Math.min(1, p.fixed(pid, def))) * 100000))
+    return `${head}<a:path path="${type === 6 ? 'shape' : 'rect'}"><a:fillToRect l="${l}" t="${t}" r="${100000 - r}" b="${100000 - b}"/></a:path></a:gradFill>`
   }
-  const gs = (pos: number, c: string, al: number) => `<a:gs pos="${pos}">${srgb(c, al)}</a:gs>`
-  // preset shade colors (positions along the gradient)
-  const shades = (p.complex(P.fillShadeColors) && shadeStops(p.complex(P.fillShadeColors)!, ctx)) || undefined
-  if (type === 5 || type === 6) {
-    const stops = focus >= 50 ? gs(0, fill, fa) + gs(100000, back, ba) : gs(0, back, ba) + gs(100000, fill, fa)
-    return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst><a:path path="${type === 6 ? 'shape' : 'rect'}"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>`
-  }
-  let angle = p.fixed(P.fillAngle, 0)
-  if (angle < 0) angle += 180
-  const ang = Math.round((((270 + angle) % 360) + 360) % 360) * 60000
-  let stops: string
-  if (shades && shades.length > 1) stops = shades.map(([pos, c]) => gs(Math.round(pos * 100000), c, 1)).join('')
-  else if (focus > 40 && focus < 60) stops = gs(0, back, ba) + gs(50000, fill, fa) + gs(100000, back, ba)
-  else if (focus >= 50) stops = gs(0, back, ba) + gs(100000, fill, fa)
-  else stops = gs(0, fill, fa) + gs(100000, back, ba)
-  return `<a:gradFill rotWithShape="1"><a:gsLst>${stops}</a:gsLst><a:lin ang="${ang}" scaled="1"/></a:gradFill>`
+  // the file counts counterclockwise from a gradient that runs down
+  const ang = Math.round(((((90 - angle) % 360) + 360) % 360) * 60000) % 21600000
+  return `${head}<a:lin ang="${ang}" scaled="1"/></a:gradFill>`
 }
 
 /** fillShadeColors: [position 0-1, color] pairs */
@@ -148,6 +164,20 @@ export function srcRectXml(p: Props): string {
   const crop = (pid: number) => Math.round(Math.max(-1, Math.min(1, p.fixed(pid, 0))) * 100000)
   const [t, b, l, r] = [crop(P.cropFromTop), crop(P.cropFromBottom), crop(P.cropFromLeft), crop(P.cropFromRight)]
   return t || b || l || r ? `<a:srcRect l="${l}" t="${t}" r="${r}" b="${b}"/>` : ''
+}
+
+/** a:blip of a picture, with what recolors it: grayscale or black and white, brightness and contrast */
+export function blipXml(p: Props, rid: string): string {
+  // (in steps of 0.1%: the fractions of the file are not exact)
+  const pct = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 1000) * 100
+  const bright = pct(p.int(P.pictureBrightness, 0) / 32768)
+  const c = p.fixed(P.pictureContrast, 1)
+  // (16.16: below 1 it takes contrast away, above 1 the value is the reciprocal of what is left to add)
+  const contrast = pct(c <= 1 ? Math.max(0, c) - 1 : 1 - 1 / c)
+  const look =
+    (p.flag(P.pictureBooleans, 1, false) ? '<a:biLevel thresh="50000"/>' : p.flag(P.pictureBooleans, 2, false) ? '<a:grayscl/>' : '') +
+    (bright || contrast ? `<a:lum${bright ? ` bright="${bright}"` : ''}${contrast ? ` contrast="${contrast}"` : ''}/>` : '')
+  return `<a:blip r:embed="${rid}"${look ? `>${look}</a:blip>` : '/>'}`
 }
 
 const ANCHOR = ['t', 'ctr', 'b', 't', 'ctr', 'b', 't', 'b', 't', 'b']

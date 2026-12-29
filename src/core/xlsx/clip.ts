@@ -124,6 +124,18 @@ export function pendingCut(cells: ClipCell[][], sheet: string, name: string, r0:
   return { at: { sheet, r0, c0, h, w }, block, sheet, name, cells: mapClip(cells, (f, keep) => moveRefsInFormula(f, among, name, name, keep)) }
 }
 
+/**
+ * The cells of a cut as they are moved: with the formulas the sheet hides, which a copy of them does not have. `open`:
+ * those `cells` for a sheet that is not protected, where the formulas would be read: their values instead.
+ */
+export function movedCells(clip: XlsxClip, open?: ClipCell[][]): ClipCell[][] {
+  const cells = open ?? clip.cells
+  if (!clip.hidden) return cells
+  const out = cells.map((row) => row.slice())
+  for (const [i, j, cell] of clip.hidden) out[i][j] = open ? clip.cells[i][j] : cell
+  return out
+}
+
 /** cells copied, as a cut waiting to be pasted: followed for where they are, not for what they read */
 export const copiedCells = ({ sheet, range: g }: XlsxClip): PendingCut => ({ at: { sheet, r0: g.r0, c0: g.c0, h: g.r1 - g.r0 + 1, w: g.c1 - g.c0 + 1 }, block: g, sheet, name: '', cells: [] })
 

@@ -15,6 +15,8 @@ import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols, saysNothing } from './layout'
 import { DEFAULT_COL_W } from './limits'
+import type { CellXtra } from './cellxtra'
+import { FormReader } from './dialect'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
 
 export interface DelimitedImport {
@@ -102,6 +104,12 @@ function encodingOf(head: Uint8Array, type?: string, explicit?: string): Encodin
   return { label: 'utf-8', skip: 0, strict: true, unit: 1, le: true }
 }
 
+/** the rows of a page as the file has them, and what their cells hold besides (by cell key in the page) */
+interface PageRows {
+  rows: (unknown[] | undefined)[]
+  xtra: Map<number, CellXtra>
+}
+
 /** where parsed rows go: the sheet, or a page of it */
 export interface RowSink {
   rows: (unknown[] | undefined)[]
@@ -126,6 +134,7 @@ export async function loadDelimited(d: SheetData, imp: DelimitedImport, report: 
       d.maxCol = -1
       d.colInfo = []
       d.pages = undefined
+      d.xtra.clear()
       report.reset()
       const size = Math.min(src.size, 1 << 22)
       let sample = await src.read(0, size)
@@ -223,6 +232,8 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const decode = (b: Uint8Array, offset: number): string => {
     try {
       const t = decoder.decode(b)
+      // (in UTF-8 any other letter takes more bytes than it has characters)
+      if (t.length !== b.length) form!.ascii = false
       return enc.compose ? t.normalize('NFC') : t
     } catch {
       throw new BadEncoding(offset)
@@ -231,14 +242,19 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const reader = src.stream(enc.skip, total - enc.skip).getReader()
   /** a guessed encoding is checked against every byte, also those of the rows that stay in the file */
   const check = (b: Uint8Array, offset: number, more = true): void => {
-    if (!enc.strict) return
+    // (whether it holds more than ASCII is not looked for in the rows that stay in the file)
+    if (!enc.strict) {
+      form!.ascii = false
+      return
+    }
     try {
-      decoder.decode(b, { stream: more })
+      if (decoder.decode(b, { stream: more }).length !== b.length) form!.ascii = false
     } catch {
       throw new BadEncoding(offset)
     }
   }
   const pool = new Map<string, string>()
+  let form: FormReader | undefined
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
   const queue = new ByteQueue(enc.skip)
   let scanner: RowScanner | null = null
@@ -249,15 +265,16 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   /** the first page whose rows stay in the file (-1: every row so far is in memory) */
   let stop = -1
   /** rows of pages from `stop` on, read from the file when needed */
-  const readPage = async (p: number): Promise<(unknown[] | undefined)[]> => {
+  const readPage = async (p: number): Promise<PageRows> => {
     const a = scanner!.starts[p]
     const b = scanner!.starts[p + 1]
     const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1 }
-    const ps = new Parser(sink, sep, pool, false)
+    const xtra = new Map<number, CellXtra>()
+    const ps = new Parser(sink, sep, pool, false, form!.again(xtra))
     const t = new TextDecoder(enc.label).decode(await src.read(a, b - a))
     ps.push(enc.compose ? t.normalize('NFC') : t)
     ps.end()
-    return sink.rows
+    return { rows: sink.rows, xtra }
   }
   let head: Uint8Array[] = []
   let headLen = 0
@@ -277,7 +294,8 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       head = []
       sep = imp.sep ?? detectSeparator(new TextDecoder(enc.label).decode(bytes))
       scanner = new RowScanner(sep.charCodeAt(0), enc.unit, enc.le, page, enc.skip)
-      parser = new Parser(d, sep, pool, true)
+      form = d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra)
+      parser = new Parser(d, sep, pool, true, form)
       scanner.scan(bytes, enc.skip)
       queue.push(bytes)
     } else if (value) {
@@ -285,7 +303,10 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
       if (!d.pages) queue.push(value)
       else check(value, loaded - value.length)
     }
-    if (done) scanner.end(total)
+    if (done) {
+      scanner.end(total)
+      form!.open = scanner.open
+    }
     if (!d.pages) {
       // the complete rows so far, up to the page that stays in the file (its start, once the scan reached it)
       const limit = stop >= 0 && scanner.starts.length > stop ? scanner.starts[stop] : Infinity
@@ -321,6 +342,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   // (a character the file ends in the middle of)
   if (d.pages) check(new Uint8Array(0), total, false)
   parser!.end()
+  form!.settle()
   if (scanner!.unclosed) imp.onWarning?.(quoteWarning(scanner!.unclosed))
   if (parser!.widest) imp.onWarning?.(columnsWarning(parser!.widest))
   else if (d.pages && scanner!.maxFields > MAX_COL) imp.onWarning?.(columnsWarning(scanner!.maxFields))
@@ -401,6 +423,8 @@ class RowScanner {
   maxFields = 0
   /** the row (from 1) holding a quote the text ends inside of; 0: every quote is closed */
   unclosed = 0
+  /** the last line has no line break */
+  open = false
   /** byte offset of each page's first row; one more, the end, once the scan is done */
   readonly starts: number[] = []
   /** the start of the row after the last complete one: parsing can go this far */
@@ -515,7 +539,10 @@ class RowScanner {
       this.quoted = false
     }
     if (this.quoted) this.unclosed = this.rows + 1
-    if (this.inRow && (this.fields > 1 || !this.fieldEmpty)) this.endRow(at)
+    if (this.inRow && (this.fields > 1 || !this.fieldEmpty)) {
+      this.endRow(at)
+      this.open = true
+    }
     else if (this.startedPage) this.starts.pop()
     this.inRow = false
     this.cut = at
@@ -532,6 +559,8 @@ class Parser {
   private readonly decimalComma: boolean
   private field = ''
   private quoted = false
+  /** the field was opened with a quote */
+  private wasQuoted = false
   /** a quote ended the piece: an escaped quote if the next piece starts with one, else the closing quote */
   private pendingQuote = false
   /** a CR ended the piece: a LF starting the next one belongs to it */
@@ -554,6 +583,7 @@ class Parser {
     sep: string,
     private pool: Map<string, string>,
     widths: boolean,
+    private readonly form: FormReader,
   ) {
     this.sepCode = sep.charCodeAt(0)
     this.decimalComma = sep === ';'
@@ -567,6 +597,7 @@ class Parser {
     if (this.skipLF) {
       this.skipLF = false
       if (s.charCodeAt(0) === 10) i = 1
+      this.form.eol ??= i ? '\r\n' : '\r'
     }
     if (this.pendingQuote) {
       this.pendingQuote = false
@@ -600,7 +631,7 @@ class Parser {
       let ch = s.charCodeAt(i)
       // a quote opens a quoted field only at the field's start (parseCsv does the same)
       if (ch === 34 && this.field === '') {
-        this.quoted = true
+        this.quoted = this.wasQuoted = true
         i++
         continue
       }
@@ -613,23 +644,30 @@ class Parser {
       if (j > i) this.field += s.slice(i, j)
       if (j >= n) return
       i = j + 1
-      if (ch === sep) this.pushField()
+      if (ch === sep) this.pushField(true)
       else {
         this.endRow()
         if (ch === 13) {
           if (i < n) {
             if (s.charCodeAt(i) === 10) i++
+            this.form.eol ??= s.charCodeAt(i - 1) === 10 ? '\r\n' : '\r'
           } else this.skipLF = true
-        }
+        } else this.form.eol ??= '\n'
       }
     }
   }
 
-  private pushField(): void {
+  private pushField(sep = false): void {
     const v = this.field
     this.field = ''
+    const quoted = this.wasQuoted
+    this.wasQuoted = false
     const c = this.c++
-    if (v === '') return
+    if (v === '') {
+      // (an empty line has no field)
+      if (c || quoted || sep) this.form.field('blanks', quoted, v)
+      return
+    }
     if (c >= MAX_COL) {
       if (c + 1 > this.widest) this.widest = c + 1
       return
@@ -642,9 +680,14 @@ class Parser {
         if (shared !== undefined) text = shared
         else if (this.pool.size < POOL_MAX) this.pool.set(v, v)
       }
+      this.form.field('texts', quoted, v)
       this.row.push(c, T_STR, text, 0)
     } else if (typeof k === 'boolean') this.row.push(c, T_BOOL, k ? 1 : 0, 0)
-    else this.row.push(c, T_NUM, k, 0)
+    else {
+      this.form.field('numbers', quoted, v)
+      if (this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v)
+      this.row.push(c, T_NUM, k, 0)
+    }
     this.cells++
     if (c > this.sink.maxCol) this.sink.maxCol = c
     const w = this.widths
@@ -740,7 +783,7 @@ export class RowPages {
     readonly budget: number,
     /** byte offset of each page's first row; one more, the end, once the file is scanned */
     readonly starts: number[],
-    private read: (p: number) => Promise<(unknown[] | undefined)[]>,
+    private read: (p: number) => Promise<PageRows>,
   ) {}
 
   pageOf(r: number): number {
@@ -889,7 +932,7 @@ export class RowPages {
     return job
   }
 
-  private install(p: number, rows: (unknown[] | undefined)[]): void {
+  private install(p: number, { rows, xtra }: PageRows): void {
     if (this.resident.has(p)) return
     let cells = 0
     const base = p * this.size
@@ -899,6 +942,7 @@ export class RowPages {
       this.d.rows[base + k] = row
       cells += row.length >> 2
     }
+    for (const [key, x] of xtra) this.d.xtra.set(base * MAX_COL + key, x)
     this.resident.set(p, cells)
     this.cells += cells
     this.readPages++
@@ -918,7 +962,13 @@ export class RowPages {
     for (const [p, c] of this.resident) {
       if (this.pinned.has(p) || keep.has(p) || this.held.has(p)) continue
       const end = (p + 1) * this.size
-      for (let r = p * this.size; r < end; r++) if (this.d.rows[r] !== undefined) delete this.d.rows[r]
+      const { rows, xtra } = this.d
+      for (let r = p * this.size; r < end; r++) {
+        const row = rows[r]
+        if (row === undefined) continue
+        if (xtra.size) for (let k = 0; k < row.length; k += 4) if (row[k + 1] === T_NUM) xtra.delete(r * MAX_COL + (row[k] as number))
+        delete rows[r]
+      }
       this.resident.delete(p)
       this.cells -= c
       if (this.cells <= this.budget) return
@@ -933,13 +983,13 @@ export class RowPages {
       for (let k = 0; k < this.size; k++) out.push(this.d.rows[base + k])
       return out
     }
-    return this.fromFile(p)
+    return (await this.fromFile(p)).rows
   }
 
   /** the rows of page `p` as the file has them, in their columns' formats */
-  private async fromFile(p: number): Promise<(unknown[] | undefined)[]> {
-    const rows = await this.read(p)
-    followColumns(rows, [], this.d.colInfo)
-    return rows
+  private async fromFile(p: number): Promise<PageRows> {
+    const page = await this.read(p)
+    followColumns(page.rows, [], this.d.colInfo)
+    return page
   }
 }

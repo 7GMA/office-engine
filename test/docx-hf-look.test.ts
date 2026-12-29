@@ -519,6 +519,13 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect(await now({ align: 'center' })).toBe(line)
     expect(await now({ align: 'left' })).toBe(line.replace('</w:pPr>', '<w:jc w:val="left"/></w:pPr>'))
     expect(await now({ b: false })).toContain('<w:b w:val="0"/>')
+    // (right-to-left text has a size and bold of its own, which the page shows: these are the ones changed too)
+    const hebrew = (own: string) => p(run('שלום', `<w:rtl/>${own}`))
+    const h = await header(hebrew('<w:bCs/><w:sz w:val="22"/><w:szCs w:val="36"/>'))
+    expect(await h.shown()).toMatchObject({ b: true, sz: '18' })
+    const got = await h.apply(['שלום'], { b: false, sz: 11 })
+    expect(got.shown).toMatchObject({ b: false, sz: '11' })
+    expect(got.xml).toMatch(/<w:szCs w:val="22"\/>/)
   })
 
   test('a line of no text: what the dialog does not show stays', async () => {
@@ -581,7 +588,7 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
         () => `<w:bookmarkStart w:id="${id}" w:name="b${id}"/>${r}<w:bookmarkEnd w:id="${id}"/>`,
         () => `<m:oMath><m:f><m:num><m:r><m:t>${id}</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>`,
         () => run('fmt change', `<w:b/><w:rPrChange w:id="${id}" w:author="a"><w:rPr/></w:rPrChange>`),
-        () => EMOJI, () => PTAB('center'),
+        () => EMOJI, () => PTAB('center'), () => `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox/></w:ffData></w:fldChar><w:instrText> FORMCHECKBOX </w:instrText><w:fldChar w:fldCharType="end"/></w:r>`,
         () => alt(pick(['w14', 'w16se']), r, run(`other ${pick(words)}`)),
         () => `<w:r>${alt('w16se', '<w:t>q</w:t>', `<w:t>${pick(words)} s</w:t><w:tab/>`)}<w:t>t</w:t></w:r>`,
         () => '<w:r><w:t>q</w:t><w:pict><v:shape id="s" style="width:9pt;height:9pt"/></w:pict><w:t>r</w:t></w:r>',

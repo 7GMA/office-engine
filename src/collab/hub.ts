@@ -10,7 +10,7 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, MALFORMED, HTML_REV, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { checkClientMsg, MALFORMED, OPS_REV, PEER_COLORS, TOO_OLD, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -115,7 +115,7 @@ export interface HubOptions {
 
 const NEWER = 'This shared document needs a newer version of the editor'
 const MOVED = 'This shared document is now edited with a newer version of the editor: load the page again to go on'
-const earlier = (kind: 'Markdown' | 'HTML') => `This shared document holds changes made with an older version of the editor, which cannot be applied to this ${kind} file as it is read now: save it with the older version and share the saved file`
+const EARLIER = 'This shared document holds changes made with an older version of the editor, which cannot be applied to this file as it is read now: save it with the older version and share the saved file'
 const OLDER = 'The server of this shared document runs an older version than this editor'
 
 export interface ConnectOptions {
@@ -305,7 +305,7 @@ export class CollabHub {
       if (rev > (this.opts.maxRev ?? OPS_REV)) return send({ t: 'error', message: OLDER })
       // (before the room moves to this client's revision: those who made what it holds go on editing it)
       const needs = msg.needs ?? 0
-      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: earlier(needs === HTML_REV ? 'HTML' : 'Markdown') })
+      if (needs && (r.log.some((b) => (b.rev ?? 0) < needs) || [...r.snaps.values()].some((s) => s.seq > 0 && (s.rev ?? 0) < needs))) return send({ t: 'error', message: EARLIER })
       let from: number
       let snap: Snapshot | undefined
       let reset: boolean

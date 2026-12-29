@@ -12,6 +12,8 @@ export interface MarkdownOptions {
   headingIds?: boolean
   /** `$…$` and `$$…$$` TeX math as MathML (the browser draws it; the TeX is kept in an annotation). Default true. */
   math?: boolean
+  /** `\\(…\\)` and `\\[…\\]` too are math, inline and display (in plain Markdown they are escaped brackets). Default false. */
+  bracketMath?: boolean
   /**
    * Color code blocks in a known language (```js, ```python, ```yaml…): their tokens in `<span class="hl-…">`
    * (hl-keyword, hl-string, hl-comment, hl-number, hl-function, hl-type, hl-attr, hl-tag, hl-meta, hl-operator), for

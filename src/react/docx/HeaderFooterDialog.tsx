@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { wholeLook } from '../../core/docx/scripts'
 import type { Block, DocxMeta, HFKind, HFLine, HFSet, Inline } from '../../core/docx/types'
 import { FIELD_TOKEN } from '../../core/docx/hf-lines'
 import { useStrings, type Strings } from '../strings'
@@ -50,7 +51,7 @@ export function partOf(blocks: Block[] | undefined, locale?: string): Part {
   const lines = paras.flatMap((p) => (p.line === undefined ? [] : [p.line]))
   const tokens = [...new Set(paras.flatMap((p) => p.runs.flatMap((r: Inline) => (r.fi?.[1] ? [r.fi[1]] : []))))]
   // the look is that of the lines with text, or of an empty part's first
-  const looks = (p: (typeof paras)[number]) => p.runs.flatMap((r) => ((r.t === 'text' && r.text.trim()) || r.t === 'field' ? [r.s] : []))
+  const looks = (p: (typeof paras)[number]) => p.runs.flatMap((r) => ((r.t === 'text' && r.text.trim()) || r.t === 'field' ? [wholeLook(r.s)] : []))
   const written = paras.filter((p) => looks(p).length)
   const all = written.flatMap(looks)
   const align = common(
@@ -152,6 +153,7 @@ export function HeaderFooterDialog({ meta, focus, done, onOk, onClose }: { meta:
       </div>
       <textarea
         ref={area}
+        lang=""
         rows={3}
         aria-label={t.headerFooter.text(t.headerFooter.kinds[active])}
         placeholder={t.headerFooter.placeholder}
