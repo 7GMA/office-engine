@@ -134,8 +134,10 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
+ * - 57: in a document, the cells of a table look as their places in it do after a command that moves them (what the
+ *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
  */
-export const OPS_REV = 56
+export const OPS_REV = 57
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
