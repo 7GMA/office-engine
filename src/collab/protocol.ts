@@ -186,8 +186,10 @@
  * - 84: a sort takes the conditional formats of its cells with them
  * - 85: Replace works on a date as it is shown or typed, on a number as it is shown where nothing is rounded, and reads
  *   `*`, `?` and `~` as wildcards
+ * - 86: a workbook converted from XLS has its charts of every kind but surfaces, its chart sheets and its charts in
+ *   groups, so it has other drawings than before (each copy converts the upload itself)
  */
-export const OPS_REV = 85
+export const OPS_REV = 86
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
