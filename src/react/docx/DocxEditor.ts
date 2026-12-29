@@ -3148,7 +3148,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         return { ...q, pd, sid: plain ? into : (h ?? q.sid), edited: true }
       }
     })
-    opInsertRuns(this, sel, lines, { label: 'paste' }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
+    // (what the paragraph's style and the document's defaults give the text is not in the HTML: the conversion says it)
+    opInsertRuns(this, sel, lines, { label: 'paste', want: true }, props as unknown as ((p: RichParaLike) => RichParaLike)[])
   }
 
   /** a table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted */
