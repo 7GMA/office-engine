@@ -16,7 +16,7 @@ import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
-import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
+import { htmlToParas, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
@@ -422,6 +422,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** paint format: run formatting copied from the caret, applied to the next selection */
   painter: RunSet | null = null
   onPainter?: (on: boolean) => void
+  /** pictures of a paste that only are an address, left out */
+  onPicturesLeft?: (n: number) => void
   /** every model change, after it was mirrored to the worker (collaboration hook) */
   onCommit?: (c: DocxCommit) => void
 
@@ -2972,23 +2974,32 @@ export class DocxEditor implements RichHost<Paragraph> {
     const html = data.getData('text/html')
     const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
     const failed = (e: Error) => console.error('[office-engine] paste failed', e)
+    const read = (tables: boolean) => {
+      const pictures: Pictures = { named: this.client.info?.imported === 'markdown', left: 0 }
+      return { items: htmlToParas(html, true, { tables, paste: true, pictures }), left: pictures.left }
+    }
+    const told = ({ left }: { left: number }) => left && this.onPicturesLeft?.(left)
     // cells into cells (before the pictures: a spreadsheet gives one of its cells along with them)
-    const cells = inCell && html ? cellsOnly(htmlToParas(html, true, { tables: true, paste: true })) : undefined
+    const whole = inCell && html ? read(true) : undefined
+    const cells = whole && cellsOnly(whole.items)
     const first = cells && this.fillFrom(sel)
     if (first !== undefined) {
-      void this.pasteCells(first, cells!, () => this.pasteItems(sel, htmlToParas(html, true, { tables: false, paste: true }))).catch(failed)
+      told(whole!)
+      void this.pasteCells(first, cells!, () => this.pasteItems(sel, read(false).items)).catch(failed)
       return true
     }
     const files = Array.from(data.files ?? []).filter((f) => f.type.startsWith('image/'))
     // (a drag of a picture of the page brings it as a file too: the document's own comes by its key)
     const has = (ps: PastedPara[]): boolean => ps.some((p) => p.runs.some((r) => this.copies.has((r as Own).own ?? '')) || !!p.table?.some((row) => row.some((c) => has(c.paras))))
-    if (files.length && !(html.includes('data-oe-own') && has(htmlToParas(html, true, { tables: true, paste: true })))) {
+    if (files.length && !(html.includes('data-oe-own') && has(read(true).items))) {
       void this.insertImages(files, sel)
       return true
     }
     if (!html) return false
     // tables are made at top level only: in a cell a pasted table is lines of text
-    const items = htmlToParas(html, true, { tables: !inCell, paste: true })
+    const pasted = read(!inCell)
+    const { items } = pasted
+    told(pasted)
     if (!items.length) return false
     void this.pasteItems(sel, items).catch(failed)
     return true
@@ -4035,9 +4046,9 @@ export class DocxEditor implements RichHost<Paragraph> {
 const copiedRun = (r: Inline): boolean => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined)
 const copied = (p: Paragraph): boolean => p.runs.every(copiedRun)
 
-/** the table of a paste that is one table of several cells, and nothing else (a single cell is text) */
+/** the table of a paste that is one table of several cells, and nothing else but its caption (a single cell is text) */
 function cellsOnly(items: PastedPara[]): PastedPara | undefined {
-  const [item, ...more] = items.filter((p) => p.table || p.runs.some((r) => r.t !== 'text' || r.text.trim()))
+  const [item, ...more] = items.filter((p) => p.table || (!p.caption && p.runs.some((r) => r.t !== 'text' || r.text.trim())))
   return item?.table && !more.length && item.table.flat().length > 1 ? item : undefined
 }
 

@@ -948,6 +948,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     },
   })
 
+  editor.onPicturesLeft = (n) => setToast(str.docx.picturesLeft(n))
+
   // ---- dialogs / clipboard ----
   const askLink = () => {
     // the selection now: the dialog takes the focus
