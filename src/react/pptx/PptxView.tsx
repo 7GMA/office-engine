@@ -240,6 +240,13 @@ interface Kept {
   pinned: boolean
 }
 
+/** a slide's name as far as it goes into the status line (cut between code points, never inside one) */
+const shortName = (name: string | undefined) => {
+  if (!name || name.length <= 40) return name
+  const seen = Array.from(name)
+  return seen.length > 40 ? `${seen.slice(0, 39).join('')}…` : name
+}
+
 /** the scroll position that keeps the slide in view where it is, now that the slides are `pitch` apart */
 function keptScroll(was: Kept, pitch: number, slideH: number, viewH: number): number {
   // (of a slide that begins above the view, the part scrolled past stays the same part)
@@ -1834,6 +1841,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           key={`${slidesVer}:${i}`}
           className="de-thumb"
           style={{ top: 10 + i * tPitch }}
+          title={meta.slides[i]?.name}
           aria-current={i === current}
           role="option"
           id={`${viewId.current}-${i}`}
@@ -1954,7 +1962,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
             {str.pptx.present}
           </button>
         )}
-        <Status text={str.pptx.status(meta.firstNumber + current, meta.firstNumber + meta.count - 1, str.locale)} onStatus={onStatus} />
+        <Status text={[str.pptx.status(meta.firstNumber + current, meta.firstNumber + meta.count - 1, str.locale), shortName(meta.slides[current]?.name)].filter(Boolean).join(' · ')} onStatus={onStatus} />
         {viewer.editable && (
           <PptxToolbar
             editor={editor}

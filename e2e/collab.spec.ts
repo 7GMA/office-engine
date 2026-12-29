@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
+import { chartBook } from '../test/xlsx-chartsheet'
 import { SAMPLES, useBrowser, viewer, fromB64, xlsxSheet, docxParas, paraText, runsOf } from './harness'
 
 useBrowser()
@@ -49,6 +50,32 @@ describe('real-time collaboration', () => {
     expect(await b.shown('J10')).toBe('from Ann')
     await b.typeCell('J11', '=LEN(J10)')
     await a.page.waitForFunction(() => [...document.querySelectorAll('.de-cell')].some((c) => (c as HTMLElement).innerText === '8'), null, { timeout: 20_000 })
+  })
+
+  test('a chart sheet that is shown follows the cells another editor changes, and offers no CSV', async () => {
+    const id = 'e2e-' + Math.random().toString(36).slice(2, 8)
+    await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: Buffer.from(await (await chartBook()).arrayBuffer()), headers: { 'X-File-Name': 'chart.xlsx' } })
+    const a = await join(id, 'Ann')
+    const b = await join(id, 'Bob')
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    const file = async () => {
+      await a.page.getByRole('button', { name: 'File', exact: true }).click()
+      const csv = await a.page.getByText('.csv', { exact: true }).count()
+      await a.page.keyboard.press('Escape')
+      return csv
+    }
+    expect(await file()).toBe(1)
+    await a.page.getByRole('tab', { name: 'Graph' }).click()
+    const chart = a.page.locator('.de-xl-chartsheet img.de-xl-chart')
+    await chart.waitFor()
+    expect(await file()).toBe(0)
+    const before = await chart.getAttribute('src')
+    await b.typeCell('B1', '40')
+    await a.page.waitForFunction((was) => document.querySelector('.de-xl-chartsheet img.de-xl-chart')?.getAttribute('src') !== was, before, { timeout: 20_000 })
+    await a.page.getByRole('tab', { name: 'Data' }).click()
+    await a.page.locator('.de-grid').waitFor()
+    expect(await file()).toBe(1)
+    expect([...a.errors, ...b.errors]).toEqual([])
   })
 
   test('controller history follows collaboration across rename and save/reopen', async () => {

@@ -80,7 +80,12 @@ In CI they run as ten jobs side by side (`.github/workflows/ci.yml`): `bun test 
 | `docx-page.spec.ts`        | page setup: size, orientation, margins, columns; refused values; numbers typed in a locale                                               |
 | `docx-split.spec.ts`       | paragraphs and tables split across pages: layout, caret, editing, header rows                                                            |
 | `docx-longscroll.spec.ts`  | a document past the scroll cap: wheel, Page Down, the caret, the last page by steps, the box at rest, zoom                               |
+| `docx-zoom-place.spec.ts`  | the place read stays through another zoom: heading, middle, caret, the fit of another width                                              |
+| `docx-measure-hidden.spec.ts` | the pages of a document loaded or changed while its viewer is hidden, scaled or zoomed                                                |
 | `docx-hf.spec.ts`          | headers and footers: page numbers, text, different first page, saved and undone                                                          |
+| `docx-count-notes.spec.ts` | the words of text boxes, notes and the selection in the status line, the numbers of headings in the outline                              |
+| `docx-tall-header.spec.ts` | headers and footers taller than their margin: the text clears them, by page kind and section, after a change, exact margins              |
+| `docx-wordart.spec.ts`     | text watermarks and WordArt: place, turn, color, behind the text, by section, in the line, saved                                         |
 | `docx-table.spec.ts`       | table editing: cell selection, merges, colors, borders, alignment, column widths                                                         |
 | `docx-tabs.spec.ts`        | tab stops: left / center / right / decimal, leaders, stops of a style, absolute position tabs, typing, HTML export                       |
 | `docx-track.spec.ts`       | tracked changes: shown, accepted, rejected, typed while tracking                                                                         |

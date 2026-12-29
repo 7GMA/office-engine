@@ -386,6 +386,17 @@
   position: relative;
   transform-origin: 0 0;
 }
+/* a line between text columns, as long as the longest of them */
+.de-col-sep { position: relative; }
+.de-col-sep::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--docx-col-gap, 0pt));
+  border-left: 0.5pt solid currentColor;
+  pointer-events: none;
+}
 .de-page-skeleton {
   position: absolute;
   background: var(--de-page);
@@ -484,12 +495,16 @@
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
+/* hidden text that is a whole paragraph or row takes no place; it keeps where it stands, for what goes there */
+.de-doc .de-p.de-gone, .de-doc div.de-gone { height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; visibility: hidden; }
+.de-doc tr.de-gone { visibility: collapse; }
 .de-tbl .de-pic { display: inline-block; max-width: 100%; overflow: hidden; vertical-align: bottom; }
 /* shapes likewise; what reaches just past their frame (a line of no height, an arrow head) stays within the padding */
 .de-tbl .de-cut { max-width: 100%; clip-path: inset(-6px); }
 .de-tbl-wrap > .de-tbl { margin: 0 !important; }
 .de-col-resize { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; touch-action: none; }
 .de-col-resize:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 35%, transparent); }
+.de-tbl td.de-unmarked ::selection { background: transparent; color: inherit; }
 .de-tbl td.de-cell-sel { box-shadow: inset 0 0 0 9999px var(--de-accent-soft); box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--de-accent) 16%, transparent); }
 .de-tbl td {
   vertical-align: top;
@@ -497,6 +512,19 @@
   text-indent: 0;
   padding: 0;
 }
+/* a cell in a row of exact height: what is over it is cut (and not scrolled to by the caret) */
+.de-cut, .de-turn[style] { overflow: hidden; overflow: clip; }
+/* text turned a quarter: as long as its cell is high, or as its longest paragraph up to 450 pt (as in the PDF, see TURNED) */
+.de-turn { display: flex; flex-direction: column; width: 100%; height: max-content; min-height: 100%; max-height: 450pt; }
+.de-turn[style] { min-height: 0; max-height: none; }
+.de-turn-rl { writing-mode: vertical-rl; }
+.de-turn-lr { writing-mode: vertical-rl; transform: rotate(180deg); }
+@supports (writing-mode: sideways-lr) {
+  .de-turn-lr { writing-mode: sideways-lr; transform: none; }
+}
+.de-turn[data-va='middle'] { justify-content: center; }
+.de-turn[data-va='bottom'] { justify-content: flex-end; }
+.de-turn > * { flex: none; }
 /* a picture that is not in the document: a box in the line, with its alt text */
 .de-away {
   display: inline-block;
@@ -574,6 +602,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
 .de-draw, .de-float { position: absolute; pointer-events: none; }
 .de-draw { left: 0; top: 0; }
+/* WordArt: its text is drawn from here, so that it is no text of the paragraph (not selected, not copied) */
+.de-art { position: absolute; inset: 0; pointer-events: none; -webkit-user-select: none; user-select: none; direction: ltr; }
+.de-art > span { position: absolute; left: 0; top: 0; font-size: 100px; line-height: 0; white-space: pre; transform-origin: 0 0; }
+.de-art > span::before { content: attr(data-art); }
+.de-art > span::after { content: ''; display: inline-block; height: 1em; }
 /* TeX math ($…$, $$…$$ in Markdown): MathML drawn by the browser */
 .de-p > span.de-math { white-space: normal; text-indent: 0; }
 .de-math[data-display] { display: block; }
@@ -612,10 +645,20 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.de-grid {
+/* (the room of the grid: zoomed, the grid is larger or smaller than it in its own pixels, and scaled to fill it) */
+.de-grid-zoom {
   position: relative;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+}
+.de-grid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 0;
   overflow: auto;
   /* the sheet keeps its own colors in the dark theme */
   background: var(--de-page);
@@ -634,7 +677,13 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow: hidden;
 }
 /* XLSX: pictures and charts over the cells; clicks go through to the cell below */
+.de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
+.de-xl-spark ~ span { position: relative; }
+/* a link in a shape's text is clicked as it is tabbed to; the rest of the shape lets the pointer through */
+.de-xl-shapes a { pointer-events: auto; cursor: pointer; }
 .de-xl-pic { position: absolute; z-index: 2; object-fit: fill; pointer-events: none; user-select: none; }
+/* shapes and text boxes, drawn as a slide's: nothing of the grid's text rules is theirs */
+.de-xl-shapes { position: absolute; z-index: 2; pointer-events: none; user-select: none; direction: ltr; text-align: left; white-space: normal; line-height: normal; color: var(--de-page-ink, #000); }
 .de-xl-drawing {
   position: absolute; z-index: 2; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 3px; padding: 6px; overflow: hidden; border: 1px dashed var(--de-border); border-radius: 4px; background: var(--de-chrome); background: color-mix(in srgb, var(--de-chrome) 94%, transparent);
@@ -714,7 +763,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tab-bar[hidden] {
   display: none;
 }
-/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box */
+/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box. They leave the tabs what these need, up to 40% of the row, and scroll too where they are long */
 .de-tab-bar {
   display: flex;
   align-items: stretch;
@@ -735,9 +784,16 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   overflow-x: auto;
   scrollbar-width: thin;
 }
+.de-tab-bar > .de-zoom {
+  position: static;
+  flex: none;
+  border: 0;
+  box-shadow: none;
+}
 .de-tab-bar > .de-tabs {
   flex: 1;
-  min-width: 0;
+  /* what they need (see `TabBar`), and 40% of the row at most: the figures have the rest */
+  min-width: min(40%, var(--xlsx-tabs-need, 100%));
   border-top: 0;
 }
 .de-tab {
@@ -748,15 +804,40 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
 }
 .de-tab:hover { background: var(--de-tab-hover); }
+.de-xl-chartsheet {
+  flex: 1;
+  min-height: 0;
+  padding: 16px;
+  overflow: hidden;
+  background: var(--de-page);
+  color: var(--de-page-ink);
+}
+.de-tab-stats[hidden] { display: none; }
+/* a tab of the file's color; selected, it is as any selected tab, with a line of the color */
+.de-tab-colored,
+.de-tab-colored:hover {
+  background: var(--xlsx-tab);
+  color: var(--xlsx-tab-ink);
+}
+.de-tab-colored:hover { filter: brightness(0.93); }
 .de-tab[aria-selected='true'] {
   background: var(--de-tab-on);
   color: var(--de-tab-ink);
   font-weight: 600;
   box-shadow: inset 0 2px 0 var(--de-tab-ink);
 }
+.de-tab-colored[aria-selected='true'] {
+  background: var(--de-tab-on);
+  color: var(--de-tab-ink);
+  box-shadow: inset 0 -4px 0 var(--xlsx-tab);
+  filter: none;
+}
 /* the selected range's sum / count / average, beside (not inside) the scrolling tabs */
 .de-tab-stats {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -768,7 +849,12 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
   user-select: none;
 }
-.de-tab-stats span { display: inline-flex; gap: 4px; }
+.de-tab-stats span { display: inline-flex; flex: none; gap: 4px; }
+/* a narrow viewer: the figures and the zoom on a line of their own, or the tabs beside them could not be reached */
+.de-tab-bar-narrow { flex-wrap: wrap; height: auto; }
+.de-tab-bar-narrow > .de-tabs { flex: 0 0 100%; }
+.de-tab-bar-narrow > .de-tab-stats { flex: 1 1 0; height: 26px; padding: 0 12px; border-left: 0; border-top: 1px solid var(--de-border); }
+.de-tab-bar-narrow > .de-zoom { height: 26px; border-top: 1px solid var(--de-border); border-radius: 0; }
 
 /* ---------------------------------------------------------------- pptx */
 .de-thumbs {
@@ -1262,6 +1348,14 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-slide-editable .de-el:has(> .de-hits) { pointer-events: none; }
 .de-slide-editable .de-hits > path { pointer-events: stroke; }
 .de-slide-editable [data-sid] { cursor: text; }
+.de-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .de-present {
   position: fixed;
   inset: 0;
@@ -1327,16 +1421,40 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   bottom: 56px;
   z-index: 4;
 }
+.de-ol-margin,
+.de-ol-line { position: absolute; }
+.de-ol-margin { background: var(--de-head); border-right: 1px solid var(--de-corner-border); z-index: 1; }
+.de-ol-margin.de-ol-above { border-right: 0; border-bottom: 1px solid var(--de-corner-border); }
+/* the bracket: a line down (across) the middle of the group's lane */
+.de-ol-line { z-index: 1; pointer-events: none; background: linear-gradient(var(--de-head-ink), var(--de-head-ink)) center / 1px 100% no-repeat; }
+.de-ol-line.de-ol-above { background-size: 100% 1px; }
+.de-ol-btn {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--de-head-ink);
+  border-radius: 2px;
+  background: var(--de-head);
+  color: var(--de-head-ink);
+  font: 10px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+.de-ol-btn:hover { background: var(--de-tab-hover); }
 .de-grip-c { position: absolute; top: 0; width: 6px; cursor: col-resize; z-index: 3; }
 .de-grip-r { position: absolute; left: 0; height: 6px; cursor: row-resize; z-index: 3; }
 .de-grip-c:hover, .de-grip-r:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 35%, transparent); }
 .de-ctx {
   position: fixed;
   z-index: 50;
-  min-width: 240px;
-  max-width: min(380px, calc(100vw - 8px));
+  /* (higher than the window, it scrolls; a submenu, fixed, is not clipped by this) */
   max-height: calc(100vh - 8px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  min-width: 240px;
+  max-width: min(380px, calc(100vw - 8px));
   padding: 6px 0;
   background: var(--de-pop);
   border-radius: var(--de-radius-lg);
@@ -1367,7 +1485,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .de-ctx-hint { margin-left: 16px; color: var(--de-muted); font-size: 12px; }
 .de-ctx-more { display: inline-flex; margin: 0 -6px 0 8px; color: var(--de-muted); transform: rotate(-90deg); }
-.de-ctx-sub { min-width: 200px; max-height: calc(100vh - 8px); overflow-y: auto; }
+.de-ctx-sub { min-width: 200px; }
 .de-ctx-sep { height: 1px; margin: 6px 0; background: var(--de-sep); }
 .de-ctx-head { padding: 6px 16px 2px 38px; color: var(--de-muted); font-size: 11px; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; }
 .de-tab-add { display: inline-flex; align-items: center; padding: 0 10px; }
@@ -1603,7 +1721,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: absolute;
   top: 12px;
   left: 12px;
-  z-index: 6;
+  /* under the Find bar, which is as wide as a phone */
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;

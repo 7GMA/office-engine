@@ -1,5 +1,6 @@
 import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
 import { linkedFrame } from './linked'
+import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
 import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
@@ -20,7 +21,7 @@ import { DELETED_PART, dropDeleted, dropThumbnail, idleLinks, readDeleted, relId
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
-import { decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
+import { attrValue, decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
@@ -442,14 +443,20 @@ export interface UndoEntry {
 /** the run maps of the edited texts of one slide (see `genMaps`) */
 export type GenSnap = [key: string, map: GenPara[]][]
 
-/** whether a slide part is hidden from the show (`show="0"` on its root) */
-export async function slideHidden(pkg: OpcPackage, path: string): Promise<boolean> {
-  // the root's attributes open the part: its first bytes are read, not the whole slide (every slide is asked when a deck opens)
+/** a name that only counts the slide ("Slide 3", "page1", "Page-2"): it says nothing its place does not */
+const COUNTED_NAME = /^(slide|page)[ _-]?\d+$/i
+
+/**
+ * What the list of slides says of a slide part: whether it is hidden from the show (`show="0"` on its root), and the
+ * name it gives itself (`p:cSld name`: a page's name in a drawing)
+ */
+export async function slideHead(pkg: OpcPackage, path: string): Promise<{ hidden: boolean; name?: string }> {
+  // both open the part: its first bytes are read, not the whole slide (every slide is asked when a deck opens)
   const reader = (await pkg.stream(path)).getReader()
   const chunks: Uint8Array[] = []
   let n = 0
   try {
-    while (n < 2048) {
+    while (n < 4096) {
       const { done, value } = await reader.read()
       if (done) break
       chunks.push(value)
@@ -464,7 +471,11 @@ export async function slideHidden(pkg: OpcPackage, path: string): Promise<boolea
     head.set(c, at)
     at += c.length
   }
-  return /<[\w:]*sld\b[^>]*\sshow="(?:0|false)"/.test(decodeXml(head.subarray(0, 4096)))
+  const xml = decodeXml(head.subarray(0, 4096))
+  const hidden = /<[\w:]*sld\b[^>]*\sshow="(?:0|false)"/.test(xml)
+  const said = /<(?:\w+:)?cSld\b[^>]*?\sname=(?:"([^"]*)"|'([^']*)')/.exec(xml)
+  const name = attrValue(said?.[1] ?? said?.[2] ?? '').trim()
+  return name && !COUNTED_NAME.test(name) ? { hidden, name } : { hidden }
 }
 
 export class PptxPresentation {
@@ -502,8 +513,8 @@ export class PptxPresentation {
       const rel = rels.get(s.a['r:id'])
       if (rel && pkg.has(rel.target)) slides.push({ index: slides.length, path: rel.target, hidden: false })
     }
-    // hidden slides say so on their own root: a show leaves them out, the list dims them
-    await Promise.all(slides.map(async (s) => void (s.hidden = await slideHidden(pkg, s.path))))
+    // hidden slides say so on their own root: a show leaves them out, the list dims them. A named one says it there too
+    await Promise.all(slides.map(async (s) => void Object.assign(s, await slideHead(pkg, s.path))))
     const meta: PresentationMeta = {
       w: emuToPx(num(sz?.a.cx, 9144000)),
       h: emuToPx(num(sz?.a.cy, 6858000)),
@@ -1319,53 +1330,6 @@ const isStill = (fill: XEl) => fill.a.rotWithShape === '0' || fill.a.rotWithShap
 /** the fill of the group an element is in, for an element with this box */
 type GroupFill = (box?: Box) => Fill
 
-/**
- * A box of a group that is flipped or turned: where the group puts it, and how it is turned itself. The group turns
- * about its own centre; a flip mirrors where the box is, flips it, and turns it the other way.
- */
-function turnedWith(b: Box, g: Box): Box {
-  const gx = g.x + g.w / 2
-  const gy = g.y + g.h / 2
-  let dx = b.x + b.w / 2 - gx
-  let dy = b.y + b.h / 2 - gy
-  let rot = b.rot ?? 0
-  let flipH = !!b.flipH
-  let flipV = !!b.flipV
-  if (g.flipH) {
-    dx = -dx
-    flipH = !flipH
-    rot = -rot
-  }
-  if (g.flipV) {
-    dy = -dy
-    flipV = !flipV
-    rot = -rot
-  }
-  const a = ((g.rot ?? 0) * Math.PI) / 180
-  const out: Box = { x: gx + dx * Math.cos(a) - dy * Math.sin(a) - b.w / 2, y: gy + dx * Math.sin(a) + dy * Math.cos(a) - b.h / 2, w: b.w, h: b.h }
-  rot = (((rot + (g.rot ?? 0)) % 360) + 360) % 360
-  if (rot) out.rot = rot
-  if (flipH) out.flipH = true
-  if (flipV) out.flipV = true
-  return out
-}
-
-/**
- * Where a group puts a box of one of its children. `frame` is the group's own place; `ch`: where its children's space
- * starts, and how much larger the group shows it. Of any one unit.
- */
-export function throughGroup(b: Box, frame: Box, ch: { x: number; y: number; sx: number; sy: number }): Box {
-  // a child turned in a group scaled more one way than the other: its sides scaled along their own directions (exact
-  // for quarter turns; a box cannot be sheared, so between them it is the nearest box)
-  const th = ((b.rot ?? 0) * Math.PI) / 180
-  const kw = b.rot ? Math.hypot(ch.sx * Math.cos(th), ch.sy * Math.sin(th)) : ch.sx
-  const kh = b.rot ? Math.hypot(ch.sx * Math.sin(th), ch.sy * Math.cos(th)) : ch.sy
-  const mcx = frame.x + (b.x + b.w / 2 - ch.x) * ch.sx
-  const mcy = frame.y + (b.y + b.h / 2 - ch.y) * ch.sy
-  const placed: Box = { ...b, w: b.w * kw, h: b.h * kh, x: mcx - (b.w * kw) / 2, y: mcy - (b.h * kh) / 2 }
-  return frame.rot || frame.flipH || frame.flipV ? turnedWith(placed, frame) : placed
-}
-
 function readXfrm(x: XEl | undefined): Box | undefined {
   if (!x) return undefined
   const off = kid(x, 'off')
@@ -1379,8 +1343,8 @@ function readXfrm(x: XEl | undefined): Box | undefined {
   }
   const rot = num(x.a.rot)
   if (rot) b.rot = rot / 60000
-  if (x.a.flipH === '1') b.flipH = true
-  if (x.a.flipV === '1') b.flipV = true
+  if (x.a.flipH === '1' || x.a.flipH === 'true') b.flipH = true
+  if (x.a.flipV === '1' || x.a.flipV === 'true') b.flipV = true
   return b
 }
 
@@ -1440,11 +1404,29 @@ export function diagramElements(drawing: DiagramDrawing, theme: Theme, colors?: 
 }
 
 /** a renderer of what a document draws: with the document's theme, and the relationships of the part it is in */
-function documentRenderer(rels: Rels, theme: Theme): SlideRenderer {
-  const deck: Deck = { meta: { w: 0, h: 0, count: 0, firstNumber: 1, slides: [] }, genMap: () => undefined, defaults: undefined }
+function documentRenderer(rels: Rels, theme: Theme, defaults?: XEl): SlideRenderer {
+  const deck: Deck = { meta: { w: 0, h: 0, count: 0, firstNumber: 1, slides: [] }, genMap: () => undefined, defaults }
   const clrMap = { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2' }
   const none: Part = { path: '', root: { n: 'x', a: {}, c: [], t: '' }, rels, spTree: undefined, byIdx: new Map(), byType: new Map() }
   return new SlideRenderer(deck, none, undefined, undefined, theme, clrMap, 0, new Map(), new Date())
+}
+
+/**
+ * Reads the shapes, connectors, groups and pictures on a sheet (`xdr:sp`, `cxnSp`, `grpSp`, `pic`) as the elements a slide
+ * has, each in the space its own `a:off` and `a:ext` are of. The charts in its groups are placeholders in `charts`, which
+ * fills as they are met: the caller reads them.
+ */
+export function sheetElements(rels: Rels, theme: Theme) {
+  const r = documentRenderer(rels, theme, SHEET_TEXT)
+  r.sheet = true
+  return {
+    charts: r.charts,
+    read(node: XEl): SlideEl[] {
+      const out: SlideEl[] = []
+      r.read({ n: 'x', a: {}, c: [node], t: '' }, identity, out)
+      return out
+    },
+  }
 }
 
 /** the text a shape of a Word document holds (`wps:txbx`), with the shape and what its `wps:bodyPr` says */
@@ -1490,6 +1472,8 @@ class SlideRenderer {
   readonly frames: number[] = []
   /** the texts of a Word document's shapes, met in the walk (see `wordElements`) */
   readonly held: HeldText[] = []
+  /** what is read is on a sheet (see `sheetElements`): drawn at sizes other than read at, so a custom outline keeps what it is worked out from */
+  sheet = false
   constructor(
     private pres: Deck,
     private slide: Part,
@@ -1505,7 +1489,8 @@ class SlideRenderer {
 
   /** what `tree`, of the part this renderer was made for, shows */
   read(tree: XEl, xf: Xform, out: SlideEl[]): void {
-    this.walk(this.slide, tree, xf, out, false)
+    // (a sheet's shapes are read as of a part that is not the slide's own: none is selected or typed in as a slide's is)
+    this.walk(this.sheet ? { ...this.slide } : this.slide, tree, xf, out, false)
   }
 
   private cc(phClr?: string): ColorCtx {
@@ -2225,7 +2210,8 @@ class SlideRenderer {
     const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
     // (the angle of `txXfrm` is from the shape's own: a shape a quarter turn round has its text upright by one back)
     const turn = at && ((at.rot ?? 0) + (readXfrm(path(el, 'spPr', 'xfrm'))?.rot ?? 0)) % 360
-    const shape: SlideEl = { t: 'shape', box, geom, adj, ...((text || held) && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) }
+    const title = part === this.slide && (ph?.type === 'title' || ph?.type === 'ctrTitle')
+    const shape: SlideEl = { t: 'shape', box, geom, adj, ...(title ? { isTitle: true as const } : {}), ...(def && this.sheet ? { frame: def } : (text || held) && def?.rect ? { frame: { av: def.av, gd: def.gd, rect: def.rect, cxn: [], paths: [] } } : {}), fill, stroke, text: at ? undefined : text, path: pathD, ...(paths ? { paths } : {}), sid, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}), ...(unseen ? { unseen } : {}) }
     out.push(shape)
     if (held) this.held.push({ content: held, shape, body: kid(el, 'bodyPr'), ...(color ? { color } : {}) })
     if (at) out.push({ t: 'shape', box: xf({ ...at, rot: turn || undefined }), geom: 'rect', text })
@@ -2464,6 +2450,9 @@ const NO_STYLE_TABLE_GRID = '{5940675A-B579-460E-94D1-54222C63F5DA}'
 const styleEl = (n: string, c: XEl[] = [], a: Record<string, string> = {}): XEl => ({ n, a, c, t: '' })
 const themeColor = (val: string, tint?: string) => styleEl('schemeClr', tint ? [styleEl('tint', [], { val: tint })] : [], { val })
 const styleLine = (val: string, w: string) => styleEl('ln', [styleEl('solidFill', [themeColor(val)])], { w })
+
+/** how Excel sets the text of a shape that says nothing of it: 11 pt in the theme's minor font, in its dark color */
+const SHEET_TEXT: XEl = styleEl('defaultTextStyle', [styleEl('defPPr', [styleEl('defRPr', [styleEl('solidFill', [styleEl('schemeClr', [], { val: 'tx1' })]), styleEl('latin', [], { typeface: '+mn-lt' })], { sz: '1100' })])])
 
 /** PowerPoint's "No Style, No Grid" and "No Style, Table Grid", as a `tableStyles.xml` would define them */
 function plainTableStyle(id: string): XEl | undefined {

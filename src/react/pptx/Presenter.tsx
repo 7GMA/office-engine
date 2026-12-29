@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { PresentationMeta, ShowJump } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { SlideSlot } from './PptxView'
@@ -54,6 +54,7 @@ interface Show {
  */
 export function Presenter({ client, meta, start, onClose }: { client: DocumentClient; meta: PresentationMeta; start: number; onClose: (slide: number) => void }) {
   const str = useStrings()
+  const name = useId()
   const ref = useRef<HTMLDivElement>(null)
   // what next and previous go through. A hidden slide is shown only where it is asked for: by its number or by a link
   const order = shownOrder(meta)
@@ -271,6 +272,8 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
     <div
       ref={ref}
       className="de-present"
+      role="region"
+      aria-labelledby={name}
       data-awake={awake || undefined}
       tabIndex={-1}
       onClick={onClick}
@@ -309,18 +312,24 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
         wake()
       }}
     >
+      {/* the show's name, in its own language: said of the show itself it would pass to the slides' text */}
+      <span id={name} hidden lang={langOf(str)}>{str.pptx.show}</span>
       {!show.end && (
         <div style={{ width: meta.w * scale, height: meta.h * scale }}>
           <SlideSlot key={path} client={client} index={at} meta={meta} scale={scale} live />
         </div>
       )}
-      {show.end && <div className="de-present-end" lang={langOf(str)}>{str.pptx.endOfShow}</div>}
       {/* a hidden slide, asked for by number or link, has no place among the ones counted */}
       {!show.end && pos >= 0 && (
-        <div className="de-present-n">
+        <div className="de-present-n" aria-hidden="true">
           {pos + 1} / {order.length}
         </div>
       )}
+      {/* the end screen; before it, what a screen reader is told as the show goes on (a hidden slide goes by its own
+          number). One element, there all along: a status that comes with its text is not said */}
+      <div className={show.end ? 'de-present-end' : 'de-sr'} role="status" lang={langOf(str)}>
+        {show.end ? str.pptx.endOfShow : str.pptx.status(pos >= 0 ? pos + 1 : meta.firstNumber + at, pos >= 0 ? order.length : meta.firstNumber + meta.count - 1, str.locale)}
+      </div>
       {show.blank && <div className="de-present-blank" data-blank={show.blank} />}
       <div className="de-show-ctls" lang={langOf(str)} onClick={(e) => e.stopPropagation()}>
         {control(str.pptx.previousSlide, previous, arrow(90))}

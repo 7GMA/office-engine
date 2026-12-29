@@ -2,6 +2,7 @@
  * The borders of paragraphs: which paragraphs are one box, and how far from the text its lines are. One rule for the
  * pages of a PDF and for the pages on screen. Lengths are pt.
  */
+import { gone } from './hidden'
 import type { Block, Border, ParaStyle } from './types'
 
 const same = (a?: Border, b?: Border) => (!a && !b) || (!!a && !!b && a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
@@ -51,17 +52,29 @@ export interface Framed {
 /** (a box of more paragraphs than this: its edges look at those near the one drawn only) */
 const FAR = 500
 
+/** the block before (`d` -1) or after block `i` of those that take a place: a box goes on past what is hidden whole */
+const near = (blocks: readonly Block[], i: number, d: 1 | -1): number => {
+  let k = i + d
+  while (k >= 0 && k < blocks.length && gone(blocks as Block[], k)) k += d
+  return k
+}
+
+/** whether block `i` is in one box with the one before it, and with the one after it */
+export const joinedAt = (blocks: readonly Block[], i: number): [boolean, boolean] => [joins(blocks[near(blocks, i, -1)], blocks[i]), joins(blocks[i], blocks[near(blocks, i, 1)])]
+
 /** How blocks[i] stands in its box; undefined without borders. */
 export function framed(blocks: readonly Block[], i: number): Framed | undefined {
   const p = blocks[i]
   if (p?.t !== 'p' || !bordered(p.ps)) return undefined
-  const next = (k: number) => joins(blocks[k], blocks[k + 1])
   let hang = hangOf(p.ps, { l: 0, r: 0 })
-  const look = (k: number) => {
-    const q = blocks[k]
-    if (q.t === 'p') hang = hangOf(q.ps, hang)
-  }
-  for (let k = i; i - k < FAR && next(k - 1); k--) look(k - 1)
-  for (let k = i; k - i < FAR && next(k); k++) look(k + 1)
-  return { joinTop: next(i - 1), joinBottom: next(i), hang }
+  for (const d of [-1, 1] as const)
+    for (let k = i, n = 0; n < FAR; n++) {
+      const j = near(blocks, k, d)
+      const q = blocks[j]
+      if (q?.t !== 'p' || !joinedAt(blocks, k)[d < 0 ? 0 : 1]) break
+      hang = hangOf(q.ps, hang)
+      k = j
+    }
+  const [joinTop, joinBottom] = joinedAt(blocks, i)
+  return { joinTop, joinBottom, hang }
 }

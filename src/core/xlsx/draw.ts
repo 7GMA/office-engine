@@ -12,15 +12,19 @@ import { multiply, parseColor, rectPath, scale as scaleM, translate } from '../d
 import { svgItems } from '../draw/svg-in'
 import { checkTimeZone } from '../draw/zone'
 import { layoutParagraphs, textLine, type ParaSpec, type RunStyle } from '../draw/text'
-import type { DrawItem, Matrix, Page, Rgba, Seg, StrokeStyle } from '../draw/types'
+import type { DrawItem, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { safeHref } from '../url'
 import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
 import type { ShownSigns } from './numfmt'
 import { condItems, ICON as ICON_DRAWN } from './cond-draw'
 import { EMPTY_COLS } from './condfmt'
-import { readSheetDrawings, sheetPicture, type SheetDrawing } from './drawings'
+import { readSheetDrawings, type SheetDrawing } from './drawings'
+import { collapsed, sheetPicture, sheetShapes } from './drawing-el'
+import { readSparklines } from './sparkline-read'
+import { sparklineShapes, type SheetSparklines, type Sparkline } from './sparkline'
 import { elementItems } from '../pptx/draw'
+import type { SlideEl } from '../pptx/types'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
 import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted, widenedColumn } from './fit'
@@ -356,6 +360,9 @@ export class SheetDrawer {
   private mergeIdx?: MergeIndex
   private drawings: SheetDrawing[] = []
   private drawn = new Map<SheetDrawing, Promise<DrawItem[]>>()
+  /** the sparklines of the sheet, by row */
+  private sparks = new Map<number, Sparkline[]>()
+  private sparkStyles: SheetSparklines['styles'] = []
   private image = imageLoader(
     (name) => this.opts.part(name),
     (msg) => this.warn(msg),
@@ -430,6 +437,16 @@ export class SheetDrawer {
       dr.warn(`The pictures and charts of ${info.name} could not be read: ${e.message}`)
       return []
     })
+    const sparks = await readSparklines(wb, sheet).catch((e: Error) => {
+      dr.warn(`The sparklines of ${info.name} could not be read: ${e.message}`)
+      return { styles: [], list: [] } as SheetSparklines
+    })
+    dr.sparkStyles = sparks.styles
+    for (const s of sparks.list) {
+      const row = dr.sparks.get(s.r)
+      if (row) row.push(s)
+      else dr.sparks.set(s.r, [s])
+    }
     const names = printNames(await wb.pkg.xml(wb.mainPath, false), info.name)
     const setup = (dr.setup = pageSetup(d.page, d.shifts))
     for (const { range, link } of await fileLinks(wb, sheet, d)) dr.links.set(range, link)
@@ -614,11 +631,12 @@ export class SheetDrawer {
       add(m.r0, m.c0)
       add(m.r1, m.c1)
     }
+    for (const row of this.sparks.values()) for (const s of row) add(s.r, s.c)
     for (const dr of this.drawings) {
       const box = this.drawingBox(dr)
       if (!box) continue
       add(this.rowAt(box.y), this.colAt(box.x))
-      add(this.rowAt(box.y + box.h - 0.5), this.colAt(box.x + box.w - 0.5))
+      add(this.rowAt(box.y + Math.max(0, box.h - 0.5)), this.colAt(box.x + Math.max(0, box.w - 0.5)))
     }
     // text running on past the last column is printed whole, as Excel prints it: the columns it runs over are printed
     for (const { r, cell, stops } of tails) {
@@ -1290,8 +1308,28 @@ export class SheetDrawer {
       for (const [at, run] of down) seg(at, run[0], at, run[1])
       for (const [at, run] of across) seg(run[0], at, run[1], at)
     }
-    room.left -= spent + links.length
-    return [...fills, ...lines, ...texts, ...borders, ...links]
+    // sparklines, over the fills and gridlines and under any text of their cells
+    const sparks: DrawItem[] = []
+    for (const r of this.sparks.size ? this.rowAxis.shown(b.r0, b.r1) : []) {
+      for (const s of this.sparks.get(r) ?? []) {
+        if (s.c < b.c0 || s.c > b.c1 || !this.colAxis.size(s.c) || sparks.length >= room.left - spent) continue
+        const m = this.mergesOver(r, r).find((m) => m.c0 <= s.c && m.c1 >= s.c)
+        // (of a merged cell, the sparkline is its first cell's, as on screen)
+        if (m && (m.r0 !== r || m.c0 !== s.c)) continue
+        sparks.push(...this.sparkline(s, X(s.c), Y(r), (m ? X(m.c1 + 1) : X(s.c + 1)) - X(s.c), (m ? Y(m.r1 + 1) : Y(r + 1)) - Y(r)))
+      }
+    }
+    room.left -= spent + links.length + sparks.length
+    return [...fills, ...lines, ...sparks, ...texts, ...borders, ...links]
+  }
+
+  private sparkline(s: Sparkline, x: number, y: number, w: number, h: number): DrawItem[] {
+    const paint = (color: string): Paint => ({ t: 'color', color: this.setup.blackAndWhite ? BLACK : (parseColor(color) ?? BLACK) })
+    return sparklineShapes(s, this.sparkStyles[s.s], w, h).map((p): DrawItem =>
+      p.t === 'rect'
+        ? { t: 'path', d: rectPath(x + p.x, y + p.y, p.w, p.h), fill: paint(p.color) }
+        : { t: 'path', d: p.points.map(([px, py], i) => ({ k: i ? 'L' : 'M', x: x + px, y: y + py })), stroke: { paint: paint(p.color), width: p.width, join: 'round' } },
+    )
   }
 
   /** the room the icon of a cell takes from its text */
@@ -1663,6 +1701,7 @@ export class SheetDrawer {
 
   /** where a picture or chart is on the sheet, px */
   private drawingBox(dr: SheetDrawing): { x: number; y: number; w: number; h: number } | undefined {
+    if (dr.noPrint || collapsed(dr, (r) => this.rowAxis.size(r), (c) => this.colAxis.size(c))) return undefined
     let x: number
     let y: number
     if (dr.from) {
@@ -1681,10 +1720,10 @@ export class SheetDrawer {
       w = dr.size.w
       h = dr.size.h
     } else return undefined
-    return w > 0 && h > 0 ? { x, y, w, h } : undefined
+    return (dr.flat ? w >= 0 && h >= 0 && w + h > 0 : w > 0 && h > 0) ? { x, y, w, h } : undefined
   }
 
-  /** the pictures and charts over a region, (0, 0) at its top left */
+  /** the pictures, charts and shapes over a region, (0, 0) at its top left */
   private async drawingsIn(b: Band): Promise<DrawItem[]> {
     const x0 = this.colAxis.pos(b.c0)
     const y0 = this.rowAxis.pos(b.r0)
@@ -1693,7 +1732,9 @@ export class SheetDrawer {
     const out: DrawItem[] = []
     for (const dr of this.drawings) {
       const box = this.drawingBox(dr)
-      if (!box || box.x >= x1 || box.y >= y1 || box.x + box.w <= x0 || box.y + box.h <= y0) continue
+      // (a line along the region's edge is in it)
+      const past = (end: number, start: number) => (dr.flat ? end < start : end <= start)
+      if (!box || box.x >= x1 || box.y >= y1 || past(box.x + box.w, x0) || past(box.y + box.h, y0)) continue
       let p = this.drawn.get(dr)
       if (!p) this.drawn.set(dr, (p = this.drawing(dr, box.w, box.h)))
       const items = await p
@@ -1702,9 +1743,11 @@ export class SheetDrawer {
     return out
   }
 
-  /** a picture or chart as drawing commands in a box w × h at (0, 0) */
+  /** a picture, chart or shapes as drawing commands in a box w × h at (0, 0) */
   private async drawing(dr: SheetDrawing, w: number, h: number): Promise<DrawItem[]> {
     const onMissing = (f: string) => this.missing(f)
+    const slide = (el: SlideEl) => elementItems(el, { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
+    if (dr.kind === 'shapes') return slide(sheetShapes(dr, w, h))
     if (dr.kind === 'chart') {
       if (!dr.model) {
         this.warn(`A chart${dr.chart ? ` of the kind ${dr.chart}` : ''} is not drawn in a PDF`)
@@ -1721,7 +1764,7 @@ export class SheetDrawer {
       this.warn('A picture in a format that is not drawn is left out')
       return []
     }
-    if (dr.look) return elementItems(sheetPicture(dr, w, h), { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
+    if (dr.look) return slide(sheetPicture(dr, w, h))
     const image = await this.image(dr.target)
     if (!image) return []
     if (image.type === 'image/svg+xml') {

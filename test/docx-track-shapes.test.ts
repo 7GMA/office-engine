@@ -220,6 +220,8 @@ async function random(shape: string, runs: number, steps: number) {
       if (s[0] !== e[0] && !off.ed.span(L[s[0]].parts[0].pa, L[e[0]].parts.at(-1)!.pa)) continue
       // a whole line or an empty one taken out: see below
       if ((s[0] !== e[0] && s[1] === 0) || !liveLen(L[s[0]]) || (k === 'back' && !s[1] && s[0] > 0 && !liveLen(L[s[0] - 1]))) lineGone = true
+      // (nor is the look of a pasted heading or centered line given to the paragraph it goes into, as it is with tracking off)
+      if (k === 'paste' && extra % 2) lineGone = true
       log.push(`${k}(${extra}) ${s}..${e}`)
       await step(off, k, s, e, extra)
       await step(on, k, s, e, extra)

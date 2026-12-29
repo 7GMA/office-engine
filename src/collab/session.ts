@@ -92,6 +92,11 @@ export interface Adapter<Op> {
    * neither)
    */
   merged?(ops: Op[], prior: Op[], sent: Op[]): void
+  /**
+   * `ops`, about to be applied, as they are to the document as it stands here, with what is not sequenced yet in it:
+   * where a caret goes by them. (After `prepare`, before anything is applied or taken back.)
+   */
+  follow?(ops: Op[]): void
   /** after a remote batch / rebase was applied (views refresh here) */
   settled?(): void
   /**
@@ -1239,8 +1244,10 @@ export class CollabSession<Op = unknown> {
    * `waiting`: `ops` are our own not yet sequenced, of more than one batch. One that waits for the hub is not in the
    * document the ops after it were made on: `prior` goes on to them as it came to it, and `ack` moves them past it. (It
    * is the last of its batch: no other client meets the case.)
+   *
+   * `past`: takes what is left of each of `prior` once it went through all of `ops`
    */
-  private over(ops: (Op | null)[], prior: Op[], waiting = false): (Op | null)[] {
+  private over(ops: (Op | null)[], prior: Op[], waiting = false, past?: Op[]): (Op | null)[] {
     let out = ops
     for (const r of prior) {
       let seen: Op | null = r
@@ -1250,6 +1257,7 @@ export class CollabSession<Op = unknown> {
         if (!waiting || !this.adapter.pessimistic?.(o)) seen = this.adapter.transform(seen, o, true)
         return next
       })
+      if (seen !== null) past?.push(seen)
     }
     return out
   }
@@ -1322,14 +1330,18 @@ export class CollabSession<Op = unknown> {
     await this.prepare(ops)
     const pending = [...(this.inflight?.items ?? []), ...this.buffer]
     if (!pending.length) {
+      this.adapter.follow?.(ops)
       for (const op of ops) await this.applyRemote(op)
       return
     }
+    const here: Op[] = []
     const next = this.over(
       pending.map((it) => it.op),
       ops,
       true,
+      here,
     )
+    this.adapter.follow?.(here)
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const made = pending.map((it) => it.op)
     const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))

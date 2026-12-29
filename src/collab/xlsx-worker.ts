@@ -317,6 +317,7 @@ export class XlsxCollabWorker {
         else if (o.op === 'rename') b = { op: 'rename', index: this.index(o.path), name: o.name }
         else if (o.op === 'delete') b = { op: 'delete', index: this.index(o.path) }
         else if (o.op === 'duplicate') b = { op: 'duplicate', index: this.index(o.path) }
+        else if (o.op === 'hide') b = { op: 'hide', index: this.index(o.path), hidden: o.hidden }
         else b = { op: 'move', from: this.index(o.path), to: Math.max(0, Math.min(o.to, this.wb.sheets.length - 1)) }
         try {
           return await ed.bookOp(b)
