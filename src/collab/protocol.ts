@@ -134,8 +134,9 @@
  * - 56: a fill or an outline of a group goes to the shapes it holds, a weight or a dash brings back a line that says
  *   "no line", a vertical alignment says its table cell, a table resized scales its columns and rows (`rows`), and a
  *   duplicate of a placeholder without a place of its own gets one
+ * - 57: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
  */
-export const OPS_REV = 56
+export const OPS_REV = 57
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

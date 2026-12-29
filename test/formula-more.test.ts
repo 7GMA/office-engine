@@ -562,6 +562,55 @@ describe('FORECAST.ETS', () => {
   })
 })
 
+// (`5/12/2026` is a day in either order; a text that is one with the day first only says how its formula is written)
+describe('the order of day and month in the texts of a formula', () => {
+  const p = makeProvider({
+    Sheet1: {
+      // 15 January, 5 December, 20 December and 12 May 2026
+      A2: 46037, A3: 46361, A4: 46376, A5: 46154, B2: 100, B3: 1000, B4: 2000, B5: 50,
+      F1: '05/12/2026', F2: '25/12/2026', F3: '12/25/2026', F4: '=DATEVALUE("05/12/2026")',
+    },
+  })
+  const f = (text: string, provider = p) => evaluateFormula(text, { provider, sheet: 'Sheet1', r: 9, c: 9 })
+  const day = (text: string) => f(`TEXT(${text},"yyyy-mm-dd hh:mm")`)
+
+  test('a date that is one with the day first only is read so, and those beside it in the formula with it', () => {
+    expect(f('SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,"<=31/12/2026")')).toBe(3000)
+    expect(f('COUNTIFS(A2:A5,">= 01-12-26",A2:A5,"< 31-12-2026 23:59")')).toBe(2)
+    expect(f('SUMIF(A2:A5,"20/12/2026",B2:B5)')).toBe(2000)
+    expect(f('SUMIF(A2:A5,"<>20/12/2026",B2:B5)')).toBe(1150)
+    expect(f('SUM(SUMIF(A2:A5,{"05/12/2026","20/12/2026"},B2:B5))')).toBe(3000)
+    expect(f('MONTH("25/12/2026")')).toBe(12)
+    expect(f('"25/12/2026"-"05/12/2026"')).toBe(20)
+    expect(f('LAMBDA(d,MONTH(d))("25/12/2026")')).toBe(12)
+    expect(day('DATEVALUE("25-12-2026")')).toBe('2026-12-25 00:00')
+    expect(day('"25/12/2026 2:30 PM"+0')).toBe('2026-12-25 14:30')
+    // (the texts of cells it reads too; a formula it reads keeps its own order)
+    expect(day('IF(TRUE,F1+0,"25/12/2026")')).toBe('2026-12-05 00:00')
+    expect(day('IF(TRUE,F4,"25/12/2026")')).toBe('2026-05-12 00:00')
+    expect(day('IF("25/12/2026"+0,F4,0)+F1-F4')).toBe('2026-12-05 00:00')
+  })
+
+  test('any other formula reads the month first, as Excel does where it is written so', () => {
+    expect(day('DATEVALUE("8/22/2011")')).toBe('2011-08-22 00:00')
+    expect(day('DATEVALUE("05/12/2026")')).toBe('2026-05-12 00:00')
+    expect(f('SUMIFS(B2:B5,A2:A5,">=05/12/2026",A2:A5,"<=12/31/2026")')).toBe(3050)
+    // one of each: the formula tries both orders itself
+    expect(day('IFERROR(DATEVALUE("31/12/2026"),DATEVALUE("12/31/2026"))')).toBe('2026-12-31 00:00')
+    // (nothing says how these are meant: another day of no year, a year of two digits, no day at all, a text of a cell)
+    for (const x of ['DATEVALUE("25/12")', 'DATEVALUE("25/12/26")', 'DATEVALUE("31/02/2026")', 'DATEVALUE("25/13/2026")', 'DATEVALUE("25/12/2026 25:61")', 'DATEVALUE("25.12.2026")', 'DATEVALUE(F2)']) expect([x, f(x)]).toEqual([x, E('#VALUE!')])
+    expect(day('F3+0')).toBe('2026-12-25 00:00')
+    // a lookup compares, it reads no date in a text
+    expect(f('MATCH("20/12/2026",A2:A5,0)')).toEqual(E('#N/A'))
+  })
+
+  test('the same where the workbook counts its days from 1904', () => {
+    const mac = makeProvider({ Sheet1: {} }, { date1904: true })
+    expect(f('DATEVALUE("25/12/2026")', mac)).toBe(46381 - 1462)
+    expect(f('"25/12/2026"-"05/12/2026"', mac)).toBe(20)
+  })
+})
+
 describe('array results', () => {
   test('evaluateArray repeats and pads as an array formula does', () => {
     expect(evaluateArray(parseFormula('SEQUENCE(2)'), { provider: P, sheet: 'Sheet1', r: 9, c: 9 }, 3, 1)).toEqual([[1], [2], [E('#N/A')]])
