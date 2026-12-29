@@ -1,5 +1,5 @@
 /**
- * The header / footer dialog writes a part anew from its text: whatever fields the part has, a letter typed leaves each
+ * The header / footer dialog writes its text back to the part: whatever fields the part has, a letter typed leaves each
  * with its instruction, and no token is written as text.
  */
 import { afterEach, describe, expect, test } from 'bun:test'
@@ -99,11 +99,11 @@ describe('the header / footer dialog keeps every field, whatever the part holds'
     expect(failed.length).toBe(0)
   }, 600_000)
 
-  test('a deleted field is not shown, and is gone once the part is written anew', async () => {
+  test('a deleted field is not shown, and stays deleted, for whoever decides on it', async () => {
     const got = await typed(p(run('on '), '<w:del w:id="7" w:author="a">', fld('begin'), '<w:r><w:delInstrText> DATE </w:delInstrText></w:r>', fld('separate'), '<w:r><w:delText>old</w:delText></w:r>', fld('end'), '</w:del>', '<w:ins w:id="8" w:author="a">', field('DATE', run('new')), '</w:ins>'))
     expect(got.before.text).toBe('on {DATE}')
     expect(instructions(got.xml)).toEqual(['DATE'])
-    expect(got.xml).not.toContain('old')
+    expect(got.xml).toMatch(/<w:del [^>]*>(?:(?!<\/w:del>).)*<w:delText>old</)
   })
 
   test('a simple field in the result of a complex one is part of it, not one more', async () => {
@@ -134,4 +134,8 @@ test('a check box or a list of a form is its field: named once, nothing else in 
   // two of them are two
   const two = await typed(p(box(fld('end')), run(' '), box(fld('end'))))
   expect([two.before.rich, two.before.tokens.length, instructions(two.xml).length]).toEqual([false, 2, 2])
+  // in a field over several lines, which has no token, it has its own; in one of a line it is of that one
+  const far = await typed(p(fld('begin'), instr('QUOTE'), fld('separate'), run('one '), box(fld('end'))) + p(run('two'), fld('end')))
+  expect([far.before.rich, far.before.tokens, far.after]).toEqual([false, ['{FORMCHECKBOX}'], 'one {FORMCHECKBOX}x\ntwo'])
+  expect((await typed(p(fld('begin'), instr('QUOTE'), fld('separate'), box(fld('end')), fld('end')))).before).toMatchObject({ rich: false, tokens: ['{QUOTE}'], text: '{QUOTE}' })
 })

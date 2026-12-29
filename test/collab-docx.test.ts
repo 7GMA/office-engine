@@ -1169,6 +1169,38 @@ describe('collab docx headers / footers', () => {
   })
 })
 
+describe('collab docx header lines (#184)', () => {
+  test('two copies that change a line of one header, at once and undone, and a late joiner save the same part', async () => {
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', () => 3)
+    const b = await open(hub, 'Bob', () => 5)
+    await settle([a.collab, b.collab])
+    const part = async (x: typeof a) => {
+      const zip = await ZipArchive.open(new BlobSource((await x.client.call('save')) as Blob))
+      return Promise.all(zip.list().map((e) => e.name).filter((n) => /word\/(header|footer)\d*\.xml$/.test(n)).sort().map((n) => zip.text(n)))
+    }
+    const same = async (...all: (typeof a)[]) => {
+      await settle(all.map((x) => x.collab))
+      const [first, ...rest] = await Promise.all(all.map(part))
+      for (const r of rest) expect(r).toEqual(first)
+      return first.join('')
+    }
+    await a.editor.setHeaderFooter({ parts: { header: [{ text: 'ACME draft', align: 'center', b: true }, { text: 'Internal only', align: 'right' }] } })
+    await same(a, b)
+    await Promise.all([
+      a.editor.setHeaderFooter({ parts: { header: [{ text: 'ACME drafts' }, { text: 'Internal only' }] } }),
+      b.editor.setHeaderFooter({ parts: { header: [{ text: 'ACME draft', sz: 9 }, { text: 'Internal only {PAGE}', sz: 9 }] } }),
+    ])
+    const xml = await same(a, b)
+    expect(xml).toContain('Internal only')
+    expect(xml.match(/<w:b\/>/g)!.length).toBeGreaterThan(0)
+    a.editor.undo()
+    const c = await open(hub, 'Cid', () => 0)
+    await same(a, b, c)
+    for (const x of [a, b, c]) x.client.destroy()
+  })
+})
+
 describe('collab docx tracked changes', () => {
   test('suggestions typed by one editor arrive marked, with their author; accepting them reaches everyone', async () => {
     const hub = new CollabHub()

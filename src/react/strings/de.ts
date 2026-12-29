@@ -460,7 +460,7 @@ export const de: Strings = {
     kinds: { header: 'Kopfzeile', footer: 'Fußzeile', firstHeader: 'Kopfzeile erste Seite', firstFooter: 'Fußzeile erste Seite' },
     text: (part: string) => `Text der ${part}`,
     placeholder: 'Text eingeben, eine Zeile pro Absatz',
-    rich: 'Dieser Teil enthält auch Bilder, Tabellen oder Formen: Eine Änderung hier entfernt sie.',
+    rich: 'Dieser Teil enthält auch Bilder, Tabellen, Formen oder Formeln, die hier nicht angezeigt werden. Sie bleiben, wenn der Text geändert wird. Um sie zu entfernen, den ganzen Text löschen und übernehmen. Ist kein Text da, zuerst ein Wort eingeben und übernehmen.',
     stray: (tokens: string) => `Kein Feld dieses Teils: ${tokens}. Wird als Text geschrieben.`,
     aligns: { left: 'Links', center: 'Zentriert', right: 'Rechts' },
     bold: 'Fett',

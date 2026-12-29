@@ -215,8 +215,10 @@
  * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
  *   given for one
  * - 102: the results of a what-if data table are computed with the sheet: an older client keeps those of the file
+ * - 103: a header or footer changed in its dialog keeps the paragraphs and runs of what was not changed, and the
+ *   alignment, bold and size of its lines come with the change only when they are changed (a size of 0 takes it away)
  */
-export const OPS_REV = 102
+export const OPS_REV = 103
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

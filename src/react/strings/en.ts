@@ -475,7 +475,7 @@ export const en = {
     kinds: { header: 'Header', footer: 'Footer', firstHeader: 'First page header', firstFooter: 'First page footer' },
     text: (part: string) => `${part} text`,
     placeholder: 'Type the text; one line per paragraph',
-    rich: 'This part also holds pictures, tables or shapes: changing it here removes them.',
+    rich: 'This part also holds pictures, tables, shapes or equations, which are not shown here. They stay when the text is changed. To remove them, delete all of the text and apply. If there is no text, type a word and apply first.',
     stray: (tokens: string) => `No field of this part: ${tokens}. It will be written as text.`,
     aligns: { left: 'Left', center: 'Center', right: 'Right' },
     bold: 'Bold',
