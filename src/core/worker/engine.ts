@@ -1,4 +1,5 @@
 import { DocxDocument } from '../docx/parser'
+import { hasChunks, withChunks } from '../docx/chunk'
 import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, docxPlaces, ensureStyle, DOCX_MIME, saveDocx, withoutMdMarks, setHeaderFooter, sectionSetups, setPage, setStyleLook } from '../docx/writer'
 import type { Block, CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
@@ -6,12 +7,14 @@ import { PptxPresentation } from '../pptx/parser'
 import { BlobSource, BufferSource, HttpRangeSource, openSource, type ByteSource, type DocSource } from '../source'
 import { decryptPackage } from '../crypto/office'
 import { isPdf, isZip, namedPdf } from '../filetype'
-import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, mhtmlToHtml, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { extOf, HAS_SOURCE, isExcelHtml, isMhtml, mayBePlain, PLAIN_EXT, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
+import { mhtmlToHtml } from '../mhtml'
 import { declaredEncoding, readText, redeclare } from '../textfile'
 import { languageOf, languageOfFile } from '../syntax'
 import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
+import { noteBoxes } from '../xlsx/comments'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { signsOf } from '../xlsx/numfmt'
@@ -19,7 +22,7 @@ import { nameOf, placeOfText } from '../xlsx/named'
 import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
-import { addSlideImage, shapeOps, slideOp, undoShapes } from '../pptx/edit'
+import { addSlideImage, shapeOps, copyShapes, layoutsOf, slideOp, undoShapes } from '../pptx/edit'
 import { ZipArchive } from '../zip'
 import { readable, TEXT_BYTES, tooLarge, ZIP_LIMITS } from '../limits'
 import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
@@ -182,10 +185,10 @@ export class Engine {
       whole = await source.read(0, source.size)
       const inside = await decryptPackage(whole, params.password, this.abort.signal)
       if (inside) {
-        encrypted = true
+        encrypted = inside.byPassword
         whole = null
-        source = new BufferSource(inside, name)
-        first = inside.subarray(0, 4096)
+        source = new BufferSource(inside.data, name)
+        first = inside.data.subarray(0, 4096)
       }
     }
     const head = isZip(first) && !mayBePlain(name) ? null : first
@@ -216,14 +219,18 @@ export class Engine {
     const page = imported === 'html' || (imported === 'code' && !!hint && (languageOf(hint) === 'html' || PLAIN_EXT[extOf(unpackedName(name) ?? name)] === 'html'))
     // a PHP page, or another template of no known language, that says its encoding in a <meta>
     const template = !page && imported === 'code' && !hint && !!bytes && ['php', undefined].includes(languageOfFile(unpackedName(name) ?? name, source.type)) && !!declaredEncoding(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)), true)
-    const read = bytes ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), template || page && !isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))) : null
+    // a web page saved as one file (MHTML, often named .doc): its HTML, read from the bytes, as each part is in an encoding of its own
+    const inOne = page && !!bytes && isMhtml(new TextDecoder('windows-1252').decode(bytes.subarray(0, 4096)))
+    let mhtml = imported === 'html' && inOne ? bytes : null
+    const read = bytes && !mhtml ? readText(bytes, source.type, params.encoding, (w) => this.warn(w), template || (page && !inOne)) : null
+    // (one saved as UTF-16, or with a byte order mark)
+    if (read && imported === 'html' && isMhtml(read.text)) mhtml = new TextEncoder().encode(read.text)
     let text = read?.text ?? null
     // a text saved as such: its bytes and their form, which writing it needs
     let file = read && { bytes: new Blob([bytes as BlobPart], { type: source.type }), form: read.form }
-    // a web page saved as one file (MHTML, often named .doc): its HTML
-    // (the HTML taken out of it is no longer in the file's bytes: it is written as UTF-8, and says so)
-    if (imported === 'html' && text && isMhtml(text)) {
-      text = redeclare(mhtmlToHtml(text), 'utf-8', true)
+    // (the HTML taken out of an MHTML file is no longer in the file's bytes: it is written as UTF-8, and says so)
+    if (mhtml) {
+      text = redeclare(mhtmlToHtml(mhtml, { pictures: !isExcelHtml(name, source.type), encoding: params.encoding, decoded: !!read, warn: (w) => this.warn(w) }), 'utf-8', true)
       file = { bytes: new Blob([new TextEncoder().encode(text)], { type: 'text/html' }), form: { encoding: 'utf-8', bom: false, html: true } }
     }
     // kept for the source view: formats whose text is worth reading next to the document
@@ -256,7 +263,7 @@ export class Engine {
     else if (isLegacyIwork(zip)) throw new Error('iWork ’09 (and older) Pages, Keynote and Numbers files are not supported')
     // Microsoft Visio drawings: converted to a PowerPoint presentation (a slide per page), shown read-only
     else if (isVisioZip(zip)) ({ zip, from } = await openVisio(zip))
-    const pkg = (this.pkg = new OpcPackage(zip))
+    let pkg = (this.pkg = new OpcPackage(zip))
     this.fileName = name
     this.turnPhotos = !drawsStored({ imported, from, converted: converted?.format })
     const main = await pkg.mainPart()
@@ -272,6 +279,12 @@ export class Engine {
       ...(mail ? { mail: mail.info } : {}),
     }
     if (main.kind === 'docx') {
+      // (files embedded in its text become part of it, as in Word: the document is the one with them)
+      if (await hasChunks(pkg, main.path)) {
+        const read = await withChunks(pkg, main.path)
+        this.pkg = pkg = read.pkg
+        if (read.notes.length) this.notice = [this.notice, ...read.notes].filter(Boolean).join('\n')
+      }
       this.docx = await DocxDocument.open(pkg, main.path)
       this.docx.markdown = this.markdown
     }
@@ -280,7 +293,7 @@ export class Engine {
       wb.onValues = (p) => this.emit('xlsx:progress', p)
       if (tabular) {
         const imp = { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) }
-        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report))
+        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report).then(() => void (wb.form = d.form)))
       }
       res.xlsx = wb.meta()
     }
@@ -419,7 +432,7 @@ export class Engine {
       case 'xlsx.listValues':
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
       case 'xlsx.formats':
         return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
@@ -501,7 +514,15 @@ export class Engine {
       case 'xlsx.block':
         return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
       case 'xlsx.cell':
-        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
+        // (the formula of a hidden cell does not leave the worker)
+        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number).then((d) => (d?.hidden ? { ...d, value: '', formula: undefined } : d))
+      case 'xlsx.unlocked': {
+        const wb = this.need(this.xlsx)
+        const d = wb.sheetsData.get(args[0] as number)
+        return d?.done ? wb.unlocked(d) : undefined
+      }
+      case 'xlsx.hrefs':
+        return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':
@@ -518,6 +539,11 @@ export class Engine {
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':
         return this.need(this.xlsx).totals(args[0] as number, args[1] as Range, args[2] as boolean | undefined)
+      case 'xlsx.noteBoxes': {
+        const wb = this.need(this.xlsx)
+        const at = wb.sheets[args[0] as number]
+        return at ? noteBoxes(wb.pkg, wb.comments, at.path) : []
+      }
       case 'xlsx.drawings':
         return readSheetDrawings(this.need(this.xlsx), args[0] as number)
       case 'xlsx.find':
@@ -525,11 +551,15 @@ export class Engine {
       case 'xlsx.findPart':
         return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, args[3] as FindPart)
       case 'xlsx.text':
-        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined)
+        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined, signsOf(args[3]))
       case 'pptx.setText':
         return this.need(this.pptx).setText(args[0] as number, args[1] as number, args[2] as PParaSpec[], args[3] as [number, number] | undefined, !!args[4], args[5] as TextSize | undefined)
       case 'pptx.shapes':
         return shapeOps(this.need(this.pptx), args[0] as number, args[1] as ShapeOp[])
+      case 'pptx.layouts':
+        return layoutsOf(this.need(this.pptx), this.need(this.pptx).meta.slides[args[0] as number]?.path)
+      case 'pptx.copy':
+        return copyShapes(this.need(this.pptx), args[0] as number, args[1] as number[])
       case 'pptx.slides':
         return slideOp(this.need(this.pptx), args[0] as SlideOp)
       case 'pptx.image':

@@ -5,8 +5,8 @@
  */
 import { escAttr, escText } from '../../raw'
 import { geomXml, isLineType } from './geometry'
-import { anchorAttrs, fillXml, lineExplicit, lineXml, rotationOf, srcRectXml, turned, xfrmXml, type Frame } from './paint'
-import { colorRef, P, type ColorCtx, type Props } from './props'
+import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, srcRectXml, turned, xfrmXml, type Frame } from './paint'
+import { P, shapeColors, type Props } from './props'
 
 export interface ArtShape {
   /** shape type (MSOSPT) */
@@ -73,13 +73,7 @@ const painted = (s: ArtShape) => s.spt !== 75 && (s.spt !== 0 || s.props.has(P.p
 export const drawable = (s: ArtShape) => painted(s) && s.spt !== 201
 
 /** the colors of a shape (Word has no color scheme: a scheme color keeps the property's default) */
-export function colors(p: Props): ColorCtx {
-  const base: ColorCtx = { scheme: [] }
-  const fill = colorRef(p.get(P.fillColor) ?? 0xffffff, base) ?? 'FFFFFF'
-  const line = colorRef(p.get(P.lineColor) ?? 0, base) ?? '000000'
-  const fillBack = colorRef(p.get(P.fillBackColor) ?? 0xffffff, { ...base, fill, line }) ?? 'FFFFFF'
-  return { ...base, fill, line, fillBack, lineBack: colorRef(p.get(P.lineBackColor) ?? 0xffffff, base) ?? 'FFFFFF', shadow: '808080' }
-}
+export const colors = (p: Props) => shapeColors(p)
 
 const fillOf = (s: ArtShape, image?: () => string) => (s.props.flag(P.fillBooleans, 4, painted(s)) ? fillXml(s.props, colors(s.props), image) : undefined)
 const lineOf = (s: ArtShape) => (s.props.flag(P.lineBooleans, 3, painted(s)) ? lineXml(s.props, colors(s.props)) : undefined)
@@ -95,23 +89,11 @@ export function pageColor(s: ArtShape): string | undefined {
   return color === 'FFFFFF' ? undefined : color
 }
 
-/** brightness and contrast of a picture (Word's washout is +70% and -70%) */
-function lumXml(p: Props): string {
-  // (in steps of 0.1%: the fractions of the file are not exact)
-  const pct = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 1000) * 100
-  const bright = pct(p.int(P.pictureBrightness, 0) / 32768)
-  const c = p.fixed(P.pictureContrast, 1)
-  // (16.16: below 1 it takes contrast away, above 1 the value is the reciprocal of what is left to add)
-  const contrast = pct(c <= 1 ? Math.max(0, c) - 1 : 1 - 1 / c)
-  return bright || contrast ? `<a:lum${bright ? ` bright="${bright}"` : ''}${contrast ? ` contrast="${contrast}"` : ''}/>` : ''
-}
-
 /** `<wps:cNvPr>` of a shape in a group (outside one, wp:docPr names the drawing) */
 const inGroupPr = (grouped: boolean, name: string, id: number) => (grouped ? `<wps:cNvPr id="${id}" name="${name} ${id}"/>` : '')
 
-/** the graphic of a picture: its crop, turn, mirroring, brightness, contrast and border */
+/** the graphic of a picture: its crop, turn, mirroring, colors and border */
 export function pictureGraphic(s: ArtShape, f: Frame, rid: string, crop = srcRectXml(s.props), named?: string): Graphic {
-  const lum = lumXml(s.props)
   const frame = { ...f, flipH: s.flipH, flipV: s.flipV }
   const ln = lineExplicit(s.props) ? lineXml(s.props, colors(s.props)) : ''
   return {
@@ -119,7 +101,7 @@ export function pictureGraphic(s: ArtShape, f: Frame, rid: string, crop = srcRec
     uri: 'picture',
     xml: (id) =>
       `<pic:pic><pic:nvPicPr><pic:cNvPr id="${id}" name="${named ?? `Picture ${id}`}"/><pic:cNvPicPr/></pic:nvPicPr>` +
-      `<pic:blipFill><a:blip r:embed="${rid}"${lum ? `>${lum}</a:blip>` : '/>'}${crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+      `<pic:blipFill>${blipXml(s.props, rid)}${crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
       `<pic:spPr>${xfrmXml(frame)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln}</pic:spPr></pic:pic>`,
   }
 }

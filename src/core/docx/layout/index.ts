@@ -76,6 +76,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     decimal: input.meta.decimal,
     addSpace: input.meta.addSpace,
     breakShort: input.meta.breakShort,
+    behind: input.meta.back,
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
     warn,
     authorColor: (author) => {

@@ -7,8 +7,8 @@ import type { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
 import { geomXml, isLineType } from '../art/geometry'
-import { anchorAttrs, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
-import { colorRef, P, Props, readFopt, type ColorCtx, type Prop } from '../art/props'
+import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
+import { P, Props, readFopt, shapeColors, type Prop } from '../art/props'
 import type { BlipStore } from './escher'
 import { emu, paragraphsXml, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
@@ -159,11 +159,8 @@ export class DrawingWriter {
   constructor(private c: DrawCtx) {}
 
   /** the color context of a shape (its own fill and line colors for colors defined relative to them) */
-  private colors(p: Props): ColorCtx {
-    const base: ColorCtx = { scheme: this.c.env.scheme }
-    const fill = colorRef(p.get(P.fillColor) ?? 0xffffff, base)
-    const line = colorRef(p.get(P.lineColor) ?? 0, base)
-    return { ...base, fill, line, fillBack: colorRef(p.get(P.fillBackColor) ?? 0xffffff, { ...base, fill, line }), lineBack: colorRef(p.get(P.lineBackColor) ?? 0xffffff, base), shadow: '808080' }
+  private colors(p: Props) {
+    return shapeColors(p, this.c.env.scheme)
   }
 
   /** DrawingML fill of a shape (undefined: not filled) */
@@ -188,13 +185,11 @@ export class DrawingWriter {
   /** an outer shadow (effectLst) when the shape has one */
   private shadow(p: Props): string {
     if (!p.flag(0x023f, 1, false)) return ''
-    const ctx = this.colors(p)
-    const color = colorRef(p.get(0x0201) ?? 0x808080, ctx) ?? '808080'
     const dx = p.int(0x0205, 25400)
     const dy = p.int(0x0206, 25400)
     const dist = Math.round(Math.min(2147483647, Math.hypot(dx, dy)))
     const dir = Math.round(((((Math.atan2(dy, dx) * 180) / Math.PI) % 360) + 360) % 360) * 60000
-    return `<a:effectLst><a:outerShdw dist="${dist}" dir="${dir % 21600000}" algn="ctr" rotWithShape="0">${srgb(color, p.fixed(0x0204, 1))}</a:outerShdw></a:effectLst>`
+    return `<a:effectLst><a:outerShdw dist="${dist}" dir="${dir % 21600000}" algn="ctr" rotWithShape="0">${srgb(this.colors(p).shadow, p.fixed(0x0204, 1))}</a:outerShdw></a:effectLst>`
   }
 
   /** the shapes of a drawing (its group tree) */
@@ -356,7 +351,7 @@ export class DrawingWriter {
     const ph = phXml(s.ph)
     return (
       `<p:pic>${this.nv('Pic', s, s.flags & 0x10 ? 'Object' : 'Picture', '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>', ph ? `<p:nvPr>${ph}</p:nvPr>` : '<p:nvPr/>')}` +
-      `<p:blipFill><a:blip r:embed="${rid}"/>${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      `<p:blipFill>${blipXml(p, rid)}${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
       `<p:spPr>${frameXml(f)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr></p:pic>`
     )
   }

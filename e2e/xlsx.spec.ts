@@ -450,7 +450,7 @@ describe('xlsx editing', () => {
     await v.page.keyboard.press('ControlOrMeta+b')
     await v.btn('Format as currency').click()
     await v.btn('Fill color').click()
-    await v.page.locator('.de-tb-pop .de-tb-grid button[title="#ffff00"]').click()
+    await v.page.locator('.de-tb-pop .de-tb-grid button[data-color="#ffff00"]').click()
     await v.page.waitForTimeout(300)
     await v.clickCell('N20')
     const c = (await cellBox(v, 'J10'))!
@@ -2085,7 +2085,7 @@ describe('xlsx whole columns and rows (QA 19/11/2026, P2-042)', () => {
   const yellow = /background: (rgb\(255, 255, 0\)|#ffff00)/
   const fill = async (v: Viewer) => {
     await v.btn('Fill color').click()
-    await v.page.locator('.de-tb-pop .de-tb-grid button[title="#ffff00"]').click()
+    await v.page.locator('.de-tb-pop .de-tb-grid button[data-color="#ffff00"]').click()
     await v.page.waitForTimeout(400)
   }
 

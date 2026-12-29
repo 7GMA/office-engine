@@ -17,7 +17,7 @@ export interface Env {
   /** told of text no font file serves (set in Helvetica) */
   missing(font: string): void
   warn(text: string): void
-  /** the fill behind the text laid out (a cell's, a text box's, a paragraph's): the automatic color goes by it */
+  /** the fill behind the text laid out (a cell's, a text box's, a paragraph's, else the page's): the automatic color goes by it */
   behind?: string
   /** the color of text that says none, where a text box's shape gives one */
   ink?: string

@@ -231,14 +231,15 @@ describe('#263: alignment marks, alphabets, boxes and limits', () => {
   const r = (t: string, pr = '') => `<m:r>${pr ? `<m:rPr>${pr}</m:rPr>` : ''}<m:t>${t}</m:t></m:r>`
   const sty = (v: string) => `<m:sty m:val="${v}"/>`
   const scr = (v: string) => `<m:scr m:val="${v}"/>`
-  const drawnAs = async (omml: string) => ml((await runsOf(equation(omml)))[0].math!).slice('<math>'.length, -'</math>'.length)
+  const drawnAs = async (omml: string) => ml((await runsOf(equation(omml)))[0].math!).slice('<math>'.length, -'</math>'.length).replace(/ class="tex-[^"]*"/g, '') // (the classes beside the styles: math.test.ts)
 
   test('the rows of an equation array are split at "&", right and left in turn', async () => {
     const got = await drawnAs(`<m:eqArr><m:e>${r('a&amp;=b')}</m:e><m:e>${r('&amp;=d&amp;e&amp;=f')}</m:e></m:eqArr>`)
     expect(got).not.toContain('&')
     expect(got).toStartWith('<mtable columnalign="right left right left" columnspacing="0em 2em">')
-    expect(got.match(/<mtd columnalign="right">/g)).toHaveLength(4)
-    expect(got).toContain('<mtr><mtd columnalign="right"><mi>a</mi></mtd><mtd columnalign="left"><mrow><mo>=</mo><mi>b</mi></mrow></mtd>')
+    expect(got.match(/<mtd columnalign="right"/g)).toHaveLength(4)
+    // (the sides and the room between pairs are CSS too: Chromium reads no `columnalign`)
+    expect(got).toContain('<mtr><mtd columnalign="right" style="text-align:right;padding-left:0;padding-right:0"><mi>a</mi></mtd><mtd columnalign="left" style="text-align:left;padding-left:0;padding-right:0"><mrow><mo>=</mo><mi>b</mi></mrow></mtd>')
     // without a mark it is one column, and a literal "&" is a character
     expect(await drawnAs(`<m:eqArr><m:e>${r('a')}</m:e></m:eqArr>`)).toBe('<mtable><mtr><mtd><mi>a</mi></mtd></mtr></mtable>')
     expect(await drawnAs(r('&amp;', '<m:lit/>'))).toContain('&')
@@ -247,8 +248,8 @@ describe('#263: alignment marks, alphabets, boxes and limits', () => {
   test('bold and other alphabets are their own characters, a box is drawn, and limits stand by their operator', async () => {
     expect(await drawnAs(r('v', sty('b')) + r('x', sty('bi')))).toBe('<mi>𝐯</mi><mi>𝒙</mi>')
     expect(await drawnAs(r('R', scr('double-struck')) + r('B', scr('script')) + r('g', scr('fraktur')) + r('1', sty('b')))).toBe('<mi>ℝ</mi><mi>ℬ</mi><mi>𝔤</mi><mn>𝟏</mn>')
-    expect(await drawnAs(`<m:borderBox><m:e>${r('b')}</m:e></m:borderBox>`)).toBe('<menclose notation="box"><mi>b</mi></menclose>')
-    expect(await drawnAs(`<m:borderBox><m:borderBoxPr><m:hideTop m:val="1"/><m:hideLeft m:val="1"/><m:hideRight m:val="1"/></m:borderBoxPr><m:e>${r('b')}</m:e></m:borderBox>`)).toBe('<menclose notation="bottom"><mi>b</mi></menclose>')
+    expect(await drawnAs(`<m:borderBox><m:e>${r('b')}</m:e></m:borderBox>`)).toBe('<mrow style="border:0.06em solid;padding:0.15em"><mi>b</mi></mrow>')
+    expect(await drawnAs(`<m:borderBox><m:borderBoxPr><m:hideTop m:val="1"/><m:hideLeft m:val="1"/><m:hideRight m:val="1"/></m:borderBoxPr><m:e>${r('b')}</m:e></m:borderBox>`)).toBe('<mrow style="border-bottom:0.06em solid;padding-bottom:0.15em"><mi>b</mi></mrow>')
     const nary = (chr: string, loc = '') => `<m:nary><m:naryPr><m:chr m:val="${chr}"/>${loc ? `<m:limLoc m:val="${loc}"/>` : ''}</m:naryPr><m:sub>${r('0')}</m:sub><m:sup>${r('1')}</m:sup><m:e>${r('x')}</m:e></m:nary>`
     expect(await drawnAs(nary('∫'))).toContain('<msubsup>')
     expect(await drawnAs(nary('∮'))).toContain('<msubsup>')

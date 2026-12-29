@@ -17,8 +17,8 @@ export interface FileOps {
    * `keepTyped`: what is being typed stays where it is being typed (a save that was asked for before it).
    */
   flush?(keepTyped?: boolean): Promise<void>
-  /** all pages, for PDF / print and HTML (a view without it offers neither) */
-  printable?(): Promise<Printable>
+  /** all pages, for PDF / print and HTML (a view without it offers neither). `web`: for HTML, where links can be followed */
+  printable?(web?: boolean): Promise<Printable>
   /**
    * File → Print and Download as PDF, when their pages are not `printable`'s: the pages for paper, or, asked with
    * `pdf`, the PDF file itself where the view can write it (else the pages are printed). `signal`: the person gave it up

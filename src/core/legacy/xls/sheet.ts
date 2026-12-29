@@ -5,7 +5,7 @@
 import { readAutoFilter, readAutoFilter12, type XlsColumnFilter } from './filter'
 import { colName } from '../../xlsx/workbook'
 import { ERRORS, Parts, R, rkValue, str8At } from './biff'
-import { readAnchor, type Anchor, type SheetChart } from './drawing'
+import { Shapes, type Anchor, type SheetChart } from './drawing'
 import type { FormulaEnv } from './formula'
 import type { Palette, XlsxStyles } from './styles'
 
@@ -287,6 +287,7 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
     cv.push(v)
   }
   const texts = new Map<number, string>()
+  const shapes = new Shapes()
   let lastObj = -1
   /** the place of the shape last read, and of the chart whose substream comes next */
   let anchor: Anchor | undefined
@@ -621,7 +622,7 @@ export function readSheet(env: SheetEnv, data: Uint8Array, start: number): Sheet
       // past 8 KB of drawing records, Excel writes the shapes that follow in CONTINUE records
       case R.MSODRAWING:
       case R.CONTINUE:
-        if (b8) anchor = readAnchor(joined(data.subarray(o, pos)))
+        if (b8) anchor = shapes.read(joined(data.subarray(o, pos)))
         break
       case R.OBJ: {
         // ftCmo: object type 0x19 is a comment, 5 a chart

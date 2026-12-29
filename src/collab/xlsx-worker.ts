@@ -546,7 +546,7 @@ function canonRanges(ranges: Range[]): [number, number, number, number][] {
  * A fingerprint of the workbook as the collaboration shares it: sheet names and order, the value of every cell, its
  * formula (a formula's value is computed here, a clock or a random number differs between replicas, so it is left
  * out) and its format as content (a style index means another format in another table), comments, merges, column
- * widths, row heights and hidden rows, panes, filters and data validations. Not the view (selection, scroll, zoom, the
+ * widths, row heights and hidden rows, panes, filters and data validations, and the order of dates in formulas. Not the view (selection, scroll, zoom, the
  * rows measured to fit) nor how the file spells it (merges and columns listed in another order or cut in other pieces,
  * shared strings). Two replicas that took the same operations in the same order give the same string, and so does a
  * headless `compact` of them; one cell that differs gives another. 16 hex digits (64 bits): to find a fork, not to
@@ -573,6 +573,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
   const plain = styleOf(0)
   h.tag('B')
   h.num(wb.sheets.length)
+  if (wb.dayFirst) h.tag('D')
   for (const s of wb.sheets) {
     const d = wb.sheetsData.get(s.index)!
     expandShared(d)
