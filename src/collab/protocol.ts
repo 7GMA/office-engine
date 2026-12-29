@@ -138,10 +138,10 @@
  * - 58: in a document, the cells of a table look as their places in it do after a command that moves them (what the
  *   table style gives its first row, bands and columns is worked out again, their paragraphs included)
  * - 59: a formula with a text that is a date with the day first only (`"<=31/12/2026"`) reads all its dates so
- * - 60: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
+ * - 63: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the
  *   workbook: that of the locale it was typed in
  */
-export const OPS_REV = 60
+export const OPS_REV = 63
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

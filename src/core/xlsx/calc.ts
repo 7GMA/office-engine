@@ -1531,6 +1531,7 @@ export class Calc {
       },
       hasSheet: (name) => this.sheetIndex(name, -1) >= 0,
       date1904: this.wb.date1904,
+      dayFirst: this.wb.dayFirst,
       sheetNames: () => this.wb.sheets.map((s) => s.name),
       formula: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
@@ -1695,7 +1696,7 @@ export class Calc {
       if (!a) throw new UnsupportedFormula()
       // What the engine does not know stops a formula that has a value to keep (the file's: there is no better one).
       // With none (typed, pasted, filled), or one made here without knowing all, it is an error the formula may catch.
-      const ctx: EvalContext = { provider: this.provider(pending, open), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, dayFirst: this.wb.dayFirst, written: d.formulas.get(key), legacy: !dynamic && !rg }
+      const ctx: EvalContext = { provider: this.provider(pending, open), sheet: this.wb.sheets[sheet]?.name, r: Math.floor(key / MAX_COL), c: key % MAX_COL, strict: true, written: d.formulas.get(key), legacy: !dynamic && !rg }
       if (node) node.asks = this.volatile.has(node.id) ? [] : undefined
       const filled = dynamic ? evaluateDynamic(a, ctx) : rg ? evaluateArray(a, ctx, rg.r1 - rg.r0 + 1, rg.c1 - rg.c0 + 1) : undefined
       const v = filled ? filled[0][0] : evaluate(a, ctx)

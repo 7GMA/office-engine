@@ -648,62 +648,130 @@ function settle(x: Value): Value {
   return x
 }
 
-/** the texts written in a formula, those of its array constants too */
-function eachText(a: Ast, on: (text: string) => void): void {
-  switch (a.type) {
-    case 'str':
-      return on(a.value)
-    case 'array':
-      for (const row of a.rows) for (const v of row) if (typeof v === 'string') on(v)
-      return
-    case 'unary':
-    case 'percent':
-      return eachText(a.arg, on)
-    case 'binary':
-    case 'range':
-      eachText(a.left, on)
-      return eachText(a.right, on)
-    case 'union':
-      for (const x of a.items) eachText(x, on)
-      return
-    case 'invoke':
-    case 'call':
-      if (a.type === 'invoke') eachText(a.fn, on)
-      for (const x of a.args) eachText(x, on)
-  }
+/** functions that give a text of the texts they are given, or one of their arguments: what comes of it says whether it is read as a date */
+const HANDS_ON = new Set(
+  ('IF IFS IFERROR IFNA SWITCH CHOOSE LAMBDA INDEX FILTER HSTACK VSTACK SINGLE UPLUS HYPERLINK T CONCATENATE CONCAT TEXTJOIN JOIN LEFT LEFTB RIGHT RIGHTB MID MIDB UPPER LOWER PROPER TRIM CLEAN SUBSTITUTE ' +
+    'REPLACE REPLACEB REPT ASC DBCS JIS PHONETIC TEXTBEFORE TEXTAFTER TEXTSPLIT REGEXREPLACE REGEXEXTRACT VALUETOTEXT TO_TEXT').split(' '),
+)
+/** functions that look at a text, or for it, as the text it is */
+const LOOKS_AT = new Set(
+  ('LEN LENB FIND FINDB SEARCH SEARCHB EXACT CODE UNICODE NUMBERVALUE ENCODEURL REGEXTEST REGEXMATCH MATCH XMATCH LOOKUP VLOOKUP HLOOKUP XLOOKUP GETPIVOTDATA INDIRECT COUNTA COUNTUNIQUE N TYPE ISBLANK ISTEXT ISNONTEXT ISNUMBER ISLOGICAL ' +
+    'EQ NE GT GTE LT LTE').split(' '),
+)
+
+/** what the texts written in a formula say of the order of day and month */
+interface Said {
+  /** one is a date in this order only (`month` where there is one of each) */
+  order?: 'day' | 'month'
+  /** one that is read as a date is another day in the other order */
+  open: boolean
+  /** the same of one that is what the formula gives: read, or not, where the formula is used (that of a defined name) */
+  given: boolean
+  /** the names in it that may be defined ones */
+  names: { name: string; sheet?: string }[]
 }
 
-const orders = new WeakMap<Ast, 'day' | 'month' | 'open'>()
+const saids = new WeakMap<Ast, Said>()
+
+/** a text counts as open only where it is read as a date: an operand of arithmetic, an argument of a function but those above, not a part number compared, joined or looked up */
+function saidOf(ast: Ast): Said {
+  let said = saids.get(ast)
+  if (said) return said
+  const s: Said = (said = { open: false, given: false, names: [] })
+  // (`read`: what becomes of it there. Undefined: what becomes of what the formula gives)
+  const text = (t: string, read: boolean | undefined) => {
+    const order = writtenOrder(t)
+    if (order && s.order !== 'month') s.order = order
+    if (read !== false && eitherOrder(t)) s[read ? 'open' : 'given'] = true
+  }
+  const walk = (a: Ast, read: boolean | undefined): void => {
+    switch (a.type) {
+      case 'str':
+        return text(a.value, read)
+      case 'array':
+        for (const row of a.rows) for (const v of row) if (typeof v === 'string') text(v, read)
+        return
+      case 'name':
+        s.names.push(a)
+        return
+      case 'unary':
+        return walk(a.arg, a.op === '+' ? read : true)
+      case 'percent':
+        return walk(a.arg, true)
+      case 'binary': {
+        const of = a.op === '&' ? read : '+-*/^'.includes(a.op)
+        walk(a.left, of)
+        return walk(a.right, of)
+      }
+      case 'range':
+        walk(a.left, read)
+        return walk(a.right, read)
+      case 'union':
+        for (const x of a.items) walk(x, read)
+        return
+      case 'invoke':
+        walk(a.fn, read)
+        for (const x of a.args) walk(x, true)
+        return
+      case 'call': {
+        if (!Object.hasOwn(FUNCTIONS, a.name)) s.names.push(a)
+        const of = HANDS_ON.has(a.name) ? read : !LOOKS_AT.has(a.name)
+        // (what LET names is taken for read: where the name goes is not followed)
+        a.args.forEach((x, i) => walk(x, a.name === 'LET' && i === a.args.length - 1 ? read : of))
+      }
+    }
+  }
+  walk(ast, undefined)
+  saids.set(ast, said)
+  return said
+}
 
 /**
  * Whether the dates a formula reads in texts have the day first: one written in it can only be read so (`25/12/2026`),
  * and none only with the month first. All its texts are then read alike: of `>=01/12/2026` and `<=31/12/2026` the
- * second says what the first means. Where nothing written in it says (`>=01/12/2026` alone), the order is `open`, and
- * the workbook's (`EvalContext.dayFirst`). It never goes by who looks at it: every copy of a shared workbook computes for
- * itself, and all have to come to the same value.
+ * second says what the first means; those of the defined names it uses are among them. Where nothing written says
+ * (`>=01/12/2026` alone), the workbook does (`CellProvider.dayFirst`). It never goes by who looks at it: every copy of a
+ * shared workbook computes for itself, and all have to come to the same value.
  */
-function orderOf(ast: Ast): 'day' | 'month' | 'open' {
-  let order = orders.get(ast)
-  if (order === undefined) {
-    const found = new Set<'day' | 'month' | undefined>()
-    let open = false
-    eachText(ast, (text) => {
-      found.add(writtenOrder(text))
-      open ||= eitherOrder(text)
-    })
-    orders.set(ast, (order = found.has('month') ? 'month' : found.has('day') ? 'day' : open ? 'open' : 'month'))
+function dayFirst(ast: Ast, ctx: EvalContext): boolean {
+  const own = saidOf(ast)
+  const p = ctx.provider
+  if (!own.names.length || !p.name || own.order === 'month') return own.order ? own.order === 'day' : own.open && !!p.dayFirst
+  const seen = new Set([ast])
+  let day = own.order === 'day'
+  let open = own.open
+  const list = [...own.names]
+  for (const n of list) {
+    // (as it is defined, not moved to the cell: the same object each time)
+    const def = p.name(n.name, n.sheet ?? ctx.sheet, n.sheet !== undefined)
+    if (!def || seen.has(def)) continue
+    seen.add(def)
+    const said = saidOf(def)
+    if (said.order === 'month') return false
+    day ||= said.order === 'day'
+    open ||= said.open || said.given
+    list.push(...said.names)
   }
-  return order
+  return day || (open && !!p.dayFirst)
 }
 
 /** a text that may be a date with two numbers before its year, in the text of a formula: most have none and are not parsed */
 const MAY_BE_OPEN = /["\s<>=]\d{1,2}[-/]\d{1,2}[-/](?:\d{4}|\d{2})["\s]/
 
-/** whether the workbook says in which order the dates in the texts of `formula` are read: they are not the same in both, and nothing in it says */
-export function dateOrderOpen(formula: string): boolean {
+/**
+ * Whether the workbook says in which order dates in the texts of `formula` are read: they are not the same day in both, and
+ * nothing in it says. `named`: it is that of a defined name, whose result may be read as a date.
+ */
+export function dateOrderOpen(formula: string, named = false): boolean {
   if (!MAY_BE_OPEN.test(formula)) return false
+  // (without a sheet's or a column's name in it, what is between the quotes are its texts: often enough to say no)
+  if (!/['[]/.test(formula)) {
+    const texts = (formula.match(/"(?:[^"]|"")*"/g) ?? []).map((t) => t.slice(1, -1))
+    if (!texts.some(eitherOrder) || texts.some(writtenOrder)) return false
+  }
   try {
-    return orderOf(parseFormula(formula)) === 'open'
+    const said = saidOf(parseFormula(formula))
+    return !said.order && (said.open || (named && said.given))
   } catch {
     return false
   }
@@ -714,8 +782,7 @@ function readDates(ast: Ast, ctx: EvalContext): () => void {
   const system = getDate1904()
   const order = getDayFirst()
   setDate1904(!!ctx.provider.date1904)
-  const written = orderOf(ast)
-  setDayFirst(written === 'open' ? !!ctx.dayFirst : written === 'day')
+  setDayFirst(dayFirst(ast, ctx))
   return () => {
     setDate1904(system)
     setDayFirst(order)

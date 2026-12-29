@@ -1161,7 +1161,7 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
-  /** the formulas of cells that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
+  /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
   dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
   macros = false

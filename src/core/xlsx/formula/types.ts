@@ -64,6 +64,8 @@ export interface CellProvider {
   /** sheet exists? (unknown sheet -> #REF!) optional */
   hasSheet?(name: string): boolean
   date1904?: boolean
+  /** the order of the workbook for the dates in texts that nothing in the formula says the order of (`05/12/2026`): the day first */
+  dayFirst?: boolean
   now?(): Date
   /** the names of the sheets, in the order of the workbook (SHEET, SHEETS, 3-D references `First:Last!A1`) */
   sheetNames?(): string[]
@@ -176,8 +178,6 @@ export interface EvalContext {
    * to #NAME?. A `_xludf.` function and a name the workbook does not have are #NAME? either way, as in Excel.
    */
   strict?: boolean
-  /** the order of the workbook for the dates in texts that nothing in the formula says the order of (`05/12/2026`): the day first */
-  dayFirst?: boolean
   /** the formula's text: that it writes a function as `_xludf.` the parsed formula does not say */
   written?: string
   /** set by the evaluation: the codes of the errors it gave for what it does not have or know */

@@ -18,7 +18,7 @@ import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
-import { writeDateOrder } from './date-order'
+import { ruleFormulas, writeDateOrder } from './date-order'
 import { dateSyntax, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
@@ -1978,7 +1978,7 @@ export class XlsxEditor {
         p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
       }
       const { e, f, want: typed, quote } = p
-      if (f !== undefined) dayFirst ??= carried ? ({ day: true, month: false } as const)[x.read![1] as 'day' | 'month'] : opts.given ? undefined : orderTyped(f, opts)
+      if (f !== undefined) dayFirst ??= !opts.given ? orderTyped(f, opts) : carried && (x.read![1] === 'day' || x.read![1] === 'month') ? x.read![1] === 'day' : undefined
       // (the text a formula or a quoted input is entered as: a line break in it wraps the cell)
       if (quote && e) input = String(e[1])
       // a formula typed into a cell without a format shows as what it computes: a date, or as the cell it is (as resolved
@@ -2009,7 +2009,7 @@ export class XlsxEditor {
     }
     // The first formula with such a date says how the workbook reads them. Where another is there, it is computed by the
     // order the workbook has, which stays: also one of the file, and one being typed over (its dates are somebody's).
-    if (dayFirst === this.wb.dayFirst || (dayFirst !== undefined && this.datesOpen())) dayFirst = undefined
+    if (dayFirst === this.wb.dayFirst || (dayFirst !== undefined && (await this.datesOpen()))) dayFirst = undefined
     this.wb.dayFirst = dayFirst ?? this.wb.dayFirst
     this.apply(d, changes, 'next')
     const styles = ed ? this.restyled(ed, xfs.length) : undefined
@@ -2021,9 +2021,26 @@ export class XlsxEditor {
     return res
   }
 
-  /** whether a cell holds a formula whose dates are read as the workbook says (but the cells `but` of `on`) */
-  private datesOpen(on?: SheetData, but?: Set<number>): boolean {
-    for (const d of this.wb.sheetsData.values()) for (const [key, f] of d.formulas) if (dateOrderOpen(f) && !(d === on && but!.has(key))) return true
+  /** the cell `datesOpen` found last: with it, the formulas typed against the order of the workbook do not look for one each time */
+  private openAt?: [SheetData, number]
+
+  /**
+   * Whether the workbook holds a formula whose dates are read as it says, which another order would change: of a cell (but
+   * the cells `but` of `on`), of a defined name, of the source of a list or of a conditional format.
+   */
+  private async datesOpen(on?: SheetData, but?: Set<number>): Promise<boolean> {
+    const open = (d: SheetData, key: number, f = d.formulas.get(key)) => f !== undefined && dateOrderOpen(f) && !(d === on && but!.has(key))
+    const sheets = [...this.wb.sheetsData.values()]
+    if (this.openAt && sheets.includes(this.openAt[0]) && open(...this.openAt)) return true
+    if ([...this.wb.names.values()].some((list) => list.some((n) => dateOrderOpen(n.text, true)))) return true
+    if (sheets.some((d) => d.validations.some((v) => v.a.type === 'list' && !!v.f1 && dateOrderOpen(v.f1)))) return true
+    if ((await this.tailsOf()).some((t) => ruleFormulas(tailNow(t) ?? []).some((f) => dateOrderOpen(f)))) return true
+    for (const d of sheets)
+      for (const [key, f] of d.formulas)
+        if (open(d, key, f)) {
+          this.openAt = [d, key]
+          return true
+        }
     return false
   }
 
@@ -2955,7 +2972,9 @@ export class XlsxEditor {
       cm: cm?.length ? { before: cm.map(([id]) => [id, this.wb.comments.get(id) ?? null]), after: cm } : undefined,
     }
     // (the order of dates goes back with the formula that set it, unless others are read by it since)
-    if (ch.dayFirst !== undefined && !this.datesOpen(d, new Set(cells.map((c) => c.key)))) counter.dayFirst = ch.dayFirst === (which === 'next')
+    // (said only where it changes: rolled back, this change turns the order around)
+    const dayFirst = ch.dayFirst === (which === 'next')
+    if (ch.dayFirst !== undefined && dayFirst !== this.wb.dayFirst && !(await this.datesOpen(d, new Set(cells.map((c) => c.key))))) counter.dayFirst = dayFirst
     const res = this.step(counter, 'next')
     await this.relink(ch.sheet, counter, links)
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and

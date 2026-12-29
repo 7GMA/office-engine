@@ -59,8 +59,8 @@ describe('alone', () => {
 
   test('what the formula says of itself goes before, and nothing else is read otherwise', async () => {
     const a = await open(await source({}, ['05/12/2026']))
-    await type(a, ['=MONTH("12/25/2026")', '=DAY("05/12/2026")', '=DAY("5/12/26")', '=DAY("25/12/26")', '=DAY(A5)', '=DAY("2026-12-05")', '=DAY("12/25/2026")+DAY("05/12/2026")'], 'en-GB')
-    expect(await values(a, 7)).toEqual(['12', '5', '5', '25', '12', '5', '37'])
+    await type(a, ['=MONTH("12/25/2026")', '=DAY("05/12/2026")', '=DAY("5/12/26")', '=DAY("25/12/26")', '=DAY(A5)', '=DAY("2026-12-05")', '=DAY("12/25/2026")+DAY("05/12/2026")', '=DAY("12/25/2026")+IFERROR(DAY("25/12/2026"),0)'], 'en-GB')
+    expect(await values(a, 8)).toEqual(['12', '5', '5', '25', '12', '5', '37', '25'])
     a.destroy()
   })
 
@@ -99,6 +99,32 @@ describe('alone', () => {
     b.destroy()
   })
 
+  test('only a text that is read as a date says it, or is held to it', async () => {
+    const other = ['="10/11/12"', '=IF(B1="10-11-12",1,0)', '="05/12/"&"2026"', '=B1&" 01/02/03"', '=SUBSTITUTE("01/02/03","/","-")', '=LEN("01/02/2026")', '=VLOOKUP("10-11-12",A1:B4,2,FALSE)', '=MATCH("04-05-06",A1:A4,0)', '=IF(B1=1,"01-02-03","x")', '=HYPERLINK("x","01/02/2026")']
+    for (const f of other) {
+      const a = await open(await source())
+      await type(a, [f], 'en-GB')
+      await type(a, ['=DAY("05/12/2026")'], 'en-US', 1)
+      expect([f, await value(a, 1)]).toEqual([f, '12'])
+      // (nor does the one there keep the next from saying it)
+      await type(a, [''], 'en-US', 1)
+      await type(a, ['=DAY("05/12/2026")'], 'en-GB', 1)
+      expect([f, await value(a, 1)]).toEqual([f, '5'])
+      a.destroy()
+    }
+    const read = [
+      ['=DAY("05/12/2026"+0)', '5'], ['=DAY(--"05/12/2026")', '5'], ['=DAY(IF(TRUE,"05/12/2026",""))', '5'], ['=DAY(LEFT("05/12/2026",10))', '5'], ['=DAY(+"05/12/2026")', '5'], ['=SUM(COUNTIF(A1:A4,{">=01/12/2026","x"}))', '2'],
+      ['=LET(d,"05/12/2026",DAY(d))', '5'], ['=LAMBDA(d,DAY(d))("05/12/2026")', '5'], ['=DAY("05-12-2026")', '5'], ['=DAY("5-12-26")', '5'], ['=DAY("5/12/26")', '5'],
+    ]
+    for (const [f, want] of read) {
+      const a = await open(await source())
+      await type(a, [f], 'en-GB')
+      await type(a, [f], 'en-US', 1)
+      expect([f, ...(await values(a, 2))]).toEqual([f, want, want])
+      a.destroy()
+    }
+  })
+
   test('Undo and Redo take the order with the formula', async () => {
     const a = await open(await source({}, [{ f: 'DAY("05/12/2026")', v: 12 }]))
     await a.call('xlsx.set', 0, [{ r: 4, c: 0, input: '' }])
@@ -131,15 +157,16 @@ describe('alone', () => {
 })
 
 describe('the file', () => {
-  const PROPS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<op:Properties xmlns:op="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="7" name="Client"><vt:lpwstr>A &amp; B</vt:lpwstr></op:property></op:Properties>'
-  const OWN = '<op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="8" name="FormulaDateOrder"><vt:lpwstr xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">dmy</vt:lpwstr></op:property>'
-  const withProps = (xml = PROPS) =>
+  const PROPS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<op:Properties xmlns:op="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties" xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"><op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="Client"><vt:lpwstr>A &amp; B</vt:lpwstr></op:property></op:Properties>'
+  const OWN = '<op:property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="FormulaDateOrder"><vt:lpwstr xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">dmy</vt:lpwstr></op:property>'
+  const withProps = (xml = PROPS, more: Partial<BookSpec> = {}) =>
     source({
       types: '<Override PartName="/docProps/custom.xml" ContentType="application/vnd.openxmlformats-officedocument.custom-properties+xml"/>',
       parts: {
         [PART]: xml,
         '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties" Target="docProps/custom.xml"/></Relationships>',
       },
+      ...more,
     })
 
   test('the property is a part of its own, named by the package, and saving twice writes it once', async () => {
@@ -165,6 +192,58 @@ describe('the file', () => {
     expect(await values(b)).toEqual(MONTH)
     expect(await customOf(b)).toBe(PROPS)
     for (const c of [a, b]) c.destroy()
+  })
+
+  test('a strict file, a property in another case and one with the last number there is', async () => {
+    const strict = PROPS.replace(/http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/(custom-properties|docPropsVTypes)/g, (_, x) => `http://purl.oclc.org/ooxml/officeDocument/${x === 'custom-properties' ? 'customProperties' : x}`)
+    const src = await withProps(strict)
+    const zip = await parts(src)
+    const rels = zip['_rels/.rels'].replace('http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties', 'http://purl.oclc.org/ooxml/officeDocument/relationships/customProperties')
+    const a = await open(await withProps(strict, { parts: { [PART]: strict, '_rels/.rels': rels } }))
+    await type(a, FORMULAS, 'en-GB')
+    const file = await a.call('save')
+    const p = await parts(file)
+    expect(p['_rels/.rels']).toBe(rels)
+    expect(p[PART]).toContain('<vt:lpwstr xmlns:vt="http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes">dmy<')
+    const b = await open(file)
+    await type(b, [FORMULAS[0]], 'en-US')
+    expect(await value(b, 0)).toBe('3000')
+    // (Excel tells names apart without their case)
+    const c = await open(await withProps(PROPS.replace('</op:Properties>', `${OWN.replace('FormulaDateOrder', 'formuladateorder').replace('dmy', ' DMY ')}</op:Properties>`), { sheets: [{ name: 'S', rows: rows([...DATA, [{ f: 'DAY("05/12/2026")', v: 5 }]]) }] }))
+    await type(c, FORMULAS, 'en-US')
+    expect(await values(c)).toEqual(DAY)
+    expect((await customOf(c))!.match(/formuladateorder/gi)).toHaveLength(1)
+    const d = await open(await withProps(PROPS.replace('pid="2"', 'pid="2147483647"')))
+    await type(d, FORMULAS, 'en-GB')
+    expect((await customOf(d))!.match(/pid="\d+"/g)).toEqual(['pid="2147483647"', 'pid="2"'])
+    for (const x of [a, b, c, d]) x.destroy()
+  })
+
+  test('names, conditional formats and lists are read as the cells are, and set nothing', async () => {
+    const cf = '<conditionalFormatting sqref="A1:A4"><cfRule type="expression" dxfId="0" priority="1"><formula>$A1&gt;=DATEVALUE("01/12/2026")</formula></cfRule></conditionalFormatting>'
+    const list = '<dataValidations count="1"><dataValidation type="list" allowBlank="1" sqref="F1"><formula1>INDIRECT("A"&amp;DAY("02/01/2026"))</formula1></dataValidation></dataValidations>'
+    const styles =
+      '<?xml version="1.0"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/></font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs><dxfs count="1"><dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf></dxfs></styleSheet>'
+    const names = '<definedName name="CUT">DATEVALUE("01/12/2026")</definedName><definedName name="CRIT">"&gt;=01/12/2026"</definedName><definedName name="LATER">CUT+1</definedName><definedName name="LAST">DATEVALUE("31/12/2026")</definedName>'
+    const read = async (a: DocumentClient) => {
+      const block = await a.call('xlsx.block', 0, 0, 4, true)
+      await type(a, ['=DAY(CUT)', '=COUNTIF(A1:A4,CRIT)', '=DAY(LATER)', '=DAY(CUT)+DAY("25/12/2026")', '=DAY("01/12/2026")+DAY(CUT)', '=DAY(LAST)'])
+      return [block.rows.filter((r) => (r as { cf?: unknown }).cf).map((r) => r.r), (await a.call('xlsx.listValues', 0, 0, 5))?.inputs, await values(a, 6)]
+    }
+    const all = { sheets: [{ name: 'S', rows: rows(DATA), tail: cf + list }, { name: 'T' }], styles, names }
+    const month = await open(await source(all))
+    expect(await read(month)).toEqual([[0, 1, 2, 3], ['46037'], ['12', '4', '13', '26', '24', '31']])
+    expect(await customOf(month)).toBeUndefined()
+    const day = await open(await withProps(PROPS.replace('</op:Properties>', `${OWN}</op:Properties>`), all))
+    expect(await read(day)).toEqual([[1, 2], ['46361'], ['1', '2', '2', '26', '2', '31']])
+    for (const c of [month, day]) c.destroy()
+    // each of them is computed already: the first formula typed does not turn it around
+    for (const more of [{ sheets: [{ name: 'S', rows: rows(DATA), tail: cf }], styles }, { sheets: [{ name: 'S', rows: rows(DATA), tail: list }] }, { names }]) {
+      const a = await open(await source(more))
+      await type(a, ['=DAY("05/12/2026")'], 'en-GB')
+      expect(await value(a, 0)).toBe('12')
+      a.destroy()
+    }
   })
 
   test('a file that does not use it is saved as before: no part, no relationship, its properties byte for byte', async () => {
@@ -278,6 +357,53 @@ describe('in a room', () => {
       }
   }, 90_000)
 
+  test('an Undo made out of reach, of a formula taken away under the other order', async () => {
+    const src = await source()
+    const { hub, a, b } = await room(src)
+    const F = '=DAY("05/12/2026")'
+    for (const [c, r, locale] of [[a, 0, 'en-GB'], [b, 1, 'en-US']] as const)
+      for (const f of [F, '']) {
+        await type(c.client, [f], locale, r)
+        await settle([a, b])
+      }
+    await a.client.call('xlsx.undo')
+    await settle([a, b])
+    a.transport.drop()
+    const undo = a.client.call('xlsx.undo')
+    await type(b.client, [F], 'en-US', 2)
+    await settle([b])
+    a.transport.connect()
+    await undo
+    expect((await alike(hub, src, [a, b], 3))[2]).toBe('12')
+    close(a, b)
+  }, 60_000)
+
+  test('another copy goes by what the operation says, and by nothing it does not know', async () => {
+    const F = '=DAY("05/12/2026")'
+    const apply = async (c: DocumentClient, r: number, more: object, op: object = {}) =>
+      (c.direct as (...a: unknown[]) => Promise<unknown>)('collab.xlsx.apply', { t: 'set', id: `x${r}`, sheet: 'xl/worksheets/sheet1.xml', cells: [{ r, c: 3, input: F, ...more }], ...op }, 'remote')
+    for (const [more, op, want] of [
+      [{ read: ['f', 'day'] }, {}, '5'], [{ read: ['f', 'month'] }, {}, '12'], [{ read: ['f', 'constructor'] }, {}, '12'], [{ read: ['f', 5] }, {}, '12'], [{ read: ['f'] }, { locale: 'en-GB' }, '12'], [{}, { locale: 'en-GB' }, '12'],
+    ] as [object, object, string][]) {
+      const c = await open(await source())
+      await apply(c, 0, more, op)
+      expect([more, await value(c, 0)]).toEqual([more, want])
+      c.destroy()
+    }
+    // the order is part of what the copies compare, also with no formula left
+    const [gb, us] = [await open(await source()), await open(await source())]
+    for (const [c, locale] of [[gb, 'en-GB'], [us, 'en-US']] as const) for (const f of [F, '']) await type(c, [f], locale)
+    expect(await gb.direct('collab.digest')).not.toBe(await us.direct('collab.digest'))
+    // a reading that is none of ours leaves it as it is, and the next one turns it back
+    await apply(gb, 1, { read: ['f', 'constructor'] })
+    expect(await value(gb, 1)).toBe('5')
+    await type(gb, [''], 'en-GB', 1)
+    await apply(gb, 0, { read: ['f', 'month'] })
+    await apply(us, 0, { read: ['f', 'month'] })
+    expect(await gb.direct('collab.digest')).toBe(await us.direct('collab.digest'))
+    for (const c of [gb, us]) c.destroy()
+  })
+
   test('Undo and Redo, by the one who typed it, in every copy', async () => {
     const src = await source({}, [{ f: 'DAY("05/12/2026")', v: 12 }])
     const { hub, a, b } = await room(src)
@@ -297,10 +423,12 @@ describe('in a room', () => {
     await undo(2, 'xlsx.redo')
     expect((await alike(hub, src, [a, b], 6)).slice(0, 4)).toEqual(DAY)
     // others are read by it since: it stays when the first is taken back
-    await type(b.client, [FORMULAS[0]], 'en-US', 7)
+    // (on another sheet, in the cell of the same place)
+    await type(b.client, [FORMULAS[2]], 'en-US', 0, 1)
     await settle([a, b])
     await undo(1)
-    expect((await alike(hub, src, [a, b], 8))[7]).toBe('3000')
+    await alike(hub, src, [a, b], 8)
+    for (const c of [a, b]) expect([await value(c.client, 0), await value(c.client, 0, 3, 1), !!(await customOf(c.client))]).toEqual([undefined, '2026-12-05', true])
     close(a, b)
   }, 60_000)
 })
