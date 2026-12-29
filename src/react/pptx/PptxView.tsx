@@ -357,6 +357,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     }
     editor.onCellMove = (d) => moveCell(d)
     editor.onPast = (redo) => void (past.current = past.current.then(() => pastText(redo)).catch((e) => console.error('[office-engine]', e)))
+    editor.shape = (slide, sid) => cacheFor(client).models.get(slide)?.els.find((e): e is Extract<typeof e, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)
     editor.onCommitted = (slide, m) => {
       putSlide(client, slide, m)
       syncHist()

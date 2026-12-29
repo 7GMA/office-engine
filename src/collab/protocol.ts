@@ -125,8 +125,11 @@
  * - 52: in a document, a format goes on symbols, note marks, equations and fields too; Automatic color, No highlight
  *   and superscript or subscript turned off are written as such; a right-to-left paragraph saves left and right as the other of start and end; an indent or space
  *   that is set takes the place of one given in characters, lines or as automatic
+ * - 53: a slide's shape that grows to its text is sized by its text rectangle (`size` is what the text takes without
+ *   the rectangle's margins), and one flipped vertically keeps the side
+ *   its text begins at, which is the other one
  */
-export const OPS_REV = 52
+export const OPS_REV = 53
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
