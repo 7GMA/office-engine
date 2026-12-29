@@ -257,6 +257,7 @@ export const de: Strings = {
     notReplaced: (n: number) => (n === 1 ? '1 Treffer wurde nicht ersetzt: Er steht in einer Kopf- oder Fußzeile, einem Textfeld, einem Feld oder einer Tabelle in einer Tabelle.' : `${n} Treffer wurden nicht ersetzt: Sie stehen in Kopf- oder Fußzeilen, Textfeldern, Feldern oder Tabellen in Tabellen.`),
     markdownLost: (what: string) => `Die Markdown-Datei konnte nicht alles wie zuvor behalten: ${what}.`,
     htmlLost: (what: string) => `Die HTML-Datei konnte nicht alles wie angezeigt behalten: ${what}.`,
+    picturesLeft: (n: number) => (n === 1 ? 'Ein Bild wurde ausgelassen: Die Zwischenablage enthält nur seine Adresse' : `${n} Bilder wurden ausgelassen: Die Zwischenablage enthält nur ihre Adressen`),
     markdownLoss: { link: 'die Schreibweise eines Links', picture: 'ein Bild', html: 'HTML', footnote: 'eine Fußnote', math: 'eine Formel', charref: 'eine Zeichenreferenz', container: 'ein Zitat oder eine Liste darum', format: 'Formatierung', indent: 'ein Einzug', break: 'ein Zeilenumbruch', cells: 'verbundene Zellen', content: 'ein Teil des Inhalts' },
     markdownLossAt: (what: string, at: string) => (at ? `${what} in „${at}“` : what),
     status: (page: number, pages: number, words: number, locale: string | undefined = undefined) => `Seite ${page.toLocaleString(locale)} von ${pages.toLocaleString(locale)} · ${words.toLocaleString(locale)} ${words === 1 ? 'Wort' : 'Wörter'}`,
