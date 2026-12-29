@@ -159,6 +159,8 @@ export interface MPara {
   tabs: { pos: number; a: string; ld?: TabLeader }[]
   /** the decimal symbol of the document, where that says it */
   decimal?: string
+  /** a justified line that ends with a line break is not stretched (`Env.breakShort`) */
+  breakShort?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -197,7 +199,7 @@ export interface Line {
   inked: number
   /** the tabs of the line: their widths and leaders by `s:i` */
   tabs: Map<string, TabW>
-  /** the paragraph ends on it, or a line break: not stretched when justified (a break is, as in Word) */
+  /** the paragraph ends on it, or a line break: not stretched when justified (one that ends with a break is, unless the document says not to) */
   last: boolean
   notes: NoteRef[]
 }
@@ -825,6 +827,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
     padR: (ps.bidi ? ps.indL ?? 0 : ps.indR ?? 0) * PX,
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
     decimal: env.decimal,
+    breakShort: env.breakShort,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
   }
@@ -1160,14 +1163,14 @@ const cmp = (a: Pos, b: Pos) => a.s - b.s || a.i - b.i
 
 /**
  * Draws a line: (x0, y0) is the paragraph's text margin at its content top, the alignment the paragraph's. A justified
- * line (not the paragraph's last) gives the room left to its spaces after its last tab, not to those that end it.
+ * line (not the paragraph's last, nor one before a line break where the document says so) gives the room left to its
+ * spaces after its last tab, not to those that end it.
  */
 export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawItem[]) {
   const rtl = !!m.p.ps.bidi
   // (one of no alignment of its own begins at its start: in a right-to-left paragraph that is the right)
   const align = m.p.ps.align ?? (rtl ? 'right' : 'left')
   const extra = Math.max(0, ln.w - ln.inked)
-  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' ? extra : 0)
   const baseline = y0 + ln.top + ln.base
   let lastTab: Pos = { s: -1, i: 0 }
   let inkEnd: Pos = ln.from
@@ -1182,12 +1185,14 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
   let spaces = 0
   // (a distributed paragraph stretches its last line too, as the viewer's `text-align-last: justify`)
-  if (align === 'distribute' || (align === 'justify' && !(ln.last && isParaEnd(m, ln)))) {
+  if (align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
     forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
       if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++
     })
   }
   const stretch = spaces ? extra / spaces : 0
+  // (a line of a justified right-to-left paragraph that is not stretched begins at the right too)
+  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
   // the line's runs in the order they are drawn: a right-to-left paragraph's from its end (its runs' own order kept)
   let parts: [PSeg, number, number, number][] = []
   forEachSeg(m, ln.from, ln.to, (s, a, b, si) => void parts.push([s, a, b, si]))
