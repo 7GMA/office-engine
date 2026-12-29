@@ -22,7 +22,7 @@ import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { scriptParts } from '../scripts'
 import { isSectionPages } from '../sections'
-import { effectOf, type Effect } from '../charlook'
+import { effectOf, fontFeatures, type Effect } from '../charlook'
 import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 import { Tagger, type ParaTags } from './tags'
@@ -382,7 +382,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   // character spacing as Word allows it (-1584 to 1584 pt)
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, sizeNominal / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []

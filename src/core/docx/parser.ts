@@ -483,6 +483,7 @@ function anchorFloat(a: XEl): Float {
     vRel: simple ? 'page' : v.rel, y: simple ? emu(simple.a.y) : v.off, ...(v.al && !simple ? { vAlign: v.al } : {}),
     wrap, ...(side ? { side } : {}),
     ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
+    ...(a.a.layoutInCell === '0' || a.a.layoutInCell === 'false' ? { outOfCell: true } : {}),
     dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],
   }
 }

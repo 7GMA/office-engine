@@ -23,6 +23,10 @@ export interface Env {
   ink?: string
   /** in a table cell: the width (px) it gives its content */
   cell?: number
+  /** the height (px) of a page's body, of the section that has the least */
+  tall?: number
+  /** in a cell of an exact height that its text does not go into around its floats: no text goes around them */
+  unwrapped?: boolean
   /** the color of a tracked change's author (as the view gives it) */
   authorColor(author: string | undefined): string
   /**
@@ -53,6 +57,15 @@ export function inCell(env: Env, width: number): Env {
   if (!byWidth) cells.set(env, (byWidth = new Map()))
   let e = byWidth.get(width)
   if (!e) byWidth.set(width, (e = { ...env, cell: width }))
+  return e
+}
+
+const loose = new WeakMap<Env, Env>()
+
+/** `env` for what no text goes around floats in (see `unwrapped`). The same one each time, as `over`. */
+export function unwrapped(env: Env): Env {
+  let e = loose.get(env)
+  if (!e) loose.set(env, (e = { ...env, unwrapped: true }))
   return e
 }
 

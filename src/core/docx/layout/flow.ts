@@ -16,12 +16,13 @@ import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled,
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
-import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
+import { lineRoom, type Placed } from '../wrap'
+import { noteKey, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
 import { Tagger, type ParaTags } from './tags'
-import { blocksKey, borderLine, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
+import { blocksKey, borderLine, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara } from './para'
 
 export interface FlowInput {
   blocks: Block[]
@@ -43,18 +44,13 @@ export interface FlowOptions {
 
 type Section = DocSection & { blocks: Block[] }
 
+/** what a float's height on the page is counted from when it goes with its paragraph */
+const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+
 interface Frame {
   x: number
   w: number
   top: number
-}
-
-interface Placed {
-  x: number
-  y: number
-  w: number
-  h: number
-  fl: Float
 }
 
 /** the footnotes under one column, a long one in part (`notes-room.ts`) */
@@ -134,6 +130,21 @@ interface Known {
   styled: StyledPages
 }
 
+/**
+ * Floats placed by the page or its margins that stand over lines set before their anchor: a pass that finds one has the
+ * next one make its page with it there from the start, so that those lines go around it too. One whose anchor then no
+ * longer lands on that page is let go, and is not tried again. By `${paragraph of the body}:${float of it}`.
+ */
+interface Early {
+  at: Map<string, { page: number; box: Placed }>
+  dropped: Set<string>
+  /** this pass changed what the next one starts with */
+  changed: boolean
+}
+
+/** how many passes more the floats found may ask for */
+const EARLY_PASSES = 3
+
 const LIMIT_PAGES = 100_000
 /** how many different headers / footers laid out are kept for the pages not finished (more are laid out again when a page is) */
 const HF_BOXES = 256
@@ -180,11 +191,14 @@ export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): 
   let pages: Page[] = []
   // (three passes; where the notes of a page restart then still go back and forth, three more with `room`)
   let room = false
-  for (let pass = 0; pass < (room ? 6 : 3); pass++) {
+  const early: Early = { at: new Map(), dropped: new Set(), changed: false }
+  let more = 0
+  for (let pass = 0; pass < (room ? 6 : 3) + more; pass++) {
     // (the pages of the pass before are not held while the next is laid out)
     pages = []
     const shown = numbers ? numberedInput(input, numbers, room) : input
-    const f = new Flow(env, shown, flowSections(shown), known, opts, marks)
+    early.changed = false
+    const f = new Flow(env, shown, flowSections(shown), known, opts, marks, early)
     const res = await f.run()
     pages = res.pages
     const before = known
@@ -194,7 +208,8 @@ export async function flow(env: Env, given: FlowInput, opts: FlowOptions = {}): 
     numbers = next
     // (another pass when the body shows what a pass finds, a header / footer of the pages known is of another height, or
     // the notes of a page restart count otherwise on the pages made)
-    if (!renumbered && !res.hfMoved && (!late || (before && before.pages === known.pages && sameBookmarks(before.bookmarks, known.bookmarks)))) break
+    if (early.changed && more < EARLY_PASSES) more++
+    else if (!renumbered && !res.hfMoved && (!late || (before && before.pages === known.pages && sameBookmarks(before.bookmarks, known.bookmarks)))) break
     // (a mark as wide as its number can send its note to and fro between two pages: with the room of the widest, where
     // a note lands does not depend on its number, so the pass after shows each page its own)
     if (renumbered && pass === 2) room = true
@@ -276,6 +291,7 @@ class Flow {
     private known: Known | undefined,
     opts: FlowOptions,
     private marks: { id: string; s: Styled }[] = [],
+    private early: Early = { at: new Map(), dropped: new Set(), changed: false },
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
@@ -435,6 +451,7 @@ class Flow {
     this.frames(page, page.top)
     this.pages.push(page)
     this.page = page
+    if (!blank) for (const e of this.early.at.values()) if (e.page === page.index) page.floats.push(e.box)
     if (!blank) this.foot.open(this.footOf(page), page.frames[page.col].top)
     return page
   }
@@ -693,8 +710,14 @@ class Flow {
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
-  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true, tags?: ParaTags): Placed {
-    const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
+  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true, tags?: ParaTags, at?: { x: number; y: number }): Placed {
+    const box = at ? { ...at, w: fo.w, h: fo.h, fl: fo.inl.fl! } : this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
+    // (a float of a cell stays on its page as well: see `placeFloat`)
+    if (at) {
+      const [W, H] = [page.setup.w * PX, page.setup.h * PX]
+      if ((box.fl.vRel === 'paragraph' || box.fl.vRel === 'line' || box.fl.vRel === 'text') && box.y + box.h > H) box.y = Math.max(0, H - box.h)
+      if (box.x + box.w > W && box.fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
+    }
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     if (tags) Tagger.float(tags, out, fo.inl.t === 'box' ? undefined : { alt: fo.inl.alt }, [box.x, box.y, box.w, box.h])
@@ -703,56 +726,13 @@ class Flow {
     return box
   }
 
-  /**
-   * where a line from `top` (h high) can go in a column, and `past` px out past its right edge: beside the floats text
-   * goes around, or below them
-   */
-  private roomAt(page: PageState, frame: Frame, top: number, h: number, past: number): Room {
-    const w = frame.w + past
-    let y = top
-    for (let guard = 0; guard < 50; guard++) {
-      let lo = frame.x
-      let hi = frame.x + w
-      let below = -Infinity
-      const blocked: [number, number][] = []
-      for (const f of page.floats) {
-        const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
-        if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
-        if (f.x + f.w + dr <= frame.x || f.x - dl >= frame.x + w) continue
-        below = Math.max(below, f.y + f.h + db)
-        if (f.fl.wrap === 'topAndBottom') {
-          blocked.push([frame.x, frame.x + w])
-          continue
-        }
-        blocked.push([f.x - dl, f.x + f.w + dr])
-      }
-      if (!blocked.length) return { x: 0, w, top: y }
-      // the widest stretch the floats leave
-      blocked.sort((a, b) => a[0] - b[0])
-      let best: [number, number] = [0, 0]
-      let at = lo
-      for (const [a, b] of blocked) {
-        if (a > at && a - at > best[1] - best[0]) best = [at, Math.min(a, hi)]
-        at = Math.max(at, b)
-      }
-      if (hi - at > best[1] - best[0]) best = [at, hi]
-      // (a stretch narrower than an inch is skipped: the line goes below the floats)
-      if (best[1] - best[0] >= Math.min(96, frame.w / 3)) return { x: best[0] - frame.x, w: best[1] - best[0], top: y }
-      if (!(below > y)) return { x: 0, w, top: y }
-      y = below
-      lo = frame.x
-      void lo
-    }
-    return { x: 0, w, top: y }
-  }
-
   // ---- paragraphs ---------------------------------------------------------------
 
   private async box(p: Paragraph, blocks: Block[], i: number, frame: Frame, top: number | null): Promise<PBox> {
     const page = this.page
     const past = pastRight(p.ps)
     const room = top !== null && page.floats.length ? (t: number, h: number) => {
-      const r = this.roomAt(page, frame, top + t, h, past)
+      const r = lineRoom(page.floats, frame.x, frame.w + past, top + t, h, frame.w)
       return { ...r, top: r.top - top }
     } : undefined
     // (the space around it knows the paragraphs of the sections beside its own)
@@ -916,7 +896,8 @@ class Flow {
         }
         const free = await this.box(p, blocks, i, frame, null)
         const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
-        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page, true, tags)
+        // (one the page was made with keeps the room it has there: only its drawing is placed now)
+        free.m.floats.forEach((fo, n) => this.putFloat(fo, frame.x, frame.w, top + free.before, page, this.early.at.get(this.floatKey(p, n))?.page !== page.index, tags))
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = partH(pb, 0, n, false)
@@ -976,6 +957,7 @@ class Flow {
         while (j > k + 1 && !this.notesFit(box.lines.slice(k, j).flatMap((l) => l.notes), page.y + partH(box, k, j, false))) j--
         if (j === k) j = k + 1
       }
+      if (k === 0) this.anchored(p, box, top, page, frame)
       // (where the text ends, the space below the paragraph left out: its notes may stand in it)
       const end = page.y + partH(box, k, j, false)
       // (in text columns line by line: columns are balanced by their lines)
@@ -996,6 +978,37 @@ class Flow {
       await this.advance()
     }
     return i
+  }
+
+  private floatKey(p: Paragraph, n: number): string {
+    const at = this.bodyAt.get(p)
+    return at === undefined ? '' : `${at}:${n}`
+  }
+
+  /**
+   * The first lines of `p` are placed on `page`, its top at `top`: its floats that are placed by the page are noted for
+   * the next pass where they stand over lines set before it (see `Early`)
+   */
+  private anchored(p: Paragraph, box: PBox, top: number, page: PageState, frame: Frame) {
+    box.m.floats.forEach((fo, n) => {
+      const fl = fo.inl.fl!
+      const key = this.floatKey(p, n)
+      if (!key || fl.wrap === 'none' || BY_PARAGRAPH.has(fl.vRel) || this.early.dropped.has(key)) return
+      const was = this.early.at.get(key)
+      if (was) {
+        if (was.page === page.index) return
+        this.early.at.delete(key)
+        this.early.dropped.add(key)
+      } else {
+        const at = this.floatBox(fo, frame.x, frame.w, top + box.before, page.setup, page.number)
+        const [dt, dr, , dl] = fl.dist.map((d) => d * PX)
+        // (over text of a column: what is above the paragraph in its own, or the lines of one before it)
+        const covers = page.frames.some((f, c) => at.x - dl < f.x + f.w && at.x + at.w + dr > f.x && at.y - dt < (c === page.col ? top : page.used[c]) - 0.5 && (c === page.col ? top : page.used[c]) > f.top + 0.5)
+        if (!covers) return
+        this.early.at.set(key, { page: page.index, box: at })
+      }
+      this.early.changed = true
+    })
   }
 
   private count: LineCount = { n: 0 }
@@ -1043,7 +1056,7 @@ class Flow {
         if (!this.bookmarks.has(name)) this.bookmarks.set(name, [page.sec, page.number])
       },
       heading: (title, level, y) => page.outline.push({ title, level, y }),
-      float: (fo, x, y, tags) => void this.putFloat(fo, x, this.frame.w, y, page, false, tags),
+      float: (fo, x, y, tags, at) => void this.putFloat(fo, x, this.frame.w, y, page, false, tags, at),
       ...(this.tagger ? { tag: { tagger: this.tagger, in: this.tagger.root } } : {}),
     }
   }
@@ -1306,8 +1319,8 @@ class Flow {
       back: hfBack,
       anchor: () => {},
       heading: () => {},
-      float: (fo, x, y) => {
-        const box = this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
+      float: (fo, x, y, _tags, at) => {
+        const box = at ? { ...at, w: fo.w, h: fo.h, fl: fo.inl.fl! } : this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
         const out: DrawItem[] = []
         fo.draw(box.x, box.y, out)
         for (const it of out) (box.fl.behind || box.fl.wrap === 'none' ? hfBack : hfItems).push(it)
