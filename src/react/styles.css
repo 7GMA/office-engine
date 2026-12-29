@@ -327,6 +327,7 @@
   border-radius: var(--de-radius-lg);
   padding: 14px 18px;
   box-shadow: var(--de-shadow);
+  outline: none;
 }
 .de-zoom {
   position: absolute;
@@ -1060,6 +1061,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 /* behind the runs: fills the page while text is selected in it, so the selection follows the pointer over the gaps */
 .de-pdf .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .de-pdf .textLayer.selecting .endOfContent { top: 0; }
+.de-error .de-btn + .de-btn { margin-inline-start: 8px; }
 .de-error .de-btn { margin-top: 10px; border: 1px solid var(--de-border); background: var(--de-pop); color: var(--de-text); }
 /* a page whose part of the file did not come */
 .de-pdf-lost { position: absolute; inset: 0; z-index: 3; display: flex; align-items: flex-start; justify-content: center; padding: 48px 12px; text-align: center; user-select: none; pointer-events: none; }

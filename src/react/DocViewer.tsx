@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { SourceError, type DocSource } from '../core/source'
 import { DocumentClient, type OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
 import { ViewerContext, type DropPictures, type FileOps, type KeptView, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
+import { DrawFault, Guard, tellHost } from './common/Guard'
 import { PasswordButton, ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
@@ -250,10 +251,26 @@ const clientKey = (c: object) => {
   return id
 }
 
+/** in place of a viewer that failed as a whole */
+function Failed({ props, error, again, box }: { props: DocViewerProps; error: Error; again: () => void; box: RefObject<HTMLDivElement | null> }) {
+  const root = useThemeRoot(props.theme, props.style)
+  useInsertionEffect(() => {
+    if (props.injectStyles ?? true) injectStyles(props.styleTarget)
+  }, [props.styleTarget, props.injectStyles])
+  return (
+    <div className={root.className + (props.className ? ` ${props.className}` : '')} style={root.style}>
+      <DrawFault error={error} again={again} box={box} />
+    </div>
+  )
+}
+
 export function DocViewer(props: DocViewerProps) {
   return (
     <StringsProvider locale={props.locale} strings={props.strings}>
-      <Viewer {...props} />
+      {/* (what fails in one of the viewer's parts is caught there, and the document stays open: see `partFault`) */}
+      <Guard of={props.src} onFault={(e) => tellHost(() => props.onError?.(e))} fallback={(error, again, box) => <Failed props={props} error={error} again={again} box={box} />}>
+        <Viewer {...props} />
+      </Guard>
     </StringsProvider>
   )
 }
@@ -567,6 +584,17 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (held?.error) onErrorRef.current?.(held.error)
   }, [held, onErrorRef])
+  // Each part of the viewer has a boundary of its own (see `Guard`): one that fails as it is drawn leaves the others and
+  // the open document, with its edits, as they are. The host is told once of what failed in several parts at a time.
+  const faults = useRef(new Set<string>())
+  const partFault = (e: Error) => {
+    if (faults.current.has(e.message)) return
+    faults.current.add(e.message)
+    setTimeout(() => faults.current.clear())
+    tellHost(() => onErrorRef.current?.(e))
+  }
+  /** the document whose view failed: what is made of the view cannot be had while there is none */
+  const noView = useRef<DocumentClient | null>(null)
 
   /** the room's session, while the document is in one */
   const room = useRef(collab.collab?.session)
@@ -675,9 +703,11 @@ function Viewer(props: DocViewerProps) {
       setSource(text)
       return text
     }
+    // (the source there is lacks the edits: it is not what was asked for)
+    if (rebuilds && built && noView.current === client) throw new Error(`${tRef.current.bar.cannotShow} ${tRef.current.bar.changesKept}`)
     reading?.()
     return codeNow.current ?? ((await client.call('plain.source')) as string | null) ?? ''
-  }, [client, rebuilds, saveFormat, props.collab, saveSession, setSource])
+  }, [client, rebuilds, saveFormat, props.collab, saveSession, setSource, tRef])
   /** the Word document of the source as it is now, for when its preview is still to come (the source is read at once) */
   const fromSource = async () => {
     const fmt = srcFormat!
@@ -1140,6 +1170,14 @@ function Viewer(props: DocViewerProps) {
     extra: props.fileMenuItems ?? [],
     notify: setToast,
   })
+  /** the document as it is now, from where its view failed: a document in its Office format, with the edits it has */
+  const downloadUnseen = () => {
+    const own = isCode ? PLAIN_FILE.text.mime : isPicture ? 'image/svg+xml' : undefined
+    return (own ? sourceText(undefined, true).then((text) => downloadText(text, own, saveName)) : saveFile(true)).catch((e: Error) => {
+      // (a failed save says so itself)
+      if (own) setToast(errorText(e))
+    })
+  }
   // ---- files dragged onto the viewer ----
   // a file the viewer does not take, the browser opens in place of the page, with what was unsaved in it
   const onFileDrag = (e: DragEvent) => {
@@ -1306,6 +1344,19 @@ function Viewer(props: DocViewerProps) {
   /** what the file is, in a word (the badge of the bar): "docx", "doc", "csv", "pages"… */
   const format = client && (client.info?.from ?? client.info?.converted ?? (isCode ? codeExt : client.info?.imported ? IMPORTED_BADGE[client.info.imported] : client.kind))
 
+  // which dialogs are open; one that fails is closed, and what it was to do is said not to have been done
+  const dialogs = [!!confirm, passwordPrompt?.n, renaming, details, about].join()
+  const dialogFault = (e: Error) => {
+    setConfirm(null)
+    setRenaming(false)
+    setDetails(false)
+    setAbout(false)
+    setPasswordPrompt(null)
+    passwordPrompt?.spec.onCancel?.()
+    setToast(e.message)
+    partFault(e)
+  }
+
   let body: ReactNode
   if (error) {
     body = (
@@ -1361,6 +1412,8 @@ function Viewer(props: DocViewerProps) {
     <div ref={rootRef} className={root.className + (headless ? ' de-headless' : '') + (className ? ` ${className}` : '')} style={root.style} onKeyDown={onKeyDown} onKeyDownCapture={onKeyDownCapture} onFocus={(e) => noteFocus(e.currentTarget, e.target)}>
       {toolbar && (
         <div className="de-bar">
+          {/* (what the host puts in the bar is not in a boundary of the viewer: it may have its own around the viewer) */}
+          <Guard of={client} onFault={partFault}>
           {client && <span className={`de-badge de-badge-${client.kind}`}>{format}</span>}
           {fileMenu && <FileMenu actions={fileActions} />}
           <span className="de-title" title={title}>
@@ -1369,7 +1422,9 @@ function Viewer(props: DocViewerProps) {
           <span className="de-status" lang={langOf(t)} ref={setStatusEl} hidden={!client} />
           {client && client.size > 0 && <span className="de-status" lang={langOf(t)}>{fmtBytes(client.size)}</span>}
           {client && props.collab && <CollabBar client={client} state={collab} />}
+          </Guard>
           {toolbarExtra}
+          <Guard of={client} onFault={partFault}>
           {client && hasSource && (
             <button
               type="button"
@@ -1427,6 +1482,7 @@ function Viewer(props: DocViewerProps) {
               {saving ? t.bar.saving : dirty || onSave ? t.bar.save : t.bar.download}
             </button>
           )}
+          </Guard>
           <div className="de-progress" style={{ width: `${busy ? Math.max(pct, 3) : 100}%`, opacity: busy ? 1 : 0 }} />
         </div>
       )}
@@ -1459,6 +1515,7 @@ function Viewer(props: DocViewerProps) {
         </div>
       )}
       <div className={'de-body' + (codeShown && stacked ? ' de-body-stacked' : '')} ref={bodyRef}>
+        <Guard of={codeShown} onFault={partFault}>
         {codeShown && (
           <div className="de-src-pane" style={stacked ? { height: `${split * 100}%` } : { width: `${split * 100}%` }}>
             {code === null ? (
@@ -1509,19 +1566,35 @@ function Viewer(props: DocViewerProps) {
             }}
           />
         )}
+        </Guard>
         <div className="de-main" ref={mainRef}>
           <ViewerContext.Provider value={api}>
             <CommentsContext.Provider value={cmCtl}>
               <StatusContext.Provider value={statusEl}>
-                <FontsContext.Provider value={fonts}>{body}</FontsContext.Provider>
+                <FontsContext.Provider value={fonts}>
+                  <Guard
+                    of={`${client ? clientKey(client) : ''} ${docEditable}`}
+                    onFault={(e) => {
+                      noView.current = client
+                      partFault(e)
+                    }}
+                    fallback={(e, again, box) => <DrawFault error={e} again={again} box={box} edited={dirty && allowDownload} download={client && allowDownload ? () => void downloadUnseen() : undefined} />}
+                  >
+                    {body}
+                  </Guard>
+                </FontsContext.Provider>
               </StatusContext.Provider>
             </CommentsContext.Provider>
           </ViewerContext.Provider>
         </div>
-        {client && collab.collab && <PeerOverlay client={client} collab={collab.collab} />}
-        {cmCtl && cmState.open && <CommentsPanel ctl={cmCtl} />}
+        <Guard of={client} onFault={partFault}>
+          {client && collab.collab && <PeerOverlay client={client} collab={collab.collab} />}
+        </Guard>
+        <Guard of={cmState.open} onFault={partFault}>
+          {cmCtl && cmState.open && <CommentsPanel ctl={cmCtl} />}
+        </Guard>
       </div>
-      {toast && <Toast text={toast} onDone={clearToast} />}
+      <Guard of={toast} onFault={partFault}>{toast && <Toast text={toast} onDone={clearToast} />}</Guard>
       {fileActions.cancel && (
         <div className="de-toast de-preparing" role="status">
           {t.file.preparing}
@@ -1530,6 +1603,7 @@ function Viewer(props: DocViewerProps) {
           </button>
         </div>
       )}
+      <Guard of={dialogs} onFault={dialogFault}>
       {confirm && <ConfirmDialog title={t.bar.discardTitle} message={confirm.message} ok={t.bar.discardOk} onOk={confirm.run} onClose={() => setConfirm(null)} />}
       {passwordPrompt && <PromptDialog key={passwordPrompt.n} spec={passwordPrompt.spec} onClose={() => setPasswordPrompt(null)} />}
       {renaming && client && (
@@ -1584,6 +1658,7 @@ function Viewer(props: DocViewerProps) {
         />
       )}
       {about && <AboutDialog format={client && format ? (format === client.kind ? format : `${format}, shown as ${client.kind}`) : undefined} onClose={() => setAbout(false)} />}
+      </Guard>
     </div>
     </UIComponentsProvider>
     </IconsProvider>

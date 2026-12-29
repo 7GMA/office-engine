@@ -22,6 +22,9 @@ export const zhCn: Strings = {
 
   bar: {
     cannotOpen: '无法打开文档。',
+    cannotShow: '无法显示此文档。',
+    changesKept: '您的更改仍保留在文档中：请重新显示，或下载文档。',
+    showAgain: '重新显示',
     downloading: (loaded: string, total: string) => `正在下载… ${loaded} / ${total}`,
     opening: '正在打开…',
     noDocument: '无文档',

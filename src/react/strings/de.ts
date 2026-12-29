@@ -22,6 +22,9 @@ export const de: Strings = {
 
   bar: {
     cannotOpen: 'Das Dokument kann nicht geöffnet werden.',
+    cannotShow: 'Dieses Dokument kann nicht angezeigt werden.',
+    changesKept: 'Ihre Änderungen sind noch darin: Zeigen Sie es erneut an, oder laden Sie es herunter.',
+    showAgain: 'Erneut anzeigen',
     downloading: (loaded: string, total: string) => `Herunterladen… ${loaded} / ${total}`,
     opening: 'Öffnen…',
     noDocument: 'Kein Dokument',

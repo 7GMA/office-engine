@@ -1380,6 +1380,12 @@ export class RichInput {
     this.seen = null
     this.press = null
     this.step = null
+    // the end of what an input method was composing there is not heard any more: what is typed in the next element would
+    // be taken for more of it, and stay on the page alone
+    const cut = !!this.composing
+    this.composing = null
+    this.putBack = null
+    if (cut) this.host.composed?.()
   }
 
   /** the look of what was deleted at the caret is not that of the text any more (see `goingOn`) */
