@@ -15,7 +15,7 @@ import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
 import { officePicture } from '../edit/picture'
-import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
 import { dressTable } from '../../core/docx/table-look'
@@ -2111,11 +2111,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!pas) return
     const next = pas.map((pa) => {
       const p = this.para(pa)!
-      const pd: ParaDirty = { ...(p.pd ?? {}) }
-      if (listOf(p)) pd.ilvl = Math.max(0, Math.min(8, levelOf(p) + dir))
-      else pd.indL = Math.max(0, (p.ps.indL ?? 0) + dir * 36)
-      return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: pd.indL }, edited: true }
+      const was = listOf(p) ? levelOf(p) : (p.ps.indL ?? 0)
+      const now = listOf(p) ? Math.max(0, Math.min(8, was + dir)) : dir < 0 ? Math.min(was, Math.max(0, was - 36)) : Math.max(0, was + 36)
+      if (now === was) return p
+      const pd: ParaDirty = { ...(p.pd ?? {}), [listOf(p) ? 'ilvl' : 'indL']: now }
+      return { ...p, pd, ps: listOf(p) ? p.ps : { ...p.ps, indL: now }, edited: true }
     })
+    // (none can go further: that is no step to undo)
+    if (next.every((p, i) => p === this.para(pas[i]))) return
     this.replace(pas, next, sel, { label: 'para', want: true })
   }
 
@@ -2161,7 +2164,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return true
     }
     const p = this.para(sel.a.pa)
-    if (!listOf(p)) return false
+    if (!listOf(p) && !holdsParas(this, sel)) return false
     this.indent(shift ? -1 : 1, sel)
     return true
   }

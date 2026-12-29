@@ -4,7 +4,7 @@ import type { TextSize } from '../../core/pptx/fit'
 import { frameOfText, heightFor, type Framed } from '../../core/pptx/textframe'
 import type { PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
-import { getSel, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
+import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, type ReplaceOpts, type RichHost } from '../edit/input'
 import { stepSize } from '../edit/format-values'
 import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
 
@@ -897,7 +897,10 @@ export class PptxEditor implements RichHost<EPara> {
     if (!sel) return
     const pas = this.commandParas(sel)
     if (list && pas.every((pa) => bulletOf(this.para(pa)) === list)) return
-    this.replace(pas, pas.map((pa) => fn(this.para(pa))), sel, { label })
+    const next = pas.map((pa) => fn(this.para(pa)))
+    // (nothing changes: that is no step to undo)
+    if (next.every((p, i) => p === this.para(pas[i]))) return
+    this.replace(pas, next, sel, { label })
   }
 
   /** Host API setter; the built-in toolbar retains toggleBullet. */
@@ -918,12 +921,16 @@ export class PptxEditor implements RichHost<EPara> {
   }
 
   indentLevel(d: 1 | -1) {
-    this.paraOp((p) => ({ ...p, pp: { ...p.pp, lvl: Math.max(0, Math.min(8, lvlOf(p) + d)) } }), 'indent')
+    this.paraOp((p) => {
+      const lvl = Math.max(0, Math.min(8, lvlOf(p) + d))
+      return lvl === lvlOf(p) ? p : { ...p, pp: { ...p.pp, lvl } }
+    }, 'indent')
   }
 
   /**
-   * Tab / Shift+Tab: the level of a list item (the keys of the Increase / Decrease indent buttons), the next / previous
-   * cell in a table. Anywhere else Tab types a tab and Shift+Tab does nothing.
+   * Tab / Shift+Tab: the level of a list item, and of paragraphs selected whole or several at once (the keys of the
+   * Increase / Decrease indent buttons), the next / previous cell in a table. Anywhere else Tab types a tab and Shift+Tab
+   * does nothing.
    */
   tab(sel: Sel, shift: boolean): boolean {
     if (this.cell) {
@@ -931,7 +938,7 @@ export class PptxEditor implements RichHost<EPara> {
       return true
     }
     const items = this.commandParas(sel).filter((pa) => bulletOf(this.para(pa)) !== 'none')
-    if (!items.length) return shift
+    if (!items.length && !holdsParas(this, sel)) return shift
     this.indentLevel(shift ? -1 : 1)
     return true
   }
