@@ -4901,10 +4901,19 @@ export class XlsxEditor {
       const rows = this.headed(sheet).filter((t) => t.c0 <= R.c1 && t.c1 >= R.c0).map((t) => t.r0)
       return rows.length ? { headerRows: rows } : {}
     }
-    const list = await this.filterList(d)
+    const list = this.filterList(d)
     if (list && R.c0 >= list.c0 && R.c1 <= list.c1 && R.r0 <= list.r1 && R.r1 >= list.r0) return { range: list, header: true, ...headerRows(list) }
-    // a sheet read from its file by pages has no rows at hand to look around in
+    // A sheet read from its file by pages has no rows at hand to look around in: the rows are those asked for, and whole,
+    // as they are records of a text file (the columns filled in some of its rows say nothing of the others).
     if (!d.pages) growBlock(d, R)
+    else {
+      ;[R.c0, R.c1] = [0, Math.max(0, d.maxCol)]
+      // (a header is the first row of its block: one that follows another row is a row like the others)
+      if (R.r0 > 0 && d.filter?.r0 !== R.r0) {
+        await this.wb.ensure(d, R.r0 - 1, R.r0 - 1)
+        if (entriesOf(d, R.r0 - 1, R).some((e) => e && e[0] !== T_EMPTY && e[1] !== '')) return { range: R, header: false, ...headerRows(R) }
+      }
+    }
     return { range: R, ...(await this.headerOf(d, R)), ...headerRows(R) }
   }
 
@@ -4913,16 +4922,13 @@ export class XlsxEditor {
    * under the first (else it goes down as far as cells are filled). Its columns are the filter's and those of the filled
    * cells next to them: a column written beside the filter is part of the rows, and is sorted with them.
    */
-  private async filterList(d: SheetData): Promise<Range | null> {
+  private filterList(d: SheetData): Range | null {
     const f = d.filter
     if (!f) return null
     const one = f.r1 <= f.r0
-    if (d.pages) {
-      if (one) return null
-      // (the rows at hand say which columns are filled)
-      await this.wb.ensure(d, f.r0, Math.min(f.r1, f.r0 + HEADER_LOOK))
-    }
     const R = { ...f, r1: Math.max(f.r0, Math.min(f.r1, Math.max(d.maxRow, d.rows.length - 1))) }
+    // (whole rows, as in `region`)
+    if (d.pages) return one ? null : { ...R, c0: 0, c1: Math.max(f.c1, d.maxCol) }
     growBlock(d, R, { top: true, bottom: !one })
     return R
   }
