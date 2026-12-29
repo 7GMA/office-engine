@@ -145,16 +145,19 @@ export function isTextEntry(target: EventTarget | null): boolean {
 
 /**
  * Focuses `el` so keyboard shortcuts work without a click. The focus stays where it is when a control
- * outside the viewer has it (a host page form); the viewer's own chrome (or the page body) yields.
+ * outside the viewer has it (a host page form), and when a text field has it, the viewer's own too (the Code
+ * pane, the comment box): what is typed there goes on. The rest of the viewer's chrome (or the page body) yields.
  */
 export function claimFocus(el: HTMLElement | null): boolean {
   if (!el) return false
   const doc = el.ownerDocument
-  const active = doc.activeElement
   const rn = el.getRootNode()
+  // (in a shadow root the document's active element is its host: what has the focus is asked of the root)
+  const active = (rn as Document | ShadowRoot).activeElement ?? doc.activeElement
   const host = typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot ? rn.host : null
   const within = el.closest('.de-root') ?? el
   if (active && active !== doc.body && active !== host && !within.contains(active)) return false
+  if (active && !el.contains(active) && isTextEntry(active)) return false
   el.focus({ preventScroll: true })
   return true
 }

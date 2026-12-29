@@ -779,7 +779,12 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   const numPr = (numId: string, ilvl: number) =>
     el(W + 'numPr', {}, [el(W + 'ilvl', { [val]: String(ilvl) }), el(W + 'numId', { [val]: numId })])
   if (pd.list === 'none') put('numPr', styleNum ? numPr('0', 0) : undefined)
-  else if (pd.list) put('numPr', numPr(await ensureList(doc, pd.list), pd.ilvl ?? 0))
+  else if (pd.list) {
+    const numId = await ensureList(doc, pd.list)
+    // (an item pasted on a deeper level, or moved there after it was made)
+    if (pd.ilvl) await ensureLevel(doc, numId, pd.ilvl)
+    put('numPr', numPr(numId, pd.ilvl ?? 0))
+  }
   else if (pd.ilvl !== undefined) {
     const cur = kidOf(pPr, 'numPr')
     const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId
@@ -832,12 +837,16 @@ function putChangeId(n: RNode, id: string, W: string) {
   setAttr(n, ID_ATTR.exec(n.a)?.[1] ?? `${W}id`, id)
 }
 
+/** the namespace of the UTC time of a tracked change ([MS-DOCX] 2.12.2.1), and that attribute as it is written here */
+const W16DU_NS = 'http://schemas.microsoft.com/office/word/2023/wordml/word16du'
+const UTC_ATTR = 'w16du:dateUtc'
+
 const changeTag = (tc: TrackMark) => (tc.k === 'ins' ? (tc.mv ? 'moveTo' : 'ins') : tc.mv ? 'moveFrom' : 'del')
 const changeAttr = (n: RNode, name: string) => getAttr(n, name, true)
-/** whether the element `n` of the file is the change `tc` */
+/** whether the element `n` of the file is the change `tc` (its UTC time is that of its date, said again: an edit made by an older version does not say it) */
 const isChange = (n: RNode, tc: TrackMark) => local(n.q) === changeTag(tc) && changeAttr(n, 'id') === tc.id && changeAttr(n, 'author') === tc.author && changeAttr(n, 'date') === tc.date
 /** what a change is, for runs next to each other to stand in one element: its kind, author, time, the file's id */
-const changeKey = (tag: string, author: string | undefined, date: string | undefined, id: string | undefined): string => JSON.stringify([tag, author, date, id])
+const changeKey = (tag: string, author: string | undefined, date: string | undefined, utc: string | undefined, id: string | undefined): string => JSON.stringify([tag, author, date, utc, id])
 /** all a mark of the model says */
 const markKey = (tc: TrackMark | undefined): string => (tc ? JSON.stringify([tc.k, tc.id, tc.author, tc.date, !!tc.mv, tc.ins && markKey(tc.ins)]) : '')
 
@@ -994,6 +1003,7 @@ function markOf(nodes: RNode[]): TrackMark | undefined {
       id: markId(id),
       author: changeAttr(n, 'author'),
       date: changeAttr(n, 'date'),
+      ...(changeAttr(n, 'dateUtc') ? { utc: changeAttr(n, 'dateUtc') } : {}),
       ...(tag === 'moveTo' || tag === 'moveFrom' ? { mv: true } : {}),
     }
     if (tc.k === 'del' && prev?.k === 'ins') tc.ins = prev
@@ -1028,7 +1038,7 @@ function aroundOf(nodes: RNode[], lk: string | undefined, tc: TrackMark | undefi
     else if (tag === 'hyperlink') {
       if (n === link) out.push({ k: 'link', lk: lk!, node: n })
     } else if (same || found.has(n))
-      out.push({ k: 'tc', key: changeKey(tag, changeAttr(n, 'author'), changeAttr(n, 'date'), ownTrackId(changeAttr(n, 'id'), ids)), node: n })
+      out.push({ k: 'tc', key: changeKey(tag, changeAttr(n, 'author'), changeAttr(n, 'date'), changeAttr(n, 'dateUtc') || undefined, ownTrackId(changeAttr(n, 'id'), ids)), node: n })
   }
   // (a link a field makes is the field's marks around the run, no element)
   if (lk && !link && !lk.startsWith('f:')) {
@@ -1038,7 +1048,7 @@ function aroundOf(nodes: RNode[], lk: string | undefined, tc: TrackMark | undefi
   for (const m of missing) {
     // (the insertion a deletion is of goes around the deletion)
     const inner = m === tc?.ins ? out.findIndex((a) => a.k === 'tc' && !!a.node && found.get(a.node) === tc) : -1
-    out.splice(inner < 0 ? out.length : inner, 0, { k: 'tc', key: changeKey(changeTag(m), m.author, m.date, ownTrackId(m.id, ids)), tc: m })
+    out.splice(inner < 0 ? out.length : inner, 0, { k: 'tc', key: changeKey(changeTag(m), m.author, m.date, m.utc, ownTrackId(m.id, ids)), tc: m })
   }
   return out
 }
@@ -1423,7 +1433,13 @@ interface Written {
 /** the tracked change of the paragraph mark (`end`) put in the paragraph's properties, in place of what they had */
 function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, W: string) {
   let rPr = kidOf(pPr, 'rPr')
-  const had = !!rPr && kidsOf(rPr).some((c) => CHANGES.has(local(c.q)))
+  const was = kidsOf(rPr).filter((c) => CHANGES.has(local(c.q)))
+  const had = was.length > 0
+  // (an edit made by an older version does not say the moment: that of the file's element for the change; its id may be a copy's by now)
+  const utcOf = (tc: TrackMark) => {
+    const n = was.find((c) => local(c.q) === changeTag(tc) && changeAttr(c, 'author') === tc.author && changeAttr(c, 'date') === tc.date)
+    return tc.utc ?? (n && changeAttr(n, 'dateUtc'))
+  }
   if (had) removeKids(rPr!, (l) => CHANGES.has(l))
   if (!end) {
     if (had && !rPr!.c.length) pPr.c.splice(pPr.c.indexOf(rPr!), 1)
@@ -1431,7 +1447,7 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   }
   if (!rPr) setOrdered(pPr, (rPr = el(W + 'rPr')), 'rPr', PPR_ORDER)
   // (first in it; a deletion of a mark someone inserted says both)
-  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date }))
+  const marks = (end.ins ? [end.ins, end] : [end]).map((tc) => el(W + changeTag(tc), { [W + 'id']: changeId(tc.id, ids), [W + 'author']: tc.author, [W + 'date']: tc.date, [UTC_ATTR]: utcOf(tc) }))
   rPr.c.unshift(...marks)
   rPr.self = false
 }
@@ -1521,7 +1537,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     }
     if (a.k === 'link') return { q: `${W}hyperlink`, attrs: a.lk.startsWith('r:') ? ` r:id="${escAttr(a.lk.slice(2))}"` : ` ${W}anchor="${escAttr(a.lk.slice(2))}"` }
     const tc = a.tc!
-    return { q: W + changeTag(tc), attrs: ` ${W}id="${escAttr(changeId(tc.id, ids))}"` + (tc.author ? ` ${W}author="${escText(tc.author).replace(/"/g, '&quot;')}"` : '') + (tc.date ? ` ${W}date="${escText(tc.date)}"` : '') }
+    return { q: W + changeTag(tc), attrs: ` ${W}id="${escAttr(changeId(tc.id, ids))}"` + (tc.author ? ` ${W}author="${escText(tc.author).replace(/"/g, '&quot;')}"` : '') + (tc.date ? ` ${W}date="${escText(tc.date)}"` : '') + (tc.utc ? ` ${UTC_ATTR}="${escAttr(tc.utc)}"` : '') }
   }
   /** the simple field `fld` (from the scope `from`) as it is written here, its content in the changes `changes` */
   const fieldXml = (fld: RNode, from: Scope, changes: Around[]): string => {
@@ -1840,7 +1856,21 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
               const cy = run.size && String(Math.round(run.size[1] * 12700))
               // (of VML, the first picture is the one shown; one in a group has its size in the group's own units)
               let vml = true
-              walkOoxml(own, (n) => void (local(n.q) === 'group' && (vml = false)), DOCX_UNDERSTOOD)
+              // (a group or a canvas has a size and a name of its own, and its members keep theirs: they are placed in
+              // the group's units, which scale with its size)
+              let group: RNode | undefined
+              let canvas: RNode | undefined
+              let members = 0
+              walkOoxml(own, (n) => {
+                const l = local(n.q)
+                if (l === 'group') vml = false
+                else if (l === 'wgp') group ??= n
+                else if (l === 'wpc') canvas = n
+                else if (l === 'pic' || l === 'wsp' || l === 'graphicFrame') members++
+              }, DOCX_UNDERSTOOD)
+              const several = !!canvas && members > 1
+              // (the one picture of the group a new one takes the place of: the first, which is the run's)
+              let replaced = false
               walkOoxml(own, (n, parent) => {
                 const l = local(n.q)
                 if (l === 'imagedata' && vml) {
@@ -1848,14 +1878,20 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   editVmlPicture(parent, n, run)
                 }
                 // (the cut of the old picture says nothing of the new one)
-                if (run.rid && l === 'blipFill') removeKids(n, 'srcRect')
-                if (cx && cy && (l === 'extent' || (l === 'ext' && /\scx\s*=/.test(n.a)))) {
+                if (run.rid && l === 'blipFill' && !replaced) removeKids(n, 'srcRect')
+                if (cx && cy && !several && (l === 'extent' || (!group && l === 'ext' && /\scx\s*=/.test(n.a)))) {
                   setAttr(n, 'cx', cx)
                   setAttr(n, 'cy', cy)
                 }
-                if (run.alt !== undefined && (l === 'docPr' || (l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
-                if (run.rid && l === 'blip') replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
+                if (run.alt !== undefined && (l === 'docPr' || (!group && !several && l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
+                if (run.rid && l === 'blip' && !replaced) {
+                  replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
+                  replaced = !!group || several
+                }
               }, DOCX_UNDERSTOOD)
+              const frame = group && kidOf(kidOf(group, 'grpSpPr'), 'xfrm')
+              const ext = frame && kidOf(frame, 'ext')
+              if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
             }
             if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
             if (local(own.q) === 'fldSimple') body += fieldXml(own, scopeOf(doc, src), changes)
@@ -3974,7 +4010,7 @@ export function sectionSetups(doc: DocxDocument): SectSetups {
     const sect = clone(own)
     change(sect)
     const read = parseXml(serialize(sect), undefined, DOCX_UNDERSTOOD)
-    out.set(pid, { page: pageSetup(read), sx: sectExtra(read) })
+    out.set(pid, { page: pageSetup(read, doc.margins), sx: sectExtra(read) })
   }
   return out
 }
@@ -4220,6 +4256,8 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
   if (doc.hfNew.size || doc.titlePgSet !== undefined || doc.pageSet) body = rewriteSects(body!, sectChanges(doc))
   // an equation made from TeX (pasted): its TeX attributes are in a namespace Word must be told to ignore
   if (body?.includes(' oe:tex=') || (!!body && /<oe:md(Mark|Pic) /.test(body))) body = withMathNs(body)
+  // (the same for the UTC time of a tracked change: a file from an older Word does not declare it)
+  if (body?.includes(` ${UTC_ATTR}=`)) body = withIgnorable(body, 'w16du', W16DU_NS)
   return { body, comments: files }
 }
 
@@ -4269,20 +4307,23 @@ export async function saveDocx(doc: DocxDocument, keepUnused = false): Promise<B
 /** a main part without the marks of a Markdown file (see `Run.mk` of markdown/held): they are the editor's alone */
 export const withoutMdMarks = (xml: string): string => xml.replace(/<oe:md(?:Mark|Pic)(?: \w+="[^"]*")*\/>/g, '').replace(/<w:rPr><\/w:rPr>/g, '')
 
-/** the root of the main part declares the TeX namespace, ignorable (Markup Compatibility), as Word wants it */
-export function withMathNs(xml: string): string {
+/** the root of the main part declares the TeX namespace */
+export const withMathNs = (xml: string): string => withIgnorable(xml, 'oe', OE_NS)
+
+/** the root of the main part declares the namespace `ns` as `prefix`, ignorable (Markup Compatibility), as Word wants one it may not know */
+function withIgnorable(xml: string, prefix: string, ns: string): string {
   const m = /<(?:[\w.-]+:)?document\b[^>]*>/.exec(xml)
   if (!m) return xml
   let tag = m[0]
   const add = (attr: string) => (tag = tag.replace(/\s*\/?>$/, (end) => ` ${attr}${end}`))
-  if (!/\sxmlns:oe=/.test(tag)) add(`xmlns:oe="${OE_NS}"`)
-  let mc = new RegExp(`\\sxmlns:([\\w.-]+)="${MC_NS.replace(/[.]/g, '\\.')}"`).exec(tag)?.[1]
+  if (!new RegExp(`\\sxmlns:${prefix}\\s*=`).test(tag)) add(`xmlns:${prefix}="${ns}"`)
+  let mc = new RegExp(`\\sxmlns:([\\w.-]+)\\s*=\\s*["']${MC_NS.replace(/[.]/g, '\\.')}["']`).exec(tag)?.[1]
   if (!mc) {
     mc = /\sxmlns:mc=/.test(tag) ? 'mce' : 'mc'
     add(`xmlns:${mc}="${MC_NS}"`)
   }
-  const ign = new RegExp(`\\s${mc}:Ignorable="([^"]*)"`).exec(tag)
-  if (!ign) add(`${mc}:Ignorable="oe"`)
-  else if (!ign[1].split(/\s+/).includes('oe')) tag = tag.replace(ign[0], ` ${mc}:Ignorable="${(ign[1] + ' oe').trim()}"`)
+  const ign = new RegExp(`\\s${mc}:Ignorable\\s*=\\s*["']([^"']*)["']`).exec(tag)
+  if (!ign) add(`${mc}:Ignorable="${prefix}"`)
+  else if (!ign[1].split(/\s+/).includes(prefix)) tag = tag.replace(ign[0], ` ${mc}:Ignorable="${`${ign[1]} ${prefix}`.trim()}"`)
   return xml.slice(0, m.index) + tag + xml.slice(m.index + m[0].length)
 }
