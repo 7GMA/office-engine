@@ -243,14 +243,29 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     j++
     opening = next[j]?.br
   }
+  // A field's marks and instruction stay in a range that takes only text of the field (see `staying`): what is struck
+  // out stays on the side of each that it was on, not all of it before them
+  const anchors = new Set<Inline>(removed.flatMap((t) => (isText(t) && t.run.t === 'shape' && !t.run.w && !t.run.h && back.has(t.run) ? [t.run] : [])))
+  let between: Char[][] | undefined
+  if (anchors.size && !stays.some((t) => t.b)) {
+    between = [[]]
+    for (const t of removed) {
+      if (!isText(t)) continue
+      if (anchors.has(t.run)) between.push([])
+      else if (stays.includes(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
+    }
+  }
+  let passed = 0
   N.forEach((t, i) => {
-    if (i === at) putKept()
+    if (between && i === p) toks.push(...between[0])
+    if (!between && i === at) putKept()
     const incoming = i >= p && i < N.length - s
     if (!isText(t)) closeNext(marks && incoming && !t.part ? ins : next[j].end, i >= at && !incoming)
     // (text that is deleted already is not made new)
     else toks.push(incoming && !t.obj && t.tc?.k !== 'del' ? { ...t, tc: ins } : t)
+    if (between && incoming && isText(t) && anchors.has(t.run)) toks.push(...(between[++passed] ?? []))
   })
-  if (at >= N.length) putKept()
+  if (!between && at >= N.length) putKept()
   closeNext(next[j].end, true)
   // (a part after a page break is of the paragraph of the part before it, whichever that one is now)
   for (let k = 1; k < out.length; k++) {
@@ -365,9 +380,10 @@ const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') && (!p.br
  *   paragraph goes, and leaves that one as it was. (But whether a page starts there is said by the first: Enter at the
  *   start of a paragraph leaves the break on the line it made.)
  * - a deletion accepted of a whole line (`gone`, see `wholeDeleted`).
- * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays.
+ * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
+ * one `mayGo` names.
  */
-export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean): Paragraph[] {
+export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false): Paragraph[] {
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one */
   const moved = new Map<number, Paragraph>()
@@ -380,6 +396,8 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
       continue
     }
     const b = out[0]
+    // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
+    if (!b && mayGo && !accept && p.end.k === 'ins' && goesWith(p.end, accept) && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
     if (!b || !goesWith(p.end, accept)) {
       out.unshift({ ...p, end: undefined, edited: true })
       continue
