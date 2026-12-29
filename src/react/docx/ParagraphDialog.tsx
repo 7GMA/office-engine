@@ -61,13 +61,14 @@ export function ParagraphDialog({ shape, onOk, onClose }: { shape: Partial<ParaS
   take('before', MOST_PT, 1)
   take('after', MOST_PT, 1)
   if (changed('special', 'by')) {
-    const n = now.special === 'none' ? 0 : read(now.by, MOST_INDENT)
-    if (n === undefined || !now.special) wrong.add('by')
-    else set.first = now.special === 'hanging' ? -n * CM : n * CM
+    // (the length as it is, not as it is shown, where only its kind was changed)
+    const n = now.special === 'none' ? 0 : now.by && !changed('by') ? Math.abs(shape.first!) : (read(now.by, MOST_INDENT) ?? NaN) * CM
+    if (Number.isNaN(n) || !now.special) wrong.add('by')
+    else set.first = now.special === 'hanging' ? -n : n
   }
   if (changed('rule', 'line')) {
     // (a line of no height is none)
-    const n = read(now.line, now.rule === 'auto' ? MOST_LINES : MOST_PT, now.rule === 'auto' ? 0.06 : 0.7)
+    const n = now.line && !changed('line') ? shape.line : read(now.line, now.rule === 'auto' ? MOST_LINES : MOST_PT, now.rule === 'auto' ? 0.06 : 0.7)
     if (n === undefined || !now.rule) wrong.add('line')
     else Object.assign(set, { line: n, rule: now.rule })
   }
@@ -121,7 +122,7 @@ export function ParagraphDialog({ shape, onOk, onClose }: { shape: Partial<ParaS
             value={now.special}
             onChange={(e) => {
               const special = e.target.value as Special
-              put({ special, by: special === 'none' ? '' : now.by || text(FIRST_BY, CM) })
+              put({ special, by: special === 'none' ? '' : now.by || opened.by || text(FIRST_BY, CM) })
             }}
           >
             {!opened.special && <option value="" />}
@@ -148,7 +149,7 @@ export function ParagraphDialog({ shape, onOk, onClose }: { shape: Partial<ParaS
               const rule = e.target.value as ParaShape['rule']
               // (12 pt is not 12 lines: a number of the other kind is not kept)
               const same = !!now.rule && (now.rule === 'auto') === (rule === 'auto')
-              put({ rule, line: same ? now.line : text(rule ? USUAL_LINE[rule] : undefined) })
+              put({ rule, line: same ? now.line : rule === opened.rule ? opened.line : text(rule ? USUAL_LINE[rule] : undefined) })
             }}
           >
             {!opened.rule && <option value="" />}
