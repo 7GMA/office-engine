@@ -5,7 +5,8 @@ import type { BorderKind, FmtPatch } from '../../core/xlsx/types'
 import { currencyFormat } from '../../core/number-input'
 import { useLocale } from '../common/locale'
 import { EditorBar, useViewer } from '../common/Slots'
-import { Btn, ColorBtn, Dropdown, fontOptions, Icon, Menu, Pop, PromptBox, Select, Sep, SizeBox, useDismiss, type DropOption, type IconName } from '../edit/Toolbar'
+import { usePopup } from '../edit/popup'
+import { Btn, ColorBtn, Dropdown, fontOptions, Icon, Menu, Pop, PromptBox, Select, Sep, SizeBox, type DropOption, type IconName } from '../edit/Toolbar'
 import { useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
@@ -109,7 +110,7 @@ const CUSTOM = '\u0000custom'
 function NumberFormat({ format, onPick }: { format: string; onPick: (code: string) => void }) {
   const [typing, setTyping] = useState(false)
   const ref = useRef<HTMLSpanElement>(null)
-  useDismiss(ref, typing, () => setTyping(false))
+  const { close, wrap } = usePopup(ref, typing, () => setTyping(false))
   const t = useStrings()
   const known = FORMATS.find((x) => x.value === format)
   const options: DropOption<string>[] = [
@@ -118,16 +119,16 @@ function NumberFormat({ format, onPick }: { format: string; onPick: (code: strin
     { value: CUSTOM, label: t.xlsx.customFormat, sep: true },
   ]
   return (
-    <span ref={ref} className="de-tb-color">
+    <span ref={ref} className="de-tb-color" {...wrap}>
       <Select title={t.xlsx.numberFormat(t.xlsx.formats[known?.k ?? 'custom'])} width={96} menuWidth={270} value={format} options={options} onChange={(v) => (v === CUSTOM ? setTyping(true) : onPick(v))} />
       {typing && (
-        <div className="de-tb-pop" role="dialog" aria-label={t.xlsx.customFormatTitle} onKeyDown={(e) => e.key === 'Escape' && setTyping(false)}>
+        <div className="de-tb-pop" role="dialog" aria-label={t.xlsx.customFormatTitle}>
           <PromptBox
             placeholder={t.xlsx.formatCode}
             initial={format === 'General' ? '' : format}
             ok={t.common.apply}
             onOk={(v) => {
-              setTyping(false)
+              close()
               // (a format code holds 255 characters at most)
               onPick(v.trim().slice(0, 255) || 'General')
             }}

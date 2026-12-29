@@ -3,7 +3,6 @@ import {
   createContext,
   Fragment,
   isValidElement,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -15,16 +14,18 @@ import {
   type CSSProperties,
   type ReactElement,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import { fontSize } from './format-values'
 import { focusWithSelection } from './input'
+import { useDismiss, useOnlyPopup, usePopup } from './popup'
 import { cssColor } from '../../core/color'
 import { useStrings } from '../strings'
 import { useHostUI, type ButtonProps, type SelectProps } from '../ui'
 import { inputLocale, numberText, parseNumber } from '../../core/number-input'
 import { useLocale } from '../common/locale'
 import { cleanName } from '../../core/names'
+
+export { useDismiss }
 
 const BORDER_GRID = <path d="M4 4h16v16H4zM12 4v16M4 12h16" strokeDasharray="1.2 2.6" opacity={0.5} strokeWidth={1.4} />
 
@@ -220,7 +221,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 const keep = (e: React.MouseEvent) => e.preventDefault()
 
 /** popover panel kept inside the viewport horizontally */
-function PopBox(props: { className?: string; children: ReactNode; onMouseDown?: (e: React.MouseEvent) => void }) {
+function PopBox(props: { className?: string; title: string; children: ReactNode; onMouseDown?: (e: React.MouseEvent) => void }) {
   const ref = useRef<HTMLDivElement>(null)
   const [dx, setDx] = useState(0)
   useLayoutEffect(() => {
@@ -232,39 +233,10 @@ function PopBox(props: { className?: string; children: ReactNode; onMouseDown?: 
     else if (r.left < 8) setDx(8 - r.left)
   }, [])
   return (
-    <div ref={ref} className={props.className ?? 'de-tb-pop'} style={dx ? { transform: `translateX(${dx}px)` } : undefined} onMouseDown={props.onMouseDown}>
+    <div ref={ref} className={props.className ?? 'de-tb-pop'} role="group" aria-label={props.title} style={dx ? { transform: `translateX(${dx}px)` } : undefined} onMouseDown={props.onMouseDown}>
       {props.children}
     </div>
   )
-}
-
-/** Closes on outside mousedown; attach the returned capture handler to the popup's wrapper for React portals. */
-export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
-  const cb = useRef(close)
-  const insideEvents = useRef(new WeakSet<Event>())
-  cb.current = close
-  const onMouseDownCapture = useCallback((e: React.MouseEvent) => {
-    insideEvents.current.add(e.nativeEvent)
-  }, [])
-  useEffect(() => {
-    if (!open) return
-    let active = true
-    const on = (e: MouseEvent) => {
-      const el = ref.current
-      if (!el || e.composedPath().includes(el)) return
-      // React capture follows the logical tree through portals. Wait for it even if bubbling is stopped.
-      setTimeout(() => {
-        if (active && !insideEvents.current.has(e)) cb.current()
-        insideEvents.current.delete(e)
-      }, 0)
-    }
-    window.addEventListener('mousedown', on, true)
-    return () => {
-      active = false
-      window.removeEventListener('mousedown', on, true)
-    }
-  }, [open, ref])
-  return onMouseDownCapture
 }
 
 function DefaultButton(props: ButtonProps) {
@@ -389,6 +361,7 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
   const sel = check ? options.findIndex((o) => o.value === props.value) : -1
   const current = sel >= 0 ? options[sel] : undefined
   const onMouseDownCapture = useDismiss(ref, open, () => setOpen(false))
+  useOnlyPopup(ref, open, () => setOpen(false))
 
   const pick = (o: DropOption<T> | undefined) => {
     if (!o || o.disabled) return
@@ -692,8 +665,8 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   const [more, setMore] = useState(false)
   const moreRef = useRef<HTMLSpanElement>(null)
   const moreWidth = useRef(0)
-  const onMouseDownCapture = useDismiss(moreRef, more, () => setMore(false))
-  const closeMore = useCallback(() => setMore(false), [])
+  // (it stays open for one command after the other: its keys are its own once the keyboard is in it, before that they are the document's)
+  const { close: closeMore, wrap } = usePopup(moreRef, more, () => setMore(false), { keepArrows: true })
   const measured = fit.measurement === measurement
   const cut = measured ? fit.cut : items.length
 
@@ -749,10 +722,10 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
         </span>
       ))}
       {(!measured || rest.length > 0) && (
-        <span ref={moreRef} className="de-tb-color de-ebar-morewrap" onMouseDownCapture={onMouseDownCapture} style={!measured ? { visibility: 'hidden' } : undefined}>
+        <span ref={moreRef} className="de-tb-color de-ebar-morewrap" {...wrap} style={!measured ? { visibility: 'hidden' } : undefined}>
           <ToolButton title={t.toolbar.moreTools} iconName="more" expanded={more} onClick={() => setMore((m) => !m)} />
           {more && (
-            <PopBox className="de-tb-pop de-ebar-more">
+            <PopBox className="de-tb-pop de-ebar-more" title={t.toolbar.moreTools}>
               <MoreContext.Provider value={closeMore}>
                 {rest.map((el, i) => (
                   <span key={i} className="de-ebar-it">
@@ -817,7 +790,7 @@ export function ColorBtn(props: { icon: IconName; title: string; value?: string;
   const ref = useRef<HTMLSpanElement>(null)
   const pickerRef = useRef<HTMLInputElement>(null)
   const custom = useSyncExternalStore(subscribeCustom, getCustomColors, getCustomColors)
-  const onMouseDownCapture = useDismiss(ref, open, () => setOpen(false))
+  const { close, wrap } = usePopup(ref, open, () => setOpen(false), { disabled: props.disabled })
   const onPick = useRef(props.onPick)
   onPick.current = props.onPick
   const cur = props.value?.toLowerCase()
@@ -841,29 +814,34 @@ export function ColorBtn(props: { icon: IconName; title: string; value?: string;
     const el = pickerRef.current
     if (!el) return
     el.value = cur && HEX6.test(cur) ? cur : (custom[0] ?? '#000000')
-    setOpen(false)
+    close()
     try {
       el.showPicker()
     } catch {
       el.click()
     }
   }
-  const swatch = (c: string) => (
-    <button key={c} type="button" title={c} className={cur === c ? 'on' : undefined} style={{ background: c }} onClick={() => (props.onPick(c), setOpen(false))} />
-  )
+  const palette = props.palette ?? PALETTE
+  // one stop for Tab in each grid (the arrows move in it): the colour there is, else the first
+  const swatch = (c: string, _: number, all: string[]) => {
+    const name = (t.toolbar.colors as Record<string, string | undefined>)[c] ?? c
+    return (
+      <button key={c} type="button" title={name} aria-label={name} data-color={c} aria-pressed={cur === c} tabIndex={c === (all.includes(cur ?? '') ? cur : all[0]) ? 0 : -1} className={cur === c ? 'on' : undefined} style={{ background: c }} onClick={() => (props.onPick(c), close())} />
+    )
+  }
   return (
-    <span ref={ref} className="de-tb-color" onMouseDownCapture={onMouseDownCapture}>
+    <span ref={ref} className="de-tb-color" {...wrap}>
       <ToolButton title={props.title} iconName={props.icon} expanded={open} disabled={props.disabled} onClick={() => setOpen((o) => !o)}>
         <span className="de-tb-swatch" style={{ background: cssColor(props.value) ?? 'transparent' }} />
       </ToolButton>
       {/* kept mounted while the OS picker is open (the popover closes) */}
       <input ref={pickerRef} type="color" className="de-tb-native" tabIndex={-1} aria-hidden />
       {open && !props.disabled && (
-        <PopBox onMouseDown={keep}>
-          <button type="button" className="de-tb-none" onClick={() => (props.onPick(null), setOpen(false))}>
+        <PopBox title={props.title} onMouseDown={keep}>
+          <button type="button" className="de-tb-none" onClick={() => (props.onPick(null), close())}>
             {props.noneLabel ?? t.common.none}
           </button>
-          <div className="de-tb-grid">{(props.palette ?? PALETTE).map(swatch)}</div>
+          <div className="de-tb-grid">{palette.map(swatch)}</div>
           <div className="de-tb-custom">{t.toolbar.custom}</div>
           <div className="de-tb-grid">
             {custom.map(swatch)}
@@ -913,35 +891,47 @@ export function Menu(props: { title: string; label: string; icon?: IconName; ite
 export function Pop(props: { icon: IconName; title: string; children: (close: () => void) => ReactNode; active?: boolean; disabled?: boolean; chevron?: boolean }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLSpanElement>(null)
-  const onMouseDownCapture = useDismiss(ref, open, () => setOpen(false))
+  const { close, wrap } = usePopup(ref, open, () => setOpen(false), { disabled: props.disabled })
   return (
-    <span ref={ref} className="de-tb-color" onMouseDownCapture={onMouseDownCapture}>
+    <span ref={ref} className="de-tb-color" {...wrap}>
       <ToolButton title={props.title} iconName={props.icon} active={props.active} expanded={open} disabled={props.disabled} extraClass={props.chevron ? 'de-tb-chev' : undefined} onClick={() => setOpen((o) => !o)}>
         {props.chevron && <Icon name="chevron" size={14} />}
       </ToolButton>
-      {open && (
-        <PopBox onMouseDown={(e) => (e.target as HTMLElement).closest('input, textarea') || e.preventDefault()}>
-          {props.children(() => setOpen(false))}
+      {open && !props.disabled && (
+        <PopBox title={props.title} onMouseDown={(e) => (e.target as HTMLElement).closest('input, textarea') || e.preventDefault()}>
+          {props.children(close)}
         </PopBox>
       )}
     </span>
   )
 }
 
-/** rows × cols picker for new tables */
+/** rows × cols picker for new tables; the size under it is that of the cell under the pointer, or of the one the keyboard is on */
 export function GridPicker({ onPick }: { onPick: (r: number, c: number) => void }) {
-  const [hover, setHover] = useState<[number, number]>([0, 0])
+  const [at, setAt] = useState<[number, number]>([0, 0])
   const t = useStrings()
   return (
     <div>
-      <div className="de-gridpick" onMouseLeave={() => setHover([0, 0])}>
+      <div className="de-gridpick" onMouseLeave={() => setAt([0, 0])} onBlur={() => setAt([0, 0])}>
         {Array.from({ length: 64 }, (_, i) => {
           const r = Math.floor(i / 8) + 1
           const c = (i % 8) + 1
-          return <button key={i} type="button" className={r <= hover[0] && c <= hover[1] ? 'on' : ''} onMouseEnter={() => setHover([r, c])} onMouseDown={keep} onClick={() => onPick(r, c)} />
+          return (
+            <button
+              key={i}
+              type="button"
+              aria-label={t.toolbar.tableCells(c, r)}
+              tabIndex={i ? -1 : 0}
+              className={r <= at[0] && c <= at[1] ? 'on' : ''}
+              onMouseEnter={() => setAt([r, c])}
+              onFocus={() => setAt([r, c])}
+              onMouseDown={keep}
+              onClick={() => onPick(r, c)}
+            />
+          )
         })}
       </div>
-      <div className="de-gridpick-label">{hover[0] ? `${hover[0]} × ${hover[1]}` : t.toolbar.tableSize}</div>
+      <div className="de-gridpick-label">{at[0] ? t.toolbar.tableCells(at[1], at[0]) : t.toolbar.tableSize}</div>
     </div>
   )
 }
