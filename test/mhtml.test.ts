@@ -189,6 +189,8 @@ describe('the pictures of an MHTML page', () => {
     expect(of('<img srcset="a.png 100w, b.gif 200w,https://x.org/c.png 300w" src="a.png">')).toBe(`<img srcset="${DATA} 100w, ${DATA_GIF} 200w" src="${DATA}">`)
     expect(of('<img src="gone.png" srcset="gone.png, b.gif 2x">')).toBe(`<img src="${DATA_GIF}" srcset="${DATA_GIF} 2x">`)
     expect(of(`<img src="${DATA}" srcset='gone.png 2x, ${DATA_GIF} 3x'>`)).toBe(`<img src="${DATA}" srcset="${DATA_GIF} 3x">`)
+    // (both given as data: one is not the other)
+    expect(of(`<img src="${DATA}" srcset="${DATA_GIF}">`)).toBe(`<img src="${DATA}" srcset="${DATA_GIF}">`)
     expect(of('<picture><source srcset="a.webp" type="image/webp"><img src="a.png"></picture>')).toBe(`<picture><source  type="image/webp"><img src="${DATA}"></picture>`)
     expect(of('<picture><source srcset="a.png"><img src="gone.png"></picture>')).toBe(`<picture><source srcset="${DATA}"><img src="${DATA}"></picture>`)
     // none of them is here: as it was
@@ -283,6 +285,7 @@ describe('the pictures of an MHTML page', () => {
       return [paras[0].runs.map((r) => r.t).join(' '), warnings]
     }
     expect(await show('<img src="gone.png" srcset="i.png 2x">')).toEqual(['text img', []])
+    expect(await show('<picture><source srcset="i.png 2x"><img src="gone.png"></picture>')).toEqual(['text img', []])
     expect(await show('<img srcset="i.png 2x">')).toEqual(['text', ['Pictures of this web page that are not shown, and that a save keeps: i.png']])
     // (an SVG is none the document can show)
     const { said } = html(mht([page('<img src="gone.png" srcset="i.svg 2x">'), part({ type: 'image/svg+xml', body: '<svg/>', more: 'Content-Location: file:///C:/i.svg' })]))

@@ -154,10 +154,13 @@
  *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
  *   presentation has its time in UTC
  * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
- * - 69: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
+ * - 68: a paragraph of a slide's text can carry a link to an address (`oeLink`), which gets its relationship where the
+ *   paragraph is written; an edit of a text can say the scale by which it now shrinks to fit (`size.shrink`), which is
+ *   written into the shape
+ * - 79: a web page saved as one file (MHTML) opens as another document, with its pictures (each copy converts the upload
  *   itself). The history of a room of an HTML file made before is not applied to it: see `HTML_REV`
  */
-export const OPS_REV = 69
+export const OPS_REV = 79
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -165,8 +168,8 @@ export const OPS_REV = 69
  */
 export const MARKDOWN_REV = 10
 
-/** the same for the document an HTML file opens as (49 and 69 changed it, with no release between them) */
-export const HTML_REV = 69
+/** the same for the document an HTML file opens as (49 and 79 changed it, with no release between them) */
+export const HTML_REV = 79
 
 /** what a client that edits this document needs of the operations a room holds (0: any) */
 export const needsRev = (info: { imported?: string; kind?: string } | undefined): number =>
