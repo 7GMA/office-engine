@@ -140,6 +140,8 @@ export interface XlsxPresence {
   range: Range
   ar: number
   ac: number
+  /** every selected range, where there are several (`range` is the one with the active cell) */
+  ranges?: Range[]
 }
 
 /** what XlsxView publishes about the local selection */
@@ -148,6 +150,8 @@ export interface XlsxLocalSel {
   range: Range
   ar: number
   ac: number
+  /** every selected range, where there are several (`range` is the one with the active cell) */
+  ranges?: Range[]
 }
 
 export class XlsxCollab implements Adapter<XOp> {
@@ -185,7 +189,7 @@ export class XlsxCollab implements Adapter<XOp> {
     this.offLocal = onLocal(client, (d) => {
       const s = d as XlsxLocalSel
       const sheet = this.path(s.sheet)
-      if (sheet) this.onPresence?.({ k: 'xlsx', sheet, range: s.range, ar: s.ar, ac: s.ac })
+      if (sheet) this.onPresence?.({ k: 'xlsx', sheet, range: s.range, ar: s.ar, ac: s.ac, ...(s.ranges ? { ranges: s.ranges } : {}) })
     })
   }
 
@@ -236,8 +240,11 @@ export class XlsxCollab implements Adapter<XOp> {
       }
       case 'xlsx.addRow':
         return this.addRow(a[0], a[1], null)
-      case 'xlsx.format':
-        return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
+      case 'xlsx.format': {
+        if (!Array.isArray(a[1])) return this.local({ t: 'fmt', id: this.id(), sheet: this.path(a[0]), range: a[1], patch: a[2] })
+        const sheet = this.path(a[0])
+        return this.joined((a[1] as Range[]).map((range): XOp => ({ t: 'fmt', id: this.id(), sheet, range, patch: a[2] })))
+      }
       case 'xlsx.sheetOp': {
         const o = a[1] as SheetOp
         // (columns widened for what an edit wrote: no step of one's own to undo, nor the end of what can be redone, and
@@ -274,8 +281,12 @@ export class XlsxCollab implements Adapter<XOp> {
       }
       case 'xlsx.pasteTable':
         return this.client.direct('xlsx.tableOps', a[0], a[1], a[2], a[3]).then((ops) => this.several(a[0], ops, true))
-      case 'xlsx.sheetOps':
-        return this.several(a[0], a[1])
+      case 'xlsx.sheetOps': {
+        if (!a[2]) return this.several(a[0], a[1])
+        const sheet = this.path(a[0])
+        // (one refused on a protected sheet refuses them all, before any is sent)
+        return this.client.direct('xlsx.vet', a[0], a[1]).then(() => this.joined((a[1] as SheetOp[]).map((op): XOp => ({ t: 'sheet', id: this.id(), sheet, op }))))
+      }
       case 'xlsx.replace':
         return this.local({ t: 'replace', id: this.id(), sheet: this.path(a[0]), query: a[1], by: a[2], opts: a[3], at: a[4] })
       case 'xlsx.bookOp':
@@ -348,6 +359,17 @@ export class XlsxCollab implements Adapter<XOp> {
     }
     const last = [...all].reverse().find((x): x is PromiseFulfilledResult<XlsxEditResult | null> => x.status === 'fulfilled')
     return last?.value ?? null
+  }
+
+  /**
+   * The operations of one command on several ranges: one batch, done all or none (see `CollabSession.submitAll`), and
+   * one step of undo, however many they are.
+   */
+  private async joined(ops: XOp[]): Promise<XlsxEditResult | null> {
+    if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
+    const results = (await this.step(ops, undefined, true)).filter((r): r is XlsxEditResult => !!r)
+    const answer = results.pop()
+    return answer ? { ...answer, ...(results.length ? { earlier: results } : {}) } : null
   }
 
   /** whether the session is live (set by it) */
@@ -462,8 +484,8 @@ export class XlsxCollab implements Adapter<XOp> {
     return this.step([op], after).then(([r]) => r)
   }
 
-  /** makes `ops` as one step of undo (of the operation `after`, if it says one) */
-  private step(ops: XOp[], after?: string): Promise<unknown[]> {
+  /** makes `ops` as one step of undo (of the operation `after`, if it says one); `many`: a step of more than two */
+  private step(ops: XOp[], after?: string, many = false): Promise<unknown[]> {
     this.done++
     const entries = ops.map((op, i): UndoEntry | undefined => {
       const of = i ? ops[0].id : after
@@ -473,7 +495,7 @@ export class XlsxCollab implements Adapter<XOp> {
         this.steps.set(op, entry)
         return entry
       }
-      return isStructural(op) ? undefined : { kind: 'op', id: op.id, ...(op.t === 'sheet' && (op.op.op === 'paste' || op.op.op === 'fill' || op.op.op === 'sort') ? { block: true as const } : {}), ...(of !== undefined ? { with: of } : {}) }
+      return isStructural(op) ? undefined : { kind: 'op', id: op.id, ...(op.t === 'sheet' && (op.op.op === 'paste' || op.op.op === 'fill' || op.op.op === 'sort') ? { block: true as const } : {}), ...(of !== undefined ? { with: of } : {}), ...(many ? { table: true as const } : {}) }
     })
     for (const e of entries) if (e) this.undoStack.push(e)
     const redo = this.redoStack

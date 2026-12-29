@@ -181,6 +181,18 @@ describe('what a file for Excel may have', () => {
   const over = (n: number) => ({ r0: 0, c0: 7, r1: n - 1, c1: 7 })
   const add = (o: Opened, n: number, to: LinkHeld | null = { to: 'https://site.test' }, g = over(n)) => o.engine.call('xlsx.sheetOp', [0, { op: 'link', range: g, link: to }])
 
+  test('two ranges at once, with room for one: neither gets it; with room for both, one Undo takes both off', async () => {
+    const o = await openBook(await book({ sheets: sheets({ tail: many(MOST - 5) }) }))
+    const both = (n: number) => o.engine.call('xlsx.sheetOps', [0, [over(4), { ...over(n), c0: 9, c1: 9 }].map((g) => ({ op: 'link', range: g, link: { to: 'https://site.test' } })), true])
+    await expect(both(4)).rejects.toThrow('Too many links')
+    expect(await count(o)).toBe(MOST - 5)
+    expect(await look(o, 'H1')).toBe(PLAIN)
+    await both(1)
+    expect(await count(o)).toBe(MOST)
+    await o.engine.call('xlsx.undo', [])
+    expect(await count(o)).toBe(MOST - 5)
+  })
+
   test('an address, or a place in the workbook, of 2,079 characters; a longer one is refused, or, typed, stays text', async () => {
     const o = await openBook(await book({ sheets: sheets() }))
     const long = (n: number) => 'https://site.test/'.padEnd(n, 'a')

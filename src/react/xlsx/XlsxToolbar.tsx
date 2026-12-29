@@ -167,6 +167,9 @@ export function XlsxToolbar(props: {
   /** puts a filter on the table around the selection, or takes the sheet's filter off; without it the toolbar has no Filter button */
   onFilter?: () => void
   onRows: (k: 'rowAbove' | 'rowBelow' | 'colLeft' | 'colRight' | 'delRow' | 'delCol' | 'hideRows' | 'hideCols' | 'unhideRows' | 'unhideCols') => void
+  /** the selected ranges name no rows / columns (whole columns / rows among several): those commands are off */
+  noRows?: boolean
+  noColumns?: boolean
   onFind: () => void
   /** opens the Data validation dialog for the selected cells; without it the toolbar has no button for it */
   onValidation?: () => void
@@ -270,16 +273,16 @@ export function XlsxToolbar(props: {
         label={t.xlsx.rowsMenu}
         icon="rowAdd"
         items={[
-          { value: 'rowAbove', label: t.table.rowAbove, icon: 'rowAbove' },
-          { value: 'rowBelow', label: t.table.rowBelow, icon: 'rowBelow' },
-          { value: 'colLeft', label: t.table.colLeft, icon: 'colLeft' },
-          { value: 'colRight', label: t.table.colRight, icon: 'colRight' },
-          { value: 'delRow', label: t.xlsx.delRows, icon: 'delRow', sep: true },
-          { value: 'delCol', label: t.xlsx.delCols, icon: 'delCol' },
-          { value: 'hideRows', label: t.xlsx.hideRows, icon: 'hide', sep: true },
-          { value: 'hideCols', label: t.xlsx.hideCols, icon: 'hide' },
-          { value: 'unhideRows', label: t.xlsx.unhideRows, icon: 'view' },
-          { value: 'unhideCols', label: t.xlsx.unhideCols, icon: 'view' },
+          { value: 'rowAbove', label: t.table.rowAbove, icon: 'rowAbove', disabled: props.noRows },
+          { value: 'rowBelow', label: t.table.rowBelow, icon: 'rowBelow', disabled: props.noRows },
+          { value: 'colLeft', label: t.table.colLeft, icon: 'colLeft', disabled: props.noColumns },
+          { value: 'colRight', label: t.table.colRight, icon: 'colRight', disabled: props.noColumns },
+          { value: 'delRow', label: t.xlsx.delRows, icon: 'delRow', sep: true, disabled: props.noRows },
+          { value: 'delCol', label: t.xlsx.delCols, icon: 'delCol', disabled: props.noColumns },
+          { value: 'hideRows', label: t.xlsx.hideRows, icon: 'hide', sep: true, disabled: props.noRows },
+          { value: 'hideCols', label: t.xlsx.hideCols, icon: 'hide', disabled: props.noColumns },
+          { value: 'unhideRows', label: t.xlsx.unhideRows, icon: 'view', disabled: props.noRows },
+          { value: 'unhideCols', label: t.xlsx.unhideCols, icon: 'view', disabled: props.noColumns },
         ]}
         onPick={(v) => props.onRows(v as 'rowAbove')}
       />

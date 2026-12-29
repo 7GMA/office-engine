@@ -1,4 +1,5 @@
 import { OpcPackage, relOfType, type Rels } from '../opc'
+import { bandsOf, type Band } from './areas'
 import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import { readDateOrder } from './date-order'
@@ -1243,6 +1244,18 @@ async function tabColorOf(pkg: OpcPackage, path: string, theme: Theme | undefine
   return tabColorIn(head, theme, indexed)
 }
 
+/** whether column `c` is in one of the runs, which are in order */
+function inColumns(runs: [number, number][], c: number): boolean {
+  let [lo, hi] = [0, runs.length - 1]
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (c < runs[mid][0]) hi = mid - 1
+    else if (c > runs[mid][1]) lo = mid + 1
+    else return true
+  }
+  return false
+}
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -2034,21 +2047,28 @@ export class XlsxWorkbook {
    * the sheet's filter hides are left out, as Excel's status bar does (rows hidden by hand still count). A sheet read
    * by pages is read up to `pagedLimit` rows from the first of the range: past that the figures say `partial`.
    */
-  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
+  async stats(sheet: number, range: Range | Range[], pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
     const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
     const d = this.sheetsData.get(sheet)
     if (!d) return out
     await this.settled()
-    const r0 = Math.max(0, range.r0)
-    // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
-    let r1 = Math.min(lastRowOf(range), Math.max(d.maxRow, d.rows.length - 1))
-    const c0 = Math.max(0, range.c0)
-    const c1 = Math.min(MAX_COL - 1, range.c1)
-    if (r1 < r0 || c1 < c0) return out
-    if (d.pages && r1 - r0 + 1 > pagedLimit) {
-      r1 = r0 + pagedLimit - 1
-      out.partial = true
+    // (several ranges: their cells, each once, as bands of rows; a paged sheet is read for so many rows of them)
+    let left = pagedLimit
+    const bands: Band[] = []
+    for (const g of bandsOf(Array.isArray(range) ? range : [range])) {
+      const r0 = Math.max(0, g.r0)
+      // (to the sheet's own last row: a text file, read by pages or held in memory, can have more rows than a workbook)
+      let r1 = Math.min(lastRowOf(g), Math.max(d.maxRow, d.rows.length - 1))
+      const cols = g.cols.map(([a, b]): [number, number] => [Math.max(0, a), Math.min(MAX_COL - 1, b)]).filter(([a, b]) => b >= a)
+      if (r1 < r0 || !cols.length) continue
+      if (d.pages && r1 - r0 + 1 > left) {
+        r1 = r0 + left - 1
+        out.partial = true
+      }
+      if (r1 >= r0) bands.push({ r0, r1, cols })
+      left -= r1 - r0 + 1
     }
+    if (!bands.length) return out
     const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
@@ -2057,11 +2077,11 @@ export class XlsxWorkbook {
     let active: number | undefined
     // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
     let lost = 0
-    const scan = (r: number, row: unknown[]) => {
+    const scan = (cols: [number, number][], r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
         const c = row[k] as number
-        if (c < c0 || c > c1) continue
+        if (!inColumns(cols, c)) continue
         const t = row[k + 1] as number
         const v = row[k + 2]
         const formula = d.formulas.has(r * MAX_COL + c)
@@ -2086,21 +2106,23 @@ export class XlsxWorkbook {
         }
       }
     }
-    if (!d.pages) {
-      const last = Math.min(r1, d.rows.length - 1)
-      for (let r = r0; r <= last; r++) {
-        const row = d.rows[r]
-        if (row) scan(r, row)
-      }
-    } else {
-      // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
-      const size = d.pages.size
-      for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
-        const rows = await d.pages.peek(p)
-        const base = p * size
-        for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
-          const row = rows[i]
-          if (row) scan(base + i, row)
+    for (const { r0, r1, cols } of bands) {
+      if (!d.pages) {
+        const last = Math.min(r1, d.rows.length - 1)
+        for (let r = r0; r <= last; r++) {
+          const row = d.rows[r]
+          if (row) scan(cols, r, row)
+        }
+      } else {
+        // a sheet too large for memory: a page at a time, like `find`, so a whole-sheet selection does not pin them all
+        const size = d.pages.size
+        for (let p = Math.floor(r0 / size); p * size <= r1; p++) {
+          const rows = await d.pages.peek(p)
+          const base = p * size
+          for (let i = Math.max(0, r0 - base); i < rows.length && base + i <= r1; i++) {
+            const row = rows[i]
+            if (row) scan(cols, base + i, row)
+          }
         }
       }
     }
