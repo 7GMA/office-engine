@@ -190,9 +190,19 @@ test('a mark in the text of a link: the link stays as it is written when somethi
     expect(await edited(`a ${link} b[^1]\n\nEnd\n\n[^1]: Note.\n`, (d) => opInsert(d.ed, caret(spot(d, 'End')), '!'))).toEqual({ text: `a ${link} b[^1]\n\nEnd!\n\n[^1]: Note.\n`, lost: [] })
 })
 
+test('a mark in the text of a link: the paragraph edited, or the link copied, it is one link still, with its title', async () => {
+  for (const link of ['[li[^1]nk](https://e.org "T")', '[li[^1]nk][r]', '[li$x$nk](https://e.org "T")']) {
+    const md = `a ${link} b\n\nEnd\n\n[^1]: Note.\n\n[r]: https://e.org "T"\n`
+    expect(await edited(md, (d) => opInsert(d.ed, caret(spot(d, 'a ')), 'Q'))).toEqual({ text: md.replace('a ', 'a Q'), lost: [] })
+  }
+  // (another text: the address stands, the mark too)
+  const md = 'a [li[^1]nk](https://e.org) b\n\n[^1]: Note.\n'
+  expect(await edited(md, (d) => opInsert(d.ed, caret({ pa: '0', o: 3 }), '!'))).toEqual({ text: md.replace('li', 'l!i'), lost: [] })
+})
+
 test('text with marks copied, cut or dragged within the document keeps them, as often as it is put in', async () => {
   const defs = '\n\n[^1]: One.\n\n[^b]: Two.\n'
-  for (const text of ['one[^1]', '**bo[^1]ld**', 'x $y$[^1]', 'one[^1][^b]', 'one[^1] and[^1]'])
+  for (const text of ['one[^1]', '**bo[^1]ld**', '[li[^1]nk](https://e.org "T")', 'x $y$[^1]', 'one[^1][^b]', 'one[^1] and[^1]'])
     for (const how of ['copy', 'cut', 'drag'] as const) {
       const md = `S ${text} z[^b]\n\nEnd${defs}`
       const d = await open(md)

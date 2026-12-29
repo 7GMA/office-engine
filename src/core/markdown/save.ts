@@ -138,7 +138,8 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
       }
       if (!link && r.href && !(own && endsThere(runs, i + 1))) {
         let j = i
-        while (j < to && runs[j].href === r.href && runs[j].link === r.link) j++
+        // (a formula and a footnote's mark have no address of their own; the link of the file goes around them)
+        while (j < to && runs[j].link === r.link && (runs[j].href === r.href || (r.link && (runs[j].math || runs[j].note)))) j++
         const href = r.href
         const c = r.link
         end = j

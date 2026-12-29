@@ -97,6 +97,7 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
         if (!c.bare) {
           // (a formula or a footnote's mark in its text has no link here: the text on both sides is still one)
           if (end < 0 || at.slice(end, from).some((r) => !r.math && !r.note)) out.shown.push(c)
+          else for (let k = end; k < from; k++) linked[k] = c
           end = to
           for (let k = from; k < to; k++) linked[k] = c
         }
