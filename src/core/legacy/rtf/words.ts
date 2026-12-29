@@ -743,6 +743,9 @@ def('facingp', (r) => {
 def('margmirror', (r) => {
   r.doc.mirror = true
 })
+def('htmautsp', (r) => {
+  r.doc.htmlSpace = true
+})
 /** a word about the section: only the body's text has one (Word writes \sectd after a field in a header too) */
 const sec = (f: Fn): Fn => (r, p, has) => {
   if (r.st.story === r.body) f(r, p, has)

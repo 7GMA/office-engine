@@ -10,6 +10,8 @@ export interface Env {
   size: number
   /** the decimal symbol of the document (`DocxMeta.decimal`) */
   decimal?: string
+  /** the spaces of two paragraphs are added up (see `DocxMeta`) */
+  addSpace?: boolean
   /** told of text no font file serves (set in Helvetica) */
   missing(font: string): void
   warn(text: string): void

@@ -231,6 +231,7 @@ class Packager {
       autoHyphenation: m.autoHyphenation,
       defaultTab: m.defaultTab,
       evenAndOddHeaders: m.facingPages,
+      addSpace: m.addSpace,
       notePr:
         noteProps('footnotePr', going(sep.ftn), 'decimal', m.footnotes.length ? refs('footnote') : '') +
         noteProps('endnotePr', going(sep.aftn), 'lowerRoman', m.endnotes.length ? refs('endnote') : ''),

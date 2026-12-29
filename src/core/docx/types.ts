@@ -60,6 +60,9 @@ export interface ParaStyle {
   indFirst?: number
   before?: number
   after?: number
+  /** the space is automatic (w:beforeAutospacing, w:afterAutospacing): what it comes to is said by `spaceOf` */
+  beforeAuto?: boolean
+  afterAuto?: boolean
   line?: number
   lineRule?: 'auto' | 'exact' | 'atLeast'
   shd?: string
@@ -327,6 +330,8 @@ export interface ListMarker {
   jc?: 'right' | 'center'
   /** the number the marker is of, and its format (w:numFmt): what a download tells a list's numbering by */
   num?: { n: number; fmt: string }
+  /** the list the paragraph is an item of (w:numId) */
+  list?: string
 }
 
 export interface Paragraph {
@@ -737,6 +742,11 @@ export interface DocxMeta {
   decimal?: string
   /** lines under text go on under the spaces a line ends with (w:ulTrailSpace: Word's "draw underline on trailing spaces") */
   ulTrail?: boolean
+  /**
+   * the space after a paragraph and the space before the next are added up (w:doNotUseHTMLParagraphAutoSpacing); absent:
+   * the larger of the two is between them
+   */
+  addSpace?: boolean
   /** final page setup known (end of document reached) */
   final?: boolean
   /** how the last section (the body's sectPr) starts after the one before it: 'nextPage', 'continuous'… */

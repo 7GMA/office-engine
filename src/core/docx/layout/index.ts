@@ -75,6 +75,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     font: input.meta.font ?? '"Times New Roman", serif',
     size: input.meta.sz ?? 10,
     decimal: input.meta.decimal,
+    addSpace: input.meta.addSpace,
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
     warn,
     authorColor: (author) => {

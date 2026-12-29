@@ -510,7 +510,7 @@ export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { 
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }) },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }), list: num.numId },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -1725,6 +1725,7 @@ export class DocxDocument {
       // (one character, and a mark: a damaged value says nothing)
       const decimal = kid(settings, 'decimalSymbol')?.a.val
       if (decimal?.length === 1 && /[^\s\p{L}\p{N}"\\]/u.test(decimal)) doc.decimal = decimal
+      doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -1761,6 +1762,8 @@ export class DocxDocument {
   decimal?: string
   /** the file has the lines under text drawn under the spaces a line ends with (w:ulTrailSpace) */
   ulTrail = false
+  /** the file has the spaces of two paragraphs added up (w:doNotUseHTMLParagraphAutoSpacing) */
+  addSpace = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
   noteFmt = { foot: 'decimal', end: 'lowerRoman' }
   noteStart = { foot: 1, end: 1 }
@@ -2018,6 +2021,7 @@ export class DocxDocument {
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
+      ...(this.addSpace ? { addSpace: true } : {}),
     }
     let pending: Block[] = []
     let finalSect: XEl | undefined

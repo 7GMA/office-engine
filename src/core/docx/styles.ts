@@ -2,6 +2,7 @@ import { BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
+import { AUTO_SPACE } from './spacing'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TabLeader, TabStop } from './types'
 import { dict } from '../dict'
 
@@ -148,10 +149,11 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'spacing': {
         const b = num(c.a.before)
         const a = num(c.a.after)
-        if (c.a.beforeAutospacing === '1' || c.a.beforeAutospacing === 'true') ps.before = 14
-        else if (b !== undefined) ps.before = b / 20
-        if (c.a.afterAutospacing === '1' || c.a.afterAutospacing === 'true') ps.after = 14
-        else if (a !== undefined) ps.after = a / 20
+        // (a space given takes the place of an automatic one of the style)
+        if (c.a.beforeAutospacing === '1' || c.a.beforeAutospacing === 'true') Object.assign(ps, { before: AUTO_SPACE, beforeAuto: true })
+        else if (b !== undefined) Object.assign(ps, { before: b / 20, beforeAuto: undefined })
+        if (c.a.afterAutospacing === '1' || c.a.afterAutospacing === 'true') Object.assign(ps, { after: AUTO_SPACE, afterAuto: true })
+        else if (a !== undefined) Object.assign(ps, { after: a / 20, afterAuto: undefined })
         const line = num(c.a.line)
         if (line !== undefined) {
           const rule = (c.a.lineRule as ParaStyle['lineRule']) ?? 'auto'

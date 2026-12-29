@@ -8,6 +8,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { beside, spaceOf } from '../spacing'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
@@ -190,6 +191,8 @@ class Flow {
   /** those a page was finished with last (pages in a row often show the same, once the page count is known) */
   private hfLast = new Map<string, Stack>()
   private now: Date
+  /** where the paragraphs of the body stand in it */
+  private bodyAt = new Map<Block, number>()
 
   constructor(
     private env: Env,
@@ -200,6 +203,7 @@ class Flow {
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
+    input.blocks.forEach((b, i) => this.bodyAt.set(b, i))
   }
 
   /**
@@ -590,7 +594,10 @@ class Flow {
       const r = this.roomAt(page, frame, top + t, h)
       return { ...r, top: r.top - top }
     } : undefined
-    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room)
+    // (the space around it knows the paragraphs of the sections beside its own)
+    const at = this.bodyAt.get(p)
+    const space = at === undefined ? spaceOf(p, blocks[i - 1], blocks[i + 1], this.env.addSpace) : spaceOf(p, beside(this.input.blocks, at, -1), beside(this.input.blocks, at, 1), this.env.addSpace)
+    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room)
   }
 
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
@@ -666,7 +673,8 @@ class Flow {
           page.front.length = nf
           page.back.length = nb
         }
-        for (const fo of (await this.box(p, blocks, i, frame, null)).m.floats) this.putFloat(fo, frame.x, frame.w, top + (p.ps.before ?? 0) * PX, page)
+        const free = await this.box(p, blocks, i, frame, null)
+        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = partH(pb, 0, n, false)

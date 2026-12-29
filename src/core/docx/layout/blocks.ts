@@ -6,6 +6,7 @@
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg } from '../../draw/types'
 import type { Block, Border, NoteRef, Paragraph, ParaStyle, Table, TableCell } from '../types'
+import { spaceOf } from '../spacing'
 import { columnWidths } from '../table-fit'
 import { over, type Env, type FieldValues } from './env'
 import { before, breakPara, color, drawLine, lineFrom, measurePara, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
@@ -28,7 +29,7 @@ export interface Sink {
 export interface PBox {
   m: MPara
   lines: Line[]
-  /** px: space above and below (after contextual spacing) */
+  /** px: space above and below (see `spaceOf`) */
   before: number
   after: number
   /** the border's room above and below the lines (borders and their padding) */
@@ -94,18 +95,10 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
   return hang
 }
 
-/** a paragraph's own spacing, as its neighbors leave it (contextual spacing between paragraphs of one style) */
-function spacing(p: Paragraph, prev: Block | undefined, next: Block | undefined): { before: number; after: number } {
-  const ctx = p.ps.contextual
-  const before = ctx && prev?.t === 'p' && prev.sid === p.sid ? 0 : (p.ps.before ?? 0) * PX
-  const after = ctx && next?.t === 'p' && next.sid === p.sid ? 0 : (p.ps.after ?? 0) * PX
-  return { before, after }
-}
-
-/** Lays a paragraph out `width` px wide (its column), the room floats leave given by `room`. */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room): Promise<PBox> {
+/** Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave given by `room`. */
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room): Promise<PBox> {
   const m = await measurePara(env, p, f)
-  const { before, after } = spacing(p, prev, next)
+  const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
   const joinBottom = next?.t === 'p' && joined(p.ps, next.ps)
   const padT = p.ps.bTop && !joinTop ? bw(p.ps.bTop) + bs(p.ps.bTop) : 0
@@ -290,7 +283,9 @@ export async function stack(env: Env, blocks: Block[], width: number, f: FieldVa
   for (let i = 0; i < shown.length; i++) {
     const b = shown[i]
     if (b.t === 'p') {
-      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), shown[i - 1], shown[i + 1])
+      const [prev, next] = [shown[i - 1], shown[i + 1]]
+      // (only a cell's text is nested in something)
+      const pb = await paraBox(env, b, width, f, boxHang(env, shown, i), spaceOf(b, prev, next, env.addSpace, depth > 0), prev, next)
       for (const l of pb.lines) for (const ref of l.notes) notes.push({ ref, y: y + pb.before + pb.padT + l.top })
       parts.push({
         y,

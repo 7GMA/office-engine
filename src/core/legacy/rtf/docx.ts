@@ -76,6 +76,7 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
       autoHyphenation: d.hyphenate,
       defaultTab: d.deftab,
       evenAndOddHeaders: d.facing,
+      addSpace: !d.htmlSpace,
       notePr:
         noteProps('footnotePr', { ...d.ftn, ...r.sect.ftn }, 'decimal', notes ? '<w:footnote w:id="-1"/><w:footnote w:id="0"/>' : '') +
         noteProps('endnotePr', { ...d.aftn, ...r.sect.aftn }, 'lowerRoman', ends ? '<w:endnote w:id="-1"/><w:endnote w:id="0"/>' : ''),
