@@ -740,7 +740,7 @@ export class Engine {
     pages = pages.slice(0, Math.max(1, drawn))
     const { files, platform } = pagesText(pages)
     return {
-      pages: pages.map((p, i) => ({ w: p.w, h: p.h, svg: pageToSvg(p, { words: true, fontFamily: (f) => files.get(f)!, idPrefix: `p${i}-` }) })),
+      pages: pages.map((p, i) => ({ w: p.w, h: p.h, svg: pageToSvg(p, { words: true, fontFamily: (f) => files.get(f)!, idPrefix: `p${i}-`, ...(this.turnPhotos ? { turnPhotos: true } : {}) }) })),
       fonts: [...files].map(([f, family]) => ({ family, bytes: f.sfnt(), weight: f.weight, italic: f.italic })),
       platform: [...platform],
       total,

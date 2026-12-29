@@ -31,6 +31,8 @@ function base64(b: Uint8Array): string {
 export interface SvgOptions {
   /** embed pictures (default true); false leaves their place empty */
   images?: boolean
+  /** a photo is drawn with its EXIF turn done (as `PdfOptions.turnPhotos`); else as it is stored, as Office draws it */
+  turnPhotos?: boolean
   /** the family a font file's text is written in (default the file's own name: another font of it may be installed) */
   fontFamily?: (font: Font) => string
   /**
@@ -287,5 +289,7 @@ export function pageToSvg(page: Page, opts: SvgOptions = {}): string {
   }
 
   const body = page.items.map((it) => item(it, 0, 0, '')).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n(page.w)}" height="${n(page.h)}" viewBox="0 0 ${n(page.w)} ${n(page.h)}"${attrs(common)}>${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${body}</svg>`
+  // (a browser turns a photo in an SVG picture by its tag too, unless it is told)
+  const stored = body.includes('<image ') && !opts.turnPhotos ? ' style="image-orientation:none"' : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n(page.w)}" height="${n(page.h)}" viewBox="0 0 ${n(page.w)} ${n(page.h)}"${attrs(common)}${stored}>${defs.length ? `<defs>${defs.join('')}</defs>` : ''}${body}</svg>`
 }

@@ -4,6 +4,7 @@
  */
 import { expect, test } from 'bun:test'
 import { strToU8, zipSync } from 'fflate'
+import { Engine } from '../src/core/worker/engine'
 import { exifSegment, tiff } from '../test/picture-bytes'
 import { useBrowser, viewer, type Viewer } from './harness'
 
@@ -112,4 +113,15 @@ test('a photo with a tag and the turn Word and Excel write for it is turned once
   const got = await seen(v, '.de-xl-pic:has(img[alt="p1"]) img')
   expect(got).toMatchObject({ top: 'red', bottom: 'blue' })
   expect(got.tall).toBeCloseTo(2, 1)
+})
+
+test('on paper a photo with a tag is drawn as it is stored, as on the sheet', async () => {
+  const v = await viewer({ src: 'samples/sample.xlsx' })
+  await v.ready('xlsx')
+  const engine = new Engine(() => {})
+  await engine.open(new Blob([book(anchor(1, 20, 80, 40) + anchor(2, 140, 40, 80, 'rot="5400000"'), await halves(v, 6))]), { name: 'photo.xlsx' })
+  const { pages } = (await engine.call('pages.svg', [])) as { pages: { svg: string }[] }
+  await v.page.evaluate((s) => document.body.insertAdjacentHTML('beforeend', `<div style="position:absolute;left:0;top:0;z-index:99;background:#fff">${s}</div>`), pages[0].svg)
+  expect(await seen(v, 'svg image >> nth=0')).toMatchObject({ left: 'red', right: 'blue' })
+  expect(await seen(v, 'svg image >> nth=1')).toMatchObject({ top: 'red', bottom: 'blue' })
 })
