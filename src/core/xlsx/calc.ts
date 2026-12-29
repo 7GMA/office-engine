@@ -101,8 +101,6 @@ interface Reads {
 
 /** who reads a cell: formulas listed under the cells and ranges they read */
 class Readers {
-  /** counts the changes of what is listed */
-  version = 0
   readonly cells = new Map<Id, Set<Id>>()
   /** by sheet read */
   readonly ranges = new Map<number, SheetRanges>()
@@ -116,7 +114,6 @@ class Readers {
 
   /** `dep` reads these cells of `sheet`, besides what it is listed under already */
   add(dep: Id, sheet: number, r0: number, c0: number, r1: number, c1: number) {
-    this.version++
     let reads = this.listed.get(dep)
     if (!reads) this.listed.set(dep, (reads = { cells: [], ranges: [] }))
     if (r0 === r1 && c0 === c1) {
@@ -143,7 +140,6 @@ class Readers {
   remove(dep: Id) {
     const was = this.listed.get(dep)
     if (!was) return
-    this.version++
     this.listed.delete(dep)
     for (const c of was.cells) {
       const set = this.cells.get(c)
@@ -168,7 +164,6 @@ class Readers {
   }
 
   clear() {
-    this.version++
     this.cells.clear()
     this.ranges.clear()
     this.listed.clear()
@@ -447,6 +442,7 @@ export class Calc {
 
   /** the sheets changed (one loaded, added, moved, renamed, deleted) or formulas did under the index: it is built anew */
   invalidate(keepWaiting = false) {
+    this.edition++
     this.indexed = false
     this.asts.clear()
     this.reading.clear()
@@ -695,6 +691,7 @@ export class Calc {
   formulaChanged(sheet: number, key: number, dynamic?: boolean) {
     const d = this.wb.sheetsData.get(sheet)
     if (d) this.redefine(sheet, d, key, dynamic)
+    this.edition++
     if (!this.indexed) return
     const id = idOf(sheet, key)
     this.asts.delete(id)
@@ -2549,6 +2546,7 @@ export class Calc {
     const times = new Map<object, number>()
     for (let now = changed; ; ) {
       const cells: { sheet: number; key: number }[] = []
+      this.ends.clear()
       const due = this.tablesDue(now, now === changed)
       const light = due.length ? this.light() : undefined
       for (const t of due) {
@@ -2557,7 +2555,9 @@ export class Calc {
         times.set(t.dt, n + 1)
         if (n >= TABLE_ROUNDS) continue
         const values = this.whatIf(t)
-        if (values) for (const key of this.fillTable(t, values, track)) cells.push({ sheet: t.sheet, key })
+        if (!values) continue
+        for (const key of this.fillTable(t, values, track)) cells.push({ sheet: t.sheet, key })
+        this.ends.clear()
       }
       if (!cells.length) return sheets
       for (const s of this.pass(cells, [], track, false, false)) sheets.add(s)
@@ -2595,20 +2595,48 @@ export class Calc {
     return out.sort(inOrder)
   }
 
-  /** the data tables found light, and what that was found from */
-  private weighed: { of: string; light: Set<Id> } | undefined
+  /** counts the changes of the formulas */
+  private edition = 0
+  /** the data tables found light, and what that was found from (`ends`: how far the sheets went that are read by whole columns or rows) */
+  private weighed: { of: string; ends: [number, Axis, number][]; light: Set<Id> } | undefined
+  /** see `endOf` */
+  private ends = new Map<string, number>()
+
+  /**
+   * The last row or column of a sheet with a value or a formula, -1 without one. `maxRow` and `maxCol` do not say it:
+   * they stay where a cell was that is cleared again, which a copy opened from the file does not know.
+   */
+  private endOf(sheet: number, axis: Axis): number {
+    const k = `${sheet}:${axis}`
+    const had = this.ends.get(k)
+    if (had !== undefined) return had
+    const d = this.wb.sheetsData.get(sheet)
+    const rows = d?.rows ?? []
+    let end = -1
+    for (let r = rows.length - 1; r >= 0; r--) {
+      const row = rows[r]
+      if (!row) continue
+      for (let i = row.length - 4; i >= 0 && (axis === 'row' || (row[i] as number) > end); i -= 4) {
+        if (row[i + 1] === T_EMPTY && !d!.formulas.has(r * MAX_COL + (row[i] as number))) continue
+        end = axis === 'row' ? r : (row[i] as number)
+        break
+      }
+      if (axis === 'row' && end >= 0) break
+    }
+    this.ends.set(k, end)
+    return end
+  }
 
   /**
    * The data tables that are computed, by their first cell: those within `TABLE_WORK`, in their order in the workbook
-   * and as far as `TABLES_WORK` goes. That follows from the formulas and the sizes alone, and is found again when one
-   * of these is another one. What an earlier change came to is not asked for: a copy that joined a room later has not
+   * and as far as `TABLES_WORK` goes. That follows from what the workbook holds alone, and is found again when the
+   * formulas, the tables or the ends of the sheets are other ones. What an earlier change came to is not asked for: a copy that joined a room later has not
    * seen it, and must have the same values.
    */
   private light(): Set<Id> {
     const tables: (DataTable & { sheet: number })[] = []
-    const of: unknown[] = [this.reading.version]
+    const of: unknown[] = [this.edition]
     for (const [sheet, d] of this.wb.sheetsData) {
-      of.push(d.maxRow, d.maxCol)
       for (const key of d.dynamic) of.push(key, d.arrays.get(key))
       for (const t of dataTablesOf(d)) {
         tables.push({ ...t, sheet })
@@ -2616,7 +2644,13 @@ export class Calc {
       }
     }
     const is = JSON.stringify(of)
-    if (this.weighed?.of === is) return this.weighed.light
+    if (this.weighed?.of === is && this.weighed.ends.every(([s, axis, end]) => this.endOf(s, axis) === end)) return this.weighed.light
+    const ends: [number, Axis, number][] = []
+    const endOf = (s: number, axis: Axis) => {
+      const end = this.endOf(s, axis)
+      ends.push([s, axis, end])
+      return end
+    }
     const light = new Set<Id>()
     const models = new Map<string, Model | undefined>()
     let all = 0
@@ -2626,17 +2660,17 @@ export class Calc {
       const k = `${t.sheet}:${p.input}`
       if (!models.has(k)) models.set(k, this.modelOf(t.sheet, p.input))
       const model = models.get(k)
-      const work = model ? this.workOf(t.sheet, p, model) : Infinity
+      const work = model ? this.workOf(t.sheet, p, model, endOf) : Infinity
       if (work > TABLE_WORK || all + work > TABLES_WORK) continue
       all += work
       light.add(idOf(t.sheet, t.key))
     }
-    this.weighed = { of: is, light }
+    this.weighed = { of: is, ends, light }
     return light
   }
 
   /** about the work of a data table: its formulas and those they follow from, with the cells each reads, for each of its results (past `TABLE_WORK` it is not counted on) */
-  private workOf(sheet: number, { runs, asked, input }: Parts, { model, over }: Model): number {
+  private workOf(sheet: number, { runs, asked, input }: Parts, { model, over }: Model, endOf: (sheet: number, axis: Axis) => number): number {
     let each = 0
     // (what follows from the input cells is gone through a few times before)
     let once = runs + 8 * model.size
@@ -2658,6 +2692,13 @@ export class Calc {
         any = true
         for (const m of model) todo.push(m)
       }
+      // (whole columns are read as far as the longest of their sheets goes, and rows: see `clip` in evaluate.ts)
+      const last = { row: -1, col: -1 }
+      for (const axis of ['row', 'col'] as const) {
+        const open = read.refs.filter((ref): ref is RangeRef => 'r1' in ref && (ref.r1 >= MAX_ROWS - 1 || ref.c1 === MAX_COL - 1))
+        if (!open.some((ref) => (axis === 'row' ? ref.r1 >= MAX_ROWS - 1 : ref.c1 === MAX_COL - 1))) continue
+        for (const s of new Set(open.flatMap((ref) => this.sheetsOf(ref.sheet, self)))) last[axis] = Math.max(last[axis], endOf(s, axis), s === sheet ? endOfInput(input, axis) : -1)
+      }
       for (const ref of read.refs) for (const s of this.sheetsOf(ref.sheet, self)) {
         const set = over.get(s)
         if ('r' in ref) {
@@ -2665,12 +2706,11 @@ export class Calc {
           if (set?.has(ref.r * MAX_COL + ref.c)) todo.push(this.ownerOf(s, ref.r * MAX_COL + ref.c))
           continue
         }
-        const d = this.wb.sheetsData.get(s)
-        const r1 = Math.min(ref.r1, Math.max(d?.maxRow ?? 0, ...(s === sheet ? input.map((k) => Math.floor(k / MAX_COL)) : [])))
-        const c1 = Math.min(ref.c1, Math.max(d?.maxCol ?? 0, ...(s === sheet ? input.map((k) => k % MAX_COL) : [])))
-        const area = Math.max(0, r1 - ref.r0 + 1) * Math.max(0, c1 - ref.c0 + 1)
+        const r1 = ref.r1 >= MAX_ROWS - 1 ? Math.max(ref.r0, last.row) : ref.r1
+        const c1 = ref.c1 === MAX_COL - 1 ? Math.max(ref.c0, last.col) : ref.c1
+        const area = (r1 - ref.r0 + 1) * (c1 - ref.c0 + 1)
         const inside: number[] = []
-        if (set && area) {
+        if (set) {
           each += Math.min(area, set.size)
           if (each * runs + once > TABLE_WORK) break
           if (area <= set.size) {
@@ -2809,11 +2849,12 @@ export class Calc {
     }
     const provider: CellProvider = {
       ...base,
-      // (an input cell may be past the last one that is used)
+      // (as far as there is something now, see `endOf`; an input cell may be past that)
       bounds: (name) => {
-        const b = base.bounds!(name)
-        if (this.sheetIndex(name, this.cur) !== sheet) return b
-        return { rows: Math.max(b.rows, ...input.map((k) => Math.floor(k / MAX_COL) + 1)), cols: Math.max(b.cols, ...input.map((k) => (k % MAX_COL) + 1)) }
+        const s = this.sheetIndex(name, this.cur)
+        if (s < 0) return base.bounds!(name)
+        const size = (axis: Axis) => Math.max(this.endOf(s, axis), s === sheet ? endOfInput(input, axis) : -1) + 1
+        return { rows: size('row'), cols: size('col') }
       },
       value: (name, r, c) => {
         spend(1)
@@ -3033,6 +3074,9 @@ export class Calc {
  * computed they go in this order: not in the one they were entered in, which a copy opened from the file does not know.
  */
 export const inOrder = (a: { sheet: number; key: number }, b: { sheet: number; key: number }) => a.sheet - b.sheet || a.key - b.key
+
+type Axis = 'row' | 'col'
+const endOfInput = (input: number[], axis: Axis) => Math.max(...input.map((key) => (axis === 'row' ? Math.floor(key / MAX_COL) : key % MAX_COL)))
 
 /** what follows from the input cells of a data table: the formulas, and by sheet the cells that have another value with other inputs */
 interface Model {

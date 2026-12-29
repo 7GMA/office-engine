@@ -2,6 +2,7 @@
 import { describe, expect, test } from 'bun:test'
 import { strFromU8 } from 'fflate'
 import { unzipBlob } from './package-closed'
+import { MAX_COL } from '../src/core/xlsx/workbook'
 import { book, cell, openBook, type BookSpec, type CellSpec } from './xlsx-builder'
 
 type Book = Awaited<ReturnType<typeof openBook>>
@@ -193,6 +194,64 @@ describe('#724 the results of a what-if data table', () => {
     const o = await open({ A3: 1, B6: { f: 'SUM(D:D)+A3', v: 1 }, A7: 1, A8: 2, A9: 3, ...table('B7:B9', 'dt2D="0" dtr="0" r1="D20"') })
     await set(o, 'A3', '10')
     expect(await show(o, 'B7:B9')).toEqual([['11'], ['12'], ['13']])
+  })
+
+  /** each leaves the sheet with what it had, and may leave the engine with the size it had meanwhile */
+  const put = (o: Book, r: number, c: number, input: string) => call(o, 'xlsx.set', 0, [{ r, c, input }])
+  const cleared = (r: number, c: number) => async (o: Book) => { await put(o, r, c, '1'); await put(o, r, c, '') }
+  const PAST: Record<string, (o: Book) => Promise<unknown>> = {
+    'a cell far down typed and cleared': cleared(1_048_000, 5),
+    'a cell far down typed, and undone': async (o) => { await put(o, 1_048_000, 5, '1'); await call(o, 'xlsx.undo') },
+    'a cell far to the right typed and cleared': cleared(30, MAX_COL - 1),
+    'a cell far to the right typed, and undone': async (o) => { await put(o, 30, MAX_COL - 1, '1'); await call(o, 'xlsx.undo') },
+    'rows inserted above, and undone': async (o) => { await call(o, 'xlsx.sheetOp', 0, { op: 'insertRows', at: 3, n: 50_000 }); await call(o, 'xlsx.undo') },
+    'a far cell made bold, and a far row high': async (o) => {
+      await call(o, 'xlsx.format', 0, { r0: 1_048_000, c0: 5, r1: 1_048_000, c1: 5 }, { bold: true })
+      await call(o, 'xlsx.format', 0, { r0: 30, c0: MAX_COL - 1, r1: 30, c1: MAX_COL - 1 }, { bold: true })
+      await call(o, 'xlsx.sheetOp', 0, { op: 'rowHeight', r0: 1_048_100, r1: 1_048_100, px: 50 })
+    },
+  }
+  for (const [past, act] of Object.entries(PAST)) {
+    test(`${past}: a table is computed as in the file saved and opened`, async () => {
+      // (whole columns and rows: as references, and where only computing the formula shows them)
+      for (const read of ['SUM(D:D)', 'SUM(3:3)', 'SUM(INDIRECT("D:D"))', 'SUM(INDIRECT("3:3"))']) {
+        const o = await open({ B1: 0.1, B2: 1000, C2: 5, B6: { f: `B1*B2+0*${read}+D1`, v: 100 }, ...values(7, 200), ...table('B7:B206', 'dt2D="0" dtr="0" r1="D1"') })
+        // (the input cell is in the column, and another one in the row: each result reads them anew)
+        await set(o, 'E3', '=D1')
+        await act(o)
+        const again = await openBook((await call(o, 'save')) as Blob)
+        for (const x of [o, again]) await set(x, 'B2', '2000')
+        expect([read, await show(again, 'B7:B9')]).toEqual([read, [['200'], ['200.01'], ['200.02']]])
+        expect([read, await show(o, 'B7:B206')]).toEqual([read, await show(again, 'B7:B206')])
+      }
+    }, 20_000)
+  }
+
+  test('a far cell that stays makes the table too much work, in a copy that saw it typed and in the file opened; gone, it is computed', async () => {
+    const o = await open({ B1: 0.1, B2: 1000, B6: { f: 'B1*B2+0*SUM(D:D)+D1', v: 100 }, ...values(7, 3), ...table('B7:B9', 'dt2D="0" dtr="0" r1="D1"') })
+    await set(o, 'B2', '2000')
+    expect(await show(o, 'B8:B8')).toEqual([['200.01']])
+    await put(o, 1_048_000, 5, '1')
+    const again = await openBook((await call(o, 'save')) as Blob)
+    for (const x of [o, again]) {
+      expect((await set(x, 'B2', '3000')).staleTables).toHaveLength(1)
+      expect(await show(x, 'B8:B8')).toEqual([['200.01']])
+      await put(x, 1_048_000, 5, '')
+      await set(x, 'B2', '4000')
+      expect(await show(x, 'B8:B8')).toEqual([['400.01']])
+    }
+  })
+
+  test('a formula without a reference that becomes one: the weight is found anew', async () => {
+    const o = await open({ B1: 0.1, B2: 1000, B4: { f: '1+1', v: 2 }, B6: { f: 'B1*B2+B4', v: 102 }, ...values(7, 100), ...table('B7:B106', DOWN), ...chain(3000) })
+    await set(o, 'B2', '2000')
+    expect(await show(o, 'B8:B8')).toEqual([['22']])
+    // (it may read the whole model now)
+    await set(o, 'B4', '=SUM(INDIRECT("H"&1))')
+    const again = await openBook((await call(o, 'save')) as Blob)
+    for (const x of [o, again]) await set(x, 'B2', '1000')
+    expect(await show(o, 'B7:B106')).toEqual(await show(again, 'B7:B106'))
+    expect(await show(o, 'B8:B8')).toEqual([['22']])
   })
 
   test('a table that comes back is of what it reads now', async () => {

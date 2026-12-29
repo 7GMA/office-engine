@@ -138,3 +138,34 @@ test('which tables are too much work is the same for one who joins later, whatev
   await type(all[3].client, 1, 1, '2000')
   await same(['0', '110'], ['240', '160'])
 }, 60_000)
+
+for (const far of [[1_048_000, 5], [30, 16_383]]) {
+  test(`a far cell (row ${far[0] + 1}, column ${far[1] + 1}) typed and taken back by one alone: the table is the same in every copy, and for one who joins`, async () => {
+    // (100 results, each reading a whole column and a whole row with the input cell in them)
+    const file = () => {
+      const rows = ['<row r="1"><c r="B1"><v>0.1</v></c></row><row r="2"><c r="B2"><v>1000</v></c></row><row r="6"><c r="B6"><f>B1*B2+0*SUM(D:D)+0*SUM(1:1)+D1</f><v>100</v></c></row>']
+      for (let r = 7; r <= 106; r++) rows.push(`<row r="${r}"><c r="A${r}"><v>${r - 6}</v></c><c r="B${r}">${r === 7 ? '<f t="dataTable" ref="B7:B106" dt2D="0" dtr="0" r1="D1"/>' : ''}<v>1</v></c></row>`)
+      return book({ sheets: [{ name: 'Loan', rows: rows.join('') }] })
+    }
+    const hub = new CollabHub()
+    const a = await open(hub, 'Ann', file)
+    const b = await open(hub, 'Bo', file)
+    await settle([a.collab, b.collab])
+    a.transport.drop()
+    await type(a.client, far[0], far[1], '1')
+    await a.client.call('xlsx.undo')
+    await type(b.client, 1, 1, '2000')
+    a.transport.connect()
+    await settle([a.collab, b.collab])
+    const c = await open(hub, 'Cy', file)
+    await settle([a.collab, b.collab, c.collab])
+    for (const x of [a, b, c]) expect((await results(x.client)).slice(0, 3)).toEqual(['201', '202', '203'])
+    await type(a.client, far[0], far[1], '1')
+    await type(a.client, far[0], far[1], '')
+    await settle([a.collab, b.collab, c.collab])
+    await type(c.client, 1, 1, '3000')
+    const d = await open(hub, 'Di', file)
+    await settle([a.collab, b.collab, c.collab, d.collab])
+    for (const x of [a, b, c, d]) expect((await results(x.client)).slice(0, 3)).toEqual(['301', '302', '303'])
+  }, 20_000)
+}
