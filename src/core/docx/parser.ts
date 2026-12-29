@@ -270,8 +270,15 @@ function cssLen(style: string | undefined, prop: string): number | undefined {
   }
 }
 
-export function pageSetup(sectPr: XEl | undefined): PageSetup {
-  if (!sectPr) return { ...DEFAULT_PAGE }
+/** what the document's settings say about the margins of every section */
+export interface MarginSettings {
+  mirror?: boolean
+  gutterAtTop?: boolean
+}
+
+export function pageSetup(sectPr: XEl | undefined, how: MarginSettings = {}): PageSetup {
+  const mirror = how.mirror ? { mirror: true } : {}
+  if (!sectPr) return { ...DEFAULT_PAGE, ...mirror }
   const sz = kid(sectPr, 'pgSz')
   const mar = kid(sectPr, 'pgMar')
   const t = (v: string | undefined, d: number) => (v === undefined ? d : Math.abs(Number(v)) / 20)
@@ -280,10 +287,14 @@ export function pageSetup(sectPr: XEl | undefined): PageSetup {
   if (sz?.a.orient === 'landscape' && h > w) [w, h] = [h, w]
   const cols = kid(sectPr, 'cols')
   const n = Number(cols?.a.num ?? 1)
+  const gutter = num(mar?.a.gutter, 0)! / 20
+  // (facing pages have it between them, never at the top)
+  const at = how.gutterAtTop && !how.mirror ? 'top' : onOff(kid(sectPr, 'rtlGutter')) ? 'right' : undefined
   return {
     w, h,
     mt: t(mar?.a.top, 72), mr: t(mar?.a.right ?? mar?.a.end, 72), mb: t(mar?.a.bottom, 72), ml: t(mar?.a.left ?? mar?.a.start, 72),
     header: t(mar?.a.header, 36), footer: t(mar?.a.footer, 36),
+    ...(gutter > 0 && gutter < Infinity ? { gutter, ...(at ? { gutterAt: at } : {}) } : {}), ...mirror,
     ...(n > 1 && n <= 12 ? { cols: n, colGap: t(cols?.a.space, 36) } : {}),
   }
 }
@@ -583,6 +594,8 @@ function holdsMarks(el: XEl): boolean {
 export class Converter {
   /** the mark left behind a page break takes no line: said of the body's converter, unless the file asks for one */
   markFree = false
+  /** how the margins of the sections are meant: of the body's converter (`DocxDocument.margins`) */
+  margins: MarginSettings = {}
   private fields: FieldState[] = []
   private fieldSeq = 0
   /** the numbers of the fields begun and not ended (yet): once everything is read, those of fields the file never ends */
@@ -864,7 +877,7 @@ export class Converter {
     }
     if (d.sectPr) {
       this.hooks.section?.(d.sectPr, pid)
-      out.push({ t: 'sect', page: pageSetup(d.sectPr), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
+      out.push({ t: 'sect', page: pageSetup(d.sectPr, this.margins), kind: kid(d.sectPr, 'type')?.a.val ?? 'nextPage', sx: sectExtra(d.sectPr), ...(pid !== undefined ? { from: pid } : {}) })
     }
   }
 
@@ -1885,6 +1898,7 @@ export class DocxDocument {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
       doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
+      doc.margins = { mirror: on(kid(settings, 'mirrorMargins')), gutterAtTop: on(kid(settings, 'gutterAtTop')) }
       // (a stop every 0 pt is none: Word's half inch then; 22 in is the widest page Word has)
       const tab = num(kid(settings, 'defaultTabStop')?.a.val)
       if (tab !== undefined && tab >= 20 && tab <= 31680) doc.tabStop = tab / 20
@@ -1922,6 +1936,8 @@ export class DocxDocument {
   evenRefs: { header?: string; footer?: string } = {}
   /** the file sets different headers / footers for odd and even pages */
   evenOdd = false
+  /** how the margins of every section are meant */
+  margins: MarginSettings = {}
   /** the default tab stop of the file, pt (w:defaultTabStop); undefined: Word's half inch */
   tabStop?: number
   /** what stands before the decimals of a number (w:decimalSymbol, else by the language of the text); undefined: nothing says it */
@@ -2181,6 +2197,7 @@ export class DocxDocument {
     if (this.fieldsCut) hooks.fieldsCut = true
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
@@ -2257,7 +2274,7 @@ export class DocxDocument {
     this.nextTrackId = Math.max(this.nextTrackId, maxId + 1)
     this.captured = true
     const sect = finalSect
-    this.page = pageSetup(sect)
+    this.page = pageSetup(sect, this.margins)
     const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, final: true }
     if (sect) {
       meta.sectKind = kid(sect, 'type')?.a.val ?? 'nextPage'
@@ -2308,6 +2325,7 @@ export class DocxDocument {
     }
     const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     conv.markFree = !this.splitMark
+    conv.margins = this.margins
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }

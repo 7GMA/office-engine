@@ -786,6 +786,11 @@ export interface PageSetup {
   ml: number
   header: number
   footer: number
+  /** room for the binding beside a margin, in pt, and where it is (absent: on the left); see `sidesOf` */
+  gutter?: number
+  gutterAt?: 'top' | 'right'
+  /** pages face each other: on an even one the left margin is that of the right side, and the other way (w:mirrorMargins) */
+  mirror?: boolean
   /** text columns (absent: one) and the gap between them, in pt */
   cols?: number
   colGap?: number

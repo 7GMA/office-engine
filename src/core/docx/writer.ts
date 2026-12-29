@@ -4010,7 +4010,7 @@ export function sectionSetups(doc: DocxDocument): SectSetups {
     const sect = clone(own)
     change(sect)
     const read = parseXml(serialize(sect), undefined, DOCX_UNDERSTOOD)
-    out.set(pid, { page: pageSetup(read), sx: sectExtra(read) })
+    out.set(pid, { page: pageSetup(read, doc.margins), sx: sectExtra(read) })
   }
   return out
 }

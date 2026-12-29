@@ -59,7 +59,7 @@ export function FloatOnPage({ fl, w, h, obj, label, children }: { fl: Float; w: 
     const para = el?.closest<HTMLElement>('.de-p')
     if (!el || !page || !para) return
     const place = () => {
-      const s = JSON.parse(page.dataset.setup!) as { w: number; h: number; ml: number; mr: number; mt: number; mb: number }
+      const s = JSON.parse(page.dataset.setup!) as { w: number; h: number; ml: number; mr: number; mt: number; mb: number; even?: boolean }
       const column = el.closest<HTMLElement>('td, th, .de-tframe, .de-page-col, .de-page-body, .de-hf') ?? page
       const from = page.getBoundingClientRect()
       // (the page may be zoomed: what is measured is brought back to its own px)
@@ -68,7 +68,7 @@ export function FloatOnPage({ fl, w, h, obj, label, children }: { fl: Float; w: 
       const box = column.getBoundingClientRect()
       const colX = (box.left - from.left) / z + parseFloat(cs.paddingLeft)
       const colW = box.width / z - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
-      const at = placeFloat(fl, w * PX, h * PX, colX, colW, (para.getBoundingClientRect().top - from.top) / z, s)
+      const at = placeFloat(fl, w * PX, h * PX, colX, colW, (para.getBoundingClientRect().top - from.top) / z, s, s.even)
       // (whatever it is positioned in: moved from where it is now by what is missing)
       const now = el.getBoundingClientRect()
       const left = (parseFloat(el.style.left) || 0) + at.x - (now.left - from.left) / z

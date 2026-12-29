@@ -365,6 +365,8 @@ export const en = {
     bottom: 'Bottom',
     left: 'Left',
     right: 'Right',
+    inside: 'Inside',
+    outside: 'Outside',
     marginLabel: (side: string) => `${side} margin (cm)`,
     columns: 'Columns',
     spacing: 'Spacing',

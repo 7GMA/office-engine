@@ -872,6 +872,80 @@ describe('pagination', () => {
   })
 })
 
+describe('gutter and facing pages (#752)', () => {
+  /** left and right margin 1 in, gutter 1000 twips (50 pt), as in the issue; `mar` overrides */
+  const setup = (mar: Record<string, number | string> = {}, more = '') => {
+    const m = { top: 1440, right: 1440, bottom: 1440, left: 1440, header: 720, footer: 720, gutter: 1000, ...mar }
+    return `<w:pgSz w:w="12240" w:h="15840"/><w:pgMar ${Object.entries(m).map(([k, v]) => `w:${k}="${v}"`).join(' ')}/>${more}`
+  }
+  const three = para('one') + para('two', '<w:pageBreakBefore/>') + para('three', '<w:pageBreakBefore/>')
+  /** where the text of each page starts, pt */
+  const starts = (pages: Page[]) => pages.map((p) => +(lines(p)[0].x * 0.75).toFixed(1))
+  const at = async (parts: DocxParts, body = three) => starts(await layout(body, parts))
+
+  test('the gutter is part of the left margin of every page, the right one with rtlGutter', async () => {
+    expect(await at({ sectPr: setup() })).toEqual([122, 122, 122])
+    expect(await at({ sectPr: setup({}, '<w:rtlGutter/>') })).toEqual([72, 72, 72])
+    const wide = async (sectPr: string) => lines((await layout(para('a '.repeat(100)), { sectPr }))[0])[0].end * 0.75
+    expect(await wide(setup())).toBeGreaterThan(540 - 18)
+    expect(await wide(setup({}, '<w:rtlGutter/>'))).toBeLessThanOrEqual(490 + 6)
+  })
+
+  test('mirrored margins: left and right are exchanged on even pages, the gutter stays inside', async () => {
+    const mirror = { settings: '<w:mirrorMargins/>' }
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }) })).toEqual([122, 36, 122])
+    expect(await at({ ...mirror, sectPr: setup({ right: 720, gutter: 0 }) })).toEqual([72, 36, 72])
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }, '<w:rtlGutter/>') })).toEqual([72, 86, 72])
+    // (even is the page's number, not its place)
+    expect(await at({ ...mirror, sectPr: setup({ right: 720 }, '<w:pgNumType w:start="2"/>') })).toEqual([36, 122, 36])
+    expect(await at({ settings: '<w:mirrorMargins w:val="0"/>', sectPr: setup({ right: 720 }) })).toEqual([122, 122, 122])
+  })
+
+  test('a gutter at the top is part of the top margin; facing pages have it between them', async () => {
+    const top = async (settings: string) => {
+      const [p] = await layout(three, { settings, sectPr: setup() })
+      const [plain] = await layout(three, { sectPr: setup({ gutter: 0 }) })
+      return [+(lines(p)[0].x * 0.75).toFixed(1), +((lines(p)[0].y - lines(plain)[0].y) * 0.75).toFixed(1)]
+    }
+    expect(await top('<w:gutterAtTop/>')).toEqual([72, 50])
+    expect(await top('<w:mirrorMargins/><w:gutterAtTop/>')).toEqual([122, 0])
+  })
+
+  test('footer, text columns, a continuous section and one with a gutter of its own', async () => {
+    const pages = await layout(three, { ...withFooter('<w:r><w:t>foot</w:t></w:r>'), settings: '<w:mirrorMargins/>', sectPr: `<w:footerReference w:type="default" r:id="rF1"/>${setup({ right: 720, gutter: 1000 }, '<w:cols w:num="2" w:space="720"/>')}` })
+    expect(footers(pages)).toEqual(['foot', 'foot', 'foot'])
+    expect(starts(pages)).toEqual([122, 36, 122])
+    expect(pages.map((p) => +(lines(p).pop()!.x * 0.75).toFixed(1))).toEqual([122, 36, 122])
+    const cont = para('one', `<w:sectPr>${setup()}</w:sectPr>`) + para('two')
+    const [p] = await layout(cont, { sectPr: `<w:type w:val="continuous"/>${setup({ gutter: 0 })}` })
+    expect(lines(p).map((l) => +(l.x * 0.75).toFixed(1))).toEqual([122, 72])
+    const next = para('one', `<w:sectPr>${setup({ gutter: 200 })}</w:sectPr>`) + para('two')
+    expect(await at({ sectPr: setup() }, next)).toEqual([82, 122])
+  })
+
+  test('a header keeps the gutter and the side its page began with when a continuous section starts on it', async () => {
+    const refs = '<w:headerReference w:type="default" r:id="rH1"/>'
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': HDR('header', para('HEAD')) },
+      rels: `<Relationship Id="rH1" Type="${R}/header" Target="header1.xml"/>`,
+      settings: '<w:mirrorMargins/>',
+      sectPr: `<w:type w:val="continuous"/>${setup({ left: 2880, right: 720, gutter: 0 })}`,
+    }
+    const pages = await layout(para('one') + para('two', `<w:pageBreakBefore/><w:sectPr>${refs}${setup({ right: 720 })}</w:sectPr>`) + para('three') + para('four', '<w:pageBreakBefore/>'), parts)
+    const at = (p: Page, text: string) => Math.round(texts(p.items).find((x) => x.text === text)!.x * 0.75)
+    // page 2 is an even one: its outside margin (36 pt) is on the left; page 3 has the second section's inside one
+    expect(pages.map((p) => at(p, 'HEAD'))).toEqual([122, 36, 144])
+    expect([at(pages[0], 'one'), at(pages[1], 'two'), at(pages[1], 'three'), at(pages[2], 'four')]).toEqual([122, 36, 36, 144])
+  })
+
+  test('damaged gutters: none, or as wide as leaves room for text', async () => {
+    for (const g of ['-1000', 'x', '', 'Infinity']) expect([g, await at({ sectPr: setup({ gutter: g }) })]).toEqual([g, [72, 72, 72]])
+    // (an inch is left)
+    expect(await at({ sectPr: setup({ gutter: 99999 }) }, para('a'))).toEqual([612 - 72 - 72])
+    expect(await at({ sectPr: setup({ gutter: 9000, left: 6000, right: 6000 }) }, para('a'))).toEqual([300])
+  })
+})
+
 describe('balanced columns', () => {
   test('columns that a continuous break ends are balanced; the next section starts below them', async () => {
     const body = many(10) + `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')}</w:sectPr></w:pPr></w:p>` + para('after')

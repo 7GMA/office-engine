@@ -361,6 +361,8 @@ export const zhCn: Strings = {
     bottom: '下',
     left: '左',
     right: '右',
+    inside: '内侧',
+    outside: '外侧',
     marginLabel: (side: string) => `${side}边距（厘米）`,
     columns: '分栏',
     spacing: '间距',
