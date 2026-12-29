@@ -4,6 +4,7 @@
  *   comments: &me=Ann&meId=u1 (author), &people=1 (mentions: Ann, Bob Stone, Cid), &comments=0 (hidden), &cmOpen=1
  *   &icons=1: every icon from a host resolver, as `<svg data-host-icon={name}>`
  *   &locale=de-DE: the tag numbers typed are read in
+ *   &newFile={…}: the DocViewer prop, as JSON
  *   &fonts=[{"family":"Carlito","src":"/fonts/carlito.ttf"}]: the host's fonts (JSON)
  *   &texts=de: the optional German table; &fileLabel=… overrides the File label
  *   &components=1: the host's own Button, Separator, Dialog and Toast (`data-host-*` markers)
@@ -125,6 +126,7 @@ const initial: DocViewerProps = {
   theme: (q.get('theme') as DocViewerProps['theme']) ?? undefined,
   injectStyles: flag('injectStyles'),
   locale: q.get('locale') ?? undefined,
+  newFile: q.get('newFile') ? JSON.parse(q.get('newFile')!) : undefined,
   strings: q.has('fileLabel') ? { ...texts, file: { ...(texts?.file ?? {}), menu: q.get('fileLabel')! } } : texts,
   headless: flag('headless'),
   controller: flag('controller') ? window.__ctl : undefined,
