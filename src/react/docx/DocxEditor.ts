@@ -671,7 +671,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (whole) return this.deleteWhole(...whole)
     const a = path(s.pa)
     const b = path(e.pa)
-    if (a.length !== 1 || b.length !== 1 || a[0] >= b[0]) return null
+    if (a.length !== 1 || b.length !== 1) return this.deleteCells(s, e)
+    if (a[0] >= b[0]) return null
     const first = this.para(s.pa)
     const last = this.para(e.pa)
     if (!first || !last) return null
@@ -1993,6 +1994,66 @@ export class DocxEditor implements RichHost<Paragraph> {
     return this.future.length > 0
   }
 
+  /**
+   * Deletes a selection from a cell to another, or into a table or out of it: the cells it takes are emptied, and stay;
+   * the text outside goes, with the tables between. `s` before `e`; null: that text cannot go, and nothing did.
+   */
+  private deleteCells(s: Pos, e: Pos): Pos | null {
+    const taken = this.cellsTaken({ a: s, f: e })
+    if (!taken.length) return null
+    const [lo, hi] = [path(s.pa)[0], path(e.pa)[0]]
+    const [a, b] = [s, e].map((p) => !p.pa.includes('.'))
+    // the text outside: from the start of the paragraph after the one table to the end of the last before the other
+    const out: number[] = []
+    for (let i = a ? lo : lo + 1; i <= (b ? hi : hi - 1); i++) if (this.para(String(i))) out.push(i)
+    const [i, j] = [out[0], out[out.length - 1]]
+    const from = a ? s : { pa: String(i), o: 0 }
+    const to = b ? e : { pa: String(j), o: plen(this.para(String(j))?.runs as RRun[] | undefined ?? []) }
+    let done = true
+    this.together(() => {
+      const n = this.st.blocks.length
+      if (out.length) {
+        if (from.pa === to.pa || this.span(from.pa, to.pa)) from.pa === to.pa && from.o === to.o ? undefined : opDelete(this, { a: from, f: to })
+        else done = !!this.deleteAcross(from, to)
+      }
+      if (!done) return
+      // (a table right beside one the selection ends in, with no text between, goes too)
+      const after = this.st.blocks.length - n
+      for (let k = hi - 1; k > lo; k--) if (!(k >= i && k <= j) && this.st.blocks[k > j ? k + after : k].t === 'tbl') this.replaceBlocks(k > j ? k + after : k, 1, [], { a: s, f: s })
+      const moved = this.st.blocks.length - n
+      // (the last first: what goes between the two is after the first)
+      for (const { bi, cells } of [...taken].reverse()) this.emptyTaken(bi === lo ? bi : bi + moved, cells)
+    })
+    if (!done) return null
+    const { bi, cells } = taken[0]
+    const at = a ? s : { pa: this.firstIn(`${bi}.${cells[0].join('.')}`) ?? s.pa, o: 0 }
+    this.shown({ a: at, f: at })
+    return at
+  }
+
+  /** the first paragraph that takes text in the cell `cell` (`bi.ri.ci`) */
+  private firstIn(cell: string): string | undefined {
+    const [bi, ri, ci] = path(cell)
+    return (this.tableAt(bi)?.rows[ri]?.cells[ci]?.blocks ?? []).map((_, pi) => `${cell}.${pi}`).find((pa) => this.para(pa))
+  }
+
+  /** empties cells of the table at `bi`: each as when its text is selected and deleted. What is read only in one stays, with the cell */
+  private emptyTaken(bi: number, cells: [ri: number, ci: number][]) {
+    const tables: string[] = []
+    for (const [ri, ci] of cells) {
+      const { blocks } = this.tableAt(bi)!.rows[ri].cells[ci]
+      const pas = blocks.map((_, pi) => `${bi}.${ri}.${ci}.${pi}`)
+      if (blocks.every((b) => b.t !== 'p' || this.para(pas[blocks.indexOf(b)]))) {
+        if (blocks.some((b) => b.t !== 'p')) tables.push(`${ri}:${ci}`)
+        else if (!blocks.every(blankPara) || blocks.length > 1) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen((blocks[blocks.length - 1] as Paragraph).runs as RRun[]) } })
+      }
+    }
+    // (a cell with a table in it: that goes with the rest. Suggesting it stays: tables are not tracked)
+    if (!tables.length || this.tracking) return
+    const t = this.tableAt(bi)!
+    this.putTable(bi, t, { ...t, rows: t.rows.map((row, ri) => ({ ...row, cells: row.cells.map((c, ci) => (tables.includes(`${ri}:${ci}`) ? { ...c, blocks: this.refilled(c, [], undefined) } : c)) })) }, 0, 0)
+  }
+
   // ---------------------------------------------------------------- formatting
 
   pendingStyle(): Partial<RRun> | undefined {
@@ -2017,14 +2078,57 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
+   * The cells a selection takes whole, with their table: of one from a cell to another those between the two, as they are
+   * tinted; of one that goes into a table, or out of it, all from that end of the table to the cell. None: it is of text
+   * in one cell, or outside tables, where a table between goes with the text.
+   */
+  private cellsTaken(sel: Sel): { bi: number; cells: [ri: number, ci: number][] }[] {
+    const [s, e] = ordered(this, sel)
+    const [a, b] = [path(s.pa), path(e.pa)]
+    if (a.length < 4 && b.length < 4) return []
+    const r = this.cellRange(sel)
+    if (r) return r.cells > 1 ? [{ bi: r.bi, cells: cellsIn(r.t, r.rect).map((c) => [c.ri, c.ci]) }] : []
+    if (this.wholeRange(s, e)) return []
+    const upTo = ([bi, ri, ci]: number[], keep: (i: number, at: number) => boolean) => {
+      const t = this.tableAt(bi)
+      const all = t?.rows.flatMap((row, i) => row.cells.map((_, j): [number, number] => [i, j])) ?? []
+      const at = all.findIndex(([i, j]) => i === ri && j === ci)
+      return { bi, cells: all.filter((_, i) => keep(i, at)) }
+    }
+    return [...(a.length < 4 ? [] : [upTo(a, (i, at) => i >= at)]), ...(b.length < 4 ? [] : [upTo(b, (i, at) => i <= at)])]
+  }
+
+  /**
+   * What a format goes to: the text selected, and where the selection goes over tables or cells, the paragraphs outside
+   * them and those of the cells it takes, one after the other.
+   */
+  private formatParas(sel: Sel): ReturnType<DocxEditor['selectedParas']> {
+    const one = this.selectedParas(sel)
+    if (one) return one
+    const [s, e] = ordered(this, sel)
+    const taken = this.cellsTaken(sel)
+    const inside = new Map(taken.map((x) => [x.bi, new Set(x.cells.map(([ri, ci]) => `${x.bi}.${ri}.${ci}`))]))
+    const [lo, hi] = [path(s.pa)[0], path(e.pa)[0]]
+    const pas = this.parasIn(lo, hi).filter((pa) => {
+      const cells = inside.get(path(pa)[0])
+      return cells ? cells.has(pa.slice(0, pa.lastIndexOf('.'))) : this.cmp(pa, s.pa) >= 0 && this.cmp(pa, e.pa) <= 0
+    })
+    if (!pas.length) return null
+    const last = pas[pas.length - 1]
+    return { pas, s: pas[0] === s.pa && !inside.has(lo) ? s : { pa: pas[0], o: 0 }, e: last === e.pa && !inside.has(hi) ? e : { pa: last, o: plen(this.para(last)!.runs as RRun[]) } }
+  }
+
+  /**
    * The paragraphs a paragraph command (alignment, style, list, indent) changes. A triple click, or Shift+↓ from the
    * start of a line, ends the selection at the start of the next paragraph: nothing of that one is selected. (All of
    * the document is, an empty last paragraph too.)
    */
   private commandParas(sel: Sel): string[] | null {
-    const r = this.selectedParas(sel)
+    const r = this.formatParas(sel)
     if (!r) return null
-    return r.pas.length > 1 && !r.e.o && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
+    // (an empty paragraph that ends the cells selected is selected)
+    const cell = this.cellsTaken(sel).some((x) => r.e.pa.startsWith(`${x.bi}.`))
+    return r.pas.length > 1 && !r.e.o && !cell && !this.input.selectingAll ? r.pas.slice(0, -1) : r.pas
   }
 
   format(s: Partial<RunStyle>, d: RunSet, opts: { want?: boolean; fit?: (run: RRun, d: object) => object } = {}) {
@@ -2036,7 +2140,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.emitState(sel)
       return
     }
-    const r = this.selectedParas(sel)
+    const r = this.formatParas(sel)
     if (!r) return
     const next = r.pas.map((pa, i) => {
       const p = this.para(pa)!
@@ -4034,25 +4138,25 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * The marks that all of the text selected has: the buttons shown pressed, and what the next press takes off (a
-   * selection that has a mark in part gets it whole, as in Word). Null: no text is selected, or not text alone (a
-   * table between, which no format goes across).
+   * selection that has a mark in part gets it whole, as in Word). Null: no text is selected, or not text alone.
    */
   private sharedMarks(sel: Sel): Marks | null {
     const [s, e] = ordered(this, sel)
-    const whole = this.wholeRange(s, e)
     const [a, b] = [this.container(s.pa), this.container(e.pa)]
-    if (!whole && (!a || a.list !== b?.list)) return null
+    // (of cells, and of text on both sides of a table: all of what a format goes to)
+    const over = !a || a.list !== b?.list || a.list.slice(a.at, b.at).some((x) => x.t !== 'p') || this.wholeRange(s, e) ? this.formatParas(sel) : undefined
+    if (over === null) return null
     // (a mark no run has voted on is not there; va: its value may be undefined)
     const all: Partial<Marks> = {}
     let text = false
     const marks = (): Marks | null => (text ? { b: false, i: false, u: false, strike: false, va: undefined, ...all } : null)
     // (read for each selection, a long one too: no list of its paragraphs is made, and it ends where nothing is shared)
-    const paras = whole && this.parasIn(...whole)
+    const paras = over?.pas
     const [first, last] = paras ? [0, paras.length - 1] : [a!.at, b!.at]
     for (let i = first; i <= last; i++) {
       const p = paras ? this.para(paras[i]) : a!.list[i]
       if (p?.t !== 'p' || p.pid === undefined || p.ro) return null
-      const [from, to] = [i > first ? 0 : s.o, i < last ? Infinity : e.o]
+      const [from, to] = [i > first ? 0 : (over?.s ?? s).o, i < last ? Infinity : (over?.e ?? e).o]
       let o = 0
       for (const x of p.runs) {
         const at = o
@@ -4137,14 +4241,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.emitState(sel)
   }
 
-  /** table cells covered by a selection that spans more than one cell get a tint */
+  /** the cells a selection takes whole (see `cellsTaken`) get a tint */
   private markCells(sel: Sel | null) {
     const root = this.input.root
     if (!root) return
     root.querySelectorAll('.de-cell-sel').forEach((el) => el.classList.remove('de-cell-sel'))
-    const r = sel ? this.cellRange(sel) : null
-    if (!r || r.cells < 2) return
-    for (const c of cellsIn(r.t, r.rect)) root.querySelector(`[data-pa^="${r.bi}.${c.ri}.${c.ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
+    for (const { bi, cells } of sel ? this.cellsTaken(sel) : []) for (const [ri, ci] of cells) root.querySelector(`[data-pa^="${bi}.${ri}.${ci}."]`)?.closest('td')?.classList.add('de-cell-sel')
   }
 }
 
