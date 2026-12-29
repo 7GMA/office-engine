@@ -206,8 +206,10 @@
  * - 96: a paragraph hidden whole takes no number in its list
  * - 97: INDIRECT of an array of addresses gives a reference for each, and an error given to a function in place of a
  *   range (`#REF!`) is its result
+ * - 98: an answer typed over the prompt of a content control is saved as one: the control does not say any more that it
+ *   shows its prompt, and the text is not in the prompt's style
  */
-export const OPS_REV = 97
+export const OPS_REV = 98
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
