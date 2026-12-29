@@ -377,6 +377,8 @@ class SlideDrawer {
     const xs = [0]
     for (const w of cols) xs.push(xs[xs.length - 1] + w)
     const right = (ci: number, n: number) => xs[Math.min(cols.length, ci + Math.max(1, n))] ?? xs[xs.length - 1]
+    // (in a right-to-left table the columns are counted from its right)
+    const left = (ci: number, n: number) => (el.rtl ? xs[xs.length - 1] - right(ci, n) : (xs[ci] ?? 0))
     // each cell's text laid out first: rows grow to their text, as a table's rows do in the viewer
     const heights = rows.map((r) => r.h)
     const laid = new Map<TCell, { items: DrawItem[]; height: number }>()
@@ -407,9 +409,9 @@ class SlideDrawer {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
         const cell = rows[ri].cells[ci]
         if (cell.hidden) continue
-        const x = xs[ci] ?? 0
+        const x = left(ci, cell.colSpan)
         const y = ys[ri]
-        const w = right(ci, cell.colSpan) - x
+        const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const h = ys[Math.min(rows.length, ri + Math.max(1, cell.rowSpan))] - y
         if (cell.fill) fills.push(...(await this.fill(cell.fill, rectPath(x, y, w, h), { x, y, w, h })))
         const own = laid.get(cell)
@@ -552,6 +554,7 @@ class SlideDrawer {
       tabDef: p.tabDef ?? 96,
       ...(p.tabs ? { tabs: p.tabs } : {}),
       align: p.algn,
+      ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),

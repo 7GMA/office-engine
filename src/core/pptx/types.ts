@@ -167,6 +167,8 @@ export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
   algn: 'left' | 'center' | 'right' | 'justify'
+  /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
+  rtl?: boolean
   marL: number
   indent: number
   /** line height multiplier or px */
@@ -237,7 +239,7 @@ export type SlideEl = (
   /** `geom`, `adj`, `paths`: the outline the picture is cut to */
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
   /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
-  | { t: 'table'; box: Box; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
+  | { t: 'table'; box: Box; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }

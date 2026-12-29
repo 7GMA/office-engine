@@ -189,6 +189,8 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
       // (a distributed text keeps its indent from both sides)
       if (ind && hAlign === 'distributed') css.paddingRight = css.paddingLeft
       if (rot) css.textRotate = rot === 255 ? 255 : rot > 90 ? 90 - rot : rot
+      // (0, or none: by the text, see `readsRtl`)
+      if (al.a.readingOrder === '1' || al.a.readingOrder === '2') css.direction = al.a.readingOrder === '2' ? 'rtl' : 'ltr'
     }
     const lock = kid(xf, 'protection')?.a.locked
     return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}), ...((id === 14 || id === 22) && !numFmts.has(id) ? { local: id } : {}) }

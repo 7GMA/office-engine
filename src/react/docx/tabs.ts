@@ -135,7 +135,7 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // with the line at the margin)
   const align = pel.classList.contains('de-p') ? undefined : pel.style.textAlign
   yield () => {
-    if (align !== undefined) pel.style.textAlign = 'left'
+    if (align !== undefined) pel.style.textAlign = 'start'
     for (const t of tabs) {
       t.dataset.on = ''
       t.style.setProperty('--docx-gap', '0px')
@@ -143,18 +143,20 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
-  const edge = px(cs.borderLeftWidth)
+  // (in a right-to-left paragraph everything is measured from the right)
+  const rtl = cs.direction === 'rtl'
+  const edge = px(rtl ? cs.borderRightWidth : cs.borderLeftWidth)
   // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
   const width = pel.clientWidth
-  const indL = px(cs.paddingLeft)
-  const indR = px(cs.paddingRight)
+  const indL = px(rtl ? cs.paddingRight : cs.paddingLeft)
+  const indR = px(rtl ? cs.paddingLeft : cs.paddingRight)
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
   for (const [i, t] of tabs.entries()) {
     const box = pel.getBoundingClientRect()
     const scale = pel.offsetWidth ? box.width / pel.offsetWidth : 1
     const own = t.getBoundingClientRect()
-    const x = (own.left - box.left) / (scale || 1) - edge
+    const x = (rtl ? box.right - own.right : own.left - box.left) / (scale || 1) - edge
     let stop: Stop
     let leader: string | undefined
     const abs = t.dataset.ptab

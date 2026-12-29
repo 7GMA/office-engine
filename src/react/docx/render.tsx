@@ -5,6 +5,7 @@ import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaSty
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
+import { shownCell, tableSide } from '../../core/docx/table-look'
 import { pictureKey } from './own-pictures'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
@@ -164,10 +165,12 @@ function paraCss(ps: ParaStyle, sp: Spacing): CSSProperties {
   const css: CSSProperties = {
     paddingTop: sp.includes('b') ? undefined : pt(ps.before),
     paddingBottom: sp.includes('a') ? undefined : pt(ps.after),
-    paddingLeft: pt(ps.indL),
-    paddingRight: pt(ps.indR),
+    // (the indents are those of the start and the end of the line: of a right-to-left paragraph the start is its right)
+    paddingLeft: pt(ps.bidi ? ps.indR : ps.indL),
+    paddingRight: pt(ps.bidi ? ps.indL : ps.indR),
     textIndent: pt(ps.indFirst),
-    textAlign: dist ? 'justify' : (ps.align as CSSProperties['textAlign']),
+    // (one of no alignment of its own begins at its start: the right of a right-to-left one, whatever is around it says)
+    textAlign: dist ? 'justify' : ((ps.align ?? (ps.bidi ? 'right' : undefined)) as CSSProperties['textAlign']),
     ...(dist ? { textAlignLast: 'justify' as const } : {}),
     lineHeight: lineHeight(ps),
   }
@@ -632,7 +635,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
   })
   return (
     <Tag
-      dir={ctx.web && p.ps.bidi ? 'rtl' : undefined}
+      dir={p.ps.bidi ? 'rtl' : undefined}
       className={`${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}`}
       style={style}
       data-pa={pa}
@@ -705,27 +708,34 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
   const shown = fit?.cols ?? t.cols
   const style: CSSProperties = { width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
-  if (t.align === 'center') style.margin = '0 auto'
-  else if (t.align === 'right') style.marginLeft = 'auto'
-  else if (t.indL) style.marginLeft = `${t.indL}pt`
+  const side = tableSide(t)
+  if (side === 'center') style.margin = '0 auto'
+  // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
+  else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
+  else if (side === 'right') style.marginLeft = 'auto'
+  else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
   const end = Math.min(to ?? t.rows.length, t.rows.length)
   const cut = from > 0 || end < t.rows.length
   // (a continued merged cell is keyed by its grid column: two of them in one row may come from the same cell index of different rows)
-  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => (
+  const cellView = (c: TableCell, ri: number, ci: number, rowSpan: number, copy: boolean, rest = false, gcol = ci) => {
+    const look = shownCell(t, c)
+    return (
     <td
       key={rest ? `m${gcol}` : ci}
       colSpan={c.colSpan > 1 ? c.colSpan : undefined}
       rowSpan={rowSpan > 1 ? rowSpan : undefined}
       contentEditable={rest && ctx.editable ? false : undefined}
       style={{
-        borderTop: c.borders.t,
-        borderRight: c.borders.r,
-        borderBottom: c.borders.b,
-        borderLeft: c.borders.l,
+        // (the columns go from the right by `dir` of the table; what is in a cell says its own direction)
+        direction: t.bidi ? 'ltr' : undefined,
+        borderTop: look.borders.t,
+        borderRight: look.borders.r,
+        borderBottom: look.borders.b,
+        borderLeft: look.borders.l,
         background: cssColor(c.shd),
         ...inkOver(c.shd),
         verticalAlign: c.vAlign,
-        padding: `${c.pad[0]}pt ${c.pad[1]}pt ${c.pad[2]}pt ${c.pad[3]}pt`,
+        padding: `${look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
       {!rest &&
@@ -740,7 +750,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
           />
         ))}
     </td>
-  )
+    )
+  }
   const gaps = gapsCached(t)
   /** the columns a row leaves out before its first cell: a place without borders */
   const gap = ([g, n]: Gap) => <td key={`before${g}`} className="de-gap" colSpan={n > 1 ? n : undefined} contentEditable={ctx.editable ? false : undefined} />
@@ -782,7 +793,8 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     handle.setPointerCapture(e.pointerId)
     const widths = (dx: number) => {
       const cols = [...from]
-      const d = dx * ptPerPx
+      // (a column of a right-to-left table is made wider by dragging its edge to the left)
+      const d = dx * ptPerPx * (t.bidi ? -1 : 1)
       if (i < cols.length - 1) {
         const room = Math.max(-(cols[i] - 12), Math.min(d, cols[i + 1] - 12))
         cols[i] += room
@@ -807,12 +819,12 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   const handles = resize
     ? shown.map((w, i) => {
         edge += w
-        return <div key={i} className="de-col-resize" contentEditable={false} style={{ left: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
+        return <div key={i} className="de-col-resize" contentEditable={false} style={{ [t.bidi ? 'right' : 'left']: `calc(${css(edge)} - 3px)` }} onPointerDown={drag(i)} />
       })
     : null
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
-    <table className="de-tbl" style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
+    <table className="de-tbl" dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (
@@ -829,7 +841,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, marginRight: t.align === 'center' ? 'auto' : undefined, ...(t.align === 'center' ? { marginLeft: 'auto' } : t.align === 'right' ? { marginLeft: 'auto' } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}) }}>
       {table}
       {handles}
     </div>

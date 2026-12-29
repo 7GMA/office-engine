@@ -218,6 +218,7 @@ interface RunProps {
 
 interface LvlProps {
   algn?: TPara['algn']
+  rtl?: boolean
   marL?: number
   indent?: number
   lnPct?: number
@@ -1727,6 +1728,7 @@ class SlideRenderer {
     if (!pPr) return out
     const a = pPr.a
     if (a.algn) out.algn = ALGN[a.algn] ?? 'left'
+    if (a.rtl !== undefined) out.rtl = a.rtl === '1' || a.rtl === 'true'
     if (a.marL !== undefined) out.marL = emuToPx(Number(a.marL))
     if (a.indent !== undefined) out.indent = emuToPx(Number(a.indent))
     const every = num(a.defTabSz)
@@ -1922,7 +1924,9 @@ class SlideRenderer {
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
-        algn: L.algn ?? 'left',
+        // (`l` and `r` are sides; a right-to-left paragraph that says none is at the right)
+        algn: L.algn ?? (L.rtl ? 'right' : 'left'),
+        ...(L.rtl ? { rtl: true } : {}),
         marL: L.marL ?? 0,
         indent: L.indent ?? 0,
         lnPct: L.lnPct !== undefined ? L.lnPct * (1 - lnReduce) : lnReduce ? 1 - lnReduce : undefined,
@@ -2236,6 +2240,8 @@ class SlideRenderer {
     const nRows = trs.length
     const nCols = cols.length
     const tableFill = this.fill(tblPr, part.rels)
+    // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
+    const rtl = flag('rtl')
 
     const parts = (ri: number, ci: number): XEl[] => {
       const out: XEl[] = []
@@ -2297,17 +2303,16 @@ class SlideRenderer {
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
         if (!text && sid !== undefined && !(tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true')) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
-          text.ins = [
-            emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marT, 45720)),
-            emuToPx(num(tcPr?.a.marR, 91440)), emuToPx(num(tcPr?.a.marB, 45720)),
-          ]
+          const [l, r] = [emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marR, 91440))]
+          text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]
           text.anchor = tcPr?.a.anchor === 'ctr' ? 'ctr' : tcPr?.a.anchor === 'b' ? 'b' : 't'
         } else text = undefined
+        const [start, end] = [edge('lnL', 'left', 'insideV', ci === 0), edge('lnR', 'right', 'insideV', ci === nCols - 1)]
         return {
           text,
           fill: fill ?? tableFill,
-          bl: edge('lnL', 'left', 'insideV', ci === 0),
-          br: edge('lnR', 'right', 'insideV', ci === nCols - 1),
+          bl: rtl ? end : start,
+          br: rtl ? start : end,
           bt: edge('lnT', 'top', 'insideH', ri === 0),
           bb: edge('lnB', 'bottom', 'insideH', ri === nRows - 1),
           colSpan: num(tc.a.gridSpan, 1)!,
@@ -2317,7 +2322,7 @@ class SlideRenderer {
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
     })
-    return { t: 'table', box, cols, rows, sid }
+    return { t: 'table', box, cols, rows, sid, ...(rtl ? { rtl } : {}) }
   }
 }
 

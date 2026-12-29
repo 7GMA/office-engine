@@ -299,7 +299,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
       {text.paras.map((p, i) => {
         const ps: CSSProperties = {
           textAlign: p.algn,
-          paddingLeft: p.marL || undefined,
+          // (`marL` is from the side the paragraph begins at)
+          direction: p.rtl ? 'rtl' : undefined,
+          paddingLeft: (!p.rtl && p.marL) || undefined,
+          paddingRight: (p.rtl && p.marL) || undefined,
           textIndent: p.indent || undefined,
           paddingTop: p.spcBef || undefined,
           paddingBottom: p.spcAft || undefined,
@@ -356,7 +359,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
               <span
                 className="de-bul"
                 contentEditable={edit ? false : undefined}
-                style={{ minWidth: hang || undefined, paddingRight: hang ? undefined : '0.4em', fontSize: `${p.bullet.sz}pt`, color: cssColor(p.bullet.color), fontFamily: p.bullet.font }}
+                style={{ minWidth: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${p.bullet.sz}pt`, color: cssColor(p.bullet.color), fontFamily: p.bullet.font }}
               >
                 {p.bullet.img && client ? <BulletPicture client={client} live={live} target={p.bullet.img} text={p.bullet.text} /> : p.bullet.text}
               </span>
@@ -746,7 +749,8 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
       data-cell={sid !== undefined && cell.text ? `${at[0]},${at[1]}` : undefined}
       colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
       rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
-      style={{ ...(fill ?? {}), borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
+      // (the table says which way its columns go; the text of a cell goes by its paragraphs)
+      style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
     >
       {own ? <TextView text={editing.text} flow edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} flow client={client} live={live} />}
     </td>
@@ -756,7 +760,7 @@ function CellView({ cell, client, live, h, sid, at, editing }: { cell: TCell; cl
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table className="de-stbl">
+      <table className="de-stbl" dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />
