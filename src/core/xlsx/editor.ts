@@ -640,8 +640,8 @@ function replacedNumber(text: string, s: ShownSigns): string | null {
 }
 
 /** whether whoever types formula `f` reads dates with the day first; undefined: it has none that leave it open, or was not typed (`SetOptions.year`) */
-function orderTyped(f: string | undefined, opts: SetOptions): boolean | undefined {
-  return f !== undefined && opts.year !== 0 && dateOrderOpen(f) ? dateSyntax(opts.locale).dayFirst : undefined
+function orderTyped(f: string | undefined, opts: SetOptions, from1904: boolean): boolean | undefined {
+  return f !== undefined && opts.year !== 0 && dateOrderOpen(f, from1904) ? dateSyntax(opts.locale).dayFirst : undefined
 }
 
 /** an input as a shared edit says it: the input and what it was read as */
@@ -1879,7 +1879,7 @@ export class XlsxEditor {
       const { value: _, ...cell } = x
       out.push({
         ...cell,
-        ...reading(x.input, p, orderTyped(p.f, opts)),
+        ...reading(x.input, p, orderTyped(p.f, opts, this.wb.date1904)),
         ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
         // (a formula's format is that of the cells it reads here)
         ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f) ?? '' } : {}),
@@ -2178,7 +2178,7 @@ export class XlsxEditor {
         p = opts.given || asText ? parseInput(input, st, ctx) : await this.typedInput(sheet, d, r, c, input, st, ctx, lists)
       }
       const { e, f, want: typed, quote } = p
-      if (f !== undefined) dayFirst ??= !opts.given ? orderTyped(f, opts) : carried && (x.read![1] === 'day' || x.read![1] === 'month') ? x.read![1] === 'day' : undefined
+      if (f !== undefined) dayFirst ??= !opts.given ? orderTyped(f, opts, this.wb.date1904) : carried && (x.read![1] === 'day' || x.read![1] === 'month') ? x.read![1] === 'day' : undefined
       // (the text a formula or a quoted input is entered as: a line break in it wraps the cell)
       if (quote && e) input = String(e[1])
       // a formula typed into a cell without a format shows as what it computes: a date, or as the cell it is (as resolved
@@ -2231,12 +2231,13 @@ export class XlsxEditor {
    * the cells `but` of `on`), of a defined name, of the source of a list or of a conditional format.
    */
   private async datesOpen(on?: SheetData, but?: Set<number>): Promise<boolean> {
-    const open = (d: SheetData, key: number, f = d.formulas.get(key)) => f !== undefined && dateOrderOpen(f) && !(d === on && but!.has(key))
+    const reads = (f: string, named?: boolean) => dateOrderOpen(f, this.wb.date1904, named)
+    const open = (d: SheetData, key: number, f = d.formulas.get(key)) => f !== undefined && reads(f) && !(d === on && but!.has(key))
     const sheets = [...this.wb.sheetsData.values()]
     if (this.openAt && sheets.includes(this.openAt[0]) && open(...this.openAt)) return true
-    if ([...this.wb.names.values()].some((list) => list.some((n) => dateOrderOpen(n.text, true)))) return true
-    if (sheets.some((d) => d.validations.some((v) => v.a.type === 'list' && !!v.f1 && dateOrderOpen(v.f1)))) return true
-    if ((await this.tailsOf()).some((t) => ruleFormulas(tailNow(t) ?? []).some((f) => dateOrderOpen(f)))) return true
+    if ([...this.wb.names.values()].some((list) => list.some((n) => reads(n.text, true)))) return true
+    if (sheets.some((d) => d.validations.some((v) => v.a.type === 'list' && !!v.f1 && reads(v.f1)))) return true
+    if ((await this.tailsOf()).some((t) => ruleFormulas(tailNow(t) ?? []).some((f) => reads(f)))) return true
     for (const d of sheets)
       for (const [key, f] of d.formulas)
         if (open(d, key, f)) {

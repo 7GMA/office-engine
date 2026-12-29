@@ -10,6 +10,7 @@ import type { Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
+import { dateOrderOpen, evaluateFormula, parseFormula } from '../src/core/xlsx/formula'
 import { ZipArchive } from '../src/core/zip'
 import { book, rows, unzip, type BookSpec } from './xlsx-builder'
 
@@ -100,7 +101,7 @@ describe('alone', () => {
   })
 
   test('only a text that is read as a date says it, or is held to it', async () => {
-    const other = ['="10/11/12"', '=IF(B1="10-11-12",1,0)', '="05/12/"&"2026"', '=B1&" 01/02/03"', '=SUBSTITUTE("01/02/03","/","-")', '=LEN("01/02/2026")', '=VLOOKUP("10-11-12",A1:B4,2,FALSE)', '=MATCH("04-05-06",A1:A4,0)', '=IF(B1=1,"01-02-03","x")', '=HYPERLINK("x","01/02/2026")']
+    const other = ['="10/11/12"', '=IF(B1="10-11-12",1,0)', '="05/12/"&"2026"', '=B1&" 01/02/03"', '=SUBSTITUTE("01/02/03","/","-")', '=LEN("01/02/2026")', '=VLOOKUP("10-11-12",A1:B4,2,FALSE)', '=MATCH("04-05-06",A1:A4,0)', '=IF(B1=1,"01-02-03","x")', '=HYPERLINK("x","01/02/2026")', '=+"01/02/2026"', '=LET(n,1,"01/02/2026")', '="01/02/2026"&""', '=XLOOKUP("10-11-12",A1:A4,B1:B4,"")']
     for (const f of other) {
       const a = await open(await source())
       await type(a, [f], 'en-GB')
@@ -114,7 +115,7 @@ describe('alone', () => {
     }
     const read = [
       ['=DAY("05/12/2026"+0)', '5'], ['=DAY(--"05/12/2026")', '5'], ['=DAY(IF(TRUE,"05/12/2026",""))', '5'], ['=DAY(LEFT("05/12/2026",10))', '5'], ['=DAY(+"05/12/2026")', '5'], ['=SUM(COUNTIF(A1:A4,{">=01/12/2026","x"}))', '2'],
-      ['=LET(d,"05/12/2026",DAY(d))', '5'], ['=LAMBDA(d,DAY(d))("05/12/2026")', '5'], ['=DAY("05-12-2026")', '5'], ['=DAY("5-12-26")', '5'], ['=DAY("5/12/26")', '5'],
+      ['=LET(d,"05/12/2026",DAY(d))', '5'], ['=XLOOKUP(9,B1:B4,A1:A4,"05/12/2026")-46356', '5'], ['=DAY(LOOKUP(2,{1,2},{"","05/12/2026"}))', '5'], ['=DAY(VLOOKUP(1,{1,"05/12/2026"},2,FALSE))', '5'], ['=DAY(HLOOKUP(1,{1;"05/12/2026"},2,FALSE))', '5'], ['=ROUND("05/12/2026"%*100,0)-46356', '5'], ['=DAY("05/12/"&"2026 "&"")+0*DAY("05/12/2026"&"")', '5'], ['=LAMBDA(d,DAY(d))("05/12/2026")', '5'], ['=DAY("05-12-2026")', '5'], ['=DAY("5-12-26")', '5'], ['=DAY("5/12/26")', '5'],
     ]
     for (const [f, want] of read) {
       const a = await open(await source())
@@ -123,6 +124,40 @@ describe('alone', () => {
       expect([f, ...(await values(a, 2))]).toEqual([f, want, want])
       a.destroy()
     }
+  })
+
+  test('what does not hold the order (`dateOrderOpen`) has one value in both, whatever the formula and its names', () => {
+    let seed = 7
+    const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296
+    const pick = <T,>(xs: T[]) => xs[Math.floor(rand() * xs.length)]
+    const TEXTS = ['"05/12/2026"', '">=05/12/2026"', '"5-12-26"', '"10-11-12"', '"25/12/2026"', '"12/25/2026"', '"2026-12-05"', '"05/12/2026 10:30"', '"05/05/2026"', '"31/12/1903"', '{"05/12/2026",1}']
+    const NAMES = ['NA', 'NB', 'NC']
+    const gen = (depth: number): string => {
+      const x = rand()
+      if (depth <= 0 || x < 0.25) return pick([...TEXTS, ...TEXTS, 'A1', 'A5', 'A1:A5'])
+      const a = () => gen(depth - 1)
+      if (x < 0.35) return pick(NAMES)
+      if (x < 0.55) return `${pick(['DAY', 'DATEVALUE', 'LEN', 'T', 'TRIM', 'ISNUMBER', 'N', '-', '+'])}(${a()})`
+      if (x < 0.65) return `(${a()}${pick(['+', '&', '=', '>='])}${a()})`
+      return pick([
+        () => `IF(${a()},${a()},${a()})`, () => `IFERROR(${a()},${a()})`, () => `COUNTIF(A1:A5,${a()})`, () => `LET(q,${a()},${pick(['q', 'DAY(q)', 'LEN(q)'])})`, () => `LAMBDA(q,${pick(['q', 'DAY(q)', a()])})(${a()})`,
+        () => `${pick(NAMES)}(${a()})`, () => `SUM(MAP(${a()},${pick(NAMES)}))`, () => `XLOOKUP(${a()},{1},${a()},${a()})`, () => `LOOKUP(1,{1},${a()})`, () => `VLOOKUP(1,${a()},1,FALSE)`, () => `INDEX(${a()},1)`, () => `TEXTJOIN(",",TRUE,${a()})`,
+      ])()
+    }
+    const cells = [46037, 46361, 46376, 46154, '05/12/2026']
+    let [open, turned] = [0, 0]
+    for (let i = 0; i < 6000; i++) {
+      const defs = Object.fromEntries(NAMES.map((n) => [n, rand() < 0.5 ? `LAMBDA(w,${pick(['w', 'DAY(w)', gen(1)])})` : gen(1)]))
+      const f = gen(3)
+      const date1904 = i % 2 > 0
+      const asts = Object.fromEntries(NAMES.map((n) => [n, parseFormula(defs[n])]))
+      const [month, day] = [false, true].map((dayFirst) => JSON.stringify(evaluateFormula(f, { provider: { value: (_, r, c) => (c ? null : (cells[r] ?? null)), bounds: () => ({ rows: 5, cols: 1 }), date1904, dayFirst, name: (n) => asts[n.toUpperCase()] }, sheet: 'S', r: 9, c: 9 })))
+      if (dateOrderOpen(f, date1904) || NAMES.some((n) => dateOrderOpen(defs[n], date1904, true))) open++
+      else expect([f, defs, day]).toEqual([f, defs, month])
+      if (day !== month) turned++
+    }
+    // (and the formulas made are of both kinds)
+    expect([open > 1000, open < 5000, turned > 100]).toEqual([true, true, true])
   })
 
   test('Undo and Redo take the order with the formula', async () => {
@@ -238,14 +273,15 @@ describe('the file', () => {
     expect(await read(day)).toEqual([[1, 2], ['46361'], ['1', '2', '2', '26', '2', '31']])
     for (const c of [month, day]) c.destroy()
     // what a text decides is read by it in either workbook, what none does by the workbook's order, and a text of a cell month first
-    const more = Object.entries({ US: 'DATEVALUE("12/25/2026")', UK: 'DATEVALUE("25/12/2026")', DUE: 'DATEVALUE(S!$H$1)', GIVES: 'IF(TRUE,"05/12/2026","")', AGAIN: 'GIVES', READS: 'LAMBDA(d,DATEVALUE(d))', PLUS: 'LAMBDA(x,DATEVALUE("05/12/2026")+x)', BACK: 'LAMBDA(x,DATEVALUE("12/25/2026")-x)', PART: '"10-11-12"', LOOKS: 'IF(S!$B$1=PART,0,S!$H$1)', TELLS: 'LAMBDA(x,"05/12/2026")', FIVE: '"05/05/2026"', SAME: 'LAMBDA(d,DATEVALUE(d)-0*DATEVALUE("05/05/2026"))', SAME2: 'LAMBDA(d,DATEVALUE(d)-0*DATEVALUE(FIVE))' })
+    const more = Object.entries({ US: 'DATEVALUE("12/25/2026")', UK: 'DATEVALUE("25/12/2026")', DUE: 'DATEVALUE(S!$H$1)', GIVES: 'IF(TRUE,"05/12/2026","")', AGAIN: 'GIVES', READS: 'LAMBDA(d,DATEVALUE(d))', PLUS: 'LAMBDA(x,DATEVALUE("05/12/2026")+x)', BACK: 'LAMBDA(x,DATEVALUE("12/25/2026")-x)', PART: '"10-11-12"', LOOKS: 'IF(S!$B$1=PART,0,S!$H$1)', TELLS: 'LAMBDA(x,"05/12/2026")', CODE1: 'LAMBDA(d,IF(d="10-11-12",0,DATEVALUE(d)))', CODE2: 'LAMBDA(d,IF(d=PART,0,DATEVALUE(d)))', LATE: 'IF(S!$B$1>0,"12/25/2026","")' })
     const spec = { sheets: [{ name: 'S', rows: rows([[46037, 100, null, null, null, null, null, '05/12/2026'], ...DATA.slice(1)]) }, { name: 'T' }], names: more.map(([n, f]) => `<definedName name="${n}">${f.replace(/"/g, '&quot;')}</definedName>`).join('') }
     const wants = [
       ['US', '46381', '46381'], ['UK', '46381', '46381'], ['US+0*DAY("25/12/2026")', '46381', '46381'], ['UK+0*DAY("12/25/2026")', '46381', '46381'], ['DAY("05/12/2026")+0*US', '12', '5'],
       ['DAY(DUE)', '12', '12'], ['DAY(DUE)+DAY("05/12/2026")', '24', '17'], ['DAY(GIVES)', '12', '5'], ['DAY(AGAIN)', '12', '5'], ['DAY(GIVES)+DAY("25/12/2026")', '30', '30'],
       ['DAY(READS("05/12/2026"))', '12', '5'], ['DAY(READS("25/12/2026"))', '25', '25'], ['DAY(READS(H1))', '12', '12'], ['SUM(MAP({"05/12/2026","06/12/2026"},READS))-2*DATE(2026,5,12)', '31', '415'],
       ['DAY(PLUS(0))', '12', '5'], ['DAY(PLUS(0))+0*DAY("12/25/2026")', '12', '5'], ['DAY(BACK(0))+DAY("05/12/2026")', '37', '30'], ['IF(B1=PART,0,DAY(H1))', '12', '12'], ['IF(B1="10-11-12",0,DAY(H1))', '12', '12'],
-      ['DAY(LOOKS)', '12', '12'], ['DAY(TELLS(1))', '12', '5'], ['IFERROR(SAME("25/12/2026"),7)', '7', '7'], ['IFERROR(SAME2("25/12/2026"),7)', '7', '7'],
+      ['DAY(LOOKS)', '12', '12'], ['DAY(TELLS(1))', '12', '5'], ['IFERROR(CODE1("25/12/2026"),7)', '7', '7'], ['IFERROR(CODE2("25/12/2026"),7)', '7', '7'],
+      ['DATEVALUE(LATE)', '46381', '46381'],
     ]
     for (const [i, src] of [await source(spec), await withProps(PROPS.replace('</op:Properties>', `${OWN}</op:Properties>`), spec)].entries()) {
       const c = await open(src)
@@ -255,7 +291,10 @@ describe('the file', () => {
       c.destroy()
     }
     // each of them is computed already: the first formula typed does not turn it around
-    for (const more of [{ sheets: [{ name: 'S', rows: rows(DATA), tail: cf }], styles }, { sheets: [{ name: 'S', rows: rows(DATA), tail: list }] }, { names }]) {
+    const scale = '<conditionalFormatting sqref="A1:A4"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="formula" val="DATEVALUE(&quot;01/12/2026&quot;)"/><cfvo type="max"/><color rgb="FFFFFFFF"/><color rgb="FFFF0000"/></colorScale></cfRule></conditionalFormatting>'
+    const newer = '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings><x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="expression" priority="2" id="{00000000-0000-0000-0000-000000000001}"><xm:f>$A1&gt;=DATEVALUE("01/12/2026")</xm:f><x14:dxf/></x14:cfRule><xm:sqref>A1:A4</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>'
+    const with1 = (tail: string) => ({ sheets: [{ name: 'S', rows: rows(DATA), tail }], styles })
+    for (const more of [with1(cf), with1(scale), with1(newer), with1(list), { names }, { names: '<definedName name="GIVEN">IF(TRUE,"05/12/2026","")</definedName>' }]) {
       const a = await open(await source(more))
       await type(a, ['=DAY("05/12/2026")'], 'en-GB')
       expect(await value(a, 0)).toBe('12')

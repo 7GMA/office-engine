@@ -148,6 +148,12 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 65: in a document, a size, an alternative text or a new picture of a group or a drawing canvas goes to what is the
+ *   drawing's own, and its members keep theirs
+ * - 66: a tracked change comes with its time in UTC beside that of its author's clock, a comment with the zone of that
+ *   clock, and both are written; a time of a document that names no zone is not taken for UTC; a legacy comment of a
+ *   presentation has its time in UTC
+ * - 67: a list item made on a deeper level (pasted, or moved in after it was made) adds the levels its list lacks
  * - 73: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it;
  *   a LAMBDA written without any reads as the formula that calls it
  * - 75: the first formula typed whose dates may be read in two orders (`">=01/12/2026"` alone) says which for the

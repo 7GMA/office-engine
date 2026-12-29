@@ -609,6 +609,9 @@ describe('the order of day and month in the texts of a formula', () => {
     const mac = makeProvider({ Sheet1: {} }, { date1904: true })
     expect(f('DATEVALUE("25/12/2026")', mac)).toBe(46381 - 1462)
     expect(f('"25/12/2026"-"05/12/2026"', mac)).toBe(20)
+    // (31 December 1899 is no day there: the same parsed formula is read by each workbook's own)
+    const both = parseFormula('IF("31/12/1899"="",0,DATEVALUE("05/12/2026"))')
+    for (const [provider, want] of [[mac, 46154 - 1462], [p, 46361], [mac, 46154 - 1462]] as const) expect(evaluate(both, { provider, sheet: 'Sheet1', r: 9, c: 9 })).toBe(want)
   })
 
   test('wherever in the formula the date stands', () => {
@@ -628,10 +631,14 @@ describe('the order of day and month in the texts of a formula', () => {
       ToFr: 'LAMBDA(x,TEXT(DATEVALUE("12/25/2026")+x,"yyyy-mm-dd"))', Uk: 'LAMBDA(x,DATEVALUE("25/12/2026")+x)', Apply: 'LAMBDA(g,g(0)+0*DATEVALUE("12/25/2026"))', Read: 'LAMBDA(g,g("05/12/2026")+0*DATEVALUE("25/12/2026"))',
       
       ToMonth: 'LAMBDA(d,MONTH(DATEVALUE(d)))', Alias: 'ToMonth', ToDate: 'LAMBDA(d,DATEVALUE(d))', CountFrom: 'LAMBDA(r,COUNTIF(r,From))', Us: 'ToDate("05/12/2026")', Due: 'DATEVALUE(Sheet1!$F$1)', DueUs: 'DATEVALUE(Sheet1!$F$3)', Next: 'Due+1', Later: 'Due+0*DATEVALUE("25/12/2026")',
-      From: '">=01/12/2026"', Until: '"<=31/12/2026"', UsUntil: '"<=12/31/2026"', Same: 'Until', Loop: 'Loop',
+      From: '">=01/12/2026"', Until: '"<=31/12/2026"', UsUntil: '"<=12/31/2026"', Same: 'Until', Here: 'Until', Loop: 'Loop',
+      // (what is no other day in the other order says none: a default, a year begun, a text that is no date)
+      Else: 'LAMBDA(d,IFERROR(DATEVALUE(d),DATEVALUE("1/1/2000")))', Empty: 'LAMBDA(d,IF(d="",DATEVALUE("01/01/1900"),DATEVALUE(d)))', Batch: 'LAMBDA(d,IF(d="01/02/2026 batch",0,DATEVALUE(d)))',
+      Short: 'LAMBDA(d,DATEVALUE(d)+0*DATEVALUE("5/12/26"))', Two: '{">=20/12/2026",">=31/12/2026"}', Long: 'Long1', ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`Long${i + 1}`, i < 29 ? `Long${i + 2}` : '"<=31/12/2026"'])),
+      Hidden: 'LAMBDA(Until,DATEVALUE(Until))',
     }
     const defs = Object.fromEntries(Object.entries(DEFS).map(([k, x]) => [k.toLowerCase(), parseFormula(x)]))
-    const named = { ...p, name: (n: string) => defs[n.toLowerCase()] }
+    const named = { ...p, name: (n: string, sheet?: string) => (sheet === 'Other' && n === 'From' ? defs.until : n === 'Here' && sheet !== 'Sheet1' ? undefined : defs[n.toLowerCase()]) }
     const DAY = '"31/12/2026"'
     for (const [text, want] of [
       ['Cutoff', 46381], [`IF(F2<>${DAY},Cutoff,0)`, 46381], ['Start', 46154], [`IF(F2<>${DAY},Start,0)`, 46154], [`LET(d,Start,IF(F2<>${DAY},d,0))`, 46154], ['Last', 3000], [`IF(F2<>${DAY},Last,0)`, 3000],
@@ -647,10 +654,15 @@ describe('the order of day and month in the texts of a formula', () => {
       ['ToDate(F1)', 46154], [`IF(F2<>${DAY},ToDate(F1),0)`, 46361], [`IF(F2<>${DAY},DATEVALUE(F1),0)`, 46361], ['Read(ToDate)', 46361], [`IF(F2<>${DAY},Us,0)`, 46154],
       // a name that computes has one value in every formula, also of a text in a cell
       ...['Due', 'DueUs', 'Next'].flatMap((n, i) => [n, `IF(F2<>${DAY},${n},0)`, `IF(F2<>"12/31/2026",${n},0)`].map((x) => [x, [46154, 46381, 46155][i]] as const)), ['Later', 46154],
+      ...['Else', 'Empty', 'Batch'].map((n) => [`${n}("25/12/2026")`, 46381] as const), ['IFERROR(Short("25/12/2026"),0)', 0], ['Short("05/12/2026")+0*DAY("25/12/2026")', 46154],
+      // what LET and LAMBDA name is theirs, whatever the workbook calls so
+      ['LET(Until,"05/12/2026",DATEVALUE(Until))', 46154], ['LET(x,1,Until,"05/12/2026",y,DATEVALUE(Until),y)', 46154], ['LAMBDA(Until,DATEVALUE(Until))("05/12/2026")', 46154], ['LAMBDA(x,[Until],DATEVALUE(Until)+x)(0,"05/12/2026")', 46154],
+      ['Hidden("05/12/2026")', 46154], ['Hidden("05/12/2026")+0*DAY("25/12/2026")', 46361], ['LET(Until,DATEVALUE("05/12/2026")&Until,LEFT(Until,5))', '46361'], ['LET(Until,1,Until)+COUNTIF(A2:A5,From)+0*LEN(Until)', 3],
       // a name that is only a text is one of the formula's own
+      ['SUM(COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Two))', 1], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Long)', 2], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Other!From)', 2], ['COUNTIFS(A2:A5,">=01/12/2026",A2:A5,Here)', 2],
       ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4], ['CountFrom(A2:A5)+0*DAY("25/12/2026")', 4],
     ] as const) expect([text, f(text, named as typeof p)]).toEqual([text, want])
-    expect(f(`Loop&${DAY}`, named as typeof p)).toEqual(E('#NUM!'))
+    expect(f('Loop+DATEVALUE("05/12/2026")', named as typeof p)).toEqual(E('#NUM!'))
     expect(getDayFirst()).toBe(false)
   })
 
