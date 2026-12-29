@@ -907,7 +907,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-pdf-note-beside { --size: 18px; }
 .de-pdf-note svg { fill: var(--note); }
-.de-pdf-note:hover, .de-pdf-note[aria-expanded='true'] { background: color-mix(in srgb, var(--de-accent) 22%, transparent); border-radius: 4px; }
+.de-pdf-note:hover, .de-pdf-note[aria-expanded='true'] { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 22%, transparent); border-radius: 4px; }
 .de-pdf-note:focus-visible { outline: 2px solid var(--de-accent); outline-offset: 1px; border-radius: 4px; }
 .de-pdf .textLayer.selecting ~ .de-pdf-notes > * { pointer-events: none; }
 .de-pdf-card {
