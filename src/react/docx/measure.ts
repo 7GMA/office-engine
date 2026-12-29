@@ -6,19 +6,36 @@ import type { Table } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
 import type { Lines } from './paginate'
 
+/** the height of the element `scaleIn` reads (px) */
+const PROBE = 1000
+export const PROBE_CSS = { width: 1, height: PROBE }
+
+/**
+ * How large the blocks to measure are drawn, by an element among them of a known height (`PROBE_CSS`): 1, unless the
+ * host shows the viewer scaled or zoomed. 0: they are not drawn (hidden), nothing can be measured.
+ */
+export function scaleIn(probe: Element | null): number {
+  const k = probe ? probe.getBoundingClientRect().height / PROBE : 0
+  // (a browser zoomed by 110 % says 1,000.00006)
+  return Math.abs(k - 1) < 1e-4 ? 1 : k
+}
+
+/** a length read on screen, drawn `k` times as large, in the px it was laid out with (whole 64ths, as a browser lays out) */
+export const unscaled = (v: number, k: number) => (k === 1 ? v : Math.round((v / k) * 64) / 64)
+
 /**
  * The rows [from, to) of a top-level table, rendered alone in `el` (its block): their tops and the bottom of the last,
  * the leading header rows, and the row boundaries a merged cell spans when what it holds would not fit above them.
- * `keep` counts rows from the first of the table.
+ * `keep` counts rows from the first of the table. `k`: how large it is drawn (see `scaleIn`), here and below.
  */
-export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.length): Lines | undefined {
+export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.length, k = 1): Lines | undefined {
   const trs = Array.from(el.querySelector('table')?.tBodies[0]?.rows ?? [])
   if (!trs.length || trs.length !== to - from) return undefined
   const top = el.getBoundingClientRect().top
   const rects = trs.map((tr) => tr.getBoundingClientRect())
   // (a hidden row has no place: it is where the row before it ends)
   let end = 0
-  const ys = rects.map((r, i) => (trs[i].hidden ? end : ((end = r.bottom - top), r.top - top)))
+  const ys = rects.map((r, i) => (trs[i].hidden ? end : ((end = unscaled(r.bottom - top, k)), unscaled(r.top - top, k))))
   ys.push(end)
   const head = headerRows(t.rows)
   const keep = new Set<number>()
@@ -29,7 +46,7 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
       const kids = td.children
       const cs = getComputedStyle(td)
       let need = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom)
-      if (kids.length) need += kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top
+      if (kids.length) need += unscaled(kids[kids.length - 1].getBoundingClientRect().bottom - kids[0].getBoundingClientRect().top, k)
       for (let b = r + 1; b < Math.min(r + td.rowSpan, trs.length); b++) if (ys[b] - ys[r] < need - 0.5) keep.add(from + b)
     }
   })
@@ -111,16 +128,16 @@ const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-miss
  * of the last, from the top of the box (px). The text boxes are read in order: one whose middle is below the bottom of
  * the line so far starts the next line; two lines meet halfway between the bottom of the one and the top of the other.
  */
-export function paraLines(el: HTMLElement): Lines {
+export function paraLines(el: HTMLElement, k = 1): Lines {
   const box = el.getBoundingClientRect()
   const cs = getComputedStyle(el)
   const top = parseFloat(cs.paddingTop) + parseFloat(cs.borderTopWidth)
-  const bottom = box.height - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth)
+  const bottom = unscaled(box.height, k) - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth)
   const lines: { t: number; b: number }[] = []
   const add = (r: DOMRect) => {
     if (!r.height) return
-    const t = r.top - box.top
-    const b = r.bottom - box.top
+    const t = unscaled(r.top - box.top, k)
+    const b = unscaled(r.bottom - box.top, k)
     const cur = lines[lines.length - 1]
     if (cur && (t + b) / 2 <= cur.b) {
       cur.t = Math.min(cur.t, t)
@@ -157,7 +174,7 @@ export function paraLines(el: HTMLElement): Lines {
  * the first character whose middle is below it (a binary search). Undefined when the characters cannot be told apart
  * that way. `from`: the paragraph is rendered from that character on.
  */
-export function lineStarts(el: HTMLElement, ys: number[], from = 0): number[] | undefined {
+export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): number[] | undefined {
   const top = el.getBoundingClientRect().top
   // the paragraph's runs, each one element: an object, a tab laid out to its stop, or a text node
   const runs: { o: number; n: number; el: HTMLElement; text?: Text }[] = []
@@ -206,7 +223,7 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0): number[] | 
       range.setEnd(r.text, i + 1)
       rect = range.getBoundingClientRect()
     }
-    return (rect.top + rect.bottom) / 2 - top
+    return unscaled((rect.top + rect.bottom) / 2 - top, k)
   }
   const at = [from]
   for (let k = 1; k < ys.length - 1; k++) {
