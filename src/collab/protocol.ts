@@ -148,8 +148,9 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
+ * - 73: a defined name reads the dates in its texts by its own (see 63), not by those of the formula that uses it
  */
-export const OPS_REV = 64
+export const OPS_REV = 73
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

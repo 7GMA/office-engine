@@ -1,6 +1,7 @@
 /** The math, text, date, lookup, information, aggregate and Google Sheets functions added for the function coverage. */
 import { describe, expect, test } from 'bun:test'
-import { colIndex, evaluateArray, evaluateDynamic, evaluateFormula, FormulaError, parseFormula, type CellProvider, type ErrorCode, type PivotInfo, type Value } from '../src/core/xlsx/formula'
+import { colIndex, evaluate, evaluateArray, evaluateDynamic, evaluateFormula, evaluateRange, FormulaError, parseFormula, type CellProvider, type ErrorCode, type PivotInfo, type Value } from '../src/core/xlsx/formula'
+import { getDate1904, getDayFirst, isoToSerial, setDate1904, setDayFirst } from '../src/core/xlsx/formula/dates'
 
 type Sheets = Record<string, Record<string, Value>>
 
@@ -608,6 +609,78 @@ describe('the order of day and month in the texts of a formula', () => {
     const mac = makeProvider({ Sheet1: {} }, { date1904: true })
     expect(f('DATEVALUE("25/12/2026")', mac)).toBe(46381 - 1462)
     expect(f('"25/12/2026"-"05/12/2026"', mac)).toBe(20)
+  })
+
+  test('wherever in the formula the date stands', () => {
+    expect(f('--"25/12/2026"')).toBe(46381)
+    expect(f('DATEVALUE("25/12/2026 ")')).toBe(46381)
+    expect(f('LAMBDA(d,d+DATEVALUE("25/12/2026"))(0)')).toBe(46381)
+    // (one of each: the month first, whichever is read)
+    expect(f('DAY("12/25/2026")+IFERROR(DAY("25/12/2026"),0)')).toBe(25)
+    const range = (text: string) => evaluateRange(parseFormula(text), { provider: p, sheet: 'Sheet1', r: 9, c: 9 })?.r0
+    expect(range('INDIRECT("A"&MONTH("25/12/2026"))')).toBe(11)
+  })
+
+  test('a defined name and a LAMBDA read their own dates, whatever those of the formula that uses them', () => {
+    const DEFS: Record<string, string> = {
+      Cutoff: 'DATEVALUE("12/25/2026")', Start: 'DATEVALUE("05/12/2026")', Last: 'SUMIFS(Sheet1!$B$2:$B$5,Sheet1!$A$2:$A$5,">=10/01/2026",Sheet1!$A$2:$A$5,"<=12/31/2026")',
+      December: 'SUMIFS(Sheet1!$B$2:$B$5,Sheet1!$A$2:$A$5,">=01/12/2026",Sheet1!$A$2:$A$5,"<=31/12/2026")', Both: 'Cutoff+DAY("25/12/2026")',
+      ToFr: 'LAMBDA(x,TEXT(DATEVALUE("12/25/2026")+x,"yyyy-mm-dd"))', Uk: 'LAMBDA(x,DATEVALUE("25/12/2026")+x)', Apply: 'LAMBDA(g,g(0)+0*DATEVALUE("12/25/2026"))', Read: 'LAMBDA(g,g("05/12/2026")+0*DATEVALUE("25/12/2026"))',
+      From: '">=01/12/2026"', Until: '"<=31/12/2026"', UsUntil: '"<=12/31/2026"', Same: 'Until', Loop: 'Loop',
+    }
+    const defs = Object.fromEntries(Object.entries(DEFS).map(([k, x]) => [k.toLowerCase(), parseFormula(x)]))
+    const named = { ...p, name: (n: string) => defs[n.toLowerCase()] }
+    const DAY = '"31/12/2026"'
+    for (const [text, want] of [
+      ['Cutoff', 46381], [`IF(F2<>${DAY},Cutoff,0)`, 46381], ['Start', 46154], [`IF(F2<>${DAY},Start,0)`, 46154], [`LET(d,Start,IF(F2<>${DAY},d,0))`, 46154], ['Last', 3000], [`IF(F2<>${DAY},Last,0)`, 3000],
+      // (and what is read after the name, by the formula again)
+      [`Cutoff*0+DATEVALUE(${DAY})`, 46387], ['December', 3000], ['IF(F2<>"12/31/2026",December,0)', 3000], ['Both', 46406],
+      ['ToFr(0)', '2026-12-25'], ['ToFr(0)&" "&DAY("31/12/2026")', '2026-12-25 31'], [`IF(${DAY}="",0,ToFr(0))`, '2026-12-25'], ['Uk(1)', 46382], ['Uk(1)+0*DAY("12/25/2026")', 46382],
+      [`SUM(MAP({0,1},Uk))+0*DAY("12/25/2026")`, 92763],
+      // a LAMBDA written in the formula and called in a name, and a function of the engine, which reads as where it is called
+      ['Apply(LAMBDA(x,x+DATEVALUE("25/12/2026")))', 46381], ['Read(LAMBDA(x,DATEVALUE(x)))', 46154], ['Read(DATEVALUE)', 46361],
+      // a name that is only a text is one of the formula's own
+      ['SUMIFS(B2:B5,A2:A5,From,A2:A5,"<=31/12/2026")', 3000], ['SUMIFS(B2:B5,A2:A5,">=01/12/2026",A2:A5,Same)', 3000], [`IF(F2<>${DAY},SUMIFS(B2:B5,A2:A5,UsUntil),0)`, 3150], ['COUNTIF(A2:A5,From)', 4],
+    ] as const) expect([text, f(text, named as typeof p)]).toEqual([text, want])
+    f(`Loop&${DAY}`, named as typeof p)
+    expect(getDayFirst()).toBe(false)
+  })
+
+  test('a date of a cell in the file (ISO) is not read by the order of a formula, nor does it change that', () => {
+    setDayFirst(true)
+    try {
+      expect(isoToSerial('05/12/2026', false)).toBe(46154)
+      expect(getDayFirst()).toBe(true)
+    } finally {
+      setDayFirst(false)
+    }
+  })
+
+  test('a formula that runs out of stack leaves nothing set', () => {
+    const mac = makeProvider({ Sheet1: {} }, { date1904: true })
+    const asts = Array.from({ length: 200 }, () => parseFormula('"25/12/2026"' + '&1'.repeat(4000)))
+    let up = 0
+    let left = 0
+    const go = (): void => {
+      try {
+        go()
+      } catch (e) {
+        if (!(e instanceof RangeError)) throw e
+      }
+      const ast = up++ % 40 ? undefined : asts.pop()
+      if (!ast) return
+      try {
+        evaluate(ast, { provider: mac, sheet: 'Sheet1', r: 9, c: 9 })
+      } catch {
+        // (not even the call has room)
+      }
+      if (!getDate1904() && !getDayFirst()) return
+      left++
+      setDate1904(false)
+      setDayFirst(false)
+    }
+    go()
+    expect([asts.length, left]).toEqual([0, 0])
   })
 })
 
