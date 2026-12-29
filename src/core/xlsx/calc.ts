@@ -376,6 +376,15 @@ export class Calc {
     }
   }
 
+  /** the dynamic array formula at (sheet, key) goes with its row or column: the cells it filled are emptied */
+  release(sheet: number, key: number) {
+    const d = this.wb.sheetsData.get(sheet)
+    if (!d || !d.dynamic.has(key)) return
+    this.unspill(sheet, d, key, undefined)
+    d.dynamic.delete(key)
+    this.blockedAt.get(sheet)?.delete(key)
+  }
+
   /** empties the cells a dynamic array formula filled (not those of `keep`, not those holding a formula); they are noted in `spilt` */
   private unspill(sheet: number, d: SheetData, key: number, keep: Set<Id> | undefined) {
     const rg = d.arrays.get(key)
