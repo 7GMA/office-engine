@@ -287,7 +287,8 @@ const ATOMIC = 'img, .de-pic, .de-rule, .de-tbox, .de-ddgm, .de-ph, .de-img-miss
  * of the last, from the top of the box (px). The text boxes are read in order: one whose middle is below the bottom of
  * the line so far starts the next line; two lines meet halfway between the bottom of the one and the top of the other.
  * (Small raised text a line begins with, as the number of a note, ends above the middle of the text after it: what goes
- * on beside it is on its line all the same.)
+ * on right beside it is on its line all the same. Not so what begins at the other end of the paragraph: in lines set
+ * closer than their text is high, a large word that begins a line may reach as far up as the end of the line before.)
  */
 export function paraLines(el: HTMLElement, k = 1): Lines {
   const box = el.getBoundingClientRect()
@@ -296,7 +297,10 @@ export function paraLines(el: HTMLElement, k = 1): Lines {
   const bottom = unscaled(box.height, k) - parseFloat(cs.paddingBottom) - parseFloat(cs.borderBottomWidth)
   const lines: { t: number; b: number }[] = []
   let last: DOMRect | undefined
-  const beside = (r: DOMRect, x: DOMRect) => (r.left >= x.right - 1 || r.right <= x.left + 1) && (x.top + x.bottom) / 2 >= r.top
+  const beside = (r: DOMRect, x: DOMRect) => {
+    const gap = Math.max(r.left - x.right, x.left - r.right)
+    return gap >= -1 && gap <= r.height / 2 && (x.top + x.bottom) / 2 >= r.top
+  }
   const add = (r: DOMRect) => {
     if (!r.height) return
     const t = unscaled(r.top - box.top, k)
