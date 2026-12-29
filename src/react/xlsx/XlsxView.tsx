@@ -38,7 +38,7 @@ import { ListCard, ValidationDialog } from './Validation'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
-import { NoteCard, NoteOnSheet, shownNotes, useNoteBoxes, useResting } from './Notes'
+import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, useResting, type ShownNote } from './Notes'
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
@@ -1842,6 +1842,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const top = pin.current?.top
     if (top != null && Math.abs(placeNow() - top) > 2) pin.current = null
   }
+  // the note of the active cell, which describes it to a screen reader
+  const noted = cmAt(act.r, act.c)
+  const notedThread = useMemo(() => (noted ? cm?.threads().find((t) => t.root.id === noted) : undefined), [cm, cmState, noted])
+  // (what is typed puts the note of the cell away, and it stays away after Escape, till the cell is come to again)
+  useEffect(() => void (edit && resting.hide()), [!edit]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (byKey.current) resting.rest(cmAt(act.r, act.c) ?? null)
   }, [act.r, act.c]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -1995,6 +2000,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // Frozen panes split a row between regions. Keep the painted cells where they are and let
   // the row next to its header own them in column order. The headers take index 1 on each axis.
   const gridId = useId()
+  const noteId = useId()
   const cellId = (r: number, c: number) => `${gridId}-${r}-${c}`
 
   /** the format of a place: its cell's, else its row's or column's own */
@@ -4981,9 +4987,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** a note that stays visible can be read where it is: its whole box is on the screen (no column of it hidden, not scrolled away), and its text ends in it */
+  const readOnSheet = (n: ShownNote) => {
+    const b = drawingBox(n, colAxis, rowAxis)
+    // (the frozen part is seen always, the rest as far as it is scrolled to)
+    const seen = (at: number, size: number, held: number, scroll: number, view: number) =>
+      Math.max(0, Math.min(at + size, held) - at) + Math.max(0, Math.min(at + size, held + scroll + view) - Math.max(at, held + scroll))
+    return !!b && b.w > 0 && b.h > 0 && seen(b.x, b.w, fw, scrollX, mainW) > b.w - 1 && seen(b.y, b.h, fh, scrollY, mainH) > b.h - 1 && fitsItsBox(scrollRef.current, n.id)
+  }
+
   // the note, or the thread, of the cell the pointer rests on: beside it, where there is more room
   let noteCard: ReactNode = null
-  const over = resting.shown && !edit && !ctx && !resizing && !fillTo && !(cmState.open && cmState.active === resting.shown) && !notes.some((n) => n.id === resting.shown) ? cm?.threads().find((t) => t.root.id === resting.shown) : undefined
+  const drawnNote = resting.shown ? notes.find((n) => n.id === resting.shown) : undefined
+  const over = resting.shown && !edit && !ctx && !resizing && !fillTo && !(cmState.open && cmState.active === resting.shown) && !(drawnNote && readOnSheet(drawnNote)) ? cm?.threads().find((t) => t.root.id === resting.shown) : undefined
   const overAt = over?.root.at
   if (over && overAt && 'sheet' in overAt && cmAt(overAt.r, overAt.c) === over.root.id) {
     const b = cellBox(overAt.r, overAt.c)
@@ -5158,6 +5174,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         data-drop={editable || undefined}
         role={editable ? undefined : 'group'}
         aria-label={editable ? undefined : `${sheetName}, ${selectionLabel()}`}
+        aria-describedby={!editable && notedThread ? noteId : undefined}
         onScroll={onScrolled}
         tabIndex={0}
         onKeyDown={onKeyDown}
@@ -5259,6 +5276,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 autoComplete="off"
                 autoCapitalize="off"
                 aria-label={editing ? str.xlsx.cell : selectionLabel()}
+                aria-describedby={!edit && notedThread ? noteId : undefined}
                 aria-controls={gridId}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
@@ -5296,6 +5314,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             )}
             {linkCard}
             {noteCard}
+            {notedThread && <NoteSaid id={noteId} thread={notedThread} />}
             {filterCard}
           </div>
         </div>

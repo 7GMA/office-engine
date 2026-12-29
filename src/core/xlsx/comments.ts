@@ -296,15 +296,34 @@ function legacyBody(root: DocComment, replies: DocComment[]): string {
   return t
 }
 
+/**
+ * The note shapes of a VML drawing, and the drawing without them. It is cut at the ends of its shapes first and each
+ * piece looked through once: one pattern over the whole text would begin again at every tag that is never closed.
+ */
+export function cutNotes(vml: string): { notes: string[]; rest: string } {
+  const END = '</v:shape>'
+  const notes: string[] = []
+  let rest = ''
+  let at = 0
+  for (let end = vml.indexOf(END); end >= 0; end = vml.indexOf(END, at)) {
+    const piece = vml.slice(at, (at = end + END.length))
+    const start = piece.search(/<v:shape\b/)
+    const shape = start < 0 ? '' : piece.slice(start)
+    if (/ObjectType=["']Note["']/.test(shape)) {
+      notes.push(shape)
+      rest += piece.slice(0, start)
+    } else rest += piece
+  }
+  return { notes, rest: rest + vml.slice(at) }
+}
+
 /** the note shapes of a sheet's VML as the file has them, by the cell they are on (`row,column`, from 0) */
 function noteShapes(vml: string | undefined): Map<string, string> {
   const out = new Map<string, string>()
-  if (!vml) return out
-  const re = /<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType=["']Note["'][\s\S]*?<\/v:shape>/g
-  for (let m = re.exec(vml); m; m = re.exec(vml)) {
-    const row = /<x:Row>\s*(\d+)\s*<\/x:Row>/.exec(m[0])
-    const col = /<x:Column>\s*(\d+)\s*<\/x:Column>/.exec(m[0])
-    if (row && col) out.set(`${row[1]},${col[1]}`, m[0])
+  for (const shape of vml ? cutNotes(vml).notes : []) {
+    const row = /<x:Row>\s*(\d+)\s*<\/x:Row>/.exec(shape)
+    const col = /<x:Column>\s*(\d+)\s*<\/x:Column>/.exec(shape)
+    if (row && col) out.set(`${row[1]},${col[1]}`, shape)
   }
   return out
 }
@@ -356,8 +375,8 @@ export async function noteBoxes(pkg: OpcPackage, store: XlsxComments, path: stri
     shapes ??= noteShapes(vml && pkg.has(vml) ? await pkg.text(vml) : undefined)
     const [r, c] = parseRef(orig.ref)
     const shape = shapes.get(`${r},${c}`) ?? orig.shape
-    const visible = shape && /<x:Visible\s*(?:\/>|>\s*([^<]*?)\s*<)/i.exec(shape)
-    if (!shape || !visible || /^(?:f|false|0)$/i.test(visible[1] ?? '')) continue
+    const visible = shape && /<x:Visible\s*(?:\/>|>([^<]*)<)/i.exec(shape)
+    if (!shape || !visible || /^(?:f|false|0)$/i.test((visible[1] ?? '').trim())) continue
     const a = (/<x:Anchor>([^<]*)<\/x:Anchor>/.exec(shape)?.[1] ?? '').split(',').map((x) => Number(x.trim()))
     if (a.length !== 8 || !a.every((x) => Number.isFinite(x))) continue
     const fill = /^<v:shape\b[^>]*?\sfillcolor\s*=\s*["'](#[0-9a-f]{3}(?:[0-9a-f]{3})?)\b/i.exec(shape)?.[1].toLowerCase()
@@ -436,7 +455,7 @@ const VML_HEAD = (block: number) =>
 /** VML of a sheet with its note shapes replaced by `shapes` (other drawings in it stay) */
 function vmlWith(old: string | undefined, shapes: string, block: number): string {
   if (!old) return `${VML_HEAD(block)}${shapes}</xml>`
-  const kept = old.replace(/<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType=["']Note["'][\s\S]*?<\/v:shape>/g, '')
+  const kept = cutNotes(old).rest
   const end = kept.lastIndexOf('</xml>')
   if (end < 0) return `${VML_HEAD(block)}${shapes}</xml>`
   // a drawing that held notes only, written here: made again as for a sheet that had none (its place among the sheets

@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test'
 import type { CommentThread } from '../src/core/comments'
 import { threadsOf } from '../src/core/comments'
-import type { NoteBox } from '../src/core/xlsx/comments'
+import { cutNotes, type NoteBox } from '../src/core/xlsx/comments'
 import { shownNotes } from '../src/react/xlsx/Notes'
 import { openBook, type Opened } from './xlsx-builder'
 import { notesBook } from './notes-builder'
@@ -48,4 +48,35 @@ test('a note answered, changed or deleted is drawn no more', async () => {
   await o.engine.call('comments.set', [third.root.id, null] as never)
   expect(await drawn(o)).toEqual([])
   expect(await boxes(o)).toEqual([])
+})
+
+test('the note shapes of a drawing are what one pattern over all of it found, tags left open included', () => {
+  const PATTERN = /<v:shape\b(?:(?!<\/v:shape>)[\s\S])*?ObjectType=["']Note["'][\s\S]*?<\/v:shape>/g
+  const PARTS = ['<v:shape id="a">', '<v:shapetype id="t">', '</v:shape>', '<x:ClientData ObjectType="Note">', "<x:ClientData ObjectType='Note'>", '<x:ClientData ObjectType="Pict">', '\n', 'text', '</xml>', '<v:shape/>']
+  let seed = 7
+  const next = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+  for (let i = 0; i < 3000; i++) {
+    const vml = Array.from({ length: next(14) }, () => PARTS[next(PARTS.length)]).join('')
+    expect(cutNotes(vml)).toEqual({ notes: vml.match(PATTERN) ?? [], rest: vml.replace(PATTERN, '') })
+  }
+})
+
+test('tags never closed, and many notes that stay visible, take time in proportion', () => {
+  const took = (run: () => unknown) => Math.min(...[1, 2, 3, 4, 5].map(() => ((from) => (run(), performance.now() - from))(performance.now())))
+  const open = (n: number) => '<v:shape id="x" style="a">'.repeat(n)
+  const [few, many] = [open(20_000), open(160_000)]
+  cutNotes(few)
+  // (eight times as many: begun again at each of them, it would take sixty-four times as long)
+  expect(took(() => cutNotes(many))).toBeLessThan(Math.max(1, took(() => cutNotes(few))) * 30)
+  // each thread is looked at a few times, however many boxes there are
+  let looks = 0
+  const n = 3000
+  const at = (i: number) => ({ sheet: 'x', r: i, c: 0 })
+  const list = Array.from({ length: n }, (_, i) => {
+    const root = { id: `n${i}`, text: 't', at: at(i), author: { name: 'A' }, time: '' }
+    return { get root() { looks++; return root }, replies: [] } as unknown as CommentThread
+  })
+  const drawnBoxes = Array.from({ length: n }, (_, i) => ({ id: `n${i}`, r: i, c: 0, from: { r: i, c: 1, dx: 0, dy: 0 }, to: { r: i + 2, c: 3, dx: 0, dy: 0 }, text: 't' }))
+  expect(shownNotes(drawnBoxes, list)).toHaveLength(n)
+  expect(looks).toBeLessThan(n * 10)
 })
