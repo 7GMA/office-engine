@@ -76,6 +76,9 @@ function baseAt(at: string, base: string): string {
   return url.length > MAX_BASE ? base : url
 }
 
+/** what the addresses in a message or a part are relative to by its Content-Base (RFC 2110, from before Content-Location was one) */
+const givenBase = (e: Entity, base: string) => baseAt(headerText(e, 'content-base').trim(), base)
+
 /** an address without what programs write differently on the two sides: its case, letters of two characters */
 const loosely = (url: string) => url.normalize('NFC').toLowerCase()
 
@@ -103,8 +106,9 @@ function looseBoundary(head: string): string | undefined {
 const splitAt = (body: string, boundary: string | undefined) => (boundary && boundary.length <= MAX_BOUNDARY ? splitMultipart(body, boundary, true) : [])
 
 /** the parts of a multipart that are none themselves, those of nested ones in their place */
-function leaves(raw: string, base: string, out: Part[], depth = 0): Part[] {
+function leaves(raw: string, outer: string, out: Part[], depth = 0): Part[] {
   const e = parseEntity(raw)
+  const base = givenBase(e, outer)
   const type = typeOf(e)
   const { params } = parseParams(header(e, 'content-type'))
   const at = headerText(e, 'content-location').trim()
@@ -138,7 +142,7 @@ const isPage = (p: Part) => /^(?:text\/html|application\/xhtml\+xml)$/.test(p.ty
 function readParts(raw: string): { parts: Part[]; page?: Part } {
   const top = parseEntity(raw)
   const { params } = parseParams(header(top, 'content-type'))
-  const base = baseAt(headerText(top, 'content-location').trim(), NOWHERE)
+  const base = baseAt(headerText(top, 'content-location').trim(), givenBase(top, NOWHERE))
   const start = unbracketed(params.start)
   const found = (parts: Part[]) => parts.find((p) => start && p.cid === start && isPage(p)) ?? parts.find(isPage)
   const blank = /\r?\n\r?\n/.exec(raw)?.index
@@ -170,10 +174,15 @@ function endsOf(path: string): string[] {
 /** the site of an address of the web */
 const siteOf = (at: string) => /^[a-z]+:\/\/[^/]*/i.exec(fullAddress(at, NOWHERE))?.[0].toLowerCase()
 
-/** the part an address of the page names, or undefined. Of two with one address the first counts. */
-function finder(parts: Part[], base: string): (ref: string) => Part | undefined {
+/**
+ * The part an address of the page names, or undefined. Of two with one address the first counts. `refs`: all the
+ * addresses of the page, since a part that one of them names is not what another one means by a like path.
+ */
+function finder(parts: Part[], base: string, refs: string[]): (ref: string) => Part | undefined {
   const exact = new Map<string, Part>()
   const loose = new Map<string, Part>()
+  /** the parts of a relative address, or of a file's, by what it would be in the page */
+  const inPage = new Map<string, Part>()
   // what is found by its path alone: the pictures that do not say in full where they are from, and those of the web
   // when all are of one site. By the whole path; by an end of it (null: of two paths that end so)
   const byPath = new Map<string, Part>()
@@ -190,28 +199,42 @@ function finder(parts: Part[], base: string): (ref: string) => Part | undefined 
     const maps = isLocal(p.at) ? { byPath, byEnd } : isWeb(p.at) && sites.size === 1 ? web : null
     if (!maps) continue
     for (const at of [p.at, p.joined]) {
+      if (at && maps !== web) add(inPage, loosely(fullAddress(at, base)), p)
       const path = at && pathOf(at)
       if (!path || path.endsWith('/') || maps.byPath.has(path)) continue
       maps.byPath.set(path, p)
       for (const end of endsOf(path)) maps.byEnd.set(end, maps.byEnd.has(end) && maps.byEnd.get(end) !== p ? null : p)
     }
   }
-  return (written) => {
-    if (written.length > MAX_ADDRESS) return
-    const ref = oneLine(written)
-    const url = fullAddress(ref, base)
-    const found = exact.get(url) ?? loose.get(loosely(url))
-    if (found || !isLocal(ref)) return found
+  const exactly = (url: string) => exact.get(url) ?? loose.get(loosely(url))
+  const named = new Set<Part>()
+  for (const written of refs) {
+    if (written.length > MAX_ADDRESS) continue
+    const url = fullAddress(oneLine(written), base)
+    const p = exactly(url) ?? inPage.get(loosely(url))
+    if (p) named.add(p)
+  }
+  const byItsPath = (path: string, url: string): Part | null | undefined => {
     // the page, or the picture, does not say its folder, or says another one: the one of this path, else the only one
     // whose path ends like this one, else the one whose path this one ends like
-    const path = pathOf(ref)
     const end = byPath.get(path) ?? byEnd.get(path)
-    if (end !== undefined) return end ?? undefined
+    if (end !== undefined) return end
     for (const e of endsOf(path)) if (byPath.has(e)) return byPath.get(e)
     // Of the pictures of the web, which say in full where they are from, only for a page that does not: a page of a
     // site has named another picture, that is not here. And not by a name alone (`logo.png`), which every site has
     if (/^https?:/i.test(url) && !url.startsWith(NOWHERE)) return
-    if (path.indexOf('/', 1) > 0) return web.byPath.get(path) ?? web.byEnd.get(path) ?? undefined
+    if (path.indexOf('/', 1) > 0) return web.byPath.get(path) ?? web.byEnd.get(path)
+  }
+  return (written) => {
+    if (written.length > MAX_ADDRESS) return
+    const ref = oneLine(written)
+    const url = fullAddress(ref, base)
+    const found = exactly(url)
+    if (found || !isLocal(ref)) return found
+    const own = inPage.get(loosely(url))
+    if (own) return own
+    const p = byItsPath(pathOf(ref), url)
+    return p && !named.has(p) ? p : undefined
   }
 }
 
@@ -241,8 +264,8 @@ interface Ref {
   url: string
   /** it stands without quotes */
   bare?: boolean
-  /** the `src` of an `<img>`: the picture is one of the document */
-  img?: boolean
+  /** it is the `src` of this `<img>`: the picture is one of the document */
+  img?: LElement
 }
 
 /** a `srcset`: the whole attribute, its value, and the `<img>` it is of, or what its `<source>` is in */
@@ -317,7 +340,7 @@ function pictureRefs(html: string, root: LElement): { refs: Ref[]; sets: SourceS
         if (name === 'srcset') {
           sets.push({ from: start + m.index, to: start + m.index + m[0].length, set: decodeEntities(value), of: el.tagName === 'IMG' ? el : el.parent! })
         } else if (name === 'style') cssRefs(value, to - value.length, decodeEntities, refs)
-        else if (value.length <= MAX_ADDRESS) refs.push({ from: to - value.length, to, url: decodeEntities(value), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: true } : {}) })
+        else if (value.length <= MAX_ADDRESS) refs.push({ from: to - value.length, to, url: decodeEntities(value), ...(m[4] !== undefined ? { bare: true } : {}), ...(el.tagName === 'IMG' && name === 'src' ? { img: el } : {}) })
       }
     }
   }
@@ -331,7 +354,9 @@ function candidates(set: string): { url: string; when: string }[] {
   const out: { url: string; when: string }[] = []
   CANDIDATE.lastIndex = 0
   for (let m = CANDIDATE.exec(set); m; m = CANDIDATE.exec(set)) {
-    const url = m[1].replace(/,+$/, '')
+    let end = m[1].length
+    while (m[1][end - 1] === ',') end--
+    const url = m[1].slice(0, end)
     // (an address that ends in a comma is one without a word about screens)
     if (url !== m[1]) CANDIDATE.lastIndex -= m[2].length
     out.push({ url, when: url === m[1] ? m[2].trim() : '' })
@@ -400,7 +425,8 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
 
   const { refs, sets, sources, base } = pictureRefs(html, parseHtml(html, true))
   const others = parts.filter((p) => p !== page)
-  const find = finder(others, baseAt(base ?? '', baseAt(page.at, page.within)))
+  const choices = sets.map((s) => ({ ...s, all: candidates(s.set) }))
+  const find = finder(others, baseAt(base ?? '', baseAt(page.at, page.within)), [...refs.map((r) => r.url), ...choices.flatMap((s) => s.all.map((c) => c.url))].filter((url) => !isData(url)))
   const pictureAt = (url: string): Part | undefined => {
     const p = isData(url) ? undefined : find(url)
     return p && pictureData(p) ? p : undefined
@@ -426,28 +452,42 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
    * A browser takes one of the `srcset` before the `src`: when any of them is in the file, only those that are stay in
    * it, or the page would show a broken picture where it has one. Null: it stays as it is.
    */
-  const setOf = (s: SourceSet): string | null => {
+  const setOf = (s: (typeof choices)[number]): string | null => {
     const src = sources.get(s.of)
-    const main = src && pictureAt(src)
-    const all = candidates(s.set).map((c) => ({ ...c, part: pictureAt(c.url) }))
-    const here = all.filter((c) => c.part || isData(c.url))
+    const main = (src && pictureAt(src)) || instead.get(s.of)
+    const here = s.all.map((c) => ({ ...c, part: pictureAt(c.url) })).filter((c) => c.part || isData(c.url))
     if (!here.length && !main && !(src && isData(src))) return null
-    // (nothing but the `src` again: not written twice)
-    if (here.every((c) => c.part && c.part === main)) return ''
+    // (nothing but the `src` again: not written twice, but where it is one for a denser screen, so shown smaller)
+    if (here.every((c) => c.part && c.part === main && !/^(?!1x$)[\d.]+x$/i.test(c.when))) return ''
     const kept = here.flatMap((c) => {
-      const url = c.part ? put(c.part) : c.url
-      return url ? `${url} ${c.when}`.trim() : []
+      const data = c.part ? put(c.part) : c.url
+      // (with no `src`, or none that can be shown, there is no place for the document's picture)
+      if (c.part && data && !main && !(src && isData(src))) notDrawn.add(c.part)
+      return data ? `${data} ${c.when}`.trim() : []
     })
     return kept.length ? `srcset="${kept.join(', ').replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"` : ''
+  }
+  /** by the `<img>`, or the `<picture>`, whose `src` is not in the file: the first of its `srcset` that is, which a browser shows and the document reads no address of */
+  const instead = new Map<LElement, Part>()
+  for (const s of choices) {
+    const src = sources.get(s.of)
+    if (!src || isData(src) || instead.has(s.of) || pictureAt(src)) continue
+    for (const c of s.all) {
+      const p = pictureAt(c.url)
+      if (p && isDrawn(p.data!)) {
+        instead.set(s.of, p)
+        break
+      }
+    }
   }
   const out: string[] = []
   const written: number[] = []
   let at = 0
-  for (const r of [...refs, ...sets].sort((a, b) => a.from - b.from)) {
+  for (const r of [...refs, ...choices].sort((a, b) => a.from - b.from)) {
     let text: string | null
     if ('set' in r) text = setOf(r)
     else {
-      const p = pictureAt(r.url)
+      const p = pictureAt(r.url) ?? (r.img && !isData(r.url) ? (instead.get(r.img) ?? instead.get(r.img.parent!)) : undefined)
       text = p ? put(p) : null
       if (p && text && r.img && !isDrawn(text)) notDrawn.add(p)
       if (text && r.bare) text = `"${text}"`

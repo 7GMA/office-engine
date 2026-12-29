@@ -187,11 +187,48 @@ describe('the pictures of an MHTML page', () => {
     const of = (tag: string) => html(mht([page(tag), png('file:///C:/a.png'), gif])).text.replace(/^<html><body>|<\/body><\/html>$/g, '')
     expect(of('<img src="a.png" srcset="a.png 1x, a@2x.png 2x" width=5>')).toBe(`<img src="${DATA}"  width=5>`)
     expect(of('<img srcset="a.png 100w, b.gif 200w,https://x.org/c.png 300w" src="a.png">')).toBe(`<img srcset="${DATA} 100w, ${DATA_GIF} 200w" src="${DATA}">`)
-    expect(of('<img src="gone.png" srcset="gone.png, b.gif 2x">')).toBe(`<img src="gone.png" srcset="${DATA_GIF} 2x">`)
+    expect(of('<img src="gone.png" srcset="gone.png, b.gif 2x">')).toBe(`<img src="${DATA_GIF}" srcset="${DATA_GIF} 2x">`)
     expect(of(`<img src="${DATA}" srcset='gone.png 2x, ${DATA_GIF} 3x'>`)).toBe(`<img src="${DATA}" srcset="${DATA_GIF} 3x">`)
     expect(of('<picture><source srcset="a.webp" type="image/webp"><img src="a.png"></picture>')).toBe(`<picture><source  type="image/webp"><img src="${DATA}"></picture>`)
+    expect(of('<picture><source srcset="a.png"><img src="gone.png"></picture>')).toBe(`<picture><source ><img src="${DATA}"></picture>`)
     // none of them is here: as it was
     expect(of('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')).toBe('<img src="gone.png" srcset="gone.png, https://x.org/c.png 2x">')
+  })
+
+  test('one that only a srcset has is on the page, or named where it cannot be', async () => {
+    const show = async (tag: string) => {
+      const { paras, warnings, saved } = await open(mht([page(`<p>x${tag}</p>`), png('file:///C:/i.png')]))
+      expect(saved).toContain(`srcset="${DATA} 2x"`)
+      return [paras[0].runs.map((r) => r.t).join(' '), warnings]
+    }
+    expect(await show('<img src="gone.png" srcset="i.png 2x">')).toEqual(['text img', []])
+    expect(await show('<img srcset="i.png 2x">')).toEqual(['text', ['Pictures of this web page that are not shown, and that a save keeps: i.png']])
+    // (an SVG is none the document can show)
+    const { said } = html(mht([page('<img src="gone.png" srcset="i.svg 2x">'), part({ type: 'image/svg+xml', body: '<svg/>', more: 'Content-Location: file:///C:/i.svg' })]))
+    expect(said).toEqual(['Pictures of this web page that are not shown, and that a save keeps: i.svg'])
+  })
+
+  test('one that an address of the page names is not given to another address by its path', () => {
+    const of = (home: string, at: string, ...refs: string[]) => {
+      const { text } = html(mht([page(refs.map((r) => `<img src="${r}">`).join(''), home), png(at)]))
+      return [...text.matchAll(/src="([^"]*)"/g)].map((m) => m[1] === DATA)
+    }
+    for (const home of ['https://site.example/news/a.htm', 'file:///C:/a.htm', '']) {
+      expect([home, of(home, 'logo.png', 'logo.png', 'users/bob/logo.png')]).toEqual([home, [true, false]])
+      expect([home, of(home, 'logo.png', 'users/bob/logo.png', 'logo.png')]).toEqual([home, [false, true]])
+      // (nothing else names it)
+      expect([home, of(home, 'logo.png', 'a_files/logo.png')]).toEqual([home, [true]])
+    }
+    expect(of('file:///C:/a.htm', 'file:///C:/icons/logo.png', 'logo.png', 'icons/logo.png')).toEqual([false, true])
+    const { text } = html(mht([page('<img src="logo.png"><p style="background:url(icons/logo.png)"><img srcset="b/i.png 2x" src="i.png">'), png('file:///C:/icons/logo.png'), png('file:///C:/b/i.png')]))
+    expect(text).toContain('<img src="logo.png">')
+  })
+
+  test('the base a Content-Base names, of the message or of the page', () => {
+    const file = (top: string, more: string) => mht([part({ type: 'text/html', body: '<img src="i.png">', more }), png('http://h/d/i.png')]).replace(/^/, top)
+    for (const [top, more] of [['Content-Base: http://h/d/\r\n', ''], ['', 'Content-Base: http://h/d/']])
+      expect([top, html(file(top, more))]).toEqual([top, { text: `<img src="${DATA}">`, said: [] }])
+    expect(html(mht([part({ type: 'text/html', body: '<img src="http://h/d/i.png">' }), png('i.png')]).replace(/^/, 'Content-Base: http://h/d/\r\n')).text).toContain(DATA)
   })
 
   test('one that is saved and that the document cannot show is named', async () => {
@@ -360,6 +397,7 @@ describe('how large the page gets', () => {
 
   test('hostile ones are read once', () => {
     const t = performance.now()
+    html(mht([page(`<img src=i.png srcset="a${','.repeat(400_000)}b">`), png('file:///C:/i.png')]))
     const n = 30_000
     html(mht([page('<img src=i.png>' + '<!--[if gte vml 1]>--><![if !vml]>'.repeat(n)), png('file:///C:/i.png')]))
     html(mht([page(`<p style="${'url( '.repeat(n)}">` + `<p style="url(${' '.repeat(4000)}x)">`.repeat(500)), png('file:///C:/i.png')]))
