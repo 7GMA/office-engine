@@ -19,7 +19,7 @@ import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
-import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
+import type { Block, Inline, ListMarker, NoteRef, Paragraph, ParaStyle, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -1010,9 +1010,13 @@ export function lineFrom(m: MPara, lines: Line[], si: number): number {
   return k < 0 ? Math.max(0, lines.length - 1) : k
 }
 
+/** how far (px) the lines of a paragraph go out past the right margin: an indent below zero */
+export const pastRight = (ps: ParaStyle): number => (ps.bidi ? 0 : Math.max(0, -(ps.indR ?? 0)) * PX)
+
 /**
  * Breaks a measured paragraph into lines `width` px wide (the text margins of its column or cell). `room(top, h)` says
- * where the line at `top` may go when floats take some of the width (default: all of it, from 0).
+ * where the line at `top` may go when floats take some of the width (default: all of it, from 0). A right indent below
+ * zero takes its lines out past `width`: the room is that much wider (`pastRight`).
  */
 export function breakPara(m: MPara, width: number, room?: (top: number, h: number, first: boolean) => Room, from?: Pos): Line[] {
   const lines: Line[] = []
@@ -1020,11 +1024,12 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   const end: Pos = { s: segs.length, i: 0 }
   const lineH0 = lineHeight(m, { s: 0, i: 0 }, { s: Math.min(1, segs.length), i: 0 }, true).h
   let top = 0
+  const full = width + pastRight(m.p.ps)
   // (from a place in the text: the lines after a page break, laid out again)
   let start: Pos = from ?? { s: 0, i: 0 }
   // (a paragraph of nothing but objects that float is one empty line)
   if (!segs.length) {
-    const r = room?.(0, lineH0, true) ?? { x: 0, w: width, top: 0 }
+    const r = room?.(0, lineH0, true) ?? { x: 0, w: full, top: 0 }
     const { h, base } = lineHeight(m, start, end, true)
     return [{ from: start, to: end, top: r.top, h, base, x: r.x, w: r.w, inked: 0, tabs: new Map(), last: true, notes: [] }]
   }
@@ -1034,7 +1039,7 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
   for (let guard = 0; before(start, end) && guard < 1e6; guard++) {
     const first = lines.length === 0 && !from
     const indent = m.indL + (first ? m.indFirst : 0)
-    const r0 = room ? room(top, lineH0, first) : { x: 0, w: width, top }
+    const r0 = room ? room(top, lineH0, first) : { x: 0, w: full, top }
     top = r0.top
     // the line's room inside the text margins and the indents (in a right-to-left paragraph the first line's indent is at the right)
     const rtl = !!m.p.ps.bidi

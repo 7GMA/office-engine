@@ -136,11 +136,13 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   }
   const cs = (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
   const px = (v: string) => parseFloat(v) || 0
-  const edge = px(cs.borderLeftWidth)
-  // the text margins, and the paragraph's indents inside them (px of the page, before its zoom)
-  const width = pel.clientWidth
-  const indL = px(cs.paddingLeft)
-  const indR = px(cs.paddingRight)
+  // the text margins, and the paragraph's indents inside them (px of the page, before its zoom); one below zero is a
+  // margin of the element, which then starts before the text margin or ends after it
+  const [outL, outR] = [Math.min(0, px(cs.marginLeft)), Math.min(0, px(cs.marginRight))]
+  const edge = px(cs.borderLeftWidth) - outL
+  const width = pel.clientWidth + outL + outR
+  const indL = px(cs.paddingLeft) + outL
+  const indR = px(cs.paddingRight) + outR
   const every = defaultStop(cs.tabSize)
   const symbol = symbolOf(cs)
   for (const [i, t] of tabs.entries()) {

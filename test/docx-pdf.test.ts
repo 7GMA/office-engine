@@ -241,6 +241,16 @@ describe('line breaking', () => {
     expect(ls[1].x).toBe(16)
     expect(ls[0].w).toBe(200 - 8 - 32)
   })
+
+  test('an indent below zero takes the lines out past the margin on its side (#784)', async () => {
+    const at = async (ps: object) => (await broken(p0([run('aaaa bbbb cccc dddd eeee')], ps), 200)).lines.map((l) => [l.x, l.w])
+    // 30 pt = 40 px: from 40 px before the left margin; to 40 px after the right one, on every line
+    expect(await at({ indL: -30 })).toEqual([[-40, 240], [-40, 240]])
+    expect(await at({ indR: -30 })).toEqual([[0, 240], [0, 240]])
+    // (its start is at the right in a right-to-left paragraph)
+    expect(await at({ indL: -30, bidi: true })).toEqual([[0, 240], [0, 240]])
+    expect(await at({ indR: -30, bidi: true })).toEqual([[-40, 240], [-40, 240]])
+  })
 })
 
 describe('lines on the page', () => {
@@ -1915,6 +1925,16 @@ describe('notes, floats, pictures', () => {
     // top and bottom: no text beside it
     const [tb] = await layout(`<w:p>${anchor('<wp:wrapTopAndBottom/>', pos)}<w:r><w:t>${words}</w:t></w:r></w:p>`, img)
     expect(lines(tb)[0].y).toBeGreaterThan(96 + 96)
+  })
+
+  test('lines that go out past the right margin go around a picture that stands there (#784)', async () => {
+    // (in the margin, half an inch past the text: lines 1 to 6 are beside it)
+    const pos = '<wp:positionH relativeFrom="rightMargin"><wp:posOffset>457200</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>'
+    const [page] = await layout(`<w:p><w:pPr><w:ind w:right="-1200"/></w:pPr>${anchor('<wp:wrapSquare wrapText="bothSides"/>', pos, 457200)}<w:r><w:t>${'a '.repeat(260)}</w:t></w:r></w:p>`, img)
+    const ends = lines(page).map((l) => l.end)
+    expect(Math.max(...ends.slice(0, 6))).toBeLessThanOrEqual(96 + 624 + 48 + 8)
+    expect(Math.max(...ends.slice(0, 6))).toBeGreaterThan(96 + 624 + 8)
+    expect(Math.max(...ends.slice(6))).toBeGreaterThan(96 + 624 + 48 + 8)
   })
 
   test('a picture in line stands on the baseline and makes its line as high', async () => {
