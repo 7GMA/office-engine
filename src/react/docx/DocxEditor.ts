@@ -814,6 +814,29 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
+   * Suggesting, over tables or section breaks: the text of the paragraphs `pas` from `s` to `e` is struck out, those side
+   * by side as in any deletion. What cannot be suggested stays: a table, a section break, the paragraphs around them apart.
+   */
+  private strike(pas: string[], s: Pos, e: Pos): Pos {
+    const groups: string[][] = []
+    for (const pa of pas) {
+      const g = groups[groups.length - 1]
+      if (g && shiftPa(g[g.length - 1], 1) === pa) g.push(pa)
+      else groups.push([pa])
+    }
+    // (the last first: text suggested before is taken out, a paragraph of it whole)
+    this.together(() => {
+      for (const g of groups.reverse()) {
+        const last = g[g.length - 1]
+        const [a, f] = [g[0] === s.pa ? s : { pa: g[0], o: 0 }, last === e.pa ? e : { pa: last, o: plen(this.para(last)!.runs as RRun[]) }]
+        if (a.pa !== f.pa || a.o !== f.o) opDelete(this, { a, f })
+      }
+    })
+    this.shown({ a: s, f: s })
+    return s
+  }
+
+  /**
    * Deletes a top-level range that spans tables or section breaks: the end paragraphs are joined, everything between
    * goes. The section breaks stay, each after a paragraph, as in the file, where a paragraph holds one: the joined one
    * has the first, the others keep the paragraph they had, without its text.
@@ -824,19 +847,42 @@ export class DocxEditor implements RichHost<Paragraph> {
     const a = path(s.pa)
     const b = path(e.pa)
     if (a.length !== 1 || b.length !== 1 || a[0] >= b[0]) return null
+    if (this.tracking && this.para(s.pa) && this.para(e.pa)) return this.strike(this.parasIn(a[0], b[0]), s, e)
     const first = this.para(s.pa)
     const last = this.para(e.pa)
     if (!first || !last) return null
-    // parts of a paragraph split around a page break share its pid: the worker regenerates whole paragraphs only
-    const part = (i: number, p: Paragraph) => this.st.blocks[i]?.t === 'p' && (this.st.blocks[i] as Paragraph).pid === p.pid
-    if (part(a[0] - 1, first) || part(b[0] + 1, last)) return null
+    // the other parts of the two, where a page break cuts them: the file has a paragraph whole, so they are in the change
+    const firsts = this.partsOf(this.st.blocks, first.pid!, a[0])
+    const lasts = this.partsOf(this.st.blocks, last.pid!, b[0])
+    const head = firsts.slice(0, firsts.indexOf(first))
+    const tail = lasts.slice(lasts.indexOf(last) + 1)
+    const [lo, hi] = [a[0] - head.length, b[0] + tail.length]
+    // refused with a section break or text that is only shown between them: nothing is changed
+    if ((head.length || tail.length) && this.st.blocks.slice(a[0] + 1, b[0]).some((x, i) => x.t === 'sect' || (x.t === 'p' && !this.para(String(a[0] + 1 + i))))) return null
     const between = this.st.blocks.slice(a[0] + 1, b[0]).filter((x): x is Paragraph => x.t === 'p' && x.pid !== undefined)
-    this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
     // (the marks of a field the range holds only a part of stay, as in any deletion: see `staying`)
     const all = [first, ...between, last].flatMap((p) => p.runs as RRun[])
     const stays = staying(all, s.o, plen(all) - plen(last.runs as RRun[]) + e.o)
     const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...stays, ...splitRuns(last.runs as RRun[], e.o)[1]])
-    const next: Block[] = [this.join(first, last, runs)]
+    const joined = this.join(first, last, runs)
+    if (head.length || tail.length) {
+      const whole: Paragraph[] = [
+        // (what a paragraph is made of is said by its first part)
+        ...head.map((p, i) => (i ? p : { ...p, orig: joined.orig, edited: true })),
+        joined,
+        ...tail.map((p) => ({ ...p, pid: joined.pid, from: joined.from ?? joined.pid, edited: true })),
+      ]
+      // what is between them goes, and then the text, as in any deletion over paragraphs: in a room that one finds its
+      // place beside what someone writes meanwhile in the parts that stay, a change of blocks does not
+      this.together(() => {
+        let end = hi
+        for (let i = b[0] - 1; i > a[0]; i--) if (this.st.blocks[i].t !== 'p') this.replaceBlocks(i, 1, [], { a: s, f: s }), end--
+        this.replace(Array.from({ length: end - lo + 1 }, (_, i) => String(lo + i)), whole, { a: s, f: s })
+      })
+      return s
+    }
+    this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
+    const next: Block[] = [joined]
     for (let i = a[0] + 1; i <= b[0] + 1; i++) {
       const x = this.st.blocks[i]
       if (x?.t !== 'sect') continue
@@ -2095,6 +2141,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const at = this.placeOf(e.blocks.after, e.blocks.bi)
       // the blocks were removed by a collaborator: nothing left to undo
       if (!at) return
+      // (what comes back never comes between the parts of a paragraph a page break cuts, as when its text was left out)
+      if (!at.n) while (this.st.blocks[at.bi]?.t === 'p' && samePara(this.st.blocks[at.bi - 1], this.st.blocks[at.bi] as Paragraph)) at.bi++
       this.future.push(this.bringBlocks(e, 'before', at.bi, at.n))
       return
     }
