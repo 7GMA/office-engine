@@ -25,6 +25,10 @@ export const en = {
 
   bar: {
     cannotOpen: 'Cannot open document.',
+    /** something failed as the document was drawn */
+    cannotShow: 'This document cannot be shown.',
+    changesKept: 'Your changes are still in it: show it again, or download it.',
+    showAgain: 'Show again',
     downloading: (loaded: string, total: string) => `Downloading… ${loaded} / ${total}`,
     opening: 'Opening…',
     noDocument: 'No document',

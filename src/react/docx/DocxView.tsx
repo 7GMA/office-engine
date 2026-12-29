@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import type { Block, DocxMeta, Inline, HFKind, ListMarker, HFSetResult, PageSetup, Paragraph, Table } from '../../core/docx/types'
+import type { Block, DocxMeta, Inline, HFKind, ListMarker, PageSetup, Paragraph, Table } from '../../core/docx/types'
 import { DEFAULT_PAGE, noteKey } from '../../core/docx/types'
 import { columnsIn, borderBox, dropOf, isSectionPages, lineNumberGap, numFormat, pageNumber, sidesOf, LEAST_TEXT, movesText, textArea, type HFPageKind } from '../../core/docx/sections'
 import { beside } from '../../core/docx/spacing'
 import { borderCss } from '../../core/docx/styles'
 import { isHidden } from '../../core/docx/table-look'
-import { registerHost } from '../../collab/hosts'
 import { cssColor } from '../../core/color'
 import { anchorName, openHref } from '../../core/url'
 import { pictureInfo, printedSize } from '../../core/picture'
@@ -27,7 +26,8 @@ import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
 import { movedBy, placeAt, scrolledFrom, TRIES, type ZoomPlace } from './zoom-place'
-import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
+import type { CommentParas, CommentRange, DocxEditor, FormatState } from './DocxEditor'
+import { takesTrackedOnly, useOpenDocx, type DocxWatch, type OpenDocx } from './open'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
 import { DocxToolbar, styleChoices, type ImageActions } from './DocxToolbar'
@@ -48,7 +48,7 @@ import { saveMarkdown } from '../../core/markdown/save'
 import { plainer, saveHtml } from '../../core/htmlcheck'
 import { firstWords } from '../../core/plainmerge'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
-import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
+import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas } from './paginate'
@@ -70,8 +70,6 @@ const PAD = 24
 const MAX_SCROLL_PX = 12_000_000
 /** matches of Find kept to be shown and stepped through */
 const MAX_SHOWN_MATCHES = 5000
-
-const started = new WeakSet<DocumentClient>()
 
 /**
  * A match of Find. `out`: it is not in text the editor changes (`pa` is then ""): a text box, a table in a table, a
@@ -173,26 +171,25 @@ const editable = (b: Block | undefined): b is Paragraph => !!b && b.t === 'p' &&
 /** what a block waiting to be measured is drawn and found by (`w`: in that width; `from`: from that character on) */
 const measureKey = (i: number, w: number | undefined, from: number | undefined) => (w === undefined ? `${i}` : `${i}:${w}:${from ?? ''}`)
 
-/** the document's properties with a change of its headers / footers */
-const withHF = (m: DocxMeta, r: Omit<HFSetResult, 'undo'>): DocxMeta => ({
-  ...m, header: undefined, footer: undefined, firstHeader: undefined, firstFooter: undefined, parts: undefined, refs: undefined, ...r.headers, titlePg: r.titlePg, sects: r.sects,
-})
-
 export interface DocxViewProps {
   client: DocumentClient
   onStatus?: (s: string) => void
   initialZoom?: Zoom
 }
 
-export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProps) {
+export function DocxView(props: DocxViewProps) {
+  const open = useOpenDocx(props.client)
+  return open && <Pages key={open.key} {...props} open={open} />
+}
+
+function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & { open: OpenDocx }) {
   const viewer = useViewer()
   const str = useStrings()
   const names = useId()
-  // (`measuredIn`: the section setup each block was measured in)
-  const st = useRef<DocState & { lines: WeakMap<Block, Lines>; measuredIn: WeakMap<Block, ViewSection>; spaced: WeakMap<Block, Space>; framed: WeakMap<Block, string> }>({ blocks: [], heights: new WeakMap(), lines: new WeakMap(), measuredIn: new WeakMap(), spaced: new WeakMap(), framed: new WeakMap(), dirty: new Set(), frontier: 0 }).current
+  const { st, editor } = open
   const tables = useRef(new WeakMap<Lines, MeasuredTable>()).current
   const [version, bump] = useForceUpdate()
-  const [meta, setMeta] = useState<DocxMeta | null>(null)
+  const [meta, setMeta] = useState<DocxMeta | null>(open.meta)
   /** how often the text of footnotes or endnotes has changed in the file: what was read of them before is old */
   const [noteText, setNoteText] = useState(0)
   const [pageDlg, setPageDlg] = useState(false)
@@ -203,7 +200,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // an OpenDocument file saved as one: its page styles, headers and footers are kept as they are, changes are not tracked
   const nativeOdt = client.info?.ext === 'odt'
   const openHF = useCallback((k: HFKind) => setHfDlg(k), [])
-  const [done, setDone] = useState<{ error?: string } | null>(null)
+  const [done, setDone] = useState<{ error?: string } | null>(open.done)
   const [zoom, setZoom] = useState<Zoom>(initialZoom)
   const [scrollRef, size] = useSize<HTMLDivElement>()
   const scroll = useLongScroll(scrollRef, '.de-page')
@@ -212,17 +209,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // (the comments controller, for the editor to tell of each change as it is made)
   const cmRef = useRef<CommentsCtl | null>(null)
   /** the document takes tracked changes only */
-  const tracksOnly = client.info?.protection?.edit === 'trackedChanges' && !nativeOdt
-  const editor = useMemo(() => {
-    const ed = new DocxEditor(client, st, () => {
-      cmRef.current?.changed()
-      bump()
-    })
-    // (a document that says so opens with its changes tracked)
-    ed.tracking = tracksOnly || !!client.info?.trackRevisions
-    ed.tracksOnly = tracksOnly
-    return ed
-  }, [client, st, bump, tracksOnly])
+  const tracksOnly = takesTrackedOnly(client)
   editor.autoFormat = { links: viewer.autoLinks, typography: viewer.typography, lang: (client.info?.imported || client.info?.from ? undefined : meta?.lang) ?? str.locale }
   /**
    * The block at the top of the box and how far below the box's top it starts: put back after the next layout. `y`:
@@ -269,7 +256,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // (what a refused command says: in the language of now)
   const strNow = useLatest(str)
   const [outline, setOutline] = useState(false)
-  const [painter, setPainter] = useState(false)
+  const [painter, setPainter] = useState(!!editor.painter)
   const [img, setImg] = useState<FormatState['img'] | null>(null)
   const [imgBox, setImgBox] = useState<Box | null>(null)
   const resizing = useRef(false)
@@ -281,53 +268,39 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
     editor.onMoveLost = () => setToast(str.docx.moveFirst)
     editor.onMoveWaits = () => setToast(str.docx.moveWaits)
-    editor.onStyles = (styles) => setMeta((m) => (m ? { ...m, styles } : m))
-    editor.onHeaders = (h) => setMeta((m) => (m ? { ...m, ...h } : m))
-    editor.onPage = (pg, sects) => {
-      holdPlace()
-      setMeta((m) => (m ? { ...m, page: pg, sects } : m))
-    }
-    editor.onHF = (r) => setMeta((m) => (m ? withHF(m, r) : m))
     editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {
-      editor.onRefused = editor.onImage = editor.onStyles = editor.onHeaders = editor.onPainter = editor.onPage = editor.onHF = undefined
+      editor.onRefused = editor.onImage = editor.onPainter = undefined
     }
-  }, [editor, holdPlace])
+  }, [editor])
 
   // collaboration sessions edit through this editor once the document is fully loaded
-  useEffect(() => (done && !done.error ? registerHost(client, 'docx', { editor, st }) : undefined), [client, editor, st, done])
+  useEffect(() => {
+    if (done && !done.error) open.register()
+  }, [open, done])
 
   useEffect(() => {
-    let moves: Pick<DocxMeta, 'moves' | 'moveTexts'> | undefined
-    const offs = [
-      client.on('docx:blocks', (b) => {
-        // (a break says how the blocks before it are to be set: what is read stays where it is)
-        if (b.some((x) => x.t === 'sect')) holdPlace()
-        for (const x of b) st.blocks.push(x)
+    const watch: DocxWatch = {
+      hold: holdPlace,
+      read: bump,
+      edited: () => {
+        cmRef.current?.changed()
         bump()
-      }),
-      client.on('docx:meta', (m) => {
-        // a page setup made before the file finished loading (a collaborator's, replayed) wins over the file's
-        let next = editor.pageNow ? { ...m, page: editor.pageNow } : m
-        if (editor.hfNow) next = withHF(next, editor.hfNow)
-        if (editor.sectsNow) next = { ...next, sects: editor.sectsNow }
-        setMeta(next)
-        if (m.styles) editor.styles = m.styles
-        if (m.final) moves = m
-      }),
-      // (not before the last of the blocks is here: a move is reviewed with both its halves)
-      client.on('docx:done', (d) => {
-        if (!d.error && moves) editor.movesRead(moves)
-        setDone(d)
-      }),
-    ]
-    if (!started.has(client)) {
-      started.add(client)
-      client.call('docx.start').catch(() => {})
+      },
+      meta: setMeta,
+      done: setDone,
     }
-    return () => offs.forEach((f) => f())
-  }, [client, bump, st, editor, holdPlace])
+    open.watch = watch
+    // (told before this view was there to hear it)
+    setMeta(open.meta)
+    setDone(open.done)
+    bump()
+    open.start()
+    return () => {
+      if (open.watch === watch) open.watch = undefined
+    }
+  }, [open, bump, holdPlace])
 
   // (the body's: the Page Setup dialog and the document's properties speak of it)
   const page: PageSetup = meta?.page ?? DEFAULT_PAGE
