@@ -5,6 +5,7 @@
 import { escAttr } from '../../raw'
 import { OoxmlPack, Part, WML_CT as WML, wmlDocumentXml, wmlNotesXml, XML_HEAD } from '../../ooxml'
 import type { Cfb } from '../cfb'
+import { addDocProps, oleProps } from '../props'
 import { COMMENTS_EX_REL, commentsXml, noteProps, settingsXml, withBackground, type NoteProps } from '../word'
 import { dttm } from './fields'
 import { imageBytes } from './art'
@@ -132,6 +133,7 @@ class Packager {
     for (const f of w.pics.media) this.out.addMedia('word/media/' + f.name, await imageBytes(f.blip))
 
     this.out.addMain(this.doc, documentXml)
+    addDocProps(this.out, oleProps(this.m.cfb))
     return this.out.pack()
   }
 
