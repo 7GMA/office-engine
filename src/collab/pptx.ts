@@ -5,7 +5,7 @@
  */
 import type { PresentationMeta, ShapeOp, SlideOp } from '../core/pptx/types'
 import type { DocumentClient } from '../core/worker/client'
-import type { Methods } from '../core/worker/protocol'
+import type { CallsOf, Methods } from '../core/worker/protocol'
 import { getHost, onLocal } from './hosts'
 import { conflictsP, newShapeId, transformP, type POp, type PSlideOp } from './pptx-ops'
 import type { PptxCollabResult } from './pptx-worker'
@@ -13,7 +13,22 @@ import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
 import { TOO_LARGE } from './protocol'
 
-const CAPTURED = new Set<keyof Methods>(['pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.history', 'pptx.stamp', 'pptx.entered', 'pptx.forget'])
+/** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
+const CALLS: Record<CallsOf<'pptx'>, 'read' | 'op'> = {
+  'pptx.slide': 'read',
+  'pptx.titles': 'read',
+  'pptx.setText': 'op',
+  'pptx.shapes': 'op',
+  'pptx.slides': 'op',
+  'pptx.image': 'op',
+  'pptx.undo': 'op',
+  'pptx.history': 'op',
+  'pptx.entered': 'op',
+  'pptx.stamp': 'op',
+  'pptx.forget': 'op',
+  'pptx.svg': 'read',
+}
+const CAPTURED = new Set<keyof Methods>([...(Object.keys(CALLS) as CallsOf<'pptx'>[]).filter((m) => CALLS[m] === 'op')])
 
 export interface PptxPresence {
   k: 'pptx'

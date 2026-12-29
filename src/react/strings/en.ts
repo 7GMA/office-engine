@@ -39,6 +39,7 @@ export const en = {
     save: 'Save',
     download: 'Download',
     sourceStale: 'Changes made in the document are not in this source: editing it builds the document again from the source.',
+    pageHeld: (why: string) => `This page is of an earlier text of the source (open Code to correct it): ${why}`,
     codeCopied: 'Code copied',
     sourceCopied: 'Source copied',
     cannotCopy: 'Cannot copy here',
@@ -263,6 +264,7 @@ export const en = {
   },
 
   docx: {
+    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, text boxes, fields or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
     markdownLoss: { link: 'how a link was written', picture: 'a picture', html: 'HTML', footnote: 'a footnote', math: 'a formula', charref: 'a character reference', container: 'a quote or list around it', format: 'formatting', indent: 'an indent', break: 'a line break', cells: 'merged cells', content: 'part of the content' },
@@ -281,6 +283,11 @@ export const en = {
     larger: 'Larger',
     fitWidth: 'Fit page width',
     fitWidthMenu: 'Fit to page width',
+    pictureHeld: {
+      group: 'A group of pictures has no original size and cannot be given another picture here',
+      canvas: 'A drawing canvas cannot be resized or given another picture here',
+      vmlGroup: 'A picture in a group of an old-style drawing cannot be changed here',
+    },
     originalSize: 'Original size',
     replaceImage: 'Replace image',
     replaceImageMenu: 'Replace image…',
@@ -359,6 +366,8 @@ export const en = {
     bottom: 'Bottom',
     left: 'Left',
     right: 'Right',
+    inside: 'Inside',
+    outside: 'Outside',
     marginLabel: (side: string) => `${side} margin (cm)`,
     columns: 'Columns',
     spacing: 'Spacing',
@@ -682,6 +691,7 @@ export const en = {
     savedWithout: 'Saved without a password: anyone can open the saved file.',
     detail: 'Password',
     detailValue: 'Asked for to open the file; saved files have none',
+    enter: 'Enter password',
   },
 
   pdf: {
@@ -694,6 +704,21 @@ export const en = {
     passwordLabel: 'Password',
     unlock: 'Open',
     damaged: 'The file is damaged, or it is not a PDF file.',
+    /** part of the file did not come, by why */
+    fault: {
+      network: 'Part of the file could not be loaded: the connection failed.',
+      server: 'Part of the file could not be loaded: the server reported an error.',
+      denied: 'Part of the file could not be loaded: the server refused access. You may need to sign in again.',
+      gone: 'Part of the file could not be loaded: the file is no longer on the server.',
+      changed: 'The file has changed on the server. Open it again.',
+      unread: 'Part of the file could not be read.',
+    },
+    retry: 'Try again',
+    copying: 'Reading the text of the pages to copy it…',
+    copied: 'Text copied.',
+    stillReading: 'The text of the pages is still being read.',
+    copyAgain: 'The text is ready: copy again.',
+    notCopied: 'Nothing was copied.',
     /** a page's label, for screen readers */
     page: (n: number, locale: string | undefined = undefined) => `Page ${locale ? n.toLocaleString(locale) : n}`,
     pages: 'Pages',
@@ -834,6 +859,8 @@ export const en = {
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
     openDraft: 'Open draft',
+    where: { textbox: 'In a text box', header: 'In the header', footer: 'In the footer', footnote: 'In a footnote', endnote: 'In an endnote' },
+    fixedPlace: 'A comment here cannot be answered or deleted in this viewer: it can be edited and resolved.',
     unplaced: 'Select where this comment belongs, then choose Comment again.',
     unsent: 'Unsent draft',
   },

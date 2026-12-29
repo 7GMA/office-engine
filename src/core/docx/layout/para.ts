@@ -360,7 +360,7 @@ const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
   const size = (s.sz ?? env.size) * PX
-  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
+  return { font: s.font ?? env.font, size, bold: !!s.b, italic: !!s.i, color: color(s.color) ?? color(env.ink) ?? color(autoInk(runFill(s) ?? env.behind)) ?? BLACK }
 }
 
 export const color = (hex: string | undefined): Rgba | undefined => (hex ? (parseColor(hex) ?? undefined) : undefined)
@@ -667,23 +667,26 @@ async function symbolIn(env: Env, text: string, s: RunStyle, { font, char }: Sym
   return [got === own ? glyph : text, got ? { ...s, font: got } : s]
 }
 
-/** what `obj` draws, its first `width` px of it */
-function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number): typeof obj {
+/** what `obj` draws, its first `width` px of it, and what reaches `past` px beyond its frame */
+function cut(obj: NonNullable<Awaited<ReturnType<Env['object']>>>, width: number, past = 0): typeof obj {
   return {
     w: width,
     h: obj.h,
     draw(x, y, out) {
       const items: DrawItem[] = []
       obj.draw(x, y, items)
-      out.push({ t: 'group', clip: rectPath(x, y, width, obj.h), items })
+      out.push({ t: 'group', clip: rectPath(x - past, y - past, width + 2 * past, obj.h + 2 * past), items })
     },
   }
 }
 
 /** Measures a paragraph's runs (cached by paragraph, field values and the width text boxes are laid out in). */
-export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promise<MPara> {
+export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: number): Promise<MPara> {
   const env = over(on, p.ps.shd)
-  const { key, late } = fieldKey(p, f)
+  const fields = fieldKey(p, f)
+  const late = fields.late
+  // (a horizontal rule is as wide as the room it is measured for)
+  const key = p.runs.some((x) => x.t === 'shape' && x.rule) ? `${fields.key}~${room}` : fields.key
   let byPara = mcache.get(env)
   if (!byPara) mcache.set(env, (byPara = new WeakMap()))
   let byKey = byPara.get(p)
@@ -865,11 +868,14 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues): Promis
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), ...(href ? { href } : {}) })
           break
         }
-        let obj = await env.object(x, f, x.fl ? undefined : env.behind)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
         if (!obj) break
         // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
-        const room = env.cell === undefined || x.t !== 'img' || x.fl ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
-        if (room !== undefined && obj.w > room) obj = cut(obj, room)
+        // (shapes likewise, the floating ones the view shows in the line too: those with text around them, placed across
+        // by the text)
+        const framed = x.t === 'img' ? !x.fl : x.t === 'shape' && !x.label && (!x.fl || (x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)))
+        const most = env.cell === undefined || !framed ? undefined : Math.max(1, env.cell - ((ps.indL ?? 0) + (ps.indR ?? 0)) * PX)
+        if (most !== undefined && obj.w > most) obj = cut(obj, most, x.t === 'shape' ? 6 : 0)
         if (x.fl) floats.push({ inl: x, w: obj.w, h: obj.h, draw: obj.draw })
         else {
           // (it stands in the line as the text around it does: its place in the paragraph's text was given a direction)
@@ -1045,7 +1051,9 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     const avail = Math.max(0, right - left)
     // (tab stops are worked out from the start of the text as the indents give it, as they always were)
     const pen = rtl ? Math.max(r0.x, 0) + (r0.x <= 0 ? indent : Math.max(0, indent - r0.x)) : left
-    const ln = fill(m, start, pen, avail, first)
+    // (a line without the first one's indent: what a word that goes to the next one has)
+    const own = first ? Math.max(0, Math.min(r0.x + r0.w, width - m.padR) - Math.max(r0.x, 0) - (r0.x <= 0 ? m.padL : Math.max(0, m.padL - r0.x))) : avail
+    const ln = fill(m, start, pen, avail, first, own)
     const { h, base } = lineHeight(m, start, ln.to, false)
     const notes: NoteRef[] = []
     forEachSeg(m, start, ln.to, (s, a, b) => {
@@ -1110,16 +1118,17 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
- * worked out as the pen reaches them.
+ * worked out as the pen reaches them. A word right after the number of a list item that is longer than a line (`own`)
+ * is cut beside the number, not below it. `cut`: the line ends inside a word.
  */
-function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean): { to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
+function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean, own = avail): { cut?: boolean; to: Pos; next: Pos; inked: number; tabs: Map<string, TabW>; last: boolean; hyphen?: TextSeg } {
   const segs = m.segs
   let x = 0
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
   /** after the last break opportunity */
-  let brk: { pos: Pos; inked: number; tabs: number; hyphen?: TextSeg } | null = null
+  let brk: { pos: Pos; inked: number; tabs: number; hyphen?: TextSeg; marker?: boolean } | null = null
   let any = false
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
@@ -1164,7 +1173,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         x += w
         inked = x
         any = true
-        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       const cp = t.codePointAt(i)!
@@ -1175,14 +1184,15 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean)
         x += w
         any = true
         const next = t[i + 1]
-        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
       if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
       if (x + w > avail + 0.01 && any) {
-        const at = brk ?? (inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null)
-        if (at) return { to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
+        const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
       inked = x
