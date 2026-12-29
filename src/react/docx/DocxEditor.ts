@@ -2028,7 +2028,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const sel = this.input.sel()
     if (!sel) return
     if (collapsed(sel)) {
-      this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: sel.a }
+      this.pend = { s: { ...(this.pend?.s ?? {}), ...s }, d: { ...(this.pend?.d ?? {}), ...d }, at: this.input.placed(sel).a }
       this.input.restore(sel)
       this.emitState(sel)
       return
@@ -4028,6 +4028,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   state(sel = this.input.sel(), { pendingList = false } = {}): FormatState | null {
     if (!sel) return null
+    sel = this.input.placed(sel)
     const [s] = ordered(this, sel)
     const p = this.para(s.pa)
     if (!p) return null

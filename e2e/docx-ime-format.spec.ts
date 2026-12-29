@@ -1,6 +1,7 @@
 /** The format chosen at the caret is that of the text composed there with an input method, as of text typed with plain keys (#668) */
 import { describe, expect, test } from 'bun:test'
 import { bareDocx, listParts, item, para, table, type DocxParts } from '../test/docx-builder'
+import { zipOf } from '../test/odt-check'
 import { docxBlocks, runsOf, useBrowser, viewer, type Viewer } from './harness'
 import type { Paragraph } from '../src/core/docx/types'
 
@@ -206,6 +207,85 @@ describe('letters already there, taken back by the input method and written anew
       expect(v.errors).toEqual([])
     }
   })
+})
+
+describe('a word gone on with, and what else is in its paragraph', () => {
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+  const field = (code: string, result: string) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${result}${mark('end')}`
+  const vie = run('vie', '<w:b/>')
+  const REF = ['<w:bookmarkStart w:id="1" w:name="_Ref1"/>', '<w:bookmarkEnd w:id="1"/>']
+  /** the result is the paragraph with "việ" in place of "vie", then "t" in italics too */
+  const cases: [string, string, string][] = [
+    ['a DATE field', p(vie, run(' see '), field('DATE', run('5'))), '*việt* see '],
+    ['a DATE field right after it', p(run('On '), vie, field('DATE', run('5'))), 'On *việt*'],
+    ['a DATE field before it', p(run('On '), field('DATE', run('5')), run(' '), vie), ' *việt*'],
+    ['a page number', p(run('Page '), field('PAGE', run('1')), run(' '), vie), '*việt*'],
+    ['the page number of a place', p(run('On '), vie, run(', page '), field('PAGEREF _Ref1 \\h', run('1')), run(' '), REF[0], run('here'), REF[1]), 'On *việt*, page '],
+    ['a cross-reference', p(vie, run(' see '), field('REF _Ref1 \\h', run('there')), run(' '), REF[0], run('here'), REF[1]), '*việt* see there here'],
+    ['a content control round it', p(run('Al '), `<w:sdt><w:sdtPr><w:id w:val="7"/><w:text/></w:sdtPr><w:sdtContent>${vie}</w:sdtContent></w:sdt>`, run(' b')), 'Al *việt* b'],
+    ['right-to-left text', p(run('\u05d0\u05d1 ', '<w:rtl/>'), vie, run(' \u05d2', '<w:rtl/>')), '\u05d0\u05d1 *việt* \u05d2'],
+    ['an equation', p('<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>', run(' '), vie, run(' b')), ' *việt* b'],
+  ]
+  test.each(cases)('%s: it keeps its look, and what is chosen is for the next letter', async (_, body, want) => {
+    const v = await open(body)
+    // (a date or a page number is worked out anew: what it shows is not looked at)
+    const look = async () => runsOf((await paras(v))[0])
+    await v.selectText('vie', 'end')
+    await wait(v)
+    await compose(v, ['việ'], 3)
+    await v.page.keyboard.press('ControlOrMeta+i')
+    await compose(v, ['việt'], 3)
+    const runs = await look()
+    expect(runs.filter((r) => r.s.b).map((r) => [r.text, !!r.s.i])).toEqual([['việ', false], ['t', true]])
+    expect(runs.map((r) => (r.s.b ? `*${r.text}*` : r.text)).join('').replaceAll('**', '')).toContain(want)
+    await v.page.keyboard.type('!')
+    expect((await look()).filter((r) => r.s.b).map((r) => [r.text, !!r.s.i])).toEqual([['việ', false], ['t!', true]])
+    expect(v.errors).toEqual([])
+  })
+
+  test('in a content control: chosen before letters that only stand for others, it is still there for the next', async () => {
+    const v = await open(p(run('Al '), `<w:sdt><w:sdtPr><w:id w:val="7"/><w:text/></w:sdtPr><w:sdtContent>${run('vie')}</w:sdtContent></w:sdt>`, run(' b')))
+    await v.selectText('vie', 'end')
+    await wait(v)
+    await bold(v)
+    await compose(v, ['việ'], 3)
+    await boldIs(v, true)
+    await compose(v, ['t'])
+    expect(await text(v)).toEqual(['Al việ*t* b'])
+    const xml = await (await zipOf(new Blob([(await v.save()).bytes]))).text('word/document.xml')
+    expect(xml.match(/<w:sdtContent>.*<\/w:sdtContent>/)![0].replace(/<[^>]*>/g, '')).toBe('việt')
+    expect(v.errors).toEqual([])
+  })
+})
+
+test('a format picked in the middle of a composition is for all of it, with the one chosen before', async () => {
+  const pick: [string, (v: Viewer) => Promise<unknown>][] = [
+    ['the button', (v) => v.btn('Italic').click()],
+    ['the key', (v) => v.page.keyboard.press('ControlOrMeta+i')],
+  ]
+  for (const [name, italic] of pick) {
+    const v = await open(p(run('Alpha '), run('under', '<w:u w:val="single"/>')))
+    await v.selectText('Alpha ', 'end')
+    await wait(v)
+    await bold(v)
+    const cdp = await v.ctx.newCDPSession(v.page)
+    const step = async (text: string) => {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await wait(v, 80)
+    }
+    await step('v')
+    await step('vi')
+    await italic(v)
+    await wait(v)
+    await boldIs(v, true)
+    await step('việ')
+    await cdp.send('Input.insertText', { text: 'việt' })
+    await wait(v)
+    await v.page.keyboard.type('!')
+    expect([name, runsOf((await paras(v))[0]).map((r) => [r.text, !!r.s.b, !!r.s.i])]).toEqual([name, [['Alpha ', false, false], ['việt!', true, true], ['under', false, false]]])
+    expect(await v.page.locator('.de-page-inner [data-pa]').first().innerText()).toBe('Alpha việt!under')
+    expect(v.errors).toEqual([])
+  }
 })
 
 test('in the text of a slide', async () => {

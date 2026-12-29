@@ -14,6 +14,7 @@ import { opInsert, type RichInput } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 import { bareDocx } from './docx-builder'
+import { zipOf } from './odt-check'
 
 const clients: DocumentClient[] = []
 afterEach(() => clients.splice(0).forEach((c) => c.destroy()))
@@ -111,8 +112,9 @@ describe('a document', () => {
     ['nothing changed', p(run('Al '), run('vie', B)), 6, [3, 0], 'vie', false, 'Al |vie<b>', 6],
     ['shorter', p(run('a '), run('ddd', B)), 5, [3, 0], 'đd', false, 'a |đd<b>', 4],
     ['a word of two looks', p(run('vi', B), run('et', '<w:i/>')), 4, [4, 0], 'viết', false, 'vi<b>|ết<i>', 4],
-    ['the end of a link: part of it, as before', p(run('a '), LINK), 5, [2, 0], 'iet', false, 'a |viet<link>', 6],
-    ['all of a link: not one any more, as before', p(run('a '), LINK), 5, [3, 0], 'viet', true, 'a viet', 6],
+    ['the end of a link: part of it', p(run('a '), LINK), 5, [2, 0], 'iet', false, 'a |viet<link>', 6],
+    ['all of a link: still one', p(run('a '), LINK), 5, [3, 0], 'viết', true, 'a |viế<link>|t<b><link>', 6],
+    ['a word before a link', p(run('vie', B), LINK), 3, [3, 0], 'việt', false, 'việt<b>|vie<link>', 4],
   ]
   test.each(cases)('letters taken back: %s', async (_, body, at, [over, past], text, chosen, want, then) => {
     const d = await open(body)
@@ -124,6 +126,101 @@ describe('a document', () => {
     expect(await d.saved()).toEqual([want])
     if (d.ed.canUndo) d.ed.undo()
     expect(d.looks()).toEqual(was)
+  })
+
+  // what is in the paragraph beside the letters, or around them: [the paragraph, the caret, the result, "^" for what is no text]
+  const mark = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
+  const field = (code: string, result: string) => `${mark('begin')}<w:r><w:instrText xml:space="preserve"> ${code} </w:instrText></w:r>${mark('separate')}${result}${mark('end')}`
+  const control = (inner: string) => `<w:sdt><w:sdtPr><w:id w:val="7"/><w:text/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+  const vie = run('vie', B)
+  const BM = ['<w:bookmarkStart w:id="1" w:name="_Ref1"/>', '<w:bookmarkEnd w:id="1"/>']
+  const MATH = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath>'
+  const beside: [string, string][] = [
+    ['a date after it', p(vie, run(' see '), field('DATE', run('5')))],
+    ['a date right after it', p(vie, field('DATE', run('5')))],
+    ['a date right before it', p(field('DATE', run('5')), vie)],
+    ['a page number', p(run('Page '), field('PAGE', run('1')), run(' '), vie)],
+    ['a cross-reference', p(vie, run(' '), field('REF _Ref1 \\h', run('there')), BM[0], run('there'), BM[1])],
+    ['a short field', p(vie, run(' '), `<w:fldSimple w:instr=" DATE ">${run('5')}</w:fldSimple>`)],
+    ['the result of a field', p(run('a '), field('TITLE', vie), run(' b'))],
+    ['a bookmark round it', p(run('a '), BM[0], vie, BM[1], run(' b'))],
+    ['a bookmark in it', p(run('a '), run('vi', B), BM[0], run('e', B), BM[1], run(' b'))],
+    ['a content control round it', p(run('a '), control(vie), run(' b'))],
+    ['a content control before it', p(control(run('a ')), vie)],
+    ['an equation', p(run('a '), MATH, vie, run(' b'))],
+    ['a tab and a line break', p(run('a'), '<w:r><w:tab/></w:r>', vie, '<w:r><w:br/></w:r>', run('b'))],
+    ['inserted text', p(run('a '), `<w:ins w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z">${vie}</w:ins>`)],
+    ['deleted text before it', p(run('a '), `<w:del w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>old</w:delText></w:r></w:del>`, vie)],
+    ['a footnote right after it', p(vie, '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>', run(' b'))],
+    ['a footnote with a mark of its own right after it', p(vie, '<w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/></w:r>', run('*'), run(' b'))],
+    ['a footnote with a mark of its own right before it', p(run('a'), '<w:r><w:footnoteReference w:customMarkFollows="1" w:id="1"/></w:r>', run('*'), vie)],
+    ['a link after it', p(vie, run(' '), LINK)],
+    ['right-to-left text', p(run('\u05d0\u05d1 ', '<w:rtl/>'), vie, run(' \u05d2', '<w:rtl/>'))],
+  ]
+  test.each(beside)('a word gone on with, and %s', async (_, body) => {
+    const d = await open(body)
+    const chars = () => (d.st.blocks[0] as Paragraph).runs.flatMap((r) => (r.t === 'text' ? [...r.text].map((c) => c + (r.s.b ? 'b' : '') + (r.tc?.k === 'del' ? '-' : '')) : ['^']))
+    const was = chars()
+    const at = was.indexOf('vb')
+    const to = was.indexOf('eb') + 1
+    const xml = (await (await zipOf(await d.client.call('save'))).text('word/document.xml')).replace(/<w:(ins|del) [^>]*>/g, '<$1>')
+    d.keys.go(caret(to))
+    d.ed.toggle('i')
+    d.keys.compose(['việt'], to - at)
+    const now = chars()
+    // (all of the rest as it was, the new letters where the old ones are)
+    expect(now.filter((c) => c !== '^').join('')).toBe(was.filter((c) => c !== '^').join('').replace('vbibeb', 'vbibệbtb'))
+    expect(now.filter((c) => c === '^').length).toBe(was.filter((c) => c === '^').length)
+    expect(d.ed.pendingStyle()).toBeUndefined()
+    const t = (d.st.blocks[0] as Paragraph).runs.find((r) => r.t === 'text' && r.text.startsWith('t') && r.s.b)
+    expect(t).toMatchObject({ text: 't', s: { b: true, i: true } })
+    await d.settle()
+    // in the file: in what the word is in, before and after what it was
+    const saved = (await (await zipOf(await d.client.call('save'))).text('word/document.xml')).replace(/<w:(ins|del) [^>]*>/g, '<$1>')
+    const order = (x: string) => {
+      const out: string[] = []
+      let text = false
+      for (const m of x.matchAll(/<(\/?w:sdtContent|\/?ins|\/?del|w:bookmark\w+|m:oMath|w:tab|w:br|\/?w:fldSimple)\b|w:fldCharType="(\w+)"|<w:t(?: [^>]*)?>([^<]*)/g)) {
+        if (text && m[3] !== undefined) out[out.length - 1] += m[3]
+        else out.push(m[1] ?? m[2] ?? m[3])
+        text = m[3] !== undefined
+      }
+      return out
+    }
+    expect(order(saved)).toEqual(order(xml).map((x) => (x === 'e' ? 'ệt' : x.replace('vie', 'việt'))))
+    d.ed.undo()
+    expect(chars()).toEqual(was)
+  })
+
+  test('a field between the letters that are replaced: they are written as any text over a selection', async () => {
+    const d = await open(p(run('vi', B), field('DATE', run('5')), run('e', B)))
+    const n = (d.st.blocks[0] as Paragraph).runs.reduce((k, r) => k + (r.t === 'text' ? r.text.length : 1), 0)
+    d.keys.go(caret(n))
+    d.keys.compose(['xyz'], n)
+    expect(d.looks().join('').replace(/[|^]|<b>/g, '')).toBe('xyz')
+  })
+
+  test('a footnote taken back with the word: it is gone, as with any text written over it', async () => {
+    const d = await open(p(vie, '<w:r><w:footnoteReference w:id="1"/></w:r>', run(' b')))
+    d.keys.go(caret(4))
+    d.keys.compose(['vix'], 4)
+    expect((d.st.blocks[0] as Paragraph).runs.map((r) => ('text' in r ? r.text : r.t)).join('')).toBe('vix b')
+  })
+
+  test('chosen in the middle of a composition: with what was chosen before, for all that is composed', async () => {
+    const d = await open(p(run('Al '), run('pha', '<w:u w:val="single"/>')))
+    d.keys.go(caret(3))
+    d.ed.toggle('b')
+    const input = d.ed.input as unknown as { onCompStart(): void; onCompEnd(e: { data: string }): void }
+    input.onCompStart()
+    // (the browser's caret goes through what the document does not have yet)
+    d.keys.go(caret(5))
+    d.ed.toggle('i')
+    expect(d.ed.state()).toMatchObject({ b: true, i: true, u: false })
+    d.keys.go(caret(6))
+    input.onCompEnd({ data: 'việ' })
+    d.keys.done()
+    expect(d.looks()).toEqual(['Al |việ<b><i>|pha'])
   })
 
   test('what was chosen and not used, as no letter is new, is for the next one', async () => {
@@ -155,7 +252,9 @@ describe('a document', () => {
     const word = (n: number) => Array.from({ length: n }, () => 'aơđi'[rnd(4)]).join('')
     for (let i = 0; i < 300; i++) {
       const parts = Array.from({ length: 1 + rnd(3) }, () => ({ t: word(1 + rnd(4)), b: !!rnd(2) }))
-      const d = await open(p(...parts.map((x) => run(x.t, x.b ? B : ''))))
+      // (by turns alone, before a date, in a content control)
+      const letters = parts.map((x) => run(x.t, x.b ? B : ''))
+      const d = await open(p(...[letters, [...letters, field('DATE', run('7'))], [control(letters.join('')), run('7')]][i % 3]))
       const was = d.looks()
       const chars = parts.flatMap((x) => [...x.t].map((c) => ({ c, b: x.b })))
       const from = rnd(chars.length)
@@ -175,10 +274,10 @@ describe('a document', () => {
       while (tail < Math.min(old.length, text.length) - head && old[old.length - 1 - tail].c === text[text.length - 1 - tail]) tail++
       const gone = old.slice(head, old.length - tail)
       const before = [...chars.slice(0, from), ...old.slice(0, head)]
-      const look = gone[0]?.b ?? before[before.length - 1]?.b ?? chars[0].b
+      const look = (gone[0] ?? old[head - 1] ?? old[0]).b
       const fresh = [...text.slice(head, text.length - tail)].map((c, k) => ({ c, b: chosen && k >= gone.length ? on : look }))
       const want = [...before, ...fresh, ...old.slice(old.length - tail), ...chars.slice(to)]
-      const got = (d.st.blocks[0] as Paragraph).runs.flatMap((r) => (r.t === 'text' ? [...r.text].map((c) => ({ c, b: !!r.s.b })) : []))
+      const got = (d.st.blocks[0] as Paragraph).runs.flatMap((r) => (r.t === 'text' ? [...r.text].filter((c) => c !== '7').map((c) => ({ c, b: !!r.s.b })) : []))
       expect([i, got, d.keys.at]).toEqual([i, want, from + text.length])
       d.ed.undo()
       expect(d.looks()).toEqual(was)
@@ -274,5 +373,22 @@ describe('the text of a slide', () => {
     e.ed.toggle('b')
     e.keys.compose(['việt'], 3)
     expect(e.looks()).toEqual(['Al |việ<b>|t'])
+  })
+
+  test('chosen in the middle of a composition: with what was chosen before, from where it began', async () => {
+    const d = await box(r('Al ') + r('pha', ' i="1"'))
+    d.keys.go(caret(3))
+    d.ed.toggle('b')
+    const input = d.ed.input as unknown as { onCompStart(): void; onCompEnd(e: { data: string }): void }
+    input.onCompStart()
+    d.keys.go(caret(5))
+    // (the italics of the text after it are not those of the caret)
+    expect(d.ed.state()).toMatchObject({ b: true, i: false })
+    d.ed.toggle('u')
+    d.keys.go(caret(6))
+    input.onCompEnd({ data: 'việ' })
+    d.keys.done()
+    const runs = d.ed.paras[0].runs.map((x) => [x.text, !!(x.s as { b?: boolean }).b, !!(x.s as { u?: boolean }).u])
+    expect(runs).toEqual([['Al ', false, false], ['việ', true, true], ['pha', false, false]])
   })
 })
