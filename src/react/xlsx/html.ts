@@ -85,18 +85,84 @@ export async function readClipboard(): Promise<{ text: string; html: string | un
   return { text: await clipboard.readText(), html: undefined }
 }
 
-/** the first table of an HTML clipboard as tab separated text (the page's text when it has none) */
+/** the elements that stand on lines of their own */
+const BLOCKS = new Set(
+  'ADDRESS ARTICLE ASIDE BLOCKQUOTE CAPTION CENTER DD DETAILS DIALOG DIV DL DT FIELDSET FIGCAPTION FIGURE FOOTER FORM H1 H2 H3 H4 H5 H6 HEADER HR LEGEND LI MAIN MENU NAV OL P PRE SECTION SUMMARY TABLE TR UL'.split(' '),
+)
+
+/** whether the line breaks written in a text count there (`<pre>`, `white-space: pre-wrap`): elsewhere they are spaces */
+function keepsBreaks(text: Node): boolean {
+  const by = text.parentElement?.closest<HTMLElement>('pre, textarea, [style*="white-space" i]')
+  if (!by) return false
+  const how = by.style.whiteSpace
+  return how ? /^(pre|break-spaces)/.test(how) : by.matches('pre, textarea')
+}
+
+/**
+ * The lines of text in an element: one for each block in it (a paragraph, an item of a list), more where it has
+ * `<br>`. An empty line is one only where something stands on it (`<p><br></p>`, `<p>&nbsp;</p>`), and none at the ends.
+ */
+function linesIn(el: Element): string[] {
+  const lines: string[] = []
+  let line = ''
+  const end = () => {
+    lines.push(line.replace(/[ \t\r\f\u00a0]+/g, ' ').trim())
+    line = ''
+  }
+  // (what is only the white space between two blocks is no line)
+  const edge = (n: Node) => {
+    if (!BLOCKS.has(n.nodeName)) return
+    if (/[^ \t\r\n\f]/.test(line)) end()
+    else line = ''
+  }
+  // (step by step, not by a call for each level: the depth is the page's)
+  let n: Node = el
+  walk: for (;;) {
+    let into: Node | null = null
+    if (n.nodeType === 3) {
+      const text = n.nodeValue ?? ''
+      if (!text.includes('\n')) line += text
+      else if (!keepsBreaks(n)) line += text.replace(/\n/g, ' ')
+      else
+        text.split('\n').forEach((part, i) => {
+          if (i) end()
+          line += part
+        })
+    } else if (n.nodeName === 'BR') end()
+    else if (n.nodeName !== 'STYLE' && n.nodeName !== 'SCRIPT') {
+      if (n !== el) edge(n)
+      // (the cells of a table in a cell are words apart)
+      if (n !== el && (n.nodeName === 'TD' || n.nodeName === 'TH')) line += ' '
+      into = n.firstChild
+    }
+    if (into) {
+      n = into
+      continue
+    }
+    // (its end, and that of all it is the last of)
+    while (n !== el) {
+      edge(n)
+      if (n.nextSibling) {
+        n = n.nextSibling
+        continue walk
+      }
+      n = n.parentNode!
+    }
+    break
+  }
+  end()
+  let [from, to] = [0, lines.length]
+  while (from < to && !lines[from]) from++
+  while (to > from && !lines[to - 1]) to--
+  return lines.slice(from, to)
+}
+
+/** the first table of an HTML clipboard as tab separated text (the page's lines when it has none, each a row) */
 export function htmlToTsv(html: string): string {
   // an inert document: nothing in it runs or loads
   const doc = new DOMParser().parseFromString(html, 'text/html')
-  const text = (el: Element) => {
-    const copy = el.cloneNode(true) as Element
-    copy.querySelectorAll('br').forEach((b) => b.replaceWith('\n'))
-    copy.querySelectorAll('style,script').forEach((x) => x.remove())
-    return (copy.textContent ?? '').replace(/[ \t\r\f ]+/g, ' ').replace(/ ?\n ?/g, '\n').trim()
-  }
   const table = doc.querySelector('table')
-  if (!table) return text(doc.body)
+  if (!table) return linesIn(doc.body).map(tsvCell).join('\n')
   const lines: string[] = []
   /** rows below the one being read that a cell above still covers, by column */
   const covered: number[] = []
@@ -113,7 +179,7 @@ export function htmlToTsv(html: string): string {
       under()
       const at = vals.length
       const across = Math.min(100, td.colSpan || 1)
-      vals.push(tsvCell(text(td)))
+      vals.push(tsvCell(linesIn(td).join('\n')))
       for (let i = 1; i < across; i++) vals.push('')
       const down = Math.min(10_000, td.rowSpan || 1)
       if (down > 1) for (let i = 0; i < across; i++) covered[at + i] = down - 1

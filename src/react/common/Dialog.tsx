@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useStrings } from '../strings'
 import { DefaultDialog, DefaultToast, focusElsewhere, useHostUI, type DialogAction } from '../ui'
 
@@ -69,6 +69,21 @@ export function PromptDialog({ spec, onClose }: { spec: PromptSpec; onClose: () 
       )}
       {spec.note && <div className="de-dialog-note">{spec.note}</div>}
     </Dialog>
+  )
+}
+
+/** "Enter password", where a password dialog was closed without one: it takes the keyboard, unless the reader is typing in the host page */
+export function PasswordButton({ onClick }: { onClick: () => void }) {
+  const t = useStrings()
+  const ref = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (el && !focusElsewhere(el)) el.focus({ preventScroll: true })
+  }, [])
+  return (
+    <button ref={ref} type="button" className="de-btn" onClick={onClick}>
+      {t.password.enter}
+    </button>
   )
 }
 
