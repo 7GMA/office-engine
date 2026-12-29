@@ -112,6 +112,12 @@ export interface HubOptions {
    * before the clients; a hub that only relays may set it higher.
    */
   maxRev?: number
+  /**
+   * Takes a large change in parts (default true, see `OpsPart`). False: it offers no client to, and refuses the parts of
+   * one that sends them all the same. Each change comes as one message then, and what the server takes for a message is
+   * the largest there can be.
+   */
+  parts?: boolean
 }
 
 const NEWER = 'This shared document needs a newer version of the editor'
@@ -340,7 +346,7 @@ export class CollabHub {
       const info: PeerInfo = { ...msg.user, site, color }
       const joined = snap && !reset ? { ctx: snap.ctx, ...(snap.init ? { init: snap.init } : {}), ...(snap.origin !== undefined ? { origin: snap.origin } : {}) } : {}
       send({
-        t: 'welcome', site, key: r.keys.get(site), digest: true, parts: MAX_PARTS, seq: r.published, from, reset,
+        t: 'welcome', site, key: r.keys.get(site), digest: true, ...(this.opts.parts === false ? {} : { parts: MAX_PARTS }), seq: r.published, from, reset,
         log: reset ? [] : r.log.filter((b) => b.seq > from && b.seq <= r.published),
         peers: [...r.peers.values()].map((p) => p.info),
         ...joined,
@@ -379,6 +385,8 @@ export class CollabHub {
             ;[coming, lost] = [null, id]
             send({ t: 'error', message: PARTS_LOST })
           }, PART_WAIT)
+          // (on a server: a process that is to end does not wait for it)
+          ;(late as { unref?(): void }).unref?.()
           return
         }
         try {
@@ -425,7 +433,9 @@ export class CollabHub {
           return send({ t: 'error', message: TOO_OLD })
         }
         // (all that is asked of a batch above is asked of its first part: nothing is kept of one that would be refused)
-        const ops = Array.isArray(msg.ops) ? msg.ops : gather(msg.id, msg.ops)
+        const whole = Array.isArray(msg.ops)
+        if (!whole && this.opts.parts === false) return send({ t: 'error', message: MALFORMED })
+        const ops = whole ? (msg.ops as unknown[]) : gather(msg.id, msg.ops as OpsPart)
         if (!ops) return
         const p = room.peers.get(site)
         const b: Batch = {

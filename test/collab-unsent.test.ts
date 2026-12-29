@@ -1296,7 +1296,7 @@ describe('what is larger than a server takes', () => {
     await box(20)
     await settle([a])
     const { fits } = a.collab.session
-    a.collab.session.fits = (op) => (op as { rec?: unknown }).rec === undefined
+    a.collab.session.fits = ([op]) => (op as { rec?: unknown }).rec === undefined
     expect(await a.client.call('pptx.undo').then(() => 'undone', (e: Error) => e.message)).toBe(TOO_LARGE)
     a.collab.session.fits = fits
     expect(await a.client.call('pptx.history')).toEqual({ undo: 1, redo: 0 })

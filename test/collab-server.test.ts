@@ -438,8 +438,12 @@ describe('reference collab server', () => {
       armed = true
       await a.client.call('xlsx.undo')
       await a.client.call('xlsx.set', 0, [{ r: 1, c: 4, input: 'later edit' }])
-      for (let i = 0; i < 3000 && a.collab.status !== 'error' && (a.collab.pending || b.collab.session.rev < 3); i++) await sleep(10)
+      const said: unknown[] = []
+      a.collab.on('stuck', (on) => said.push([on, cuts]))
+      for (let i = 0; i < 5000 && a.collab.status !== 'error' && (a.collab.pending || b.collab.session.rev < 3); i++) await sleep(10)
       expect([a.collab.session.error, a.collab.pending, cuts]).toEqual([undefined, 0, 7])
+      // (told after five, until it is through)
+      expect(said).toEqual([[true, 5], [false, 7]])
       await settle([a.collab, b.collab])
       expect([await b.text(229, 0), await b.text(1, 4)].map((x) => x?.slice(0, 7))).toEqual(['229long', 'later e'])
       expect(await b.client.direct('collab.digest')).toBe(await a.client.direct('collab.digest'))
@@ -448,7 +452,7 @@ describe('reference collab server', () => {
         x.client.destroy()
       }
       line.close()
-    }, 60_000)
+    }, 90_000)
   }
 
   test('a server that takes no parts closes on such an undo: the person is told, and it is not sent for ever', async () => {

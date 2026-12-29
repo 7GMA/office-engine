@@ -5,6 +5,7 @@ import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
 import { decode, encode } from '../src/collab/codec'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
+import type { ClientMsg } from '../src/collab/protocol'
 import { SAMPLES, useBrowser, viewer, fromB64, xlsxSheet, docxParas, paraText, runsOf, PNG } from './harness'
 
 useBrowser()
@@ -674,6 +675,43 @@ test('an edit larger than the room takes is refused with a message, in a sheet a
     expect(await c.toast()).toBe(SAID)
     expect(await c.page.locator('.de-pages img').count()).toBe(pictures)
     expect(await c.page.locator('.de-collab-live').count()).toBe(1)
+  } finally {
+    void own.stop(true)
+  }
+})
+
+test('a connection that closes on every change sent: the page says so instead of Live, and sends it once it can', async () => {
+  const hub = new CollabHub()
+  let shut = false
+  const own = Bun.serve<{ conn?: HubConnection }>({
+    port: 0,
+    fetch: (req, s) => (s.upgrade(req, { data: {} }) ? undefined : new Response()),
+    websocket: {
+      open: (ws) => void (ws.data.conn = hub.connect((m) => ws.send(encode(m)))),
+      message: (ws, data) => {
+        const m = decode<ClientMsg>(String(data))
+        if (shut && m.t === 'ops') ws.terminate()
+        else ws.data.conn?.receive(m)
+      },
+      close: (ws) => ws.data.conn?.close(),
+    },
+  })
+  try {
+    const id = await room('sample.xlsx')
+    const enter = (user: string) => viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.xlsx', collab: `ws://localhost:${own.port}`, room: id, user, base: 0, editable: true })
+    const [a, b] = [await enter('Ann'), await enter('Bob')]
+    for (const v of [a, b]) await v.page.locator('.de-collab-live').waitFor({ timeout: 20_000 })
+    shut = true
+    await a.typeCell('J10', 'first')
+    const told = a.page.locator('.de-collab-status', { hasText: 'A change cannot be sent' })
+    await told.waitFor({ timeout: 30_000 })
+    expect(await told.getAttribute('title')).toContain('keep this page open')
+    // (one goes on editing meanwhile)
+    await a.typeCell('J11', 'second')
+    shut = false
+    await a.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })
+    await b.waitShown('J10', 'first')
+    await b.waitShown('J11', 'second')
   } finally {
     void own.stop(true)
   }

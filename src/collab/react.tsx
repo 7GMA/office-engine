@@ -88,10 +88,16 @@ export function CollabBar({ client, state }: { client: DocumentClient; state: Co
   )
   const [pending, setPending] = useState(0)
   const [kept, setKept] = useState(false)
+  const [stuck, setStuck] = useState(false)
   useEffect(() => {
     const s = state.collab?.session
     setKept(!!s?.kept)
     return s?.on('kept', setKept)
+  }, [state.collab])
+  useEffect(() => {
+    const s = state.collab?.session
+    setStuck(!!s?.stuck)
+    return s?.on('stuck', setStuck)
   }, [state.collab])
   useEffect(() => {
     const s = state.collab?.session
@@ -100,11 +106,13 @@ export function CollabBar({ client, state }: { client: DocumentClient; state: Co
     return () => clearInterval(t)
   }, [state.collab])
   if (!state.status) return null
-  const label = state.status === 'offline' && kept ? t.collab.offlineKept : LABEL[state.status]
-  const title = state.status === 'error' ? state.error ?? t.collab.stopped : state.status === 'live' && pending ? t.collab.saving(pending) : label
+  // (connected or between two tries: what the person is to know is the same)
+  const unsent = stuck && state.status !== 'error'
+  const label = unsent ? t.collab.stuck : state.status === 'offline' && kept ? t.collab.offlineKept : LABEL[state.status]
+  const title = state.status === 'error' ? state.error ?? t.collab.stopped : unsent ? t.collab.stuckNote : state.status === 'live' && pending ? t.collab.saving(pending) : label
   return (
     <span className="de-collab">
-      <span className={`de-collab-status de-collab-${state.status}`} title={title}>
+      <span className={`de-collab-status de-collab-${unsent ? 'error' : state.status}`} title={title}>
         <span className="de-collab-dot" />
         <span className="de-collab-label">{state.status === 'live' && peers.length ? t.collab.editing(peers.length + 1) : label}</span>
       </span>

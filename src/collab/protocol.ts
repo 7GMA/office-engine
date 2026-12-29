@@ -270,6 +270,8 @@ export type ClientMsg =
 
 /** the characters of one part: at three bytes each still under 1 MB, which is what the strictest servers take */
 export const PART = 256 * 1024
+/** those of the smallest one: a batch whose connection keeps closing is sent in smaller and smaller ones */
+export const SMALLEST_PART = 8 * 1024
 /**
  * What a hub puts together of one message's parts, in characters: a full column of a sheet put back by an undo (about 53
  * million) goes through. It bounds what a connection makes the hub hold, and how long reading it holds everybody up.

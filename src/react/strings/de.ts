@@ -821,6 +821,8 @@ export const de: Strings = {
     error: 'Nicht synchronisiert',
     stopped: 'Zusammenarbeit beendet',
     tooLarge: 'Diese Änderung ist zu groß für ein geteiltes Dokument und wurde deshalb nicht ausgeführt.',
+    stuck: 'Änderung kann nicht gesendet werden · neuer Versuch folgt',
+    stuckNote: 'Die Verbindung bricht jedes Mal ab, wenn Ihre letzte Änderung gesendet wird. Die anderen sehen deshalb nichts von dem, was Sie jetzt ändern. Es wird von Zeit zu Zeit erneut versucht: Lassen Sie diese Seite geöffnet, und speichern Sie zur Sicherheit eine Kopie.',
     offlineKept: 'Offline · Änderungen sind auf diesem Gerät gespeichert',
     unsent: (n: number) => `${n} Änderung${n > 1 ? 'en' : ''} nicht übernommen`,
     unsentNote: 'Diese Änderungen waren auf diesem Gerät gespeichert und konnten nicht in das geteilte Dokument übernommen werden. Kopieren Sie, was Sie brauchen, und entfernen Sie sie dann.',

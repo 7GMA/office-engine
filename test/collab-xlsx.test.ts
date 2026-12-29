@@ -1622,6 +1622,16 @@ describe('collab xlsx: an edit larger than the room takes', () => {
   }
   const fill = async (x: Copy, from: number, n: number) => x.client.call('xlsx.set', 0, Array.from({ length: n }, (_, i) => ({ r: from + i, c: 0, input: `row ${from + i} ${'x'.repeat(200)}` })))
   const column: Range = { r0: 0, c0: 0, r1: 399, c1: 0 }
+  /** `ask`, too large only as it is about to be sent: with what applying it wrote on it */
+  const grownOver = async (x: Copy, ask: () => Promise<unknown>) => {
+    const { fits } = x.collab.session
+    let n = 0
+    x.collab.session.fits = () => !n++
+    const res = await said(ask())
+    x.collab.session.fits = fits
+    expect(n).toBe(2)
+    return res
+  }
 
   test('an undo of it is refused and passed by: the copies stay equal, and undo, redo and later edits go on', async () => {
     const { a, b } = await pair(60_000)
@@ -1655,7 +1665,7 @@ describe('collab xlsx: an edit larger than the room takes', () => {
   })
 
   test('cells cut and pasted are never left half done', async () => {
-    const { a, b } = await pair(60_000)
+    const { a, b, hub } = await pair(60_000)
     for (let i = 0; i < 4; i++) await fill(a, i * 100, 100)
     const paste = async (r1: number, c: number) => {
       const clip = await a.client.call('xlsx.copy', 0, { ...column, r1 })
@@ -1673,31 +1683,23 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     expect(await said(a.client.call('xlsx.sheetOp', 0, { op: 'paste', range: { r0: 301, c0: 0, r1: 400, c1: 0 }, cells: clip.cells, from: { sheet: clip.sheet, r0: 300, c0: 0 }, moved: true, clears: true }))).toBe(ARRAY_PART)
     await same(a, b)
     expect([a.collab.session.rev, (await at(a, 300, 0))?.slice(0, 7), (await at(a, 399, 0))?.slice(0, 7)]).toEqual([held, 'row 300', 'row 399'])
-    // one half of its undo, or of its redo, is refused: the other is taken back
-    const { fits } = a.collab.session
-    for (const which of ['undo', 'redo'] as const)
-      for (const half of [0, 1]) {
-        await paste(49, 2)
-        if (which === 'redo') await a.client.call('xlsx.undo')
-        await a.collab.session.idle()
-        const held = [await at(a, 9, 0), await at(a, 9, 2)]
-        expect(held.filter((x) => x).length).toBe(1)
-        let n = 0
-        const seen = new Set<unknown>()
-        a.collab.session.fits = (op) => {
-          const o = op as XOp
-          if (o.t !== 'revert' || o.rec === undefined || seen.has(o)) return fits.call(a.collab.session, op)
-          seen.add(o)
-          return n++ !== half
-        }
-        expect(await said(a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
-        a.collab.session.fits = fits
-        await same(a, b)
-        expect([await at(a, 9, 0), await at(a, 9, 2), a.collab.status]).toEqual([...held, 'live'])
-        // (back to column A for the next round)
-        await fill(a, 0, 50)
-        await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 2, r1: 49, c1: 2 } })
-      }
+    // its undo, or its redo, is refused once both halves say what they change
+    for (const which of ['undo', 'redo'] as const) {
+      await paste(49, 2)
+      await a.collab.session.idle()
+      // (one batch: the room has both or neither, whatever becomes of this copy)
+      expect(hub.rooms.get('x')!.log.at(-1)!.ops.map((o) => ((o as XOp & { op: SheetOp }).op as SheetOp).op)).toEqual(['clear', 'paste'])
+      if (which === 'redo') await a.client.call('xlsx.undo')
+      await a.collab.session.idle()
+      const held = [await at(a, 9, 0), await at(a, 9, 2)]
+      expect(held.filter((x) => x).length).toBe(1)
+      expect(await grownOver(a, () => a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
+      await same(a, b)
+      expect([await at(a, 9, 0), await at(a, 9, 2), a.collab.status]).toEqual([...held, 'live'])
+      // (back to column A for the next round)
+      await fill(a, 0, 50)
+      await a.client.call('xlsx.sheetOp', 0, { op: 'clear', range: { r0: 0, c0: 2, r1: 49, c1: 2 } })
+    }
     for (const x of [a, b]) x.collab.close()
   })
 
@@ -1715,29 +1717,18 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     expect(getLocalHistory(a.client)).toEqual({ undo: 3, redo: 0 })
     await a.client.call('xlsx.undo')
     expect(await looks()).toBe(plain)
-    const { fits } = a.collab.session
-    for (const which of ['undo', 'redo'] as const)
-      for (const half of [0, 1]) {
-        expect(await wrap([[0, 19, 60 + half]])).toBe('made')
-        if (which === 'redo') await a.client.call('xlsx.undo')
-        const held = await looks()
-        const { undo } = getLocalHistory(a.client)!
-        let n = 0
-        const seen = new Set<unknown>()
-        a.collab.session.fits = (op) => {
-          const o = op as XOp
-          if (o.t !== 'revert' || o.rec === undefined || seen.has(o)) return fits.call(a.collab.session, op)
-          seen.add(o)
-          return n++ !== half
-        }
-        expect(await said(a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
-        a.collab.session.fits = fits
-        expect(await looks()).toBe(held)
-        // (both are passed by, as one step)
-        expect(getLocalHistory(a.client)).toEqual({ undo: which === 'undo' ? undo - 1 : undo, redo: 0 })
-        await a.client.call('xlsx.format', 0, { r0: 0, c0: 0, r1: 19, c1: 0 }, { wrap: false })
-        await a.client.call('xlsx.sheetOp', 0, { op: 'rowHeight', r0: 0, r1: 19, px: 30 })
-      }
+    for (const which of ['undo', 'redo'] as const) {
+      expect(await wrap([[0, 19, 60]])).toBe('made')
+      if (which === 'redo') await a.client.call('xlsx.undo')
+      const held = await looks()
+      const { undo } = getLocalHistory(a.client)!
+      expect(await grownOver(a, () => a.client.call(`xlsx.${which}`))).toBe(TOO_LARGE)
+      expect(await looks()).toBe(held)
+      // (both are passed by, as one step)
+      expect(getLocalHistory(a.client)).toEqual({ undo: which === 'undo' ? undo - 1 : undo, redo: 0 })
+      await a.client.call('xlsx.format', 0, { r0: 0, c0: 0, r1: 19, c1: 0 }, { wrap: false })
+      await a.client.call('xlsx.sheetOp', 0, { op: 'rowHeight', r0: 0, r1: 19, px: 30 })
+    }
     for (const x of [a, b]) x.collab.close()
   })
 
@@ -1747,9 +1738,9 @@ describe('collab xlsx: an edit larger than the room takes', () => {
     const block = await a.client.call('xlsx.formats', 0, { r0: 0, c0: 0, r1: 59, c1: 0 })
     const sizes: boolean[] = []
     const { fits } = a.collab.session
-    a.collab.session.fits = (op) => {
-      const ok = fits.call(a.collab.session, op)
-      if ((op as XOp).t === 'fmt') sizes.push(ok)
+    a.collab.session.fits = (ops) => {
+      const ok = fits.call(a.collab.session, ops)
+      if ((ops[0] as XOp).t === 'fmt') sizes.push(ok)
       return ok
     }
     await same(a, b)
