@@ -411,6 +411,37 @@
   animation: de-pulse 1.4s ease-in-out infinite;
 }
 @keyframes de-pulse { 50% { opacity: 0.45; } }
+/* the guide text of a ruby is no text of the page: who copies, searches or walks through it has the base */
+.de-doc rt[data-guide]::before { content: attr(data-guide); }
+/* (the browser puts it down to the top of the letters, by its baseline: what hangs below that would be in them) */
+.de-doc rt[data-guide] { position: relative; inset-block-end: 0.2em; }
+/* raised or lowered text with guide text over it: a line of its own, or the browser puts all guide texts of the line at one height */
+.de-apart { display: inline-block; text-indent: 0; text-decoration: inherit; }
+/* text with guide text over it in a line of an exact height: a box of no height, whose foot is on the line */
+.de-flat {
+  display: inline-block;
+  block-size: 0;
+  margin-block-start: -4em;
+  line-height: 0;
+  text-indent: 0;
+  text-decoration: inherit;
+}
+/* a letter with an emphasis mark in such a line: the mark takes no room of it (see `marked` in docx/render.tsx) */
+.de-em { position: relative; }
+.de-em::before {
+  content: attr(data-em);
+  position: absolute;
+  inset-block: auto 100%;
+  inset-inline: 0;
+  font-size: 0.5em;
+  line-height: 1;
+  letter-spacing: 0;
+  text-align: center;
+  text-indent: 0;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.de-em[data-under]::before { inset-block: 100% auto; }
 .de-doc {
   color: var(--de-page-ink, #000);
   font-kerning: normal;
@@ -520,10 +551,14 @@
 /* text turned a quarter: as long as its cell is high, or as its longest paragraph up to 450 pt (as in the PDF, see TURNED) */
 .de-turn { display: flex; flex-direction: column; width: 100%; height: max-content; min-height: 100%; max-height: 450pt; }
 .de-turn[style] { min-height: 0; max-height: none; }
+/* (what goes past the text at its sides, a box around it, is cut by the cell and not by the text) */
+.de-tbl td > div.de-cut { margin-inline: -4px; padding-inline: 4px; }
+/* the sides emphasis marks stand on: `over` alone says nothing of turned text */
+.de-turn { --de-over: over right; --de-under: under left; }
 .de-turn-rl { writing-mode: vertical-rl; }
 .de-turn-lr { writing-mode: vertical-rl; transform: rotate(180deg); }
 @supports (writing-mode: sideways-lr) {
-  .de-turn-lr { writing-mode: sideways-lr; transform: none; }
+  .de-turn-lr { writing-mode: sideways-lr; transform: none; --de-over: over left; --de-under: under right; }
 }
 .de-turn[data-va='middle'] { justify-content: center; }
 .de-turn[data-va='bottom'] { justify-content: flex-end; }
@@ -587,6 +622,15 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-line-nos > span::before { content: attr(data-n); }
 /* (what stands behind the text is over the page's paper, not under it) */
 .de-page-inner { isolation: isolate; }
+/* footnotes at the foot of a page: read, not edited. Selecting and copying their text is by the mouse, from inside them */
+.de-page-notes { position: absolute; }
+.de-page-notes, .de-endnote { user-select: none; }
+.de-page-notes[data-pick], .de-endnote[data-pick] { user-select: text; }
+.de-note-sep { position: relative; }
+.de-note-sep::before { content: ''; position: absolute; left: 0; top: 50%; width: min(144pt, 33.333%); border-top: 1px solid currentColor; }
+.de-doc a[data-note-to], .de-note-back { cursor: pointer; }
+/* (the number of a note, as the text it is) */
+.de-note-back { padding: 0; border: 0; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-align: inherit; }
 .de-rule { display: inline-block; vertical-align: bottom; }
 /* a diagram: its shapes' text is its own, not the paragraph's around it */
 .de-ddgm {

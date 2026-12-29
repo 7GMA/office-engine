@@ -403,8 +403,8 @@ export interface SetOptions {
   year?: number
   /**
    * Refuse the inputs a person could not type: when the list of a cell (its data validation) takes no other values
-   * than its own and one of `cells` is another, nothing changes and the call fails with the message for it. Left out,
-   * every input goes in, as with a paste.
+   * than its own and one of `cells` is another, or one is a formula over a limit of Excel, nothing changes and the call
+   * fails with the message for it. Left out, every input goes in, as with a paste.
    */
   validate?: boolean
   /**
@@ -859,6 +859,23 @@ export interface FindResult {
   rows: number
   /** false while rows are left: not searched yet (`FindPart.ms`), or still being read */
   done: boolean
+}
+
+/**
+ * Excel's limits of a formula a person types ("Excel specifications and limits"): its characters with the "=", the
+ * functions inside one another, the arguments of one call and the characters of a text in it
+ */
+export const EXCEL_CHARS = 8192
+export const EXCEL_NEST = 64
+export const EXCEL_ARGS = 255
+export const EXCEL_TEXT = 255
+
+/** how a formula over one of them is refused (the view says each in its language) */
+export const LIMIT_MESSAGE = {
+  chars: `A formula can be ${EXCEL_CHARS.toLocaleString('en-US')} characters long at most, Excel's limit.`,
+  nest: `A formula can nest ${EXCEL_NEST} functions inside one another at most, Excel's limit.`,
+  args: `A function can take ${EXCEL_ARGS} arguments at most, Excel's limit.`,
+  text: `A text inside a formula can be ${EXCEL_TEXT} characters long at most, Excel's limit.`,
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */

@@ -687,8 +687,9 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     mend(host, now ? now.f : at, look === within && !/\s/.test(text) ? within : undefined, t ? undefined : (held ?? null), gone)
     return
   }
-  const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
-  opInsertRuns(host, chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
+  const base = (style || (plan.applied && kept) ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (what a selection over a table held is out already: asked for again, it would be other text)
+  opInsertRuns(host, plan.applied ? caret(plan.at) : chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
 export function opEnter(host: RichHost, sel: Sel) {
@@ -709,7 +710,8 @@ export function opEnter(host: RichHost, sel: Sel) {
     if (collapsed(sel) && o === text.length && text.endsWith('\n') && host.leaveLines?.(sel.a.pa, p)) return
     const start = text.lastIndexOf('\n', o - 1) + 1
     const indent = collapsed(sel) ? /^[ \t]*/.exec(text.slice(start, o))![0] : ''
-    opInsert(host, sel, '\n' + indent, { label: 'linebreak' })
+    // (what a selection over a table held is out already, as in `opInsert`)
+    opInsert(host, plan.applied ? caret(plan.at) : sel, '\n' + indent, { label: 'linebreak' })
     return
   }
   if (boxed) {
@@ -1685,6 +1687,25 @@ export class RichInput {
     // a selection in other paragraphs is a new one (its change is not read yet), not the model's moved by the cut
     if (now && (now.a.pa !== want.a.pa || now.f.pa !== want.f.pa)) return false
     return this.restore(want, false)
+  }
+
+  /**
+   * Makes `sel` the selection while a field of the host keeps the keyboard (the Find bar): commands go by it and the
+   * host is told, but it is not selected in the page, which would take the focus there. A held select-all ends.
+   */
+  target(sel: Sel) {
+    if (!this.activeHost()) {
+      this.restore(sel, false)
+      return
+    }
+    // (Firefox keeps the caret of the text while a field has the keyboard: it would be the selection still)
+    const dom = getSel(this.root!)
+    if (dom?.anchorNode && this.root!.contains(dom.anchorNode)) dom.removeAllRanges()
+    this.override = null
+    this.back = null
+    this.lastSel = sel
+    this.formatTarget = sel
+    this.host.onSelection?.(sel)
   }
 
   /** Applies a model selection to the DOM; false when its paragraph isn't rendered. */

@@ -189,6 +189,14 @@ describe('a tagged PDF', () => {
     expect(out.pages).toEqual(['Document[P[two]]'])
   })
 
+  test('a shadow says its text once, a box and marks are decoration, and a guide text is in its paragraph', async () => {
+    const run = (t: string, rPr: string) => `<w:r><w:rPr>${rPr}</w:rPr><w:t>${t}</w:t></w:r>`
+    const ruby = `<w:r><w:rPr><w:lang w:val="fr-FR"/></w:rPr><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>kana</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>BASE</w:t></w:r></w:rubyBase></w:ruby></w:r>`
+    const r = await read(await write(`<w:p>${run('shade', '<w:shadow/>')}${run('boxed', '<w:bdr w:val="single" w:sz="8" w:space="1" w:color="FF0000"/>')}${run('dots', '<w:em w:val="dot"/>')}${ruby}</w:p>`))
+    expect(r.pages).toEqual(['Document[P[shadeboxed dots Span[BASEkana]]]'])
+    expect([r.artifacts, r.langs]).toEqual(['', ['fr-FR']])
+  })
+
   test('the same document gives the same bytes, and tagged: false leaves the structure out', async () => {
     const body = head(1, 'Title') + item('one') + table([['a']])
     const stable = (b: Uint8Array) => new TextDecoder('latin1').decode(b).replace(/CreationDate\(D:\d+Z\)/, '')

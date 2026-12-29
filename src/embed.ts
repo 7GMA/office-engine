@@ -6,6 +6,7 @@ import { resolveStrings, type StringsOverride } from './react/strings'
 import { createViewerController, type ViewerController } from './react/controller'
 import type { FontSource } from './core/fonts'
 import type { PdfJsSource } from './react/pdf/source'
+import { unnamedUser } from './react/unnamed'
 
 export type MountOptions = Omit<DocViewerProps, 'styleTarget'>
 
@@ -252,7 +253,7 @@ export class OfficeViewerElement extends ElementBase {
               transport: this.getAttribute('collab')!,
               room: this.getAttribute('room')!,
               base: Number(this.getAttribute('base')) || 0,
-              user: { name: this.getAttribute('user') || 'Guest' },
+              user: this.getAttribute('user') ? { name: this.getAttribute('user')! } : unnamedUser('Guest'),
               keepUnsent: this.getAttribute('keep-unsent') !== 'false',
             }
           : undefined,

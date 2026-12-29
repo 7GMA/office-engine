@@ -1,5 +1,5 @@
 import type { ShownSigns } from '../xlsx/numfmt'
-import type { CoreProps } from '../coreprops'
+import type { CoreProps, SaveMark } from '../coreprops'
 import type { SheetOutline } from '../xlsx/outline'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
@@ -154,6 +154,8 @@ export interface OpenResult {
   mail?: MailInfo
   /** built from a plain file, editable: CSV / TSV (as xlsx), text / Markdown / HTML (as docx); saving writes the Office format */
   imported?: PlainFormat
+  /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
+  readAnew?: true
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
@@ -212,15 +214,18 @@ export interface Methods {
   'docx.hf'(set: HFSet): HFSetResult
   /** the blocks each paragraph converts to with the styles as they are now; `bare`: as it looks outside its table */
   'docx.convert'(specs: ParaSpec[], bare?: boolean): Block[][]
-  /** the footnotes and endnotes by their w:id, without their own marks, in the order of their references */
-  'docx.notes'(): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
+  /** the footnotes and endnotes by their w:id, in the order of their references; `marks`: each starts with its own mark */
+  'docx.notes'(marks?: boolean): { foot: Map<string, Block[]>; end: Map<string, Block[]> }
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /** sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was */
   'comments.set'(id: string, c: DocComment | null): DocComment | null
-  /** builds the edited file */
-  /** the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document it is edited as */
-  save(as?: 'docx'): Blob
+  /**
+   * the file with its changes. `'docx'`: an .odt saved in its own format (`OpenParams.nativeOdf`) as the Word document
+   * it is edited as. With `mark`, an Office file that the save changes says so: when (`modified`) and, `by` given, by
+   * whom (see `markSaved`); without it the save writes no date and no name
+   */
+  save(as?: 'docx', mark?: SaveMark): Blob
   dirty(): boolean
   'xlsx.load'(sheet: number): void
   /** `whole`: what the conditional formats wait for (another sheet, values being computed) is waited for, as for print */
@@ -266,7 +271,8 @@ export interface Methods {
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
    * what was typed into cells; `opts.locale`: the BCP 47 tag numbers were typed in (`1,5` in `de-DE`), a decimal point
-   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input (what a person types)
+   * without one; `opts.validate`: fails, changing nothing, when a cell's list refuses its input or a
+   * formula is over one of Excel's limits (what a person types)
    */
   'xlsx.set'(sheet: number, cells: CellInput[], opts?: SetOptions): XlsxEditResult
   /**
@@ -275,8 +281,9 @@ export interface Methods {
    */
   'xlsx.listValues'(sheet: number, r: number, c: number, shown?: ShownSigns): ListValues
   /**
-   * what the lists of the sheet refuse of what would be typed (`xlsx.set` with `validate` asks by itself): the first input that is
-   * not a value of its cell's list, where the list stops the others; null when none is refused
+   * what is refused of what would be typed (`xlsx.set` with `validate` asks by itself): the first formula over one of
+   * Excel's limits, else the first input that is not a value of its cell's list, where the list stops the others; null
+   * when none is refused
    */
   'xlsx.refused'(sheet: number, cells: CellInput[], opts?: SetOptions): Refused | null
   /** throws what `xlsx.sheetOp` would refuse of the first of `ops` it would refuse; changes nothing */

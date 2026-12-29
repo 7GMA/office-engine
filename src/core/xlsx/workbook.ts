@@ -8,7 +8,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
-import { everyDigit, plainDialect, separated, writeField, type FormReader, type TextDialect } from './dialect'
+import { everyDigit, plainDialect, separated, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
@@ -2245,7 +2245,7 @@ export class XlsxWorkbook {
     const tooLarge = () => new RangeError(`The text of the sheet is larger than ${Math.round(limit / (1024 * 1024))} MB`)
     if ((lastR + 1) * (lastC + 2) > limit) throw tooLarge()
     const kind = as === 'csv' || as === 'tsv' ? as : undefined
-    const own = kind && [d.form ?? this.form].find((f) => f && (f.sep === '\t') === (kind === 'tsv'))
+    const own = kind && [d.form ?? this.form].find((f) => f && ((f.sep === '\t') === (kind === 'tsv') || (kind === 'csv' && f.dialect().directive)))
     const form = own?.dialect() ?? (kind ? plainDialect(kind, signs) : separated(as))
     /** the signs of the numbers that have a format */
     // (in a file, and where the reader has no signs for it, thousands are grouped with a point: what is read back so)
@@ -2298,6 +2298,7 @@ export class XlsxWorkbook {
         next++
       }
       for (; next < r1; next++) lines.push(blanks)
+      if (!r0) topLines(lines, form)
       const piece = lines.join(form.eol) + (form.open && r1 > lastR ? '' : form.eol)
       total += piece.length
       if (total > limit) throw tooLarge()

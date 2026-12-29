@@ -1,5 +1,6 @@
 import { gone } from '../../core/docx/hidden'
 import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../../core/docx/keep-rows'
+import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
 import { withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
 import { columnsIn, countLine, countsLines, HF_OF, numberPage, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind } from '../../core/docx/sections'
@@ -170,6 +171,43 @@ export interface Lines {
   keep?: number[]
   /** table: where each row can be cut between lines of its cells */
   rows?: (RowUnits | undefined)[]
+  /** the marks of footnotes in it, in the order of the text */
+  notes?: NoteMark[]
+}
+
+/** where the mark of a footnote is in a measured block */
+export interface NoteMark {
+  /** its note, by `noteKey` */
+  key: string
+  /** the line (a paragraph) or row (a table) it is on */
+  unit: number
+  /** what tells its line from the others of that unit (a row has many) */
+  line: number
+  /** table: the cell (as `rows` counts them), the block in it and the line of that block, where the row can be cut */
+  cell?: { c: number; b: number; l: number }
+}
+
+/** what of a note a page shows: its lines and rows [from, to) */
+export interface PageNote {
+  key: string
+  from: number
+  to: number
+  /** the width it was measured in, where that is not its section's first column's */
+  w?: number
+  /** the column it stands under (undefined: the first) */
+  col?: number
+}
+
+export type NotePiece = NotePart<number> & { from: number; to: number; w?: number }
+
+/** the notes of a document as `paginate` needs them */
+export interface PageFootnotes {
+  /** the height of the separator above them (px) */
+  sep: number
+  /** a footnote as measured, in `width` where the columns are not equal; undefined: it is not (yet), and takes no room */
+  body(key: string, width?: number): NoteBody<number, NotePiece> | undefined
+  /** the blocks from this one on are those of the endnotes, which follow the body */
+  ends?: number
 }
 
 /**
@@ -195,6 +233,14 @@ export interface PageSlice {
   setup?: ViewSection
   /** its margins above and below the text (pt) and the text's height (px), where a header or footer is taller than its margin */
   area?: { mt: number; mb: number; avail: number }
+  /** the footnotes at its foot, and the height they take with their separator (px) */
+  notes?: PageNote[]
+  notesH?: number
+  /**
+   * a page with endnotes: what it shows, their blocks counted after the body's. The slice itself holds the body's
+   * blocks only, which is all that is edited, searched and gone to
+   */
+  all?: PageSlice
 }
 
 /** the text's margins on a page of a section and of a kind, by the header and footer it shows */
@@ -229,7 +275,8 @@ function guess(all: Sized | undefined, o: number): Sized {
   let m = at.length - 1
   while (m > 0 && (at[m] ?? 0) > o) m--
   const y = m ? all.l!.ys[m] : 0
-  return { h: all.h - y, l: { ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)] } }
+  const notes = all.l!.notes?.filter((x) => x.unit >= m).map((x) => ({ ...x, unit: x.unit - m, line: x.line - m }))
+  return { h: all.h - y, l: { ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)], ...(notes ? { notes } : {}) } }
 }
 
 /** a block of which the lines / rows before `j` are those of `a`, and the others start at `y` of `rest` */
@@ -237,7 +284,10 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
   const ys = rest.l && rest.l.ys.length >= 2 ? rest.l.ys : [y, rest.h]
   const base = a.ys[j]
   const at = a.l?.at && [...a.l.at.slice(0, j), ...(rest.l?.at?.slice(from) ?? [a.l.at[j]])]
-  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}) } }
+  // (the marks above the cut as they were, those below as the rest has them; a paragraph's line is its unit)
+  const moved = (x: NoteMark) => (x.cell ? { ...x, unit: x.unit - from + j } : { ...x, unit: x.unit - from + j, line: x.line - from + j })
+  const notes = (a.l?.notes || rest.l?.notes) && [...(a.l?.notes?.filter((x) => x.unit < j) ?? []), ...(rest.l?.notes?.filter((x) => x.unit >= from).map(moved) ?? [])]
+  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(notes ? { notes } : {}) } }
 }
 
 /** the header rows of a table (none when it has no other rows) */
@@ -310,6 +360,7 @@ export function paginate(
   measuredIn?: WeakMap<Block, ViewSection>,
   uneven?: Uneven,
   areas?: PageAreas,
+  footnotes?: PageFootnotes,
 ): PageSlice[] {
   /** the section of the block being placed */
   let sec = 0
@@ -360,22 +411,54 @@ export function paginate(
   /** height used in the column, and the same without the space after its last paragraph */
   let y = 0
   let ink = 0
+  /** the footnotes at the foot of the page being filled (`notes-room.ts`, which the PDF goes by too) */
+  type Foot = FootPage & { notes: PageNote[] }
+  const footOf = (): Foot => ({ top: 0, bottom: avail, notes: [], notesH: 0, carried: false, full: false })
+  let fp = footOf()
+  const foot = footnotes && new FootRoom<number, NotePiece, Foot>(footnotes.sep, (page, part, key) => void page.notes.push({ key, from: part.from, to: part.to, ...(part.w !== undefined ? { w: part.w } : {}) }))
+  /** where the text of the column ends: above the footnotes; none goes on a page a note fills */
+  const bottom = () => (fp.full ? y : avail - fp.notesH)
+  /** nothing is on the page or column: what does not fit goes on it anyway (not where notes go on) */
+  /** what stands above the block being placed and counts as nothing: the separator of the endnotes */
+  let lead = 0
+  const atTop = () => y <= lead + EPS && !fp.carried && !fp.full
+  /** how high the page's columns reach, each with its notes */
+  let reach = 0
+  /** ends the column: what it holds, and its notes, are the page's */
   const colEnd = () => {
-    cur.used = Math.max(cur.used, y <= avail + EPS ? y : Math.max(avail, ink))
+    const end = avail - fp.notesH
+    const text = y <= end + EPS ? y : Math.max(end, ink)
+    cur.used = Math.max(cur.used, text)
+    reach = Math.max(reach, text + fp.notesH)
+    if (fp.notes.length) (cur.notes ??= []).push(...(col ? fp.notes.map((n) => ({ ...n, col })) : fp.notes))
     y = 0
     ink = 0
   }
+  const footed = () => {
+    // (what the notes add to the page below its text, at the column that reaches lowest with them)
+    if (reach > cur.used) cur.notesH = reach - cur.used
+    reach = 0
+    pages.push(cur)
+  }
+  /** the next column of the page, with a foot of its own: a note that goes on goes on under it */
+  const nextColumn = () => {
+    colEnd()
+    col++
+    fp = footOf()
+    foot?.open(fp)
+  }
   const newPage = (start: number, from: number, row?: RowBreak) => {
     colEnd()
-    pages.push(cur)
+    footed()
     cur = { start, end: start, used: 0, from, ...(row ? { fromRow: row } : {}), ...begin(start) }
     col = own = 0
+    fp = footOf()
+    foot?.open(fp)
   }
   /** the rest of the page or column is left empty; what comes next starts at line / row `k` of block `bi` */
   const advance = (bi: number, k: number, row?: RowBreak) => {
     if (col + 1 < cols) {
-      colEnd()
-      col++
+      nextColumn()
       if (ownCols() === cols) own++
       ;(cur.cols ??= []).push(row ? [bi, k, row] : [bi, k])
     } else newPage(bi, k, row)
@@ -438,6 +521,8 @@ export function paginate(
     let need = 0
     for (let m = i; m < count; m++) {
       const b = blocks[m]
+      // (the body keeps nothing with the endnotes)
+      if (m > i && m === footnotes?.ends) return { need: 0, end: m }
       // (what is not there is kept with nothing, and nothing is kept with it)
       if (gone(blocks, m)) continue
       // a page break comes before the next block anyway
@@ -477,6 +562,75 @@ export function paginate(
     }
     return c.keeps
   }
+  /** the block that calls each note first */
+  const called = new Map<string, number>()
+  /** the marks of a block whose notes are measured, in the order of its lines */
+  const marksOf = (bi: number, l: Lines | undefined) => {
+    if (!footnotes || !l?.notes) return undefined
+    const out: (NoteMark & { body: NoteBody<number, NotePiece> })[] = []
+    const here = new Set<string>()
+    for (const m of [...l.notes].sort((a, b) => a.unit - b.unit || a.line - b.line)) {
+      // a note stands once, at its first mark (a tracked move shows the mark twice: where it was and where it is)
+      if (here.has(m.key) || (called.get(m.key) ?? bi) !== bi) continue
+      const body = footnotes.body(m.key, colW())
+      if (!body) continue
+      here.add(m.key)
+      called.set(m.key, bi)
+      out.push({ ...m, body })
+    }
+    return out.length ? out : undefined
+  }
+  type Marks = NonNullable<ReturnType<typeof marksOf>>
+  /**
+   * The marks in the lines / rows [k, j); of a row cut by a page end, those below the break it goes on from (`at`) and
+   * above the one it ends at (`part`)
+   */
+  const marksIn = (marks: Marks, k: number, j: number, at?: RowBreak, part?: RowBreak): Marks => {
+    const above = (m: NoteMark, brk: RowBreak) => {
+      const c = m.cell && brk.cur[m.cell.c]
+      return !c || m.cell!.b < c.b || (m.cell!.b === c.b && m.cell!.l < c.l)
+    }
+    // (by halving: a long paragraph or table is asked about once for each page it is on)
+    let lo = 0
+    let hi = marks.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (marks[mid].unit < k) lo = mid + 1
+      else hi = mid
+    }
+    const out: Marks = []
+    for (let x = lo; x < marks.length && marks[x].unit < j; x++) {
+      const m = marks[x]
+      if (at && m.unit === k && above(m, at)) continue
+      if (part && m.unit === j - 1 && !above(m, part)) continue
+      out.push(m)
+    }
+    return out
+  }
+  /** what the notes of those marks add to the page's foot, line by line; `upto`: no line / row from this one on goes with them */
+  const cost = (marks: Marks, more = false): { h: number; upto?: number } => {
+    let h = 0
+    for (let x = 0; x < marks.length; ) {
+      const { unit, line } = marks[x]
+      const bodies: NoteBody<number, NotePiece>[] = []
+      for (; x < marks.length && marks[x].unit === unit && marks[x].line === line; x++) bodies.push(marks[x].body)
+      const one = foot!.room(fp, bodies, more || h > 0)
+      h += one.h
+      if (one.last) return { h, upto: unit + 1 }
+    }
+    return { h }
+  }
+  /**
+   * whether each note of those marks starts on this page, under text that ends at `end`: the ones before the last whole,
+   * the last one with its first line at least (it goes on from there)
+   */
+  const started = (marks: Marks, end: number) => {
+    if (!marks.length) return true
+    let h = fp.notes.length ? 0 : footnotes!.sep
+    for (let x = 0; x + 1 < marks.length; x++) h += marks[x].body.h
+    h += marks[marks.length - 1].body.take(undefined, 0, { force: true }).h
+    return end + h <= avail - fp.notesH + footnotes!.sep / 2 + EPS
+  }
   /** blocks before this one belong to a chain let go */
   let loose = 0
   for (let i = 0; i < count; i++) {
@@ -496,13 +650,21 @@ export function paginate(
     }
     if (b.t === 'p' && b.br?.col) breakColumn(i)
     else if (b.t === 'p' && b.pb && cur.end > cur.start) newPage(i, 0)
+    // the endnotes begin below a separator of their own, which goes where their first block does
+    lead = 0
+    if (footnotes && i === footnotes.ends) {
+      if (fp.full || (bottom() - y < footnotes.sep && !atTop())) advance(i, 0)
+      lead = footnotes.sep
+      y += lead
+      ink = y
+    }
     // most blocks fit whole: placed without working out where they could be cut (thousands of pages, every update)
     const [bh, bl] = colW() === undefined ? [heights.get(b) ?? 0] : sizeOf(b)
     const free = !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
     // (its lines are looked at only when the space after it may not fit)
-    const bys = free && bh > avail - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b))?.ys : undefined
+    const bys = free && bh > bottom() - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b))?.ys : undefined
     const bInk = !bys || bys.length < 2 ? bh : bys[bys.length - 1]
-    if (free && bInk <= avail - y + EPS) {
+    if (free && bInk <= bottom() - y + EPS && !(footnotes && marksOf(i, bl ?? lines?.get(b)))) {
       cur.end = i + 1
       cur.to = cur.toRow = undefined
       y += bh
@@ -511,6 +673,7 @@ export function paginate(
       continue
     }
     let s = shape(b)
+    let marks = marksOf(i, s.l)
     let { h, ys, n, headH, inkEnd } = s
     const { heads } = s
     // (not in columns of unequal widths: a part is set in another width than its lines were read in)
@@ -520,7 +683,11 @@ export function paginate(
     /** goes on in the next column or page, with line / row `k` (0: all of it there) */
     const next = (k: number) => {
       const was = colW()
+      // (none of the block is left behind: its separator goes along)
+      if (!k) (y -= lead), (ink -= lead)
       advance(i, k)
+      if (!k) (y += lead), (ink = y)
+      else lead = 0
       const w = colW()
       if (w === was) return
       if (!k || w === undefined) s = shape(b)
@@ -539,6 +706,7 @@ export function paginate(
         s = shapeOf(b, g.h, g.l)
       }
       ;({ h, ys, n, headH, inkEnd } = s)
+      marks = marksOf(i, s.l)
     }
     const apart = gapOf(b)
     const table = b.t === 'tbl'
@@ -552,20 +720,41 @@ export function paginate(
       cur.toRow = part
       y += pieceH(k, j, part)
       ink = y - (j === n && !part ? h - inkEnd : 0)
+      // (the notes of what was placed, under where its text ends)
+      if (marks) for (const m of marksIn(marks, k, j, at, part)) foot!.add(fp, m.body, m.key, ink)
     }
-    /** the last cut where the part from `k` fits `room` and `ok` allows */
+    /** what the notes of the lines / rows [k, j) take */
+    const notesOf = (k: number, j: number) => (marks ? cost(marksIn(marks, k, j, at)) : undefined)
+    /** whether [k, j) goes into `room` with its notes */
+    const fits = (k: number, j: number, room: number) => {
+      const c = notesOf(k, j)
+      return pieceInk(k, j) + (c?.h ?? 0) <= room + EPS && !(c?.upto !== undefined && c.upto < j)
+    }
+    /**
+     * the last cut where the part from `k` fits `room` and `ok` allows. Where it ends at a note that goes on, the keep
+     * rules do not choose (`cuts` still does)
+     */
     const best = (k: number, room: number, ok: (j: number) => boolean) => {
       let j = -1
-      for (let x = k + 1; x < n && pieceInk(k, x) <= room + EPS; x++) if (ok(x)) j = x
+      for (let x = k + 1; x < n && pieceInk(k, x) <= room + EPS; x++) {
+        const c = notesOf(k, x)
+        if (c && (pieceInk(k, x) + c.h > room + EPS || (c.upto !== undefined && c.upto < x))) break
+        if (c?.upto === x ? cuts(s, x) : ok(x)) j = x
+      }
       return j
     }
     for (let k = 0; ; ) {
-      const room = avail - y
+      // (a note that goes on has the rest of the page)
+      if (fp.full) {
+        next(k)
+        continue
+      }
+      const room = bottom() - y
       // a paragraph kept with the next one starts the next page (or column) when they do not fit together here
       if (k === 0 && i >= loose && s.ps?.keepNext) {
         const c = chain(i)
         if (c.need === Infinity) loose = c.end
-        else if (y > 0 && c.need > room + EPS) {
+        else if (!atTop() && c.need > room + EPS) {
           next(0)
           continue
         }
@@ -580,20 +769,20 @@ export function paginate(
         }
         // (rows one under the other have the gap between them; what ends a part has half of one)
         const above = apart ? pieceH(k, k) - (h - ys[n]) + apart / 2 : k > 0 ? headH : 0
-        const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, y <= EPS, after)
+        const upto = keepBreak(keeps, (r) => ys[r + 1] - ys[r], k, room - above, atTop(), after)
         // (not after the header rows alone)
-        if (upto !== undefined && (upto === k || (upto <= s.heads && y > EPS))) {
+        if (upto !== undefined && (upto === k || (upto <= s.heads && !atTop()))) {
           next(k)
           continue
         }
-        if (upto !== undefined && cuts(s, upto) && pieceInk(k, upto) <= room + EPS) {
+        if (upto !== undefined && cuts(s, upto) && fits(k, upto, room)) {
           place(k, upto)
           next(upto)
           k = upto
           continue
         }
       }
-      if (pieceInk(k, n) <= room + EPS) {
+      if (fits(k, n, room)) {
         place(k, n)
         break
       }
@@ -605,13 +794,31 @@ export function paginate(
       const row = rows?.[r]
       // (nor is that row the first after header rows not yet at the top of a page: they would stand alone with its start)
       // (a header row is cut only when it is higher than the page it begins)
-      if (row && (r >= heads || (y <= EPS && row.h > avail)) && !(y > EPS && r === heads && r > k)) {
+      if (row && (r >= heads || (atTop() && row.h > avail)) && !(!atTop() && r === heads && r > k)) {
         // (what the part takes beside the text of that row: everything of one that ends where the row's text begins)
-        const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 })
+        const before = notesOf(k, r)?.h ?? 0
+        const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 }) - before
         /** nothing but it, and header rows, on the page: what may not be cut is, when it is higher than a page */
-        const force = y <= EPS && r === first
+        const force = atTop() && r === first
         const whole = row.exact || (row.cantSplit && !(force && row.h > avail - headH)) || (!force && i >= loose && !!keptOf(b as Table, s)[r])
-        const part = whole ? undefined : cutRow(row, r === k ? at : undefined, left, force)
+        let part = whole ? undefined : cutRow(row, r === k ? at : undefined, left, force)
+        // (with the notes of the lines it takes: less of the row, until both go in)
+        if (marks && part) {
+          const from = r === k ? at : undefined
+          type Part = NonNullable<typeof part>
+          const goes = (p: Part) => p.h + cost(marksIn(marks!, r, r + 1, from, p.to), before > 0).h <= left + EPS
+          if (!goes(part)) {
+            // (more of the row takes more notes: by halving, the most of it that goes in with those of its lines)
+            let found: Part | undefined = undefined
+            for (let lo = 0, hi = Math.min(left, part.h); hi - lo > 0.5; ) {
+              const mid = (lo + hi) / 2
+              const less: Part | undefined = cutRow(row, from, mid, false)
+              if (less && !goes(less)) hi = mid
+              else (lo = mid), (found = less ?? found)
+            }
+            part = found ?? (force ? part : undefined)
+          }
+        }
         if (part?.to) {
           place(k, r + 1, part.to)
           advance(i, r, part.to)
@@ -620,29 +827,53 @@ export function paginate(
           continue
         }
       }
-      if (j < 0 && y > 0) {
+      if (j < 0 && !atTop()) {
         next(k)
         continue
       }
       // at the top of a page or column the keep rules give way; when not even one line / row fits there, the smallest
       // part there is goes on it and its page grows
       if (j < 0) j = best(k, room, (x) => cuts(s, x))
+      if (j < 0 && marks) {
+        // (what fits without the notes, down to where the first of them starts on the page: no line goes on a page
+        // that has no room for its note)
+        const to: number[] = []
+        for (let x = k + 1; x < n && pieceInk(k, x) <= room + EPS; x++) if (cuts(s, x)) to.push(x)
+        while (to.length > 1 && !started(marksIn(marks, k, to[to.length - 1], at), y + pieceInk(k, to[to.length - 1]))) to.pop()
+        j = to.pop() ?? -1
+      }
       if (j < 0) {
         j = k + 1
         while (j < n && !cuts(s, j)) j++
       }
       place(k, j)
-      if (j === n) break
+      // (`j` past `n`: a height that says nothing of the lines; every turn places some, so the block ends)
+      if (j >= n) break
       next(j)
       at = undefined
       k = j
     }
     if (colW() !== undefined) note(b, h, s.l)
   }
-  if (cur.end > cur.start || !pages.length) {
+  // (the rest of a long footnote, after the last of the text)
+  while (foot?.waiting)
+    if (col + 1 < cols) nextColumn()
+    else newPage(count, 0)
+  if (cur.end > cur.start || !pages.length || cur.notes || fp.notes.length) {
     colEnd()
-    pages.push(cur)
+    footed()
   }
+  const ends = footnotes?.ends
+  if (ends !== undefined)
+    for (const p of pages) {
+      if (p.end <= ends) continue
+      p.all = { ...p }
+      if (p.start >= ends) (p.start = ends), (p.from = 0), delete p.fromRow
+      p.end = ends
+      delete p.to
+      delete p.toRow
+      if (p.cols) p.cols = p.cols.filter(([bi]) => bi < ends)
+    }
   return pages
 }
 

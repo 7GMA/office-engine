@@ -159,6 +159,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private redoStack: UndoEntry[] = []
   /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
   private done = 0
+  /** counts the changes of rows, columns and sheets, by anyone: steps that were in no list meanwhile were not moved with them */
+  private moved = 0
   /** the step an op that inserts rows / columns, undoes that or redoes it belongs to, until it is let through (`vet`) */
   private steps = new Map<XOp, Inverse>()
   /** cells being cut and pasted: the paste, by the operation that clears them where they were */
@@ -302,11 +304,16 @@ export class XlsxCollab implements Adapter<XOp> {
     await this.client.direct('xlsx.vet', sheet, ops)
     let first: string | undefined
     const entries: (UndoEntry | undefined)[] = []
+    const { redoStack: redo, moved } = this
+    let done = 0
     const all = await Promise.allSettled(
       ops.map(async (op, i) => {
+        const before = this.undoStack.at(-1)
         const sending = this.intercept('xlsx.sheetOp', [sheet, op])
-        // (all are sent before the first answer: the entry of each is on top now)
-        const entry = this.undoStack.at(-1)
+        done = this.done
+        // (all are sent before the first answer: the entry of each is on top now; rows deleted have none)
+        const top = this.undoStack.at(-1)
+        const entry = top === before ? undefined : top
         entries[i] = entry
         if (table && entry?.kind === 'op') {
           if (i === 0) first = entry.id
@@ -330,6 +337,12 @@ export class XlsxCollab implements Adapter<XOp> {
         this.publishHistory()
         const res = (await (entry.kind === 'op' ? this.back([entry], 'prev', true) : this.backRows(entry, 'prev'))) as XlsxEditResult | null
         if (res) this.client.notify('collab:xlsx', res)
+      }
+      // (each of them put an end to what could be redone, the later ones to an empty list: where nothing else was done
+      // meanwhile, and no rows, columns or sheets changed, it still can)
+      if (this.done === done && this.moved === moved && !this.redoStack.length) {
+        this.redoStack = redo
+        this.publishHistory()
       }
       throw failed.reason
     }
@@ -776,6 +789,7 @@ export class XlsxCollab implements Adapter<XOp> {
       seen = { ...res, moved: { axis: o.op.endsWith('Rows') ? 'row' : 'col', at: o.at, n: o.op.startsWith('insert') ? o.n : -o.n } }
     } else if (kind !== 'remote' && res?.sorted) seen = { ...res, sorted: undefined }
     if (isStructural(op)) {
+      this.moved++
       // What was done before stays to be taken back: the worker moves its records with what moved. Only a step nothing
       // is left of (what it changed was deleted) goes. The rows an insert made can be deleted again, wherever later
       // inserts and deletes (made here or by others) have put them.

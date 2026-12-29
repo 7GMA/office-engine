@@ -144,6 +144,58 @@ describe('delimited text streamed into a sheet', () => {
     ])
   })
 
+  test('title line, multiline quoted header, pipe delimiter, and Excel sep= line across chunks and pages', async () => {
+    const titled = 'Báo cáo bán hàng\nTên;Giá;SL\nBút;1,5;10\n'
+    for (const chunk of [3, 12, titled.length]) {
+      expect(cellsOf(await load(enc(titled), chunk))).toEqual(expected(titled, ';'))
+    }
+    const multiline = '"Họ và tên\n(đầy đủ)";Tuổi;Lương\nAn;30;1,5\n'
+    expect(cellsOf(await load(enc(multiline), 5))).toEqual(expected(multiline, ';'))
+
+    const sepSemi = 'sep=;\r\na;b;c\r\n1;2;3\r\n4;5;6\r\n7;8;9\r\n'
+    for (const chunk of [1, 5, 6, 7, 16, sepSemi.length]) {
+      expect(cellsOf(await load(enc(sepSemi), chunk))).toEqual(expected(sepSemi, ';'))
+    }
+    // explicit matching sep= with CRLF split across chunk boundary (6 bytes = "sep=;\r")
+    expect(cellsOf(await load(enc(sepSemi), 6, { sep: ';' }))).toEqual(expected(sepSemi, ';'))
+    // paged sheet starting with sep= skips the directive on page 0 and later pages
+    const bigSep = 'sep=;\r\n' + Array.from({ length: 120 }, (_, i) => `${i};${i * 2};${i * 3}`).join('\r\n') + '\r\n'
+    const paged = await load(enc(bigSep), 40, { budget: 150, pageRows: 10 })
+    expect(paged.pages).toBeDefined()
+    expect(await pagedCells(paged)).toEqual(expected(bigSep, ';'))
+    // evict page 0 and load it back from the file to confirm starts[0] is past sep=;
+    await paged.pages!.ensure(100, 109)
+    expect(paged.pages!.has(0)).toBe(false)
+    await paged.pages!.ensure(0, 9)
+    expect(cellsOfRow(paged.rows[0])).toEqual(expected(bigSep, ';')[0])
+
+    const sepPipe = 'sep=|\nname|qty\npen|3\n'
+    const { engine } = await open(enc(sepPipe), 'items.csv')
+    expect(await shown(engine)).toEqual([
+      ['name', 'qty'],
+      ['pen', '3'],
+    ])
+
+    const quotedSemi = 'id,description\n1,"Steps:\nopen; then\nclick; then\nsave; then\nclose; done"\n2,ok\n'
+    for (const chunk of [5, 16, quotedSemi.length]) {
+      expect(cellsOf(await load(enc(quotedSemi), chunk))).toEqual(expected(quotedSemi, ','))
+    }
+    const longQuoted = 'id,description\n1,"Steps:\n' + 'a;b\n'.repeat(50) + 'end"\n2,ok\n'
+    expect(cellsOf(await load(enc(longQuoted), 32))).toEqual(expected(longQuoted, ','))
+
+    const titles = 'title\nHome | Acme\nAbout | Acme\nBlog | Acme\n'
+    expect(cellsOf(await load(enc(titles), 8))).toEqual(expected(titles, ','))
+    const cmds = 'cmd\nls; pwd\ncd x; ls\n'
+    expect(cellsOf(await load(enc(cmds), 8))).toEqual(expected(cmds, ','))
+  })
+
+  test('a quote never closed is named by its line in a file with `sep=`', async () => {
+    const warnings: string[] = []
+    const d = new SheetData()
+    await loadDelimited(d, { source: new Chunked(enc('sep=;\na;b\n"c;d\n'), 4), onWarning: (t) => warnings.push(t) }, quiet)
+    expect(warnings[0]).toContain('row 3 of the file')
+  })
+
   test('multi-byte UTF-8 split between chunks', async () => {
     const text = 'é,日本語,😀 ok\nçà,"x\n😀",fin\n'
     const bytes = enc(text)
