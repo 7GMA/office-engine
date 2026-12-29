@@ -719,6 +719,7 @@ export const zhCn: Strings = {
     drawings: {
       chart: '图表',
       picture: '图片',
+      sparkline: '迷你图',
       charts: {
         column: '柱形图',
         bar: '条形图',

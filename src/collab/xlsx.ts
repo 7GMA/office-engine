@@ -29,6 +29,7 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.totals': 'read',
   'xlsx.noteBoxes': 'read',
   'xlsx.drawings': 'read',
+  'xlsx.sparklines': 'read',
   'xlsx.outline': 'read',
   'xlsx.tabColors': 'read',
   'xlsx.chartSheet': 'read',

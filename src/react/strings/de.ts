@@ -705,6 +705,7 @@ export const de: Strings = {
     drawings: {
       chart: 'Diagramm',
       picture: 'Bild',
+      sparkline: 'Sparkline',
       charts: {
         column: 'Säulendiagramm',
         bar: 'Balkendiagramm',
