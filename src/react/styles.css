@@ -752,7 +752,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tab-bar[hidden] {
   display: none;
 }
-/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box */
+/* the tabs scroll on their own; the figures stay put at the right, out of their scroll box. They leave the tabs what these need, up to 40% of the row, and scroll too where they are long */
 .de-tab-bar {
   display: flex;
   align-items: stretch;
@@ -781,7 +781,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-tab-bar > .de-tabs {
   flex: 1;
-  min-width: 0;
+  /* what they need (see `TabBar`), and 40% of the row at most: the figures have the rest */
+  min-width: min(40%, var(--xlsx-tabs-need, 100%));
   border-top: 0;
 }
 .de-tab {
@@ -822,7 +823,10 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 /* the selected range's sum / count / average, beside (not inside) the scrolling tabs */
 .de-tab-stats {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -834,7 +838,12 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
   user-select: none;
 }
-.de-tab-stats span { display: inline-flex; gap: 4px; }
+.de-tab-stats span { display: inline-flex; flex: none; gap: 4px; }
+/* a narrow viewer: the figures and the zoom on a line of their own, or the tabs beside them could not be reached */
+.de-tab-bar-narrow { flex-wrap: wrap; height: auto; }
+.de-tab-bar-narrow > .de-tabs { flex: 0 0 100%; }
+.de-tab-bar-narrow > .de-tab-stats { flex: 1 1 0; height: 26px; padding: 0 12px; border-left: 0; border-top: 1px solid var(--de-border); }
+.de-tab-bar-narrow > .de-zoom { height: 26px; border-top: 1px solid var(--de-border); border-radius: 0; }
 
 /* ---------------------------------------------------------------- pptx */
 .de-thumbs {
@@ -1689,7 +1698,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: absolute;
   top: 12px;
   left: 12px;
-  z-index: 6;
+  /* under the Find bar, which is as wide as a phone */
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   justify-content: center;

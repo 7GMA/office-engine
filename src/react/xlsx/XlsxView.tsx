@@ -839,6 +839,46 @@ function tabLook(color: string | undefined): { className: string; style?: CSSPro
   return { className: 'de-tab de-tab-colored', style: { '--xlsx-tab': color, '--xlsx-tab-ink': ink } as CSSProperties }
 }
 
+/** The row under the grid: the sheets' tabs and the selection's figures, which have a line of their own in a narrow viewer. */
+function TabBar({ hidden, children }: { hidden: boolean; children: ReactNode }) {
+  const [ref, size] = useSize<HTMLDivElement>()
+  // What the tabs take side by side, for the part of the row they keep (`--xlsx-tabs-need` in styles.css). Each tab is
+  // watched, whose width the row has no say in: a new name, another font. Set before the browser paints.
+  const watch = useRef<{ ro: ResizeObserver; tabs: Set<Element>; measure: () => void } | null>(null)
+  useLayoutEffect(() => {
+    const row = ref.current?.querySelector('.de-tabs')
+    if (!row) return
+    if (!watch.current) {
+      const measure = () => {
+        const css = getComputedStyle(row)
+        const own = [...row.children].map((t) => t.getBoundingClientRect().width)
+        const need = own.reduce((sum, w) => sum + w, 0) + (own.length - 1) * (parseFloat(css.columnGap) || 0) + parseFloat(css.paddingLeft) + parseFloat(css.paddingRight)
+        ref.current?.style.setProperty('--xlsx-tabs-need', `${Math.ceil(need)}px`)
+      }
+      watch.current = { ro: new ResizeObserver(measure), tabs: new Set(), measure }
+    }
+    const { ro, tabs, measure } = watch.current
+    const now = new Set(row.children)
+    const gone = [...tabs].filter((t) => !now.has(t))
+    for (const t of gone) (tabs.delete(t), ro.unobserve(t))
+    for (const t of now) if (!tabs.has(t)) (tabs.add(t), ro.observe(t))
+    // (the observer says nothing of a tab that went when no other changes its width)
+    if (gone.length) measure()
+  })
+  useEffect(
+    () => () => {
+      watch.current?.ro.disconnect()
+      watch.current = null
+    },
+    [],
+  )
+  return (
+    <div ref={ref} className={size.w > 0 && size.w < 640 ? 'de-tab-bar de-tab-bar-narrow' : 'de-tab-bar'} hidden={hidden}>
+      {children}
+    </div>
+  )
+}
+
 export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   const meta = client.info.xlsx as WorkbookMeta
   const visible = meta.sheets.filter((s) => !s.hidden)
@@ -1255,7 +1295,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
         said={said}
       />
       )}
-      <div className="de-tab-bar" hidden={headless}>
+      <TabBar hidden={headless}>
         <div className="de-tabs" role="tablist" ref={tabStrip}>
           {viewer.editable && (
           <button type="button" className="de-tab de-tab-add" lang={langOf(str)} title={str.xlsx.addSheet} onClick={addSheet}>
@@ -1322,7 +1362,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
           {!!stats?.errors && <span>{str.xlsx.selectionErrors}: {formatCount(str, stats.errors)}</span>}
         </div>
         {!chartSheet && <ZoomControl zoom={state.zoom ?? state.savedZoom} effective={state.zoom ?? state.savedZoom} onChange={(z) => store.zoomTo(cur, z === 'fit' ? 1 : z)} />}
-      </div>
+      </TabBar>
       {viewer.editable && tabMenu && store.indexOf(tabMenu.id) >= 0 && (
         <ContextMenu
           x={tabMenu.x}
