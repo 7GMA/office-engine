@@ -28,7 +28,7 @@ test('superscript, colors, fills and the end of a long text are those of the gri
     parts: { 'xl/sharedStrings.xml': `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="2">${SST.join('')}</sst>` },
   })
   const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'page.xlsx' })
-  const { text } = await v.downloadAs('Web page')
+  const { text } = await v.downloadAs('Web page (current sheet)')
   expect(text).not.toContain('data-de-')
   const page = await v.page.context().newPage()
   await page.setContent(text)
@@ -67,7 +67,7 @@ test('a right-to-left text ends where the filled cell before it begins', async (
   const RTL = 'שלום עולם '.repeat(6).trim()
   const file = await book({ sheets: [{ name: 'S', rows: rows([[5, null, RTL], [null, null, RTL], ['a', 'b', 'c']]) }] })
   const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'rtl.xlsx' })
-  const { text } = await v.downloadAs('Web page')
+  const { text } = await v.downloadAs('Web page (current sheet)')
   expect(text).not.toContain('data-de-')
   const page = await v.page.context().newPage()
   await page.setContent(text)
@@ -100,7 +100,7 @@ test('a line break of its own among the runs, and a text that only just fits, en
     parts: { 'xl/sharedStrings.xml': `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="1"><si>${run(LONG)}${run('\n', true)}${run('end')}</si></sst>` },
   })
   const v = await viewer({ src: `data:${CT}.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'runs.xlsx' })
-  const { text } = await v.downloadAs('Web page')
+  const { text } = await v.downloadAs('Web page (current sheet)')
   const page = await v.page.context().newPage()
   await page.setContent(text)
   const got = await page.evaluate(() =>

@@ -72,7 +72,7 @@ describe('Fill, Distributed and vertical Justify (#736)', () => {
 
   test('in the web page', async () => {
     const v = await open()
-    const { text } = await v.downloadAs('Web page')
+    const { text } = await v.downloadAs('Web page (current sheet)')
     const page = await v.page.context().newPage()
     await page.setContent(text)
     const at = (row: number, col = 0) => page.evaluate(measure, `.de-print-table tr:nth-child(${row}) td:nth-child(${col + 1})`)
