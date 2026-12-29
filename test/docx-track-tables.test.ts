@@ -199,6 +199,15 @@ describe('the commands of the table menu', () => {
     d.close()
   })
 
+  test('a right-to-left table: the column at the left is put in after the one of the caret, and is a change', async () => {
+    const d = await open(fees.replace('<w:tblPr/>', '<w:tblPr><w:bidiVisual/></w:tblPr>'))
+    at(d, '1.0.1.0')
+    d.ed.tableOp('colLeft')
+    expect(await file(d)).toEqual([ORIGINAL[0], ['Item|Price|+', 'North|10|+'], ORIGINAL[2]])
+    expect(await decided(d, false)).toEqual(ORIGINAL)
+    d.close()
+  })
+
   test('a row with a table in a cell stays whole', async () => {
     const d = await open(para('a') + table(1, row([cell(table(1, row(['in'])) + para('under'))]), row(['z1'])) + para('z'))
     const before = await d.xml()
