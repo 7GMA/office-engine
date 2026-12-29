@@ -14,7 +14,7 @@ import { readExternalLinks, type ExternalSheet } from './external'
 import { desc, kid, kids, parseXml, parseXmlStream, type Attrs, type SaxHandler, type XEl } from '../xml'
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { sheetColor } from '../color'
-import { formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { elapsedFormat, formatText, formatValue, isDateFormat, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
@@ -1703,7 +1703,7 @@ export class XlsxWorkbook {
    * the sheet's filter hides are left out, as Excel's status bar does (rows hidden by hand still count). A sheet read
    * by pages is read up to `pagedLimit` rows from the first of the range: past that the figures say `partial`.
    */
-  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS): Promise<RangeStats> {
+  async stats(sheet: number, range: Range, pagedLimit = STATS_PAGED_ROWS, look: { at?: { r: number; c: number }; signs?: ShownSigns } = {}): Promise<RangeStats> {
     const out: RangeStats = { count: 0, numericCount: 0, sum: 0 }
     const d = this.sheetsData.get(sheet)
     if (!d) return out
@@ -1721,6 +1721,11 @@ export class XlsxWorkbook {
     const filters = this.filters(sheet)
     const hiddenRows = d.rowAttrs.size ? d.rowAttrs : undefined
     const xfs = this.styles.xfs
+    // the format the figures are shown in: the active cell's when it is counted, else the first number's
+    let first: number | undefined
+    let active: number | undefined
+    // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
+    let lost = 0
     const scan = (r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, !!hiddenRows.get(r)?.hidden)) return
       for (let k = 0; k < row.length; k += 4) {
@@ -1731,6 +1736,7 @@ export class XlsxWorkbook {
         const formula = d.formulas.has(r * MAX_COL + c)
         if ((t === T_EMPTY || (t === T_STR && v === '')) && !formula) continue
         out.count++
+        if (t === T_ERR) out.errors = (out.errors ?? 0) + 1
         let num: number | undefined
         if (t === T_NUM) num = v as number
         else if (t === T_DATE) {
@@ -1740,7 +1746,12 @@ export class XlsxWorkbook {
         if (num !== undefined && Number.isFinite(num)) {
           out.numericCount++
           const sum = out.sum + num
-          if (Number.isFinite(sum)) out.sum = sum
+          if (Number.isFinite(sum)) {
+            lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
+            out.sum = sum
+          }
+          first ??= row[k + 3] as number
+          if (look.at && r === look.at.r && c === look.at.c) active = row[k + 3] as number
         }
       }
     }
@@ -1762,6 +1773,53 @@ export class XlsxWorkbook {
         }
       }
     }
+    if (Number.isFinite(out.sum + lost)) out.sum += lost
+    const shown = active ?? first
+    if (shown !== undefined) {
+      // (said only where it writes something: General, and cells with an error, leave the figures as they are)
+      if (Object.keys(this.written(first!, out, look.signs)).length) out.format = first
+      Object.assign(out, this.written(shown, out, look.signs))
+    }
+    return out
+  }
+
+  /**
+   * The sum and the average of `of`, figures already counted, in the format of the active cell `at` when it holds a
+   * number, else of the first number counted: what changes as the active cell moves within a selection, without the
+   * selection being counted again.
+   */
+  async figures(sheet: number, at: { r: number; c: number }, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors' | 'format'>, signs?: ShownSigns): Promise<Pick<RangeStats, 'sumText' | 'averageText'>> {
+    const d = this.sheetsData.get(sheet)
+    if (!d) return {}
+    await this.settled()
+    const size = d.pages?.size
+    const row = size ? (await d.pages!.peek(Math.floor(at.r / size)))[at.r % size] : d.rows[at.r]
+    let shown = of.format ?? -1
+    for (let k = 0; row && k < row.length; k += 4) {
+      if (row[k] !== at.c) continue
+      const style = row[k + 3] as number
+      const format = this.styles.xfs[style]?.numFmt
+      if (row[k + 1] === T_NUM || (row[k + 1] === T_DATE && format && format !== 'General')) shown = style
+    }
+    return this.written(shown, of, signs)
+  }
+
+  /** the sum and the average of `of` as a cell in format `style` shows a number: none with an error among the cells, or in General */
+  private written(style: number, of: Pick<RangeStats, 'sum' | 'numericCount' | 'errors'>, signs?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'> {
+    const xf = this.styles.xfs[style]
+    const out: Pick<RangeStats, 'sumText' | 'averageText'> = {}
+    if (!xf || of.errors || !of.numericCount) return out
+    // (15 significant digits, as Excel holds a number)
+    const figure = (v: number) => {
+      const n = Number(v.toPrecision(15))
+      const fmt = elapsedFormat(xf.numFmt, n)
+      if (!fmt || fmt === '@' || /^general$/i.test(fmt)) return undefined
+      const f = this.formatted(n, fmt === xf.numFmt ? xf : { numFmt: fmt }, signs)
+      return f.invalid ? undefined : f.text.trim() || undefined
+    }
+    const [sum, average] = [figure(of.sum), figure(of.sum / of.numericCount)]
+    if (sum !== undefined) out.sumText = sum
+    if (average !== undefined) out.averageText = average
     return out
   }
 

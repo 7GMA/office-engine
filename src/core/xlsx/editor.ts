@@ -22,7 +22,7 @@ import { readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied } from './types'
+import type { HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
@@ -42,7 +42,8 @@ import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
 import { calculatedColumns, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, typedAddress } from './cellholds'
 import { copySheet } from './sheet-copy'
-import { fontRowHeight } from './rowfit'
+import { cellAsks, cellFit, fontRowHeight } from './rowfit'
+import { MergeIndex } from './merge-index'
 import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, partPatch, patchPart, resizeRules, rewriteFor, sheetTail, tailNow, tailOfXml, turned, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import {
   followColumns,
@@ -291,6 +292,33 @@ function rowOf(d: SheetData, r: number, create: boolean): unknown[] | undefined 
   if (!row && create) d.rows[r] = row = []
   return row
 }
+
+/** the merged cell over (r, c), of merges that do not overlap: those of a row are looked up once, then searched */
+type MergeAt = (r: number, c: number) => Merge | undefined
+
+function mergeAt(merges: Merge[]): MergeAt {
+  let index: MergeIndex | undefined
+  const rows = new Map<number, Merge[]>()
+  return (r, c) => {
+    if (!merges.length) return undefined
+    let row = rows.get(r)
+    if (!row) rows.set(r, (row = (index ??= new MergeIndex(merges)).over(r, r).sort((a, b) => a.c0 - b.c0)))
+    let lo = 0
+    let hi = row.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (row[mid].c0 <= c) lo = mid + 1
+      else hi = mid
+    }
+    return lo > 0 && row[lo - 1].c1 >= c ? row[lo - 1] : undefined
+  }
+}
+
+/** a cell asked as if it were in no merged cell */
+const NO_MERGE: MergeAt = () => undefined
+
+/** the rows of one merged cell looked at when columns under it are deleted */
+const MAX_MERGE_ROWS = 10_000
 
 export function getEntry(d: SheetData, r: number, c: number): Entry | null {
   const row = d.rows[r]
@@ -1107,6 +1135,7 @@ export class XlsxEditor {
         return this.denySheet(d, 'formatColumns', 'changing columns')
       case 'hideRows':
       case 'rowHeight':
+      case 'rowHeights':
         return this.denySheet(d, 'formatRows', 'changing rows')
       case 'clear': {
         // (whole columns / rows: the cells there are are the ones cleared, those past them are not asked about)
@@ -1482,7 +1511,8 @@ export class XlsxEditor {
   }
 
   /** a new step of Undo: what could be redone goes, and the oldest step past the last 200 */
-  private newStep(ch: Change) {
+  private newStep(ch: Change): boolean {
+    const sized = this.unmeasure(ch)
     ch.step = ++this.steps
     // (the list goes on filling while the action computes; only a room rolls a change back)
     if (this.wb.calc.shared) ch.circles = this.wb.calc.computed
@@ -1493,6 +1523,168 @@ export class XlsxEditor {
       if (this.undoStack[0].with === gone.step) this.undoStack.shift()
     }
     this.redoStack = []
+    return sized
+  }
+
+  /**
+   * A height the file gives a row without `customHeight` is the one a program measured for what the row held
+   * (`RowAttrs.auto`: LibreOffice gives every row one). It holds as long as that does: a step that changes what a cell
+   * asks its row's height for (`rowfit.ts`), by its text, its format, the width of its column, a merge made or taken
+   * apart or a column deleted, takes it away. Every step passes here, whatever the command: the row is then as high as
+   * its cells need, on screen, on paper and in the saved file, which says no height; Undo puts it back with the step.
+   * For a column width, the rows looked at are those that say such a height (not in a sheet read by pages: its rows are
+   * not all here, so they keep theirs). True when a row is then shown at another height than before.
+   */
+  private unmeasure(ch: Change): boolean {
+    const d = this.wb.sheetsData.get(ch.sheet)
+    if (!d?.rowAttrs.size) return false
+    if (ch.full) return this.unmeasureColumns(d, ch)
+    const rows = new Set<number>()
+    const measured = (r: number) => !rows.has(r) && !!d.rowAttrs.get(r)?.auto
+    const merged = mergeAt(d.merges)
+    for (const c of ch.cells) {
+      const r = Math.floor(c.key / MAX_COL)
+      const col = c.key % MAX_COL
+      if (measured(r) && this.asksOfRow(d, merged(r, col), c.prev, c.prev?.[2], c.prevF) !== this.asksOfRow(d, merged(r, col), c.next, c.next?.[2], c.nextF)) rows.add(r)
+    }
+    const x = ch.restyle
+    for (let i = 0; x && i < x.keys.length; i++) {
+      const r = Math.floor(x.keys[i] / MAX_COL)
+      if (!measured(r)) continue
+      const col = x.keys[i] % MAX_COL
+      const e = getEntry(d, r, col)
+      const f = d.formulas.get(x.keys[i])
+      const m = merged(r, col)
+      // (-1: there was no cell, so nothing but the default font was asked for)
+      if (this.asksOfRow(d, m, e, Math.max(0, x.before[i]), f) !== this.asksOfRow(d, m, e, x.after[i], f)) rows.add(r)
+    }
+    // (cells sorted into another row)
+    for (let i = 0; ch.sort && i < ch.sort.order.length; i++) {
+      const r = ch.range.r0 + i
+      const from = ch.range.r0 + ch.sort.order[i]
+      if (from !== r && measured(r) && (this.rowAsks(d, d, r, ch.range.c0, ch.range.c1, merged) || this.rowAsks(d, d, from, ch.range.c0, ch.range.c1, merged))) rows.add(r)
+    }
+    // A cell that goes into a merge, or comes out of one, asks otherwise for its wrapped text: whatever the merge then
+    // clears of it
+    for (const m of [...(ch.lay?.merges?.gone ?? []), ...(ch.lay?.merges?.made ?? [])]) {
+      // (a merge of a whole column is over more rows than the sheet says anything of)
+      const over = m.r1 - m.r0 < d.rowAttrs.size ? Array.from({ length: m.r1 - m.r0 + 1 }, (_, i) => m.r0 + i) : [...d.rowAttrs.keys()].filter((r) => r >= m.r0 && r <= m.r1)
+      for (const r of over) if (measured(r) && this.rowAsks(d, d, r, m.c0, m.c1, NO_MERGE, true)) rows.add(r)
+    }
+    for (const r of this.widthRows(d, ch.lay?.cols, merged)) rows.add(r)
+    return this.dropHeights(d, ch, rows)
+  }
+
+  /**
+   * `unmeasure` for columns deleted or put in, which the step holds as the sheet before and after: the rows that lose a
+   * cell asking for height, and those of merged cells made narrower or wider. (Rows deleted or put in take their cells
+   * with them.)
+   */
+  private unmeasureColumns(d: SheetData, ch: Change): boolean {
+    const ref = ch.ref
+    if (ref?.kind !== 'shift' || ref.shift.axis !== 'col' || d.pages) return false
+    const { at, delta } = ref.shift
+    const before = ch.full!.before
+    const was = mergeAt(before.merges)
+    const rows = new Set<number>()
+    if (delta < 0) for (const [r, a] of d.rowAttrs) if (a.auto && this.rowAsks(d, before, r, at, at - delta - 1, was, true)) rows.add(r)
+    for (const m of before.merges) {
+      if (m.c1 < at || m.c0 >= at + Math.max(1, -delta) || (delta > 0 && m.c0 >= at)) continue
+      for (let r = m.r0; r <= m.r1 && r - m.r0 < MAX_MERGE_ROWS; r++) if (d.rowAttrs.get(r)?.auto && this.rowAsks(d, before, r, m.c0, m.c0, NO_MERGE, true)) rows.add(r)
+    }
+    // (Redo puts the sheet back as it was after)
+    for (const r of rows) {
+      const a = ch.full!.after.rowAttrs.get(r)
+      if (!a?.auto) continue
+      const { ht: _, auto: __, ...rest } = a
+      if (rest.hidden || rest.x || rest.kept) ch.full!.after.rowAttrs.set(r, rest)
+      else ch.full!.after.rowAttrs.delete(r)
+    }
+    return this.dropHeights(d, { ...ch }, rows)
+  }
+
+  /** the rows with a measured height that have a wrapped or turned cell in a column whose width `cols` changes */
+  private widthRows(d: SheetData, cols: NonNullable<Change['lay']>['cols'], merged = mergeAt(d.merges)): number[] {
+    // (a column hidden or shown again is as wide as it was)
+    const changed = (cols ?? []).filter((c) => {
+      const [was, is] = [c.before?.w ?? d.defaultColW, c.after?.w ?? d.defaultColW]
+      return was !== is && was > 0 && is > 0
+    })
+    if (!changed.length || d.pages || !this.wb.styles.xfs.some((x) => x.css.whiteSpace || x.css.textRotate)) return []
+    const out: number[] = []
+    for (const [r, a] of d.rowAttrs) if (a.auto && changed.some((c) => this.rowAsks(d, d, r, c.min, c.max, merged, true))) out.push(r)
+    return out
+  }
+
+  /**
+   * whether a cell of row `r` of `of` (the sheet, or what it was) in the columns c0 to c1 asks the row for a height;
+   * `text`: for its text, not only its font
+   */
+  private rowAsks(d: SheetData, of: Pick<SheetData, 'rows' | 'formulas'>, r: number, c0: number, c1: number, merged: MergeAt, text = false): boolean {
+    const row = of.rows[r] as SheetData['rows'][number]
+    for (let k = row ? colAt(row, c0) : 0; row && k < row.length && (row[k] as number) <= c1; k += 4) {
+      const c = row[k] as number
+      const asks = this.asksOfRow(d, merged(r, c), [row[k + 1] as number, row[k + 2], row[k + 3] as number], row[k + 3] as number, of.formulas.get(r * MAX_COL + c))
+      if (text ? asks.includes('|') : asks) return true
+    }
+    return false
+  }
+
+  /**
+   * What a cell of the merged cell `merge` (when in one), holding `e` or the formula `f` in format `st`, asks of its
+   * row's height, as `rowfit.ts` reads it: '' for nothing. Two answers alike ask for the same height; one asked for the
+   * cell's text has a '|' in it.
+   */
+  private asksOfRow(d: SheetData, merge: Merge | undefined, e: Entry | null | undefined, st = 0, f?: string): string {
+    const xfs = this.wb.styles.xfs
+    const xf = xfs[st] ?? xfs[0]
+    const font = fontRowHeight((xf.fontPt * 4) / 3, ((xfs[0]?.fontPt ?? 11) * 4) / 3)
+    const filled = !!f || (!!e && e[0] !== T_EMPTY && e[1] !== '')
+    const fit = filled ? cellFit(xf.css, e?.[0] === T_NUM || e?.[0] === T_DATE ? 1 : 0, 'x') : undefined
+    if (!fit || !cellAsks(fit, merge, d.customRowH)) return font ? String(font) : ''
+    const { whiteSpace, textRotate, fontSize, fontFamily, fontWeight, fontStyle, paddingLeft, paddingRight } = xf.css
+    return `${font}|${JSON.stringify([whiteSpace, textRotate, fontSize, fontFamily, fontWeight, fontStyle, paddingLeft, paddingRight, f ?? e?.[1]])}`
+  }
+
+  /** takes the measured height of `rows` away, as part of the step `ch`; true when one of them is shown at another height */
+  private dropHeights(d: SheetData, ch: Change, rows: Iterable<number>): boolean {
+    let said: Map<number, NonNullable<NonNullable<Change['lay']>['rows']>[number]> | undefined
+    const added: NonNullable<NonNullable<Change['lay']>['rows']> = []
+    let sized = false
+    for (const r of rows) {
+      const a = d.rowAttrs.get(r)
+      if (!a?.auto) continue
+      const { ht, auto: _, ...rest } = a
+      const after = rest.hidden || rest.x || rest.kept ? rest : null
+      if (after) d.rowAttrs.set(r, after)
+      else d.rowAttrs.delete(r)
+      d.dirtyRows.add(r)
+      if (ht !== undefined && !a.hidden && Math.round((ht * 4) / 3) !== d.defaultRowH) sized = true
+      said ??= new Map(ch.lay?.rows?.map((x) => [x.r, x]))
+      const had = said.get(r)
+      if (had) had.after = after && { ...after }
+      else added.push({ r, before: { ...a }, after: after && { ...after } })
+    }
+    if (added.length) ch.lay = { ...ch.lay, rows: [...(ch.lay?.rows ?? []), ...added] }
+    return sized
+  }
+
+  /** gives rows their heights as a part of the step `joins`, as `widen` gives columns their widths */
+  private heighten(sheet: number, d: SheetData, rows: [number, number, number][], joins: number | string) {
+    const at = this.undoStack.findIndex((x) => x.step === joins)
+    const step = this.undoStack[at]
+    if (!step || step.sheet !== sheet || step.full) return
+    const since = [...this.undoStack.slice(at + 1), ...this.redoStack].filter((x) => x.sheet === sheet)
+    if (since.some((x) => x.full)) return
+    const taken = new Set(since.flatMap((x) => x.lay?.rows?.map((w) => w.r) ?? []))
+    const before = layoutState(d)
+    for (const [r0, r1, px] of rows) for (let r = r0; r <= r1; r++) if (!taken.has(r)) setRowHeight(d, r, r, px)
+    const high = layoutDelta(before, layoutState(d))?.rows
+    if (!high) return
+    // (a row the step changed already, its measured height taken away, goes back to what it was before all of it)
+    const said = new Map(step.lay?.rows?.map((w) => [w.r, w]))
+    for (const w of high) said.set(w.r, { ...(said.get(w.r) ?? w), after: w.after })
+    step.lay = { ...step.lay, rows: [...said.values()] }
   }
 
   /**
@@ -1509,7 +1701,10 @@ export class XlsxEditor {
     const before = layoutState(d)
     for (const { c, px } of cols) if (!since.some((x) => x.lay?.cols?.some((w) => w.min <= c && c <= w.max))) setColWidth(d, c, c, px)
     const wide = layoutDelta(before, layoutState(d))
-    if (wide?.cols) step.lay = { ...step.lay, cols: [...(step.lay?.cols ?? []), ...wide.cols] }
+    if (wide?.cols) {
+      step.lay = { ...step.lay, cols: [...(step.lay?.cols ?? []), ...wide.cols] }
+      this.dropHeights(d, step, this.widthRows(d, wide.cols))
+    }
   }
 
   // ---------------------------------------------------------------- the links of cells (see `cellholds.ts`)
@@ -1575,9 +1770,9 @@ export class XlsxEditor {
     this.follow(ch.relinked.ref)
   }
 
-  private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay']): XlsxEditResult {
-    this.newStep({ sheet, cells, range, lay })
-    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
+  private record(sheet: number, cells: CellChange[], range: Range, lay?: Change['lay'], restyle?: Change['restyle']): XlsxEditResult {
+    const sized = this.newStep({ sheet, cells, range, lay, ...(restyle ? { restyle } : {}) })
+    return { sheet, range, step: this.steps, recalc: this.lastRecalc, layout: lay || sized ? this.layout(sheet) : undefined, ...(this.lastGrown ? { grown: this.lastGrown } : {}) }
   }
 
   /** after rows/columns moved: rebuild the dependency graph and recompute every formula */
@@ -1983,12 +2178,14 @@ export class XlsxEditor {
       if (e && e[0] === T_STR && !f && input.includes('\n')) {
         if (!xfs[st]?.wrap) e[2] = (ed ??= await this.styles()).derive(e[2], { wrap: true })
         const a = d.rowAttrs.get(r)
+        // A row without a height of its own follows its lines by itself (`rowfit.ts`). Where the sheet's default height
+        // was set by hand no row is fitted to them: there the row is given the height.
         // (a row without a height is as high as its largest font needs, and none is given one that would cut it)
         const font = fonts.get(r) ?? this.fontHeight(d, r)
         fonts.set(r, font)
         const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : Math.max(d.defaultRowH, font)
         const need = input.split('\n').length * Math.max(d.defaultRowH, Math.round((xfs[st]?.fontPt ?? 11) * 1.6 + 2))
-        if (need > now && !a?.hidden && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
+        if (d.customRowH && need > now && !a?.hidden && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
           rowsBefore ??= layoutState(d).rowAttrs
           setRowHeight(d, r, r, Math.max(need, font))
         }
@@ -2564,8 +2761,13 @@ export class XlsxEditor {
     // (a format given as content is this workbook's entry for it: the index it has here, not the sender's)
     const { style, skip: _, ...bare } = given
     const patch: FmtPatch = style ? { ...bare, xf: ed.adopt(style) } : bare
+    const block = patch.block && blockOf(patch.block, blocks, range.c0, (st, styles) => {
+      if (styles) return typeof styles[st]?.xf === 'string' ? ed.adopt(styles[st]) : 0
+      return Number.isInteger(st) && st >= 0 && st < before ? st : 0
+    })
     const styled = (st: number, r: number, c: number): number => {
       if (patch.clear) return 0
+      if (block) return block.cell(r, c)
       if (patch.xf !== undefined) return patch.xf
       if (!patch.border) return ed.derive(st, patch)
       const sides = borderSides(patch.border, outline, r, c)
@@ -2594,7 +2796,7 @@ export class XlsxEditor {
     // Whole columns of a sheet read by pages: the cells that have their column's format follow it, those of the file
     // among them whether in memory or not (`followColumns`); only the ones with a format of their own are written.
     // (An outline gives rows different borders, and rows a filter hides keep their format: those take every row.)
-    const follows = !!d.pages && wholeCols && !skip.length && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
+    const follows = !!d.pages && wholeCols && !skip.length && !block && (!!patch.clear || patch.xf !== undefined || !patch.border || patch.border === 'all' || patch.border === 'none')
     if (!follows) await this.writable(d, R.r0, R.r1)
     else if (range.c0 > 0 || range.c1 < MAX_COL - 1) {
       // (some columns get a cell where a row has a format of its own, which may be in a row of the file)
@@ -2619,13 +2821,31 @@ export class XlsxEditor {
     } else {
       // (the columns' own format first, then the cells': a copy that reads the sheet by pages writes fewer cells, and
       // must give the table of formats its entries in the same order, for they are told by number in the state)
-      if (wholeCols) setColStyle(d, range.c0, Math.min(range.c1, MAX_COL - 1), own)
+      const lastCol = Math.min(range.c1, MAX_COL - 1)
+      // (a block gives each column, and each row, the format of its place in it)
+      if (wholeCols && block && block.width > 1) for (let c = range.c0; c <= lastCol; c++) setColStyle(d, c, c, () => block.col(c))
+      else if (wholeCols) setColStyle(d, range.c0, lastCol, block ? () => block.col(range.c0) : own)
       const before = (c: number) => Number(lay!.colInfo!.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0
+      // A block may give a format to places that have no cell yet: those of its own rows (columns) are all looked at
+      let made = 0
+      // the last row and column so looked at
+      let [done, across] = [-1, -1]
+      if (block) {
+        ;[done, across] = wholeCols ? [Math.min(MAX_ROWS, block.height) - 1, lastCol] : [Math.min(range.r1, MAX_ROWS - 1), Math.min(lastCol, range.c0 + block.across - 1)]
+        if ((done - range.r0 + 1) * (across - range.c0 + 1) > MAX_CELLS_AT_ONCE) throw new Error('Too many cells to format at once: select fewer rows or columns')
+        for (let r = range.r0; r <= done; r++) {
+          if (inRuns(skip, r)) continue
+          for (let c = range.c0; c <= across; c++) {
+            const e = getEntry(d, r, c)
+            put(r, c, e ? e[2] : this.defaultAt(d, r, c), !!e)
+          }
+        }
+      }
       // the cells there are
       for (let r = R.r0; r <= R.r1; r++) {
         const row = d.rows[r]
-        if (!row || inRuns(skip, r)) continue
-        for (let k = colAt(row, R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) {
+        if (!row || inRuns(skip, r) || (wholeCols && r <= done)) continue
+        for (let k = colAt(row, wholeRows && done >= 0 ? across + 1 : R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) {
           if (follows && row[k + 3] === before(row[k] as number)) continue
           put(r, row[k] as number, row[k + 3] as number, true)
         }
@@ -2635,12 +2855,11 @@ export class XlsxEditor {
         const sheetWide = range.c0 === 0 && range.c1 >= MAX_COL - 1
         // where a row has a format of its own, that one shows in its empty cells: the whole sheet changes it too,
         // some columns get a cell there (as Excel writes them)
-        let made = 0
         for (const [r, a] of d.rowAttrs) {
           const st = rowStyle(a)
           if (st === undefined || inRuns(skip, r)) continue
-          if (sheetWide) d.rowAttrs.set(r, { ...a, x: { ...a.x, s: String(own(st)), customFormat: '1' } })
-          else for (let c = range.c0; c <= range.c1 && made < MAX_CELLS_MADE; c++) if (!getEntry(d, r, c)) (put(r, c, st, false), made++)
+          if (sheetWide) d.rowAttrs.set(r, { ...a, x: { ...a.x, s: String(block ? block.row(r) : own(st)), customFormat: '1' } })
+          else for (let c = range.c0; r > done && c <= range.c1 && made < MAX_CELLS_MADE; c++) if (!getEntry(d, r, c)) (put(r, c, st, false), made++)
           d.dirtyRows.add(r)
         }
         if (follows) followColumns(d.rows, lay!.colInfo!, d.colInfo)
@@ -2649,13 +2868,12 @@ export class XlsxEditor {
         if (last - range.r0 + 1 > MAX_CELLS_MADE) throw new Error('Too many rows to format at once: select the whole sheet instead')
         // the columns with a format of their own keep it under the row's: a cell where they cross (not for a format of the whole sheet's width)
         const cols = d.colInfo.filter((ci) => ci.x?.style && ci.max - ci.min < 1024)
-        let made = 0
         for (let r = range.r0; r <= last; r++) {
           if (inRuns(skip, r)) continue
           const a = d.rowAttrs.get(r)
           const st = rowStyle(a)
-          for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c)) (put(r, c, Number(ci.x!.style) || 0, false), made++)
-          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(own(st ?? 0)), customFormat: '1' } })
+          for (const ci of cols) for (let c = ci.min; c <= ci.max && made < MAX_CELLS_MADE; c++) if (st === undefined && !getEntry(d, r, c) && !(block && c <= block.last)) (put(r, c, Number(ci.x!.style) || 0, false), made++)
+          d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(block ? block.row(r) : own(st ?? 0)), customFormat: '1' } })
           d.dirtyRows.add(r)
         }
       }
@@ -2664,10 +2882,40 @@ export class XlsxEditor {
     const restyle = { keys: Float64Array.from(keys), before: Int32Array.from(was), after: Int32Array.from(now) }
     this.restyle(d, restyle, 'next')
     this.lastRecalc = []
-    const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)))
-    this.undoStack[this.undoStack.length - 1].restyle = restyle
-    res.styles = this.restyled(ed, before)
+    // (the new formats are read first: the step looks at what they ask of a row's height)
+    const added = this.restyled(ed, before)
+    const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
+    res.styles = added
     return skipping(res, skip)
+  }
+
+  /** the formats of the cells of `range` as a block, for `format` to give to other cells (paint format). Rows a filter hides are not of it. */
+  async formats(sheet: number, range: Range): Promise<FmtBlock> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    const wholeCols = range.r0 === 0 && range.r1 >= MAX_ROWS - 1
+    const wholeRows = !wholeCols && range.c0 === 0 && range.c1 >= MAX_COL - 1
+    // (of whole columns or rows, and of the whole sheet: up to the last cell there is)
+    const used = this.used(d, range)
+    const R = { r0: range.r0, c0: range.c0, r1: wholeCols ? used.r1 : Math.min(range.r1, MAX_ROWS - 1), c1: wholeRows ? used.c1 : Math.min(range.c1, MAX_COL - 1) }
+    const skip = this.filteredRows(d, R.r0, R.r1)
+    const count = Math.max(0, R.r1 - R.r0 + 1) * Math.max(0, R.c1 - R.c0 + 1)
+    if (count > MAX_CELLS_AT_ONCE) throw new Error(`Too many cells to copy the format of (${count.toLocaleString()})`)
+    if (count) await this.wb.ensure(d, R.r0, R.r1)
+    const xfs: number[][] = []
+    for (let r = R.r0; r <= R.r1; r++) {
+      if (inRuns(skip, r)) continue
+      xfs.push(Array.from({ length: R.c1 - R.c0 + 1 }, (_, j) => this.lockStyleAt(d, r, R.c0 + j)))
+    }
+    const colStyle = (c: number) => Number(d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style ?? 0) || 0
+    if (wholeCols && range.c1 - range.c0 + 1 < MAX_COL) return { xfs, cols: Array.from({ length: range.c1 - range.c0 + 1 }, (_, j) => colStyle(range.c0 + j)) }
+    const last = Math.min(range.r1, MAX_ROWS - 1)
+    if (wholeRows && last - range.r0 < MAX_CELLS_MADE) {
+      const rows: number[] = []
+      for (let r = range.r0; r <= last; r++) if (!inRuns(skip, r)) rows.push(defaultStyle(d, r, undefined))
+      return { xfs, rows }
+    }
+    return { xfs }
   }
 
   /** gives the cells of a format change the format they had before it, or have after (a cell the change made goes with it) */
@@ -3453,7 +3701,9 @@ export class XlsxEditor {
             this.asked.add(clear)
             await this.enter(sheet, clear, {})
             const last = this.undoStack.pop()!
-            this.undoStack[this.undoStack.length - 1].cells = last.cells
+            const merged = this.undoStack[this.undoStack.length - 1]
+            merged.cells = last.cells
+            if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
           }
         }
         return res
@@ -3486,6 +3736,10 @@ export class XlsxEditor {
         return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
       case 'rowHeight':
         return lay(() => setRowHeight(d, op.r0, op.r1, op.px))
+      case 'rowHeights':
+        if (op.joins === undefined) return lay(() => op.rows.forEach(([r0, r1, px]) => setRowHeight(d, r0, r1, px)))
+        this.heighten(sheet, d, op.rows, op.joins)
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet) }
       case 'freeze':
         return lay(() => {
           d.frozen = { rows: op.rows, cols: op.cols }
@@ -4075,10 +4329,12 @@ export class XlsxEditor {
     // (the links of the block's cells are those the copy brings: asked after a move took the links of its cells along)
     const links = await this.pastedLinks(sheet, over, linked, covered)
     this.apply(d, changes, 'next')
+    // (the formats the paste brought are read before the step: it looks at what they ask of a row's height)
+    const brought = ed && [...adopted.values()].some((k) => k >= styles) ? this.restyled(ed, styles) : undefined
     // (the step's range: the cells written, not the empty rest of a block that reaches the end of the sheet)
     const written = emptied.length ? this.spanOf(emptied.map((ch) => ch.key)) : undefined
     const res = this.record(sheet, changes, { r0, c0, r1: Math.max(last, written?.r1 ?? last), c1: Math.max(c0 + w - 1, written?.c1 ?? 0) })
-    if (ed && [...adopted.values()].some((k) => k >= styles)) res.styles = this.restyled(ed, styles)
+    if (brought) res.styles = brought
     const ch = this.undoStack[this.undoStack.length - 1]
     const { rules, parts, book, ref, cm } = followed
     Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }) })
@@ -4317,35 +4573,57 @@ export class XlsxEditor {
       // names of days and months, quarters, ordinals; dates whole months apart
       const listed = texts.length === len ? textSeries(texts, names) : null
       const months = isNum && samples.every((s) => s.date) ? dated(() => monthSeries(samples.map((s) => s.n!))) : null
-      const stem = samples[0].t?.[1] ?? ''
-      const isText = !isNum && !listed && samples.every((s) => s.t && (s.t[1] ?? '') === stem)
-      // a lone number is copied by the drag, counted up by Fill Series; a lone date or text with a number goes on in both
-      const series = isNum ? len >= 2 || !auto || last.date : isText
-      // the values the line through the source takes at x = len - 1 + k: the last value plus k steps, for one value
-      const nums = samples.map((s) => (isNum ? s.n! : Number(s.t?.[2])))
-      // (a lone date goes on by a day, a lone time of day by an hour, as in Excel)
-      let slope = isNum && len === 1 && last.date && nums[0] >= 0 && nums[0] < 1 ? 1 / 24 : 1
-      let mean = nums[len - 1]
-      let at0 = len - 1
-      if (series && len >= 2) {
-        const mx = (len - 1) / 2
-        const my = nums.reduce((x, y) => x + y, 0) / len
+      /** the value the line through `nums` takes at the `x`-th of them, counted on past the last */
+      const line = (nums: number[], step = 1): ((x: number) => number) | null => {
+        const n = nums.length
+        if (n < 2) return (x) => nums[0] + step * x
+        const mx = (n - 1) / 2
+        const my = nums.reduce((a, b) => a + b, 0) / n
         let sxy = 0
         let sxx = 0
-        for (let i = 0; i < len; i++) {
+        for (let i = 0; i < n; i++) {
           sxy += (i - mx) * (nums[i] - my)
           sxx += (i - mx) * (i - mx)
         }
-        slope = sxy / sxx
-        mean = my
-        at0 = mx
+        const slope = sxy / sxx
+        return slope === 0 ? null : (x) => my + slope * (x - mx)
       }
+      // a lone number is copied by the drag, counted up by Fill Series; a lone date goes on in both, by a day, a lone
+      // time of day by an hour, as in Excel
+      const counted = isNum && (len >= 2 || !auto || last.date) ? line(samples.map((s) => s.n!), len === 1 && last.date && samples[0].n! >= 0 && samples[0].n! < 1 ? 1 / 24 : 1) : null
       const named = listed === 'repeat' ? null : listed
-      const lane = (series && slope !== 0) || !!months || !!named
-      if (lane) continued = true
-      const digits = last.t?.[2] ?? ''
-      // ("week 09": the zero padding is kept)
-      const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0
+      // Texts that end in a number count up, those with the same words before it as a series of their own ("Task 1,
+      // Note 1, Task 2, Note 2"), a lone one too. By place in the source: what it holds `block` repeats of it on.
+      const texted: (((block: number) => Entry | null) | undefined)[] = []
+      const groups = new Map<string, number[]>()
+      if (!isNum && !listed) {
+        samples.forEach((s, i) => {
+          if (!s.t) return
+          const stem = s.t[1] ?? ''
+          const group = groups.get(stem)
+          if (group) group.push(i)
+          else groups.set(stem, [i])
+        })
+      }
+      for (const [stem, at] of groups) {
+        // (quarters and ordinals among other texts go round as they do alone)
+        const list = textSeries(at.map((i) => String(samples[i].t![0])), names)
+        const value = list ? null : line(at.map((i) => Number(samples[i].t![2])))
+        if (list === 'repeat' || (!list && !value)) continue
+        const digits = samples[at[at.length - 1]].t![2]
+        // ("week 09": the zero padding is kept)
+        const width = digits.length > 1 && digits[0] === '0' ? digits.length : 0
+        at.forEach((i, k) => {
+          texted[i] = (block) => {
+            const x = block * at.length + k
+            if (list) return [T_STR, list(x - at.length + 1), 0]
+            // (below zero it is the number without its sign, as Excel writes it)
+            const n = Math.abs(Math.round(value!(x)))
+            return n <= Number.MAX_SAFE_INTEGER ? [T_STR, stem + String(n).padStart(width, '0'), 0] : null
+          }
+        })
+      }
+      if (counted || months || named || texted.length) continued = true
       for (let j = len; j < along.length; j++) {
         const [r, c] = at(j)
         if (d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1 && (m.r0 !== r || m.c0 !== c))) continue
@@ -4362,20 +4640,18 @@ export class XlsxEditor {
           nf = translateFormula(pick.f, r - sr, c - sc)
           dynamicFrom = sr * MAX_COL + sc
           if (pick.e) next = [...pick.e] as Entry
-        } else if (lane && pick.e) {
-          // (the look of the cell whose turn it is, as in a copy: bands of rows go on)
-          const xf = pick.e[2]
-          const v = months ? (dated(() => months(k)) ?? NaN) : mean + slope * (len - 1 + k - at0)
-          if (named) next = [T_STR, named(k), xf]
-          else if (isNum) {
+        } else {
+          // the value is the series', the format that of the source cell whose turn it is, as for what is repeated
+          const st = pick.e?.[2] ?? 0
+          if (named) next = [T_STR, named(k), st]
+          else if ((counted || months) && last.e) {
             // (as Excel stores it: 15 significant digits, so 0.2 + 0.1 is 0.3 and not 0.30000000000000004; a date-time
             // has no more than 11 of them, which this leaves as they are)
-            const n = Number(v.toPrecision(15))
-            if (Number.isFinite(n)) next = pick.e[0] === T_DATE && last.e![0] === T_DATE ? [T_DATE, iso(n), xf] : [T_NUM, n, xf]
+            const n = Number((months ? (dated(() => months(k)) ?? NaN) : counted!(len - 1 + k)).toPrecision(15))
+            if (Number.isFinite(n)) next = pick.e?.[0] === T_DATE && last.e[0] === T_DATE ? [T_DATE, iso(n), st] : [T_NUM, n, st]
           } else {
-            // (below zero it is the number without its sign, as Excel writes it)
-            const n = Math.abs(Math.round(v))
-            if (n <= Number.MAX_SAFE_INTEGER) next = [T_STR, (samples[0].t![1] ?? '') + String(n).padStart(width, '0'), xf]
+            const v = texted[pickIndex]?.(Math.floor(j / len))
+            if (v) next = [v[0], v[1], st]
           }
         }
         // (a value the series made is not the one the runs and the picture of the source cell belong to)
@@ -4485,9 +4761,9 @@ export class XlsxEditor {
       ch.rules = [{ sheet, range, before: d.validations, after: rules }]
       setValidations(d, rules)
     }
-    this.newStep(ch)
+    const sized = this.newStep(ch)
     if (before.length) this.formulaTouched = true
-    return { sheet, range, relocated: { kind: 'sort', sheet: this.wb.sheets[sheet].path, range }, recalc: this.recalcAll(), ...(lay ? { layout: this.layout(sheet) } : {}), ...sorted }
+    return { sheet, range, relocated: { kind: 'sort', sheet: this.wb.sheets[sheet].path, range }, recalc: this.recalcAll(), ...(lay || sized ? { layout: this.layout(sheet) } : {}), ...sorted }
   }
 
   /**
@@ -5663,6 +5939,66 @@ const skipping = (res: XlsxEditResult, skip: RowRuns | undefined): XlsxEditResul
 
 /** the rows of `skip` as an edit's `kept` (see `whole.ts`) */
 const keptRows = (skip: RowRuns | undefined) => (skip?.length ? { kept: (r: number) => inRuns(skip, r) } : {})
+
+/**
+ * A block of formats laid over the rows of `runs` (the rows of the range that are formatted) from column `c0` on:
+ * the format of a cell there, and of a column or a row of its own. `id` reads a format as one of this workbook's table.
+ */
+function blockOf(given: FmtBlock, runs: Range[] | { r0: number; r1: number }[], c0: number, id: (st: number, styles?: Record<number, XfSpec>) => number) {
+  const known = new Map<number, number>()
+  const read = (st: number) => {
+    let k = known.get(st)
+    if (k === undefined) known.set(st, (k = id(st, given.styles)))
+    return k
+  }
+  // (a block comes from a peer or a host too: what is no list of formats is read as none)
+  const list = (x: unknown): number[] => (Array.isArray(x) ? x.map(read) : [])
+  const xfs = Array.isArray(given.xfs) ? given.xfs.map(list) : []
+  const cols = given.cols === undefined ? undefined : list(given.cols)
+  const rows = given.rows === undefined ? undefined : list(given.rows)
+  const width = cols?.length ?? xfs[0]?.length ?? 0
+  const height = xfs.length
+  const tall = cols ? Infinity : (rows?.length ?? height)
+  if (!width || (!cols && !tall)) throw new Error('No formats to apply')
+  // where each run of rows starts among those formatted
+  const starts: number[] = []
+  let n = 0
+  for (const run of runs) {
+    starts.push(n)
+    n += run.r1 - run.r0 + 1
+  }
+  const ordinal = (r: number) => {
+    let lo = 0
+    let hi = runs.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (runs[mid].r0 <= r) lo = mid + 1
+      else hi = mid
+    }
+    return lo ? starts[lo - 1] + r - runs[lo - 1].r0 : 0
+  }
+  const column = (c: number) => (rows ? c - c0 : (c - c0) % width)
+  const cell = (r: number, c: number) => {
+    const i = ordinal(r)
+    const j = column(c)
+    const line = cols ? i : i % tall
+    return xfs[line]?.[j] ?? cols?.[j] ?? rows?.[line] ?? 0
+  }
+  return {
+    cell,
+    /** the rows the block's own cells reach over, from the first formatted */
+    height,
+    width,
+    /** the columns it has cells for, and the last of them where it is laid once */
+    across: rows ? Math.max(0, ...xfs.map((x) => x.length)) : width,
+    last: c0 + width - 1,
+    col: (c: number) => (cols ? cols[column(c)] : (xfs[0]?.[column(c)] ?? 0)),
+    row: (r: number) => {
+      const i = ordinal(r) % tall
+      return rows ? rows[i] : (xfs[i]?.[0] ?? 0)
+    },
+  }
+}
 
 /** the last row a paste writes */
 

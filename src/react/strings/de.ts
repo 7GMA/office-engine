@@ -416,6 +416,7 @@ export const de: Strings = {
     selectionCount: 'Anzahl',
     selectionAverage: 'Mittelwert',
     selectionPartial: 'nur die ersten Zeilen',
+    selectionErrors: 'Fehler',
     /** the tag after a fill, and its two modes */
     fillOptions: 'Fülloptionen',
     fillCopyCells: 'Zellen kopieren',

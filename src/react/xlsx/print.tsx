@@ -8,8 +8,9 @@ import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
-import { fontOf } from './measure'
+import { fontOf, lineWidth, wrapHeights } from './measure'
 import { oneLine } from '../../core/xlsx/rowfit'
+import { acrossEnd, fills, fillTimes, mayRunOver, spreadPitch } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { type Strings } from '../strings/en'
@@ -232,7 +233,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate: _rot, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
@@ -254,7 +255,32 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const align = (textAlign as string) ?? (kind === 1 ? 'right' : kind === 2 ? 'center' : 'left')
       // like the grid: left-aligned text runs over empty neighbours (and past the last column)
       const next = cols[k + 1]
-      const spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      let spill = !!text && !m && align === 'left' && !whiteSpace && (next === undefined || (!cells.get(next)?.[1] && !covered.has(key(r, next))))
+      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      // "Fill": the text again and again, over its cell or the empty ones after it set the same way
+      if (text && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
+        let end = c
+        if (!m && !taken && mayRunOver(own, kind)) {
+          let last = c
+          while (last < lastC && !cells.get(last + 1)?.[1] && !cells.get(last + 1)?.[6] && !covered.has(key(r, last + 1)) && !anchors.has(key(r, last + 1))) last++
+          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? rowStyles.get(r) ?? l.colStyles?.find(([min, max]) => min <= cc && cc <= max)?.[2] ?? 0], 'fillText')
+        }
+        const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
+        const times = fillTimes(lineWidth(text, own, base, basePx), room)
+        spill = end > c
+        if (times > 1) content = text.repeat(times)
+      }
+      // "Distributed": every line to both edges, a lone word in the middle
+      const lone = !!distributed && !/\s/.test(text)
+      if (distributed) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
+      // vertical Justify and Distributed: wrapped lines over the whole height, as in the grid
+      if (text && valignSpread && whiteSpace) {
+        const line = fontPx(own.fontSize, basePx) * 1.2
+        const [high] = wrapHeights([{ text, css: own, width: w - taken - indentOf(rest) - 6 }], base, basePx)
+        const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
+        const pitch = spreadPitch(tall - 1, line, Math.round((high - 1) / line))
+        if (pitch !== undefined) content = <span style={{ display: 'block', lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }}>{content}</span>
+      }
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)

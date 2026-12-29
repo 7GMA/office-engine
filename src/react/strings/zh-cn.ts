@@ -426,6 +426,7 @@ export const zhCn: Strings = {
     selectionCount: '计数',
     selectionAverage: '平均值',
     selectionPartial: '仅统计前几行',
+    selectionErrors: '错误',
     /** the tag after a fill, and its two modes */
     fillOptions: '填充选项',
     fillCopyCells: '复制单元格',

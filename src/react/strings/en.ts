@@ -432,6 +432,7 @@ export const en = {
     selectionCount: 'Count',
     selectionAverage: 'Average',
     selectionPartial: 'first rows only',
+    selectionErrors: 'Errors',
     /** the tag after a fill, and its two modes */
     fillOptions: 'Fill options',
     fillCopyCells: 'Copy cells',

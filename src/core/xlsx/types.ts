@@ -395,6 +395,22 @@ export interface FmtPatch {
   clear?: boolean
   /** apply this exact style index (paint format) */
   xf?: number
+  /** apply the formats of a block of cells, repeated over the range (paint format; see `xlsx.formats`) */
+  block?: FmtBlock
+}
+
+/**
+ * The formats of a block of cells (`xlsx.formats`), to be given to other cells (`FmtPatch.block`): `xfs[i][j]` is the
+ * style index of the block's i-th row shown and j-th column. Over a larger range the block is repeated.
+ */
+export interface FmtBlock {
+  xfs: number[][]
+  /** the block is of whole columns: the format each column has of its own, which its rows past `xfs` show */
+  cols?: number[]
+  /** the block is of whole rows: the format each row has of its own, which its columns past `xfs[i]` show */
+  rows?: number[]
+  /** the formats as content, by style index: what an operation sent to a room carries (an index is one workbook's) */
+  styles?: Record<number, XfSpec>
 }
 
 export interface Range {
@@ -412,6 +428,16 @@ export interface RangeStats {
   numericCount: number
   /** the sum of the numbers in the range */
   sum: number
+  /** cells that hold an error: the sum and the average are of the others, and are not to be taken for the range's */
+  errors?: number
+  /**
+   * The sum and the average as a cell of the range shows a number: in the format of the active cell (`xlsx.stats` `at`)
+   * when it holds one, else of the first one that does. Left out where that format is General, or writes nothing.
+   */
+  sumText?: string
+  averageText?: string
+  /** the format (a style) of the first number counted, for `xlsx.figures` */
+  format?: number
   /** the range is too long to be read whole (a sheet read by pages): the figures are those of its first rows */
   partial?: true
 }
@@ -582,6 +608,12 @@ export type SheetOp =
    */
   | { op: 'widen'; cols: { c: number; px: number }[]; joins?: number | string }
   | { op: 'rowHeight'; r0: number; r1: number; px: number }
+  /**
+   * The heights an edit's rows are given where none follows by itself (Wrap text on merged cells), each `[r0, r1, px]`.
+   * `joins`: as of `widen`, the step of that edit, which they become part of. A row whose height was set since keeps it; in a
+   * room, of a height set by hand and one of these made at the same time, the later one in the room's order counts.
+   */
+  | { op: 'rowHeights'; rows: [number, number, number][]; joins?: number | string }
   | { op: 'freeze'; rows: number; cols: number }
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
