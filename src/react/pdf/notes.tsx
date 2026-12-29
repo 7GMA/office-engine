@@ -3,7 +3,7 @@
  * annotations, which pdf.js does not draw). Each has a mark on its page, which opens a card with the text, who wrote it
  * and when, and the replies to it.
  */
-import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, type CSSProperties, type KeyboardEvent, type RefObject } from 'react'
 import type { PDFPageProxy } from 'pdfjs-dist'
 import { Icon } from '../edit/Toolbar'
 import { useStrings, type Strings } from '../strings'
@@ -24,6 +24,8 @@ export interface PdfNote {
   /** how it is marked: as a note (nothing of it is drawn on the page), over the picture the file gives of one, or beside what it is about */
   mark: 'note' | 'drawn' | 'beside'
   box: Box
+  /** where a mark beside it stands */
+  corner: [number, number]
   /** the lines of text it marks: a click on one of them opens it */
   lines: Box[]
   /** a note's own color, `rgb(…)` */
@@ -49,14 +51,19 @@ const strOf = (v: unknown) => {
 export function notesOf(annotations: Record<string, unknown>[], page: PDFPageProxy, lib: PdfJs): PdfNote[] {
   const all = new Map<string, Annotation>()
   for (const a of annotations) if (KINDS.has(String(a.subtype)) && Array.isArray(a.rect) && typeof a.id === 'string') all.set(a.id, a as Annotation)
-  /** the annotation a reply, or a part of a group, belongs to in the end */
+  /** the annotation a reply, or a part of a group, belongs to in the end (kept for all on the way: each may answer the one before it) */
+  const roots = new Map<Annotation, Annotation>()
   const rootOf = (a: Annotation): Annotation => {
-    const seen = new Set<Annotation>()
-    for (let up: Annotation | undefined = a; up && !seen.has(up); up = all.get(String(up.inReplyTo))) {
-      seen.add(up)
-      a = up
+    const way = new Set<Annotation>()
+    let root = a
+    for (let up: Annotation | undefined = a; up && !way.has(up); up = all.get(String(up.inReplyTo))) {
+      const known = roots.get(up)
+      root = known ?? up
+      if (known) break
+      way.add(up)
     }
-    return a
+    for (const x of way) roots.set(x, root)
+    return root
   }
   const threads = new Map<Annotation, Annotation[]>()
   for (const a of all.values()) {
@@ -83,6 +90,13 @@ export function notesOf(annotations: Record<string, unknown>[], page: PDFPagePro
     }
     return out
   }
+  const links = annotations.filter((a) => a.subtype === 'Link' && Array.isArray(a.rect)).map((a) => boxOf(a.rect as number[]))
+  const [mw, mh] = [(18 / vp.width) * 100, (18 / vp.height) * 100]
+  /** the corner a mark beside `b` stands on: the upper right one, or the next that has no link, which it would lie over */
+  const cornerOf = ([l, t, w, h]: Box): [number, number] => {
+    const corners: [number, number][] = [[l + w, t], [l, t], [l + w, t + h], [l, t + h]]
+    return corners.find(([x, y]) => !links.some(([x0, y0, lw, lh]) => x + mw > x0 && x - mw < x0 + lw && y + mh > y0 && y - mh < y0 + lh)) ?? corners[0]
+  }
   const dateOf = (v: unknown) => {
     const d = typeof v === 'string' ? lib.PDFDateString?.toDateObject(v) : null
     return d && !isNaN(d.getTime()) ? d : undefined
@@ -107,6 +121,7 @@ export function notesOf(annotations: Record<string, unknown>[], page: PDFPagePro
       id: root.id,
       mark: !sticky ? 'beside' : root.hasAppearance ? 'drawn' : 'note',
       box: boxOf(root.rect),
+      corner: cornerOf(boxOf(root.rect)),
       lines: members.flatMap(linesOf),
       color: sticky && c && c.length === 3 ? `rgb(${c[0]}, ${c[1]}, ${c[2]})` : undefined,
       texts: [own, ...replies],
@@ -130,17 +145,31 @@ export interface OpenNote {
 /** a note that names no color: the yellow of paper ones, as other readers draw it */
 const PAPER_NOTE = '#ffd43b'
 
+/** Something with the keyboard goes (a page scrolled away with its marks, a card closed by the host): `.de-pdf` has it then, whose keys go on. */
+function useFocusGivenBack(ref: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const el = ref.current
+    const pages = el?.closest<HTMLElement>('.de-pdf')
+    return () => {
+      if (el?.contains((el.getRootNode() as Document | ShadowRoot).activeElement)) pages?.focus({ preventScroll: true })
+    }
+  }, [ref])
+}
+
 /** the marks of a page's notes */
 export const NoteMarks = memo(function NoteMarks({ notes, open, onOpen }: { notes: PdfNote[]; open?: string; onOpen: (n: PdfNote) => void }) {
   const t = useStrings()
+  const ref = useRef<HTMLDivElement>(null)
+  useFocusGivenBack(ref)
   return (
-    <div className="de-pdf-notes">
+    <div ref={ref} className="de-pdf-notes">
       {notes.map((n) => {
         const [l, top, w, h] = n.box
         // (its size does not follow the zoom, so that it can be seen and hit in a small page: it is placed by its middle)
-        const style: CSSProperties = n.mark === 'drawn' ? { left: `${l}%`, top: `${top}%`, width: `${w}%`, height: `${h}%` } : { ['--x' as string]: `${n.mark === 'note' ? l + w / 2 : l + w}%`, ['--y' as string]: `${n.mark === 'note' ? top + h / 2 : top}%`, ['--note' as string]: n.color ?? PAPER_NOTE }
+        const style: CSSProperties = n.mark === 'drawn' ? { left: `${l}%`, top: `${top}%`, width: `${w}%`, height: `${h}%` } : { ['--x' as string]: `${n.mark === 'note' ? l + w / 2 : n.corner[0]}%`, ['--y' as string]: `${n.mark === 'note' ? top + h / 2 : n.corner[1]}%`, ['--note' as string]: n.color ?? PAPER_NOTE }
+        // (a double click opens it, as in other readers: its second click does not close it again)
         return (
-          <button key={n.id} type="button" className={`de-pdf-note de-pdf-note-${n.mark}`} style={style} data-note={n.id} aria-haspopup="dialog" aria-expanded={open === n.id} aria-label={[nameOf(n, t), n.texts[0].text.slice(0, 200)].filter(Boolean).join(': ')} onClick={() => onOpen(n)}>
+          <button key={n.id} type="button" className={`de-pdf-note de-pdf-note-${n.mark}`} style={style} data-note={n.id} aria-haspopup="dialog" aria-expanded={open === n.id} aria-label={[nameOf(n, t), n.texts[0].text.slice(0, 200)].filter(Boolean).join(': ')} onClick={(e) => e.detail < 2 && onOpen(n)}>
             {n.mark !== 'drawn' && <Icon name="comment" size={n.mark === 'note' ? 18 : 12} />}
           </button>
         )
@@ -158,6 +187,7 @@ const EDGE = 8
 export function NoteCard({ open, at, scroller, onClose }: { open: OpenNote; at: Box; scroller: HTMLElement; onClose: (back: boolean) => void }) {
   const t = useStrings()
   const ref = useRef<HTMLDivElement>(null)
+  useFocusGivenBack(ref)
   const { note } = open
   const [x, y, w, h] = at
   const { clientWidth: vw, clientHeight: vh } = scroller

@@ -44,9 +44,10 @@ describe('the notes of a PDF file (#392)', () => {
     expect(await card(v).locator('time').getAttribute('datetime')).toBe('2026-05-04T10:15:00.000Z')
     await v.page.mouse.click(500, 700)
     await card(v).waitFor({ state: 'detached' })
-    // a second click on the mark closes it
-    await note.click()
-    await card(v).waitFor()
+    // a double click leaves it open, a click later closes it
+    await note.dblclick()
+    expect(await card(v).count()).toBe(1)
+    await v.page.waitForTimeout(600)
     await note.click()
     await card(v).waitFor({ state: 'detached' })
     expect(v.errors).toEqual([])
@@ -165,5 +166,47 @@ describe('the notes of a PDF file (#392)', () => {
     await w.page.locator('.de-pdf-page[data-page="2"] canvas').waitFor()
     await w.page.waitForTimeout(300)
     expect(await marks(w, 2).count()).toBe(0)
+  })
+
+  test('the keyboard stays in the pages when the page of the mark, or the card, goes', async () => {
+    const v = await open(notedPdf([[highlight('/Contents (Which May?)')], [], []]))
+    await marks(v).first().waitFor()
+    const p = await at(v, 150, 707)
+    await v.page.mouse.click(p.x, p.y)
+    await card(v).waitFor()
+    await v.page.keyboard.press('Escape')
+    await v.page.keyboard.press('End')
+    await marks(v).first().waitFor({ state: 'detached' })
+    await v.page.keyboard.press('Home')
+    await marks(v).first().waitFor()
+    expect(await v.page.evaluate(() => document.querySelector('.de-pdf')!.scrollTop)).toBe(0)
+    // hidden by the host while one is open: it does not come back with the marks
+    await marks(v).first().click()
+    await card(v).waitFor()
+    await v.page.evaluate(() => window.__setProps({ comments: false }))
+    await card(v).waitFor({ state: 'detached' })
+    expect(await v.page.evaluate(() => document.activeElement!.classList.contains('de-pdf'))).toBe(true)
+    await v.page.evaluate(() => window.__setProps({ comments: undefined }))
+    await marks(v).first().waitFor()
+    expect(await card(v).count()).toBe(0)
+  })
+
+  test('a mark does not lie over a link beside the highlight', async () => {
+    const link = '<< /Type /Annot /Subtype /Link /Rect [217 716 225 726] /Border [0 0 0] /A << /S /URI /URI (https://example.net/) >> >>'
+    const v = await open(notedPdf([[link, highlight('/Contents (note)')]]))
+    await marks(v).first().waitFor()
+    const p = await at(v, 221, 721)
+    expect(await v.page.evaluate(({ x, y }) => document.elementFromPoint(x, y)!.closest('a')?.getAttribute('href'), p)).toBe('https://example.net/')
+    await marks(v).first().click()
+    expect(await card(v).innerText()).toContain('note')
+  })
+
+  test('thousands of replies, each to the one before it, are one thread, and the page is shown at once', async () => {
+    const v = await open(notedPdf([Array.from({ length: 16000 }, (_, i) => sticky(`/Contents (n${i}) ${i ? `/IRT ${9 + i} 0 R` : ''}`))]))
+    const t = performance.now()
+    await marks(v).first().waitFor()
+    // (20 s where each reply was followed up to the first note)
+    expect(performance.now() - t).toBeLessThan(10_000)
+    expect(await marks(v).count()).toBe(1)
   })
 })

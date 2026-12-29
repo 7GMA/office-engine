@@ -592,6 +592,10 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
   // ---- the note that is open ----
   const [note, setNote] = useState<OpenNote | null>(null)
   const onNote = useCallback((page: number, n: PdfNote) => setNote((was) => (was?.page === page && was.note.id === n.id ? null : { page, note: n })), [])
+  // (hidden by the host: not open again when they are shown again)
+  useEffect(() => {
+    if (!notes) setNote(null)
+  }, [notes])
   const closeNote = (back: boolean) => {
     const el = scrollRef.current
     if (back) (el?.querySelector<HTMLElement>(`[data-page="${(note?.page ?? 0) + 1}"] [data-note="${note?.note.id}"]`) ?? el)?.focus({ preventScroll: true })
@@ -660,9 +664,9 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
 /** where an open note's mark is, in the pixels of the pages' box */
 function noteBox({ note }: OpenNote, top: number, left: number, size: Size, s: number): [number, number, number, number] {
   const [l, t, w, h] = note.box
+  const [x, y] = note.corner
   const [pw, ph] = [(size.w * s) / 100, (size.h * s) / 100]
-  // (beside: the corner its mark stands on)
-  return note.mark === 'beside' ? [left + (l + w) * pw - 9, top + t * ph - 9, 18, 18] : [left + l * pw, top + t * ph, w * pw, h * ph]
+  return note.mark === 'beside' ? [left + x * pw - 9, top + y * ph - 9, 18, 18] : [left + l * pw, top + t * ph, w * pw, h * ph]
 }
 
 interface PdfPageProps {
