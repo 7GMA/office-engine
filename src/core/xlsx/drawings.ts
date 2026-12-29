@@ -6,9 +6,12 @@
  * cells (chart.ts), or, of a kind not drawn, its kind and title for a placeholder the size of the chart. Shapes, text
  * boxes and the like are left out, as are drawings in a group the anchor's own frame does not hold.
  */
+import { linkedFrame } from '../pptx/linked'
+import { frameCrop } from '../pptx/picfill'
+import type { Box, SlideEl } from '../pptx/types'
 import { dict } from '../dict'
-import { isWebImage } from '../opc'
-import { desc, descAll, kid, textOf, type XEl } from '../xml'
+import { isWebImage, type Rels } from '../opc'
+import { desc, descAll, kid, textOf, type XEl, SHEET_UNDERSTOOD } from '../xml'
 import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } from './limits'
 import { parseFormula, references } from './formula'
 import { isoToSerial } from './formula/dates'
@@ -37,10 +40,21 @@ export interface SheetDrawing {
   target?: string
   /** a chart's title, or a picture's description */
   title: string
+  /** a chart's alternative text */
+  alt?: string
   /** a chart's kind: 'column', 'bar', 'line', 'pie', … ('' where it is none the reader knows) */
   chart?: string
   /** a chart's model with its values, for drawing it (chart-svg.ts); absent where it is a kind not drawn (a placeholder) */
   model?: ChartModel
+  /** what of a picture is more than its bitmap over its anchor: its turn (degrees clockwise), mirroring and crop */
+  look?: PictureLook
+}
+
+export interface PictureLook {
+  rot?: number
+  flipH?: boolean
+  flipV?: boolean
+  crop?: [number, number, number, number]
 }
 
 /** DrawingML measures in EMU: 914400 to the inch, 96 CSS pixels to the inch */
@@ -74,6 +88,30 @@ function corner(el: XEl | undefined): DrawingCorner | undefined {
   const dy = off('rowOff', MAX_SHEET_HEIGHT_PX)
   if (c === undefined || r === undefined || dx === undefined || dy === undefined) return undefined
   return { c, r, dx, dy }
+}
+
+/**
+ * A picture with more than its bitmap over its anchor, as the element slides and documents draw, in a box of the anchor's
+ * size. Excel anchors a shape turned by 45° to under 135°, or 225° to under 315°, at the box of the unturned shape with
+ * its sides exchanged about the same centre (at any other angle: at the unturned box), so the unturned one is that again.
+ */
+export function sheetPicture(d: SheetDrawing, w: number, h: number): Extract<SlideEl, { t: 'pic' }> {
+  const { rot, flipH, flipV, crop } = d.look ?? {}
+  const turn = (((rot ?? 0) % 360) + 360) % 360
+  const swapped = (turn >= 45 && turn < 135) || (turn >= 225 && turn < 315)
+  const box: Box = swapped ? { x: (w - h) / 2, y: (h - w) / 2, w: h, h: w } : { x: 0, y: 0, w, h }
+  return { t: 'pic', geom: 'rect', box: { ...box, ...(turn ? { rot: turn } : {}), ...(flipH ? { flipH } : {}), ...(flipV ? { flipV } : {}) }, target: d.target, alt: d.title, ...(crop ? { crop } : {}) }
+}
+
+/** the turn, mirroring and crop of a picture (`xdr:pic`) */
+function lookOfPicture(pic: XEl | undefined): PictureLook | undefined {
+  const xfrm = kid(kid(pic, 'spPr'), 'xfrm')
+  const fill = kid(pic, 'blipFill')
+  const rot = (ooxmlInt(xfrm?.a.rot, -2147483648, 2147483647) ?? 0) / 60000 % 360
+  const on = (v: string | undefined) => v === '1' || v === 'true'
+  const crop = frameCrop(kid(fill, 'srcRect')?.a, kid(kid(fill, 'stretch'), 'fillRect')?.a)
+  const look: PictureLook = { ...(rot ? { rot } : {}), ...(on(xfrm?.a.flipH) ? { flipH: true } : {}), ...(on(xfrm?.a.flipV) ? { flipV: true } : {}), ...(crop ? { crop } : {}) }
+  return Object.keys(look).length ? look : undefined
 }
 
 /** Reject an invalid anchor as a whole; do not move corrupt drawings to the sheet's last cell. */
@@ -231,31 +269,43 @@ export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promis
     if (!c) charts.set(part, (c = chartOf(wb, sheet, part, budget)))
     return c
   }
+  /** the chart or picture `node` holds (an anchor; a member of a group would be read the same), without its place */
+  const objectIn = async (node: XEl, rels: Rels): Promise<Omit<SheetDrawing, 'from' | 'to' | 'at' | 'size'> | undefined> => {
+    const chartRef = desc(node, 'chart')
+    const blip = desc(node, 'blip')
+    if (chartRef) {
+      const target = rels.get(attr(chartRef, 'id') ?? '')
+      const chart = target && !target.external && pkg.has(target.target) ? await chartFor(target.target) : { chart: '', title: '', model: null }
+      const alt = desc(node, 'cNvPr')?.a.descr
+      return { kind: 'chart', chart: chart.chart, title: chart.title, ...(alt ? { alt } : {}), ...(chart.model ? { model: { ...chart.model } } : {}) }
+    }
+    if (!blip) return undefined
+    const target = rels.get(attr(blip, 'embed') ?? '')
+    // a linked picture: its box says where it is, and nothing is fetched
+    const link = !target ? rels.get(attr(blip, 'link') ?? '') : undefined
+    const pr = desc(node, 'cNvPr')
+    const look = lookOfPicture(desc(node, 'pic'))
+    return {
+      kind: 'picture',
+      target: target && !target.external && isWebImage(target.target) ? target.target : undefined,
+      title: link?.external ? linkedFrame({ x: 0, y: 0, w: 0, h: 0 }, link.target, pr?.a.descr || pr?.a.title).alt! : pr?.a.descr || pr?.a.title || '',
+      ...(look ? { look } : {}),
+    }
+  }
   for (const rel of sheetRels.values()) {
     if (rel.external || !rel.type.endsWith('/drawing') || !pkg.has(rel.target)) continue
-    const root = await pkg.xml(rel.target)
+    const root = await pkg.xmlFor(rel.target, SHEET_UNDERSTOOD)
     const rels = await pkg.rels(rel.target)
     for (const anchor of root?.c ?? []) {
       if (anchor.n !== 'twoCellAnchor' && anchor.n !== 'oneCellAnchor' && anchor.n !== 'absoluteAnchor') continue
       const read = placement(anchor)
       if (!read) continue
       const place = kept(anchor, read, wb.sheetsData.get(sheet), current)
-      const chartRef = desc(anchor, 'chart')
-      const blip = desc(anchor, 'blip')
-      if (chartRef) {
-        const target = rels.get(attr(chartRef, 'id') ?? '')
-        const chart = target && !target.external && pkg.has(target.target) ? await chartFor(target.target) : { chart: '', title: '', model: null }
-        out.push({ kind: 'chart', ...place, chart: chart.chart, title: chart.title, ...(chart.model ? { model: { ...chart.model } } : {}) })
-      } else if (blip) {
-        const target = rels.get(attr(blip, 'embed') ?? '')
-        const pr = desc(anchor, 'cNvPr')
-        out.push({
-          kind: 'picture',
-          ...place,
-          target: target && !target.external && isWebImage(target.target) ? target.target : undefined,
-          title: pr?.a.descr || pr?.a.title || '',
-        })
-      }
+      // (what is hidden is not shown)
+      const hidden = desc(anchor, 'cNvPr')?.a.hidden
+      if (hidden === '1' || hidden === 'true') continue
+      const object = await objectIn(anchor, rels)
+      if (object) out.push({ ...object, ...place })
     }
   }
   return out

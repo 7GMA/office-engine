@@ -16,7 +16,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
-import { framesOf, groupElement, grown, pictureElement } from '../../core/docx/shapes'
+import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -232,12 +232,15 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
   const group = ctx.measuring ? undefined : groupElement(x)
   const el = ctx.measuring || x.group ? undefined : pictureElement(x)
   const own = pictureKey(ctx.client, x)
-  const boxed = !!(el || x.group || x.beside)
+  const rot = x.group ? undefined : x.look?.rot
+  const room = turnedSize(x.w, x.h, rot)
+  const boxed = !!(el || x.group || x.beside || rot)
   const shown = x.hidden ? null : !boxed ? (
     <Img ctx={ctx} target={x.target} w={x.w} h={x.h} alt={x.alt} own={own} />
   ) : (
-    <span className="de-pic" style={{ width: `${x.w}pt`, height: `${x.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
-      {el ? (
+    <span className="de-pic" style={{ width: `${room.w}pt`, height: `${room.h}pt` }} role="img" aria-label={labelOf(x.alt, ...(x.group?.alts ?? [])) ?? ''}>
+      {/* (while measuring, a turned picture is the room it takes) */}
+      {rot && ctx.measuring ? null : el ? (
         <PicView el={el} client={ctx.client} live own={own} />
       ) : group ? (
         <DiagramView el={group} client={ctx.client} live own={{ at: x.group!.first, key: own }} />
@@ -513,7 +516,7 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
       if (floating(x))
         return ctx.measuring ? (
           <span {...obj} />
@@ -857,7 +860,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0 }: { t: Table; ctx: Rend
     : null
   const table = (
     // (with handles it is in a box as wide as it: a share of the text is that box's)
-    <table className="de-tbl" dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
+    <table className="de-tbl" aria-label={t.alt} dir={t.bidi ? 'rtl' : undefined} style={handles && fit?.pct ? { ...style, width: '100%' } : style}>
       {total > 0 && (
         <colgroup>
           {shown.map((w, i) => (

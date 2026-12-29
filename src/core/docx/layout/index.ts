@@ -13,7 +13,7 @@ import { checkTimeZone, inTimeZone } from '../../draw/zone'
 import type { DrawItem, ImageData, Matrix, Page, Rgba } from '../../draw/types'
 import { renderChart } from '../../xlsx/chart-svg'
 import type { DocxDocument } from '../parser'
-import { framesOf, groupElement, grown, grownHeight, pictureElement } from '../shapes'
+import { framesOf, groupElement, grown, grownHeight, pictureElement, turnedSize } from '../shapes'
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
 import { over, type Env, type FieldValues } from './env'
@@ -95,7 +95,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
   return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}) })
 }
 
-type Obj = { w: number; h: number; draw(x: number, y: number, out: DrawItem[]): void }
+type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
 
 /** a picture, chart, text box or WordArt as something drawn at a place */
 async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, image: (target: string) => Promise<ImageData | null>, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues, room = 0): Promise<Obj | null> {
@@ -106,8 +106,8 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
   }
   if (x.hidden && !(x.t === 'img' && x.beside)) return null
   // (a text box whose width the file does not give takes the line's)
-  const w = Math.max(0, x.w * PX) || (x.t === 'box' ? room : 0)
-  const h = Math.max(0, x.h * PX)
+  let w = Math.max(0, x.w * PX) || (x.t === 'box' ? room : 0)
+  let h = Math.max(0, x.h * PX)
   if (x.t === 'img' && x.beside) {
     // (the other shapes of its `w:pict`, beside it)
     const own = x.hidden ? null : await drawObject(env, { ...x, beside: undefined }, image, diagram, f, room)
@@ -129,6 +129,11 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
   }
   if (x.t === 'img') {
     if (!w || !h) return null
+    // (a turned picture takes the room of its turned frame, its centre where the unturned one had it)
+    const rot = x.group ? undefined : x.look?.rot
+    const turn = turnedSize(w, h, rot)
+    const lean: [number, number] | undefined = rot ? [(turn.w - w) / 2, (turn.h - h) / 2] : undefined
+    ;({ w, h } = turn)
     const whole = groupElement(x)
     if (whole) {
       const items = await diagram(whole)
@@ -136,7 +141,7 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
     }
     const img = await image(x.target)
     if (!img) return { w, h, draw: () => {} }
-    if (img.type === 'image/svg+xml') {
+    if (img.type === 'image/svg+xml' && !rot) {
       try {
         const items = await svgItems(new TextDecoder().decode(img.bytes), env.fonts, { width: w, height: h, onMissing: (f) => env.missing(f) })
         return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
@@ -145,7 +150,7 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
         return { w, h, draw: () => {} }
       }
     }
-    if (img.type !== 'image/png' && img.type !== 'image/jpeg' && img.type !== 'image/gif') {
+    if (img.type !== 'image/png' && img.type !== 'image/jpeg' && img.type !== 'image/gif' && img.type !== 'image/svg+xml') {
       env.warn(`A picture of a format that is not drawn (${img.type.replace('image/', '').toUpperCase()}) is left out`)
       return { w, h, draw: () => {} }
     }
@@ -153,7 +158,7 @@ async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'sha
     const pic = pictureElement(x)
     if (pic) {
       const items = await diagram({ t: 'diagram', box: { x: 0, y: 0, w, h }, w, h, els: [pic] })
-      return { w, h, draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
+      return { w, h, ...(lean ? { lean } : {}), draw: (x0, y0, out) => void out.push({ t: 'group', transform: [1, 0, 0, 1, x0, y0], items }) }
     }
     return {
       w,

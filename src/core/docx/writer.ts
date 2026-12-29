@@ -10,7 +10,7 @@ import { officeHex } from '../color'
 import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
-  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
+  attrText, clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
@@ -1869,9 +1869,13 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                 else if (l === 'pic' || l === 'wsp' || l === 'graphicFrame') members++
               }, DOCX_UNDERSTOOD)
               const several = !!canvas && members > 1
+              // (a Choice that is not read, ink, is what Word shows: it takes the new size and words with its Fallback,
+              // and gives way to it where the picture is another one)
+              const unread = unreadChoices(own, DOCX_UNDERSTOOD)
+              if (run.rid) for (const u of unread) u.parent.c.splice(u.parent.c.indexOf(u.alt), 1, ...u.fallback.c)
               // (the one picture of the group a new one takes the place of: the first, which is the run's)
               let replaced = false
-              walkOoxml(own, (n, parent) => {
+              const patch = (n: RNode, parent: RNode) => {
                 const l = local(n.q)
                 if (l === 'imagedata' && vml) {
                   vml = false
@@ -1888,7 +1892,9 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
                   replaced = !!group || several
                 }
-              }, DOCX_UNDERSTOOD)
+              }
+              walkOoxml(own, patch, DOCX_UNDERSTOOD)
+              if (!run.rid) for (const u of unread) walkOoxml(u.choice, patch)
               const frame = group && kidOf(kidOf(group, 'grpSpPr'), 'xfrm')
               const ext = frame && kidOf(frame, 'ext')
               if (ext && cx && cy) (setAttr(ext, 'cx', cx), setAttr(ext, 'cy', cy))
@@ -2621,6 +2627,18 @@ async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promi
     from = m.index + m[0].length
   }
   return out + xml.slice(from)
+}
+
+/** the `mc:AlternateContent` below `n` of which a reader that understands `understood` takes the Fallback */
+function unreadChoices(n: RNode, understood: ReadonlySet<string>, out: { parent: RNode; alt: RNode; choice: RNode; fallback: RNode }[] = []) {
+  for (const c of n.c) {
+    if (!isNode(c)) continue
+    const taken = local(c.q) === 'AlternateContent' ? takenBranch(c, understood) : undefined
+    const choice = taken && local(taken.q) === 'Fallback' ? kidOf(c, 'Choice') : undefined
+    if (choice) out.push({ parent: n, alt: c, choice, fallback: taken! })
+    else unreadChoices(c, understood, out)
+  }
+  return out
 }
 
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */

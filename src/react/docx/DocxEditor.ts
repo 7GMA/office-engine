@@ -6,6 +6,7 @@ import { isoOf, wallTime } from '../../core/comments'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { fileTable, markedAs, paraSpec, sectAfter, tableSpec } from '../../core/docx/spec'
 import { mirrored } from '../../core/docx/styles'
+import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
   Block, BlockPlace, CanonStyle, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, StyleInfo, StyleLook, Table,
@@ -15,7 +16,7 @@ import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
-import { officePicture } from '../edit/picture'
+import { officePicture, PictureError } from '../edit/picture'
 import { holdsParas, lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
@@ -161,7 +162,8 @@ export interface FormatState {
   /** table cells the selection covers (more than one: they can be merged); the caret's cell is merged */
   cells?: { n: number; merged: boolean; shd?: string; vAlign?: string }
   /** a single image is selected */
-  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number; held?: 'group' | 'canvas' | 'vmlGroup' }
+  /** `w`, `h`: along the picture's own sides; `rot`: its turn, degrees clockwise */
+  img?: { w: number; h: number; alt?: string; target: string; pa: string; o: number; held?: 'group' | 'canvas' | 'vmlGroup'; rot?: number }
   canUndo: boolean
   canRedo: boolean
 }
@@ -2347,7 +2349,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       runs: p.runs.map((r) => {
         if (r.t !== 'img' || r.away !== undefined) return r
         const own = pictureKey(this.client, r)
-        return { ...r, own, data: pictureAddress(shown.get(own), own, room) }
+        // (another document takes the picture and not its frame: the turn goes in the pixels, the size is what it takes)
+        const framed = !!(r.look?.rot || r.look?.flipH || r.look?.flipV) && !r.group
+        const data = pictureAddress(shown.get(own), own, room, framed ? r : undefined)
+        return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look!.rot) : {}) }
       }),
     }))
     const html = docxBodyHtml(keyed, undefined, 'clipboard')
@@ -2424,6 +2429,10 @@ export class DocxEditor implements RichHost<Paragraph> {
    * use: sections differ, and the caret moves without the view rendering.
    */
   widthAt: (bi: number) => number = () => 468
+  /** and the height of its pages' text, which no picture put in is taller than; set by the view */
+  heightAt: (bi: number) => number = () => 648
+  /** told of pictures that could not be put in, by their formats; set by the view */
+  refusedPictures: (formats: string[]) => void = () => {}
 
   /** the width (pt) for what stands in the paragraph at `pa`: the text's, in a cell what the cell gives (see `cellRoom`) */
   private roomAt(pa: string): number {
@@ -2790,23 +2799,38 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- inserts
 
-  /** `file` as a picture of the document (see `officePicture`): the part a run shows */
-  private async addPicture(file: Blob) {
-    const { bytes, ext, svg } = await officePicture(file, this.client.info)
-    return this.client.call('docx.image', bytes, ext, svg)
+  /**
+   * `file` as a picture of the document (see `officePicture`): the part a run shows, and its size on paper in px.
+   * Undefined for one that cannot be put in: its format is noted in `refused`.
+   */
+  private async addPicture(file: Blob, refused: string[]) {
+    try {
+      const { bytes, ext, svg, size } = await officePicture(file, this.client.info)
+      return { ...(await this.client.call('docx.image', bytes, ext, svg)), dims: size ?? (await imageSize(file)) }
+    } catch (e) {
+      console.warn('[office-engine] picture not inserted', e)
+      refused.push(e instanceof PictureError ? e.format : (file.type.split('/')[1] || 'unknown').toUpperCase())
+      return undefined
+    }
+  }
+
+  /** `w` × `h` px as points, scaled down to fit the text area where `pa` stands: `room` wide, its page's text high */
+  private fitted({ w, h }: { w: number; h: number }, pa: string, room = this.roomAt(pa)) {
+    const scale = Math.min(1, room / Math.max(1, w * 0.75), this.heightAt(path(pa)[0]) / Math.max(1, h * 0.75))
+    return { w: +(w * 0.75 * scale).toFixed(1), h: +(h * 0.75 * scale).toFixed(1) }
   }
 
   async insertImages(files: Blob[], at?: Sel) {
     const sel = at ?? this.input.sel()
     if (!sel) return
     const runs: Inline[] = []
+    const refused: string[] = []
     for (const f of files) {
-      const { rid, path } = await this.addPicture(f)
-      const dims = await imageSize(f)
-      const scale = Math.min(1, this.roomAt(ordered(this, sel)[0].pa) / Math.max(1, dims.w * 0.75))
-      runs.push({ t: 'img', target: path, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1), rid })
+      const added = await this.addPicture(f, refused)
+      if (added) runs.push({ t: 'img', target: added.path, ...this.fitted(added.dims, ordered(this, sel)[0].pa), rid: added.rid })
     }
-    opInsertRuns(this, sel, [runs as RRun[]], { label: 'image' })
+    if (refused.length) this.refusedPictures(refused)
+    if (runs.length) opInsertRuns(this, sel, [runs as RRun[]], { label: 'image' })
   }
 
   /** `at`: the selection the link is for (the dialog takes the focus, and the page's selection may not be known by then) */
@@ -2974,7 +2998,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const changed = this.patchObjects(sel, (x) => {
       // (a picture that is not in the document is as large as its words)
       if (x.t !== 'img' || x.away !== undefined || this.refused(x, 'size')) return x
-      const k = f === 'fit' ? this.roomAt(s.pa) / x.w : f
+      // (a turned picture fits by its turned frame)
+      const k = f === 'fit' ? this.roomAt(s.pa) / turnedSize(x.w, x.h, x.look?.rot).w : f
       return { ...x, w: +(x.w * k).toFixed(1), h: +(x.h * k).toFixed(1), resized: true }
     })
     if (changed) this.pendingSel = { a: s, f: { ...s, o: s.o + 1 } }
@@ -3116,12 +3141,13 @@ export class DocxEditor implements RichHost<Paragraph> {
           runs.push({ ...structuredClone(was), ...(mk ? { mk: again(mk) } : {}), ...inserted })
         } else if (r.t === 'img') {
           const blob = dataBlob(r.target)
-          if (!blob) continue
-          const { rid, path } = await this.addPicture(blob)
-          const dims = r.w && r.h ? { w: r.w / 0.75, h: r.h / 0.75 } : await imageSize(blob)
-          const scale = Math.min(1, room / Math.max(1, dims.w * 0.75))
+          const refused: string[] = []
+          const added = blob && (await this.addPicture(blob, refused))
+          if (refused.length) this.refusedPictures(refused)
+          if (!added) continue
+          const dims = r.w && r.h ? { w: r.w / 0.75, h: r.h / 0.75 } : added.dims
           const { own: _own, ...rest } = r as typeof r & Own
-          runs.push({ ...rest, target: path, rid, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1), ...inserted })
+          runs.push({ ...rest, target: added.path, rid: added.rid, ...this.fitted(dims, sel.a.pa, room), ...inserted })
         } else runs.push(r)
       }
       p.runs = runs
@@ -3892,12 +3918,16 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.patchImage((x) => ({ ...x, w: +Math.max(4, w).toFixed(1), h: +Math.max(4, h).toFixed(1), resized: true }))
   }
 
-  /** natural pixel size of the picture → pt, limited to the text width */
+  /** the picture's size on paper, in px → pt, fitted to the text area */
   imageOriginal(nw: number, nh: number) {
     const sel = this.imageSel()
     if (!sel || !this.writable('original')) return
-    const k = Math.min(1, this.roomAt(ordered(this, sel)[0].pa) / Math.max(1, nw * 0.75))
-    this.setImageSize(nw * 0.75 * k, nh * 0.75 * k)
+    // (on its side, it is its height that the text's width holds)
+    const [s] = ordered(this, sel)
+    const x = this.para(s.pa) && (splitRuns(this.para(s.pa)!.runs as RRun[], s.o)[1][0] as Inline | undefined)
+    const side = x?.t === 'img' && Math.abs((x.look?.rot ?? 0) % 180) > 45 && Math.abs((x.look?.rot ?? 0) % 180) < 135
+    const { w, h } = this.fitted(side ? { w: nh, h: nw } : { w: nw, h: nh }, s.pa)
+    this.setImageSize(side ? h : w, side ? w : h)
   }
 
   setAltText(alt: string) {
@@ -3908,13 +3938,17 @@ export class DocxEditor implements RichHost<Paragraph> {
   async replaceImage(file: Blob) {
     const sel = this.imageSel()
     if (!sel || !this.writable('replace')) return
-    const { rid, path } = await this.addPicture(file)
-    const dims = await imageSize(file)
+    const refused: string[] = []
+    const added = await this.addPicture(file, refused)
+    if (!added) return this.refusedPictures(refused)
+    const { rid, path: target, dims } = added
     this.input.restore(sel)
     this.patchImage(({ crop: _, ...x }) => {
       // keep the current width, follow the new picture's proportions (its cut was the old picture's)
-      const h = +(x.w * (dims.h / Math.max(1, dims.w))).toFixed(1)
-      return { ...x, target: path, rid, repl: !!x.src, h, resized: true }
+      // (as wide as before; narrower where that would make it taller than the page's text)
+      const h = x.w * (dims.h / Math.max(1, dims.w))
+      const k = Math.min(1, this.heightAt(path(sel.a.pa)[0]) / Math.max(1, turnedSize(x.w, h, x.look?.rot).h))
+      return { ...x, target, rid, repl: !!x.src, w: +(x.w * k).toFixed(1), h: +(h * k).toFixed(1), resized: true }
     })
   }
 
@@ -4051,7 +4085,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [, right] = splitRuns(p.runs as RRun[], s.o)
       const x = right[0] as Inline | undefined
       // (the picture tools are for a picture the document holds)
-      if (x?.t === 'img' && x.away === undefined && !x.hidden) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o, ...(x.held ? { held: x.held } : {}) }
+      if (x?.t === 'img' && x.away === undefined && !x.hidden) img = { w: x.w, h: x.h, alt: x.alt, target: x.target, pa: s.pa, o: s.o, ...(x.held ? { held: x.held } : {}), ...(x.look?.rot && !x.group ? { rot: x.look.rot } : {}) }
     }
     return {
       line: p.pd?.line ?? (p.ps.lineRule === 'auto' || !p.ps.lineRule ? p.ps.line : undefined),
@@ -4132,23 +4166,35 @@ type Own = { own?: string }
 const MAX_COPIED = { chars: 16_000_000, pixels: 1 << 24 }
 
 /**
- * The picture of the document that `img` shows as a `data:` address, for what is pasted elsewhere: an SVG is shown from
- * one; any other (the PNG of an inserted SVG too) is drawn off the page, as a copy cannot wait for the part's bytes.
- * Undefined: not shown, or more than there is `room` for.
+ * The bytes of a picture shown, as an address another document can read: a `data:` URL, within `room`. `frame`: it is
+ * turned or mirrored by its frame, which is drawn into the pixels (with its cut), as they are seen.
  */
-function pictureAddress(img: HTMLImageElement | undefined, own: string, room: { chars: number; pixels: number }): string | undefined {
+function pictureAddress(img: HTMLImageElement | undefined, own: string, room: { chars: number; pixels: number }, frame?: Extract<Inline, { t: 'img' }>): string | undefined {
   let url = img?.src
   if (!img || !url) return undefined
-  if (!url.startsWith('data:')) {
+  if (frame || !url.startsWith('data:')) {
     const { naturalWidth: w, naturalHeight: h } = img
-    if (!w || !h || w * h > room.pixels) return undefined
-    room.pixels -= w * h
+    if (!w || !h) return undefined
+    const [l, t, r, b] = frame?.crop ?? [0, 0, 0, 0]
+    const [sw, sh] = [w * Math.max(0.01, 1 - l - r), h * Math.max(0.01, 1 - t - b)]
+    // (the frame in the picture's own pixels: its proportion, not the bitmap's)
+    const fh = frame ? (sw * frame.h) / Math.max(1, frame.w) : sh
+    const rot = frame?.look?.rot ?? 0
+    const size = turnedSize(sw, fh, rot)
+    const [cw, ch] = [Math.max(1, Math.round(size.w)), Math.max(1, Math.round(size.h))]
+    if (cw * ch > room.pixels) return undefined
+    room.pixels -= cw * ch
     const canvas = document.createElement('canvas')
-    canvas.width = w
-    canvas.height = h
+    canvas.width = cw
+    canvas.height = ch
     try {
-      canvas.getContext('2d')!.drawImage(img, 0, 0)
-      url = canvas.toDataURL(/\.jpe?g$/i.test(own.split('"')[1] ?? '') ? 'image/jpeg' : 'image/png')
+      const g = canvas.getContext('2d')!
+      g.translate(cw / 2, ch / 2)
+      g.rotate((rot * Math.PI) / 180)
+      g.scale(frame?.look?.flipH ? -1 : 1, frame?.look?.flipV ? -1 : 1)
+      g.drawImage(img, l * w, t * h, sw, sh, -sw / 2, -fh / 2, sw, fh)
+      // (the corners a turn that is no quarter leaves empty stay see-through)
+      url = canvas.toDataURL(/\.jpe?g$/i.test(own.split('"')[1] ?? '') && rot % 90 === 0 ? 'image/jpeg' : 'image/png')
     } catch {
       return undefined
     }

@@ -228,6 +228,7 @@ export const zhCn: Strings = {
     removeLink: '移除链接',
     image: '插入图片',
     imageMenu: '插入图片…',
+    pictureRefused: (formats: string) => `无法插入此图片（${formats}）。可插入 PNG、JPEG、GIF、BMP、SVG 和 WebP 图片。`,
     altText: '替代文本',
     altTextMenu: '替代文本…',
     altLabel: '为屏幕阅读器描述图片',

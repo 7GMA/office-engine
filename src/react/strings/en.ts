@@ -232,6 +232,7 @@ export const en = {
     removeLink: 'Remove link',
     image: 'Insert image',
     imageMenu: 'Insert image…',
+    pictureRefused: (formats: string) => `This picture cannot be inserted (${formats}). PNG, JPEG, GIF, BMP, SVG and WebP pictures can.`,
     altText: 'Alt text',
     altTextMenu: 'Alt text…',
     altLabel: 'Describe the picture for screen readers',

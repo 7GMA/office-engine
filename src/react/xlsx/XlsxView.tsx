@@ -38,6 +38,7 @@ import { ListCard, ValidationDialog } from './Validation'
 import { noteFunctions, recentFunctions } from './recent'
 import { LIST_REFUSED } from '../../core/xlsx/validation'
 import { drawingBox, drawingEl, drawingExtent, useSheetDrawings } from './drawings'
+import { photoTurn } from '../edit/picture'
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
 import { indentOf, tiltsOut } from '../../core/xlsx/fit'
@@ -1085,7 +1086,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
   }
 
   return (
-    <div className="de-xlsx">
+    <div className="de-xlsx" style={{ imageOrientation: photoTurn(client.info) }}>
       <Status text={status} onStatus={onStatus} />
       <SheetGrid
         key={curId}
@@ -2329,7 +2330,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     drawings.forEach((d, i) => {
       const b = drawingBox(d, colAxis, rowAxis)
       if (!b || b.x > px1 || b.x + b.w < px0 || b.y > py1 || b.y + b.h < py0) return
-      out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str))
+      out.push(drawingEl('dr' + i, d, { left: b.x - ox, top: b.y - oy, width: b.w, height: b.h }, str, client))
     })
     // the cells copied or cut (as far as this pane goes: a border past it is not seen)
     const taken = store.clip?.from.pending?.at

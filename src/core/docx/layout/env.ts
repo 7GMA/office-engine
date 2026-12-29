@@ -29,7 +29,7 @@ export interface Env {
    * A picture, a chart, a text box or WordArt measured: its size (px) and how it draws with its top left at (x, y);
    * null when it draws nothing. A text box's fields show the values `f` of where it is, its text is over `behind` (one that floats is not over its paragraph).
    */
-  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number): Promise<{ w: number; h: number; draw(x: number, y: number, out: DrawItem[]): void } | null>
+  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number): Promise<{ w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void } | null>
 }
 
 const envs = new WeakMap<Env, Map<string, Env>>()

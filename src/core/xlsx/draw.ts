@@ -18,7 +18,8 @@ import { gradient } from '../pptx/draw'
 import { renderChart } from './chart-svg'
 import { condItems, ICON as ICON_DRAWN } from './cond-draw'
 import { EMPTY_COLS } from './condfmt'
-import { readSheetDrawings, type SheetDrawing } from './drawings'
+import { readSheetDrawings, sheetPicture, type SheetDrawing } from './drawings'
+import { elementItems } from '../pptx/draw'
 import { MAX_COL, MAX_ROWS } from './limits'
 import { fileLinks, linksAt } from './links'
 import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type Fitted } from './fit'
@@ -1701,6 +1702,7 @@ export class SheetDrawer {
       this.warn('A picture in a format that is not drawn is left out')
       return []
     }
+    if (dr.look) return elementItems(sheetPicture(dr, w, h), { fonts: this.opts.fonts, part: (name) => this.opts.part(name), onWarning: (text) => this.warn(text) })
     const image = await this.image(dr.target)
     if (!image) return []
     if (image.type === 'image/svg+xml') {
