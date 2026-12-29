@@ -7,6 +7,7 @@ useBrowser()
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const lines = (n: number, t: string) => Array.from({ length: n }, (_, i) => para(`${t} ${i + 1}`)).join('')
+const spaced = (before: number, after: number, t = 'Space') => `<w:p><w:pPr><w:spacing w:before="${before}" w:after="${after}"/></w:pPr><w:r><w:t>${t}</w:t></w:r></w:p>`
 const ref = (id: string, type = 'default') => `<w:${id[0] === 'h' ? 'header' : 'footer'}Reference w:type="${type}" r:id="${id}"/>`
 const paper = (margin = 1440) => `<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="${margin}" w:right="1440" w:bottom="${margin}" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>`
 
@@ -84,6 +85,43 @@ describe('docx headers and footers taller than their margin', () => {
     expect(one.top).toBeGreaterThan(last.top)
     expect(last.top).toBeGreaterThan(three.top)
     expect(three.top).toBeGreaterThan(100)
+    expect(v.errors).toEqual([])
+  })
+
+  // where the header ends: from 48 px, the lines and the space between, above and below them
+  const three = spaced(400, 400).repeat(3)
+  const SPACE: [what: string, header: string, footer: string, end: number][] = [
+    ['three paragraphs of a header', three, lines(1, 'Foot'), 206],
+    ['the last paragraph of a header', lines(5, 'Head') + spaced(0, 600), lines(1, 'Foot'), 191],
+    ['three paragraphs of a footer', lines(1, 'Head'), three, 0],
+    ['the first paragraph of a footer', lines(1, 'Head'), spaced(600, 0) + lines(5, 'Foot'), 0],
+  ]
+  for (const [what, h1, f1, end] of SPACE)
+    test(`the space above and below counts: ${what}`, async () => {
+      const v = await open(await build(lines(120, 'Body'), { h1, f1 }, ref('h1') + ref('f1') + paper()))
+      for (const n of [1, 2]) {
+        const p = await look(v, n)
+        if (end) expect(Math.abs(p.head - end)).toBeLessThan(2)
+        else expect(p.foot).toBeLessThan(870)
+        expect(Math.abs(p.top - Math.max(96, p.head))).toBeLessThan(1)
+        expect(p.bottom).toBeLessThan(p.foot + 1)
+        // (and no more room is left than needed: another line would not fit)
+        expect(p.bottom).toBeGreaterThan(Math.min(960, p.foot) - 19)
+      }
+      expect(v.errors).toEqual([])
+    })
+
+  test('the space above and below counts: a first page and the even pages by their own', async () => {
+    const hf = { h1: lines(1, 'Head'), h2: three, h3: spaced(0, 1200) + spaced(0, 0), f1: lines(1, 'Foot'), f2: spaced(1200, 0), f3: three }
+    const refs = ref('h1') + ref('f1') + ref('h2', 'first') + ref('f2', 'first') + ref('h3', 'even') + ref('f3', 'even')
+    const v = await open(await build(lines(120, 'Body'), hf, `${refs}${paper()}<w:titlePg/>`, '<w:evenAndOddHeaders/>'))
+    const [first, even, usual] = [await look(v, 1), await look(v, 2), await look(v, 3)]
+    expect(usual.top).toBeCloseTo(96, 0)
+    for (const p of [first, even]) {
+      expect(p.head).toBeGreaterThan(140)
+      expect(Math.abs(p.top - p.head)).toBeLessThan(1)
+      expect(p.bottom).toBeLessThan(p.foot + 1)
+    }
     expect(v.errors).toEqual([])
   })
 

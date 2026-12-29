@@ -1833,9 +1833,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
           <div ref={hfRef} className="de-measure de-doc" style={docStyle}>
             {hfWanted.map(({ part, w, past }, i) => (
               <div key={i} style={{ display: 'flow-root', width: `${w}pt`, '--docx-past': `${past}pt` } as CSSProperties}>
-                {unfloated(pageBlocks(part)).map((b, k) => (
-                  <BlockView key={k} block={b} ctx={measureCtx} />
-                ))}
+                <HFBlocks blocks={unfloated(pageBlocks(part))} ctx={measureCtx} />
               </div>
             ))}
           </div>
@@ -2043,6 +2041,10 @@ interface PageViewProps {
   lines: WeakMap<Block, Lines>
 }
 
+/** the blocks of a header or footer: measured and drawn by this alone, so that both are of one height */
+const HFBlocks = ({ blocks, ctx }: { blocks: Block[]; ctx: RenderCtx }) =>
+  blocks.map((b, i) => <BlockView key={i} block={b} ctx={ctx} {...spaceAround(b, blocks[i - 1], blocks[i + 1], ctx.addSpace)} />)
+
 /** a header or footer without what floats in it: that makes it no taller (a letterhead's picture behind the whole page) */
 const unfloated = (blocks: Block[]): Block[] =>
   blocks.map((b) => {
@@ -2130,9 +2132,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         {onFooter && <div className="de-hf-zone" contentEditable={false} title={str.docx.editFooter} style={{ bottom: 0, height: `${mb}pt` }} onDoubleClick={onFooter} />}
         {header && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ top: `${page.header}pt`, padding: hfPad }} onDoubleClick={onHeader}>
-            {header.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, header[i - 1], header[i + 1], ctx.addSpace)} />
-            ))}
+            <HFBlocks blocks={header} ctx={hfCtx} />
           </div>
         )}
         <div
@@ -2149,9 +2149,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
         </div>
         {footer && (
           <div className="de-hf" contentEditable={editing ? false : undefined} style={{ bottom: `${page.footer}pt`, padding: hfPad }} onDoubleClick={onFooter}>
-            {footer.map((b, i) => (
-              <BlockView key={i} block={b} ctx={hfCtx} {...spaceAround(b, footer[i - 1], footer[i + 1], ctx.addSpace)} />
-            ))}
+            <HFBlocks blocks={footer} ctx={hfCtx} />
           </div>
         )}
       </div>

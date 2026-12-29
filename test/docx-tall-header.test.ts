@@ -76,9 +76,9 @@ const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const lines = (n: number, t: string) => Array.from({ length: n }, (_, i) => para(`${t}${i + 1}`)).join('')
 
 /** the first and the last line of the text of each page: what it says, and its baseline */
-async function pdfLines(head: number, foot: number, margin: number) {
+async function pdfLines(head: number, foot: number, margin: number, space = '') {
   const part = (id: string, tag: 'header' | 'footer', n: number) => ({
-    file: wordPart(tag === 'header' ? 'hdr' : 'ftr', lines(n, tag === 'header' ? 'H' : 'F')),
+    file: wordPart(tag === 'header' ? 'hdr' : 'ftr', lines(n, tag === 'header' ? 'H' : 'F').replaceAll('<w:p>', `<w:p>${space && `<w:pPr>${space}</w:pPr>`}`)),
     rel: `<Relationship Id="${id}" Type="${R}/${tag}" Target="${id}.xml"/>`,
     ref: `<w:${tag}Reference w:type="default" r:id="${id}"/>`,
   })
@@ -108,6 +108,14 @@ describe('the PDF', () => {
     // (ten lines of 16 px from 48 px: 208 px, 112 past the margin, at both ends)
     expect(tall.top - usual.top).toBeCloseTo(112, 1)
     expect(usual.n - tall.n).toBe(14)
+  })
+
+  test('counts the space above and below the paragraphs of a header and a footer', async () => {
+    const [usual] = await pdfLines(1, 1, 1440)
+    const [tall] = await pdfLines(3, 3, 1440, '<w:spacing w:before="400" w:after="400"/>')
+    // (three lines of 16 px and four spaces of 20 pt, from 48 px)
+    expect(tall.top - usual.top).toBeCloseTo(48 + 48 + (4 * 20 * 96) / 72 - 96, 1)
+    expect(tall.bottom).toBeLessThan(tall.height - 48 - 48 - (4 * 20 * 96) / 72)
   })
 
   test('has the text on the page under a header as tall as the page', async () => {
