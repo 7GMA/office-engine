@@ -212,8 +212,10 @@
  *   place in the file, in or out of it, however the edits of two people met
  * - 100: two formats given to the same text or paragraphs of a document at once are put together by attribute
  *   (`given` of `text` and `paras`)
+ * - 101: a list made in a document that no paragraph is in any more is not saved, nor the levels a list of the file was
+ *   given for one
  */
-export const OPS_REV = 100
+export const OPS_REV = 101
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
