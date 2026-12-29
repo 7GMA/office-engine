@@ -7,6 +7,7 @@ import { slidesToText } from '../file/text'
 import { Status } from '../common/Status'
 import { ZoomControl, type Zoom } from '../common/ZoomControl'
 import { useViewCommands, useControllerObserved } from '../controller'
+import { officePicture } from '../edit/picture'
 import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel } from '../edit/input'
@@ -620,7 +621,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (kind === 'image') {
       const f = dropped?.file ?? (await pickFiles('image/*', false))[0]
       if (!f || !editableNow.current) return
-      rid = await client.call('pptx.image', slide, await f.arrayBuffer(), (f.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg'))
+      const picture = await officePicture(f, client.info)
+      rid = await client.call('pptx.image', slide, picture.bytes, picture.ext, picture.svg)
       const dims = await new Promise<{ w: number; h: number }>((res) => {
         const img = new Image()
         const url = URL.createObjectURL(f)

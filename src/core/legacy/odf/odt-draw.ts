@@ -3,6 +3,7 @@
  * replacement images of embedded objects), text frames (draw:text-box) and simple shapes with text, inline (anchored
  * as a character) or floating (anchored to a paragraph, character or the page).
  */
+import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import type { Part } from '../../ooxml'
 import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
@@ -215,7 +216,7 @@ export class OdtDraw {
     const rid = part.rel('image', 'media/' + pick.name)
     const svgExt =
       svg && svg.name !== pick.name
-        ? `<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${part.rel('image', 'media/' + svg.name)}"/></a:ext></a:extLst>`
+        ? svgBlipExt(part.rel('image', 'media/' + svg.name))
         : ''
     const n = ++this.id
     const title = textContent(child(fr, 'svg:title') ?? '').trim()

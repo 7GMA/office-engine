@@ -333,7 +333,7 @@ export class PptxCollabWorker {
       if (i < 0) return { res: {}, rec: null }
       let media = this.images.get(op.key)
       if (!media || !pres.pkg.has(media)) {
-        media = await addImagePart(pres, op.bytes, op.ext)
+        media = await addImagePart(pres, op.bytes, op.ext, op.svg)
         this.images.set(op.key, media)
       }
       return { res: { rid: await slideImageRel(pres, op.slide, media), media }, rec: null }

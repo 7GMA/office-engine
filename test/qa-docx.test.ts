@@ -182,10 +182,11 @@ describe('N2-008 / P3-020 links that run code', () => {
       await expect(engine.call('docx.link', [url])).rejects.toThrow(/cannot be used/)
     }
     for (const url of ['https://example.com/a?b=1#c', 'mailto:a@example.com', 'tel:+84123456789', '#bookmark']) expect(typeof (await engine.call('docx.link', [url]))).toBe('string')
-    const saved = (await engine.call('save', [])) as Blob
-    const rels = await partText(saved, 'word/_rels/document.xml.rels')
+    // (of the open document: a save drops a link that was put on no text)
+    const rels = await ((await engine.call('part', ['word/_rels/document.xml.rels'])) as Blob).text()
     expect(rels).not.toContain('javascript')
     expect(rels).toContain('https://example.com/a?b=1#c')
+    expect(await partText((await engine.call('save', [])) as Blob, 'word/_rels/document.xml.rels')).not.toContain('example.com')
   })
 
   test('a scheme spelled with HTML entities is still a scheme', async () => {

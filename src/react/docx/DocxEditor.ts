@@ -14,9 +14,11 @@ import { LINK_LOOK } from '../../core/docx/types'
 import { cssFont } from '../../core/fonts'
 import { typedHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
+import { officePicture } from '../edit/picture'
 import { lookTyped, opDelete, opInsert, opInsertRuns, ordered, RichInput, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, type PastedCell, type PastedPara } from '../../core/html'
 import { docxBodyHtml, docxToText } from '../file/text'
+import { pictureKey } from './own-pictures'
 import { blankPara, cellsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newTable, notElsewhere, patchCells, rectOf, sameBlock, setBorders, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect } from './tables'
 import { changeSpans, hasChanges, resolveBreaks, resolveMarks, resolveRuns, trackEdit, wholeDeleted } from './track'
 import { keepCells, mergedInto } from './cells'
@@ -1954,10 +1956,12 @@ export class DocxEditor implements RichHost<Paragraph> {
    * Copy / cut of text: the clipboard gets the paragraphs as the model has them (list items, headings, runs), not the
    * page's DOM (which holds the list markers as text and the colors as computed). TeX formulas go as MathML holding
    * their TeX (pasted back as formulas) and as their source in the plain text. Of several cells it gets the ones selected,
-   * as a table (the browser's own copy has every cell between the two ends). Pictures and ranges across a table are left
-   * to the browser.
+   * as a table (the browser's own copy has every cell between the two ends). A picture goes by its key (own-pictures.ts):
+   * the menu's Cut tells the editor nothing of what the browser then takes out. Other objects and ranges across a table
+   * are left to the browser.
    */
   copy(sel: Sel, data: DataTransfer, cut: boolean): boolean {
+    this.remember(sel)
     const r = this.cellRange(sel)
     if (r && r.cells > 1) {
       const cells = tableOfCells(r.t, r.rect)
@@ -1973,11 +1977,40 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.para(pa)!
       return { ...p, runs: sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])) }
     })
-    if (!parts.every(copied)) return false
-    data.setData('text/html', docxBodyHtml(parts, undefined, 'clipboard'))
+    if (!parts.every((p) => p.runs.every((r) => r.t === 'img' || copiedRun(r)))) return false
+    const room = { ...MAX_COPIED }
+    const shown = new Map([...(this.input.root?.querySelectorAll<HTMLImageElement>('img[data-oe-own]') ?? [])].map((x) => [x.dataset.oeOwn!, x]))
+    const keyed = parts.map((p) => ({
+      ...p,
+      runs: p.runs.map((r) => {
+        if (r.t !== 'img' || r.away !== undefined) return r
+        const own = pictureKey(this.client, r)
+        return { ...r, own, data: pictureAddress(shown.get(own), own, room) }
+      }),
+    }))
+    data.setData('text/html', docxBodyHtml(keyed, undefined, 'clipboard'))
     data.setData('text/plain', docxToText(parts).replace(/\n$/, ''))
     if (cut) opDelete(this, sel)
     return true
+  }
+
+  /** the pictures copied or cut from this document, by the key their `<img>` carries (see own-pictures.ts) */
+  private copies = new Map<string, Inline>()
+
+  private remember(sel: Sel) {
+    const [s, e] = ordered(this, sel)
+    const pas = s.pa === e.pa ? [s.pa] : (this.span(s.pa, e.pa) ?? [])
+    const keep = (runs: Inline[]) => {
+      for (const r of runs) {
+        if (r.t === 'img') this.copies.set(pictureKey(this.client, r), r)
+        // (a text box, or a table, holds its own)
+        if (r.t === 'box') for (const b of r.blocks) if (b.t === 'p') keep(b.runs)
+      }
+    }
+    pas.forEach((pa, i) => {
+      const p = this.para(pa)
+      if (p) keep(sliceRunsOf(p, i === 0 ? s.o : 0, i === pas.length - 1 ? e.o : plen(p.runs as RRun[])))
+    })
   }
 
   /**
@@ -2009,6 +2042,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * browser's.
    */
   drag(sel: Sel, data: DataTransfer) {
+    this.remember(sel)
     if ((this.cellRange(sel)?.cells ?? 0) > 1) return void this.copy(sel, data, false)
     const [s, e] = ordered(this, sel)
     const pas = s.pa === e.pa ? (this.para(s.pa) ? [s.pa] : null) : this.span(s.pa, e.pa)
@@ -2351,13 +2385,18 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   // ---------------------------------------------------------------- inserts
 
+  /** `file` as a picture of the document (see `officePicture`): the part a run shows */
+  private async addPicture(file: Blob) {
+    const { bytes, ext, svg } = await officePicture(file, this.client.info)
+    return this.client.call('docx.image', bytes, ext, svg)
+  }
+
   async insertImages(files: Blob[], at?: Sel) {
     const sel = at ?? this.input.sel()
     if (!sel) return
     const runs: Inline[] = []
     for (const f of files) {
-      const ext = (f.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
-      const { rid, path } = await this.client.call('docx.image', await f.arrayBuffer(), ext)
+      const { rid, path } = await this.addPicture(f)
       const dims = await imageSize(f)
       const scale = Math.min(1, this.widthAt(blockOf(ordered(this, sel)[0].pa)) / Math.max(1, dims.w * 0.75))
       runs.push({ t: 'img', target: path, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1), rid })
@@ -2521,7 +2560,9 @@ export class DocxEditor implements RichHost<Paragraph> {
       return true
     }
     const files = Array.from(data.files ?? []).filter((f) => f.type.startsWith('image/'))
-    if (files.length) {
+    // (a drag of a picture of the page brings it as a file too: the document's own comes by its key)
+    const has = (ps: PastedPara[]): boolean => ps.some((p) => p.runs.some((r) => this.copies.has((r as Own).own ?? '')) || !!p.table?.some((row) => row.some((c) => has(c.paras))))
+    if (files.length && !(html.includes('data-oe-own') && has(htmlToParas(html, true, { tables: true, paste: true })))) {
       void this.insertImages(files, sel)
       return true
     }
@@ -2595,6 +2636,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     collect(items)
     // (a copy of text read from Markdown gets marks of its own: beside the one it was copied from, it is a second one)
     const paste = Math.random().toString(36).slice(2, 8)
+    // (a tracked paste: its text is marked by what compares the paragraphs, which marks no picture)
+    const inserted = this.tracking ? { tc: this.mark() } : {}
     const again = (mk: string) => mk.split(' ').map((id) => `${id.split('~', 1)[0]}~${paste}`).join(' ')
     for (const p of all) {
       for (const r of p.runs) if (r.t === 'text' && r.mk) r.mk = again(r.mk)
@@ -2615,14 +2658,18 @@ export class DocxEditor implements RichHost<Paragraph> {
             const { href, mk, ...rest } = r
             runs.push({ ...rest, ...(mk ? { mk: again(mk) } : {}), ...(lk ? { lk, ...(href ? { href } : {}) } : {}) })
           }
+        } else if (r.t === 'img' && this.copies.has((r as Own).own ?? '')) {
+          // a picture of this document: put in as it is there, the same part
+          const { cm: _cm, tc: _tc, mk, ...was } = this.copies.get((r as Own).own!) as Extract<Inline, { t: 'img' }>
+          runs.push({ ...structuredClone(was), ...(mk ? { mk: again(mk) } : {}), ...inserted })
         } else if (r.t === 'img') {
           const blob = dataBlob(r.target)
           if (!blob) continue
-          const ext = (blob.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
-          const { rid, path } = await this.client.call('docx.image', await blob.arrayBuffer(), ext)
+          const { rid, path } = await this.addPicture(blob)
           const dims = r.w && r.h ? { w: r.w / 0.75, h: r.h / 0.75 } : await imageSize(blob)
           const scale = Math.min(1, this.widthAt(blockOf(ordered(this, sel)[0].pa)) / Math.max(1, dims.w * 0.75))
-          runs.push({ ...r, target: path, rid, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1) })
+          const { own: _own, ...rest } = r as typeof r & Own
+          runs.push({ ...rest, target: path, rid, w: +(dims.w * 0.75 * scale).toFixed(1), h: +(dims.h * 0.75 * scale).toFixed(1), ...inserted })
         } else runs.push(r)
       }
       p.runs = runs
@@ -3300,8 +3347,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   async replaceImage(file: Blob) {
     const sel = this.imageSel()
     if (!sel) return
-    const ext = (file.type.split('/')[1] ?? 'png').replace('svg+xml', 'svg').replace('jpeg', 'jpg')
-    const { rid, path } = await this.client.call('docx.image', await file.arrayBuffer(), ext)
+    const { rid, path } = await this.addPicture(file)
     const dims = await imageSize(file)
     this.input.restore(sel)
     this.patchImage(({ crop: _, ...x }) => {
@@ -3503,7 +3549,8 @@ export class DocxEditor implements RichHost<Paragraph> {
 }
 
 /** whether the clipboard has all a paragraph holds: text, formulas, pictures that are an address */
-const copied = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined))
+const copiedRun = (r: Inline): boolean => r.t === 'text' || (r.t === 'ref' && !!r.math) || (r.t === 'img' && r.away !== undefined)
+const copied = (p: Paragraph): boolean => p.runs.every(copiedRun)
 
 /** the table of a paste that is one table of several cells, and nothing else (a single cell is text) */
 function cellsOnly(items: PastedPara[]): PastedPara | undefined {
@@ -3512,6 +3559,39 @@ function cellsOnly(items: PastedPara[]): PastedPara | undefined {
 }
 
 type RichParaLike = Parameters<NonNullable<Parameters<typeof opInsertRuns>[4]>[number]>[0]
+
+/** a picture of a paste that says it is one of this document (see own-pictures.ts) */
+type Own = { own?: string }
+
+/** what the pictures of one copy may take together as `data:` addresses: their characters, and the pixels drawn for them (at the key press, about 50 ms a million) */
+const MAX_COPIED = { chars: 16_000_000, pixels: 1 << 24 }
+
+/**
+ * The picture of the document that `img` shows as a `data:` address, for what is pasted elsewhere: an SVG is shown from
+ * one; any other (the PNG of an inserted SVG too) is drawn off the page, as a copy cannot wait for the part's bytes.
+ * Undefined: not shown, or more than there is `room` for.
+ */
+function pictureAddress(img: HTMLImageElement | undefined, own: string, room: { chars: number; pixels: number }): string | undefined {
+  let url = img?.src
+  if (!img || !url) return undefined
+  if (!url.startsWith('data:')) {
+    const { naturalWidth: w, naturalHeight: h } = img
+    if (!w || !h || w * h > room.pixels) return undefined
+    room.pixels -= w * h
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    try {
+      canvas.getContext('2d')!.drawImage(img, 0, 0)
+      url = canvas.toDataURL(/\.jpe?g$/i.test(own.split('"')[1] ?? '') ? 'image/jpeg' : 'image/png')
+    } catch {
+      return undefined
+    }
+  }
+  if (url.length > room.chars) return undefined
+  room.chars -= url.length
+  return url
+}
 
 /** the bytes of a data: URL as a Blob of its type; null when it is not a picture or cannot be read */
 function dataBlob(url: string): Blob | null {

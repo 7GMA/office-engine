@@ -652,9 +652,12 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       continue
     }
     if (r.t === 'img') {
-      const url = images?.get(r.target)
-      if (!url) continue
-      const img = `<img src="${url}" alt="${hEsc(r.alt ?? '')}" width="${Math.round((r.w * 96) / 72)}" height="${Math.round((r.h * 96) / 72)}">`
+      // (on the clipboard of the editor, a picture of the document has its key, see docx/own-pictures.ts, and for
+      // other programs its `data:` address where the editor had one to give)
+      const { own, data } = clipboard ? (r as { own?: string; data?: string }) : {}
+      const url = own ? data : images?.get(r.target)
+      if (!url && !own) continue
+      const img = `<img${own ? ` data-oe-own="${hEsc(own)}"` : ''}${url ? ` src="${url}"` : ''} alt="${hEsc(r.alt ?? '')}" width="${Math.round((r.w * 96) / 72)}" height="${Math.round((r.h * 96) / 72)}">`
       out += safeHref(r.href) ? `<a href="${hEsc(r.href!)}">${img}</a>` : img
       continue
     }

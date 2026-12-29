@@ -16,6 +16,8 @@ import {
 import type { Theme } from '../theme'
 import { DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
+import { dropUnused } from './unused'
+import { svgBlipExt } from '../ooxml'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { noGrid } from './table-fit'
 import { columnsBefore, fileTable, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
@@ -29,7 +31,7 @@ import type {
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
 import { dict } from '../dict'
 import { MC_NS, mathOmml, OE_NS } from '../math/omml'
-import { hash128, hexOf } from '../hash'
+import { hash128, hash128Bytes, hexOf } from '../hash'
 
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 const NUMBERING_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering'
@@ -1709,7 +1711,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           })
       } else if (run.obj === 'image') {
         piece(undefined, run.lk, run.tc, () => {
-          body += imageRunXml(W, run.rid, run.w, run.h, `${DRAWING_SLOT}${spec.pid}.${pictures++}`, run.name, run.alt)
+          body += imageRunXml(W, run.rid, run.w, run.h, `${DRAWING_SLOT}${spec.pid}.${pictures++}`, run.name, run.alt, doc.svgOf.get(run.rid))
           map.push({ cm: run.cm })
         })
       } else if (run.obj === 'away') {
@@ -1763,10 +1765,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
                   setAttr(n, 'cy', cy)
                 }
                 if (run.alt !== undefined && (l === 'docPr' || (l === 'cNvPr' && /\sid\s*=/.test(n.a)))) setAttr(n, 'descr', run.alt || undefined)
-                if (run.rid && l === 'blip') {
-                  const m = /([\w.-]+):embed\s*=/.exec(n.a)
-                  setAttr(n, m ? `${m[1]}:embed` : 'r:embed', run.rid)
-                }
+                if (run.rid && l === 'blip') replaceBlip(n, run.rid, doc.svgOf.get(run.rid))
               }, DOCX_UNDERSTOOD)
             }
             if (run.set) formatRuns((own = own === src ? clone(src) : own), run.set, W)
@@ -2425,6 +2424,77 @@ function editVmlPicture(shape: RNode, data: RNode, run: { size?: [number, number
   }
 }
 
+/** the start tags that carry what names a picture or an object: a drawing's `docPr`, a VML shape, an embedded object */
+const NAMING = /<(?:(?:[\w.-]+:)?docPr|v:(?:shape|rect|roundrect|oval|line|polyline|curve|arc|image|group)|o:OLEObject)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/g
+
+const attr = (tag: string, name: string) => new RegExp(`(\\s${name}\\s*=\\s*["'])([^"']*)`).exec(tag)?.[2]
+const withAttr = (tag: string, name: string, value: string) => tag.replace(new RegExp(`(\\s${name}\\s*=\\s*["'])[^"']*`), (_, head: string) => head + value)
+
+/**
+ * A picture or an embedded object of the file pasted beside itself is its own XML again. Each one more than the file has
+ * gets an id of its own (a drawing's, a VML shape's and what points at that, an object's: Word wants them distinct), and
+ * an embedded object a part of its own, or editing one would edit both. `pkg`: the package being saved.
+ */
+async function ownCopies(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  const had = new Map<string, number>()
+  const used = new Set<string>()
+  // (what a tag is told by: the kind of name, and the name)
+  const names = (tag: string): [string, string | undefined][] =>
+    tag.startsWith('<o:')
+      ? [['object', attr(tag, 'ObjectID')], ['part', attr(tag, 'r:id')]]
+      : [[tag.startsWith('<v:') ? 'shape' : 'drawing', attr(tag, 'id')]]
+  for (const item of doc.items)
+    for (const [tag] of item.matchAll(NAMING))
+      for (const [kind, name] of names(tag)) {
+        if (name === undefined) continue
+        had.set(`${kind} ${name}`, (had.get(`${kind} ${name}`) ?? 0) + 1)
+        used.add(name)
+      }
+  const tags = [...xml.matchAll(NAMING)]
+  for (const [tag] of tags) for (const name of [attr(tag, 'id'), attr(tag, 'o:spid'), attr(tag, 'ObjectID')]) if (name !== undefined) used.add(name)
+  const met = new Map<string, number>()
+  const more = (kind: string, name: string | undefined) => {
+    if (name === undefined) return false
+    const n = (met.get(`${kind} ${name}`) ?? 0) + 1
+    met.set(`${kind} ${name}`, n)
+    return n > Math.max(1, had.get(`${kind} ${name}`) ?? 0)
+  }
+  let next = 7001
+  const fresh = (prefix: string) => {
+    while (used.has(prefix + next)) next++
+    used.add(prefix + next)
+    return prefix + next
+  }
+  // the name each shape met last goes by now: what points at it (`ShapeID`) follows it
+  const shapes = new Map<string, string>()
+  let out = ''
+  let from = 0
+  for (const m of tags) {
+    let tag = m[0]
+    if (tag.startsWith('<v:')) {
+      const id = attr(tag, 'id')
+      const now = more('shape', id) ? fresh(/^(_x0000_[a-z])\d+$/.exec(id!)?.[1] ?? `${id}_`) : id
+      if (id !== undefined) shapes.set(id, now!)
+      if (now !== id) {
+        tag = withAttr(tag, 'id', now!)
+        if (attr(tag, 'o:spid') !== undefined) tag = withAttr(tag, 'o:spid', fresh('_x0000_s'))
+      }
+    } else if (tag.startsWith('<o:')) {
+      const shape = attr(tag, 'ShapeID')
+      if (shape !== undefined && shapes.has(shape)) tag = withAttr(tag, 'ShapeID', shapes.get(shape)!)
+      if (more('object', attr(tag, 'ObjectID'))) tag = withAttr(tag, 'ObjectID', fresh('_'))
+      const rid = attr(tag, 'r:id')
+      if (more('part', rid)) {
+        const r = (await pkg.rels(doc.mainPath)).get(rid!)
+        if (r && !r.external && pkg.has(r.target)) tag = withAttr(tag, 'r:id', await pkg.addRel(doc.mainPath, r.type, await pkg.clonePart(r.target, () => false)))
+      }
+    } else if (more('drawing', attr(tag, 'id'))) tag = withAttr(tag, 'id', fresh(''))
+    out += xml.slice(from, m.index) + tag
+    from = m.index + m[0].length
+  }
+  return out + xml.slice(from)
+}
+
 /** the first id after those of the drawings of the body as the file has it (7001 at least, as the editor always wrote) */
 function drawingBase(doc: DocxDocument): number {
   let max = 7000
@@ -2432,7 +2502,7 @@ function drawingBase(doc: DocxDocument): number {
   return max + 1
 }
 
-function imageRunXml(W: string, rid: string, w: number, h: number, id: string, name = 'Picture', alt?: string): string {
+function imageRunXml(W: string, rid: string, w: number, h: number, id: string, name = 'Picture', alt?: string, svg?: string): string {
   const cx = Math.round(w * 12700)
   const cy = Math.round(h * 12700)
   const A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
@@ -2444,24 +2514,51 @@ function imageRunXml(W: string, rid: string, w: number, h: number, id: string, n
     `<${W}r><${W}drawing><wp:inline xmlns:wp="${WP}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/>` +
     `<wp:effectExtent l="0" t="0" r="0" b="0"/><wp:docPr id="${id}" name="${n} ${id}"${descr}/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="${A}" noChangeAspect="1"/></wp:cNvGraphicFramePr>` +
     `<a:graphic xmlns:a="${A}"><a:graphicData uri="${PIC}"><pic:pic xmlns:pic="${PIC}"><pic:nvPicPr><pic:cNvPr id="${id}" name="${n}"${descr}/><pic:cNvPicPr/></pic:nvPicPr>` +
-    `<pic:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
+    `<pic:blipFill><a:blip r:embed="${rid}"${svg ? `>${svgBlipExt(svg)}</a:blip>` : '/>'}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
     `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></${W}drawing></${W}r>`
   )
+}
+
+/**
+ * Makes `a:blip` show the picture `rid` (`svg`: its SVG version). Where that is another picture than the blip had, what
+ * the old one had beside it (its SVG, the layers of its effects) goes: Word would draw the SVG in place of the new one.
+ */
+function replaceBlip(blip: RNode, rid: string, svg: string | undefined) {
+  const m = /([\w.-]+):embed\s*=/.exec(blip.a)
+  const embed = m ? `${m[1]}:embed` : 'r:embed'
+  if (getAttr(blip, embed) === rid) return
+  setAttr(blip, embed, rid)
+  const list = kidOf(blip, 'extLst')
+  if (list) list.c = list.c.filter((c) => !(isNode(c) && /:(?:embed|link)\s*=/.test(serialize(c))))
+  if (list && !list.c.some(isNode)) blip.c = blip.c.filter((c) => c !== list)
+  if (!svg) return
+  const added = rootEl(parseRaw(svgBlipExt(svg)))!
+  const into = kidOf(blip, 'extLst')
+  if (into) into.c.push(...added.c)
+  else blip.c.push(added)
+  blip.self = false
 }
 
 const IMAGE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'
 const HYPERLINK_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink'
 const IMG_TYPES: Record<string, string> = dict({ png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml', webp: 'image/webp' })
 
-/** Adds an image part to the document; returns its relationship id and part path. */
-export async function addImage(doc: DocxDocument, bytes: Uint8Array, ext: string): Promise<{ rid: string; path: string }> {
+/**
+ * Adds an image part to the document; returns its relationship id and part path. `svg`: the picture is an SVG and
+ * `bytes` its raster, which the file names first (Word and every other program draw it), the SVG beside it.
+ */
+export async function addImage(doc: DocxDocument, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<{ rid: string; path: string }> {
+  const beside = svg && (await addImage(doc, svg, 'svg'))
   ext = ext.toLowerCase().replace('jpeg', 'jpg')
   if (!IMG_TYPES[ext]) throw new Error(`Unsupported image type .${ext}`)
-  const path = doc.pkg.contentName('word/media', 'image', bytes, ext)
+  // (the raster of an SVG is named for that SVG too: another that draws the same, or the raster inserted by itself,
+  // is another picture of the document)
+  const path = doc.pkg.contentName('word/media', svg ? `image-${hexOf(hash128Bytes(svg), 16)}` : 'image', bytes, ext)
   doc.pkg.setPart(path, bytes)
   await doc.pkg.ensureDefaultType(ext, IMG_TYPES[ext])
   const rid = await doc.pkg.addRel(doc.mainPath, IMAGE_REL, path)
   doc.rels = await doc.pkg.rels(doc.mainPath)
+  if (beside) doc.svgOf.set(rid, beside.rid)
   doc.markEdited()
   return { rid, path }
 }
@@ -3343,6 +3440,21 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (cell.rowSpan > 1) cont.set(g, { end: ri + cell.rowSpan, span, cell, tc: mine ?? sourceAt(cell.src) })
       g += span
     }
+    // the columns it leaves out after its last cell: what the grid has beyond that cell now (their width, as above)
+    const after = kidOf(trPr, 'gridAfter')
+    const had = after ? columnsBefore(getAttr(after, val, true), oldCols.length) : 0
+    if (had) {
+      const n = Math.max(0, cols.length - g)
+      const tail = kidOf(trPr, 'wAfter')
+      if (!n) removeKids(trPr!, (l) => l === 'wAfter' || l === 'gridAfter')
+      else {
+        setAttr(after!, W + 'val', String(n))
+        if (tail && widthOf(cols, g, n) !== widthOf(oldCols, oldCols.length - had, had)) {
+          setAttr(tail, W + 'w', String(widthOf(cols, g, n)))
+          setAttr(tail, W + 'type', 'dxa')
+        }
+      }
+    }
     tr.c = rewrite(tr.c, kept ? cellsOf[row.src!] : [], tcs, (tc) => (claimed.has(tc) ? [] : marksOf(tc)))
     tr.self = false
     trs.push(kept ? { of: kept, xml: kept } : { xml: serialize(tr), item: like && items.get(like)?.item })
@@ -3919,12 +4031,14 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
  * what it saves later is what a copy that never saved does (comments whose text was gone at one save are in the next
  * one when an undo brought it back).
  */
-async function savedPackage(doc: DocxDocument): Promise<OpcPackage> {
+async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcPackage> {
   if (!doc.ready) throw new Error('Document is still loading')
   const { body, comments } = await savedParts(doc)
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
-  if (body !== undefined) pkg.setPart(doc.mainPath, body)
+  // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownCopies(pkg, doc, body))
+  if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }
 
@@ -3950,8 +4064,9 @@ export function docxPlaces(doc: DocxDocument): Record<number, number[]> {
   return out
 }
 
-export async function saveDocx(doc: DocxDocument): Promise<Blob> {
-  return (await savedPackage(doc)).save(DOCX_MIME)
+/** `keepUnused`: with what was deleted still in its parts (see `dropUnused`): for a writer that compares the parts */
+export async function saveDocx(doc: DocxDocument, keepUnused = false): Promise<Blob> {
+  return (await savedPackage(doc, keepUnused)).save(DOCX_MIME)
 }
 
 /** a main part without the marks of a Markdown file (see `Run.mk` of markdown/held): they are the editor's alone */

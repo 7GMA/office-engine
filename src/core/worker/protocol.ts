@@ -158,7 +158,8 @@ export interface Methods {
   'docx.start'(): void
   'docx.edit'(op: EditOp): EditResult
   'docx.table'(op: TableOp): EditResult
-  'docx.image'(bytes: ArrayBuffer, ext: string): { rid: string; path: string }
+  /** `svg`: the SVG that `bytes` is the raster of, kept beside it */
+  'docx.image'(bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): { rid: string; path: string }
   'docx.link'(url: string): string
   /** id of a built-in paragraph style, created in styles.xml when missing */
   'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[] }
@@ -250,7 +251,7 @@ export interface Methods {
   'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   'pptx.slides'(op: SlideOp): PresentationMeta
-  'pptx.image'(index: number, bytes: ArrayBuffer, ext: string): string
+  'pptx.image'(index: number, bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): string
   /** undo (or redo) the last edit; `meta` when it changed the slide list */
   'pptx.undo'(redo?: boolean): { index: number; model: SlideModel; meta?: PresentationMeta } | null
   /** how many edits `pptx.undo` can take back, and bring back */
