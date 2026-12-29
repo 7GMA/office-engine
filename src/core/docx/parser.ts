@@ -547,11 +547,10 @@ export function collectParas(roots: XEl[], into = new Map<XEl, number>()): Map<X
   return into
 }
 
-/** the look of a list marker: the paragraph mark's (`markRs`) with its level's, never underlined or highlighted */
+/** the look of a list marker: the paragraph mark's (`markRs`) with its level's, never underlined, highlighted, boxed or widened */
 export function markerLook(markRs: RunStyle, levelRs: RunStyle | undefined): RunStyle {
   const ms = merge<RunStyle>(markRs, levelRs)
-  delete ms.u
-  delete ms.hl
+  for (const k of ['u', 'uc', 'hl', 'bdr', 'em', 'cw'] as const) delete ms[k]
   return ms
 }
 
@@ -1067,8 +1066,16 @@ export class Converter {
     if (s.vanish) return keep()
     if (r.c.some((c) => c.n === 'ruby')) {
       // ruby: the base text is shown, the run with its annotation stays whole
-      const text = textOfRuns(kid(r, 'ruby')!.c.find((c) => c.n === 'rubyBase') ?? r)
-      sink.push({ t: 'ref', text, s, ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
+      const el = kid(r, 'ruby')!
+      const text = textOfRuns(kid(el, 'rubyBase') ?? r)
+      const guide = kid(el, 'rt')
+      const rt = guide ? textOfRuns(guide).replace(/\s+/g, ' ').trim() : ''
+      // (the size of the guide text is its runs' own, else that of the ruby, else half the text's)
+      const pr = kid(el, 'rubyPr')
+      const own = readRPr(kid(kid(guide, 'r'), 'rPr'), this.theme)
+      const sz = own.sz ?? (num(kid(pr, 'hps')?.a.val) ?? 0) / 2
+      const { u, uc, hl, shd, bdr, pos, em, ...look } = s
+      sink.push({ t: 'ref', text, s, ...(rt ? { ruby: { text: rt, s: { ...look, ...own, sz: sz || (s.sz ?? 11) / 2 } } } : {}), ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
     // a column break, a break that clears a float, an absolute position tab: the run is kept whole (the text model has only '\n' and '\t')

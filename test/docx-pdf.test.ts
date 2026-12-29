@@ -112,6 +112,93 @@ async function broken(p: Paragraph, width: number): Promise<{ text: string[]; li
   return { text, lines: ls }
 }
 
+describe('rarer character formats (#326)', () => {
+  const r = (text: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`
+  const page = async (runs: string, parts: DocxParts = {}) => (await layout(`<w:p>${runs}</w:p>${para('next')}`, parts))[0]
+  /** the paths drawn after the page itself: the box of each, with the color of its line or fill */
+  const paths = (p: Page) =>
+    p.items.slice(1).flatMap((it) => {
+      if (it.t !== 'path') return []
+      const [xs, ys] = [it.d.flatMap((s) => ('x' in s ? [s.x] : [])), it.d.flatMap((s) => ('y' in s ? [s.y] : []))]
+      const paint = it.fill ?? it.stroke!.paint
+      return [{ x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)], color: paint.t === 'color' ? [paint.color.r, paint.color.g, paint.color.b] : [] }]
+    })
+  const BOX = '<w:bdr w:val="single" w:sz="8" w:space="0" w:color="00FF00"/>'
+
+  test('an underline has its own color, the line through the text that of the text', async () => {
+    const p = await page(r('ab', '<w:u w:val="single" w:color="FF0000"/><w:strike/>') + r('cd', '<w:u w:val="single" w:color="auto"/>'))
+    expect(paths(p).map((x) => x.color)).toEqual([[255, 0, 0], [0, 0, 0], [0, 0, 0]])
+  })
+
+  test('one box around neighbours that have the same; text stands where it does without it', async () => {
+    const p = await page(r('a') + r('bc', BOX) + r('de', `${BOX}<w:b/>`) + r('f') + r('g', BOX))
+    // (four lines each, half a line of 1 pt outside the text)
+    const ps = paths(p)
+    expect(ps.length).toBe(8)
+    expect(ps[0].x.map((x) => Math.round(x))).toEqual([96 + 16 - 1, 96 + 5 * 16 + 1])
+    expect(ps[4].x.map((x) => Math.round(x))).toEqual([96 + 6 * 16 - 1, 96 + 7 * 16 + 1])
+    expect(ps.every((x) => x.color.join() === '0,255,0')).toBe(true)
+    expect(lines(p)[0]).toMatchObject({ x: 96, text: 'abcdefg', end: 96 + 7 * 16 })
+    // (not where a style's is taken off)
+    const styles = `<w:style w:type="character" w:styleId="K"><w:name w:val="K"/><w:rPr>${BOX}</w:rPr></w:style>`
+    expect(paths(await page(r('a', '<w:rStyle w:val="K"/>'), { styles })).length).toBe(4)
+    expect(paths(await page(r('a', '<w:rStyle w:val="K"/><w:bdr w:val="nil"/>'), { styles })).length).toBe(0)
+  })
+
+  test('raised and lowered text make their line higher', async () => {
+    const at = async (v: string) => {
+      const p = await page(r('a') + r('b', `<w:position w:val="${v}"/>`))
+      const y = (t: string) => texts(p.items).find((x) => x.text === t)!.y
+      return [y('b') - y('a'), y('next') - y('a')].map((x) => Math.round(x * 10) / 10)
+    }
+    expect(await at('0')).toEqual([0, 16])
+    expect(await at('12')).toEqual([-8, 16])
+    expect(await at('-12')).toEqual([8, 24])
+    const p = await page(r('b', '<w:position w:val="12"/>'))
+    expect(texts(p.items).find((x) => x.text === 'next')!.y - texts(p.items)[0].y).toBeCloseTo(24, 1)
+  })
+
+  test('letters of another width take that much of the line, and are stretched', async () => {
+    const wide = (p: Page) => p.items.flatMap((it) => (it.t === 'group' ? [it.transform] : []))
+    const p = await page(r('ab ', '<w:w w:val="200"/>') + r('c'))
+    expect(wide(p)).toEqual([[2, 0, 0, 1, 96, 0]])
+    expect(texts(p.items).find((x) => x.text === 'c')!.x).toBe(96 + 2 * 32 + 16)
+    // (38 characters of 16 px are a line of 624 px; half of that when they are twice as wide)
+    expect(lines(await page(r('a'.repeat(39), '<w:w w:val="200"/>'))).filter((l) => /^a/.test(l.text)).map((l) => l.text.length)).toEqual([19, 19, 1])
+    for (const v of ['0', '-5', '601', 'x', '100']) expect(wide(await page(r('ab', `<w:w w:val="${v}"/>`)))).toEqual([])
+  })
+
+  test('an emphasis mark over each letter, none over spaces and punctuation', async () => {
+    const p = await page(r('ab c,', '<w:em w:val="dot"/>'))
+    expect(paths(p).map((x) => (x.x[0] + x.x[1]) / 2)).toEqual([96 + 8, 96 + 24, 96 + 32 + 8 + 8])
+    expect(paths(p)[0].y[1]).toBeLessThan(lines(p)[0].y - 12)
+    const under = await page(r('ab', '<w:em w:val="underDot"/>'))
+    expect(paths(under)[0].y[0]).toBeGreaterThan(lines(under)[0].y)
+    expect(paths(await page(r('ab', '<w:em w:val="none"/>'))).length).toBe(0)
+  })
+
+  test('the letters under an effect are no text to copy', async () => {
+    const p = await page(r('ab', '<w:emboss/>') + r('cd', '<w:outline/>'))
+    const ts = texts(p.items).filter((x) => x.text !== 'next')
+    expect(ts.map((x) => [x.text, !!x.echo, !!x.outline])).toEqual([['ab', true, false], ['ab', true, false], ['ab', false, false], ['cd', false, true]])
+    // (letters of the color of the paper, but not where they have one)
+    expect(ts[2].fill).toMatchObject({ r: 255, g: 255, b: 255 })
+    expect(texts((await page(r('ab', '<w:emboss/><w:color w:val="FF0000"/>'))).items)[2].fill).toMatchObject({ r: 255, g: 0, b: 0 })
+  })
+
+  test('ruby: the guide text stands over the middle of its base, the wider one takes the room', async () => {
+    const ruby = (base: string, rt: string) => `<w:r><w:ruby><w:rubyPr><w:hps w:val="12"/></w:rubyPr><w:rt><w:r><w:t>${rt}</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>${base}</w:t></w:r></w:rubyBase></w:ruby></w:r>`
+    const p = await page(r('a') + ruby('BB', 'kk') + r('c') + ruby('D', 'kkkk') + r('e'))
+    const at = Object.fromEntries(texts(p.items).map((x) => [x.text, x]))
+    // (the guide text is 6 pt: 8 px a letter)
+    expect([at.BB.x, at.kk.x, at.c.x, at.D.x, at.kkkk.x, at.e.x]).toEqual([112, 120, 144, 168, 160, 192])
+    expect(at.kk.size).toBe(8)
+    expect(at.kk.y).toBeLessThan(at.BB.y - 12)
+    expect(at.next.y - at.a.y).toBeCloseTo(16, 3)
+    expect(at.a.y - 96).toBeGreaterThan(16)
+  })
+})
+
 describe('line breaking', () => {
   test('a line ends at the last space that fits; the spaces stay on it', async () => {
     // "aaa bbb ccc" is 3 + 3 + 3 characters and two spaces: 152 px

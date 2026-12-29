@@ -393,6 +393,26 @@
   animation: de-pulse 1.4s ease-in-out infinite;
 }
 @keyframes de-pulse { 50% { opacity: 0.45; } }
+/* a word of letters wider or narrower than their font's: set larger, drawn less high, its foot on the line (see `widened` in docx/render.tsx) */
+.de-wide {
+  display: inline-block;
+  margin-top: -0.3em;
+  line-height: 0;
+  text-indent: 0;
+  white-space: pre;
+  text-decoration: inherit;
+  transform-origin: 0 100%;
+}
+.de-wide::after { content: ''; display: inline-block; }
+/* letters with marks or guide text over them in a line of an exact height: a box of no height, whose foot is on the line */
+.de-flat {
+  display: inline-block;
+  height: 0;
+  margin-top: -4em;
+  line-height: 0;
+  text-indent: 0;
+  text-decoration: inherit;
+}
 .de-doc {
   color: var(--de-page-ink, #000);
   font-kerning: normal;

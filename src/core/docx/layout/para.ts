@@ -19,7 +19,8 @@ import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
 import { isSectionPages } from '../sections'
-import type { Block, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
+import { effectOf, hasRtl, type Effect } from '../charlook'
+import type { Block, Border, Inline, ListMarker, NoteRef, Paragraph, PTab, RunStyle, SymChar, TabLeader } from '../types'
 import { over, type Env, type FieldValues } from './env'
 
 export const PX = 96 / 72
@@ -65,6 +66,13 @@ export interface TextSeg {
   desc: number
   gap: number
   underline?: { kind: string; pos: number; th: number; color: Rgba }
+  /** the box around it (w:bdr) */
+  bdr?: Border
+  /** letters this many times as wide as their font has them (their advances are) */
+  wide?: number
+  /** the marks over or under its letters: how large (px), and the room they take of the line above and below the text */
+  marks?: { kind: NonNullable<RunStyle['em']>; size: number; up: number; down: number }
+  fx?: Effect
   strike?: { n: 1 | 2; pos: number; th: number }
   highlight?: Rgba
   href?: string
@@ -118,6 +126,31 @@ function awayBox(size: number, label: TextSeg[], dots: TextSeg[]): ObjSeg {
   }
 }
 
+/** between the text and the guide text of a ruby, in the list its measured parts are kept in */
+const GUIDE: TextSeg = { k: 'text', text: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
+
+/** text with its guide text over it (furigana, pinyin): as wide as the wider of the two, the other in the middle; no line ends in it */
+function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
+  const width = (segs: TextSeg[]) => segs.reduce((n, s) => n + s.adv.reduce((a, b) => a + b, 0), 0)
+  const most = (segs: TextSeg[], k: 'asc' | 'desc' | 'gap') => Math.max(0, ...segs.map((s) => s[k]))
+  const [wt, wg] = [width(text), width(guide)]
+  const w = Math.max(wt, wg)
+  const [asc, desc] = [most(text, 'asc'), most(guide, 'desc')]
+  const draw = (segs: TextSeg[], x: number, y: number, out: DrawItem[]) => {
+    segs.forEach((s, si) => (x = emit(out, s, 0, s.text.length, x, y, () => 0, { tabs: new Map() } as Line, si)))
+  }
+  return {
+    k: 'obj',
+    w,
+    asc: asc + desc + most(guide, 'asc'),
+    text: { asc, desc: most(text, 'desc'), gap: most(text, 'gap') },
+    draw: (x, baseline, out) => {
+      draw(text, x + (w - wt) / 2, baseline, out)
+      draw(guide, x + (w - wg) / 2, baseline - asc - desc, out)
+    },
+  }
+}
+
 /** a picture, a chart, a text box in the line: drawn by itself */
 export interface ObjSeg {
   k: 'obj'
@@ -127,6 +160,9 @@ export interface ObjSeg {
   /** `room`: the width of the line it stands on */
   draw(x: number, baseline: number, out: DrawItem[], room?: number): void
   href?: string
+  /** it is text (with ruby over it): the metrics of that, which the line has as it has those of the text beside it */
+  text?: { asc: number; desc: number; gap: number }
+  bdr?: Border
   /** its embedding level where the paragraph's directions were resolved (as a text's `lvl`): it stands with the text around it */
   lvl?: number
 }
@@ -383,6 +419,7 @@ type TextExtra = { href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean;
  */
 async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra & { dirs?: Uint8Array; base?: 0 | 1 }): Promise<TextSeg[]> {
   const { dirs: given, base = 0, ...rest } = extra
+  if (s.cw && hasRtl(text)) s = { ...s, cw: undefined }
   const dirs = given && given.length === text.length ? given : base || RTL.test(text) ? resolveBidi(text, base) : undefined
   if (!dirs) return measureOne(env, text, s, rest)
   const out: TextSeg[] = []
@@ -411,12 +448,14 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   const shown = s.caps ? text.toUpperCase() : text
   const sizeNominal = look.size
   const size = s.va ? sizeNominal * (2 / 3) : sizeNominal
-  const rise = s.va === 'sup' ? sizeNominal * 0.33 : s.va === 'sub' ? -sizeNominal * 0.14 : 0
+  const rise = (s.va === 'sup' ? sizeNominal * 0.33 : s.va === 'sub' ? -sizeNominal * 0.14 : 0) + (s.pos ?? 0) * PX
   const weight = s.b ? 700 : 400
   // character spacing as Word allows it (-1584 to 1584 pt)
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
-  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing })
+  // (letters of another width: measured as they are, then all made wider with what is between them)
+  const wide = s.cw ?? 1
+  const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, kerning: false, ligatures: false, letterSpacing: spacing / wide })
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -426,7 +465,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
       const k = size / p.font.unitsPerEm
       const r = p.run
       const clusters = r.clusters.map((c) => c + p.from)
-      const advances = r.advances.map((a) => a * k)
+      const advances = r.advances.map((a) => a * k * wide)
       clusters.forEach((c, i) => ((adv[c] += advances[i]), (starts[c] = 1)))
       const synthetic = { bold: weight >= 600 && p.font.weight < 600, italic: !!s.i && !p.font.italic }
       pieces.push({
@@ -463,7 +502,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         const c = composedAt(shown, i)
         if (c && c.end <= p.to && c.text.length === 1 && stdCode(c.text.charCodeAt(0)) !== 0x3f) (cp = c.text.charCodeAt(0)), (next = c.end)
         const code = stdCode(cp)
-        const w = (stdAdvance(cp, code, !!s.b) * size) / 1000 + (isHidden(cp) ? 0 : spacing)
+        const w = ((stdAdvance(cp, code, !!s.b) * size) / 1000) * wide + (isHidden(cp) ? 0 : spacing)
         glyphs.push(code)
         advances.push(w)
         clusters.push(i)
@@ -481,7 +520,8 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   // tracked changes as the view shows them: inserted text underlined, deleted text struck through, in the author's color
   const tc = extra.tc
   const tcColor = tc ? (color(env.authorColor(tc.author)) ?? look.color) : undefined
-  const fg = tcColor ?? look.color
+  const fx = effectOf(s)
+  const fg = tcColor ?? color(fx?.ink) ?? look.color
   const u = s.u && s.u !== 'none' ? s.u : tc?.k === 'ins' ? 'single' : undefined
   const seg: TextSeg = {
     k: 'text',
@@ -495,7 +535,11 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     asc: metrics.asc,
     desc: metrics.desc,
     gap: metrics.gap,
-    ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: fg } } : {}),
+    ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: tcColor ?? color(s.uc) ?? fg } } : {}),
+    ...(s.bdr ? { bdr: s.bdr } : {}),
+    ...(s.cw ? { wide } : {}),
+    ...(s.em ? { marks: { kind: s.em, size, up: s.em === 'underDot' ? 0 : (metrics.asc + metrics.desc) / 2, down: s.em === 'underDot' ? (metrics.asc + metrics.desc) / 2 : 0 } } : {}),
+    ...(fx ? { fx } : {}),
     ...(s.strike || s.dstrike || tc?.k === 'del' ? { strike: { n: s.dstrike ? 2 : 1, pos: metrics.st[0], th: metrics.st[1] } } : {}),
     ...(s.hl || s.shd ? { highlight: color(s.hl ?? s.shd) } : {}),
     ...(extra.href ? { href: extra.href } : {}),
@@ -846,6 +890,14 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           break
         }
         const text = x.ptab ? '\t' : x.fld ? (f.late(x.fld, x.text) ?? x.text) : x.text
+        if (x.ruby && text) {
+          const { text: guide, s: look } = x.ruby
+          const measure = async () => [...(await measureText(env, text, x.s, { tc: x.tc })), GUIDE, ...(await measureText(env, guide, look, { tc: x.tc }))]
+          const all = await once(x, measure)
+          const d = dirs.get(ri)?.[0]
+          segs.push({ ...rubyBox(all.slice(0, all.indexOf(GUIDE)), all.slice(all.indexOf(GUIDE) + 1)), ...(x.s.bdr ? { bdr: x.s.bdr } : {}), ...(d !== undefined ? { lvl: levelOf(d, base) } : {}) })
+          break
+        }
         const math = !!x.math || !!x.eq
         const measure = async () => measureText(env, ...(x.sym ? await symbolIn(env, text, x.s, x.sym) : ([text, x.s] as const)), { ...(x.note ? { note: x.note } : {}), ...(x.ptab ? { ptab: x.ptab } : {}), tc: x.tc, math, dirs: dirs.get(ri), base })
         // (a note with a mark of its own, the text after it: nothing is drawn, the line calls the note all the same)
@@ -967,10 +1019,12 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   let obj = 0
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
-      if (s.k === 'obj') obj = Math.max(obj, s.asc)
-      else if (b > a || s.text.length === 0) {
-        asc = Math.max(asc, s.asc + Math.max(0, s.rise))
-        desc = Math.max(desc, s.desc - Math.min(0, s.rise))
+      if (s.k === 'obj') {
+        obj = Math.max(obj, s.asc)
+        if (s.text) [asc, desc, gap] = [Math.max(asc, s.text.asc), Math.max(desc, s.text.desc), Math.max(gap, s.text.gap)]
+      } else if (b > a || s.text.length === 0) {
+        asc = Math.max(asc, s.asc + (s.marks?.up ?? 0) + Math.max(0, s.rise))
+        desc = Math.max(desc, s.desc + (s.marks?.down ?? 0) - Math.min(0, s.rise))
         gap = Math.max(gap, s.gap)
       }
     })
@@ -1140,7 +1194,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       x += s.w
       inked = x
       any = true
-      brk = { pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length }
+      if (!s.text || !NO_START.has(nextChar(segs, k + 1))) brk = { pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length }
       continue
     }
     const t = s.text
@@ -1307,7 +1361,21 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     // (in a right-to-left paragraph they hang out at the left)
     if (rtl) x -= trail
   }
+  /** the box being drawn around text (w:bdr): the parts beside each other that have the same are in one */
+  let box: { b: Border; x: number; top: number; bottom: number } | undefined
+  const close = (end: number) => {
+    if (box) out.push(...boxLines(box.b, box.x, end, box.top, box.bottom))
+    box = undefined
+  }
   for (const [s, a, b, si] of parts) {
+    const bdr = b > a ? s.bdr : undefined
+    if (box && (s.k === 'obj' || b > a) && !(bdr && sameBorder(bdr, box.b))) close(x)
+    if (bdr) {
+      const { rise, asc, desc } = s.k === 'obj' ? { rise: 0, ...s.text! } : s
+      box ??= { b: bdr, x, top: Infinity, bottom: -Infinity }
+      box.top = Math.min(box.top, baseline - rise - asc)
+      box.bottom = Math.max(box.bottom, baseline - rise + desc)
+    }
     if (s.k === 'obj') {
       s.draw(x, baseline, out, ln.w)
       const w = Math.min(s.w, ln.w)
@@ -1318,6 +1386,33 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
     x = emit(out, s, a, b, x, baseline, (i) => (stretch && s.text[i] === ' ' && stretchy(si, i) ? stretch : 0), ln, si, si < inkEnd.s || si < lastTab.s)
   }
+  close(x)
+}
+
+/** a border's line from (x1, y1) to (x2, y2): solid, double, dotted, dashed */
+export function borderLine(b: Border, x1: number, y1: number, x2: number, y2: number): DrawItem[] {
+  const c = color(b.color) ?? { r: 0, g: 0, b: 0, a: 1 }
+  const w = b.w * PX
+  const paint = { t: 'color' as const, color: c }
+  const d: Seg[] = [{ k: 'M', x: x1, y: y1 }, { k: 'L', x: x2, y: y2 }]
+  if (b.style === 'double') {
+    const t = Math.max(w / 3, 0.5)
+    const vertical = x1 === x2
+    const off = (w - t) / 2
+    const at = (o: number): Seg[] => (vertical ? [{ k: 'M', x: x1 + o, y: y1 }, { k: 'L', x: x2 + o, y: y2 }] : [{ k: 'M', x: x1, y: y1 + o }, { k: 'L', x: x2, y: y2 + o }])
+    return [{ t: 'path', d: at(-off), stroke: { paint, width: t } }, { t: 'path', d: at(off), stroke: { paint, width: t } }]
+  }
+  const dash = b.style === 'dotted' ? [w, w * 1.5] : b.style === 'dashed' ? [w * 4, w * 2] : undefined
+  return [{ t: 'path', d, stroke: { paint, width: w, ...(dash ? { dash } : {}) } }]
+}
+
+const sameBorder = (a: Border, b: Border) => a === b || (a.w === b.w && a.style === b.style && a.color === b.color && a.space === b.space)
+
+/** the four lines around text from `l` to `r`, outside it: the text stands where it does without them */
+function boxLines(b: Border, l: number, r: number, t: number, bottom: number): DrawItem[] {
+  const d = ((b.space ?? 0) + b.w / 2) * PX
+  const [x1, x2, y1, y2, half] = [l - d, r + d, t - d, bottom + d, (b.w * PX) / 2]
+  return [borderLine(b, x1 - half, y1, x2 + half, y1), borderLine(b, x1 - half, y2, x2 + half, y2), borderLine(b, x1, y1, x1, y2), borderLine(b, x2, y1, x2, y2)].flat()
 }
 
 const isParaEnd = (m: MPara, ln: Line) => ln.to.s >= m.segs.length
@@ -1398,20 +1493,25 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
       const endAt = clusterEnd(s, Math.max(first, last), to)
       const t = s.text.slice(Math.min(first, last), endAt)
       if (s.color.a > 0 && /\S/.test(text)) {
-        out.push({
+        // (letters of another width are drawn as they are, and stretched together)
+        const wide = s.wide
+        const item: Extract<DrawItem, { t: 'text' }> = {
           t: 'text',
-          x: px,
+          x: wide ? 0 : px,
           y,
           size: s.size,
           font: p.font,
           glyphs: [...glyphs],
-          advances: [...advances],
+          advances: wide ? advances.map((v) => v / wide) : [...advances],
           ...(p.dx ? { dx: [...dx], dy: [...dy] } : {}),
           text: t,
           clusters: clusters.map((c) => c - Math.min(first, last)),
           fill: s.color,
           ...(p.synthetic ? { synthetic: p.synthetic } : {}),
-        })
+        }
+        const items = s.fx ? effectItems(item, s.fx) : [item]
+        if (wide) out.push({ t: 'group', transform: [wide, 0, 0, 1, px, 0], items })
+        else out.push(...items)
       }
       glyphs.length = advances.length = clusters.length = dx.length = dy.length = 0
     }
@@ -1434,6 +1534,7 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
       glyphs.push(p.glyphs[i])
       advances.push(adv)
       clusters.push(c)
+      if (s.marks && s.starts[c] && /[\p{L}\p{N}\p{S}]/u.test(String.fromCodePoint(s.text.codePointAt(c)!))) out.push(emphasis(s, x + adv / 2, y))
       if (p.dx) dx.push(p.dx[i]), dy.push(p.dy![i])
       x += adv
       if (!isSpace(ch)) inkEnd = x
@@ -1459,6 +1560,36 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
     if (s.href) out.push({ t: 'link', x: startX, y: top, w, h, url: s.href })
   }
   return x
+}
+
+/** letters with an effect: those under them first (which are no text of their own, see `echo`), then the letters */
+function effectItems(item: Extract<DrawItem, { t: 'text' }>, fx: Effect): DrawItem[] {
+  const own = fx.line ? { ...item, fill: { ...item.fill, a: 0 }, outline: { color: item.fill, width: fx.line * item.size } } : item
+  return [...(fx.under ?? []).map(([x, y, c]) => ({ ...item, x: item.x + x * item.size, y: item.y + y * item.size, fill: color(c)!, echo: true })), own]
+}
+
+/** the mark over a letter whose middle is at `x` (or under it): a dot, a circle or a drop */
+function emphasis(s: TextSeg, x: number, y: number): DrawItem {
+  const { kind, size } = s.marks!
+  const paint = { t: 'color' as const, color: s.color }
+  const cy = kind === 'underDot' ? y + s.desc + size * 0.3 : y - s.asc - size * 0.22
+  const round = (r: number): Seg[] => {
+    const k = r * 0.5523
+    return [
+      { k: 'M', x: x + r, y: cy },
+      { k: 'C', x1: x + r, y1: cy + k, x2: x + k, y2: cy + r, x, y: cy + r },
+      { k: 'C', x1: x - k, y1: cy + r, x2: x - r, y2: cy + k, x: x - r, y: cy },
+      { k: 'C', x1: x - r, y1: cy - k, x2: x - k, y2: cy - r, x, y: cy - r },
+      { k: 'C', x1: x + k, y1: cy - r, x2: x + r, y2: cy - k, x: x + r, y: cy },
+      { k: 'Z' },
+    ]
+  }
+  if (kind === 'circle') return { t: 'path', d: round(size * 0.1), stroke: { paint, width: size * 0.035 } }
+  if (kind === 'comma') {
+    const r = size * 0.1
+    return { t: 'path', d: [{ k: 'M', x: x - r, y: cy - r }, { k: 'C', x1: x + r * 0.2, y1: cy - r, x2: x + r, y2: cy, x: x + r, y: cy + r }, { k: 'C', x1: x, y1: cy + r, x2: x - r, y2: cy + r * 0.2, x: x - r, y: cy - r }, { k: 'Z' }], fill: paint }
+  }
+  return { t: 'path', d: round(size * 0.07), fill: paint }
 }
 
 function clusterEnd(s: TextSeg, c: number, to: number): number {

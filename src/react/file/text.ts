@@ -52,6 +52,9 @@ class Cited {
   }
 }
 
+/** the text of a run; guide text over it (furigana, pinyin) is after it in parentheses, as Word writes it to a text file */
+const read = (r: Extract<Inline, { t: 'text' | 'ref' }>) => (r.t === 'ref' && r.ruby ? `${r.text}(${r.ruby.text})` : r.text)
+
 /** text as it reads with its tracked changes accepted: deleted text is left out; a TeX formula is its source, a field its result */
 const plain = (runs: Inline[], cited?: Cited) =>
   runs
@@ -62,7 +65,7 @@ const plain = (runs: Inline[], cited?: Cited) =>
       if (r.t === 'ref' && r.math) return mathSource(r.math)
       const note = cited?.of(r)
       // (a note with a mark of its own: the mark is the text after its reference)
-      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? r.text : `[${note}]`
+      return note === undefined || (r.t === 'ref' && r.own !== undefined) ? read(r) : `[${note}]`
     })
     .join('')
 
@@ -421,7 +424,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
     }
     // a script link is exported as its text
     const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
-    let text = r.t === 'field' ? (r.result ?? '') : r.text
+    let text = r.t === 'field' ? (r.result ?? '') : read(r)
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
     const seg: Seg = { t: 'text', text, b: !!r.s.b && !heading, i: !!r.s.i && !heading, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), href }
@@ -831,6 +834,10 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
         if (x.tc?.k !== 'del' && !x.s.vanish) inner += tagged(styled(x.text, x.s, heading, file, true), x, clipboard)
       }
       out += `<a href="${hEsc(href)}">${inner}</a>`
+      continue
+    }
+    if (r.t === 'ref' && r.ruby) {
+      out += `<ruby>${styled(r.text, r.s, heading, file)}<rp>(</rp><rt>${hEsc(r.ruby.text)}</rt><rp>)</rp></ruby>`
       continue
     }
     out += tagged(styled(r.text, r.s, heading, file), r, clipboard)

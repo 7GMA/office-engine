@@ -10,10 +10,10 @@ import type { DrawItem, Page, Seg } from '../../draw/types'
 import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
 import { placeFloat } from './place'
 import type { Block, DocxMeta, Float, NoteRef, PageSetup, Paragraph, Table } from '../types'
-import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
+import { boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
-import { blocksKey, breakPara, measurePara, mixedDirections, PX, sameWidths, type FloatObj, type Room } from './para'
+import { blocksKey, borderLine, breakPara, measurePara, mixedDirections, PX, sameWidths, type FloatObj, type Room } from './para'
 
 export interface FlowInput {
   blocks: Block[]

@@ -126,6 +126,7 @@ export function docxFonts(blocks: Iterable<Block>, into = new Set<string>()): Se
       for (const x of b.runs) {
         if (x.t === 'box') x.blocks.forEach(walk)
         else if ((x.t === 'text' || x.t === 'field' || x.t === 'ref') && x.s.font) into.add(x.s.font)
+        if (x.t === 'ref' && x.ruby?.s.font) into.add(x.ruby.s.font)
       }
     } else if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) c.blocks.forEach(walk)
   }

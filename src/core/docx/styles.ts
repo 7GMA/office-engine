@@ -4,6 +4,7 @@ import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict } from '../dict'
+import { widthOf } from './charlook'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -51,6 +52,8 @@ export function border(el: XEl | undefined): Border | undefined | null {
 export const borderCss = (b: Border | null | undefined): string | undefined =>
   b === null ? 'none' : b ? `${b.w}pt ${b.style} ${b.color}` : undefined
 
+const EMPHASIS: Record<string, RunStyle['em']> = dict({ dot: 'dot', comma: 'comma', circle: 'circle', underDot: 'underDot' })
+
 /** the font an rFonts element names (theme fonts resolved) */
 export function fontName(rf: XEl, theme: Theme): string | undefined {
   const th = rf.a.asciiTheme ?? rf.a.hAnsiTheme
@@ -77,7 +80,15 @@ export function readRPr(rPr: XEl | undefined, theme: Theme): RunStyle {
       case 'caps': s.caps = onOff(c); break
       case 'smallCaps': s.smallCaps = onOff(c); break
       case 'vanish': s.vanish = onOff(c); break
-      case 'u': s.u = c.a.val ?? 'single'; break
+      case 'u': s.u = c.a.val ?? 'single'; s.uc = hexColor(c.a.color); break
+      case 'outline': s.outline = onOff(c); break
+      case 'shadow': s.shadow = onOff(c); break
+      case 'emboss': s.emboss = onOff(c); break
+      case 'imprint': s.imprint = onOff(c); break
+      case 'bdr': s.bdr = border(c) ?? undefined; break
+      case 'position': { const v = num(c.a.val); if (v !== undefined) s.pos = v ? Math.max(-1584, Math.min(1584, v / 2)) : undefined; break }
+      case 'w': { const v = widthOf(c.a.val); if (v) s.cw = v === 1 ? undefined : v; break }
+      case 'em': s.em = EMPHASIS[c.a.val]; break
       case 'color': { const col = hexColor(c.a.val); if (col || c.a.val === 'auto') s.color = col; break }
       case 'sz': { const v = num(c.a.val); if (v) s.sz = v / 2; break }
       case 'rFonts': { const f = fontOf(c, theme); if (f) s.font = f; break }

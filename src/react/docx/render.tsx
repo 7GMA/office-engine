@@ -1,7 +1,8 @@
 import { awayLabel } from '../../core/docx/away'
-import { memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
-import type { DiagramModel, Float, Block, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
+import { effectOf, hasRtl } from '../../core/docx/charlook'
+import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { markOnly } from '../../core/docx/sections'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -102,11 +103,12 @@ export function runCss(s: RunStyle | undefined): CSSProperties {
   if (s.i) css.fontStyle = 'italic'
   else if (s.i === false) css.fontStyle = 'normal'
   const u = s.u && s.u !== 'none'
-  const deco = [u ? 'underline' : '', s.strike || s.dstrike ? 'line-through' : ''].filter(Boolean).join(' ')
+  const deco = [u ? 'underline' : '', (s.strike || s.dstrike) && !struckApart(s) ? 'line-through' : ''].filter(Boolean).join(' ')
   if (deco) css.textDecorationLine = deco
   else if (s.u === 'none' || s.strike === false) css.textDecorationLine = 'none'
   if (u && UNDERLINE_STYLE[s.u!]) css.textDecorationStyle = UNDERLINE_STYLE[s.u!]
-  if (s.dstrike) css.textDecorationStyle = 'double'
+  if (s.dstrike && !struckApart(s)) css.textDecorationStyle = 'double'
+  if (u && s.uc) css.textDecorationColor = cssColor(s.uc)
   // colors of the model come from the file, a peer or the clipboard: `background` would load a url() in one
   if (s.color) css.color = cssColor(s.color)
   else Object.assign(css, inkOver(runFill(s)))
@@ -117,7 +119,90 @@ export function runCss(s: RunStyle | undefined): CSSProperties {
   if (s.caps) css.textTransform = 'uppercase'
   if (s.smallCaps) css.fontVariant = 'small-caps'
   if (s.spacing) css.letterSpacing = `${s.spacing}pt`
+  // (raised letters make their line higher, as in Word; smaller ones are raised from where they stand)
+  if (s.pos) css.verticalAlign = s.va ? `calc(${s.va === 'sup' ? 0.51 : -0.31}em + ${s.pos}pt)` : `${s.pos}pt`
+  if (s.em) Object.assign(css, emphasis(s.em))
+  const fx = effectOf(s)
+  if (fx) {
+    if (fx.ink) css.color = fx.ink
+    if (fx.line) Object.assign(css, { WebkitTextStroke: `${fx.line}em currentColor`, WebkitTextFillColor: 'transparent' })
+    if (fx.under) css.textShadow = fx.under.map(([x, y, c]) => `${x}em ${y}em ${c}`).join(', ')
+  }
   return css
+}
+
+const emphasis = (em: NonNullable<RunStyle['em']>): CSSProperties => ({
+  textEmphasis: em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot',
+  textEmphasisPosition: em === 'underDot' ? 'under' : 'over',
+})
+/** the line through the text is not the color of the one under it: it is drawn by an element of its own (CSS has one color for both) */
+const struckApart = (s: RunStyle) => !!s.uc && !!s.u && s.u !== 'none' && (!!s.strike || !!s.dstrike)
+
+/**
+ * The box around a run (w:bdr). It takes no room of the line: what it adds on a side goes off its margin there. `l`,
+ * `r`: the text beside it has the same box, which goes on around it.
+ */
+function boxCss(b: Border, l: boolean, r: boolean): CSSProperties {
+  const line = `${b.w}pt ${b.style} ${cssColor(b.color) ?? 'currentColor'}`
+  const space = b.space ?? 0
+  const out = `${-(b.w + space)}pt`
+  return {
+    borderTop: line,
+    borderBottom: line,
+    paddingTop: `${space}pt`,
+    paddingBottom: `${space}pt`,
+    ...(l ? {} : { borderLeft: line, paddingLeft: `${space}pt`, marginLeft: out }),
+    ...(r ? {} : { borderRight: line, paddingRight: `${space}pt`, marginRight: out }),
+    boxDecorationBreak: 'clone',
+    WebkitBoxDecorationBreak: 'clone',
+  }
+}
+/** the sides ('l', 'r') on which the run beside run `i` has the same box */
+function boxSides(runs: Inline[], i: number): string {
+  const own = JSON.stringify(boxOf(runs[i]))
+  const same = (step: number) => {
+    let k = i + step
+    // (a run with nothing in it is not between the two)
+    while (runs[k]?.t === 'text' && !(runs[k] as { text: string }).text) k += step
+    const b = boxOf(runs[k])
+    return !!b && JSON.stringify(b) === own
+  }
+  return `${same(-1) ? 'l' : ''}${same(1) ? 'r' : ''}`
+}
+const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'text' || x.t === 'ref' || x.t === 'field') ? x.s.bdr : undefined)
+/** the style of a run with its box, `sides` of which its neighbours go on with */
+const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => (s.bdr ? { ...css, ...boxCss(s.bdr, sides.includes('l'), sides.includes('r')) } : css)
+
+/** the pieces a line can be broken between: spaces, each ideograph with the marks that stay beside it, words up to a hyphen or a slash (60 letters of one at the most) */
+const PIECES = new RegExp(
+  '[ \\u3000]+|[\\p{Ps}\\p{Pi}]*[HAN][\\p{M}\\p{Pe}\\p{Pf}、。，．・：；？！ー]*|[^ \\u3000HAN\\-\\u2010\\u2013\\u2014/]{1,60}[\\-\\u2010\\u2013\\u2014/]*|[\\-\\u2010\\u2013\\u2014/]+'.replaceAll('HAN', '\\u2e80-\\u2fff\\u3001-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef'),
+  'gu',
+)
+
+/**
+ * Text with letters wider or narrower than their font's (w:w): each word set as many times larger, which makes it that
+ * wide, and drawn that many times less high. (A transform needs a box, and a line is not broken in one: so each word is
+ * one. Right-to-left words would then stand in the wrong order: that text keeps its width, in the PDF too.)
+ */
+function widened(node: ReactNode, cw: number, flat?: CSSProperties): ReactNode {
+  const fontSize = `${cw}em`
+  return inPieces(node, (w, key) => {
+    if (/^[ \u3000]/.test(w)) return <span key={key} style={{ fontSize, lineHeight: 0 }}>{w}</span>
+    const word = <span key={key} className="de-wide" style={{ ...flat, fontSize, transform: `scaleY(${+(1 / cw).toFixed(4)})` }}>{w}</span>
+    return flat ? <span key={key} className="de-flat">{word}</span> : word
+  })
+}
+function inPieces(node: ReactNode, draw: (piece: string, key: string) => ReactNode): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{inPieces(x as ReactNode, draw)}</Fragment>)
+  if (typeof node !== 'string' || !node || hasRtl(node)) return node
+  return node.split(/([\n\t])/).map((line, k) => (line === '\n' || line === '\t' ? line : (line.match(PIECES) ?? []).map((w, i) => draw(w, `${k}.${i}`))))
+}
+
+/** the text of a run as it is drawn, where its look needs elements inside. `exact`: marks over the letters must not make the line higher (`.de-flat`) */
+function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
+  const flat = exact && s.em ? emphasis(s.em) : undefined
+  const text = s.cw ? widened(node, s.cw, flat) : flat ? inPieces(node, (w, key) => (/^[ \u3000]/.test(w) ? w : <span key={key} className="de-flat"><span style={flat}>{w}</span></span>)) : node
+  return struckApart(s) ? <span style={{ textDecorationLine: 'line-through', textDecorationStyle: s.dstrike ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span> : text
 }
 
 function lineHeight(ps: ParaStyle): string | number | undefined {
@@ -144,7 +229,9 @@ function exactFont(p: Paragraph): CSSProperties | undefined {
 }
 /** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
 const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
-const inExact = (css: CSSProperties, exact: boolean | undefined): CSSProperties => (exact ? { ...EXACT, ...css } : css)
+/** (raised text is moved in it: what stands higher on a line makes it grow; marks are drawn by the elements inside, see `letters`) */
+const inExact = (css: CSSProperties, exact: boolean | undefined, s?: RunStyle): CSSProperties =>
+  exact ? { ...EXACT, ...css, ...(s?.pos ? { verticalAlign: s.va && (s.va === 'sup' ? 'super' : 'sub'), position: 'relative', bottom: `${s.pos}pt` } : {}), ...(s?.em ? { textEmphasis: undefined } : {}) } : css
 /** (what has lines of its own in it: the font only) */
 const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
 
@@ -425,7 +512,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; /** in lines of an exact height (see `exactFont`) */ exact?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, box, exact }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = {
@@ -441,12 +528,12 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       const span = (
         <span
           data-o={o}
-          style={inExact(tc ? trackCss(tc, runCss(x.s)) : runCss(x.s), exact)}
+          style={boxed(inExact(tc ? trackCss(tc, runCss(x.s)) : runCss(x.s), exact, x.s), x.s, box)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {pieces ?? (tabs ? tabPieces(x.text) : x.text)}
+          {letters(x.s, pieces ?? (tabs ? tabPieces(x.text) : x.text), exact)}
         </span>
       )
       return linked(ctx, x.href, span)
@@ -454,8 +541,8 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
     case 'field': {
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={inExact(runCss(x.s), exact)}>
-          {v}
+        <span {...obj} style={boxed(inExact(runCss(x.s), exact, x.s), x.s, box)}>
+          {letters(x.s, String(v), exact)}
         </span>
       )
     }
@@ -463,8 +550,17 @@ function InlineView({ x, ctx, o, pieces, tabs, exact }: { x: Inline; ctx: Render
       if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s)} sz={x.s.sz} exact={exact} />
       return (
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact)}>
-          {tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text}
+        <span {...obj} data-note={ctx.web && x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(x.s), outline: 'none' } : runCss(x.s), exact, x.s), x.s, box)}>
+          {x.ruby ? (
+            <span className={exact ? 'de-flat' : undefined}>
+              <ruby style={{ whiteSpace: 'nowrap' }}>
+                {letters(x.s, x.text)}
+                <rt style={runCss(x.ruby.s)}>{x.ruby.text}</rt>
+              </ruby>
+            </span>
+          ) : (
+            letters(x.s, tabs ? tabPieces(x.text, x.ptab, x.tabs) : x.text, exact)
+          )}
         </span>
       )
     case 'img': {
@@ -626,7 +722,7 @@ function ParaView({ p, ctx, pa, sp, from = 0, to, height }: { p: Paragraph; ctx:
     if (b > a || (n === 0 && first && last)) {
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
-      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} exact={exact} />)
+      runs.push(<InlineView key={i} x={x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={boxOf(x) && boxSides(p.runs, i)} exact={exact} />)
     }
     o += n
   })

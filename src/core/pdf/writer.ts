@@ -601,8 +601,8 @@ class PdfWriter {
     const k = it.size / font.unitsPerEm
     // a glyph stands for one text in the whole file: where this text has it stand for another (a ligature of the font
     // and the one character U+FB01), the text is given as it is
-    const actual = it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
-    if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(it.text)}>>BDC`)
+    const actual = item.echo || it.glyphs.length < item.glyphs.length || it.glyphs.some((g, i) => use.glyphs.get(g) !== texts[i])
+    if (actual) ctx.ops.push(`/Span<</ActualText ${pdfString(item.echo ? '' : it.text)}>>BDC`)
     this.glyphText(it, ctx, use.name, (g) => (use.sub!.glyphs.get(g) ?? 0).toString(16).padStart(4, '0'), (g) => font.advanceOf(g) * k)
     if (actual) ctx.ops.push('EMC')
   }

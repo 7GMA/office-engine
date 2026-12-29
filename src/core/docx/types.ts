@@ -19,6 +19,20 @@ export interface RunStyle {
   smallCaps?: boolean
   vanish?: boolean
   spacing?: number
+  /** the color of the underline (w:u w:color), where it is not that of the text */
+  uc?: string
+  /** a box around the text (w:bdr): one around neighbours that have the same */
+  bdr?: Border
+  /** pt the text stands above its line, below it when under 0 (w:position) */
+  pos?: number
+  /** how wide the letters are, 1 as their font has them (w:w) */
+  cw?: number
+  /** marks over each letter, or dots under it (w:em) */
+  em?: 'dot' | 'comma' | 'circle' | 'underDot'
+  outline?: boolean
+  shadow?: boolean
+  emboss?: boolean
+  imprint?: boolean
 }
 
 export interface Border {
@@ -265,9 +279,10 @@ type InlineRun =
    */
   /**
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
-   * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation
+   * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation.
+   * `ruby`: the guide text over it (furigana, pinyin)
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string; cm?: string[] }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; ruby?: { text: string; s: RunStyle }; lk?: string; cm?: string[] }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
