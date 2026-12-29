@@ -34,7 +34,7 @@ const failure = async (p: Promise<unknown>) => p.then(() => null, (e: Error) => 
 describe('xlsx data validation', () => {
   test('the lists of a file are read: what a cell takes, typed in the rule or held by cells', async () => {
     const o = await open()
-    expect(await rule(o, 'B3')).toEqual({ type: 'list', dropdown: true, values: ['Red', 'Green', 'Blue'], strict: true })
+    expect(await rule(o, 'B3')).toEqual({ type: 'list', prompt: { title: 'Color', text: 'One of three' }, dropdown: true, values: ['Red', 'Green', 'Blue'], strict: true })
     expect(await rule(o, 'C2')).toEqual({ type: 'list', dropdown: true, source: '$E$1:$E$5', strict: false })
     // the other kinds are told, and nothing more
     expect(await rule(o, 'G4')).toEqual({ type: 'whole' })

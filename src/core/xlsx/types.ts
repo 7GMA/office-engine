@@ -282,6 +282,11 @@ export interface CellDetail {
   links?: CellLink[]
   /** the rule the file gives the cell for what may be typed in it, when it has one */
   validation?: CellValidation
+  /**
+   * the formula that fills this cell and others: where it is, and the cells it fills. `spills`: a dynamic one, whose
+   * values spill over the cells beside it (none: an array formula entered over them)
+   */
+  filled?: { formula: string; r: number; c: number; range: Range; spills?: boolean }
 }
 
 /** the data validation of a cell. Only a list is understood: the other kinds are kept in the file, and not enforced. */
@@ -296,6 +301,8 @@ export interface CellValidation {
   source?: string
   /** a list: a value outside it is refused when typed (its error alert is on, of the kind that stops) */
   strict?: boolean
+  /** the message shown when the cell is selected (Excel's "Input message"), when the rule has one */
+  prompt?: { title?: string; text?: string }
 }
 
 /** the list of values cells take: typed (`values`) or held by cells (`source`); see the `validate` operation */

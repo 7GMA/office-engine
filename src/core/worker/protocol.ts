@@ -235,6 +235,10 @@ export interface Methods {
   'xlsx.figures'(sheet: number, at: { r: number; c: number }, of: RangeStats, shown?: ShownSigns): Pick<RangeStats, 'sumText' | 'averageText'>
   /** the defined names and tables a formula of the sheet can use: offered while one is typed */
   'xlsx.names'(sheet: number): BookName[]
+  /** the name of exactly these cells: a defined name, or the table whose data they are */
+  'xlsx.nameOf'(sheet: number, range: Range): string | undefined
+  /** the cells a text names, read at `at`: an address (`B7`, `'Sheet 2'!A1:C9`, `A:A`), a defined name (of several areas: the first), a table */
+  'xlsx.placeOf'(sheet: number, text: string, at: { r: number; c: number }): (Range & { sheet: number }) | undefined
   /** the last row a double-click on the fill handle fills down to: the neighbouring data's end, else null */
   'xlsx.fillTarget'(sheet: number, range: Range): number | null
   /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */

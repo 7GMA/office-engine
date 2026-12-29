@@ -1401,14 +1401,14 @@ export class XlsxWorkbook {
   /** the chart sheet the file was saved on */
   activeChart?: string
 
-  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables */
-  bookNames(sheet: number): BookName[] {
+  /** the names a formula of sheet `sheet` can use, by the alphabet: the defined ones (its own over the workbook's) and the tables (`tables`) */
+  bookNames(sheet: number, tables = true): BookName[] {
     const out: BookName[] = []
     for (const list of this.names.values()) {
       const n = list.find((x) => x.local === sheet) ?? list.find((x) => x.local === undefined)
       if (n && !n.hidden) out.push({ name: n.name, of: n.text })
     }
-    for (const t of this.tables) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
+    for (const t of tables ? this.tables : []) out.push({ name: t.name, of: `${quoteSheet(t.sheet)}!${colName(t.c0)}${t.r0 + 1}:${colName(t.c1)}${t.r1 + 1}` })
     return out.sort((a, b) => (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1))
   }
 
@@ -2522,9 +2522,23 @@ export class XlsxWorkbook {
     const rule = d.validations.length ? validationAt(d.validations, r, c) : undefined
     if (rule) out = { ...(out ?? { value: '', type: 'empty' }), validation: cellValidation(rule, r, c) }
     if (!withLinks) return out
+    const filled = this.filledCell(d, r, c)
+    if (filled) out = { ...(out ?? { value: '', type: 'empty' }), filled }
     const links = await linksAt(this, sheet, d, r, c, formula || undefined, t === T_SST || t === T_STR ? out?.value : undefined)
     if (!links.length) return out
     return { ...(out ?? { value: '', type: 'empty' }), links }
+  }
+
+  /** the formula that fills cell (r, c) with others: an array formula, or a dynamic one that spills */
+  private filledCell(d: SheetData, r: number, c: number): CellDetail['filled'] {
+    for (const [key, g] of d.arrays) {
+      if (r < g.r0 || r > g.r1 || c < g.c0 || c > g.c1 || (g.r0 === g.r1 && g.c0 === g.c1)) continue
+      // (a formula that is not shown in its own cell, or a cell that shows nothing: neither says it here)
+      const text = this.hides(d, key) || this.hides(d, r * MAX_COL + c) ? undefined : formulaAt(d, key)
+      if (!text) return undefined
+      return { formula: '=' + stripFunctionPrefixes(text), r: Math.floor(key / MAX_COL), c: key % MAX_COL, range: { r0: g.r0, c0: g.c0, r1: g.r1, c1: g.c1 }, ...(d.dynamic.has(key) ? { spills: true } : {}) }
+    }
+    return undefined
   }
 
   /** the addresses the cells of rows [r0, r1) link to (see `hrefsIn`) */
