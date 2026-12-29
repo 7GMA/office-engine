@@ -13,7 +13,7 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { SheetDrawing } from '../xlsx/drawings'
 import type { PortablePages } from '../draw/portable'
@@ -193,8 +193,10 @@ export interface Methods {
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
   'xlsx.drawings'(sheet: number): SheetDrawing[]
-  /** cells whose shown value (or formula) contains the text */
+  /** cells whose shown value (or formula) contains the text, in row order: the first 20,000 */
   'xlsx.find'(sheet: number, query: string, opts?: FindOptions): FindMatch[]
+  /** as `xlsx.find`, with how many there are: those from `part.from` on among the matches of the rows from `part.r0` on */
+  'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
   /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front), after a byte order mark: `sep` a comma, a semicolon or a tab */
   'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */

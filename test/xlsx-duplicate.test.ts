@@ -4,6 +4,7 @@ import { Engine } from '../src/core/worker/engine'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
+import { COPY_LONG, COPY_PAGED } from '../src/core/xlsx/types'
 import { assertPackageClosed, unzipBlob } from './package-closed'
 import { book, rows } from './xlsx-builder'
 
@@ -216,4 +217,47 @@ describe('the name a workbook keeps for a filter is what the sheet\'s filter say
     await duplicate(o)
     expect(await filterNames(o)).toEqual([both[1]])
   })
+})
+
+describe('duplicate a sheet of a text file (#739)', () => {
+  const csv = (rows: number) => new Blob(['a,b\n' + Array.from({ length: rows - 1 }, (_, i) => `${i},x`).join('\n') + '\n'])
+  const openCsv = async (rows: number, params: Record<string, unknown> = {}) => {
+    const events: { event: string; data: any }[] = []
+    const engine = new Engine((event, data) => events.push({ event, data }))
+    await engine.open(csv(rows), { name: 'a.csv', ...params })
+    return { engine, events }
+  }
+  const cellsOf = async (engine: Engine, sheet: number) => {
+    await engine.call('xlsx.load', [sheet])
+    const b: any = await engine.call('xlsx.block', [sheet, 0, 40])
+    return b.rows.map((r: any) => r.cells.map((c: any) => c[1]))
+  }
+
+  test('a copy with every row, asked for at once, and edited on its own', async () => {
+    const o = await openCsv(30)
+    // (the rows are not read yet: they are waited for, and are nowhere but in the model)
+    const res: any = await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+    expect(res.sheets.map((s: any) => s.name)).toEqual(['a', 'a (2)'])
+    expect(await cellsOf(o.engine, 1)).toEqual(await cellsOf(o.engine, 0))
+    expect((await cellsOf(o.engine, 1)).length).toBe(30)
+    await o.engine.call('xlsx.set', [1, [{ r: 1, c: 1, input: 'copy' }]])
+    expect((await cellsOf(o.engine, 0))[1]).toEqual(['0', 'x'])
+    const saved = (await o.engine.call('save', [])) as Blob
+    const re = await open(saved, 1)
+    await re.load(0)
+    const copied: any = await re.engine.call('xlsx.block', [1, 0, 40])
+    expect(copied.rows.length).toBe(30)
+    expect(copied.rows.slice(0, 3).map((r: any) => r.cells.map((c: any) => c[1]))).toEqual([['a', 'b'], ['0', 'copy'], ['1', 'x']])
+  })
+
+  test('a sheet read by pages is refused, with the reason', async () => {
+    const o = await openCsv(5000, { residentCells: 1000, pageRows: 1024 })
+    await o.engine.call('xlsx.load', [0])
+    await expect(o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])).rejects.toThrow(COPY_PAGED)
+  })
+
+  test('a sheet with more rows than a workbook holds is refused: the copy would end at the limit', async () => {
+    const o = await openCsv(1_048_578)
+    await expect(o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])).rejects.toThrow(COPY_LONG)
+  }, 60_000)
 })
