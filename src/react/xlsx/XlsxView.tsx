@@ -1287,9 +1287,50 @@ function openable(l: CellLink): string | undefined {
 
 /** the width of the card of a cell's links */
 const LINK_CARD_W = 340
+/** width of the input message of a cell, at most */
+const PROMPT_W = 260
 
 /** height the list of a cell's values takes at most (px): past it, it scrolls */
 const LIST_CARD_H = 240
+
+/**
+ * The Name box: the address or the name of what is selected; an address or a name typed in it is gone to with Enter.
+ * The text is shown as text, and the field lies over it, seen while it is typed in.
+ */
+function NameBox({ text, onGo, onLeave }: { text: string; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
+  const str = useStrings()
+  const [typed, setTyped] = useState<string | null>(null)
+  return (
+    <div className="de-fx-ref" title={text}>
+      <span aria-hidden>{text}</span>
+      <input
+        aria-label={str.xlsx.nameBox}
+        value={typed ?? text}
+        spellCheck={false}
+        autoComplete="off"
+        autoCapitalize="off"
+        enterKeyHint="go"
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => setTyped(e.target.value)}
+        onBlur={() => setTyped(null)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return
+          if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            setTyped(null)
+            onLeave()
+          } else if (e.key === 'Enter') {
+            e.preventDefault()
+            const el = e.currentTarget
+            if (typed === null || !typed.trim()) return onLeave()
+            void onGo(typed).then((went) => (went ? setTyped(null) : el.select()))
+          }
+        }}
+      />
+    </div>
+  )
+}
 
 /**
  * The links of the selected cell, under it (as in Google Sheets): each opens (a web page in a new tab, a mail to
@@ -1914,6 +1955,23 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const toLastRow = sel.whole === 'col' || sel.whole === 'all'
   useEffect(() => onSelection(rect, { r: act.r, c: act.c }, toLastRow), [onSelection, rect.r0, rect.c0, rect.r1, rect.c1, act.r, act.c, toLastRow]) // eslint-disable-line react-hooks/exhaustive-deps
   const oneCell = isOneCell(rect, s.merges)
+  // the name of the cells selected, in the Name box instead of their address
+  const [named, setNamed] = useState<{ of: string; name?: string } | null>(null)
+  const pickedAt = { r0: rect.r0, c0: rect.c0, r1: sel.whole === 'col' ? MAX_ROW : rect.r1, c1: sel.whole === 'row' ? MAX_COL : rect.c1 }
+  const pickedKey = `${sid}:${pickedAt.r0}:${pickedAt.c0}:${pickedAt.r1}:${pickedAt.c1}`
+  useEffect(() => {
+    let live = true
+    const ask = (g: Range) => client.call('xlsx.nameOf', place(), g)
+    void (async () => {
+      // (a merged cell is named by all of its cells, or by its first)
+      const name = (await ask(pickedAt)) ?? (oneCell && actM ? await ask({ r0: act.r, c0: act.c, r1: act.r, c1: act.c }) : undefined)
+      if (live) setNamed(name ? { of: pickedKey, name } : null)
+    })().catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [client, pickedKey, oneCell, s.edits, store.edits]) // eslint-disable-line react-hooks/exhaustive-deps
+  const selectedName = named?.of === pickedKey ? named.name : undefined
   // What a command is used on later (after a wait, at the end of a drag) is kept as what was meant, the selection or its
   // whole range: a rectangle taken now stops at the rows there are now.
   const selRef = useRef(rect)
@@ -2342,6 +2400,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const [c0, c1] = [Math.max(at.c0, cc0 - 1), Math.min(at.c1 + 1, cc1 + 2)]
       if (r0 < r1 && c0 < c1) out.push(<div key="taken" className="de-taken" style={{ left: colAxis.pos(c0) - ox - 1, top: rowAxis.pos(r0) - oy - 1, width: colAxis.pos(c1) - colAxis.pos(c0) + 1, height: rowAxis.pos(r1) - rowAxis.pos(r0) + 1 }} />)
     }
+    // the cells the formula of the active one spills over
+    const over = detail?.filled?.spills ? detail.filled.range : undefined
+    if (over) {
+      const [r0, r1] = [Math.max(over.r0, rr0 - 1), Math.min(over.r1 + 1, rr1 + 2)]
+      const [c0, c1] = [Math.max(over.c0, cc0 - 1), Math.min(over.c1 + 1, cc1 + 2)]
+      if (r0 < r1 && c0 < c1) out.push(<div key="filled" className="de-filled" style={{ left: colAxis.pos(c0) - ox - 1, top: rowAxis.pos(r0) - oy - 1, width: colAxis.pos(c1) - colAxis.pos(c0) + 1, height: rowAxis.pos(r1) - rowAxis.pos(r0) + 1 }} />)
+    }
     // the fill handle: the corner of the selection, dragged to copy it down or to the right
     if (editable && !edit && !fillRef.current && rect.r1 >= rr0 && rect.r1 <= rr1 && rect.c1 >= cc0 && rect.c1 <= cc1 && rect.r1 - rect.r0 < 5000 && rect.c1 - rect.c0 < 200) {
       out.push(<div key="fillh" data-fill className="de-fill-handle" style={{ left: colAxis.pos(rect.c1 + 1) - ox - 4, top: rowAxis.pos(rect.r1 + 1) - oy - 4 }} />)
@@ -2625,8 +2690,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const to = { r: all.col ? Math.max(0, s.rows - 1) : (g.to ?? g).r, c: all.row ? Math.max(0, s.cols - 1) : (g.to ?? g).c }
     // (selected already: the active cell stays)
     if (rect.r0 !== g.r || rect.c0 !== g.c || rect.r1 !== to.r || rect.c1 !== to.c || sel.whole !== whole) setSel({ ar: g.r, ac: g.c, fr: to.r, fc: to.c, whole })
-    if (!g.to || !inView(g.r, g.c, to.r, to.c)) scrollIntoView(g.r, g.c)
+    // (past the end of the sheet as it is drawn: the grid is as large as that only once the cell is selected)
+    if (g.r >= rowAxis.count || g.c >= colAxis.count) far.current = { r: g.r, c: g.c }
+    else if (!g.to || !inView(g.r, g.c, to.r, to.c)) scrollIntoView(g.r, g.c)
   }, [going, sized]) // eslint-disable-line react-hooks/exhaustive-deps
+  const far = useRef<{ r: number; c: number } | null>(null)
+  useLayoutEffect(() => {
+    const at = far.current
+    if (!at || act.r !== at.r || act.c !== at.c) return
+    far.current = null
+    scrollIntoView(at.r, at.c)
+  })
 
   /** the cell a link of the workbook leads to: selected and in view, on its sheet */
   const gotoPlace = (to: { sheet: number; r: number; c: number }) => {
@@ -2634,7 +2708,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const c = Math.min(Math.max(0, to.c), MAX_COL)
     if (to.sheet === sheet) {
       setSel({ ar: r, ac: c, fr: r, fc: c })
-      scrollIntoView(r, c)
+      if (r >= rowAxis.count || c >= colAxis.count) far.current = { r, c }
+      else scrollIntoView(r, c)
       focusGrid()
       return
     }
@@ -2643,6 +2718,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     t.goto = { r, c }
     store.focusGrid = true
     onSheet(to.sheet)
+  }
+
+  /** the place a text typed in the Name box names: selected and in view, on its sheet; none: said, and the text stays to be put right */
+  const gotoText = async (text: string): Promise<boolean> => {
+    const to = await client.call('xlsx.placeOf', place(), text, act).catch(() => undefined)
+    // (cells on a hidden sheet are not gone to, as by a link)
+    if (!to || meta.sheets[to.sheet]?.hidden) {
+      setToast(str.xlsx.noPlace(text.trim()))
+      return false
+    }
+    const one = to.r0 === to.r1 && to.c0 === to.c1
+    const t = store.sheet(to.sheet)
+    t.goto = { r: to.r0, c: to.c0, ...(one ? {} : { to: { r: to.r1, c: to.c1 } }) }
+    if (to.sheet === place()) {
+      store.emit()
+      focusGrid()
+    } else {
+      store.focusGrid = true
+      onSheet(to.sheet)
+    }
+    return true
   }
 
   const cellAt = (clientX: number, clientY: number, el: HTMLElement) => {
@@ -3896,7 +3992,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       openFilter(act.c)
       return
     }
-    if (e.key === 'Escape' && linkCard) setLinkOff(true)
+    if (e.key === 'Escape' && (linkCard || promptCard)) setLinkOff(true)
     const moves: Record<string, [number, number]> = {
       ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1],
       PageDown: [pageRows(1, e.shiftKey), 0], PageUp: [pageRows(-1, e.shiftKey), 0],
@@ -4723,7 +4819,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   const box = edit && own ? cellBox(edit.r, edit.c) : null
-  const fx = edit ? edit.value : shown(detail, act.r, act.c)
+  // (a cell another one's formula fills has no content of its own: the bar shows that formula, greyed)
+  const filler = !edit && detail?.filled && (detail.filled.r !== act.r || detail.filled.c !== act.c) ? detail.filled : undefined
+  const fx = edit ? edit.value : filler ? filler.formula : shown(detail, act.r, act.c)
   const editKeys = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!edit || e.nativeEvent.isComposing || e.keyCode === 229) return
     const mod = e.metaKey || e.ctrlKey
@@ -4985,6 +5083,34 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  // what the file says to enter in the selected cell (the input message of its validation), beside the cell: also
+  // while it is typed in, until a list or the help for a formula takes the place
+  let promptCard: ReactNode = null
+  const prompt = (oneCell || edit) && !sel.whole && (!linkOff || edit) && !ctx && !resizing && !fillTo && !list && !assist && !(edit && edit.sheet !== sid) ? detail?.validation?.prompt : undefined
+  if (prompt) {
+    const b = cellBox(act.r, act.c)
+    const shown = b.x + b.w > HW + (act.c >= fc ? fw : 0) && b.x < size.w && b.y + b.h > HH + (act.r >= fr ? fh : 0) && b.y < size.h
+    if (shown) {
+      const w = Math.min(PROMPT_W, size.w - HW - 8)
+      // (under the editor of the cell while it is open, which may be larger than the cell)
+      const [y, h] = editing ? [edStyle!.top as number, edStyle!.height as number] : [b.y, b.h]
+      const left = Math.max(HW, Math.min(b.x + 12, size.w - w - 8))
+      // (the card of its links is under the cell: over it then)
+      const over = y - HH > 60 && (!!linkCard || size.h - y - h < Math.min(120, y - HH))
+      // (a view with little room over and under the cell, a phone on its side: beside it)
+      const right = b.x + b.w + (listRule ? 32 : 8)
+      const beside = !editing && Math.max(y - HH, size.h - y - h) < 120 && right + w + 8 < size.w
+      const pos: CSSProperties = beside ? { left: right, top: HH + 4, maxHeight: size.h - HH - 8 } : over ? { left, bottom: size.h - y + 6, maxHeight: y - HH - 8 } : { left, top: y + h + 6, maxHeight: Math.max(40, size.h - y - h - 10) }
+      if (over || beside || !linkCard)
+        promptCard = (
+          <div id={`${gridId}-prompt`} className="de-prompt-card" style={{ ...pos, maxWidth: w }}>
+            {prompt.title && <b>{prompt.title}</b>}
+            {prompt.text}
+          </div>
+        )
+    }
+  }
+
   const editableNow = useRef(editable)
   editableNow.current = editable
   // read-only from now on: what was typed while editing was allowed is written, as when its field is left (a value
@@ -5038,6 +5164,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       address(act.r, act.c),
       text || (detailReady && str.xlsx.cellBlank),
       detail?.formula && str.xlsx.cellFormula,
+      filler && str.xlsx.cellFilled(address(filler.r, filler.c)),
       cmAt(act.r, act.c) && str.xlsx.cellComment,
       detail?.links?.length && str.xlsx.cellLink,
     ].filter(Boolean).join(', ')
@@ -5048,13 +5175,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     <>
       {/* data-shown: the cell whose content the bar shows, once it is read (what tests wait for) */}
       <div className="de-fx" data-shown={detailReady ? `${colName(sel.ac)}${sel.ar + 1}` : undefined}>
-        <div className="de-fx-ref">
-          {oneCell ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`}
-        </div>
+        <NameBox text={selectedName ?? (oneCell ? address(sel.ar, sel.ac) : `${address(rect.r0, rect.c0)}:${address(rect.r1, rect.c1)}`)} onGo={gotoText} onLeave={focusGrid} />
         {editable ? (
           <textarea
             ref={fxRef}
-            className="de-fx-val de-fx-input"
+            className={filler ? 'de-fx-val de-fx-input de-fx-ghost' : 'de-fx-val de-fx-input'}
             value={fx}
             rows={1}
             wrap="off"
@@ -5082,7 +5207,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             }}
           />
         ) : (
-          <div className="de-fx-val" title={fx}>
+          <div className={filler ? 'de-fx-val de-fx-ghost' : 'de-fx-val'} title={fx}>
             {fx}
           </div>
         )}
@@ -5196,6 +5321,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
                 autoCapitalize="off"
                 aria-label={editing ? str.xlsx.cell : selectionLabel()}
                 aria-controls={gridId}
+                aria-describedby={promptCard ? `${gridId}-prompt` : undefined}
                 // no on-screen keyboard until a cell is being edited (it would open as the sheet does)
                 inputMode={edit ? undefined : 'none'}
                 value={editing ? edit.value : sinkText}
@@ -5231,6 +5357,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               </div>
             )}
             {linkCard}
+            {promptCard}
             {filterCard}
           </div>
         </div>

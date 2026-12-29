@@ -15,6 +15,7 @@ import { XlsxEditor } from '../xlsx/editor'
 import { readSheetDrawings } from '../xlsx/drawings'
 import { loadDelimited, readFields } from '../xlsx/import'
 import { signsOf } from '../xlsx/numfmt'
+import { nameOf, placeOfText } from '../xlsx/named'
 import type { BookOp, CellInput, FindOptions, FindPart, FmtPatch, Range, RangeStats, SetOptions, SheetOp, XlsxEditResult } from '../xlsx/types'
 import type { TextSize } from '../pptx/fit'
 import type { PParaSpec, ShapeOp, SlideOp } from '../pptx/types'
@@ -507,6 +508,12 @@ export class Engine {
         return this.need(this.xlsx).figures(args[0] as number, args[1] as { r: number; c: number }, args[2] as RangeStats, signsOf(args[3]))
       case 'xlsx.names':
         return this.need(this.xlsx).bookNames(args[0] as number)
+      case 'xlsx.nameOf':
+        return nameOf(this.need(this.xlsx), args[0] as number, args[1] as Range)
+      case 'xlsx.placeOf': {
+        const at = args[2] as { r: number; c: number }
+        return placeOfText(this.need(this.xlsx), args[0] as number, args[1] as string, at.r, at.c)
+      }
       case 'xlsx.fillTarget':
         return this.need(this.xlsx).fillTarget(args[0] as number, args[1] as Range)
       case 'xlsx.totals':
