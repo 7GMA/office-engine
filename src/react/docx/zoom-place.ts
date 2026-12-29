@@ -1,0 +1,84 @@
+/**
+ * The place that stays where it is on screen when the zoom changes: a point of the drawn pages, by the paragraph (else
+ * the page) it is in and how far into it.
+ */
+import type { Block } from '../../core/docx/types'
+
+export interface ZoomPlace {
+  /** the paragraph, by its block, the rest of its address and the character its part on the page starts at; none: the point is beside the text */
+  b?: Block
+  sub: string
+  from?: string
+  /** the page, from 1, and how far down it the point is (0…1), with what is left over beside it (px: the gap between pages does not zoom) */
+  page: number
+  down: number
+  over: number
+  /** how far into the paragraph, or the page, the point is (0…1), and how far beside it (px) */
+  fx: number
+  fy: number
+  left: number
+  /** where in the box it is, from its top left corner */
+  dx: number
+  dy: number
+  /** what it was taken for (see `DocxView`), and where the box was scrolled to once it was put back */
+  of: string
+  y?: number
+  tries: number
+}
+
+const at = (v: number, from: number, size: number) => (size > 0 ? Math.min(1, Math.max(0, (v - from) / size)) : 0)
+
+/** the place at the point (x, y) of the window; undefined when no page is drawn */
+export function placeAt(root: HTMLElement, sc: HTMLElement, blocks: Block[], x: number, y: number, of: string): ZoomPlace | undefined {
+  const box = sc.getBoundingClientRect()
+  let page: HTMLElement | undefined
+  let pr: DOMRect | undefined
+  let far = Infinity
+  for (const el of root.querySelectorAll<HTMLElement>(':scope > .de-page')) {
+    const r = el.getBoundingClientRect()
+    const d = Math.max(r.top - y, y - r.bottom, 0)
+    if (d < far) [page, pr, far] = [el, r, d]
+  }
+  if (!page || !pr) return
+  // (the innermost paragraph there: a cell's, not its table; of two columns the one under the point)
+  let el: HTMLElement | undefined
+  let r: DOMRect | undefined
+  let beside = Infinity
+  for (const p of page.querySelectorAll<HTMLElement>('[data-pa]')) {
+    const b = p.getBoundingClientRect()
+    if (b.top > y || b.bottom < y || p.closest('.de-head-copy')) continue
+    const d = Math.max(b.left - x, x - b.right, 0)
+    if (d <= beside) [el, r, beside] = [p, b, d]
+  }
+  const pa = el?.dataset.pa ?? ''
+  const bi = parseInt(pa, 10)
+  const own = r ?? pr
+  const fx = at(x, own.left, own.width)
+  return {
+    b: el && blocks[bi],
+    sub: pa.slice(String(bi).length),
+    from: el?.dataset.from,
+    page: Number(page.dataset.page),
+    down: at(y, pr.top, pr.height),
+    over: Math.min(0, y - pr.top) + Math.max(0, y - pr.bottom),
+    fx,
+    fy: at(y, own.top, own.height),
+    left: x - own.left - fx * own.width,
+    dx: x - box.left,
+    dy: y - box.top,
+    of,
+    tries: 0,
+  }
+}
+
+/** how far the place is from where it was in the box, as drawn now; undefined when it is not drawn */
+export function movedBy(root: HTMLElement, sc: HTMLElement, blocks: Block[], p: ZoomPlace): { x: number; y: number } | undefined {
+  const page = `.de-page[data-page="${p.page}"]`
+  const bi = p.b ? blocks.indexOf(p.b) : -1
+  const parts = bi < 0 ? [] : [...root.querySelectorAll<HTMLElement>(`[data-pa="${bi}${p.sub}"]`)].filter((e) => !e.closest('.de-head-copy'))
+  const el = bi < 0 ? root.querySelector<HTMLElement>(page) : (parts.find((e) => e.dataset.from === p.from) ?? parts[0])
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  const box = sc.getBoundingClientRect()
+  return { x: r.left + p.fx * r.width + p.left - box.left - p.dx, y: r.top + p.fy * r.height + (bi < 0 ? p.over : 0) - box.top - p.dy }
+}

@@ -22,6 +22,7 @@ import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, range
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
+import { movedBy, placeAt, type ZoomPlace } from './zoom-place'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
@@ -397,7 +398,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
   // the widest and the highest paper: what the box fits, and how far above the view a page may still reach into it
   const pageW = boxes.reduce((a, b) => Math.max(a, b.w * PX), 0)
   const pageH = boxes.reduce((a, b) => Math.max(a, b.h * PX), 0)
-  const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / pageW)) : 1
+  // (hidden, the box has no width: the pages stay as they were)
+  const fitted = useRef(1)
+  const fit = size.w ? Math.max(0.2, Math.min(2, (size.w - PAD * 2) / pageW)) : fitted.current
+  fitted.current = fit
   const z = zoom === 'fit' ? Math.min(fit, 1.25) : zoom
   const complete = !!done && st.frontier >= total && !stale.current.left
   /** a page's height at zoom 1: its paper's, or what a row taller than it needs */
@@ -531,6 +535,31 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     if (pi < 0) return
     scrollToY(blockTop(pi, bi) - h.dy)
     h.y = scroll.now()
+  })
+  // Another zoom (the control, *Fit* in a box of another width) keeps what is being read where it is on screen: looked
+  // up while the pages are still drawn at the zoom before (`zoomPlace`, below), and put back here, before anything is
+  // painted. It stays the place meant until the reader scrolls or goes elsewhere: zoomed in and out, the view is where it was
+  const zoomed = useRef<{ z: number; place?: ZoomPlace }>({ z }).current
+  useIsoLayoutEffect(() => {
+    const p = zoomed.place
+    const sc = scrollRef.current
+    const root = pagesRef.current
+    if (!p || p.tries < 0 || !sc || !root || !tops.length) return
+    // (scrolled by the reader while its page was on its way)
+    if (p.y !== undefined && Math.abs(scroll.now() - p.y) > 1) return void (zoomed.place = undefined)
+    held.current = null
+    const by = movedBy(root, sc, st.blocks, p)
+    if (by) {
+      scrollToY(scroll.now() + by.y, true)
+      sc.scrollLeft += by.x
+    } else {
+      // its page is not drawn yet: there by where it was on it, and by what is drawn after the next render
+      const pi = Math.min(p.page, tops.length) - 1
+      scrollToY(tops[pi] + p.down * pageHeights[pi] + p.over - p.dy, true)
+    }
+    p.y = scroll.now()
+    // (once more where the pages drawn changed with the scroll; to the end where a font that came has them measured again)
+    p.tries = by && (Math.abs(by.y) < 1 || p.tries > 3) && again.current.next < 0 ? -1 : p.tries + 1
   })
   // ---- the same document built again from its source (the Code pane): what the view before this one leaves ----
   /** the block at the top of the view and where it stands; nothing at the start of the document */
@@ -1722,6 +1751,39 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       publishFormat(null)
     }
   }, [ctl, editor, isEditing, publishFormat])
+
+  /** what stays in place at a zoom `k` times this one: `was`, the place of the last zoom, as long as nothing has moved since */
+  const zoomPlace = (was: ZoomPlace | undefined, k: number): ZoomPlace | undefined => {
+    const sc = scrollRef.current
+    const root = pagesRef.current
+    if (!sc || !root) return
+    const box = sc.getBoundingClientRect()
+    const seen = (r: DOMRect | undefined) => (r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right ? r : undefined)
+    const sel = isEditing ? editor.input.lastSel : null
+    const of = JSON.stringify([sel?.f, find.open && find.q && find.idx, jumpBi])
+    if (was?.y !== undefined && was.of === of && Math.abs(scroll.now() - was.y) <= 1) return { ...was, y: undefined, tries: 0 }
+    // what the reader is at, when it is in view: the caret, else the match of Find, else the heading gone to
+    let at: DOMRect | undefined
+    const caret = sel && domFromPos(root, sel.f)
+    if (caret) {
+      const range = document.createRange()
+      range.setStart(caret[0], caret[1])
+      // (none in an empty paragraph)
+      at = seen(range.getClientRects()[0] ?? (caret[0] instanceof Element ? caret[0] : caret[0].parentElement)?.closest('[data-pa]')?.getBoundingClientRect())
+    }
+    if (find.open) at ??= seen(shownRanges.current['de-find-cur']?.[0]?.getBoundingClientRect())
+    let y = at && (at.top + at.bottom) / 2
+    if (jumpBi >= 0) at ??= seen(root.querySelector(`[data-pa="${jumpBi}"]`)?.getBoundingClientRect())
+    // (a document at its start stays there, unless that takes the caret out of the view)
+    if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > sc.clientHeight)) return
+    y ??= at?.top
+    // else the middle of the view
+    return placeAt(root, sc, st.blocks, at?.left ?? box.left + sc.clientWidth / 2, y ?? box.top + sc.clientHeight / 2, of)
+  }
+  if (zoomed.z !== z) {
+    if (!returning.current) zoomed.place = zoomPlace(zoomed.place, z / zoomed.z)
+    zoomed.z = z
+  }
 
   return (
     <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex' }}>
