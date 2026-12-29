@@ -1701,8 +1701,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!this.host) return
     this.rehold()
     if (!s) {
-      // nobody was editing: don't let the collaborators' edits focus the document
-      if (touched) this.ed.pendingSel = null
+      // nobody was editing: don't let the collaborators' edits focus the document, nor give the next key a caret
+      if (touched) (this.ed.pendingSel = null), this.ed.input.unexpect()
       return
     }
     const sel = this.sel()

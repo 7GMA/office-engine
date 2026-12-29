@@ -241,6 +241,20 @@ describe('collab docx: the caret when somebody else changes its paragraph (#430)
   race('typing after a table pasted', body('HelloWorld', 'End'), at(0, 8), html(0, 5, TABLE), ['Hello', '[c]', 'Worxyzvwld', 'End'])
   race('typing in text taken out', TWO, at(1, 4), del(0, 5, 1, 6), ['Alphaxyzvwwo', 'End'])
 
+  test("who has no caret gets none from someone else's edit: the next key does nothing", async () => {
+    const newTable: Step = (c) => {
+      c.ed.input.lastSel = at(1, 0)
+      c.ed.insertTable(2, 2)
+    }
+    const steps: Record<string, Step> = { typed: put(1, 2, 'x'), enter: enter(1, 2), joined: back(1), 'a table': newTable }
+    for (const [name, step] of Object.entries(steps))
+      await room(body('First line', 'Second line', 'Third line'), async (a, b) => {
+        step(a)
+        await settle([a, b])
+        expect([name, b.ed.input.caret, b.ed.pendingSel]).toEqual([name, null, null])
+      })
+  })
+
   test('random changes of both: what Bob types letter by letter is one word', async () => {
     const seeds = Number(process.env.CARET_SEEDS ?? 40)
     for (let seed = 1; seed <= seeds; seed++) {
