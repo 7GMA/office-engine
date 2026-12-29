@@ -3,6 +3,7 @@
  * are, so that pagination can cut it between two of them.
  */
 import type { Table } from '../../core/docx/types'
+import { headerRows } from '../../core/docx/structure'
 import type { Lines } from './paginate'
 
 /**
@@ -19,8 +20,7 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
   let end = 0
   const ys = rects.map((r, i) => (trs[i].hidden ? end : ((end = r.bottom - top), r.top - top)))
   ys.push(end)
-  let head = 0
-  while (head < t.rows.length && t.rows[head].header) head++
+  const head = headerRows(t.rows)
   const keep = new Set<number>()
   trs.forEach((tr, r) => {
     for (const td of Array.from(tr.cells)) {

@@ -2,7 +2,15 @@ import type { ChartModel } from '../xlsx/chart'
 import type { Box, SlideEl } from '../pptx/types'
 /** All lengths in points unless stated otherwise. */
 
-export interface RunStyle {
+/** the three languages a run can say (w:lang): of its Latin text, of its East Asian and of its right-to-left text */
+export interface RunLangs {
+  /** (of a text run read: the language of its text, only where it is not the document's: `spoken`) */
+  lang?: string
+  langEa?: string
+  langBidi?: string
+}
+
+export interface RunStyle extends RunLangs {
   b?: boolean
   i?: boolean
   /** underline kind ('single', 'double', …) or 'none' */

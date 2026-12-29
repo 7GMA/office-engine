@@ -16,6 +16,7 @@ import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type Page
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
+import { Tagger, type ParaTags } from './tags'
 import { blocksKey, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
 
 export interface FlowInput {
@@ -32,6 +33,8 @@ export interface FlowOptions {
   now?: Date
   /** what the pages may hold, in units (default LIMIT_HELD) */
   limit?: number
+  /** name on every drawing command what it is content of, for a tagged PDF */
+  tagged?: boolean
 }
 
 type Section = DocSection & { blocks: Block[] }
@@ -67,7 +70,7 @@ interface PageState extends PageNumbering {
   used: number[]
   floats: Placed[]
   /** the footnotes at its foot, a long one in part: each at the text column it was put under */
-  notes: { part: Part; x: number; w: number }[]
+  notes: { part: Part; x: number; w: number; key: string }[]
   notesH: number
   /** notes of the pages before go on on it: they take room from the text, and nothing is forced past them */
   carried: boolean
@@ -253,6 +256,7 @@ class Flow {
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
+    if (opts.tagged) this.tagger = new Tagger()
     input.blocks.forEach((b, i) => this.bodyAt.set(b, i))
   }
 
@@ -286,6 +290,9 @@ class Flow {
       },
     }
   }
+
+  /** the structure of this pass's pages, when they are tagged */
+  private tagger?: Tagger
 
   /** a header or footer drawn with the pages known is not as high as when the text was placed */
   hfMoved = false
@@ -621,10 +628,11 @@ class Flow {
   }
 
   /** places a float on the page: drawn behind or in front of the text, and kept clear when text goes around it */
-  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true): Placed {
+  private putFloat(fo: FloatObj, colX: number, colW: number, paraTop: number, page: PageState, wraps = true, tags?: ParaTags): Placed {
     const box = this.floatBox(fo, colX, colW, paraTop, page.setup, page.number)
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
+    if (tags) Tagger.float(tags, out, fo.inl.t === 'box' ? undefined : { alt: fo.inl.alt }, [box.x, box.y, box.w, box.h])
     for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
     if (wraps && box.fl.wrap !== 'none') page.floats.push(box)
     return box
@@ -771,7 +779,8 @@ class Flow {
           page.back.length = nb
         }
         const free = await this.box(p, blocks, i, frame, null)
-        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page)
+        const tags = free.m.floats.length ? this.tagger?.para(p, this.tagger.root) : undefined
+        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page, true, tags)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = partH(pb, 0, n, false)
@@ -938,7 +947,8 @@ class Flow {
         if (!this.bookmarks.has(name)) this.bookmarks.set(name, [page.sec, page.number])
       },
       heading: (title, level, y) => page.outline.push({ title, level, y }),
-      float: (fo, x, y) => void this.putFloat(fo, x, this.frame.w, y, page, false),
+      float: (fo, x, y, tags) => void this.putFloat(fo, x, this.frame.w, y, page, false, tags),
+      ...(this.tagger ? { tag: { tagger: this.tagger, in: this.tagger.root } } : {}),
     }
   }
 
@@ -1012,10 +1022,10 @@ class Flow {
   }
 
   /** the notes (and where in them) that the pages before had no room for */
-  private carry: { st: Stack; from?: Cursor }[] = []
+  private carry: { st: Stack; from?: Cursor; key: string }[] = []
 
   /** puts what of a note goes above `end` at the foot of the page, the rest waits for the next one */
-  private putNote(note: { st: Stack; from?: Cursor }, end: number, force = false) {
+  private putNote(note: { st: Stack; from?: Cursor; key: string }, end: number, force = false) {
     const page = this.page
     const sep = page.notes.length ? 0 : this.sepH
     const room = page.bottom - page.notesH - sep - end
@@ -1026,11 +1036,11 @@ class Flow {
       if (squeezed.next === undefined) part = squeezed
     }
     if (!part.none) {
-      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w })
+      page.notes.push({ part, x: page.frames[0].x, w: page.frames[0].w, key: note.key })
       page.notesH += sep + part.h
     }
     if (part.next !== undefined) {
-      this.carry.push({ st: note.st, from: part.next })
+      this.carry.push({ st: note.st, from: part.next, key: note.key })
       page.full = true
     }
   }
@@ -1051,11 +1061,14 @@ class Flow {
   /** a note called by a line placed: at the foot of the page, under `end`, where the text reaches */
   private async addNote(r: NoteRef, end = this.page.y) {
     if (r[0] !== 'foot') return
-    if (!this.notePages.has(noteKey(r))) this.notePages.set(noteKey(r), this.page.index)
+    const key = noteKey(r)
+    if (!this.notePages.has(key)) this.notePages.set(key, this.page.index)
     const st = await this.noteStack(r)
     if (!st) return
-    if (this.carry.length) this.carry.push({ st })
-    else this.putNote({ st }, end)
+    // (read after the paragraph or table that calls it)
+    this.tagger?.note(key)
+    if (this.carry.length) this.carry.push({ st, key })
+    else this.putNote({ st, key }, end)
   }
 
   /** endnotes after the body, below a separator */
@@ -1135,7 +1148,8 @@ class Flow {
       // the header rows again at the top of each page the table goes on on (when they leave room for a row)
       let headed = false
       if (continued && tb.head && (at?.ri ?? 0) >= tb.head && headH < (this.bottom - frame.top) / 2 && this.atTop) {
-        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, sink), headH))
+        // (the repeated rows are read once, where the table begins)
+        page.y += this.placed(() => (tb.draw(0, tb.head, frame.x, page.y, { ...sink, tag: undefined }), headH))
         headed = true
       }
       // (a page holding only the repeated header rows is a page the table starts on: what does not fit goes on it)
@@ -1222,7 +1236,7 @@ class Flow {
       y += this.sepH
       const sink: Sink = { items: notes, back: hfBack, anchor: () => {}, heading: () => {}, float: () => {} }
       for (const n of p.notes) {
-        n.part.draw(n.x, y, sink)
+        n.part.draw(n.x, y, this.tagger ? { ...sink, tag: { tagger: this.tagger, in: this.tagger.note(n.key) } } : sink)
         y += n.part.h
       }
     }

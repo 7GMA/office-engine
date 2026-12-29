@@ -35,6 +35,8 @@ export interface DocxDrawOptions {
   timeZone?: string
   /** what the pages may hold, in units of drawing (default 25M, about 1.5 GB); a test lowers it */
   limit?: number
+  /** name on every drawing command what it is content of (`DrawItem.tag`), for a tagged PDF */
+  tagged?: boolean
 }
 
 /** the colors of tracked changes' authors, as the view gives them (in the order authors are met) */
@@ -93,7 +95,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
   // (a date read in a time zone: the fields format it by its parts, which are those of the zone)
   const zone = opts.timeZone !== undefined ? checkTimeZone(opts.timeZone) : undefined
   const now = zone ? inTimeZone(opts.now ?? new Date(), zone) : opts.now
-  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}) })
+  return flow(env, input, { ...(now ? { now } : {}), ...(opts.limit ? { limit: opts.limit } : {}), ...(opts.tagged ? { tagged: true } : {}) })
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
