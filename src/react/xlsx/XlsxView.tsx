@@ -836,7 +836,7 @@ function tabLook(color: string | undefined): { className: string; style?: CSSPro
   const [r, g, b] = hexToRgb(color).map((v) => (v <= 10 ? v / 3294.6 : ((v / 255 + 0.055) / 1.055) ** 2.4))
   // (WCAG's relative luminance: under this, white has the higher contrast)
   const ink = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179 ? WHITE_INK : BLACK_INK
-  return { className: 'de-tab de-tab-colored', style: { '--de-tab-color': color, '--de-tab-color-ink': ink } as CSSProperties }
+  return { className: 'de-tab de-tab-colored', style: { '--xlsx-tab': color, '--xlsx-tab-ink': ink } as CSSProperties }
 }
 
 export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
