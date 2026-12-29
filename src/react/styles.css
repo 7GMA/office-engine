@@ -1116,6 +1116,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-tb-grid button:hover { transform: scale(1.15); }
 .de-tb-grid button.on { box-shadow: 0 0 0 2px var(--de-pop), 0 0 0 3.5px var(--de-accent); }
+:is(.de-tb-grid, .de-gridpick) button:focus-visible { outline: 2px solid var(--de-text); outline-offset: 1px; }
+:is(.de-symbols button, .de-tb-none):focus-visible { outline: 2px solid var(--de-accent); outline-offset: -2px; }
 .de-tb-custom {
   margin: 10px 0 6px;
   color: var(--de-muted);

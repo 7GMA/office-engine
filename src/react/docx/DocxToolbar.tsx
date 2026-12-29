@@ -7,8 +7,6 @@ import type { DocxEditor, FormatState } from './DocxEditor'
 import { formatNumber, useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
-const HIGHLIGHTS = ['#ffff00', '#00ff00', '#00ffff', '#ff00ff', '#0000ff', '#ff0000', '#000080', '#008080', '#008000', '#800080', '#800000', '#808000', '#808080', '#c0c0c0', '#000000']
-
 const CELL_BORDERS: { k: BorderPreset; icon: IconName }[] = [
   { k: 'all', icon: 'bAll' },
   { k: 'inner', icon: 'bInner' },
@@ -236,7 +234,7 @@ export function DocxToolbar(props: {
       <Btn icon="underline" title={kb(t.edit.underline, shortcut('mod+u'))} active={st?.u} disabled={dis} onClick={() => editor.toggle('u')} />
       <Btn icon="strike" title={t.edit.strike} active={st?.strike} disabled={dis} onClick={() => editor.toggle('strike')} />
       <ColorBtn icon="color" title={t.edit.textColor} value={st?.color} onPick={(c) => editor.setColor(c)} noneLabel={t.edit.automatic} />
-      <ColorBtn icon="highlight" title={t.edit.highlight} value={st?.hl} palette={HIGHLIGHTS} onPick={(c) => editor.setHighlight(c)} />
+      <ColorBtn icon="highlight" title={t.edit.highlight} value={st?.hl} palette="highlights" onPick={(c) => editor.setHighlight(c)} />
       <Sep />
       <Btn icon="link" title={kb(t.edit.link, shortcut('mod+k'))} active={!!st?.link} disabled={dis} onClick={props.onLink} />
       <Btn icon="image" title={t.edit.image} disabled={dis} onClick={() => void pickFiles().then((f) => void (f.length && editor.insertImages(f)))} />

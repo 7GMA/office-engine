@@ -460,6 +460,8 @@ Diagram sources open as a document holding the drawing (an SVG picture, editable
 
 Single row, buttons that don't fit collapse into `⋮`; custom-drawn dropdowns (font/style preview, number formats with examples, ↑↓/Enter/Esc/type-ahead keys, never steals focus from the document); font size box `− 11 +` accepts direct input (one whole number: `12,5` with `de-DE`, `12.5` or `12,5` without a locale; anything else keeps the size it had, see [Numbers typed in a locale](#numbers-typed-in-a-locale)); cell borders picked from an icon grid; color pickers have a palette plus a **Custom** row (`+` opens the system color picker, recent custom colors are remembered across sessions). Every icon can be replaced with the host's own set (Lucide, Phosphor or any other) through the `icons` prop, see [API](api.md#icons).
 
+The popups that are not lists (colors, table size, special characters, borders, a number format, `⋮`) work with the keyboard too: opened from their button they take the focus, the arrows, `Home` and `End` move among the choices, `Enter` chooses, `Esc` closes the innermost one and gives the focus back. Opened with the mouse they leave the focus in the document until an arrow is pressed (in `⋮` the arrows stay the document's; a field that is being typed in, such as a cell or the formula bar, keeps its own). Find or a dialog closes them. One is open at a time. The colors have names (`Light green`), and so have the cells of the table-size grid (`3 columns × 2 rows`).
+
 ### What is typed into a cell
 
 | Typed | Read as | Format of a cell without one |

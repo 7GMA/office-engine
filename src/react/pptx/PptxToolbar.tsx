@@ -6,8 +6,6 @@ import type { PptxEditor, PptxFormat } from './PptxEditor'
 import { formatNumber, useStrings, type Strings } from '../strings'
 import { shortcut } from '../common/keys'
 
-const HIGHLIGHTS = ['#ffff00', '#00ff00', '#00ffff', '#ff00ff', '#ff0000', '#0000ff', '#ffc000', '#92d050', '#c0c0c0', '#000000']
-
 const SHAPES: { value: keyof Strings['pptx']['shapes']; icon?: IconName; sep?: boolean }[] = [
   { value: 'text', icon: 'textbox' },
   { value: 'image', icon: 'image' },
@@ -130,7 +128,7 @@ export function PptxToolbar(props: {
           <Btn icon="underline" title={kb(t.edit.underline, shortcut('mod+u'))} active={st?.u} onClick={() => editor.toggle('u')} />
           <Btn icon="strike" title={t.edit.strike} active={st?.strike} onClick={() => editor.toggle('strike')} />
           <ColorBtn icon="color" title={t.edit.textColor} value={st?.color} onPick={(c) => editor.setColor(c)} noneLabel={t.edit.automatic} />
-          <ColorBtn icon="highlight" title={t.edit.highlight} value={st?.hl} palette={HIGHLIGHTS} onPick={(c) => editor.setHighlight(c)} />
+          <ColorBtn icon="highlight" title={t.edit.highlight} value={st?.hl} palette="slideHighlights" onPick={(c) => editor.setHighlight(c)} />
           <Btn icon="sup" title={t.edit.sup} active={(st?.baseline ?? 0) > 0} onClick={() => editor.toggleBaseline('sup')} />
           <Btn icon="sub" title={t.edit.sub} active={(st?.baseline ?? 0) < 0} onClick={() => editor.toggleBaseline('sub')} />
           <Sep />
