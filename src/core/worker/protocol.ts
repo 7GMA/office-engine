@@ -2,7 +2,6 @@ import type { ShownSigns } from '../xlsx/numfmt'
 import type { TextForm } from '../textfile'
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
-import type { PasswordErrorCode } from '../filetype'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
@@ -337,5 +336,5 @@ export interface Events {
 }
 
 export type Req = { id: number; method: keyof Methods; args: unknown[] }
-export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: PasswordErrorCode }
+export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: string /* a PasswordError's or a SourceError's */ }
 export type Evt = { event: keyof Events; data: unknown }

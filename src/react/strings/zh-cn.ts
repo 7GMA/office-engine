@@ -663,6 +663,7 @@ export const zhCn: Strings = {
     savedWithout: '已保存，但不带密码：任何人都可以打开保存的文件。',
     detail: '密码',
     detailValue: '打开文件时需要；保存的文件不带密码',
+    enter: '输入密码',
   },
 
   pdf: {
@@ -675,6 +676,20 @@ export const zhCn: Strings = {
     passwordLabel: '密码',
     unlock: '打开',
     damaged: '文件已损坏，或不是 PDF 文件。',
+    fault: {
+      network: '文件的一部分无法加载：连接失败。',
+      server: '文件的一部分无法加载：服务器返回了错误。',
+      denied: '文件的一部分无法加载：服务器拒绝访问。您可能需要重新登录。',
+      gone: '文件的一部分无法加载：服务器上已没有该文件。',
+      changed: '服务器上的文件已更改，请重新打开。',
+      unread: '无法读取文件的一部分。',
+    },
+    retry: '重试',
+    copying: '正在读取页面文字以便复制…',
+    copied: '已复制文字。',
+    stillReading: '仍在读取页面文字。',
+    copyAgain: '文字已就绪，请再复制一次。',
+    notCopied: '未复制任何内容。',
     /** a page's label, for screen readers */
     page: (n: number, locale: string | undefined = undefined) => `第 ${locale ? n.toLocaleString(locale) : n} 页`,
     pages: '页面',
