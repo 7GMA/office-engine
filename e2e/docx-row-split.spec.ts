@@ -37,6 +37,19 @@ const serve = async (body: string, parts = {}) => {
   return v
 }
 
+/** the match Enter in Find has gone to: marked, while the keyboard stays in the field */
+const FOUND = () => {
+  const r = [...((CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get('de-find-cur') ?? [])][0]
+  const box = r?.getBoundingClientRect()
+  return {
+    text: r?.toString(),
+    line: r?.startContainer.textContent,
+    page: r?.startContainer.parentElement!.closest<HTMLElement>('.de-page')?.dataset.page,
+    inView: !!box && box.top > 0 && box.bottom < innerHeight,
+    inFind: !!document.activeElement?.closest('.de-find'),
+  }
+}
+
 /** the words (lines) of each page, sorted */
 const shown = (v: Viewer) =>
   v.page.evaluate(() =>
@@ -141,7 +154,7 @@ test('a cell goes on at the top of its part: the caret, typing, a selection over
   await v.page.locator('.de-find input').first().fill('l30')
   await v.page.keyboard.press('Enter')
   await v.page.waitForTimeout(300)
-  expect(await v.page.evaluate(() => getSelection()!.toString())).toBe('l30')
+  expect(await v.page.evaluate(FOUND)).toMatchObject({ text: 'l30', inFind: true })
   await v.page.keyboard.press('Escape')
   const saved = (await docxBlocks((await v.save()).bytes)).find((b) => b.t === 'tbl')!
   const got = saved.t === 'tbl' ? saved.rows[0].cells[1].blocks.map((b) => (b.t === 'p' ? b.runs.map((r) => (r.t === 'text' ? r.text : '')).join('') : '')).join('|') : ''
@@ -451,14 +464,8 @@ test('the first Enter in Find goes to a match in the second part of a cut row; a
   await v.page.locator('.de-find input').first().fill('needle')
   await v.page.waitForFunction(() => document.querySelector('.de-find-count')?.textContent === '1 / 1')
   await v.page.locator('.de-find input').first().press('Enter')
-  await v.page.waitForFunction(() => getSelection()?.toString() === 'needle')
-  expect(
-    await v.page.evaluate(() => {
-      const s = getSelection()!
-      const r = s.getRangeAt(0).getBoundingClientRect()
-      return [s.anchorNode!.textContent, s.anchorNode!.parentElement!.closest('.de-page')!.getAttribute('data-page'), r.top > 0 && r.bottom < innerHeight]
-    }),
-  ).toEqual(['needle here', '2', true])
+  await v.page.waitForTimeout(300)
+  expect(await v.page.evaluate(FOUND)).toEqual({ text: 'needle', line: 'needle here', page: '2', inView: true, inFind: true })
   expect(v.errors).toEqual([])
 })
 

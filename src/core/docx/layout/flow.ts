@@ -16,11 +16,11 @@ import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumber
 import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
-import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
+import { boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
 import { Tagger, type ParaTags } from './tags'
-import { blocksKey, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
+import { blocksKey, borderLine, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara, type Room } from './para'
 
 export interface FlowInput {
   blocks: Block[]

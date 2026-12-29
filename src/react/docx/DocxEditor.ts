@@ -3002,7 +3002,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         })
         return { ...b, runs, copied: { style: styleName } } as Paragraph & Copied
       })
-    const blocks = clip.closed ? clip.blocks.slice(0, -1) : clip.blocks
+    // (the guide text of a ruby is no text of the page: who pastes it elsewhere gets the base. The clip has it)
+    const blocks = (clip.closed ? clip.blocks.slice(0, -1) : clip.blocks).map(withoutGuides)
     const html = docxBodyHtml(dressed(this.withTitles(blocks)), undefined, 'clipboard', true)
     // (text out of a paragraph is pasted as text, not as the item or the heading it is of)
     const part = clip.blocks.length === 1 && !clip.whole
@@ -3879,7 +3880,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!plan) return
     const p = plan.paras[0] as Paragraph
     const { pa, o } = plan.at
-    if (p.code !== undefined) return opInsert(this, sel, docxToText(clip.blocks))
+    if (p.code !== undefined) return opInsert(this, sel, docxToText(clip.blocks.map(withoutGuides)))
     const [left, right] = splitRuns(p.runs as RRun[], o)
     // (a cell holds no table of its own here: a table pasted into one is its paragraphs)
     const items = pa.includes('.') ? textBlocks(clip.blocks) : clip.blocks
@@ -5256,6 +5257,13 @@ export class DocxEditor implements RichHost<Paragraph> {
       for (const [ri, ci] of cells) for (const p of root.querySelectorAll(`[data-pa^="${bi}.${ri}.${ci}."]`)) p.closest('td')?.classList.add('de-cell-sel')
     }
   }
+}
+
+/** a block to be copied: of a ruby the text without the guide over it, as the browser copies it from the page */
+function withoutGuides<B extends Block>(b: B): B {
+  if (b.t === 'p') return b.runs.some((r) => r.t === 'ref' && r.ruby) ? { ...b, runs: b.runs.map((r) => (r.t === 'ref' && r.ruby ? { ...r, ruby: undefined } : r)) } : b
+  if (b.t !== 'tbl') return b
+  return { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(withoutGuides) })) })) }
 }
 
 /** the paragraphs of these blocks, those of tables one after the other */

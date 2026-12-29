@@ -1,7 +1,7 @@
 import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RChild, type RNode } from './raw'
 import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
-import { crc32, rebuildZip, type PartData } from './zipwrite'
+import { crc32, rebuildZip, type PartData, type Dated } from './zipwrite'
 import { decodeXml, kids, parseXml, SLIDE_UNDERSTOOD, utf8Declaration, type XEl } from './xml'
 import { declareNamespaces, plainStream, plainXml } from './xmlform'
 import { dict } from './dict'
@@ -334,12 +334,12 @@ export class OpcPackage {
   }
 
   /** Builds the edited package; unchanged entries are copied without recompression. `type`: of a plain document of its kind. */
-  async save(type: string): Promise<Blob> {
+  async save(type: string, dated?: Dated): Promise<Blob> {
     type = (await this.flavor())?.mime ?? type
     await this.ensureContentTypes()
     const m = new Map<string, PartData | null>()
     for (const { path, data } of this.changes.values()) m.set(path, typeof data === 'string' ? written(path, data) : data)
-    return rebuildZip(this.zip, m, type)
+    return rebuildZip(this.zip, m, type, { dated })
   }
 
   /**
