@@ -1305,6 +1305,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-fref-pt { border-style: dashed; }
 .de-cell-hl { z-index: 4; pointer-events: none; color: var(--de-sheet-ink); overflow: hidden; overflow-wrap: break-word; }
 .de-cell-edit { overflow-wrap: break-word; }
+/* what the text of the editor is measured in (see `useEditBox`) */
+.de-cell-ruler { left: 0; top: 0; visibility: hidden; pointer-events: none; }
 /* the field that has the keyboard while no cell is edited (see XlsxView): there to receive typed / composed / inserted text */
 .de-cell-sink { position: absolute; z-index: 0; padding: 0; margin: 0; border: 0; outline: none; resize: none; overflow: hidden; opacity: 0; pointer-events: none; background: transparent; caret-color: transparent; }
 /* the corner of the selection: dragged to copy it down / right */
