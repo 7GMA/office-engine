@@ -597,6 +597,7 @@ export const de: Strings = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Nur die ersten ${n.toLocaleString(locale)} Zeilen sind enthalten`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Nur die ersten ${n.toLocaleString(locale)} von ${total.toLocaleString(locale)} Seiten werden gedruckt. Für die übrigen einen Druckbereich festlegen oder die schon gedruckten Zeilen ausblenden; wo die Anwendung die Schriften bereitstellt, erzeugt „PDF-Dokument“ eine Datei mit mehr Seiten.`,
+    cellLocked: 'Diese Zelle ist gesperrt und das Blatt ist geschützt. Heben Sie den Blattschutz auf (in Excel), um sie zu ändern.',
     sheetLoading: 'Das Blatt wird noch geladen. Bitte gleich nochmals versuchen.',
     sortPaged: 'Dieses Blatt ist zu groß, um als Ganzes sortiert zu werden: Markieren Sie die Zeilen, die sortiert werden sollen (zum Beispiel A10:D200)',
     filterPaged: 'Dieses Blatt ist zu groß, um als Ganzes gefiltert zu werden: Markieren Sie die Zeilen, die gefiltert werden sollen (zum Beispiel A10:D200)',

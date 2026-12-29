@@ -71,6 +71,8 @@ export interface CellProvider {
   sheetNames?(): string[]
   /** the formula of a cell, without its `=` (FORMULATEXT, ISFORMULA); undefined when it holds none */
   formula?(sheet: string | undefined, r: number, c: number): string | undefined
+  /** a protected sheet hides the formula of the cell */
+  formulaHidden?(sheet: string | undefined, r: number, c: number): boolean
   /**
    * A defined name: what it stands for, parsed. `sheet` is where the formula using it is (a name local to that sheet
    * comes before one of the workbook); a name written `Sheet!Name` is asked with that sheet and `local`. `r`, `c`: the

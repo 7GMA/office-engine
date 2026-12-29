@@ -4315,9 +4315,9 @@ export class XlsxEditor {
    * The cells of `range` as they are now, for `paste` (values, formulas, formats), and as text for other programs
    * (the values as shown, tab separated). Up to the last cell the sheet has: a whole column selected is copied
    * whole, the rows not shown yet included. The rows the filter hides are not copied, unless `hidden` says so (cells
-   * cut move as the one block they are).
+   * cut move as the one block they are). `whole`: with the formulas the sheet hides, for a copy within it.
    */
-  async copy(sheet: number, range: Range, hidden = false, signs?: ShownSigns): Promise<XlsxClip> {
+  async copy(sheet: number, range: Range, hidden = false, signs?: ShownSigns, whole = false): Promise<XlsxClip> {
     await this.ready()
     const d = this.sheet(sheet)
     if (lastRowOf(range) === Infinity) this.wb.denyPartial(sheet)
@@ -4335,6 +4335,7 @@ export class XlsxEditor {
     const cells: ClipCell[][] = []
     const lines: string[] = []
     const rows: number[] = []
+    const secret: NonNullable<XlsxClip['hidden']> = []
     let filled = 0
     for (let r0 = R.r0; r0 < R.r0 + h; r0 += 4096) {
       const r1 = Math.min(R.r0 + h, r0 + 4096)
@@ -4346,22 +4347,29 @@ export class XlsxEditor {
         const line: ClipCell[] = []
         const text: string[] = []
         for (let c = R.c0; c < R.c0 + w; c++) {
-          let e = getEntry(d, r, c)
           const key = r * MAX_COL + c
-          const f = d.formulas.get(key)
+          const entry = getEntry(d, r, c)
+          const formula = d.formulas.get(key)
           // a value a dynamic array formula spilled here, copied with its formula: the formula fills the cell again where it is pasted
-          if (e && f === undefined && d.dynamic.size) {
-            const owner = this.wb.calc.spillOwner(sheet, key)
-            if (owner !== undefined && owner % MAX_COL >= R.c0 && owner % MAX_COL < R.c0 + w && Math.floor(owner / MAX_COL) >= R.r0 && Math.floor(owner / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(owner / MAX_COL))) e = e[2] ? [T_EMPTY, '', e[2]] : null
-          }
-          let held = e || f !== undefined ? takeCell(this.wb, d, key, e, f) : undefined
+          const spilled = entry && formula === undefined && d.dynamic.size ? this.wb.calc.spillOwner(sheet, key) : undefined
+          const owner = spilled !== undefined && spilled % MAX_COL >= R.c0 && spilled % MAX_COL < R.c0 + w && Math.floor(spilled / MAX_COL) >= R.r0 && Math.floor(spilled / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(spilled / MAX_COL)) ? spilled : undefined
           const link = read && read(links.at(key))
-          if (link) held = { ...held, link }
-          // (a shared string by its text: its number means something in this workbook only)
-          const said = e || f !== undefined || held ? ([e ? (e[0] === T_SST ? T_STR : e[0]) : T_EMPTY, e ? (e[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : e[1]) : '', e?.[2] ?? 0] as unknown[]) : null
-          if (said && (held || f !== undefined)) said.push(f ?? null, ...(f !== undefined && d.dynamic.has(key) ? [true] : held ? [null] : []), ...(held ? [held] : []))
-          line.push(said as ClipCell)
-          if (e || f !== undefined) filled++
+          const taken = (f: string | undefined, e = owner === undefined || f !== undefined ? entry : entry![2] ? ([T_EMPTY, '', entry![2]] as Entry) : null): ClipCell => {
+            let held = e || f !== undefined ? takeCell(this.wb, d, key, e, f) : undefined
+            if (link) held = { ...held, link }
+            // (a shared string by its text: its number means something in this workbook only)
+            const said = e || f !== undefined || held ? ([e ? (e[0] === T_SST ? T_STR : e[0]) : T_EMPTY, e ? (e[0] === T_SST ? (this.wb.sst[e[1] as number] ?? '') : e[1]) : '', e?.[2] ?? 0] as unknown[]) : null
+            if (said && (held || f !== undefined)) said.push(f ?? null, ...(f !== undefined && d.dynamic.has(key) ? [true] : held ? [null] : []), ...(held ? [held] : []))
+            return said as ClipCell
+          }
+          // A formula the sheet hides (this cell's, or the one that spilled into it) is copied as its value. Cut, it is said
+          // beside that, for the move; not of a locked cell, which stays where it is.
+          const from = formula !== undefined ? key : owner
+          if (!whole && from !== undefined && this.wb.hides(d, from)) {
+            line.push(taken(undefined, entry))
+            if (hidden && this.wb.styles.xfs[getEntry(d, Math.floor(from / MAX_COL), from % MAX_COL)![2]]?.locked === false) secret.push([cells.length, c - R.c0, taken(formula)])
+          } else line.push(taken(formula))
+          if (entry || formula !== undefined) filled++
           text.push(tsvCell(shown.get(r)?.get(c) ?? ''))
         }
         cells.push(line)
@@ -4374,7 +4382,7 @@ export class XlsxEditor {
     const all = r1 - R.r0 + 1 - (hidden ? 0 : this.filteredRows(d, R.r0, r1).reduce((n, [a, b]) => n + b - a + 1, 0))
     const across = Math.min(range.c1, MAX_COL - 1) - R.c0 + 1
     const size: [number, number] | undefined = all > cells.length || across > w ? [Math.max(all, cells.length), Math.max(across, w)] : undefined
-    return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells, ...(skip.length ? { rows } : {}), ...(size ? { size } : {}) }
+    return { text: lines.join('\n'), sheet: this.wb.sheets[sheet].path, range: { r0: R.r0, c0: R.c0, r1: R.r0 + h - 1, c1: R.c0 + w - 1 }, cells, ...(secret.length ? { hidden: secret } : {}), ...(skip.length ? { rows } : {}), ...(size ? { size } : {}) }
   }
 
   /** what a paste is refused for besides what it would cut through */
@@ -4470,6 +4478,8 @@ export class XlsxEditor {
     }
     const changes: CellChange[] = []
     const isHeader = this.headerCells(sheet)
+    // (a formula the sheet it is cut from hides would be read on one that is not protected: its value goes there)
+    const told = !!move && !!this.wb.sheetsData.get(this.wb.sheets.indexOf(src!))?.protection && !d.protection
     // the links the cells bring, by the cell each goes to
     const linked = new Map<number, LinkHeld>()
     // (cells cut: a place in the workbook their link names among them went with them)
@@ -4487,7 +4497,7 @@ export class XlsxEditor {
         if (held?.link) linked.set(key, carriedLink(held.link))
         if (!cell && !prev && prevF === undefined) continue
         // (a header takes the value of a formula pasted into it, not the formula)
-        const f = cell && !isHeader(r, c) && typeof cell[3] === 'string' ? cell[3] : undefined
+        const f = cell && !isHeader(r, c) && typeof cell[3] === 'string' && !(told && this.wb.styles.xfs[cell[2]]?.hidden) ? cell[3] : undefined
         const nextF = f === undefined ? undefined : move ? moveRefsInFormula(f, move, here, move.from) : translateFormula(f, rowsMoved(i), dc)
         const st = cell ? styleOf(cell[2]) : 0
         const next: Entry | null = !cell ? null : nextF !== undefined ? [T_STR, '=' + nextF, st] : clipEntry(cell, st)
@@ -4603,6 +4613,8 @@ export class XlsxEditor {
     for (const { r, c } of at ? [at] : found) {
       if (inRuns(skip, r)) continue
       const f = d.formulas.get(r * MAX_COL + c)
+      // (a formula the sheet hides is not searched, nor changed)
+      if (f && this.wb.hides(d, r * MAX_COL + c)) continue
       const held = opts.formulas && f ? undefined : await this.wb.cell(sheet, r, c, false)
       // (a percentage is replaced in as one, 150%, which is how it is found and what is typed for it: 1.5 is held)
       const percent = held?.type === 'number' && isPercentFormat(this.wb.styles.xfs[getEntry(d, r, c)?.[2] ?? 0]?.numFmt ?? '')

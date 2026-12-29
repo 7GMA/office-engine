@@ -423,7 +423,7 @@ export class Engine {
       case 'xlsx.listValues':
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
-        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]))
+        return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
       case 'xlsx.formats':
         return this.xed().formats(args[0] as number, args[1] as Range)
       case 'xlsx.region':
@@ -505,7 +505,13 @@ export class Engine {
       case 'xlsx.block':
         return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number, args[3] ? 'whole' : true, signsOf(args[4]))
       case 'xlsx.cell':
-        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number)
+        // (the formula of a hidden cell does not leave the worker)
+        return this.need(this.xlsx).cell(args[0] as number, args[1] as number, args[2] as number).then((d) => (d?.hidden ? { ...d, value: '', formula: undefined } : d))
+      case 'xlsx.unlocked': {
+        const wb = this.need(this.xlsx)
+        const d = wb.sheetsData.get(args[0] as number)
+        return d?.done ? wb.unlocked(d) : undefined
+      }
       case 'xlsx.stats':
         return this.need(this.xlsx).stats(args[0] as number, args[1] as Range, undefined, { at: args[2] as { r: number; c: number } | undefined, signs: signsOf(args[3]) })
       case 'xlsx.figures':
