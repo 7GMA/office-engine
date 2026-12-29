@@ -1510,37 +1510,42 @@ const LIST_CARD_H = 240
 function NameBox({ text, field, onGo, onLeave }: { text: string; field: RefObject<HTMLInputElement | null>; onGo: (text: string) => Promise<boolean>; onLeave: () => void }) {
   const str = useStrings()
   const [typed, setTyped] = useState<string | null>(null)
+  const label = useId()
   return (
-    <div className="de-fx-ref" title={text}>
-      <span aria-hidden>{text}</span>
-      <input
-        ref={field}
-        aria-label={str.xlsx.nameBox}
-        value={typed ?? text}
-        spellCheck={false}
-        autoComplete="off"
-        autoCapitalize="off"
-        enterKeyHint="go"
-        onFocus={(e) => e.currentTarget.select()}
-        onChange={(e) => setTyped(e.target.value)}
-        onBlur={() => setTyped(null)}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return
-          // (Tab: back to the cells too, not into the formula bar, where the cell would be edited)
-          if (e.key === 'Escape' || (e.key === 'Tab' && !e.shiftKey)) {
-            e.preventDefault()
-            e.stopPropagation()
-            setTyped(null)
-            onLeave()
-          } else if (e.key === 'Enter') {
-            e.preventDefault()
-            const el = e.currentTarget
-            if (typed === null || !typed.trim()) return onLeave()
-            void onGo(typed).then((went) => (went ? setTyped(null) : el.select()))
-          }
-        }}
-      />
-    </div>
+    <>
+      {/* (its text is of the document, its name is not) */}
+      <span id={label} hidden lang={langOf(str)}>{str.xlsx.nameBox}</span>
+      <div className="de-fx-ref" title={text}>
+        <span aria-hidden>{text}</span>
+        <input
+          ref={field}
+          aria-labelledby={label}
+          value={typed ?? text}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="off"
+          enterKeyHint="go"
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setTyped(e.target.value)}
+          onBlur={() => setTyped(null)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            // (Tab: back to the cells too, not into the formula bar, where the cell would be edited)
+            if (e.key === 'Escape' || (e.key === 'Tab' && !e.shiftKey)) {
+              e.preventDefault()
+              e.stopPropagation()
+              setTyped(null)
+              onLeave()
+            } else if (e.key === 'Enter') {
+              e.preventDefault()
+              const el = e.currentTarget
+              if (typed === null || !typed.trim()) return onLeave()
+              void onGo(typed).then((went) => (went ? setTyped(null) : el.select()))
+            }
+          }}
+        />
+      </div>
+    </>
   )
 }
 
