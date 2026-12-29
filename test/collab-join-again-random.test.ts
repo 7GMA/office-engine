@@ -2,7 +2,9 @@
  * Sessions closed and started again at any moment (#513): whoever is Live has the document of the room, and nobody is
  * refused who has the document they had, and nobody waits for good: a session that is neither Live nor refused, a text
  * not written or a save not done in 10 s is a fault. The engine takes its time, and text is on its way in the view: the
- * session has it written before it renumbers slides, and is closed in the middle of that too. `FROM=1000 SEEDS=500 KIND=xlsx bun test test/collab-join-again-random.test.ts` for more.
+ * session has it written before it renumbers slides, and is closed in the middle of that too. One is away and comes back
+ * with a batch of several edits; while that is applied, the other changes color, user or address, once or twice, and
+ * types on. Each thing typed is another one, and none may be in a document twice. `FROM=1000 SEEDS=500 KIND=xlsx bun test test/collab-join-again-random.test.ts` for more.
  */
 import { expect, test } from 'bun:test'
 import { startCollab, type Collab } from '../src/collab'
@@ -12,7 +14,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
-import { plen, type RRun, type Sel } from '../src/react/edit/rich'
+import { plen, runsText, type RRun, type Sel } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
 import type { SlideModel } from '../src/core/pptx/types'
 import { bareDocx, para, table } from './docx-builder'
@@ -98,15 +100,34 @@ async function person(hub: CollabHub, src: Blob, name: string, ms: number, r: Rn
   // (what is asked of the engine is done in the order asked, some of it later)
   const direct = client.direct.bind(client) as (...x: unknown[]) => Promise<unknown>
   let last: Promise<unknown> = Promise.resolve()
+  const start = (user = name, color?: string) => startCollab(client, { transport: new MemoryTransport(hub, () => ms), room: 'r', user: { name: user, color }, keepUnsent: false, digestDelay: 5 })
+  const p = { client, st, ed, view, start, collab: undefined as unknown as Collab, during: undefined as (() => void) | undefined }
   client.direct = ((...x: unknown[]) => {
+    // (what applies an edit: the rest of its batch is still to come)
+    if (p.during && /^(comments\.set|docx\.page|collab\.(xlsx|pptx)\.(apply|revert))$/.test(String(x[0]))) void sleep(0).then(() => p.during?.())
     const done = r(4) ? last.then(() => direct(...x)) : last.then(() => sleep(r(4))).then(() => direct(...x))
     last = done.catch(() => {})
     return done
   }) as never
-  const start = (user = name) => startCollab(client, { transport: new MemoryTransport(hub, () => ms), room: 'r', user: { name: user }, keepUnsent: false, digestDelay: 5 })
-  return { client, st, ed, view, start, collab: start() as Collab }
+  p.collab = start()
+  return p
 }
 type Person = Awaited<ReturnType<typeof person>>
+const wire = (p: Person) => (p.collab.session as unknown as { transport: MemoryTransport }).transport
+
+/** what was put in, each one once: a letter in a text, the value of a cell, where a shape is */
+let made = 0
+const LETTERS = 0x4e00
+/** what of that is in the document more than once */
+async function twice(p: Person): Promise<string[]> {
+  let all: string[]
+  if (p.ed) all = p.st.blocks.flatMap((b) => (b.t === 'p' ? [...runsText(b.runs as RRun[])].filter((x) => x.charCodeAt(0) >= LETTERS && x.charCodeAt(0) < 0x9fff) : []))
+  else if (p.client.kind === 'xlsx') all = (await p.client.direct('xlsx.find', 0, 'made')).map((m) => `${m.r} ${m.c}`)
+  else all = (await Promise.all(p.client.info.pptx!.slides.map((_, i) => p.client.direct('pptx.slide', i)))).flatMap((m) => m.els.flatMap((e) => (e.box.w === 51 ? [String(e.box.x)] : [])))
+  if (p.client.kind === 'xlsx') all = await Promise.all(all.map((x) => p.client.direct('xlsx.cell', 0, ...(x.split(' ').map(Number) as [number, number])).then((v) => String(v?.value))))
+  return all.filter((x, i) => all.indexOf(x) < i)
+}
+
 /** something done to the document of `p`, or that does nothing to it */
 function act(p: Person, r: Rnd, tag: string): Promise<unknown> | void {
   const c = p.client
@@ -114,7 +135,9 @@ function act(p: Person, r: Rnd, tag: string): Promise<unknown> | void {
     const paras = p.st.blocks.flatMap((b, i) => (b.t === 'p' ? [{ pa: String(i), n: plen(b.runs as RRun[]) }] : []))
     const q = paras[r(paras.length)]
     const at = { pa: q.pa, o: r(q.n + 1) }
-    switch (r(8)) {
+    tag = String.fromCharCode(LETTERS + made++)
+    switch (r(10)) {
+      case 8: case 9: { const id = `000000A${r(3)}`; return c.call('comments.set', id, { id, author: { name: 'x' }, time: '2026-12-01T10:00:00Z', text: tag }) }
       case 0: case 1: return opInsert(p.ed, { a: at, f: at }, tag)
       case 2: return opEnter(p.ed, { a: at, f: at })
       case 3: return opDelete(p.ed, { a: { pa: q.pa, o: 0 }, f: at })
@@ -129,7 +152,7 @@ function act(p: Person, r: Rnd, tag: string): Promise<unknown> | void {
   }
   if (c.kind === 'xlsx')
     switch (r(8)) {
-      case 0: case 1: return c.call('xlsx.set', 0, [{ r: r(3), c: r(3), input: r(3) ? tag : 'same' }])
+      case 0: case 1: return c.call('xlsx.set', 0, [{ r: r(3), c: r(3), input: r(3) ? `made${made++}` : 'same' }])
       case 2: return c.call('xlsx.undo')
       case 3: return c.call('xlsx.redo')
       case 4: return c.call('xlsx.replace', 0, 'nowhere to be found', 'x')
@@ -138,7 +161,7 @@ function act(p: Person, r: Rnd, tag: string): Promise<unknown> | void {
       default: return c.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 1, n: 1 })
     }
   switch (r(13)) {
-    case 0: case 1: return c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: r(300), y: 10, w: 50, h: 50 } }])
+    case 0: case 1: return c.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: made++, y: 10, w: 51, h: 50 } }])
     case 2: case 3: return c.call('pptx.undo', r(3) === 0)
     case 4: return c.call('pptx.stamp')
     case 5: return c.call('pptx.forget')
@@ -163,7 +186,7 @@ async function inTime(what: Promise<unknown>, say: () => string) {
 for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.includes(process.env.KIND ?? '')))
   test(`${file}: closed and started again at any moment`, async () => {
     const src = file === 'a.docx' ? await bareDocx(para('one') + para('two') + table([['a', 'b']]) + para('three')) : await sample(file)
-    let [live, refused, back, midway] = [0, 0, 0, 0]
+    let [live, refused, back, midway, changed] = [0, 0, 0, 0, 0]
     for (let seed = FROM; seed < FROM + SEEDS; seed++) {
       const r = rng(seed)
       const hub = new CollabHub()
@@ -198,11 +221,35 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
             open = false
             setTimeout(() => ((a.collab = a.start(who)), (open = true)), r(20))
           }
+        const STOPS = /changed while it was not connected|another user/
+        /** closed and started again while something is applied, at once: another color, another user, another address */
+        const change = () => {
+          if (!open || stopped() || r(3)) return
+          changed++
+          cut = true
+          for (let i = 1 + (r(3) === 0 ? 1 : 0); i > 0; i--) {
+            a.collab.close()
+            if (r(8) === 0) who = who === 'Ann' ? 'Anna' : 'Ann'
+            a.collab = a.start(who, `#00000${r(9)}`)
+            if (a.ed && r(3) === 0) run(a, 'w')
+          }
+        }
+        a.during = change
         for (let round = 0; round < 3; round++) {
+          const away = r(2) > 0
+          if (away) wire(b).drop()
+          // (text being composed: what comes is applied once that is over)
+          const input = a.ed?.input as unknown as { composing: Sel | null } | undefined
+          if (input && r(4) === 0) {
+            input.composing = { a: { pa: '0', o: 0 }, f: { pa: '0', o: 0 } }
+            setTimeout(() => ((input.composing = null), change()), 5 + r(60))
+            setTimeout(change, r(50))
+          }
           for (let i = r(4); i > 0; i--) {
             run(r(2) ? a : b, `${i}x`)
             if (r(2)) await sleep(r(5))
           }
+          if (away) wire(b).connect()
           const calm = r(2) > 0
           if (calm) {
             await acted()
@@ -212,7 +259,7 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
           }
           await until(() => open, () => at('not started again'))
           if (stopped()) {
-            if (!REFUSED.test(a.collab.session.error!)) throw new Error(at('stopped'))
+            if (!STOPS.test(a.collab.session.error!)) throw new Error(at('stopped'))
             await written(a)
             refused++
             break
@@ -251,21 +298,24 @@ for (const file of ['a.docx', 'sample.xlsx', 'sample.pptx'].filter((f) => f.incl
           live++
           await until(() => stopped() || quiet([a, b])(), () => at('did not settle after'))
           if (stopped()) {
-            if (!cut || !REFUSED.test(a.collab.session.error!)) throw new Error(at('stopped'))
+            if (!cut || !STOPS.test(a.collab.session.error!)) throw new Error(at('stopped'))
             refused++
             break
           }
           const [x, y] = await Promise.all([a, b].map((p) => p.client.direct('collab.digest')))
+          const double = await twice(b)
+          if (double.length) throw new Error(at(`in the document twice: ${double}`))
           if (x !== y && quiet([a, b])()) throw new Error(at(`live with another document: ${x} ${y}`))
         }
       } finally {
         for (const p of [a, b]) {
           if (p.view) p.view.midway = undefined
+          p.during = undefined
           p.collab.close()
           p.client.destroy()
         }
       }
     }
     if (SEEDS > 20) expect([live, refused, back].every((n) => n > SEEDS / 10)).toBe(true)
-    if (process.env.SEEDS) console.log(file, { live, refused, back, midway })
+    if (process.env.SEEDS) console.log(file, { live, refused, back, midway, changed })
   }, 900_000)
