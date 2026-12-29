@@ -86,6 +86,8 @@ interface Section {
   cond?: { op: string; v: number }
   /** language of `[$-LCID]` */
   lcid?: number
+  /** `[DBNum1]`: numbers in East Asian numerals */
+  dbnum?: boolean
   hasDigits: boolean
 }
 
@@ -99,10 +101,50 @@ const NUMBERED = ['black', 'white', 'red', 'green', 'blue', 'yellow', 'magenta',
 const numberedColor = (n: number): string | undefined => (n >= 1 && n <= 8 ? COLORS[NUMBERED[n - 1]] : n >= 9 && n <= 56 ? INDEXED[n + 7] : undefined)
 
 const JAPANESE = 0x11
-/** the eras of the `g` code by their first day (year, month from 0, day), the newest first */
-const ERAS: [string, number, number, number][] = [['R', 2019, 4, 1], ['H', 1989, 0, 8], ['S', 1926, 11, 25], ['T', 1912, 6, 30], ['M', 1868, 0, 1]]
+/** the eras of the `g` codes by their first day (year, month from 0, day), the newest first: as `g`, `gg` and `ggg` write them */
+const ERAS: [string[], number, number, number][] = [
+  [['R', '令', '令和'], 2019, 4, 1], [['H', '平', '平成'], 1989, 0, 8], [['S', '昭', '昭和'], 1926, 11, 25], [['T', '大', '大正'], 1912, 6, 30], [['M', '明', '明治'], 1868, 0, 1],
+]
 const eraOf = (Y: number, M: number, D: number) => ERAS.find(([, y, m, d]) => Y > y || (Y === y && (M > m || (M === m && D >= d))))!
-const WEEKDAYS_JA = ['日曜日', '月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日']
+
+const CHINESE = 0x04
+const KOREAN = 0x12
+/** whether the LCID is of a Chinese written in traditional characters (Taiwan, Hong Kong, Macau) */
+const traditional = (lcid: number | undefined) => lcid !== undefined && [0x0404, 0x0c04, 0x1404, 0x7c04].includes(lcid & 0xffff)
+
+/**
+ * `n` (a whole number of up to 16 digits, or one with decimals) as `[DBNum1]` writes it: 一百二十三, in Japanese 百二十三.
+ * `field`: a part of a date, where ten is 十 and not 一十. Undefined: it is not read out.
+ */
+function numerals(n: number, lcid: number | undefined, field = false): string | undefined {
+  const [whole, decimals] = String(n).split('.')
+  if (!/^\d{1,16}$/.test(whole) || (decimals !== undefined && !/^\d+$/.test(decimals))) return undefined
+  const japanese = lcid !== undefined && (lcid & 0x3ff) === JAPANESE
+  const digit = '〇一二三四五六七八九'
+  const big = traditional(lcid) ? ['', '萬', '億', '兆'] : japanese ? ['', '万', '億', '兆'] : ['', '万', '亿', '兆']
+  let out = ''
+  /** zeros passed since the last digit written: one 〇 stands for them in Chinese */
+  let gap = false
+  for (let i = 0; i < whole.length; i++) {
+    const at = whole.length - 1 - i
+    const d = Number(whole[i])
+    const unit = ['', '十', '百', '千'][at % 4]
+    if (d === 0) gap = out !== ''
+    else {
+      if (gap && !japanese) out += digit[0]
+      gap = false
+      // (Japanese says no "one" before ten, a hundred and a thousand; neither does Chinese for the ten of a date)
+      out += (d === 1 && unit && (japanese || (field && !out && unit === '十')) ? '' : digit[d]) + unit
+    }
+    // the name of the group of four, where the group holds something
+    if (at && at % 4 === 0 && Number(whole.slice(Math.max(0, i - 3), i + 1))) {
+      out += big[at / 4]
+      gap = false
+    }
+  }
+  out ||= digit[0]
+  return decimals === undefined ? out : `${out}.${[...decimals].map((d) => digit[Number(d)]).join('')}`
+}
 
 interface Names {
   months: string[]
@@ -148,7 +190,18 @@ const LOCALES: Record<number, Names> = {
   },
 }
 
-const namesOf = (lcid: number | undefined): Names => (lcid === undefined ? EN : (LOCALES[lcid & 0x3ff] ?? EN))
+const cjk = (month: string, days: string, daysShort: string): Names => {
+  const months = words('1,2,3,4,5,6,7,8,9,10,11,12').map((m) => m + month)
+  return { months, monthsShort: months, days: words(days), daysShort: words(daysShort) }
+}
+const CJK: Record<number, Names> = {
+  [JAPANESE]: cjk('月', '日曜日,月曜日,火曜日,水曜日,木曜日,金曜日,土曜日', '日,月,火,水,木,金,土'),
+  [CHINESE]: cjk('月', '星期日,星期一,星期二,星期三,星期四,星期五,星期六', '周日,周一,周二,周三,周四,周五,周六'),
+  [KOREAN]: cjk('월', '일요일,월요일,화요일,수요일,목요일,금요일,토요일', '일,월,화,수,목,금,토'),
+}
+const TRADITIONAL = cjk('月', '星期日,星期一,星期二,星期三,星期四,星期五,星期六', '週日,週一,週二,週三,週四,週五,週六')
+
+const namesOf = (lcid: number | undefined): Names => (lcid === undefined ? EN : traditional(lcid) ? TRADITIONAL : (CJK[lcid & 0x3ff] ?? LOCALES[lcid & 0x3ff] ?? EN))
 
 function splitSections(fmt: string): string[] {
   const out: string[] = []
@@ -179,6 +232,7 @@ function parseSection(src: string): Section {
   let color: string | undefined
   let cond: Section['cond']
   let lcid: number | undefined
+  let dbnum = false
   let isDate = false
   let i = 0
   /** a fill read, and the place of the token it stands before (of several, the first counts) */
@@ -195,8 +249,8 @@ function parseSection(src: string): Section {
   }
   const lower = src.toLowerCase()
   const japanese = () => lcid !== undefined && (lcid & 0x3ff) === JAPANESE
-  /** Japanese codes taken for date fields, with what each stands for in a section that turns out to hold a number */
-  const japaneseAt: { at: number; v: string }[] = []
+  /** East Asian codes taken for date fields, with what each stands for in a section that turns out to hold a number */
+  const eastAsianAt: { at: number; v: string }[] = []
   while (i < src.length) {
     filled()
     const c = src[i]
@@ -222,6 +276,7 @@ function parseSection(src: string): Section {
       const body = src.slice(i + 1, e < 0 ? undefined : e)
       const bl = body.toLowerCase()
       if (COLORS[bl]) color = COLORS[bl]
+      else if (bl === 'dbnum1') dbnum = true
       else if (/^color\s*\d+$/.test(bl)) color = numberedColor(Number(bl.slice(5)))
       else if (/^(h+|m+|s+)$/.test(bl)) {
         toks.push({ k: 'elapsed', v: bl[0] as 'h' | 'm' | 's', n: bl.length })
@@ -280,14 +335,19 @@ function parseSection(src: string): Section {
       toks.push({ k: 'date', v: src[i] === 'a' ? 'a/p' : 'A/P' })
       isDate = true
       i += 3
-    } else if (japanese() && !toks.length && /^ge(?![a-z0-9+-])/.test(lower.slice(i, i + 3))) {
-      // only where the section starts: further on a `g` or an `e` may be part of something else
-      japaneseAt.push({ at: toks.push({ k: 'date', v: 'g' }) - 1, v: '' })
-      japaneseAt.push({ at: toks.push({ k: 'date', v: 'e' }) - 1, v: src[i + 1] })
-      i += 2
-    } else if (japanese() && /^aaaa(?!a)/.test(lower.slice(i, i + 5)) && lower[i - 1] !== 'a') {
-      japaneseAt.push({ at: toks.push({ k: 'date', v: 'aaaa' }) - 1, v: src.slice(i, i + 4) })
-      i += 4
+    } else if (japanese() && (lc === 'g' || lc === 'e')) {
+      // the era (`g`, `gg`, `ggg`) and the year in it (`e`, `ee`)
+      let j = i
+      while (lower[j] === lc) j++
+      // (beside a number they are letters, but for the `g` of `ge`, which shows as nothing there too)
+      eastAsianAt.push({ at: toks.push({ k: 'date', v: lower.slice(i, j) }) - 1, v: lc === 'g' && lower[j] === 'e' ? '' : src.slice(i, j) })
+      i = j
+    } else if (lower.startsWith('aaa', i)) {
+      // the day of the week, short and whole, in the section's language
+      let j = i
+      while (lower[j] === 'a') j++
+      eastAsianAt.push({ at: toks.push({ k: 'date', v: j - i > 3 ? 'aaaa' : 'aaa' }) - 1, v: src.slice(i, j) })
+      i = j
     } else if ('ymdhs'.includes(lc) || (lc === 'g' && lower.startsWith('ge', i)) || lc === 'b') {
       let j = i
       while (lower[j] === lc) j++
@@ -316,9 +376,9 @@ function parseSection(src: string): Section {
     if (toks[a]?.k !== 'digit' || !(den?.k === 'digit' || (den?.k === 'lit' && /^\s*[1-9]/.test(den.v)))) toks[at] = { k: 'lit', v: '/', fill: t.fill }
   })
   const hasDigits = toks.some((t) => t.k === 'digit')
-  if (hasDigits) for (const j of japaneseAt) toks[j.at] = { k: 'lit', v: j.v, fill: toks[j.at].fill }
-  else if (japaneseAt.length) isDate = true
-  return { toks, color, isDate, cond, lcid, hasDigits }
+  if (hasDigits) for (const j of eastAsianAt) toks[j.at] = { k: 'lit', v: j.v, fill: toks[j.at].fill }
+  else if (eastAsianAt.length) isDate = true
+  return { toks, color, isDate, cond, lcid, hasDigits, ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
 }
 
 const cache = new Map<string, Section[]>()
@@ -887,7 +947,10 @@ function formatDate(v: number, sec: Section, date1904: boolean, decimal: string)
   const Mi = Math.floor((secOfDay % 3600) / 60)
   const S = secOfDay % 60
   const frac = ticks % unit
-  const pad = (n: number, w = 2) => String(n).padStart(w, '0')
+  // (in numerals a field is a number, with no zero before it; a year is its digits one by one)
+  const numeral = (n: number) => (sec.dbnum ? numerals(n, sec.lcid, true)! : String(n))
+  const pad = (n: number, w = 2) => (sec.dbnum ? numeral(n) : String(n).padStart(w, '0'))
+  const year = (y: number) => (sec.dbnum ? [...String(y)].map((d) => numerals(Number(d), sec.lcid)).join('') : String(y))
   let out = ''
   toks.forEach((t, idx) => {
     out += mark(t)
@@ -907,34 +970,41 @@ function formatDate(v: number, sec: Section, date1904: boolean, decimal: string)
       return
     }
     const tv = t.v
-    switch (tv === 'aaaa' ? tv : tv[0] === 'a' ? 'A' : tv[0]) {
+    switch (tv === 'aaaa' || tv === 'aaa' ? tv : tv[0] === 'a' ? 'A' : tv[0]) {
       case 'aaaa':
-        out += WEEKDAYS_JA[dow]
+        out += names.days[dow]
+        break
+      case 'aaa':
+        out += names.daysShort[dow]
         break
       case 'g':
-        out += eraOf(Y, M, D)[0]
+        out += eraOf(Y, M, D)[0][Math.min(tv.length, 3) - 1]
         break
-      case 'e':
-        // after `g` the year of its era, by itself the year
-        out += toks[idx - 1]?.k === 'date' && (toks[idx - 1] as { v: string }).v === 'g' ? Y - eraOf(Y, M, D)[1] + 1 : Y
+      case 'e': {
+        // the year of its era where the section names one (by itself `e` is the year)
+        const era = toks.some((x) => x.k === 'date' && x.v[0] === 'g')
+        const n = era ? Y - eraOf(Y, M, D)[1] + 1 : Y
+        out += tv.length > 1 ? pad(n) : era ? numeral(n) : year(n)
         break
+      }
       case 'b':
         // the Buddhist year, its last two digits
         out += pad((Y + 543) % 100)
         break
       case 'y':
-        out += tv.length <= 2 ? pad(Y % 100) : String(Y)
+        out += tv.length > 2 ? year(Y) : sec.dbnum ? year(Y).slice(-2) : pad(Y % 100)
         break
       case 'm':
-        if (tv.length <= 2 && isMinute(toks, idx)) out += tv.length === 2 ? pad(Mi) : String(Mi)
-        else if (tv.length === 1) out += M + 1
+        if (tv.length <= 2 && isMinute(toks, idx)) out += tv.length === 2 ? pad(Mi) : numeral(Mi)
+        else if (tv.length === 1) out += numeral(M + 1)
         else if (tv.length === 2) out += pad(M + 1)
         else if (tv.length === 3) out += names.monthsShort[M]
-        else if (tv.length === 5) out += [...names.months[M]][0]
+        // (the narrow name of a month is its first letter; where months are numbered, `12月`, that is all of it)
+        else if (tv.length === 5) out += /^\d/.test(names.months[M]) ? names.months[M] : [...names.months[M]][0]
         else out += names.months[M]
         break
       case 'd':
-        if (tv.length === 1) out += D
+        if (tv.length === 1) out += numeral(D)
         else if (tv.length === 2) out += pad(D)
         else if (tv.length === 3) out += names.daysShort[dow]
         else out += names.days[dow]
@@ -942,11 +1012,11 @@ function formatDate(v: number, sec: Section, date1904: boolean, decimal: string)
       case 'h': {
         let h = H
         if (hasAmPm) h = h % 12 || 12
-        out += tv.length >= 2 ? pad(h) : String(h)
+        out += tv.length >= 2 ? pad(h) : numeral(h)
         break
       }
       case 's':
-        out += tv.length >= 2 ? pad(S) : String(S)
+        out += tv.length >= 2 ? pad(S) : numeral(S)
         break
       case '.':
         out += decimal + pad(Math.floor(frac / Math.pow(10, fracDigits - (tv.length - 1))), tv.length - 1)
@@ -1022,7 +1092,8 @@ function formatted(v: number, fmt: string | undefined, date1904: boolean, forTex
   const signed = (text: string): Formatted => ({ text: neg && (!forText || /[1-9]/.test(withoutFills(text))) ? '-' + text : text, color: sec.color })
   if (sec.toks.some((t) => t.k === 'general')) {
     // the number stands where the word does; the sign goes before the whole, as with digit placeholders
-    const n = plain(Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length))
+    const x = Math.abs(val) * Math.pow(100, sec.toks.filter((t) => t.k === 'pct').length)
+    const n = (sec.dbnum && numerals(Number(formatGeneral(x)), sec.lcid)) || plain(x)
     return signed(sec.toks.map((t) => mark(t) + (t.k === 'lit' ? t.v : t.k === 'general' || t.k === 'text' ? n : t.k === 'pct' ? '%' : t.k === 'dot' ? '.' : t.k === 'comma' ? ',' : t.k === 'slash' ? '/' : '')).join(''))
   }
   if (!sec.hasDigits) {

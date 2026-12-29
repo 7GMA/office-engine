@@ -3,12 +3,12 @@ import { CONVERTED } from '../ooxml'
 import { readXlsxComments, XlsxComments } from './comments'
 import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
-import type { LoadReport, RowPages, SheetLoader } from './import'
+import type { LoadReport, RowPages, SheetLoader, RowSink } from './import'
 import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
-import { plainDialect, separated, writeField, type FormReader, type TextDialect } from './dialect'
+import { everyDigit, plainDialect, separated, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
 import { parseTheme, type Theme } from '../theme'
@@ -277,6 +277,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** how the fields of the text file it is being read from are read (`RowSink.read`) */
+  read?: RowSink['read']
   /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
   form?: FormReader
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
@@ -1132,7 +1134,8 @@ const numberCell = (c: number, s: number, f: Formatted): CellOut =>
  */
 function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean, decimal: '.' | ','): string {
   const [, text, , kind] = c
-  if (kind === 0) return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
+  // (digits after a `+` are a phone number: no formula worth its name, and written as the file had it)
+  if (kind === 0) return /^[=+\-@\t\r]/.test(text) && !/^\+\d+(?:[.,]\d+)*$/.test(text) ? `'${text}` : text
   if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
     // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
     // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
@@ -2241,7 +2244,9 @@ export class XlsxWorkbook {
     const own = kind && [d.form ?? this.form].find((f) => f && (f.sep === '\t') === (kind === 'tsv'))
     const form = own?.dialect() ?? (kind ? plainDialect(kind, signs) : separated(as))
     /** the signs of the numbers that have a format */
-    const shown = form.decimal === '.' ? undefined : signs?.decimal === ',' ? signs : { decimal: ',', group: '.' }
+    // (in a file, and where the reader has no signs for it, thousands are grouped with a point: what is read back so)
+    const comma = signs?.decimal === ',' ? signs : undefined
+    const shown = form.decimal === '.' ? undefined : comma && !own && as !== ';' ? comma : { decimal: ',', group: '.', ...(comma?.date ? { date: comma.date } : {}) }
     const encode = form.encoding === 'utf-8' ? undefined : encoderOf(form.encoding)
     // (a letter the file's encoding does not have, or an encoding that is not written: all of it as UTF-8, and it says so)
     const written = (await this.lines(sheet, d, lastR, lastC, form, limit, tooLarge, own, shown, encode)) ?? (await this.lines(sheet, d, lastR, lastC, { ...form, encoding: 'utf-8', bom: true }, limit, tooLarge, own, shown, undefined))!
@@ -2277,7 +2282,13 @@ export class XlsxWorkbook {
           const number = raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined
           // (between semicolons only: elsewhere a comma would end the field)
           const mark = (number !== undefined && own?.sep === ';' && d.xtra.size && xtraOf(d.xtra, row.r * MAX_COL + c[0], T_NUM, number)?.mark) || form.decimal
-          line[c[0]] = writeField(csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark), c[3] === 0, form)
+          let out = csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark)
+          // (a text file's amounts are written with every digit they have, in their format's form)
+          const all = own && number !== undefined ? everyDigit(number, this.shownFormat(this.styles.xfs[c[2]], signs) ?? '') : undefined
+          if (all) out = formatValue(number!, all, this.date1904, false, signs).text
+          // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
+          if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
+          line[c[0]] = writeField(out, c[3] === 0, form)
         })
         lines.push(line.join(form.sep))
         next++

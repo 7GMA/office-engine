@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
-import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult } from '../../core/xlsx/types'
+import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LINK_PART, MAX_JOINED, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
@@ -57,7 +57,7 @@ import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth, runCss } from './measure'
 import { useDocFonts } from '../common/fonts'
-import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, writeCopy, type CopyOnClipboard } from './html'
+import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, readTable, writeCopy, type CopiedCell, type CopyOnClipboard } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
@@ -3999,6 +3999,37 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /**
+   * The formats of copied cells for the HTML of the clipboard. `rows` are those of the sheet its rows are, `c0` its
+   * first column, `at` the format (style index) of a place and whether it holds text.
+   */
+  const copiedLook = (rows: number[], c0: number, at: (i: number, j: number) => { style: number; text: boolean } | undefined) => {
+    const spans = new Map<string, CopiedCell | 'covered'>()
+    const line = new Map(rows.map((r, i) => [r, i]))
+    for (const m of s.merges ?? []) {
+      const i = line.get(m.r0)
+      // (a merged cell that is not all copied, or has rows the filter hides inside, is copied cell by cell)
+      if (i === undefined || m.c0 < c0 || line.get(m.r1) !== i + m.r1 - m.r0) continue
+      for (let y = 0; y <= m.r1 - m.r0; y++) for (let x = 0; x <= m.c1 - m.c0; x++) spans.set(`${i + y},${m.c0 - c0 + x}`, x || y ? 'covered' : { span: [m.r1 - m.r0 + 1, m.c1 - m.c0 + 1] })
+    }
+    return (i: number, j: number): CopiedCell | 'covered' | undefined => {
+      const merged = spans.get(`${i},${j}`)
+      if (merged === 'covered') return merged
+      const cell = at(i, j)
+      return cell ? { ...merged, css: meta.styles[cell.style], numFmt: meta.formats[cell.style], text: cell.text } : merged
+    }
+  }
+
+  /** the formats of the cells `tsv` wrote, from the rows at hand */
+  const shownLook = (cut: boolean) => {
+    const rows: number[] = []
+    for (let r = rect.r0; r <= Math.max(rect.r0, Math.min(rect.r1, s.rows - 1)); r++) if (cut || !filtered(r)) rows.push(r)
+    return copiedLook(rows, rect.c0, (i, j) => {
+      const cell = store.row(sheet, rows[i])?.find((x) => x[0] === rect.c0 + j)
+      return cell && { style: cell[2], text: cell[3] === 0 }
+    })
+  }
+
+  /**
    * The cells of a copy made while a paste waits: read once that is done, where they are by then. They are followed
    * from the key on as cells cut are (`cutEdited`). Fails where they are not that block any more, or were written over
    * by something other than the pastes waited for: nothing else is read in their place.
@@ -4053,7 +4084,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const behind = store.pasting
     const local = behind ? null : tsv(cut)
     const id = newCopyId()
-    const html = local === null ? copyMark(id) : copyHtml(id, local)
+    const html = local === null ? copyMark(id) : copyHtml(id, local, shownLook(cut))
     e.clipboardData.setData('text/plain', local ?? '')
     if (html) e.clipboardData.setData('text/html', html)
     const clip: Clip = { id, range, text: local, marked: !!html, data: null, ready: Promise.resolve(), cut, from: { pending: null, cells: null, later: { list: [], sealed: 0 }, version: 0, sent: 0, whole } }
@@ -4072,7 +4103,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const failed = (err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message)
         // (not over what was copied since)
         // (what a browser leaves of HTML written this way is not counted on: without the id, the text tells the copy)
-        if (local === null && store.clip === clip) void writeCopy(data.text, id).then(() => (clip.marked = false), failed)
+        if (local === null && store.clip === clip) void writeCopy(data.text, id, copiedLook(data.rows ?? data.cells.map((_, i) => g.r0 + i), g.c0, (i, j) => {
+          const cell = data.cells[i]?.[j]
+          return cell ? { style: cell[2], text: cell[0] === 2 } : undefined
+        })).then(() => (clip.marked = false), failed)
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
         if (clip.cut) void client.call('xlsx.vet', store.indexOf(sid), [{ op: 'clear', range: cutFrom({ from: g, cells: data.cells }), hidden: true }]).catch((e) => ((clip.cut = false), sayRefused(e)))
       },
@@ -4850,7 +4884,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       if (!moving?.at && clip.from.later.lost) {
         setToast(str.xlsx.pasteAsText)
-        return pasteText(raw, html, null, 0, meant)
+        return pasteText(raw, undefined, null, 0, meant)
       }
       const copy = moving?.at ? { cells: clip.data.cells, rows: [] as number[], c0: clip.data.range.c0, sheet: '' } : pasteCopy(clip.from.now!.cells)
       const { range } = clip.data
@@ -4917,6 +4951,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       return
     }
+    // a table of another program: its values as it says them, its looks, merged cells and links
+    const table = html ? readTable(html, raw) : null
+    if (table) return pasteTable(table, rect, oneCell, meant)
     const rows = parseTsv(raw)
     // one value into a selection of several cells: all of them get it
     if (rows.length === 1 && rows[0].length === 1 && !oneCell) {
@@ -4947,6 +4984,29 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (then the columns of pasted dates and amounts are as wide as typed ones make them; a save waits for it)
     const dest = { r0: at.r, c0: at.c, r1: goes[goes.length - 1], c1 }
     lastRun.current = runWide(client.call('xlsx.set', place(), cells.slice(0, 100_000), around ? { ...typed, around } : typed), dest, sid, PASTED_ROWS)
+  }
+  /** `pasteText` of a table: one into a selection that holds a whole number of it fills it, as a copy of the sheet's does */
+  const pasteTable = (table: (PastedSheetCell | null)[][], rect: Range, oneCell: boolean, meant: Selection) => {
+    const h = table.length
+    const w = table.reduce((m, line) => Math.max(m, line.length), 1)
+    const single = h === 1 && w === 1
+    if (!oneCell && unended('any', meant)) return
+    const many = { r: shownWithin(rect.r0, rect.r1) / h, c: (rect.c1 - rect.c0 + 1) / w }
+    const tiles = !oneCell && Number.isInteger(many.r) && Number.isInteger(many.c) && many.r * h * many.c * w <= 100_000 ? many : { r: 1, c: 1 }
+    if (single && !oneCell && tiles !== many) return setToast(str.xlsx.fillLimit(100_000, str.locale))
+    const goes = shownRows(rect.r0, h * tiles.r)
+    // (one value over a selection passes over the places merged cells cover, as a typed one does)
+    const covered = (r: number, c: number) => {
+      const m = single && !oneCell ? mergeAt(r, c) : undefined
+      return !!m && (m.r0 !== r || m.c0 !== c)
+    }
+    const cells = Array.from({ length: h * tiles.r }, (_, i) => Array.from({ length: w * tiles.c }, (_, j) => (covered(goes[i], rect.c0 + j) ? null : (table[i % h][j % w] ?? null))))
+    const c1 = rect.c0 + w * tiles.c - 1
+    if (cells.length * cells[0].length > 1 && mergedHit(goes, rect.c0, c1, (i, j) => !!cells[i]?.[j]?.text)) return setToast(str.xlsx.mergedPaste)
+    const dest = { r0: goes[0], c0: rect.c0, r1: goes[goes.length - 1], c1 }
+    // (the merged cells are steps of their own, joined to the paste: so many at most, see `tableOps`)
+    if (cells.reduce((n, line) => n + line.reduce((m, x) => m + (x?.span ? 1 : 0), 0), 0) >= MAX_JOINED) setToast(str.xlsx.mergeLimit(MAX_JOINED - 1, str.locale))
+    lastRun.current = runWide(client.call('xlsx.pasteTable', place(), { r: rect.r0, c: rect.c0 }, cells, typed), dest, sid, PASTED_ROWS)
   }
   const rowLabel = () => rect.r0 === rect.r1 ? str.xlsx.row(String(rect.r0 + 1)) : str.xlsx.rows(String(rect.r0 + 1), String(rect.r1 + 1))
   const colLabel = () => rect.c0 === rect.c1 ? str.xlsx.col(colName(rect.c0)) : str.xlsx.cols(colName(rect.c0), colName(rect.c1))

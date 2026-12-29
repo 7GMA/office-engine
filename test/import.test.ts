@@ -119,13 +119,15 @@ describe('delimited text streamed into a sheet', () => {
       [0, T_NUM, 12.5],
       [1, T_BOOL, 0],
       [2, T_STR, '007'],
-      [3, T_STR, '1.234,5'],
+      // (the point between groups of three is a thousands separator, as the number's format says, #232)
+      [3, T_NUM, 1234.5],
       [4, T_STR, '1234567890123456'],
       [5, T_NUM, 42],
     ])
     const c = await load(enc('a,b,c,d,e\n1e3,-.5,+7,TRUE,yes\n'), 3)
     expect(cellsOf(c)[1]).toEqual([
-      [0, T_NUM, 1000],
+      // (a bare exponent is part of what was written, #232; a `+` before a short number is a sign, which its format keeps)
+      [0, T_STR, '1e3'],
       [1, T_NUM, -0.5],
       [2, T_NUM, 7],
       [3, T_BOOL, 1],
@@ -515,7 +517,8 @@ describe('rows past the budget stay in the file, read by pages', () => {
     const texts = (rows: RowOut[]) => rows.map((r) => [r.r, r.cells.map((c) => [c[0], c[1]])])
     const wantTexts = (r0: number, r1: number) => {
       const out: [number, (string | number)[][]][] = []
-      for (let r = r0; r < r1; r++) if (want[r]) out.push([r, want[r]!.map((c) => [c[0], String(c[2])])])
+      // (an amount shows with the decimal its field has: `4308.0`)
+      for (let r = r0; r < r1; r++) if (want[r]) out.push([r, want[r]!.map((c) => [c[0], c[0] === 2 && c[1] === T_NUM ? (c[2] as number).toFixed(1) : String(c[2])])])
       return out
     }
     const far = (await eng.call('xlsx.block', [0, 2900, 2960])) as BlockOut

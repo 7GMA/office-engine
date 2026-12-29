@@ -654,6 +654,21 @@ export interface XlsxClip {
  */
 export type SkipRows = [number, number][]
 
+/** a cell of a table another program put on the clipboard, as its HTML says it (`xlsx.pasteTable`) */
+export interface PastedSheetCell {
+  /** what it shows */
+  text: string
+  /** the value the clipboard says it holds (a string is text, whatever it looks like); left out: `text` is read as typed */
+  v?: number | boolean | string
+  numFmt?: string
+  look?: Pick<FmtPatch, 'b' | 'i' | 'u' | 'strike' | 'color' | 'fill' | 'align' | 'valign' | 'wrap'>
+  borders?: Partial<Record<'top' | 'bottom' | 'left' | 'right', [style: NonNullable<FmtPatch['borderStyle']>, color: string]>>
+  /** the address it links to */
+  link?: string
+  /** [rows, columns] it is merged over; the places it covers are null */
+  span?: [number, number]
+}
+
 /** how many operations `xlsx.sheetOps` takes as one step */
 export const MAX_JOINED = 100
 

@@ -506,6 +506,7 @@ export const zhCn: Strings = {
     pasteLate: '未粘贴：复制的单元格仍在读取时工作表已被编辑。请重新粘贴。',
     clipboardCopyBlocked: '浏览器阻止了剪贴板访问：请减少选取范围进行复制',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `仅粘贴了前 ${max.toLocaleString(locale)} 个单元格，共 ${total.toLocaleString(locale)} 个`,
+    mergeLimit: (max: number, locale: string | undefined = undefined) => `仅重新合并了表格中的前 ${max.toLocaleString(locale)} 个合并单元格`,
     circular: (cells: string) => `循环引用（${cells}）：公式引用了自身的结果。在解除循环之前，循环中的单元格显示 0。`,
     circularShared: (cells: string) => `在共享工作簿中不计算（${cells}）：读取时间或随机数的循环引用。`,
     staleTables: (cells: string) => `模拟运算表未在此处重新计算（${cells}）：显示的是更改前的结果。Excel 打开文件时会重新计算。`,

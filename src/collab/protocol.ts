@@ -199,8 +199,10 @@
  * - 92: groups of rows and columns are folded (`sheet` operation `outline`)
  * - 93: a cell holds 32,767 characters at most: a formula that gives more is `#VALUE!`, and a longer field of a CSV file
  *   is cut (each copy reads the upload itself); a Numbers sheet without a table is a sheet of the workbook too
+ * - 94: a formula typed into a cell without a format takes that of the amounts it computes with (`=A1*2`, `=SUM(…)`);
+ *   the merged cells of a pasted table that would meet a table, an array or a pivot table are left out
  */
-export const OPS_REV = 93
+export const OPS_REV = 94
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so

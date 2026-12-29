@@ -498,6 +498,7 @@ export const de: Strings = {
     pasteLate: 'Nicht eingefügt: Das Blatt wurde bearbeitet, während die kopierten Zellen noch gelesen wurden. Erneut einfügen.',
     clipboardCopyBlocked: 'Der Browser hat den Zugriff auf die Zwischenablage blockiert. Zum Kopieren weniger Zeilen auswählen.',
     pasteLimit: (max: number, total: number, locale: string | undefined = undefined) => `Nur die ersten ${max.toLocaleString(locale)} von ${total.toLocaleString(locale)} Zellen wurden eingefügt`,
+    mergeLimit: (max: number, locale: string | undefined = undefined) => `Nur die ersten ${max.toLocaleString(locale)} verbundenen Zellen der Tabelle wurden wieder verbunden`,
     circular: (cells: string) => `Zirkelbezug (${cells}): Eine Formel liest ihr eigenes Ergebnis. Die Zellen des Kreises zeigen 0, bis er aufgelöst ist.`,
     circularShared: (cells: string) => `In einer gemeinsamen Arbeitsmappe nicht berechnet (${cells}): ein Zirkelbezug, der die Uhrzeit oder eine Zufallszahl liest.`,
     staleTables: (cells: string) => `Datentabelle wird hier nicht berechnet (${cells}): Sie zeigt die Ergebnisse von vor der Änderung. Excel berechnet sie beim Öffnen der Datei.`,

@@ -2,6 +2,7 @@
  * XLSX editing: cell values/formats live in the worker's SheetData; on save each
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
+import { FIELD_FORMATS } from '../convert'
 import type { CircleCell } from './calc'
 import { officeHex } from '../color'
 import { sheetName } from '../names'
@@ -18,12 +19,13 @@ import { kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, textSeries } from './series'
+import { dict } from '../dict'
 import { ruleFormulas, writeDateOrder } from './date-order'
 import { dateSyntax, readDateTime, shownSigns } from './typed-date'
 import { inOrder } from './calc'
 import { parseSheetStyles } from './styles'
 import { getDate1904, isoToSerial, serialSeconds, serialToYmd, setDate1904 } from './formula/dates'
-import type { CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied } from './types'
+import type { CellText, HeaderRename, BookOp, BorderKind, CellInput, CellReading, ClipCell, ClipHeld, LinkHeld, ColInfo, FilterValues, FindOptions, FmtBlock, FmtPatch, ListRule, ListValues, Merge, Range, Refused, Region, RowAttrs, SetOptions, SheetOp, SheetProgress, SkipRows, XfSpec, XlsxClip, XlsxEditResult, Relocation, NotCopied, PastedSheetCell } from './types'
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
@@ -35,7 +37,7 @@ import { panesRead, samePanes } from './panes'
 import { defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, parseFormula, renameSheetInFormula, shiftFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
-import { PageLease, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
+import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
@@ -250,6 +252,16 @@ const PASTE_SPARE = 1000
 
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
+
+/** the functions whose result is in the unit of what they read, each with the arguments that hold it (left out: all) */
+const SAME_UNIT: Record<string, ((args: Ast[]) => Ast[]) | null> = dict({
+  SUM: null, AVERAGE: null, MIN: null, MAX: null, MEDIAN: null,
+  LARGE: (a: Ast[]) => a.slice(0, 1), SMALL: (a: Ast[]) => a.slice(0, 1),
+  SUMIF: (a: Ast[]) => [a[2] ?? a[0]], AVERAGEIF: (a: Ast[]) => [a[2] ?? a[0]],
+  SUMIFS: (a: Ast[]) => a.slice(0, 1), AVERAGEIFS: (a: Ast[]) => a.slice(0, 1), MINIFS: (a: Ast[]) => a.slice(0, 1), MAXIFS: (a: Ast[]) => a.slice(0, 1),
+  // (2 and 3, and 102 and 103, count)
+  SUBTOTAL: (a: Ast[]) => (a[0]?.type === 'num' && ![2, 3].includes(a[0].value % 100) ? a.slice(1) : []),
+})
 
 /** cells a format of whole columns / rows may make where they cross rows / columns that have a format of their own */
 const MAX_CELLS_MADE = 200_000
@@ -564,6 +576,35 @@ function cellNumber(t: string, ctx: InputContext): { value: number; fmt?: string
   if (n.kind === 'percent') return { value: (sign * n.value) / 100, fmt: n.decimals ? `0.${'0'.repeat(Math.min(n.decimals, 10))}%` : '0%' }
   if (n.kind === 'amount') return { value: sign * n.value, fmt: amountFormat(n) }
   return { value: Math.abs(n.value) >= 1 && isPercentFormat(ctx.fmt) ? -n.value / 100 : -n.value }
+}
+
+/** the format that shows `v` as `text` does, by the signs in it: a percentage, thousands set apart. Undefined: General */
+function shownAs(text: string, v: number): string | undefined {
+  const t = text.trim()
+  const places = (s: string) => (/[.,](\d{1,10})\D*$/.exec(s)?.[1].length ?? 0)
+  if (t.endsWith('%')) {
+    const n = places(t)
+    return n ? `0.${'0'.repeat(n)}%` : '0%'
+  }
+  const grouped = /^\D{0,4}\d{1,3}(?:([.,\s])\d{3})(?:\1\d{3})*(?:(?!\1)[.,](\d{1,10}))?\D{0,4}$/.exec(t)
+  return grouped && Math.abs(v) >= 1000 ? '#,##0' + (grouped[2] ? '.' + '0'.repeat(grouped[2].length) : '') : undefined
+}
+
+/** whether `text` writes the number `v`, in any signs: rounded as it shows, a percentage, an amount, a fraction */
+function writes(text: string, v: number): boolean {
+  const n = Math.abs(v) * (text.includes('%') ? 100 : 1)
+  const parts = /^\D{0,5}?(?:(\d+) )?(\d+)\/(\d+)\D{0,5}$/.exec(text.trim())
+  if (parts) return Math.abs(n - Number(parts[1] ?? 0) - Number(parts[2]) / Number(parts[3])) <= 0.01
+  const m = /^\D{0,5}?(\d(?:[\d.,\s'’]*\d)?)([eE][-+]?\d+)?\D{0,5}$/.exec(text.trim())
+  if (!m) return false
+  const [, digits, exponent = ''] = m
+  return ['.', ','].some((mark) => {
+    const at = digits.lastIndexOf(mark)
+    const decimals = at < 0 ? '' : digits.slice(at + 1)
+    if (/\D/.test(decimals)) return false
+    const x = Number(`${(at < 0 ? digits : digits.slice(0, at)).replace(/\D/g, '')}.${decimals}${exponent}`)
+    return Math.abs(n - x) <= 0.5000001 * 10 ** (Number(exponent.slice(1)) - decimals.length)
+  })
 }
 
 /**
@@ -970,6 +1011,8 @@ class StyleEditor {
 }
 
 // ---------------------------------------------------------------- editor
+
+const NO_FIT = 'The cells copied do not fit there: they would run past the last row or column of the sheet'
 
 /** a text of digits and what parts them: a number, a date or a time as it is typed, with no word */
 const digitsOnly = (text: string): boolean => /\d/.test(text) && !/\p{L}/u.test(text.replace(/[ap]m?\s*$/i, ''))
@@ -1945,7 +1988,7 @@ export class XlsxEditor {
         ...reading(x.input, p, orderTyped(p.f, opts, this.wb.date1904)),
         ...(this.wb.styles.xfs[st]?.quote ? { unquote: true } : {}),
         // (a formula's format is that of the cells it reads here)
-        ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f) ?? '' } : {}),
+        ...(p.f !== undefined && x.fmt === undefined ? { fmt: this.formulaFormat(sheet, p.f, opts.locale) ?? '' } : {}),
       })
     }
     return out
@@ -2278,7 +2321,7 @@ export class XlsxEditor {
       if (quote && e) input = String(e[1])
       // a formula typed into a cell without a format shows as what it computes: a date, or as the cell it is (as resolved
       // where it was typed, when the input says)
-      const want = typed ?? (e && f && !/[^\s]/.test((xfs[st]?.numFmt ?? '').replace(/^general$/i, '')) ? (fmt !== undefined ? fmt || undefined : this.formulaFormat(sheet, f)) : undefined)
+      const want = typed ?? (e && f && !/[^\s]/.test((xfs[st]?.numFmt ?? '').replace(/^general$/i, '')) ? (fmt !== undefined ? fmt || undefined : this.formulaFormat(sheet, f, opts.given ? undefined : opts.locale)) : undefined)
       if (e && want) e[2] = (ed ??= await this.styles()).derive(st, { numFmt: want })
       // the mark of text typed after an apostrophe goes on the cell, and goes when something else is entered (an edit of
       // an older version leaves it, as that version does)
@@ -2387,10 +2430,11 @@ export class XlsxEditor {
 
   /**
    * The number format a formula typed into a cell without one takes, as Excel gives it: a date for the functions
-   * that give one, the format of the cell it reads for "=A1", a date for a date moved by a number ("=A1+30").
-   * Undefined: none (the General format stays).
+   * that give one (the short date of `locale`), the format of the cell it reads for "=A1", for sums, products and
+   * totals that of the first cell read that has one ("=A1*2" of an amount is an amount; `*` and `/` leave a percentage
+   * behind), a date for a date moved by a number ("=A1+30"). Undefined: none (the General format stays).
    */
-  private formulaFormat(sheet: number, f: string): string | undefined {
+  private formulaFormat(sheet: number, f: string, locale?: string): string | undefined {
     let ast: Ast
     try {
       ast = parseFormula(f)
@@ -2398,39 +2442,184 @@ export class XlsxEditor {
       return undefined
     }
     const xfs = this.wb.styles.xfs
+    const short = () => dateSyntax(locale).short
     const fmtOf = (ref: RefAddr): string => {
       const i = ref.sheet === undefined ? sheet : this.wb.sheets.findIndex((s) => s.name.toLowerCase() === ref.sheet!.toLowerCase())
       const d = this.wb.sheetsData.get(i)
       const fmt = d ? (xfs[getEntry(d, ref.r0, ref.c0)?.[2] ?? 0]?.numFmt ?? '') : ''
       return /^general$/i.test(fmt) ? '' : fmt
     }
-    const cellFmt = (n: Ast): string => (n.type === 'ref' && n.ref.kind === 'cell' ? fmtOf(n.ref) : '')
-    const dateOf = (n: Ast): string => {
-      const fmt = cellFmt(n)
-      return fmt && isDateFormat(fmt) ? fmt : ''
-    }
-    while (ast.type === 'unary' && ast.op === '+') ast = ast.arg
-    if (ast.type === 'ref') return cellFmt(ast) || undefined
-    if (ast.type === 'call') {
-      if (ast.name === 'NOW') return 'dd/mm/yyyy hh:mm'
-      if (ast.name === 'TIME' || ast.name === 'TIMEVALUE') return 'hh:mm:ss'
-      if (DATE_FUNCTIONS.has(ast.name)) return (ast.args[0] && dateOf(ast.args[0])) || 'dd/mm/yyyy'
-      if ((ast.name === 'MIN' || ast.name === 'MAX') && ast.args.length) {
-        // (the earliest / latest of some dates: the format of the first of them)
-        const a = ast.args[0].type === 'range' ? ast.args[0].left : ast.args[0]
-        const fmt = a.type === 'ref' && a.ref.kind === 'area' ? fmtOf(a.ref) : cellFmt(a)
-        return fmt && isDateFormat(fmt) ? fmt : undefined
+    const date = (fmt: string): boolean => !!fmt && isDateFormat(fmt)
+    /** the format of the value of `n` ('' : none). (A Text format is not taken: the formula would be edited as text) */
+    const of = (n: Ast): string => {
+      switch (n.type) {
+        case 'ref': {
+          const fmt = fmtOf(n.ref)
+          return fmt === '@' ? '' : fmt
+        }
+        case 'range':
+          return of(n.left)
+        case 'unary':
+          return of(n.arg)
+        case 'call': {
+          if (n.name === 'NOW') return `${short()} h:mm`
+          if (n.name === 'TIME' || n.name === 'TIMEVALUE') return 'hh:mm:ss'
+          if (DATE_FUNCTIONS.has(n.name)) {
+            const first = n.args[0] ? of(n.args[0]) : ''
+            return n.args[0]?.type === 'ref' && date(first) ? first : short()
+          }
+          const read = SAME_UNIT[n.name]
+          if (read === undefined) return ''
+          for (const a of read ? read(n.args) : n.args) {
+            const fmt = a && of(a)
+            if (fmt) return fmt
+          }
+          return ''
+        }
+        case 'binary': {
+          if (!'+-*/'.includes(n.op)) return ''
+          const l = of(n.left)
+          // a date and some days is a date; the days between two dates are a number
+          if (n.op === '+' || n.op === '-') {
+            const r = of(n.right)
+            if (date(l) || date(r)) return date(l) && !date(r) ? l : date(r) && !date(l) && n.op === '+' ? r : ''
+            return l || r
+          }
+          // (a rate times an amount is an amount; a date multiplied is no date)
+          const unit = (fmt: string) => (fmt && !date(fmt) && !isPercentFormat(fmt) ? fmt : '')
+          return unit(l) || unit(of(n.right))
+        }
+        default:
+          return ''
       }
-      return undefined
     }
-    // a date and some days is a date; the days between two dates are a number
-    if (ast.type === 'binary' && (ast.op === '+' || ast.op === '-')) {
-      const l = dateOf(ast.left)
-      const r = dateOf(ast.right)
-      if (l && !r) return l
-      if (r && !l && ast.op === '+') return r
+    // (a cell read by itself shows as it is, whatever its format)
+    while (ast.type === 'unary' && ast.op === '+') ast = ast.arg
+    if (ast.type === 'ref' && ast.ref.kind === 'cell') return fmtOf(ast.ref) || undefined
+    return of(ast) || undefined
+  }
+
+  /**
+   * The operations that paste a table of another program with its top left at `at` (over the rows a filter does not
+   * hide): the cells, then its merged cells. A value the clipboard names is that value, anything
+   * else is read as typed there; what it says of a cell's look goes over the format the cell has. Nothing is changed
+   * here: the formats go along as content.
+   */
+  async tableOps(sheet: number, at: { r: number; c: number }, table: (PastedSheetCell | null)[][], opts: SetOptions = {}): Promise<SheetOp[]> {
+    await this.ready()
+    const d = this.sheet(sheet)
+    if (!table.length) return []
+    // the row each of its rows goes to: those a filter hides are passed over, as the paste passes over them
+    const rows = rowsFrom(at.r, table.length, this.filteredRows(d, at.r, d.rowLimit - 1))
+    if (rows[rows.length - 1] >= d.rowLimit) throw new Error(NO_FIT)
+    const c0 = at.c
+    const texts = table.flatMap((line, i) => line.flatMap((x, j) => (x && (x.v === undefined || typeof x.v === 'string') ? [{ r: rows[i], c: c0 + j, input: x.v ?? x.text }] : [])))
+    const [long] = await this.tooLong(sheet, texts)
+    if (long) throw new Error(`${colName(long.c)}${long.r + 1}: ${CELL_TOO_LONG}`)
+    await this.wb.ensure(d, rows[0], rows[rows.length - 1])
+    // (formats are made in a table of their own: the workbook's gets them with the paste)
+    const styles = new StyleEditor((await this.styles()).xml())
+    const lists = listCache()
+    const xfs = this.wb.styles.xfs
+    const used = new Set<number>()
+    const cells: ClipCell[][] = []
+    const merges: SheetOp[] = []
+    /** the format of the merged cell that covers a place, by its cell */
+    const covered = new Map<number, number>()
+    for (let i = 0; i < table.length; i++) {
+      const line: ClipCell[] = []
+      for (let j = 0; j < table[i].length; j++) {
+        const [r, c] = [rows[i], c0 + j]
+        const x = table[i][j]
+        const base = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
+        if (!x) {
+          const st = covered.get(r * MAX_COL + c) ?? base
+          used.add(st)
+          line.push(st ? [T_EMPTY, '', st] : null)
+          continue
+        }
+        let st = x.numFmt && x.numFmt.length <= 255 ? styles.derive(base, { numFmt: x.numFmt }) : base
+        const ctx = { ...this.inputContext(base, opts), fmt: x.numFmt ?? xfs[base]?.numFmt ?? '' }
+        const general = !ctx.fmt || /^general$/i.test(ctx.fmt)
+        let e: Entry | null
+        let f: string | undefined
+        let quote = false
+        if (typeof x.v === 'string') {
+          e = x.v === '' ? null : [T_STR, x.v, st]
+          // (marked as after an apostrophe where it would be read as something else, typed again)
+          if (e && ctx.fmt !== '@') {
+            const read = parseInput(x.v, st, { ...ctx, fmt: '' })
+            quote = !(read.e?.[0] === T_STR && read.e[1] === x.v && read.f === undefined && !read.quote)
+          }
+        } else if (typeof x.v === 'boolean') e = [T_BOOL, x.v ? 1 : 0, st]
+        // (a value nothing says how to show, whose text is not that number, would show as a bare one: a date of another
+        // program's signs as `46027`. Its text is typed then.)
+        else if (typeof x.v === 'number' && Number.isFinite(x.v) && !(general && !x.numFmt && x.text !== '' && !writes(x.text, x.v) && parseInput(x.text, st, { ...ctx, fmt: '' }).e?.[1] !== x.v)) {
+          let v = x.v
+          // the format its text suggests, where the clipboard names none: what typing that text would give it, else by
+          // the signs in it (the sender's numbers may be written another way than the reader's)
+          if (general && !x.numFmt) {
+            const typed = parseInput(x.text, st, { ...ctx, fmt: '' })
+            const same = typed.e?.[0] === T_NUM && Math.abs((typed.e[1] as number) - v) <= Math.abs(v) * 1e-12
+            const want = same ? typed.want : shownAs(x.text, v)
+            if (want) st = styles.derive(st, { numFmt: want })
+            if (same && want && isDateFormat(want)) v = typed.e![1] as number
+          } else if (ctx.date1904 && isDateFormat(ctx.fmt) && v >= 1462) v -= 1462
+          e = [T_NUM, v, st]
+        } else {
+          const p = x.text === '' ? { e: null } : await this.typedInput(sheet, d, r, c, x.text, st, ctx, lists)
+          e = p.e
+          f = p.f
+          quote = !!p.quote
+          if (p.want && general && !x.numFmt) st = styles.derive(st, { numFmt: p.want })
+        }
+        if (e && e[0] !== T_EMPTY && quote !== !!xfs[base]?.quote) st = styles.quoted(st, quote)
+        if (x.look || x.text.includes('\n')) st = styles.derive(st, { ...x.look, ...(x.text.includes('\n') ? { wrap: true } : {}) })
+        for (const side of ['top', 'bottom', 'left', 'right'] as const) {
+          const line = x.borders?.[side]
+          if (line) st = styles.derive(st, { border: 'all', sides: { [side]: true }, borderStyle: line[0], borderColor: line[1] } as FmtPatch)
+        }
+        if (x.span) {
+          const [down, across] = x.span
+          for (let y = 0; y < down; y++) for (let z = 0; z < across; z++) covered.set((rows[i + y] ?? r) * MAX_COL + c + z, st)
+          // (rows the filter hides between them: merged, they would hide part of the cell)
+          if (rows[i + down - 1] === r + down - 1 && merges.length < MAX_JOINED - 1) merges.push({ op: 'merge', range: { r0: r, c0: c, r1: r + down - 1, c1: c + across - 1 } })
+        }
+        used.add(st)
+        const link = x.link ? { link: { to: x.link } } : undefined
+        line.push(!e && !st && !link ? null : [e?.[0] ?? T_EMPTY, e?.[1] ?? '', st, ...(f !== undefined || link ? [f ?? null] : []), ...(link ? [null, link] : [])] as ClipCell)
+      }
+      cells.push(line)
     }
-    return undefined
+    const width = cells.reduce((m, l) => Math.max(m, l.length), 1)
+    const spec: Record<number, XfSpec> = {}
+    for (const st of used) spec[st] = styles.spec(st)
+    // (the block as long as it is, not as far down as hidden rows push it: that is what says it goes past its list)
+    const paste: SheetOp = { op: 'paste', range: { r0: at.r, c0, r1: Math.min(MAX_ROWS - 1, at.r + cells.length - 1), c1: c0 + width - 1 }, cells, from: { sheet: '', r0: rows[0], c0, rows: rows.slice(0, cells.length) }, styles: spec, grow: true }
+    return [paste, ...(await this.mergesFor(sheet, paste, merges))]
+  }
+
+  /**
+   * Those of the merges of a pasted table that can be made once it is pasted: not those that would meet a table (as far
+   * as it grows by the paste), an array or a pivot table, nor any on a protected sheet that does not let cells be merged.
+   * The values go in all the same.
+   */
+  private async mergesFor(sheet: number, paste: SheetOp, merges: SheetOp[]): Promise<SheetOp[]> {
+    if (!merges.length) return merges
+    const d = this.sheet(sheet)
+    const name = this.wb.sheets[sheet].name
+    const grows = await this.growthOfPaste(sheet, paste)
+    const tables = this.wb.tables.map((t) => (grows?.op === 'table' && t.name === grows.table ? { ...t, r1: grows.down?.[1] ?? t.r1, c1: grows.right?.[1] ?? t.c1 } : t))
+    const pivots = this.wb.pivots.filter((p) => p.sheet === name)
+    return merges.filter((op) => {
+      if (op.op !== 'merge' || cutBy(d, name, { kind: 'merge', range: op.range }, tables, pivots)) return false
+      try {
+        this.guardOp(d, op)
+        return true
+      } catch {
+        return false
+      }
+    })
   }
 
   // ---------------------------------------------------------------- tables that grow (`grow.ts`)
@@ -3761,14 +3950,15 @@ export class XlsxEditor {
 
   /**
    * Operations made one after the other (`make`: one of them), as one step of undo. One that is refused refuses them
-   * all: those before it are taken back, and what could be redone still can.
+   * all: those before it are taken back, and what could be redone still can. An `optional` one that is refused is left
+   * out instead.
    */
-  async sheetOps(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
+  async sheetOps(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>, optional?: (op: SheetOp) => boolean): Promise<XlsxEditResult | null> {
     if (ops.length > MAX_JOINED) throw new Error(`More than ${MAX_JOINED} operations cannot be one step`)
-    return this.keepSteps(() => this.makeAll(ops, make))
+    return this.keepSteps(() => this.makeAll(ops, make, optional))
   }
 
-  private async makeAll(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>): Promise<XlsxEditResult | null> {
+  private async makeAll(ops: SheetOp[], make: (op: SheetOp) => Promise<XlsxEditResult>, optional?: (op: SheetOp) => boolean): Promise<XlsxEditResult | null> {
     await this.ready()
     const [before, redo] = [this.steps, this.redoStack]
     const made = (x: Change | undefined) => x?.step !== undefined && x.step > before
@@ -3778,7 +3968,11 @@ export class XlsxEditor {
       const rows = ops.every((op) => op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols')
       for (const [i, op] of ops.entries()) {
         if (rows) this.later = { more: i < ops.length - 1, owed: false }
-        results.push(await make(op))
+        try {
+          results.push(await make(op))
+        } catch (e) {
+          if (!optional?.(op)) throw e
+        }
         this.undoStack.forEach((x, i, all) => {
           if (made(x) && made(all[i - 1]) && x.with === undefined) x.joins = all[i - 1].step
         })
@@ -4441,7 +4635,7 @@ export class XlsxEditor {
     const h = op.cells.length
     const w = op.cells.reduce((m, row) => Math.max(m, row.length), 0)
     const last = h ? rowsFrom(r0, h, op.skip ?? [])[h - 1] : r0 - 1
-    if (last >= d.rowLimit || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
+    if (last >= d.rowLimit || c0 + w > MAX_COL) throw new Error(NO_FIT)
     // (cut, the block is one: it cannot go around the rows the filter hides; the empty cells at its end are of it)
     if ((op.moved || op.kept) && h && w) {
       const block = blockSize(op.cells, op.size, r0, c0, d.rowLimit)
@@ -4493,7 +4687,7 @@ export class XlsxEditor {
     // (the rows of the block go to the rows from `r0` on, past those left out)
     const to = rowsFrom(r0, h, op.skip ?? [])
     const last = h ? to[h - 1] : r0 - 1
-    if (last >= d.rowLimit || c0 + w > MAX_COL) throw new Error('The cells copied do not fit there: they would run past the last row or column of the sheet')
+    if (last >= d.rowLimit || c0 + w > MAX_COL) throw new Error(NO_FIT)
     if (h * w > MAX_CELLS_AT_ONCE * 4) throw new Error(`Too many cells to paste at once (${(h * w).toLocaleString()})`)
     // the whole block: its cells, and the empty ones past them (`size`), which empty what they are pasted on
     const block = blockSize(op.cells, op.size, r0, c0, d.rowLimit)
@@ -5680,7 +5874,31 @@ export class XlsxEditor {
    */
   async importText(after: number, imp: DelimitedImport, name?: string): Promise<XlsxEditResult> {
     const base = sheetName(importName(imp.source, name)) || 'Imported'
-    return this.bookOp({ op: 'add', name: base, after }, (d, report) => loadDelimited(d, imp, report))
+    // The formats the file's fields take are made in this workbook's table as the cells take them (in that order, as a
+    // shared session makes them). A file that may hold more cells than stay in memory is read once before, for its
+    // formats alone: the rows left in the file are read only later.
+    const lazy = imp.source.size < (imp.budget ?? RESIDENT_CELLS)
+    const used = new Set<number>()
+    if (!lazy) await loadDelimited(new SheetData(), { ...imp, formats: used, onWarning: undefined }, { chunk: async () => {}, reset: () => used.clear() })
+    await this.ready()
+    let ed: StyleEditor | undefined
+    if (lazy || used.size) ed = await this.styles()
+    const before = this.wb.styles.xfs.length
+    let made = false
+    const styleOf = (f: number) => ((made = true), ed!.derive(0, { numFmt: FIELD_FORMATS[f - 1] }))
+    const styles: number[] = []
+    for (const f of used) styles[f - 1] = styleOf(f)
+    let added: NonNullable<XlsxEditResult['styles']> = []
+    const restyle = () => {
+      if (made) added = this.restyled(ed!, before)
+      made = false
+    }
+    restyle()
+    const res = await this.bookOp({ op: 'add', name: base, after }, async (d, report) => {
+      await loadDelimited(d, { ...imp, styles, styleOf }, report)
+      restyle()
+    })
+    return added.length ? { ...res, styles: [...added, ...(res.styles ?? [])] } : res
   }
 
   // ---------------------------------------------------------------- save

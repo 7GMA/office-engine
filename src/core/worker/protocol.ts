@@ -14,7 +14,7 @@ import type { Carried } from '../../collab/xlsx-worker'
 import type { FileFields } from '../xlsx/import'
 import type { ApplyKind } from '../../collab/session'
 import type { CanonStyle, DocxMeta, Block, EditOp, EditResult, HFSet, HFSetResult, PageSet, PageSetResult, ParaSpec, StyleInfo, StyleLook, StyleSetResult, TableOp } from '../docx/types'
-import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult } from '../xlsx/types'
+import type { BlockOut, BookName, BookOp, CellDetail, CellInput, FilterValues, FindMatch, FindOptions, FindPart, FindResult, FmtBlock, FmtPatch, ListValues, Range, RangeStats, Refused, Region, SetOptions, SheetOp, SheetProgress, UnlockedRows, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../xlsx/types'
 import type { TotalAt } from '../xlsx/totals'
 import type { NoteBox } from '../xlsx/comments'
 import type { SheetDrawing } from '../xlsx/drawings'
@@ -294,6 +294,10 @@ export interface Methods {
    * sheet as it was before the first: one that only those before it make impossible is left out, and those are made
    */
   'xlsx.sheetOps'(sheet: number, ops: SheetOp[]): XlsxEditResult | null
+  /** the operations `xlsx.pasteTable` makes, without making them (a shared session sends them) */
+  'xlsx.tableOps'(sheet: number, at: { r: number; c: number }, table: (PastedSheetCell | null)[][], opts?: SetOptions): SheetOp[]
+  /** a table of another program pasted with its values, formats, merged cells and links, as one step of Undo (`rows`: the row each of its rows goes to) */
+  'xlsx.pasteTable'(sheet: number, at: { r: number; c: number }, table: (PastedSheetCell | null)[][], opts?: SetOptions): XlsxEditResult | null
   /**
    * the values of a column of the sheet's filter, for its list: the distinct ones the cells show (10,000 at most:
    * `capped` past it) in the rows the other columns let through, and those whose rows are shown
