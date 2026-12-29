@@ -3568,7 +3568,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       ...(moves ? {} : { src: undefined, made: true }),
       cells: row.cells.map((c) => ({
         ...c,
-        ...(moves ? {} : { src: undefined, own: undefined, made: true, set: { shd: true, borders: true, vAlign: true } }),
+        ...(moves ? {} : { src: undefined, own: { borders: c.borders }, made: true, set: { shd: true, borders: true, vAlign: true } }),
         // (a new cell is written without the tables in it: they are their text, as in a paste into a cell)
         blocks: (moves ? c.blocks : textBlocks(c.blocks)).map((b) => (b.t === 'p' ? adopt(b, clean(b)) : b)),
       })),
