@@ -1172,12 +1172,12 @@ describe('xlsx paste (QA 19/11/2026, N1-016)', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('a pasted table with cells over several rows and columns: every value in its column', async () => {
+  test('a pasted table with cells over several rows and columns: every value in its column, the cells merged', async () => {
     const v = await open()
     await v.clickCell('K26')
     await pasteEvent(v, { 'text/html': '<table><tr><td rowspan="2">a</td><td>b</td><td>c</td></tr><tr><td colspan="2">d</td></tr><tr><td>e</td><td>f</td><td>g</td></tr></table>' })
-    // (d stood under a, and nothing under b)
-    for (const [ref, text] of [['K26', 'a'], ['L26', 'b'], ['M26', 'c'], ['K27', ''], ['L27', 'd'], ['M27', ''], ['K28', 'e'], ['L28', 'f'], ['M28', 'g']]) await shownIs(v, ref, text)
+    // (d stood under a, and nothing under b. K27 and M27 are part of the merged cells: going there is going to these)
+    for (const [ref, text] of [['K26', 'a'], ['L26', 'b'], ['M26', 'c'], ['K27', 'a'], ['L27', 'd'], ['M27', 'd'], ['K28', 'e'], ['L28', 'f'], ['M28', 'g']]) await shownIs(v, ref, text)
     expect(v.errors).toEqual([])
   })
 
