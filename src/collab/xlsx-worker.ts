@@ -101,6 +101,12 @@ export class XlsxCollabWorker {
   /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
   async vet(op: XOp): Promise<void> {
     if (op.t === 'sheet') await this.ed.vet(await this.sheet(op.sheet), [op.op])
+    // (where the sheet is gone by now, applying it finds that out)
+    else if (op.t === 'book' && op.op.op === 'duplicate') {
+      const path = op.op.path
+      const at = this.wb.sheets.findIndex((s) => s.path === path)
+      if (at >= 0) await this.ed.vetCopy(at)
+    }
   }
 
   /** whether the rows / columns `op` deletes hold something put in them (see `XlsxEditor.holds`) */

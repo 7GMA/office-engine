@@ -52,7 +52,7 @@ import {
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
-import { HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, TABLE_HEADER, TABLE_FILTER } from './types'
+import { COPY_LARGE, COPY_LONG, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LINK_PART, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -248,6 +248,8 @@ const MAX_CELLS_MADE = 200_000
 
 /** cells an edit may touch at once (each is kept for Undo) */
 const MAX_CELLS_AT_ONCE = 2_000_000
+/** the cells of a text file's sheet that can be duplicated, alone in its workbook: a copy is written and read again, which takes some 500 bytes a cell for a moment */
+const COPY_CELLS = 4_000_000
 /** the cells whose formats one record may say changed (`XRec.restyle`, which is in runs: a few numbers may say many) */
 export const MAX_RESTYLED = MAX_CELLS_AT_ONCE * 2
 
@@ -4593,6 +4595,26 @@ export class XlsxEditor {
 
   // ---------------------------------------------------------------- workbook (sheet list)
 
+  /**
+   * Whether sheet `index` can be duplicated, asked before anything is made: a copy is made of rows in memory, as a save
+   * writes them (a sheet whose load failed is not all here).
+   */
+  async vetCopy(index: number): Promise<void> {
+    await this.ready()
+    this.denyCopy(index)
+  }
+
+  private denyCopy(index: number) {
+    const d = this.wb.sheetsData.get(index)
+    if (!d) return
+    if (d.maxRow >= MAX_ROWS) throw new Error(COPY_LONG)
+    const cells = (x: SheetData) => x.rows.reduce((n, row) => n + (row ? row.length >> 2 : 0), 0)
+    // (what is being made of the copy counts as three times its cells, beside all that are there: copies made before too)
+    const room = () => 4 * COPY_CELLS - [...this.wb.sheetsData.values()].reduce((n, x) => n + cells(x), 0)
+    if (d.pages || (d.fromText && 3 * cells(d) > room())) throw new Error(COPY_LARGE)
+    if (this.wb.loaders.has(this.wb.sheets[index].path) || needsWrite(d)) this.wb.denyPartial(index)
+  }
+
   /** `rows`: what gives the rows of a sheet added, which come in after it (see `importText`) */
   async bookOp(op: BookOp, rows?: SheetLoader): Promise<XlsxEditResult> {
     if (this.wb.lockStructure) throw new Error('The structure of this workbook is locked (protected): sheets cannot be added, renamed, deleted or moved. Unprotect the workbook (in Excel) to change it.')
@@ -4647,6 +4669,8 @@ export class XlsxEditor {
     let added: string | undefined
     let copied: { original: RNode; node: RNode; formula: (text: string) => string } | undefined
     let lacks: NotCopied[] = []
+    /** the copy is of a sheet read from a text file */
+    let exact = false
     switch (op.op) {
       case 'add': {
         const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/></worksheet>'
@@ -4680,10 +4704,10 @@ export class XlsxEditor {
       case 'duplicate': {
         const src = sheets[op.index]
         if (!src) throw new Error(`No sheet #${op.index}`)
-        if (this.wb.loaders.has(src.path)) throw new Error('A sheet that is still being imported cannot be duplicated yet')
+        this.denyCopy(op.index)
         // the sheet as it is now: its XML with the edits made here written in (what a save would write)
         const sd = this.wb.sheetsData.get(op.index)
-        if (sd?.loading && !sd.done) await sd.loading
+        exact = !!sd?.fromText
         // (its dynamic array formulas name a record of the workbook's metadata: there before they are written)
         if (sd?.dynamic.size) await this.linkDynamic(pkg, true)
         const source = sd && needsWrite(sd) ? await new Response(this.rewrite(src.path, sd)).text() : (this.newSheets.get(src.path) ?? (await pkg.text(src.path)))
@@ -4816,6 +4840,8 @@ export class XlsxEditor {
       // what reads sheets by their order reads others now; a copy of a sheet is read first, to be among them
       // (not the rows of a file being imported: they come in on their own, those of a long one over many seconds)
       if (!rows) await this.ready()
+      // (its numbers have every digit the text file gave them, in an export of the copy too)
+      if (exact && op.op === 'duplicate') this.wb.sheetsData.get(op.index + 1)!.fromText = true
       // (a text that named the sheet by its old name, INDIRECT's, names none now)
       if (op.op === 'rename') this.wb.calc.invalidate()
       recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]

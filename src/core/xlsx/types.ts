@@ -683,5 +683,8 @@ export const HIDDEN_PASTE = 'Rows the filter hides hold data that pasting here w
 export const LINK_PART = 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.'
 export const HIDDEN_MERGE = 'Rows the filter hides hold data that merging would drop. Show them (clear the filter, or unhide the rows) first.'
 export const HIDDEN_BELOW = 'Going around the rows the filter hides, the block would reach cells below the list that hold data. Clear the filter or unhide the rows, or make room below the list, first.'
+/** why a sheet cannot be duplicated: memory has no room for its rows twice (or has not even all of them once), or an Excel sheet has none for them */
+export const COPY_LARGE = 'This sheet is too large to be duplicated: there is not enough memory for its rows twice.'
+export const COPY_LONG = 'This sheet has more rows than an Excel sheet can hold, so it cannot be duplicated.'
 /** why rows / columns inserted in a room are not taken out again by an undo */
 export const INSERT_KEPT = 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.'
