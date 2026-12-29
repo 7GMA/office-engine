@@ -3,6 +3,7 @@
  * (also in the worker, where a small DOM-free parser reads them).
  */
 import { awayWords, cleanAlt, outsidePicture, webAddress } from './docx/away'
+import { readOwnPara, type OwnPara } from './docx/own-para'
 import type { ImportPara } from './convert'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
 import { cssFont } from './fonts'
@@ -44,6 +45,8 @@ export interface PastedPara {
   /** the `<br>` of a file that ends the block it stands in, left out of the runs */
   br?: LElement
   blank?: RunSet
+  /** a paste: what our own clipboard says of the paragraph (see docx/own-para.ts) */
+  own?: OwnPara
 }
 
 /** what the save of a file needs of a reading (see plainmerge.ts): the node of the source each run is read from */
@@ -635,6 +638,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             olStart = null
           }
           if (read.from) made.el = el as LElement
+          const own = c.paste ? readOwnPara(el.getAttribute('data-oe-p')) : undefined
+          if (own) made.own = own
         } else if (file) {
           // (a box of others is a paragraph only for what text is directly in it)
           cur = null
