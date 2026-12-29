@@ -246,8 +246,10 @@
  *   then (`review` ops); a save takes out the ranges of a move that was reviewed
  * - 116: a web or mail address typed into a cell is saved as its link, with the look of one
  *   (`CellInput.link`), and a sheet has the operation `link`
+ * - 117: in a document, lines pasted over one while someone deletes across a table leave the id that line had on one
+ *   paragraph, not on two (`ofRow`): a copy of before would go on with both
  */
-export const OPS_REV = 116
+export const OPS_REV = 117
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
