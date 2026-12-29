@@ -10,12 +10,13 @@ import type { DrawItem, Page, Seg } from '../../draw/types'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { HF_OF, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type PageNumbering, type Section as DocSection } from '../sections'
+import { beside, spaceOf } from '../spacing'
 import { placeFloat } from './place'
 import { noteKey, type Block, type DocxMeta, type Float, type NoteRef, type PageSetup, type Paragraph, type Table } from '../types'
 import { borderLine, boxHang, drawPara, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
 import type { Env, FieldValues } from './env'
 import { formatDate } from './fields'
-import { blocksKey, breakPara, measurePara, mixedDirections, PX, sameWidths, type FloatObj, type Room } from './para'
+import { blocksKey, breakPara, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Room } from './para'
 
 export interface FlowInput {
   blocks: Block[]
@@ -235,6 +236,8 @@ class Flow {
   /** those a page was finished with last (pages in a row often show the same, once the page count is known) */
   private hfLast = new Map<string, Stack>()
   private now: Date
+  /** where the paragraphs of the body stand in it */
+  private bodyAt = new Map<Block, number>()
 
   constructor(
     private env: Env,
@@ -246,6 +249,7 @@ class Flow {
   ) {
     this.now = opts.now ?? new Date()
     this.limit = opts.limit ?? LIMIT_HELD
+    input.blocks.forEach((b, i) => this.bodyAt.set(b, i))
   }
 
   /**
@@ -587,7 +591,10 @@ class Flow {
   private floatBox(fo: FloatObj, colX: number, colW: number, paraTop: number, s: PageSetup, number: number): Placed {
     const fl = fo.inl.fl!
     // (facing pages: the inside of an even one is on its right)
-    const { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
+    let { x, y } = placeFloat(fl, fo.w, fo.h, colX, colW, paraTop, s, !!s.mirror && number % 2 === 0)
+    // (an offset says where the unturned frame is: a turned picture keeps its centre)
+    if (!fl.hAlign) x -= fo.lean?.[0] ?? 0
+    if (!fl.vAlign) y -= fo.lean?.[1] ?? 0
     return { x, y, w: fo.w, h: fo.h, fl }
   }
 
@@ -601,26 +608,30 @@ class Flow {
     return box
   }
 
-  /** where a line from `top` (h high) can go in a column: beside the floats text goes around, or below them */
-  private roomAt(page: PageState, frame: Frame, top: number, h: number): Room {
+  /**
+   * where a line from `top` (h high) can go in a column, and `past` px out past its right edge: beside the floats text
+   * goes around, or below them
+   */
+  private roomAt(page: PageState, frame: Frame, top: number, h: number, past: number): Room {
+    const w = frame.w + past
     let y = top
     for (let guard = 0; guard < 50; guard++) {
       let lo = frame.x
-      let hi = frame.x + frame.w
+      let hi = frame.x + w
       let below = -Infinity
       const blocked: [number, number][] = []
       for (const f of page.floats) {
         const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
         if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
-        if (f.x + f.w + dr <= frame.x || f.x - dl >= frame.x + frame.w) continue
+        if (f.x + f.w + dr <= frame.x || f.x - dl >= frame.x + w) continue
         below = Math.max(below, f.y + f.h + db)
         if (f.fl.wrap === 'topAndBottom') {
-          blocked.push([frame.x, frame.x + frame.w])
+          blocked.push([frame.x, frame.x + w])
           continue
         }
         blocked.push([f.x - dl, f.x + f.w + dr])
       }
-      if (!blocked.length) return { x: 0, w: frame.w, top: y }
+      if (!blocked.length) return { x: 0, w, top: y }
       // the widest stretch the floats leave
       blocked.sort((a, b) => a[0] - b[0])
       let best: [number, number] = [0, 0]
@@ -632,23 +643,27 @@ class Flow {
       if (hi - at > best[1] - best[0]) best = [at, hi]
       // (a stretch narrower than an inch is skipped: the line goes below the floats)
       if (best[1] - best[0] >= Math.min(96, frame.w / 3)) return { x: best[0] - frame.x, w: best[1] - best[0], top: y }
-      if (!(below > y)) return { x: 0, w: frame.w, top: y }
+      if (!(below > y)) return { x: 0, w, top: y }
       y = below
       lo = frame.x
       void lo
     }
-    return { x: 0, w: frame.w, top: y }
+    return { x: 0, w, top: y }
   }
 
   // ---- paragraphs ---------------------------------------------------------------
 
   private async box(p: Paragraph, blocks: Block[], i: number, frame: Frame, top: number | null): Promise<PBox> {
     const page = this.page
+    const past = pastRight(p.ps)
     const room = top !== null && page.floats.length ? (t: number, h: number) => {
-      const r = this.roomAt(page, frame, top + t, h)
+      const r = this.roomAt(page, frame, top + t, h, past)
       return { ...r, top: r.top - top }
     } : undefined
-    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), blocks[i - 1], blocks[i + 1], room, this.past)
+    // (the space around it knows the paragraphs of the sections beside its own)
+    const at = this.bodyAt.get(p)
+    const space = at === undefined ? spaceOf(p, blocks[i - 1], blocks[i + 1], this.env.addSpace) : spaceOf(p, beside(this.input.blocks, at, -1), beside(this.input.blocks, at, 1), this.env.addSpace)
+    return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
   }
 
   /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
@@ -724,7 +739,8 @@ class Flow {
           page.front.length = nf
           page.back.length = nb
         }
-        for (const fo of (await this.box(p, blocks, i, frame, null)).m.floats) this.putFloat(fo, frame.x, frame.w, top + (p.ps.before ?? 0) * PX, page)
+        const free = await this.box(p, blocks, i, frame, null)
+        for (const fo of free.m.floats) this.putFloat(fo, frame.x, frame.w, top + free.before, page)
         pb = await this.box(p, blocks, i, frame, top)
         const n = pb.lines.length
         const whole = partH(pb, 0, n, false)

@@ -37,6 +37,8 @@ export interface DocSettings {
   defaultTab: number
   autoHyphenation?: boolean
   evenAndOddHeaders?: boolean
+  /** the space after a paragraph and the space before the next are added up, not the larger of the two taken */
+  addSpace?: boolean
   /** `noteProps` of the footnotes and the endnotes */
   notePr?: string
 }
@@ -54,7 +56,8 @@ export function settingsXml(ns: string, s: DocSettings): string {
     (s.evenAndOddHeaders ? '<w:evenAndOddHeaders/>' : '') +
     '<w:characterSpacingControl w:val="doNotCompress"/>' +
     (s.notePr ?? '') +
-    '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>'
+    `<w:compat>${s.addSpace ? '<w:doNotUseHTMLParagraphAutoSpacing/>' : ''}` +
+    '<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>'
   )
 }
 

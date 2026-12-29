@@ -1677,6 +1677,16 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-toast ~ .de-toast {
   bottom: 76px;
 }
+.de-preparing {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+}
+.de-preparing .de-btn {
+  color: inherit;
+  background: transparent;
+}
 
 /* xlsx: find, borders popover */
 .de-xlsx { position: relative; }

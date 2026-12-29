@@ -228,6 +228,7 @@ export const zhCn: Strings = {
     removeLink: '移除链接',
     image: '插入图片',
     imageMenu: '插入图片…',
+    pictureRefused: (formats: string) => `无法插入此图片（${formats}）。可插入 PNG、JPEG、GIF、BMP、SVG 和 WebP 图片。`,
     altText: '替代文本',
     altTextMenu: '替代文本…',
     altLabel: '为屏幕阅读器描述图片',
@@ -607,6 +608,8 @@ export const zhCn: Strings = {
     showGridlines: '显示网格线',
     notAllLoaded: (n: number, locale: string | undefined = undefined) => `工作表未完全加载（已收到 ${n.toLocaleString(locale)} 行）：请重新打开文件，以便打印或导出全部内容`,
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `仅包含前 ${n.toLocaleString(locale)} 行`,
+    printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
+      `共 ${total.toLocaleString(locale)} 页，仅打印前 ${n.toLocaleString(locale)} 页。要打印其余页面，请设置打印区域或隐藏已打印的行；如果应用提供了字体，“PDF 文档”生成的文件包含更多页面。`,
     sheetLoading: '工作表仍在加载中——请稍后重试',
     sortPaged: '此工作表过大，无法整体排序：请选择要排序的行（例如 A10:D200）',
     filterPaged: '此工作表过大，无法整体筛选：请选择要筛选的行（例如 A10:D200）',

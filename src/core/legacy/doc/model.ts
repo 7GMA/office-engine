@@ -91,6 +91,8 @@ export class DocModel {
   /** document properties (DOP) */
   readonly facingPages: boolean
   readonly mirrorMargins: boolean
+  /** the space after a paragraph and the space before the next are added up */
+  readonly addSpace: boolean
   readonly trackRevisions: boolean
   readonly autoHyphenation: boolean
   readonly protection?: 'forms' | 'trackedChanges' | 'comments'
@@ -153,6 +155,9 @@ export class DocModel {
     // (fMirrorMargins is bit 5 of byte 6)
     this.mirrorMargins = dop.lcb > 6 && !!(this.tbl.u8(dop.fc + 6) & 0x20)
     this.defaultTab = (dop.lcb > 11 && this.tbl.u16(dop.fc + 10)) || 720
+
+    // (fDontUseHTMLParagraphAutoSpacing of the Copts, in the Dop since Word 2000: Word 97 always added the spaces up)
+    this.addSpace = dop.lcb <= 512 || !!(this.tbl.u8(dop.fc + 512) & 0x04)
 
     this.trackRevisions = dop.lcb > 5 && !!(this.tbl.u8(dop.fc + 5) & 0x80)
     this.autoHyphenation = dop.lcb > 5 && !!(this.tbl.u8(dop.fc + 5) & 0x10)

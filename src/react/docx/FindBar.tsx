@@ -20,6 +20,8 @@ export function FindBar(props: {
   editable: boolean
   onQuery: (q: string) => void
   onNav: (d: 1 | -1) => void
+  /** goes to the first match, which a new search shows but has not yet selected */
+  onFirst: () => void
   onClose: () => void
   onReplace: (text: string, all: boolean) => void
   /** Ctrl/⌘+Z and its opposite after a replace: the document's, not a field's own */
@@ -35,6 +37,15 @@ export function FindBar(props: {
   const ref = useRef<HTMLInputElement>(null)
   /** nothing was typed in the bar since the last replace */
   const replaced = useRef(false)
+  /** a new search: forward navigation starts at its first match (#287) */
+  const pendingFirst = useRef(false)
+  const nav = (d: 1 | -1) => {
+    if (pendingFirst.current && props.count > 0) {
+      pendingFirst.current = false
+      if (d === 1 && props.index === 0) return props.onFirst()
+    }
+    props.onNav(d)
+  }
   const t = useStrings()
   const [rep, setRep] = useState('')
   const [showRep, setShowRep] = useState(!!props.replace)
@@ -50,6 +61,7 @@ export function FindBar(props: {
   }, [props.count])
   const replace = (all: boolean) => {
     replaced.current = true
+    pendingFirst.current = false
     props.onReplace(rep, all)
   }
   return (
@@ -73,17 +85,20 @@ export function FindBar(props: {
           value={props.query}
           placeholder={props.placeholder ?? t.find.placeholder}
           aria-label={t.find.label}
-          onChange={(e) => props.onQuery(e.target.value)}
+          onChange={(e) => {
+            pendingFirst.current = true
+            props.onQuery(e.target.value)
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter') {
               e.preventDefault()
-              props.onNav(e.shiftKey ? -1 : 1)
+              nav(e.shiftKey ? -1 : 1)
             }
           }}
         />
         <span className="de-find-count">{props.query ? (props.count ? `${Math.min(props.index + 1, props.count)} / ${props.count}${props.more ? '+' : ''}` : props.more ? '0+' : '0 / 0') : ''}</span>
-        <Btn icon="up" title={t.find.prev} onClick={() => props.onNav(-1)} disabled={!props.count} />
-        <Btn icon="down" title={t.find.next} onClick={() => props.onNav(1)} disabled={!props.count} />
+        <Btn icon="up" title={t.find.prev} onClick={() => nav(-1)} disabled={!props.count} />
+        <Btn icon="down" title={t.find.next} onClick={() => nav(1)} disabled={!props.count} />
         {props.editable && <Btn icon="replace" title={t.find.replace} active={showRep} onClick={() => setShowRep((v) => !v)} />}
         <Btn icon="close" title={t.find.close} onClick={props.onClose} />
       </div>

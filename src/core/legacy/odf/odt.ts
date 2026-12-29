@@ -1142,6 +1142,8 @@ export class OdtConverter implements DrawHost, TableHost {
           tab: toPt(child(this.st.defaults.get('paragraph'), 'style:paragraph-properties')?.attrs['style:tab-stop-distance']),
           background,
           evenOdd: this.evenOdd,
+          // (LibreOffice adds the spaces up unless the document says not to)
+          addSpace: this.pkg.setting('AddParaTableSpacing') !== 'false',
           footnotes: this.footnotes.length ? (PAGE_FMT[this.noteConf.footnote['style:num-format'] ?? ''] ?? '') : undefined,
           endnotes: this.endnotes.length ? (PAGE_FMT[this.noteConf.endnote['style:num-format'] ?? ''] ?? '') : undefined,
         }),

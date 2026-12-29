@@ -14,10 +14,11 @@
 import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
-import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
+import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
 import { heldText } from './control'
 import { destination, escape, WORD } from './escape'
+import { TAG } from './inline'
 import type { Construct } from './tree'
 import { constructOf, idsOf, placesOf, resolve, runLists, type Resolved, type Table } from './marks'
 import { findMath } from '../math/scan'
@@ -73,10 +74,13 @@ function codeSpan(text: string, cell: boolean): string {
   return `${fence}${pad}${cell ? text.replace(/\|/g, '\\|') : text}${pad}${fence}`
 }
 
+/** (those with no mark are said by their tag everywhere) */
 const MARKS: [number, string, string][] = [
   [BOLD, '**', 'strong'],
   [ITALIC, '*', 'em'],
   [STRIKE, '~~', 'del'],
+  [SUP, '', 'sup'],
+  [SUB, '', 'sub'],
 ]
 
 const PUNCT = /[\p{P}\p{S}]/u
@@ -85,9 +89,11 @@ const PUNCT = /[\p{P}\p{S}]/u
  * Whether marks around the runs from `from` to `to` would not be read: inside a word, next to punctuation, `**(a)**`
  * stays text (CommonMark's flanking rules). A tag says it there.
  */
-function unflanked(runs: Run[], from: number, to: number): boolean {
-  const edge = (r: Run, last: boolean) => (r.math ? '$' : r.pic !== undefined ? '!' : r.m & CODE ? '`' : r.href ? '[' : (r.t.at(last ? -1 : 0) ?? ''))
+function unflanked(runs: Run[], from: number, to: number, used: number): boolean {
+  const edge = (r: Run, last: boolean) => (r.m & (SUP | SUB) & ~used ? '<' : r.math ? '$' : r.pic !== undefined ? '!' : r.m & CODE ? '`' : r.href ? '[' : (r.t.at(last ? -1 : 0) ?? ''))
   const beside = (r: Run | undefined, last: boolean) => !!r && !r.math && r.pic === undefined && !r.href && !(r.m & CODE) && WORD.test(r.t.at(last ? -1 : 0) ?? '')
+  // (a space at an edge: the run beside it has the mark too, inside another one that ends there)
+  if (/\s/.test(edge(runs[from], false)) || /\s/.test(edge(runs[to - 1], true))) return true
   return (PUNCT.test(edge(runs[from], false)) && beside(runs[from - 1], true)) || (PUNCT.test(edge(runs[to - 1], true)) && beside(runs[to], false))
 }
 
@@ -149,7 +155,7 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false): strin
           end = j
           flag = bit
           linked = false
-          wrap = html || unflanked(runs, i, j) ? (s) => `<${tag}>${s}</${tag}>` : (s) => `${mark}${s}${mark}`
+          wrap = html || !mark || unflanked(runs, i, j, used) ? (s) => `<${tag}>${s}</${tag}>` : (s) => `${mark}${s}${mark}`
         }
       }
       if (wrap) {
@@ -586,7 +592,7 @@ const asWas = (u: Unit, o: Unit) => same(u, o, false) && marksKey(u) === marksKe
 const SOFT = '\u2028'
 
 /** a word as it is compared between the file and the document: without what Markdown writes into it */
-const bared = (word: string) => word.replace(/<\/?(?:strong|em|del)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+const bared = (word: string) => word.replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 /** a picture as a line of the source has it */
 const PICTURE = /!\[(?:[^[\]\\]|\\.)*\](?:\((?:[^()\\]|\\.|\([^()]*\))*\)|\[[^\]]*\])/g
@@ -805,6 +811,10 @@ function blocksOf(u: DocUnit, o: SourceUnit | undefined): DocUnit[] {
   ]
 }
 
+/** a unit written anew that can stand behind the marks its lines had */
+const behind = (file: File, u: DocUnit, o: SourceUnit): boolean =>
+  !o.shares && u.k === o.k && u.q === o.q && u.depth === o.depth && (u.k !== 'text' || (o.k === 'text' && u.list === o.list)) && o.k !== 'table' && file.cut[o.from] >= 0
+
 /** the unit's lines, and the item it opens */
 function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined, level: Level, pictures: Known, from: SourceUnit | undefined, html: boolean): Written {
   /** the item as its own lines have it */
@@ -880,7 +890,7 @@ function unitLines(file: File, w: Writing, u: DocUnit, o: SourceUnit | undefined
   let { first, rest } = marks
   let item = marks.item
   // behind the marks the lines had, while they still say what the unit is
-  if (o && level < 3 && !o.shares && u.k === o.k && u.q === o.q && u.depth === o.depth && (u.k !== 'text' || (o.k === 'text' && u.list === o.list)) && o.k !== 'table' && file.cut[o.from] >= 0) {
+  if (o && level < 3 && behind(file, u, o)) {
     first = marksOf(o.from)
     if (u.k === 'text' && u.list) {
       first = first.replace(/\[[ xX]\][ \t]+$/, '')
@@ -912,12 +922,15 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     }
   }
   const unit = (i: number) => (tie[i] === undefined ? undefined : file.units[tie[i]!])
-  /** an item and the block that begins on its line, both as they were: written once, by the block */
+  /**
+   * An item and the block that begins on its line, which has its marks: written once, by the block. (On a line of its
+   * own the item lost a quote that began on it: `- > [a](u)`, typed after.)
+   */
   const together = (i: number): boolean => {
     const o = unit(i)
     if (!o?.shares || levels[i] > 1 || !asWas(doc[i], o) || tie[i + 1] !== tie[i]! + 1) return false
     const next = unit(i + 1)!
-    return next.shares ? together(i + 1) : levels[i + 1] < 2
+    return next.shares ? together(i + 1) : levels[i + 1] < 2 || (levels[i + 1] === 2 && !next.image && behind(file, doc[i + 1], next))
   }
   copy(0, file.front)
   let prevK: number | undefined
@@ -1051,8 +1064,6 @@ function holds(u: Unit, ids: PictureIds): (c: Construct) => number {
   }
 }
 
-const FORMAT_TAG = /^<\/?(strong|em|del)>$/
-
 /** two ways one thing is written, the second a change inside the first */
 function altered(a: Construct, b: Construct): boolean {
   if (a.kind !== b.kind) return false
@@ -1098,7 +1109,7 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
   const gone: Construct[] = [...marks.altered]
   for (const list of left.values()) {
     for (const c of list) {
-      if (FORMAT_TAG.test(c.lit)) continue
+      if (TAG.test(c.lit)) continue
       // (it came with the text the unit holds)
       if (from.has(c)) out.missing.push(c)
       else if (had) {
@@ -1111,7 +1122,7 @@ function judge(u: DocUnit, o: SourceUnit | undefined, unmarked: Construct[], mad
   }
   for (const c of extra) {
     // (formatting, and the escapes a block of HTML needs)
-    if (FORMAT_TAG.test(c.lit) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
+    if (TAG.test(c.lit) || (c.kind === 'charref' && /^&(lt|gt|amp);$/.test(c.lit))) continue
     // (what the document itself asks for)
     if ((c.kind === 'link' || c.kind === 'reference' || c.kind === 'math' || c.kind === 'picture') && now(c)) {
       // (the same link with other text: its address, its title, its reference stand)
@@ -1137,7 +1148,7 @@ const tail = (lit: string) => lit.slice(Math.max(lit.lastIndexOf(']('), lit.last
 const KIND: Record<Construct['kind'], Loss> = { html: 'html', tag: 'html', link: 'link', reference: 'link', picture: 'picture', footnote: 'footnote', math: 'math', charref: 'charref' }
 
 /** what Markdown, or a tag not meant as one, would be in lines of HTML */
-const IN_HTML = [/\\/g, /\*/g, /~~/g, /`/g, /\]\(/g, /<(?!\/?(?:strong|em|del)>)[A-Za-z!/?]/g, /^[ >]*(?:#{1,6} |[-+] |\d+[.)] )/gm]
+const IN_HTML = [/\\/g, /\*/g, /~~/g, /`/g, /\]\(/g, /<(?!\/?(?:strong|em|del|sup|sub)>)[A-Za-z!/?]/g, /^[ >]*(?:#{1,6} |[-+] |\d+[.)] )/gm]
 
 /** how often each of those is in the lines */
 const markdown = (lines: string[]): number[] => IN_HTML.map((what) => lines.join('\n').match(what)?.length ?? 0)

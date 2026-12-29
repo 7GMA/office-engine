@@ -323,6 +323,7 @@ export interface CellInput {
    * A1 does, "=A1+30" as the date A1 is), as it was resolved where it was typed ('' : none). Collaboration carries it:
    * the cells read may have other formats by the time others apply the input (a concurrent sort moved them). Left out:
    * resolved where the input is applied.
+   * With `value`: the number format the cell gets with that number, whatever it had (not a cell formatted as Text).
    */
   fmt?: string
   /**
@@ -518,6 +519,11 @@ export interface XlsxEditResult {
   history?: { undo: number; redo: number }
   /** the step of undo the edit made, by a name that stays its own while others are made after it (see `widen`) */
   step?: number | string
+  /**
+   * several operations that are one step of undo (`xlsx.sheetOps`, and its undo and redo): what the ones before the last
+   * did, in the order they were made; this result is that of the last
+   */
+  earlier?: XlsxEditResult[]
   /** a fill of mode `auto`: what it amounted to, `series` when at least one column (row) was continued, else `copy` */
   filled?: 'copy' | 'series'
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
@@ -594,6 +600,9 @@ export interface XlsxClip {
  * are found where the edit is made; in a room the others are told them (`XlsxEditResult.skipped`).
  */
 export type SkipRows = [number, number][]
+
+/** how many operations `xlsx.sheetOps` takes as one step */
+export const MAX_JOINED = 100
 
 export type SheetOp =
   | { op: 'insertRows' | 'deleteRows' | 'insertCols' | 'deleteCols'; at: number; n: number }

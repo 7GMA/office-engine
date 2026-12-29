@@ -6,7 +6,7 @@
 import { Cfb } from '../legacy/cfb'
 import { cfbSize, writeCfb, type CfbStorage } from '../legacy/cfb-write'
 import { decode } from '../legacy/rtf/codepage'
-import { fileName, parseAddresses, parseDate, parseEntity, binary, PKCS7, readEml, signedContent } from './mime'
+import { fileName, metaCharset, parseAddresses, parseDate, parseEntity, PKCS7, readEml, signedContent } from './mime'
 import { decompressRtf, unwrapRtf } from './rtf'
 import type { EventTime, MailAddress, MailAttachment, MailBody, MailEvent, MailMessage } from './types'
 
@@ -429,7 +429,7 @@ class MsgReader {
 
 /** the text of an HTML body stored as bytes: in its <meta> charset, else the item's code page */
 function htmlText(b: Uint8Array, cp: number): string {
-  const meta = /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(binary(b.subarray(0, 2048)))?.[1]
+  const meta = metaCharset(b)
   if (meta) {
     try {
       return new TextDecoder(meta).decode(b)

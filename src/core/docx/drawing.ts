@@ -43,8 +43,6 @@ export interface ReadDrawing {
   drawing: DiagramModel
   /** of each `txbxContent` of a shape, where its text stands (without `n`, the number of its blocks) */
   texts: Map<XEl, Omit<TextFrame, 'n'>>
-  /** the alternative text of its pictures */
-  alts: Map<SlideEl, string>
 }
 
 /** the one color text over `fill` stands on */
@@ -86,18 +84,18 @@ export function readDrawing(node: XEl, rels: Rels, theme: Theme, w: number, h: n
     const ky = at('ext', 'cy') ? size.h / at('ext', 'cy') : 1
     place = (b) => ({ ...b, x: (b.x - gx) * kx, y: (b.y - gy) * ky, w: b.w * kx, h: b.h * ky })
   }
-  const { els, texts, charts, diagrams, alts } = wordElements(node.n === 'wsp' || node.n === 'pic' ? framed(node) : node, rels, theme, place)
+  const { els, texts, charts, diagrams } = wordElements(node.n === 'wsp' || node.n === 'pic' ? framed(node) : node, rels, theme, place)
   for (const { el, target } of charts) {
     const chart = host.chart?.(target)
-    if (chart) els[els.indexOf(el)] = { t: 'chart', box: el.box, model: chart }
+    if (chart) els[els.indexOf(el)] = { t: 'chart', box: el.box, model: chart, ...(el.alt ? { alt: el.alt } : {}) }
   }
   for (const { el, data, colors, w: dw, h: dh } of diagrams) {
     const shapes = host.diagram?.(data, colors ?? '')
-    if (shapes) els[els.indexOf(el)] = { t: 'diagram', box: el.box, w: dw, h: dh, els: shapes }
+    if (shapes) els[els.indexOf(el)] = { t: 'diagram', box: el.box, w: dw, h: dh, els: shapes, ...(el.alt ? { alt: el.alt } : {}) }
   }
   const drawing: DiagramModel = { t: 'diagram', box: { x: 0, y: 0, ...size }, ...size, els }
   const only = node.n === 'wsp'
-  return { drawing, texts: new Map(texts.map((t) => [t.content, textFrame(t, els.indexOf(t.shape), only)])), alts }
+  return { drawing, texts: new Map(texts.map((t) => [t.content, textFrame(t, els.indexOf(t.shape), only)])) }
 }
 
 function textFrame({ shape, body, color }: HeldText, el: number, alone: boolean): Omit<TextFrame, 'n'> {
@@ -115,6 +113,7 @@ export function lookOf(el: SlideEl | undefined): PicLook | undefined {
   const { geom, adj, path: d, paths, stroke, shadow, effects } = el
   const fx = el.t === 'pic' ? el.fx : el.fill?.t === 'img' ? el.fill.fx : undefined
   const { flipH, flipV } = el.box
+  const rot = (el.box.rot ?? 0) % 360
   const look: PicLook = {
     ...(geom !== 'rect' ? { geom, ...(adj ? { adj } : {}), ...(d ? { path: d } : {}), ...(paths ? { paths } : {}) } : {}),
     ...(stroke ? { stroke } : {}),
@@ -123,6 +122,7 @@ export function lookOf(el: SlideEl | undefined): PicLook | undefined {
     ...(fx ? { fx } : {}),
     ...(flipH ? { flipH } : {}),
     ...(flipV ? { flipV } : {}),
+    ...(rot ? { rot } : {}),
   }
   return Object.keys(look).length ? look : undefined
 }

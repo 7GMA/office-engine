@@ -60,6 +60,9 @@ export interface ParaStyle {
   indFirst?: number
   before?: number
   after?: number
+  /** the space is automatic (w:beforeAutospacing, w:afterAutospacing), and `before` / `after` do not count: what it comes to is said by `spaceOf` */
+  beforeAuto?: boolean
+  afterAuto?: boolean
   line?: number
   lineRule?: 'auto' | 'exact' | 'atLeast'
   shd?: string
@@ -347,8 +350,8 @@ export interface PicGroup {
   alts: (string | undefined)[]
 }
 
-/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring */
-export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean }
+/** what a picture run has beyond its bitmap: its outline, the line around it, its recoloring, its mirroring, its turn (degrees clockwise) */
+export type PicLook = Partial<Pick<Extract<SlideEl, { t: 'pic' }>, 'geom' | 'adj' | 'path' | 'paths' | 'stroke' | 'shadow' | 'effects' | 'fx'>> & { flipH?: boolean; flipV?: boolean; rot?: number }
 
 /** WordArt text drawn across a shape (a VML textpath: watermarks) */
 export interface WordArt {
@@ -415,6 +418,8 @@ export interface ListMarker {
   jc?: 'right' | 'center'
   /** the number the marker is of, and its format (w:numFmt): what a download tells a list's numbering by */
   num?: { n: number; fmt: string }
+  /** the list the paragraph is an item of (w:numId) */
+  list?: string
 }
 
 export interface Paragraph {
@@ -770,6 +775,8 @@ export interface TableFit {
 
 export interface Table {
   t: 'tbl'
+  /** its alternative text in the file (w:tblDescription, else w:tblCaption) */
+  alt?: string
   /** what its cells look like by their places (absent in a table new in the editor until the worker has said) */
   look?: TableLook
   /** what names a table of the file at the top level: its body item, and which of that item's tables it is (see `tableId`) */
@@ -881,6 +888,11 @@ export interface DocxMeta {
   decimal?: string
   /** lines under text go on under the spaces a line ends with (w:ulTrailSpace: Word's "draw underline on trailing spaces") */
   ulTrail?: boolean
+  /**
+   * the space after a paragraph and the space before the next are added up (w:doNotUseHTMLParagraphAutoSpacing); absent:
+   * the larger of the two is between them
+   */
+  addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
