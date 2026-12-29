@@ -801,7 +801,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   join(a: Paragraph, b: Paragraph, runs: RRun[]): Paragraph {
-    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...this.origOf(a), ...this.origOf(b)], end: b.end, ...(b.holds ? { holds: true } : {}) }
+    // (two parts of one, with the page break between them gone: what it carries is there once)
+    const p: Paragraph = { ...this.withRuns(a, runs), orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], end: b.end, ...(b.holds ? { holds: true } : {}) }
     // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
     const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
@@ -2515,14 +2516,16 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
-   * Whether `remove` can take `sel` out: not a range that ends in the middle of a table and starts outside it, nor cells
-   * one of which holds what is not emptied (see `emptyCells`)
+   * Whether `remove` can take `sel` out: not a range that ends in the middle of a table and starts outside it, nor one
+   * over a table where only tracked changes are taken, nor cells one of which holds what is not emptied (see
+   * `emptyCells`)
    */
   removable(sel: Sel): boolean {
     const [s, e] = ordered(this, sel)
     const r = this.cellRange(sel)
     if (r && r.cells > 1 && !this.wholeRange(s, e)) return cellsIn(r.t, r.rect).every((c) => c.cell.blocks.every((b) => b.t === 'p' && b.pid !== undefined && !b.ro))
-    return s.pa === e.pa || !!this.span(s.pa, e.pa) || (!s.pa.includes('.') && !e.pa.includes('.'))
+    // (what goes with a table between the two, or a section's end, is no tracked change: see `deleteAcross`)
+    return s.pa === e.pa || !!this.span(s.pa, e.pa) || (this.tracksOnly ? !!this.wholeRange(s, e) : !s.pa.includes('.') && !e.pa.includes('.'))
   }
 
   within(sel: Sel, pa: string): boolean | undefined {
@@ -2558,6 +2561,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const next = paras.length ? paras : [this.cellPara(cell)]
     const was = cell.blocks.filter((b): b is Paragraph => b.t === 'p')
     if (!mark || !was.length) return next
+    // (its text stays, so its first paragraph is the one it was, with what the file has on it: a bookmark, a page break before it)
+    next[0] = { ...was[0], runs: next[0].runs, edited: true }
     // (all of what the cell held is replaced, whatever the two have in common)
     const all: Sel = { a: { pa: '0', o: 0 }, f: { pa: String(was.length - 1), o: plen(was[was.length - 1].runs as RRun[]) } }
     return trackEdit(was, next, '0', all, all, mark, [0, 0], !this.client.info?.imported, this.tracksOnly || this.cutting).next
@@ -3256,6 +3261,13 @@ export class DocxEditor implements RichHost<Paragraph> {
         void this.pasteCells(first, item, async () => this.insertClip(sel, { ...clip, blocks: textBlocks(clip.blocks) }), true)
         return
       }
+    }
+    // (tracked changes only: a paragraph or a table with a look of its own is none. It is its text, in paragraphs that
+    // look as the one it goes into, as anything pasted there)
+    if (this.tracksOnly) {
+      const clean = this.cleaner(clip, false)
+      opInsertRuns(this, sel, textBlocks(clip.blocks).map((b) => clean(b as Paragraph) as RRun[]), { label: 'paste', want: true })
+      return
     }
     let following: string | undefined
     if (!collapsed(sel)) {

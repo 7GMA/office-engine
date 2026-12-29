@@ -149,8 +149,15 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const mine = (t: Tok) => t.tc?.k === 'ins' && t.tc.author === mark.author
   const stays = removed.filter((t) => (isText(t) ? !(t.obj && back.has(t.run)) && (t.tc?.k === 'del' || ((!t.obj || objects || marked(t)) && !mine(t))) : marks && !mine(t)))
   const chars = stays.filter(isText)
+  // A field's marks and instruction stay in a range that takes only text of the field (see `staying`): what is struck
+  // out stays on the side of each that it was on, not all of it before them
+  const anchors = new Set<Inline>(removed.flatMap((t) => (isText(t) && t.run.t === 'shape' && !t.run.w && !t.run.h && back.has(t.run) ? [t.run] : [])))
+  const anchor = (t: Tok) => isText(t) && anchors.has(t.run)
+  // (over several paragraphs they are put back with it, as what they are)
+  const over = anchors.size > 0 && stays.some((t) => t.b)
+  const fresh = over ? inserted.filter((t) => !anchor(t)) : inserted
   // (what comes in stands before what stays, where that holds paragraph marks: see above)
-  const leads = inserted.length > 0 && stays.some((t) => t.b)
+  const leads = fresh.length > 0 && stays.some((t) => t.b)
   /** where in `next` what stays is put back */
   const at = leads ? N.length - s : p
   const struck = (t: Tok | undefined) => !!t && isText(t) && t.tc?.k !== 'del'
@@ -173,9 +180,14 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     (piece ? own(first > 0 ? chars[first - 1] : left, 'del') ?? own(last < chars.length - 1 ? chars[last + 1] : inserted.length ? undefined : right, 'del') : undefined) ??
     { ...mark, k: 'del' }
   const struckOut = (t: Tok): TrackMark => (t.tc?.k === 'del' ? t.tc : t.tc?.k === 'ins' ? { ...del, ins: t.tc } : del)
-  const kept = stays.map((t) => ({ ...t, tc: struckOut(t) }))
+  const staysIn = new Set(stays)
+  const kept = removed.flatMap((t) => (staysIn.has(t) ? [{ ...t, tc: struckOut(t) }] : over && anchor(t) ? [t] : []))
+  // (but for the end of a field that what comes in stands behind, a paragraph mark: what is before that is before it too)
+  const lead = leads && over ? inserted.findIndex((t) => !anchor(t)) : 0
+  const mark0 = kept.findIndex((t) => t.b)
+  const ahead = lead ? kept.reduce((n, t, i) => (i < mark0 && anchor(t) ? i + 1 : n), 0) : 0
   const ins: TrackMark =
-    (inserted.length && inserted.every(text) ? own(stays.length && !leads ? stays[stays.length - 1] : left, 'ins') ?? own(right, 'ins') : undefined) ?? { ...mark, k: 'ins' }
+    (fresh.length && fresh.every(text) ? own(stays.length && !leads ? stays[stays.length - 1] : left, 'ins') ?? own(right, 'ins') : undefined) ?? { ...mark, k: 'ins' }
 
   // the paragraphs of `next`, the kept text put back where the removal was, the new text and paragraph marks marked. A
   // paragraph mark that is kept ends a paragraph again: the one it was the mark of, as that one was
@@ -220,7 +232,7 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
   const lastOut = B.slice(0, B.length - s).filter((t) => t.b).length
   let j = 0
   const putKept = () => {
-    for (const t of kept) {
+    for (const t of kept.slice(ahead)) {
       if (isText(t)) {
         toks.push(t)
         continue
@@ -249,23 +261,22 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     j++
     opening = next[j]?.br
   }
-  // A field's marks and instruction stay in a range that takes only text of the field (see `staying`): what is struck
-  // out stays on the side of each that it was on, not all of it before them
-  const anchors = new Set<Inline>(removed.flatMap((t) => (isText(t) && t.run.t === 'shape' && !t.run.w && !t.run.h && back.has(t.run) ? [t.run] : [])))
   let between: Char[][] | undefined
-  if (anchors.size && !stays.some((t) => t.b)) {
+  if (anchors.size && !over) {
     between = [[]]
     for (const t of removed) {
       if (!isText(t)) continue
       if (anchors.has(t.run)) between.push([])
-      else if (stays.includes(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
+      else if (staysIn.has(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
     }
   }
   let passed = 0
   N.forEach((t, i) => {
     if (between && i === p) toks.push(...between[0])
+    if (ahead && i === p) toks.push(...(kept.slice(0, ahead) as Char[]))
     if (!between && i === at) putKept()
     const incoming = i >= p && i < N.length - s
+    if (over && incoming && anchor(t)) return
     if (!isText(t)) closeNext(marks && incoming && !t.part ? ins : next[j].end, i >= at && !incoming)
     // (text that is deleted already is not made new)
     else toks.push(incoming && (!t.obj || (objects && !theirs.has(t.run))) && t.tc?.k !== 'del' ? { ...t, tc: ins } : t)
@@ -279,6 +290,15 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     if (q.br && q.pid !== out[k - 1].pid) out[k] = { ...q, pid: out[k - 1].pid, from: q.from ?? q.pid, edited: true }
   }
 
+  // (what a paragraph of the file carries, its bookmarks, goes with it: the first of several that the edit joined has it
+  // of all of them, and those that stay have their own again)
+  const theirOwn = new Map(before.filter((b) => out.some((q) => q.pid === b.pid)).map((b) => [b.pid, origOf(b)]))
+  const taken = new Set([...theirOwn.values()].flat())
+  out.forEach((q, k) => {
+    const orig = [...(theirOwn.get(q.pid) ?? []), ...origOf(q).filter((id) => !taken.has(id))]
+    if (orig.join() !== origOf(q).join()) out[k] = { ...q, orig, edited: true }
+  })
+
   // the caret: after the kept text when it was past the removal (typing over a selection, Delete), else where it was
   // (a note's reference and its mark are one place: Delete before the two, or in the mark, is at the start as well)
   const fwd =
@@ -287,10 +307,13 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     selBefore.a.o === selBefore.f.o &&
     (ga === p || (ga !== undefined && ga < B.length - s && (marked(B[p]) || (ga === p - 1 && marked(B[ga])))))
   const lens = out.map((q) => plen(q.runs as RRun[]))
+  const marksIn = (end: number) => (over ? N.slice(p, Math.min(end, N.length - s)).filter(anchor).length : 0)
   const move = (pos: Sel['a']) => {
-    const g = globalOf(next, pa0, pos.pa, pos.o)
-    if (g === undefined) return pos
-    return localOf(lens, pa0, (leads ? g > at : g > p || (g === p && fwd)) ? g + kept.length : g)
+    const n = globalOf(next, pa0, pos.pa, pos.o)
+    if (n === undefined) return pos
+    // (without the marks that are counted among what is kept)
+    const g = n - marksIn(n)
+    return localOf(lens, pa0, (leads ? g > at - marksIn(at) : g > p || (g === p && fwd)) ? g + kept.length : ahead && n > p ? g + ahead : g)
   }
   return { next: out, sel: { a: move(sel.a), f: move(sel.f) } }
 }

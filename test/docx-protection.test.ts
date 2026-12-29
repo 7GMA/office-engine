@@ -124,6 +124,13 @@ const say = (b: Block): unknown =>
       ? b.rows.map((r) => r.cells.map((c) => [c.colSpan, c.rowSpan, c.shd, c.blocks.map(say)]))
       : [b.t]
 type Doc = Awaited<ReturnType<typeof load>>
+class Data {
+  files = []
+  private kept = new Map<string, string>()
+  setData = (type: string, text: string) => void this.kept.set(type, text)
+  getData = (type: string) => this.kept.get(type) ?? ''
+}
+const clipboard = () => new Data() as unknown as DataTransfer
 const span = (a: string, o: number, f: string, e: number): Sel => ({ a: { pa: a, o }, f: { pa: f, o: e } })
 const only = async () => {
   const d = await load(await mixed())
@@ -134,6 +141,22 @@ const only = async () => {
 }
 
 describe('a document that takes tracked changes only (#296)', () => {
+  const cells = span('2.0.0.0', 0, '2.0.1.0', 1)
+  /** what of `from` was copied or cut, put in at `to` */
+  const carried = async (d: Doc, from: Sel, to: Sel, cut = false) => {
+    const data = clipboard()
+    if (d.ed.copy(from, data, cut) && cut) opDelete(d.ed, from)
+    await d.settle()
+    d.ed.pasteRich(to, data)
+    await d.settle()
+  }
+  const dragged = (d: Doc, from: Sel, to: Sel['a']) => {
+    // (a drag makes its own, which the browser has)
+    const own = globalThis.DataTransfer
+    globalThis.DataTransfer = Data as unknown as typeof DataTransfer
+    ;(d.ed.input as unknown as { move(src: Sel, to: Sel['a'], copy: boolean): void }).move(from, to, false)
+    globalThis.DataTransfer = own
+  }
   const TAKEN: Record<string, (d: Doc) => unknown> = {
     'text typed': (d) => opInsert(d.ed, caret('0', 3), 'X'),
     'text typed over': (d) => opInsert(d.ed, span('0', 1, '0', 5), 'X'),
@@ -158,6 +181,26 @@ describe('a document that takes tracked changes only (#296)', () => {
       d.ed.toggle('b')
       opInsert(d.ed, caret('3', 2), 'bold')
     },
+    'paragraphs copied, with their list': (d) => carried(d, span('3', 0, '5', 0), caret('0', 3)),
+    'a table copied, with the text around it': (d) => carried(d, span('1', 4, '3', 2), caret('7', 2)),
+    'cells copied into cells': (d) => carried(d, cells, caret('2.1.0.0')),
+    'text cut and pasted': (d) => carried(d, span('0', 1, '0', 4), caret('7', 2), true),
+    'paragraphs cut and pasted': (d) => carried(d, span('3', 0, '4', 2), caret('0', 3), true),
+    'text dragged': (d) => dragged(d, span('0', 1, '0', 4), { pa: '7', o: 2 }),
+    'text dragged into a cell': (d) => dragged(d, span('0', 1, '0', 4), { pa: '2.0.0.0', o: 1 }),
+    'paragraphs dragged': (d) => dragged(d, span('3', 0, '4', 2), { pa: '0', o: 3 }),
+    'text dragged over a table: copied': (d) => dragged(d, span('1', 2, '3', 2), { pa: '7', o: 1 }),
+    'a table of a page pasted, with fills, a list and widths': (d) => {
+      const data = clipboard()
+      data.setData('text/html', '<table><colgroup><col width="50"><col width="200"></colgroup><tr><td bgcolor="#ff0000">e</td><td><ul><li>f</li></ul></td></tr></table>')
+      d.ed.pasteRich(caret('0', 3), data)
+    },
+    'lines typed into deleted text, with a font of their own': (d) => {
+      opDelete(d.ed, span('0', 0, '0', 6))
+      d.ed.input.lastSel = caret('0', 3)
+      d.ed.setFont('Courier New')
+      opInsert(d.ed, caret('0', 3), 'two\nlines')
+    },
   }
   for (const [name, act] of Object.entries(TAKEN))
     test(`takes, and gives back when all is rejected: ${name}`, async () => {
@@ -177,7 +220,6 @@ describe('a document that takes tracked changes only (#296)', () => {
       for (const x of [d, next, end]) x.close()
     })
 
-  const cells = span('2.0.0.0', 0, '2.0.1.0', 1)
   const NOT: Record<string, [Sel, (d: Doc) => unknown]> = {
     ...Object.fromEntries((['rowAbove', 'rowBelow', 'colLeft', 'colRight', 'delRow', 'delCol', 'delTable'] as const).map((k) => [k, [caret('2.0.0.0'), (d: Doc) => d.ed.tableOp(k)]])),
     'Tab in the last cell': [caret('2.1.1.0'), (d) => d.ed.tab(caret('2.1.1.0'), false)],
@@ -199,6 +241,16 @@ describe('a document that takes tracked changes only (#296)', () => {
     'a style updated': [span('0', 0, '0', 3), (d) => d.ed.updateStyle('@h1')],
     'a list': [caret('0', 3), (d) => d.ed.toggleList('bullet')],
     'a list set by the host': [caret('4', 1), (d) => d.ed.setList(null)],
+    'a size by a key': [span('0', 0, '0', 3), (d) => d.ed.growFont(1)],
+    'the line spacing': [caret('0', 3), (d) => d.ed.setPara({ line: 2 }, { line: 2, lineRule: 'auto' })],
+    'a format carried by keys': [
+      caret('3', 1),
+      (d) => {
+        d.ed.copyKeyFormat()
+        d.ed.input.lastSel = span('0', 0, '0', 3)
+        d.ed.pasteKeyFormat()
+      },
+    ],
     'an indent': [caret('0', 3), (d) => d.ed.indent(1)],
     'a link on text': [span('0', 0, '0', 3), (d) => d.ed.setLink('https://example.com')],
     'a picture resized': [span('0', 8, '0', 9), (d) => d.ed.resizeImage(0.5)],

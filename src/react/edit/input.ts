@@ -543,6 +543,8 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     return
   }
   const base = (style ? { ...(kept ?? lookAt(p.runs, o, within) ?? plainRun(host, p) ?? {}), ...style } : undefined) as RRun | undefined
+  // (the look of the text beside it, not its tracked change: put in among deleted text it is none)
+  if (!style?.tc) delete base?.tc
   opInsertRuns(host, chosen, lines.map((l) => (l ? [{ ...(base ?? {}), t: 'text', text: l } as RRun] : [])), opts)
 }
 
