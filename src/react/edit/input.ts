@@ -50,7 +50,7 @@ export interface RichHost<P extends RichPara = RichPara> {
   join(a: P, b: P, runs: RRun[]): P
   /** Backspace at offset 0 (e.g. leave a list); true when handled */
   backspaceAtStart?(pa: string, p: P): boolean
-  /** Tab inside a paragraph (e.g. indent list); true when handled */
+  /** Tab inside a paragraph (e.g. indent list); true when handled. When not, Tab types a tab character */
   tab?(sel: Sel, shift: boolean): boolean
   /**
    * The input moved the caret itself (not the browser): an edit still to be drawn does not take it back. null: it holds
@@ -103,6 +103,14 @@ export function ordered(host: RichHost, s: Sel): [Pos, Pos] {
   const c = host.cmp(s.a.pa, s.f.pa)
   if (c < 0 || (c === 0 && s.a.o <= s.f.o)) return [s.a, s.f]
   return [s.f, s.a]
+}
+
+/** `sel` goes over the end of a paragraph, or takes in all of one: Tab indents what it is in, as in Word (a tab character would take its place) */
+export function holdsParas(host: RichHost, sel: Sel): boolean {
+  const [s, e] = ordered(host, sel)
+  if (s.pa !== e.pa) return true
+  const p = host.para(s.pa)
+  return !!p && !collapsed(sel) && !s.o && e.o >= plen(p.runs)
 }
 
 const caret = (p: Pos): Sel => ({ a: p, f: p })
