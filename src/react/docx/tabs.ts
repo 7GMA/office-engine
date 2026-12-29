@@ -189,10 +189,15 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   // (a contents line whose text ends before its number: read with the room for that from the start, see below)
   const plain = doc && !rtl && pel.style.textAlignLast !== 'justify'
   const early = plain && parseFloat(pel.style.paddingRight) > 0 && (stops.length ? stops[stops.length - 1].a : tabs[0].dataset.ptab) === 'right'
+  // (between two words of the other direction the gap of a tab would be a space of theirs: the columns of a header are
+  // held apart by a mark of the paragraph's direction. Not with ordinary tabs, where the caret has to pass it)
+  const dir = tabs.some((t) => t.dataset.ptab) ? (rtl ? 'rtl' : 'ltr') : undefined
   yield () => {
     if (align !== undefined) pel.style.textAlign = 'start'
     for (const t of tabs) {
-      t.dataset.on = rtl ? 'rtl' : ''
+      t.dataset.on = ''
+      if (dir) t.dataset.dir = dir
+      else delete t.dataset.dir
       t.style.setProperty('--docx-gap', '0px')
       if (t.style.marginLeft) t.style.marginLeft = ''
     }

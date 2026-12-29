@@ -221,11 +221,12 @@ test('text that ends at the edge stays on its line on any paper, at any zoom: a 
   const v = await viewer({ onSave: true }, { wait: false, viewport: { width: 1600, height: 1000 } })
   for (const [wide, high, l, r, zoom, cols] of [[11906, 16838, 1440, 1440, 1], [11906, 16838, 1417, 1134, 1.1], [8391, 11906, 1000, 1001, 1.25], [16838, 11906, 1440, 1440, 0.9], [12240, 15840, 1440, 1440, 1.5], [11906, 16838, 1440, 1440, 1, 2]]) {
     const w = (wide - l - r - (cols ? 720 : 0)) / (cols ?? 1)
-    const at = (pPr: string, past = 0) => tabbed(`<w:tabs><w:tab w:val="center" w:pos="${Math.round(w / 2)}"/><w:tab w:val="right" w:pos="${Math.round(w) + past}"/></w:tabs>${pPr}`, 'Left', 'Center', 'Right')
+    const at = (pPr: string, past = 0, words = ['Left', 'Center', 'Right']) => tabbed(`<w:tabs><w:tab w:val="center" w:pos="${Math.round(w / 2)}"/><w:tab w:val="right" w:pos="${Math.round(w) + past}"/></w:tabs>${pPr}`, ...words)
+    const hebrew = ['שלום', 'דוח', 'עמוד']
     const cases: Record<string, string> = {
       plain: three(), indented: three('<w:ind w:left="300" w:right="333"/>'), 'between the indents': three('<w:ind w:left="300" w:right="133"/>', 'indent'), 'indents below zero': three('<w:ind w:left="-333" w:right="-411"/>', 'indent'),
       bordered: three(border), 'bordered, between the indents': three(`${border}<w:ind w:left="100" w:right="101"/>`, 'indent'), stops: at(''), 'stops past the indent': at('<w:ind w:right="333"/>'), 'stops, justified': at('<w:jc w:val="both"/>'),
-      'right to left': three('<w:bidi/>', 'margin', ['שלום', 'דוח', 'עמוד']), 'right to left, Latin': three('<w:bidi/>'), 'right to left, stops': at('<w:bidi/>'), 'right to left, a stop a hair past the edge': at('<w:bidi/>', 2), 'left to right, Hebrew': three('', 'margin', ['שלום', 'דוח', 'עמוד']),
+      'right to left': three('<w:bidi/>', 'margin', hebrew), 'right to left, Latin': three('<w:bidi/>'), 'right to left, stops': at('<w:bidi/>', 0, hebrew), 'right to left, a stop a hair past the edge': at('<w:bidi/>', 2, hebrew), 'left to right, Hebrew': three('', 'margin', hebrew),
       'in a cell': cell(3503, three()), 'in a cell, right to left': cell(3503, three('<w:bidi/>')),
     }
     const doc = await bareDocx(Object.values(cases).join(para('')), { sectPr: `<w:pgSz w:w="${wide}" w:h="${high}"/><w:pgMar w:top="720" w:right="${r}" w:bottom="720" w:left="${l}" w:header="720" w:footer="720" w:gutter="0"/>${cols ? `<w:cols w:num="${cols}" w:space="720"/>` : ''}` })
