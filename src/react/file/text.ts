@@ -852,7 +852,9 @@ function htmlInline(runs: Inline[], heading = false, images?: Pictures, file = f
       out += texMathml(r.math.tex, r.math.delim === '$$')
       continue
     }
-    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file)
+    if (r.t === 'field' && !r.s.vanish && r.result) out += styled(r.result, r.s, heading, file, false, clipboard)
+    // (a note goes with no paste of HTML: its number alone would be a dead reference)
+    if (clipboard && r.t === 'ref' && r.note) continue
     if (r.t !== 'text' && r.t !== 'ref') continue
     if (r.s.vanish) continue
     if (r.t === 'text' && safeHref(r.href)) {
@@ -948,6 +950,24 @@ const alignCss = (p: Paragraph, ctx: HtmlCtx) =>
 
 const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 
+/** what a copy in the editor adds to a paragraph: the style's name (without it, nothing more is said) */
+export interface Copied {
+  copied?: { style?: string }
+}
+
+/** on the clipboard, the indent for other programs, and for another document of ours what HTML does not say (see own-para.ts) */
+function ownAttrs(p: Paragraph, ctx: HtmlCtx, css: string, listed = false): string {
+  const { copied } = p as Paragraph & Copied
+  if (ctx.as !== 'clipboard' || !copied) return styleAttr(css)
+  const { indL, indFirst, align, bidi } = p.ps
+  // (`indL` is the indent at the start of the paragraph: the right side of a right-to-left one)
+  const indent = listed ? [] : [indL ? `margin-${bidi ? 'right' : 'left'}:${indL}pt` : '', indFirst ? `text-indent:${indFirst}pt` : '']
+  // (the side the text is at is said where the direction of where it lands may be another: a right-to-left paragraph)
+  const side = align ?? (bidi ? 'right' : undefined)
+  const own = { ...(copied.style && !headingOf(p) ? { style: copied.style } : {}), ...(side && (bidi || side !== 'left') ? { align: side } : {}), ...(!listed && indL ? { indL, ...(bidi ? { rtl: true } : {}) } : {}) }
+  return styleAttr([css, ...indent].filter(Boolean).join(';')) + ` data-oe-p="${hEsc(JSON.stringify(own))}"`
+}
+
 /** a marker that no element of HTML shows by itself */
 const markerText = (label: string, ctx: HtmlCtx) => (ctx.as === 'clipboard' ? `<span style="mso-list:Ignore">${hEsc(label)} </span>` : `${hEsc(label)} `)
 
@@ -970,7 +990,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx): string {
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
   if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p))) return `<td${span}${styleAttr(lines)}>${htmlBlocks(c.items, ctx)}</td>`
-  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard').trim() })))
+  const texts = shown(paras.map((p) => ({ p, h: anchors(p, ctx) + htmlInline(p.runs, false, ctx.images, false, ctx.as === 'clipboard', ctx.looks).trim() })))
   // what they have in common is the cell's
   const same = (f: (p: Paragraph, ctx: HtmlCtx) => string) => (texts.length && texts.every((x) => f(x.p, ctx) === f(texts[0].p, ctx)) ? f(texts[0].p, ctx) : undefined)
   const align = same(alignCss)
@@ -1065,7 +1085,7 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the
       // clipboard that is right, it is where the selection ends)
-      out.push(`<li${value}${dirOf(b, ctx)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
+      out.push(`<li${value}${dirOf(b, ctx)}${ownAttrs(b, ctx, '', true)}>${take()}${at}${literal ? markerText(list.label, ctx) : ''}${inner || (literal || ctx.as === 'clipboard' ? '' : '<br>')}`)
       continue
     }
     closeTo(0)
@@ -1077,10 +1097,11 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     }
     lines()
     const tag = level ? `h${level}` : 'p'
-    out.push(`<${tag}${dirOf(b, ctx)}${styleAttr(alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
+    out.push(`<${tag}${dirOf(b, ctx)}${ownAttrs(b, ctx, alignCss(b, ctx))}>${take()}${at}${label}${inner}</${tag}>`)
   }
   closeTo(0)
-  if (ctx.as === 'file') lines()
+  // (empty lines that end what is copied are copied too)
+  if (ctx.as !== 'page') lines()
   if (pending) out.push(pending)
   return out.join('\n')
 }

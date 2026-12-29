@@ -4251,6 +4251,42 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
 }
 
 /**
+ * A note has one reference: a further one (of a copy, or of a move that is tracked: there and here) is written with a
+ * copy of the note under a free id, as Word writes it. References the file has itself to one note stay so. Taken in the
+ * order they stand, so that every copy of a room writes the same. (A Markdown file names a note as often as it likes.)
+ */
+async function ownNotes(pkg: OpcPackage, doc: DocxDocument, xml: string): Promise<string> {
+  if (doc.markdown) return xml
+  for (const kind of ['footnote', 'endnote']) {
+    const ref = () => inTags(`(<(?:[\\w.-]+:)?${kind}Reference(?:\\s+[\\w.:-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*?\\s+(?:[\\w.-]+:)?id\\s*=\\s*["'])(-?\\d+)`)
+    const had = new Map<string, number>()
+    for (const item of [doc.prefix, ...doc.items, doc.suffix]) for (const m of item.matchAll(ref())) if (m[2]) had.set(m[2], (had.get(m[2]) ?? 0) + 1)
+    const met = new Map<string, number>()
+    const further = (id: string) => {
+      met.set(id, (met.get(id) ?? 0) + 1)
+      return met.get(id)! > Math.max(1, had.get(id) ?? 0)
+    }
+    if (![...xml.matchAll(ref())].some((m) => m[2] && further(m[2]))) continue
+    const part = [...(await pkg.rels(doc.mainPath)).values()].find((r) => !r.external && r.type.endsWith(`/${kind}s`) && pkg.has(r.target))?.target
+    if (!part) continue
+    const notes = await pkg.text(part)
+    let next = Math.max(0, ...[...notes.matchAll(new RegExp(`<(?:[\\w.-]+:)?${kind}\\s[^>]*?\\bw:id\\s*=\\s*["'](\\d+)`, 'g'))].map((m) => Number(m[1]))) + 1
+    const copies: string[] = []
+    met.clear()
+    xml = xml.replace(ref(), (all: string, head?: string, id?: string) => {
+      if (!head || !further(id!)) return all
+      const note = new RegExp(`<((?:[\\w.-]+:)?${kind})(?=\\s)[^>]*?\\bw:id\\s*=\\s*["']${id}["'][^>]*?(?<!/)>[^]*?</\\1>`).exec(notes)?.[0]
+      if (!note) return all
+      // (what has a name of its own stays with the first: comment ranges, bookmarks, the ids of paragraphs)
+      copies.push(note.replace(/(\bw:id\s*=\s*["'])-?\d+/, `$1${next}`).replace(/<w:(?:commentRangeStart|commentRangeEnd|commentReference|bookmarkStart|bookmarkEnd)\b[^>]*\/>|\sw14:(?:paraId|textId)="[^"]*"/g, ''))
+      return `${head}${next++}`
+    })
+    pkg.setPart(part, notes.replace(new RegExp(`</(?:[\\w.-]+:)?${kind}s>\\s*$`), (end) => copies.join('') + end))
+  }
+  return xml
+}
+
+/**
  * What a save writes of the document itself, worked out from the document and written nowhere: the main part's XML
  * (undefined: the file's, which no edit reached) and the comment parts (undefined: as they are). The save puts them
  * in the package (`saveDocx`); the document's fingerprint is made of them (`docxDigest`).
@@ -4293,7 +4329,7 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   const pkg = doc.pkg.fork()
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
-  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownCopies(pkg, doc, body))
+  if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownCopies(pkg, doc, body)))
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

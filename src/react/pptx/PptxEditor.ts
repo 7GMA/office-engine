@@ -752,6 +752,21 @@ export class PptxEditor implements RichHost<EPara> {
     this.emitState(this.state(sel))
   }
 
+  find(p: EPara) {
+    const i = this.paras.indexOf(p)
+    return i < 0 ? undefined : String(i)
+  }
+
+  /** what `fn` edits is one step to undo (text moved by dragging: taken out here, put in there) */
+  together(fn: () => void) {
+    const from = this.history.length
+    fn()
+    const parts = this.history.splice(from)
+    const first = parts[0]
+    const last = parts[parts.length - 1]
+    if (first) this.history.push(parts.length > 1 ? { ...last!, before: first.before, selBefore: first.selBefore, whole: first.whole } : first)
+  }
+
   undo() {
     const e = this.history.pop()
     if (!e) return this.onPast?.(false)
@@ -759,6 +774,9 @@ export class PptxEditor implements RichHost<EPara> {
     // (the selection comes back as what it was: that of a select-all, which a command takes to mean all the text)
     if (e.whole) this.input.holdNext(e.selBefore)
     this.restore(e.before, e.selBefore)
+  }
+  dropRedo() {
+    this.future.pop()
   }
   redo() {
     const e = this.future.pop()

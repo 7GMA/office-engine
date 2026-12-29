@@ -79,7 +79,26 @@ export interface RichHost<P extends RichPara = RichPara> {
   copy?(sel: Sel, data: DataTransfer, cut: boolean): boolean
   /** a selection is being dragged: what the browser's own copy of the page would not take along goes into `data` */
   drag?(sel: Sel, data: DataTransfer): void
+  /**
+   * A selection is moved (`copy`: copied) by a drop within the editor: what `pasteRich` puts there goes into `data`;
+   * false: it cannot be moved. Without it the text is moved as the model has it.
+   */
+  carry?(sel: Sel, data: DataTransfer, copy: boolean): boolean
+  /** whether `pa` is in what `sel` selects, where that is not what stands between its ends (cells of a table) */
+  within?(sel: Sel, pa: string): boolean | undefined
+  /** whether what `sel` selects can be taken out: what cannot is copied by a drag */
+  removable?(sel: Sel): boolean
+  /** where the paragraph `p` stands now, after an edit elsewhere */
+  find?(p: P): string | undefined
+  /** takes what was moved away out, as a cut does; without it, as a deletion does */
+  remove?(sel: Sel): void
+  /** whether what is deleted stays, marked as deleted */
+  tracks?(): boolean
+  /** what `fn` edits is one step to undo */
+  together?(fn: () => void): void
   undo(): void
+  /** forgets what `redo` would bring back next */
+  dropRedo?(): void
   redo(): void
   toggle?(key: 'b' | 'i' | 'u'): void
   shortcut?(e: KeyboardEvent): boolean
@@ -353,7 +372,7 @@ const plainRun = (host: RichHost, p: RichPara): RRun | undefined => {
   return r && outOfLink(r)
 }
 
-function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null {
+export function planAt(host: RichHost, sel: Sel, split = false): Plan<RichPara> | null {
   if (!collapsed(sel)) {
     const plan = planDelete(host, sel)
     if (plan && !plan.applied) plan.at = { pa: plan.at.pa, o: outOfInstruction(plan.paras[0].runs, plan.at.o, split) }
@@ -870,6 +889,8 @@ export class RichInput {
   private held = false
   private onAct = () => {
     this.acts++
+    // (no pointer is pressed during a drag: one that is says that one is over)
+    this.dragged = null
     this.held = true
   }
   private onRelease = () => {
@@ -910,6 +931,9 @@ export class RichInput {
     root.addEventListener('copy', this.onCopy)
     root.addEventListener('cut', this.onCopy)
     root.addEventListener('dragstart', this.onDragStart)
+    root.addEventListener('drop', this.onDrop)
+    // (on the document: the element dragged may be drawn anew before its drag ends)
+    document.addEventListener('dragend', this.onDragEnd, true)
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
     document.addEventListener('pointercancel', this.onRelease, true)
@@ -935,6 +959,8 @@ export class RichInput {
     r.removeEventListener('copy', this.onCopy)
     r.removeEventListener('cut', this.onCopy)
     r.removeEventListener('dragstart', this.onDragStart)
+    r.removeEventListener('drop', this.onDrop)
+    document.removeEventListener('dragend', this.onDragEnd, true)
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
     document.removeEventListener('pointercancel', this.onRelease, true)
@@ -1498,9 +1524,76 @@ export class RichInput {
     this.restore(this.lastSel, false)
   }
 
+  /** the selection being dragged, from dragstart to the drop or the end of the drag */
+  private dragged: Sel | null = null
+
   private onDragStart = (e: DragEvent) => {
     const sel = this.live()
+    this.dragged = sel && !collapsed(sel) ? sel : null
     if (sel && e.dataTransfer) this.host.drag?.(sel, e.dataTransfer)
+  }
+
+  private onDragEnd = () => {
+    this.dragged = null
+  }
+
+  /**
+   * What was dragged from this text is moved here, in one step. The browser's own way is two edits, a deletion and an
+   * insertion, the second at a place read after the first redrew the text, and sometimes only the first: not taken.
+   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point).
+   */
+  private onDrop = (e: DragEvent) => {
+    const src = this.dragged
+    this.dragged = null
+    if (!src || !this.root) return
+    e.preventDefault()
+    // (a drop on what is not edited here, a header, a text box, a table in a cell: nothing, as the browser has it)
+    const shut = (e.target as Element).closest?.('[contenteditable=false]')
+    if (shut && shut !== this.root && this.root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
+    const to = posAtPoint(this.root, e.clientX, e.clientY)
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+    if (to) this.move(src, to, mac ? e.altKey : e.ctrlKey)
+  }
+
+  /** moves (`copy`: copies) the selection `src` to `to`; into itself, nothing */
+  private move(src: Sel, to: Pos, copy: boolean) {
+    const h = this.host
+    const [s, e] = ordered(h, src)
+    const past = (a: Pos, b: Pos) => h.cmp(a.pa, b.pa) || a.o - b.o
+    // (the paragraph itself, not its address: taking the source out moves those)
+    const target = h.para(to.pa)
+    if (!target || (h.within?.(src, to.pa) ?? (past(to, s) >= 0 && past(to, e) <= 0))) return
+    if (h.removable && !h.removable(src)) copy = true
+    const data = new DataTransfer()
+    const carried = h.carry ? h.carry(src, data, copy) : !!h.copy?.(src, data, false)
+    if (h.carry && !carried) return
+    const lines = (h.span(s.pa, e.pa) ?? []).map((pa) => sliceRuns(h.para(pa)!.runs, pa === s.pa ? s.o : 0, pa === e.pa ? e.o : plen(h.para(pa)!.runs)))
+    const put = (at: Pos) => {
+      const p = h.para(at.pa)
+      if (p && h.keepsLines?.(p)) opInsert(h, caret(at), data.getData('text/plain'))
+      else if (!(carried && h.pasteRich?.(caret(at), data)) && lines.length) opInsertRuns(h, caret(at), lines)
+    }
+    const take = () => (h.remove ? h.remove(src) : opDelete(h, src))
+    let lost = false
+    const step = () => {
+      const after = past(to, e) > 0
+      if (copy) return put(to)
+      // (what comes before the source is unmoved by taking it out; so is the source by what goes in after it, which is
+      // the order where what is taken out stays, marked deleted: nothing moves up there)
+      if (after && h.tracks?.()) return void (put(to), take())
+      take()
+      if (!after) return put(to)
+      // what stood after the source moved up
+      if (to.pa === e.pa) return put({ pa: s.pa, o: s.o + to.o - e.o })
+      const pa = h.find?.(target)
+      if (pa !== undefined) return put({ pa, o: to.o })
+      // (nowhere to put it: it is not taken out either)
+      lost = true
+    }
+    if (h.together) h.together(step)
+    else step()
+    // (nothing happened: there is nothing to bring back either)
+    if (lost) h.undo(), h.dropRedo?.()
   }
 
   private onCopy = (e: ClipboardEvent) => {
