@@ -155,3 +155,72 @@ test('in a box the host shows at half its size the place stays too (#409)', asyn
   }
   expect(v.errors).toEqual([])
 })
+
+const scrollLeft = (v: Viewer) => v.page.evaluate(() => document.querySelector('.de-scroll')!.scrollLeft)
+const across = async (v: Viewer, x: number) => {
+  await v.page.evaluate((to) => void (document.querySelector('.de-scroll')!.scrollLeft = to), x)
+  await v.page.waitForTimeout(150)
+}
+/** how far across its page the middle of the view is (0…1) */
+const part = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const s = document.querySelector('.de-scroll')!
+    const b = s.getBoundingClientRect()
+    const mid = b.left + s.clientWidth / 2
+    const p = [...document.querySelectorAll('.de-page')].map((e) => e.getBoundingClientRect()).find((r) => r.top <= b.top + 300 && r.bottom >= b.top + 300)!
+    return (mid - p.left) / p.width
+  })
+
+test('a sideways scroll between two zooms is kept, at any place of the document, and so is one back to the start of the lines (#409)', async () => {
+  for (const [width, first, to, next] of [[700, 1.5, 9999, 1.75], [1100, 2, 580, 2.1]] as const) {
+    const v = await open(120)
+    await v.page.setViewportSize({ width, height: 700 })
+    for (const down of [2000, 0]) {
+      await zoomTo(v, 1)
+      await scrollTo(v, down)
+      await zoomTo(v, first)
+      const start = await scrollLeft(v)
+      await across(v, to)
+      const right = await scrollLeft(v)
+      expect(right).toBeGreaterThan(start + 100)
+      const from = await part(v)
+      await zoomTo(v, next)
+      expect(Math.abs((await part(v)) - from)).toBeLessThan(0.01)
+      expect(await scrollLeft(v)).toBeGreaterThan(right)
+      // (and back: the same place)
+      await zoomTo(v, first)
+      expect(Math.abs((await scrollLeft(v)) - right)).toBeLessThan(1.5)
+      await across(v, start)
+      await zoomTo(v, next)
+      expect((await at(v, (await middle(v)).text))!.x).toBeGreaterThan(0)
+    }
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('another search whose match is in view already is what the next zoom goes by (#409)', async () => {
+  const v = await open(60)
+  await scrollTo(v, 1800)
+  const y = await scrollTop(v)
+  /** the numbers of the paragraphs whole in view, the first and the last */
+  const [first, last] = await v.page.evaluate(() => {
+    const b = document.querySelector('.de-scroll')!.getBoundingClientRect()
+    const all = [...document.querySelectorAll('.de-page [data-pa]')].filter((e) => /^\[\d+\]/.test(e.textContent!) && e.getBoundingClientRect().top > b.top + 60 && e.getBoundingClientRect().bottom < b.bottom - 30)
+    return [all[0], all.at(-1)!].map((e) => /^\[\d+\]/.exec(e.textContent!)![0])
+  })
+  await v.page.locator('.de-scroll').focus()
+  await v.page.keyboard.press('ControlOrMeta+f')
+  const search = async (q: string) => {
+    await v.page.locator('.de-find input').first().fill(q)
+    await v.page.waitForTimeout(400)
+  }
+  await search(first)
+  await zoomTo(v, 1.1)
+  await zoomTo(v, 1)
+  expect(Math.abs((await scrollTop(v)) - y)).toBeLessThan(1.5)
+  await search(last)
+  const from = (await at(v, last))!
+  await zoomTo(v, 3)
+  expect(Math.abs((await at(v, last))!.y - from.y)).toBeLessThan(20)
+  expect(v.errors).toEqual([])
+})

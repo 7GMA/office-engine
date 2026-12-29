@@ -22,10 +22,21 @@ export interface ZoomPlace {
   dy: number
   /** the side its lines start at, when that was in view: it stays in view too, or a page grown wider than the view shows no line from its start */
   start?: 'left' | 'right'
-  /** what it was taken for (see `DocxView`), and where the box was scrolled to once it was put back */
+  /** what it was taken for (see `DocxView`), and where the box was scrolled to once it was put back, down and across */
   of: string
   y?: number
+  x?: number
   tries: number
+}
+
+/** renders a place is looked for in, at most: one never drawn is given up, and does not scroll the view later on */
+export const TRIES = 12
+
+/** whether the box was scrolled since the place was put back; `y`: where it is now. (Across, a page that got narrower takes the view along: no reader did) */
+export function scrolledFrom(p: ZoomPlace, sc: HTMLElement, y: number): boolean {
+  if (p.y === undefined || p.x === undefined) return false
+  const most = Math.max(0, sc.scrollWidth - sc.clientWidth)
+  return Math.abs(y - p.y) > 1 || Math.abs(sc.scrollLeft - Math.min(most, Math.max(-most, p.x))) > 1
 }
 
 const at = (v: number, from: number, size: number) => (size > 0 ? Math.min(1, Math.max(0, (v - from) / size)) : 0)

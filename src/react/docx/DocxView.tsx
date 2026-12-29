@@ -22,7 +22,7 @@ import { domFromPos, getSel, opInsert, paraRanges, posAtPoint, posFromDom, range
 import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
-import { movedBy, placeAt, type ZoomPlace } from './zoom-place'
+import { movedBy, placeAt, scrolledFrom, TRIES, type ZoomPlace } from './zoom-place'
 import { DocxEditor, type CommentParas, type CommentRange, type DocState, type FormatState } from './DocxEditor'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { COMMENT_KEYS } from '../comments/CommentsPanel'
@@ -546,7 +546,7 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const root = pagesRef.current
     if (!p || p.tries < 0 || !sc || !root || !tops.length) return
     // (scrolled by the reader while its page was on its way)
-    if (p.y !== undefined && Math.abs(scroll.now() - p.y) > 1) return void (zoomed.place = undefined)
+    if (scrolledFrom(p, sc, scroll.now())) return void (zoomed.place = undefined)
     held.current = null
     const by = movedBy(root, sc, st.blocks, p)
     if (by) {
@@ -558,8 +558,10 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
       scrollToY(tops[pi] + p.down * pageHeights[pi] + p.over - p.dy, true)
     }
     p.y = scroll.now()
+    p.x = sc.scrollLeft
     // (once more where the pages drawn changed with the scroll; to the end where a font that came has them measured again)
-    p.tries = by && (Math.abs(by.y) < 1 || p.tries > 3) && again.current.next < 0 ? -1 : p.tries + 1
+    const measuring = again.current.next >= 0
+    p.tries = !measuring && (by ? Math.abs(by.y) < 1 || p.tries > 3 : p.tries > TRIES) ? -1 : p.tries + 1
   })
   // ---- the same document built again from its source (the Code pane): what the view before this one leaves ----
   /** the block at the top of the view and where it stands; nothing at the start of the document */
@@ -1761,8 +1763,8 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     const seen = (r: DOMRect | undefined) => (r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right ? r : undefined)
     // (as the page has it: a click just made is not told of yet)
     const sel = isEditing ? editor.input.sel() : null
-    const of = JSON.stringify([sel?.f, find.open && find.q && find.idx, jumpBi])
-    if (was?.y !== undefined && was.of === of && Math.abs(scroll.now() - was.y) <= 1) return { ...was, y: undefined, tries: 0 }
+    const of = JSON.stringify([sel?.f, find.open && [find.q, find.idx], jumpBi])
+    if (was?.y !== undefined && was.of === of && !scrolledFrom(was, sc, scroll.now())) return { ...was, y: undefined, x: undefined, tries: 0 }
     // what the reader is at, when it is in view: the caret, else the match of Find, else the heading gone to
     let at: DOMRect | undefined
     const caret = sel && domFromPos(root, sel.f)
@@ -1776,7 +1778,12 @@ export function DocxView({ client, onStatus, initialZoom = 'fit' }: DocxViewProp
     let y = at && (at.top + at.bottom) / 2
     if (jumpBi >= 0) at ??= seen(root.querySelector(`[data-pa="${jumpBi}"]`)?.getBoundingClientRect())
     // (a document at its start stays there, unless that takes the caret out of the view)
-    if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > box.height)) return
+    if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > box.height)) {
+      if (Math.abs(sc.scrollLeft) < 1) return
+      // (scrolled across: its start, and the middle of the view across)
+      at = undefined
+      y = box.top
+    }
     y ??= at?.top
     // else the middle of the view
     return placeAt(root, sc, st.blocks, at?.left ?? (box.left + box.right) / 2, y ?? (box.top + box.bottom) / 2, of, !at)
