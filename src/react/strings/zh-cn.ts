@@ -363,6 +363,7 @@ export const zhCn: Strings = {
     text: (part: string) => `${part}文本`,
     placeholder: '输入文本；每段一行',
     rich: '此部分还包含图片、表格或形状：在此修改会将其删除。',
+    stray: (tokens: string) => `此部分没有对应的域：${tokens}。将按文本写入。`,
     aligns: { left: '左', center: '居中', right: '右' },
     bold: '加粗',
     size: '字号',

@@ -367,6 +367,7 @@ export const en = {
     text: (part: string) => `${part} text`,
     placeholder: 'Type the text; one line per paragraph',
     rich: 'This part also holds pictures, tables or shapes: changing it here removes them.',
+    stray: (tokens: string) => `No field of this part: ${tokens}. It will be written as text.`,
     aligns: { left: 'Left', center: 'Center', right: 'Right' },
     bold: 'Bold',
     size: 'Size',

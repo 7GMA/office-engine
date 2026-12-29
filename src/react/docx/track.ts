@@ -243,14 +243,29 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     j++
     opening = next[j]?.br
   }
+  // A field's marks and instruction stay in a range that takes only text of the field (see `staying`): what is struck
+  // out stays on the side of each that it was on, not all of it before them
+  const anchors = new Set<Inline>(removed.flatMap((t) => (isText(t) && t.run.t === 'shape' && !t.run.w && !t.run.h && back.has(t.run) ? [t.run] : [])))
+  let between: Char[][] | undefined
+  if (anchors.size && !stays.some((t) => t.b)) {
+    between = [[]]
+    for (const t of removed) {
+      if (!isText(t)) continue
+      if (anchors.has(t.run)) between.push([])
+      else if (stays.includes(t)) between[between.length - 1].push({ ...t, tc: struckOut(t) })
+    }
+  }
+  let passed = 0
   N.forEach((t, i) => {
-    if (i === at) putKept()
+    if (between && i === p) toks.push(...between[0])
+    if (!between && i === at) putKept()
     const incoming = i >= p && i < N.length - s
     if (!isText(t)) closeNext(marks && incoming && !t.part ? ins : next[j].end, i >= at && !incoming)
     // (text that is deleted already is not made new)
     else toks.push(incoming && !t.obj && t.tc?.k !== 'del' ? { ...t, tc: ins } : t)
+    if (between && incoming && isText(t) && anchors.has(t.run)) toks.push(...(between[++passed] ?? []))
   })
-  if (at >= N.length) putKept()
+  if (!between && at >= N.length) putKept()
   closeNext(next[j].end, true)
   // (a part after a page break is of the paragraph of the part before it, whichever that one is now)
   for (let k = 1; k < out.length; k++) {

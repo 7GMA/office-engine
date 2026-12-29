@@ -86,8 +86,12 @@ export interface ParaStyle {
  */
 export type SrcRef = [pid: number, run: number, obj?: number]
 
-/** run children that become an object of their own in the model (local names) */
-export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference', 'sym'])
+/**
+ * run children that become an object of their own in the model (local names). A field's marks and instruction are among
+ * them: one that shares its run with text or with another has its own piece all the same, so that there is one form of a
+ * field for all that reads the model
+ */
+export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference', 'sym', 'ptab', 'fldChar', 'instrText', 'delInstrText'])
 /** run children that become text in the model (local names) */
 export const RUN_TEXT: ReadonlySet<string> = new Set(['t', 'delText', 'tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen'])
 
@@ -125,6 +129,7 @@ export interface PageBreak {
   src?: SrcRef
   tc?: TrackMark
   lk?: string
+  cm?: string[]
 }
 
 /** a tracked change on a run: inserted or deleted text, by whom and when (Word's w:ins / w:del) */
@@ -147,9 +152,28 @@ export type DiagramModel = Extract<SlideEl, { t: 'diagram' }>
 /**
  * Inline content. Tabs and line breaks are carried as '\t' / '\n' inside text.
  * Everything that isn't 'text' counts as one character when editing.
- * `cm`: the comment threads (root ids) whose range covers the run.
+ * `cm`: the comment threads (root ids) whose range covers the run, of every kind of run.
  */
-export type Inline =
+export type Inline = InlineRun & Stands
+
+/**
+ * `in`: the run of the file this one stands where it stands, when that is not `src`: the content controls, smart tags
+ * and custom XML around that run are around this one. Text typed over a control's content takes its look from the text
+ * beside it, and is still the control's.
+ */
+export interface Stands {
+  in?: SrcRef
+  /** the run stands in a content control or a tag: what is typed in its place stands there too */
+  sd?: true
+  /**
+   * Of a header or footer (which its dialog writes again from text): the field other than a page number field that the
+   * run shows the result of, as its number among the part's and what tells it apart (`DATE \\@ "d MMM"`, see
+   * `fieldLabel`). The dialog shows it as `{DATE \\@ "d MMM"}`.
+   */
+  fi?: [n: number, name: string]
+}
+
+type InlineRun =
   | {
       t: 'text'
       text: string
@@ -204,10 +228,14 @@ export type Inline =
    * `result`: the text the file has for it (with its changes accepted). `other`: some of its runs are in a tracked change
    * that is not its own (`tc`); `sides`: what the result reads then with the changes accepted, and rejected
    */
-  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; d?: RunSet; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string] }
-  | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string }
-  /** `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string }
+  | { t: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; s: RunStyle; src?: SrcRef; d?: RunSet; tc?: TrackMark; lk?: string; other?: TrackMark; result?: string; sides?: [string, string]; cm?: string[] }
+  | { t: 'box'; w: number; h: number; blocks: Block[]; fill?: string; border?: string; src?: SrcRef; tc?: TrackMark; fl?: Float; lk?: string; cm?: string[] }
+  /**
+   * `chart`: a chart's model, drawn in place of its label; `wm`: WordArt text (a watermark), drawn by the PDF layout.
+   * `fc`: the run is a mark of a field whose result is text of its own, which of them it has: `b` begin, `s` separate,
+   * `e` end
+   */
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; geo?: ShapeGeo; lk?: string; cm?: string[]; fc?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
@@ -216,7 +244,7 @@ export type Inline =
    * `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction. `own`: the note has a mark
    * of its own (w:customMarkFollows), the text after it: what of it the run of the reference has. `eq`: an equation
    */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; d?: RunSet; eq?: boolean; tc?: TrackMark; math?: TexMath; ptab?: PTab; tabs?: (PTab | null)[]; note?: NoteRef; own?: string; fld?: string; sym?: SymChar; lk?: string; cm?: string[] }
 
 /**
  * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
@@ -409,7 +437,9 @@ export interface ParaDirty {
   mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
 }
 
-export type SpecRun =
+export type SpecRun = SpecContent & Stands
+
+type SpecContent =
   | { text: string; src?: SrcRef; set?: RunSet; lk?: string; cm?: string[]; tc?: TrackMark; mk?: string }
   | ((
       | { obj: 'copy'; src: SrcRef; size?: [number, number]; alt?: string; rid?: string; set?: RunSet }

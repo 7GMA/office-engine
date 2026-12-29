@@ -356,6 +356,7 @@ export const de: Strings = {
     text: (part: string) => `Text der ${part}`,
     placeholder: 'Text eingeben, eine Zeile pro Absatz',
     rich: 'Dieser Teil enthält auch Bilder, Tabellen oder Formen: Eine Änderung hier entfernt sie.',
+    stray: (tokens: string) => `Kein Feld dieses Teils: ${tokens}. Wird als Text geschrieben.`,
     aligns: { left: 'Links', center: 'Zentriert', right: 'Rechts' },
     bold: 'Fett',
     size: 'Größe',
