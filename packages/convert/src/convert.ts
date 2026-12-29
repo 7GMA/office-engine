@@ -329,7 +329,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
         const sheet = sheetIndex(info, opts.sheet)
         await loaded(engine, listeners, sheet, opts.signal)
         // (refused while it is written, or before when the cells in use cannot fit: one at XFD1048576)
-        out = (await call('xlsx.text', sheet, to === 'tsv' ? '\t' : ',', maxOutput).catch((e: Error) => {
+        out = (await call('xlsx.text', sheet, to, maxOutput).catch((e: Error) => {
           throw e instanceof RangeError ? tooLarge(maxOutput) : e
         })) as Blob
       }

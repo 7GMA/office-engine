@@ -7,7 +7,8 @@ import type { LoadReport, RowPages, SheetLoader } from './import'
 import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
-import { toCsv } from '../convert'
+import { encoderOf, type Encoder } from '../textfile'
+import { plainDialect, separated, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable } from '../find'
 import { parseTheme, type Theme } from '../theme'
 import { Calc } from './calc'
@@ -199,6 +200,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
+  form?: FormReader
   /** a count of the writes into cells (`wrote`): the last one of each column, and of the sheet as a whole */
   writes = 0
   readonly written = new Map<number, number>()
@@ -1052,14 +1055,15 @@ const numberCell = (c: number, s: number, f: Formatted): CellOut =>
  * return), which gets an apostrophe in front (CSV injection: OWASP). Numbers, dates and booleans are not texts: `-5`
  * stays one.
  */
-function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean): string {
+function csvField(c: CellOut, raw: number | undefined, numFmt: string | undefined, exact: boolean, decimal: '.' | ','): string {
   const [, text, , kind] = c
   if (kind === 0) return /^[=+\-@\t\r]/.test(text) ? `'${text}` : text
   if (raw !== undefined && Number.isFinite(raw) && (!numFmt || numFmt === '@' || numFmt.toLowerCase() === 'general')) {
     // a whole number has all its digits (written out up to 21 of them, as a program that reads a file of ids wants
     // them), and so has one read from a text file (`SheetData.fromText`); another one has 15, all a computed double is
     // sure of
-    return String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
+    const digits = String(exact || Number.isInteger(raw) ? raw : Number(raw.toPrecision(15))).toUpperCase()
+    return decimal === '.' ? digits : digits.replace('.', decimal)
   }
   return text
 }
@@ -1174,6 +1178,8 @@ export class XlsxWorkbook {
   skippedNames = new Set<string>()
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
   readonly loaders = new Map<string, SheetLoader>()
+  /** the form of the text file the workbook was opened from: that of the sheets added to it */
+  form?: FormReader
 
   private constructor(
     readonly pkg: OpcPackage,
@@ -1924,10 +1930,12 @@ export class XlsxWorkbook {
 
   /**
    * The sheet as delimited text (the values as shown), a line per row of the used range less the rows and columns
-   * with nothing shown at its end. A Blob: it can be larger than a string should be.
+   * with nothing shown at its end. A Blob: it can be larger than a string should be. Past `limit` characters (a lower
+   * bound of its bytes) it fails with a RangeError.
+   * `as`: 'csv' or 'tsv': in the form of the text file the sheet was read from when it is one of that kind (`form`),
+   * else in the usual one (for CSV: that of a reader of `signs`). Another text is the separator, everything else as usual.
    */
-  /** the sheet as delimited text; past `limit` characters (a lower bound of its UTF-8 bytes) it fails with a RangeError */
-  async text(sheet: number, sep: string, limit = Infinity): Promise<Blob> {
+  async text(sheet: number, as: string, limit = Infinity, signs?: ShownSigns): Promise<Blob> {
     const d = this.sheetsData.get(sheet)
     if (!d?.done) throw new Error('Sheet is still loading')
     this.denyPartial(sheet)
@@ -1952,35 +1960,59 @@ export class XlsxWorkbook {
     // a separator or a line break at least per cell: a sheet that cannot fit is refused before it is written
     const tooLarge = () => new RangeError(`The text of the sheet is larger than ${Math.round(limit / (1024 * 1024))} MB`)
     if ((lastR + 1) * (lastC + 2) > limit) throw tooLarge()
+    const kind = as === 'csv' || as === 'tsv' ? as : undefined
+    const own = kind && [d.form ?? this.form].find((f) => f && (f.sep === '\t') === (kind === 'tsv'))
+    const form = own?.dialect() ?? (kind ? plainDialect(kind, signs) : separated(as))
+    /** the signs of the numbers that have a format */
+    const shown = form.decimal === '.' ? undefined : signs?.decimal === ',' ? signs : { decimal: ',', group: '.' }
+    const encode = form.encoding === 'utf-8' ? undefined : encoderOf(form.encoding)
+    // (a letter the file's encoding does not have, or an encoding that is not written: all of it as UTF-8, and it says so)
+    const written = (await this.lines(sheet, d, lastR, lastC, form, limit, tooLarge, own, shown, encode)) ?? (await this.lines(sheet, d, lastR, lastC, { ...form, encoding: 'utf-8', bom: true }, limit, tooLarge, own, shown, undefined))!
+    const type = form.sep === '\t' ? 'text/tab-separated-values' : 'text/csv'
+    return new Blob(written.blobs, { type: written.encoding === 'utf-8' ? type : `${type};charset=${written.encoding}` })
+  }
+
+  /** the lines of `text`, encoded; null when the encoding does not have one of the letters */
+  private async lines(sheet: number, d: SheetData, lastR: number, lastC: number, form: TextDialect, limit: number, tooLarge: () => Error, own: FormReader | undefined, signs: ShownSigns | undefined, encode: Encoder | null | undefined): Promise<{ blobs: Blob[]; encoding: string } | null> {
+    if (encode === null) return null
     let total = 0
     // the text goes into Blobs every few MB: a Blob lives outside the heap (and on disk, when large), a string does not
     const blobs: Blob[] = []
-    // a byte order mark first: Excel on Windows reads a file without one in the system's code page (every separator)
-    let parts: string[] = ['\uFEFF']
+    let parts: BlobPart[] = []
     let held = 0
+    /** a letter that is not ASCII was written */
+    let letters = false
     const step = d.pages?.size ?? 4096
-    const blank = () => new Array<string>(lastC + 1).fill('')
+    const blank = writeField('', true, form)
+    const blanks = blank + (form.sep + blank).repeat(Math.max(0, lastC))
     for (let r0 = 0; r0 <= lastR; r0 += step) {
       const r1 = Math.min(r0 + step, lastR + 1)
-      const b = await this.block(sheet, r0, r1)
-      const lines: string[][] = []
+      const b = await this.block(sheet, r0, r1, false, signs)
+      const lines: string[] = []
       let next = r0
       for (const row of b.rows) {
-        for (; next < row.r; next++) lines.push(blank())
-        const line = blank()
+        for (; next < row.r; next++) lines.push(blanks)
+        const line = new Array<string>(lastC + 1).fill(blank)
         const raw = d.rows[row.r]
         row.cells.forEach((c, i) => {
           if (c[0] > lastC) return
-          line[c[0]] = csvField(c, raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined, this.styles.xfs[c[2]]?.numFmt, !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0]))
+          const exact = !!d.fromText && !d.formulas.has(row.r * MAX_COL + c[0])
+          const number = raw?.[i * 4 + 1] === T_NUM && raw[i * 4] === c[0] ? (raw[i * 4 + 2] as number) : undefined
+          // (between semicolons only: elsewhere a comma would end the field)
+          const mark = (number !== undefined && own?.sep === ';' && d.xtra.size && xtraOf(d.xtra, row.r * MAX_COL + c[0], T_NUM, number)?.mark) || form.decimal
+          line[c[0]] = writeField(csvField(c, number, this.styles.xfs[c[2]]?.numFmt, exact, mark), c[3] === 0, form)
         })
-        lines.push(line)
+        lines.push(line.join(form.sep))
         next++
       }
-      for (; next < r1; next++) lines.push(blank())
-      const piece = toCsv(lines, sep)
+      for (; next < r1; next++) lines.push(blanks)
+      const piece = lines.join(form.eol) + (form.open && r1 > lastR ? '' : form.eol)
       total += piece.length
       if (total > limit) throw tooLarge()
-      parts.push(piece)
+      const bytes = encode?.(piece)
+      if (bytes === null) return null
+      if (form.ascii && !letters) letters = /[^\x00-\x7f]/.test(piece)
+      parts.push((bytes as BlobPart | undefined) ?? piece)
       held += piece.length
       if (held > 1 << 23) {
         blobs.push(new Blob(parts))
@@ -1989,7 +2021,9 @@ export class XlsxWorkbook {
       }
     }
     if (parts.length) blobs.push(new Blob(parts))
-    return new Blob(blobs, { type: sep === '\t' ? 'text/tab-separated-values' : 'text/csv' })
+    // (a file of ASCII letters only does not say what encoding others are in: with some it is marked)
+    if (form.bom || letters) blobs.unshift(new Blob([encode ? encode('\uFEFF')! as BlobPart : '\uFEFF']))
+    return { blobs, encoding: form.encoding }
   }
 
   /**

@@ -284,7 +284,7 @@ export class Engine {
       wb.onValues = (p) => this.emit('xlsx:progress', p)
       if (tabular) {
         const imp = { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) }
-        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report))
+        wb.loaders.set(wb.sheets[0].path, (d, report) => loadDelimited(d, imp, report).then(() => void (wb.form = d.form)))
       }
       res.xlsx = wb.meta()
     }
@@ -523,7 +523,7 @@ export class Engine {
       case 'xlsx.findPart':
         return this.need(this.xlsx).find(args[0] as number, args[1] as string, args[2] as FindOptions, args[3] as FindPart)
       case 'xlsx.text':
-        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined)
+        return this.need(this.xlsx).text(args[0] as number, args[1] as string, args[2] as number | undefined, signsOf(args[3]))
       case 'pptx.setText':
         return this.need(this.pptx).setText(args[0] as number, args[1] as number, args[2] as PParaSpec[], args[3] as [number, number] | undefined, !!args[4], args[5] as TextSize | undefined)
       case 'pptx.shapes':

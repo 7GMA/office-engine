@@ -202,7 +202,10 @@ export function useFileActions(o: FileActionsOptions): FileActions {
     if (action.startsWith('text:')) {
       const f = TEXT_FORMATS[c.kind].find((x) => 'text:' + x.id === action)
       if (!f) return
-      download(new Blob([await ops.text(f.id)], { type: `${f.mime};charset=utf-8` }), c.base + f.ext)
+      const text = await ops.text(f.id)
+      // (a CSV may be in the encoding of the file it was read from: its type names it)
+      const said = text instanceof Blob && /charset=/.test(text.type) ? text.type : `${f.mime};charset=utf-8`
+      download(new Blob([text], { type: said }), c.base + f.ext)
       return
     }
     if (action === 'print' && ops.print) return ops.print()

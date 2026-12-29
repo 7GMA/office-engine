@@ -816,7 +816,7 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     flush: (keepTyped) => flushGrid.current(keepTyped),
     paper: (pdf, title, signal) => sheetPaper(client, store.indexOf(curId), pdf, title, str, store.signs, signal),
     printable: () => sheetPrintable(client, () => store.indexOf(curId), store.sheet(cur), meta, str, store.signs),
-    text: (format) => client.call('xlsx.text', cur, format === 'tsv' ? '\t' : ','),
+    text: (format) => client.call('xlsx.text', cur, format, undefined, store.signs),
     stats: () => {
       const s = store.sheet(cur)
       return [

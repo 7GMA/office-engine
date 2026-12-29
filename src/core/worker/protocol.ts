@@ -219,8 +219,8 @@ export interface Methods {
   'xlsx.find'(sheet: number, query: string, opts?: FindOptions): FindMatch[]
   /** as `xlsx.find`, with how many there are: those from `part.from` on among the matches of the rows from `part.r0` on */
   'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
-  /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front), after a byte order mark: `sep` a comma, a semicolon or a tab */
-  'xlsx.text'(sheet: number, sep: string, limit?: number): Blob
+  /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front). `as`: 'csv' or 'tsv': in the form of the text file of that kind the sheet was read from (separator, decimal mark, quotes, line breaks, encoding), else after a byte order mark with commas or tabs, or for CSV with semicolons and decimal commas where the numbers of `shown` have one. Another text is the separator (a comma, a semicolon, a tab), with a decimal point and the byte order mark. Past `limit` characters it fails */
+  'xlsx.text'(sheet: number, as: string, limit?: number, shown?: ShownSigns): Blob
   /** replaces text in matching cells (or only `at`); null when nothing changed */
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**

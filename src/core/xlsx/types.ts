@@ -566,6 +566,8 @@ export interface ClipHeld {
   is?: string
   /** attributes of its `<f>` the model does not have */
   f?: string
+  /** the decimal mark of its number, of a text file whose own is the other one */
+  mark?: '.' | ','
   /** its formula is an array formula of the one cell */
   array?: true
   link?: LinkHeld
