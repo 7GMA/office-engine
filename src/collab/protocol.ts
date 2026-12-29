@@ -148,10 +148,10 @@
  * - 64: a run of a document stands where the file's run `in` names does (content controls), comment ranges are on every
  *   kind of run and on page breaks, a field's marks say so (`fc`), and a link made by a HYPERLINK field is removed or
  *   changed with the field
- * - 65: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
+ * - 74: in a document, accepting or rejecting all tracked changes takes those of headers, notes, tables of contents, tables
  *   in cells and formats too (`docx.settle`), and those of table rows and cells (`tc`)
  */
-export const OPS_REV = 65
+export const OPS_REV = 74
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
